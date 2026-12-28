@@ -216,7 +216,7 @@ class ProductValidationService:
                 raise ValidationError("the verification controller's service runs a product from its repository, without dependency services and "
                                       "under its own image (fail closed)")
             return self.remote.run(self.repo, snapshot.commit, {**ma.record, "manifest": manifest}, ma.signed, packaged=packaged,
-                                   replay=replay is not None, judge=judge, browser=bool(self.browser_image), names=self._names())
+                                   replay=replay is not None, judge=judge, browser=bool(self.browser_image))
         return run_product(snapshot, manifest, packaged, replay is not None, services=self.services, image=self.image,
                            browser_image=self.browser_image, dependencies=self.dependencies, engine=self.runs_on, judge=judge,
                            names=self._names())

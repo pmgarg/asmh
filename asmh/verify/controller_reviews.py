@@ -23,7 +23,7 @@ from asmh.core.api import AsmhError, PolicyDenied, ValidationError, record_diges
 from asmh.policy.api import PROTECTED_TEST, operation_claims, owner_operation_authorizer
 from asmh.verify.controller_contexts import closed
 from asmh.verify.journeys import UNIQUENESS
-from asmh.verify.judged_review import checklist_digest
+from asmh.verify.judged_review import checklist_digest, uniqueness_question
 from asmh.verify.oracles import judged_verdict
 from asmh.verify.protected_store import CONTROLLER, EVAL_OPERATOR
 
@@ -146,11 +146,20 @@ def require_review(session: Any, handle: str, approval: Mapping[str, Any], signe
 
 # ------------------------------------------------------------------------------------------------------ a person's verdict on the source
 def person_verdict(session: Any, check: Mapping[str, Any], candidate: Any, answer: Any) -> Any:
-    """`answer` as the judge of `check` gave it by the control plane's word; one that would pass only with the person's signature."""
-    if (check.get("oracle") or {}).get("family") == UNIQUENESS and isinstance(answer, Mapping) and isinstance(answer.get("check"), Mapping) \
-            and "answer" in answer:                                    # DEC28-C1: the check that the person answered names the criteria
-        return {**answer, "answer": _signed_verdict(session, {**answer["check"], "id": check.get("id")}, candidate, answer["answer"])}
-    return _signed_verdict(session, check, candidate, answer)
+    """`answer` as the judge of `check` gave it by the control plane's word; one that would pass only with the person's signature.
+    DEC28-19: whether an approved mandatory criterion is about uniqueness, and what the person was to be asked, the service reads from the approved
+    requirements that it authenticated itself; of the control plane's word only the person's signed answer to that very question is used."""
+    if (check.get("oracle") or {}).get("family") != UNIQUENESS:
+        return _signed_verdict(session, check, candidate, answer)
+    from asmh.verify.controller_approved import approved
+    try:
+        known = approved(session)
+    except AsmhError as e:                                             # not known is never "no such criterion"
+        return {"reason": f"the verification service was not shown the approved requirements, so it cannot say which are about uniqueness: {e}"[:600]}
+    asked = uniqueness_question(check, known.mandatory_criteria, known.texts)
+    if not asked["criteria"]:
+        return asked
+    return {**asked, "answer": _signed_verdict(session, asked["check"], candidate, answer.get("answer") if isinstance(answer, Mapping) else None)}
 
 
 def _signed_verdict(session: Any, check: Mapping[str, Any], candidate: Any, answer: Any) -> Any:

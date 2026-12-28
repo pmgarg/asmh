@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import json
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -227,25 +228,83 @@ def test_a_persons_yes_to_a_check_of_the_product_counts_with_their_signature_onl
     assert said.judged["qualified"] is False and "another candidate" in said.judged["reason"]
 
 
-def test_a_persons_yes_to_a_doubled_record_counts_with_their_signature_only(product):  # noqa: F811
-    """DEC28-C1: the check that the person answered names the criteria, and stands inside the control plane's answer."""
-    said, page = product.said, "home"
-    said.check = {"id": f"{J.UNIQUENESS}:{page}", "criteria": [], "oracle": {"type": "JUDGED", "family": J.UNIQUENESS, "checklist": [{"item": page, "critical": True}]}}
-    item = f"{page}{J.SHOWS_TWICE}Is {TVS.C1} kept? then once"
-    asked = {"id": said.check["id"], "criteria": [TVS.C1], "oracle": {"type": "JUDGED", "family": J.UNIQUENESS, "checklist": [{"item": item, "critical": True}]}}
+TEXTS = {TVS.C1: {"id": TVS.C1, "given": "g", "when": "w", "then": "each note is shown once"}, "r.AC2": {"id": "r.AC2", "given": "g", "when": "w", "then": "the page is blue"}}
 
-    def left():
-        finding = {"mandatory": False}
-        return J.uniqueness_questions([{"page": page, "finding": finding}], {page}, lambda *_: said.judged)
-    for of in (lambda: {"qualified": True, "items": {item: "PASS"}, "review": "r"}, lambda: signed_verdict(said.candidate, said.check)):
-        product.run(product.alone, judge=lambda _c, _s, of=of: {"criteria": [TVS.C1], "check": asked, "answer": of()})
-        assert [q["criteria"] for q in left()] == [[TVS.C1]], "a word without a signature, and a signature under another question"
+
+@pytest.fixture
+def doubled(product, monkeypatch):  # noqa: F811
+    """A page that shows a record twice, judged through the service: `asks(answer)` gives the questions left when the control plane says `answer`,
+    with `texts` and `mandatory` as the approved requirements that the service authenticated (None: it was shown none)."""
+    from asmh.verify import controller_approved
+    w = SimpleNamespace(product=product, texts=TEXTS, mandatory=[TVS.C1, "r.AC2"], page="home", sees=[])
+    w.check = product.said.check = {"id": f"{J.UNIQUENESS}:home", "criteria": [], "oracle": {"type": "JUDGED", "family": J.UNIQUENESS, "checklist": [
+        {"item": "home", "critical": True}]}}
+    w.item = f"home{J.SHOWS_TWICE}Is {TVS.C1} kept? given g when w then each note is shown once"
+    w.asked = {"id": w.check["id"], "criteria": [TVS.C1], "oracle": {"type": "JUDGED", "family": J.UNIQUENESS, "checklist": [{"item": w.item, "critical": True}]}}
+
+    def approved(_session):
+        if w.texts is None:
+            raise PolicyDenied("no signed requirement review was shown")
+        return SimpleNamespace(texts=w.texts, mandatory_criteria=w.mandatory)
+    monkeypatch.setattr(controller_approved, "approved", approved)
+
+    def asks(answer, commit=None):
+        product.run(commit or product.alone, judge=lambda _c, _s: answer() if callable(answer) else answer)
+        w.finding = {"mandatory": False}
+        return J.uniqueness_questions([{"page": "home", "finding": w.finding}], {"home"}, lambda *_: product.said.judged)
+    w.asks = asks
+    return w
+
+
+def test_a_persons_yes_to_a_doubled_record_counts_with_their_signature_only(doubled):
+    said, asked = doubled.product.said, doubled.asked
+    for of in (lambda: {"qualified": True, "items": {doubled.item: "PASS"}, "review": "r"}, lambda: signed_verdict(said.candidate, said.check)):
+        left = doubled.asks(lambda of=of: {"criteria": [TVS.C1], "check": asked, "answer": of()})
+        assert [q["criteria"] for q in left] == [[TVS.C1]], "a word without a signature, and a signature under another question"
     good = signed_verdict(said.candidate, asked)
-    product.run(product.alone, judge=lambda _c, _s: {"criteria": [TVS.C1], "check": asked, "answer": good})
-    assert said.judged["answer"] == good and left() == []
-    for empty in ({"criteria": [TVS.C1], "verdict": "PASS"}, {"criteria": [TVS.C1], "check": {**asked, "oracle": {**asked["oracle"], "checklist": []}}, "answer": good}):
-        product.run(product.alone, judge=lambda _c, _s, a=empty: a)
-        assert "no review is composed" in left()[0]["reason"], "a yes to nothing"
+    assert doubled.asks({"criteria": [TVS.C1], "check": asked, "answer": good}) == [] and said.judged["answer"] == good
+    assert [q["criteria"] for q in doubled.asks({"criteria": [TVS.C1], "check": asked, "answer": good}, doubled.product.merge)] == [[TVS.C1]]
+    broken = {"qualified": True, "items": {doubled.item: "FAIL"}, "review": "r"}
+    assert doubled.asks({"criteria": [TVS.C1], "check": asked, "answer": broken}) == [] and doubled.finding["mandatory"] is True, "a no needs no signature"
+
+
+@pytest.mark.parametrize("lie", [{"criteria": []}, None, "PASS", {"criteria": [TVS.C1], "verdict": "PASS"}, {"verdict": "PASS"},
+                                 {"criteria": [], "check": {"id": "x", "criteria": [], "oracle": {"type": "JUDGED", "checklist": []}}, "answer": {"qualified": True, "items": {}}}],
+                         ids=["none applies", "nothing", "a word", "no check", "a verdict", "a yes to nothing"])
+def test_the_caller_cannot_say_that_no_criterion_is_about_uniqueness(doubled, lie):
+    """DEC28-19: which criteria those are the service reads from the approved requirements that it authenticated."""
+    (left,) = doubled.asks(lie)
+    assert left["criteria"] == [TVS.C1] and left["reason"]
+
+
+def test_a_signed_yes_to_fewer_or_other_criteria_is_none_to_the_approved_ones(doubled):
+    said = doubled.product.said
+    doubled.asks(None)
+    easy = {**doubled.asked, "oracle": {**doubled.asked["oracle"], "checklist": [{"item": f"home{J.SHOWS_TWICE}Is r.AC2 kept?", "critical": True}]}}
+    (left,) = doubled.asks({"criteria": ["r.AC2"], "check": easy, "answer": signed_verdict(said.candidate, easy)})
+    assert left["criteria"] == [TVS.C1]
+    good = signed_verdict(said.candidate, doubled.asked)
+    doubled.texts = {**TEXTS, "r.AC2": {**TEXTS["r.AC2"], "then": "ids are unique"}}               # approved since: another question
+    assert doubled.asks({"criteria": [TVS.C1], "check": doubled.asked, "answer": good})
+
+
+def test_without_authenticated_requirements_a_doubling_stays_undecided(doubled):
+    doubled.texts = None
+    (left,) = doubled.asks({"criteria": []})
+    assert "was not shown the approved requirements" in left["reason"]
+
+
+def test_where_no_approved_mandatory_criterion_is_about_uniqueness_nobody_is_needed(doubled):
+    doubled.mandatory = ["r.AC2"]
+    assert doubled.asks({"criteria": [TVS.C1]}) == []
+    doubled.mandatory = ["r.AC2", "r.AC3"]                                                   # its text is not on record: it cannot be read
+    assert [q["criteria"] for q in doubled.asks({"criteria": []})] == [["r.AC3"]]
+
+
+def test_the_control_plane_and_the_service_ask_the_same_question():
+    from asmh.verify.judged_review import uniqueness_question
+    check = {"id": "u", "oracle": {"checklist": [{"item": "home", "critical": True}]}}
+    assert uniqueness_question(check, reversed([TVS.C1, "r.AC2"]), TEXTS) == uniqueness_question(check, [TVS.C1, "r.AC2"], dict(reversed(TEXTS.items())))
 
 
 # ------------------------------------------------------------------------------------------------------ DEC28-02: the mandatory tests
