@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from asmh.core.api import (Command, PolicyDenied, PreconditionFailed, ReadView, TransitionEngine, ValidationError, new_id, record_digest,
+from asmh.core.api import (Command, PolicyDenied, PreconditionFailed, ReadView, TransitionEngine, ValidationError, new_id, projection, record_digest,
                            thaw)
 from asmh.discovery import api as discovery
 from asmh.gates import catalogue as C
@@ -305,3 +305,72 @@ def test_each_declared_measure_has_a_reading_after_the_release_or_an_open_item(w
     target = reading()
     assert world.pv.decide(pid, "reading", target, signed) == world.pv.decide(pid, "reading", target, signed)
     assert world.pv.outcome_items(pid) == [] and len(world.p.listing("record:outcome_reading")) == 1
+
+
+# ------------------------------------------------------------------------------------------------ the report after later changes
+SIGNED = {"decided_by": "olivia", "authorization": "sha256:" + "f" * 64}
+
+
+def _later(world, what):
+    """What P15 and Q04 leave in the committed state."""
+    pid, eng = world.p.prj, world.p.eng
+    if what == "another request":
+        eng.record_data("project", pid, {"request_ref": {"artifact_id": new_id("art"), "digest": "sha256:" + "9" * 64}},
+                        expected_version=world.p.proj("project", pid).version, project_id=pid, actor=SVC, note="p15")
+        return
+    state = {"a replaced requirement": "SUPERSEDED", "a withdrawn requirement": "WITHDRAWN"}[what]
+    with world.p.store.transaction() as u:
+        u.projections.put(projection("requirement", new_id("req"), state, 3, {
+            "project_id": pid, "approver": {"id": "olivia", "kind": "human"}}), expected_version=0)
+
+
+@pytest.mark.parametrize("what", ["another request", "a replaced requirement", "a withdrawn requirement"])
+def test_after_a_later_change_the_report_and_the_earlier_acceptance_do_not_go_on_by_themselves(world, what):
+    """CR-0121 point 8: neither the first report nor a yes from before the change covers what came after it."""
+    world.approved()
+    rid = world.release()
+    world.quality(rid)
+    world.answer(world.pv.ask(world.p.prj)[0]["approval"], "rita")
+    assert world.check()[0] == "PASS" and world.pv.report_question(world.p.prj) is None
+    _later(world, what)
+    assert world.check()[0] == "FAIL" and "has not said that it still holds" in world.check()[1]
+    assert "approval" not in world.pv.ask(world.p.prj)[0]                        # nobody is asked on a report that may not hold
+    q = world.pv.report_question(world.p.prj)
+    assert q["accepts"] == [{"role": "finance manager", "person": "rita"}] and q["assumptions"] and q["scope"] and len(q["changes"]) == 1
+    world.pv.decide(world.p.prj, "report_stands", {**q["target"], "answer": "yes", "reason": "same people, same scope"}, SIGNED)
+    assert world.check()[0] == "FAIL" and "no recorded acceptance by rita" in world.check()[1]      # the same bytes, but asked anew
+    (item,) = world.pv.ask(world.p.prj)
+    world.answer(item["approval"], "rita")
+    assert world.check()[0] == "PASS" and world.pv.report_question(world.p.prj) is None
+    _later(world, "a replaced requirement")                                     # the yes was for the first change only
+    assert world.check()[0] == "FAIL" and world.pv.report_question(world.p.prj)["target"]["since"] != q["target"]["since"]
+
+
+def test_the_owners_no_stands_and_only_a_signed_answer_to_the_present_question_counts(world):
+    world.approved()
+    rid = world.release()
+    world.quality(rid)
+    with pytest.raises(ValidationError, match="other changes"):                  # nothing changed: there is nothing to answer
+        world.pv.decide(world.p.prj, "report_stands", {"plan": "p", "since": "s", "answer": "yes", "reason": "r"}, SIGNED)
+    _later(world, "another request")
+    target = {**world.pv.report_question(world.p.prj)["target"], "answer": "no", "reason": "the warehouse is new"}
+    for bad, why in ({"since": "sha256:" + "0" * 64}, "other changes"), ({"answer": "maybe"}, "yes or no"), ({"reason": " "}, "each a text"):
+        with pytest.raises(ValidationError, match=why):
+            world.pv.decide(world.p.prj, "report_stands", {**target, **bad}, SIGNED)
+    with pytest.raises(PolicyDenied):
+        world.pv.decide(world.p.prj, "report_stands", target, {"decided_by": "olivia"})
+    world.pv.decide(world.p.prj, "report_stands", target, SIGNED)
+    assert world.pv.decide(world.p.prj, "report_stands", target, SIGNED)["answer"] == "no"      # the same file again
+    assert "olivia said that it no longer holds: the warehouse is new" in world.check()[1]
+    with pytest.raises(ValidationError, match="answered this already"):
+        world.pv.decide(world.p.prj, "report_stands", {**target, "answer": "yes"}, SIGNED)
+
+
+def test_a_person_who_lost_the_right_to_decide_has_no_valid_acceptance_any_more(world):
+    world.approved()
+    rid = world.release()
+    world.quality(rid)
+    world.answer(world.pv.ask(world.p.prj)[0]["approval"], "rita")
+    assert world.check()[0] == "PASS"
+    world.pv.human_roles = lambda person: [] if person == "rita" else PEOPLE[person]
+    assert world.check()[0] == "FAIL" and "may no longer decide" in world.check()[1]

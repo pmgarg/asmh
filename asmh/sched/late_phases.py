@@ -134,7 +134,7 @@ class LatePhases:
 
         def apply(project_id: str, target: dict, grant: dict) -> dict:
             done = service.decide(project_id, operation, target, {"decided_by": grant["decided_by"], "authorization": grant["authorization"]})
-            return {"entry": done.entry_id, "status": done.status.value} if capability == KNOWLEDGE else {"reading": thaw(done)}
+            return {"entry": done.entry_id, "status": done.status.value} if capability == KNOWLEDGE else {operation: thaw(done)}
         return apply
 
     def questions(self, project_id: str) -> dict[str, Any]:
@@ -143,7 +143,8 @@ class LatePhases:
             got = self.knowledge.open_items(project_id)
             return got if got["entries"] else None
         out: dict[str, Any] = {}
-        for name, read in (("knowledge", entries), ("outcomes", lambda: self.validation.outcome_items(project_id))):
+        for name, read in (("knowledge", entries), ("outcomes", lambda: self.validation.outcome_items(project_id)),
+                           ("discovery_report", lambda: self.validation.report_question(project_id))):
             try:
                 if got := read():
                     out[name] = got
