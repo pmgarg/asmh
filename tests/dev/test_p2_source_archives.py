@@ -98,7 +98,7 @@ ORG = OrgContext(approved_registries={"other": frozenset({"github.com"})}, regis
 
 def _controller(registry, host, tmp_path, org=ORG, doc=None):
     w = World(InMemoryStateStore(), registry=registry)
-    pep = PolicyEnforcementPoint(PolicyEngine(registry, w.engine.store, clock=w.clock, query_timeout_s=5.0), approvals=w.svc)     # not a test of the 250 ms: a loaded machine denied by time
+    pep = PolicyEnforcementPoint(PolicyEngine(registry, w.engine.store, clock=w.clock), approvals=w.svc)
     return w, SourceArchiveController(
         w.engine, project_id=PRJ, pep=pep, approvals=w.svc, registry=host.source(w.clock), org=org, admission_policy=doc or admission_v5(),
         wheelhouse=tmp_path / "archives", clock=w.clock,
@@ -112,11 +112,23 @@ def host(tmp_path):
     h.close()
 
 
+def _asked_in_time(ctl, lock, sha):
+    """The request's answer. A decision that a loaded machine did not finish within the limit of NFR-PF-01 (250 ms, unchanged here) is a DENY
+    fail_closed that names the time: that one alone is asked again, as an agent would, and every other DENY is the answer."""
+    for left in range(4, -1, -1):
+        try:
+            return ctl.request(lock, root=REPO, subject=AGENT, expected_sha256=sha)
+        except PolicyDenied as e:
+            why = [str(r) for r in (e.extensions.get("decision") or {}).get("reasons") or ()]
+            if not left or why[:1] != ["fail_closed"] or not (why[1:] == ["decision_deadline"] or why[1:] and "timeout" in why[1].lower()):
+                raise
+
+
 def _admit(w, ctl, lock, sha):
-    out = ctl.request(lock, root=REPO, subject=AGENT, expected_sha256=sha)
+    out = _asked_in_time(ctl, lock, sha)
     assert out.status == "APPROVAL_REQUIRED", out
     w.svc.grant(out.approval_id, OWNER, w.svc.record(out.approval_id)["binds_digest"])
-    out = ctl.request(lock, root=REPO, subject=AGENT, expected_sha256=sha)
+    out = _asked_in_time(ctl, lock, sha)
     assert out.status == "ADMITTED", out
     return out.admission_id
 
