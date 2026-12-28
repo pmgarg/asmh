@@ -50,8 +50,9 @@ def _person(code: str, seen: list):
             return "EACH" if asked < FAILS else "PASS read it against the request"
         if "UNVERIFIABLE" in text:
             return FAILED if fresh else "PASS read it against the request"
-        if "security-relevant?" in text:
-            return "OK"
+        if "security-relevant?" in text:             # a no counts only when the person gives it (DEC28)
+            still = re.findall(r"^  (\d+)\. OPEN ", text, re.M)
+            return f"{' '.join(still)} NO it only adds numbers and says that it runs" if still else "OK"
         if "Type NONE" in text:                      # where production is: a product that is only built and tested has none
             return "NONE"
         if "press Enter" in text:
@@ -275,14 +276,22 @@ def test_the_requirement_questions_cover_every_item():
 
 
 def test_the_owner_sees_and_corrects_whether_a_requirement_is_security_relevant():
-    """CR-0084: the signature covers these answers, so the round shows them and takes a correction; what is certain stays."""
+    """CR-0084 and DEC28: the signature covers these answers. A no that only the rule proposes is shown as open and never as a no; one line
+    answers several; what is certain stays; what is left open is signed as yes."""
     packet = {"requirements": [{"id": "req_1", "title": "Own lists"}, {"id": "req_2", "title": "Sign in"}],
               "security": [{"requirement": "req_1", "relevant": False, "why": "no sign of it", "fixed": False},
-                           {"requirement": "req_2", "relevant": True, "why": "HTTP 401", "fixed": True}]}
-    said, asked = iter(["", "req_1 maybe", "req_2 NO it is not", "req_9 YES x", "req_1 YES each person sees one list: theirs", "ok"]), []
-    assert O._security_answers(packet, lambda t: (asked.append(t), next(said))[1]) == ["req_1=yes:each person sees one list: theirs"]
-    assert "NO  req_1 Own lists: no sign of it" in asked[0] and "YES req_2 Sign in: HTTP 401" in asked[0]
-    assert all("Not taken" in t for t in asked[1:5]) and "YES req_1 Own lists: each person sees one list: theirs (your answer)" in asked[5]
+                           {"requirement": "req_2", "relevant": True, "why": "HTTP 401", "fixed": True},
+                           {"requirement": "req_3", "relevant": False, "why": "no sign of it", "fixed": False},
+                           {"requirement": "req_4", "relevant": False, "why": "no sign of it", "fixed": False}]}
+    said, asked = iter(["", "1 maybe", "2 NO it is not", "9 YES x", "1 NO", "req_1 YES each person sees one list: theirs", "ok"]), []
+    assert O._security_answers(packet, lambda t: (asked.append(t), next(said))[1]) == [
+        "req_1=yes:each person sees one list: theirs", *(f"req_{n}=yes:left open in the signing window, which answers yes" for n in (3, 4))]
+    assert "1. OPEN req_1 Own lists: no answer yet, which counts as YES" in asked[0] and "2. YES  req_2 Sign in: HTTP 401" in asked[0]
+    assert " NO  req_" not in asked[0] and "every OPEN one is then signed as YES" in asked[0]
+    assert all("Not taken" in t for t in asked[1:6]) and "1. YES  req_1 Own lists: each person sees one list: theirs (your answer)" in asked[6]
+    said, asked = iter(["1, 3 4 no they only show the time", "OK"]), []
+    assert O._security_answers(packet, lambda t: (asked.append(t), next(said))[1]) == [f"req_{n}=no:they only show the time" for n in (1, 3, 4)]
+    assert "4. NO   req_4" in asked[1] and "OPEN" not in asked[1]
     assert O._security_answers({"requirements": []}, None) == []
 
 

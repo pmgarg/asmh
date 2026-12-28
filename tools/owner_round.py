@@ -324,28 +324,47 @@ def _requirement_verdicts(packet: dict, ask) -> list[str]:
 
 
 def _security_answers(packet: dict, ask) -> list[str]:
-    """The person's corrections of the answers whether each requirement is security-relevant (CR-0084), as --security takes them: the packet
-    proposes each from a list of English words, and the signature covers them all."""
+    """The person's answers whether each requirement is security-relevant (CR-0084), as --security takes them. The packet proposes each from a
+    list of English words. Its "no" is only a proposal: a no exists when the person gives it with their own reason, so such a requirement is
+    shown as OPEN, and OK answers YES for what is still open."""
     from asmh.req.security import corrected
     shown, given, note = packet.get("security") or [], {}, ""
     titles = {r["id"]: r.get("title") or "" for r in packet.get("requirements") or ()}
-    while shown:
+    number = {str(n): str(x["requirement"]) for n, x in enumerate(shown, 1)}
+
+    def rows() -> str:
         now = corrected(shown, given)
-        rows = "".join(f"  {'YES' if x['relevant'] else 'NO '} {r} {quoted(titles.get(r, ''))}: {quoted(x['why'])}{' (your answer)' if r in given else ''}\n"
-                       for r, x in now.items())
-        a = ask(f"{note}\nIs each requirement security-relevant? YES gives its tasks the hardest tests. The answers come from a list of English "
-                f"words that misses some, so read the NOs:\n{rows}All right? Type OK, or correct one: its id, YES or NO, and why, on one line ").strip()
+        out = ""
+        for n, r in number.items():
+            said = "OPEN" if r not in now else "YES " if now[r]["relevant"] else "NO  "
+            why = now[r]["why"] if r in now else "no answer yet, which counts as YES"
+            out += f"  {n}. {said} {r} {quoted(titles.get(r, ''))}: {quoted(why)}{' (your answer)' if r in given else ''}\n"
+        return out
+
+    def left() -> list[str]:
+        return [r for r in number.values() if r not in corrected(shown, given)]
+
+    while shown:
+        a = ask(f"{note}\nIs each requirement security-relevant? YES gives its tasks the hardest tests. A list of English words found the YES rows "
+                f"and misses some. A NO counts only with your own reason:\n{rows()}Type numbers, YES or NO, and why, on one line, for example: "
+                f"1 2 NO they only show the time. Type OK when all is right{': every OPEN one is then signed as YES' if left() else ''} ").strip()
         if a.upper() == "OK":
             break
-        rid, said, why = (*a.split(None, 2), "", "", "")[:3]
+        words = a.split()
+        at = next((i for i, w in enumerate(words) if w.upper() in ("YES", "NO")), None)
         try:
-            if said.upper() not in ("YES", "NO") or not why:
-                raise ValueError(f"type OK, or for example: {shown[0]['requirement']} YES it decides who may read the list")
-            one = {**given, rid: {"relevant": said.upper() == "YES", "why": why}}
+            named = [w for x in words[:at] for w in x.split(",") if w]
+            why = " ".join(words[at + 1:]) if at is not None else ""
+            if not named or not why:
+                raise ValueError("type OK, or for example: 1 YES it decides who may read the list")
+            if unknown := [w for w in named if w not in number and w not in number.values()]:
+                raise ValueError(f"no requirement has the number {quoted(' '.join(unknown))}")
+            one = {**given, **{number.get(w, w): {"relevant": words[at].upper() == "YES", "why": why} for w in named}}
             corrected(shown, one)
             given, note = one, ""
         except ValueError as e:
             note = f"\n>>> Not taken: {e}.\n"
+    given.update({r: {"relevant": True, "why": "left open in the signing window, which answers yes"} for r in left()})
     return [f"{r}={'yes' if x['relevant'] else 'no'}:{x['why']}" for r, x in given.items()]
 
 
