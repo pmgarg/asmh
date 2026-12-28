@@ -58,6 +58,21 @@ the JSON of asmh.policy.risk.RiskRegister.assess (scope, requirements, outcome, 
 ``{risk, digest, reason}``: the risk's owner accepts what is left of one risk. ``questions.json`` says what is missing (``risks``); the
 SECURITY gate fails until it is there, and nothing else waits for it.
 
+RESEARCH_ROUTE / ``expert`` or ``automated``, target ``{research_task, reason}`` (S5.3.6, FR-SM-14): a level 2 or 3 research goes to an
+expert although the automated route is there, or back to it. The task ids are in the research packet
+(``<decision dir>/<project>/research/packet.json``, ``depths``).
+
+DATASET / ``declare``, target ``{dataset, reason}`` (S4.5.3, FR-OP-08): what one data set of the product holds and derives from, or that
+statement anew. ``dataset`` is the JSON of asmh.release.api.DatasetBook.declare: name, table (null: a derived set), made_by, derived_from,
+fields, source_commit. It waits while the project has no release path.
+
+NVERSION / ``approve``, target ``{candidates, reason}`` (FR-TG-11, LLD C03.8): the critical parts of this project may be built in up to so
+many versions (2 to 5), at as many times the cost. ``withdraw``, target ``{reason}``. `nversion_approved` reads it, and verifies the
+signature again each time.
+
+Of two files about one research, one data set or the versions of one project, the one signed later holds, also when the earlier one
+arrives after it.
+
 PROJECT_KEY_CONTROL (``revoke``, ``reinstate``, ``shred``; target ``{reason}``) and LEGAL_HOLD (``place``, ``release``;
 target ``{plane, scope, reason}``) are operations of the whole plane (review finding SEC-04): their files go into the
 OPERATIONS project's directory, and the control plane's own methods verify, bind and record them (a project whose key is
@@ -72,11 +87,12 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import AsmhError, NotFound, PolicyDenied, Unavailable, ValidationError, listing, new_id, thaw
+from asmh.core.api import AsmhError, NotFound, PolicyDenied, Unavailable, ValidationError, listing, new_id, record_digest, thaw
 
 RECORD = "owner_operation"
 CONTROLLER = {"id": "asmh-control-plane", "kind": "service"}
@@ -84,6 +100,8 @@ REFUSAL_FILE = "refused.txt"
 STATUS_FILE = "status.txt"
 QUESTIONS_FILE = "questions.json"            # not an operation: read by the signing round
 log = logging.getLogger("asmh.owner_operations")
+CANDIDATES = ("2", "3", "4", "5")            # K5 nversion-selection
+_COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 
 
 def _claims(envelope: Any) -> dict[str, Any]:
@@ -122,7 +140,12 @@ class OwnerOperations:
             ("QA_REPLACEMENT", "approve"): self._approve_replacement,
             ("PROTECTED_TEST", "accept"): self._accept_test,
             ("RISK_ASSESSMENT", "record"): self._assess_risks,
-            ("RISK_ASSESSMENT", "accept"): self._accept_risk}
+            ("RISK_ASSESSMENT", "accept"): self._accept_risk,
+            ("RESEARCH_ROUTE", "expert"): lambda pid, target, grant: self._route(pid, target, grant, withdraw=False),
+            ("RESEARCH_ROUTE", "automated"): lambda pid, target, grant: self._route(pid, target, grant, withdraw=True),
+            ("DATASET", "declare"): self._declare_dataset,
+            ("NVERSION", "approve"): self._approve_versions,
+            ("NVERSION", "withdraw"): self._withdraw_versions}
 
     # ------------------------------------------------------------------------------------------------ the files
     def step(self, project_id: str) -> list[str]:
@@ -414,6 +437,80 @@ class OwnerOperations:
                                                                owner=self._owner(project_id, grant), reason=target["reason"])
         return {"risk": target["risk"], "approval": done["acceptance"]["approval_ref"]}
 
+    def _route(self, project_id: str, target: dict, grant: dict, *, withdraw: bool) -> dict:
+        _exactly(target, "research_task", "reason")
+        research, task, owner = self.cp.research, target["research_task"], self._owner(project_id, grant)
+        if research is None:
+            raise PolicyDenied("this plane does no research: there is no route to choose")
+        self._not_overtaken(project_id, "RESEARCH_ROUTE", "research_task", task, grant)
+        now = record_digest(research.control(project_id, task))             # after a crash before its record the same choice is made again
+        research.choose_expert_route(project_id=project_id, task_id=task, principal=owner, why=target["reason"], withdraw=withdraw,
+                                     idempotency_key=f"{grant['authorization']}:{now}")
+        return {"research_task": task, "route": "automated" if withdraw else "expert", "signed_at": grant["granted_at"]}
+
+    def _declare_dataset(self, project_id: str, target: dict, grant: dict) -> dict:
+        _exactly(target, "dataset", "reason")
+        names = {"name", "table", "made_by", "derived_from", "fields", "source_commit"}
+        try:
+            d = json.loads(target["dataset"], parse_constant=_no_constant, object_pairs_hook=_no_name_twice)
+        except (ValueError, RecursionError) as e:
+            raise ValidationError(f"not a statement of a data set: {e}") from None
+        if not isinstance(d, dict) or set(d) != names or not isinstance(d["derived_from"], list) \
+                or not all(isinstance(v, str) for v in (d["name"], d["made_by"], d["source_commit"], *d["derived_from"])):
+            raise ValidationError(f"not a statement of a data set: it names exactly {', '.join(sorted(names))}")
+        if not _COMMIT.fullmatch(d["source_commit"]):
+            raise ValidationError("source_commit is the full id of the commit the statement was made about")
+        self._not_overtaken(project_id, "DATASET", "dataset", d["name"], grant)
+        book = getattr(self.cp.release_paths.get(project_id), "datasets", None)
+        if book is None:
+            raise Unavailable("the project has no release path on this plane yet: nothing keeps its data sets")
+        return {"dataset": d["name"], "record": book.declare(project_id, actor=self._owner(project_id, grant), **d), "signed_at": grant["granted_at"]}
+
+    def _approve_versions(self, project_id: str, target: dict, grant: dict) -> dict:
+        _exactly(target, "candidates", "reason")
+        if target["candidates"] not in CANDIDATES:
+            raise ValidationError(f"candidates is one of {', '.join(CANDIDATES)}")
+        if self.cp.engine.enabled_phase < 5:
+            raise PolicyDenied("several versions of a critical part are phase 5 work and this plane does not enable it (FR-TG-11)")
+        self._not_overtaken(project_id, "NVERSION", "versions_of", project_id, grant)
+        return {"versions_of": project_id, "candidates": int(target["candidates"]), "signed_at": grant["granted_at"]}
+
+    def _withdraw_versions(self, project_id: str, target: dict, grant: dict) -> dict:
+        _exactly(target, "reason")
+        self._not_overtaken(project_id, "NVERSION", "versions_of", project_id, grant)
+        return {"versions_of": project_id, "candidates": 0, "signed_at": grant["granted_at"]}
+
+    def nversion_approved(self, project_id: str, candidates: int = 2) -> bool:
+        """K5 `activation.approved_by_policy`: whether the owner's newest decision allows this project so many versions of a critical part.
+        The record only says which file it was: the file is verified again, by the register and the owners as they are now."""
+        from asmh.policy.api import operation_claims, owner_operation_authorizer
+        with self.cp.store.read() as u:
+            files = [thaw(p.data["envelope"]) for p in u.projections.list(f"record:{RECORD}")
+                     if p.data.get("project_id") == project_id and p.data.get("capability") == "NVERSION"]
+        if not files:
+            return False
+        try:
+            signed = {i: datetime.fromisoformat(str(operation_claims(f)["granted_at"]).replace("Z", "+00:00")) for i, f in enumerate(files)}
+            last = max(signed, key=lambda i: (signed[i], _claims(files[i])["operation"] == "withdraw"))
+            claim, trust = _claims(files[last]), self.trust_of()
+            if claim["operation"] != "approve" or trust is None:
+                return False
+            grant = owner_operation_authorizer(trust, clock=lambda: signed[last])(
+                files[last], {k: claim[k] for k in ("capability", "operation", "target")} | {"project": project_id})
+            self._owner(project_id, grant)
+            return type(candidates) is int and 2 <= candidates <= int(claim["target"]["candidates"])
+        except (AsmhError, KeyError, TypeError, ValueError):
+            return False
+
+    def _not_overtaken(self, project_id: str, capability: str, name: str, subject: str, grant: dict) -> None:
+        """A file about something is refused once one that was signed later was applied to it."""
+        with self.cp.store.read() as u:
+            later = [p.entity_id for p in u.projections.list(f"record:{RECORD}") if p.data.get("project_id") == project_id
+                     and p.data.get("capability") == capability and p.data["result"].get(name) == subject
+                     and p.data["result"]["signed_at"] > grant["granted_at"]]
+        if later:
+            raise PolicyDenied(f"a decision about {subject} that was signed later is in force ({later[-1]}): sign a new one")
+
     def _owner(self, project_id: str, grant: dict) -> dict[str, str]:
         self.cp.require_project_owner(project_id, grant["decided_by"], "owner operation")
         return {"id": grant["decided_by"], "kind": "human"}
@@ -477,6 +574,12 @@ class OwnerOperations:
 def _exactly(target: Mapping[str, Any], *names: str) -> None:
     if set(target) != set(names) or not all(isinstance(v, str) and v.strip() for v in target.values()):
         raise ValidationError(f"this operation names exactly {', '.join(names)}")
+
+
+def _no_name_twice(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    if len(out := dict(pairs)) != len(pairs):
+        raise ValueError("a name stands in it twice")
+    return out
 
 
 def _no_constant(name: str) -> None:

@@ -24,6 +24,7 @@ import json
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
+from asmh.context.optional_strategies import dual_memory_bundle
 from asmh.context.repository_files import MARK as REPOSITORY_FILE
 from asmh.context.strategy import CHARS_PER_TOKEN, ContextGuard, Message, compact, handoff_summary
 from asmh.core.interfaces import record_digest
@@ -186,6 +187,8 @@ class RunContext:
         self.replaced: dict[str, Any] = {}       # {"from", "message"}: applied to every request from now on
         self._prefix = ""                        # digest of the messages it stands for
         self.archives = 0
+        self.dual = (strategy.get("optional") or {}).get("dual_memory")          # FR-CX-04 (asmh.context.optional_strategies), or None
+        self._remembered = 0                     # the length of the session the last dual memory was made of
 
     # ------------------------------------------------------------------------------------------- what the provider said
     def answered(self, call: Mapping[str, Any]) -> None:
@@ -224,7 +227,24 @@ class RunContext:
         stage = self.guard.observe(provider_prompt_tokens=self.tokens, local_estimate_tokens=estimate, overflow_error=self._forced)
         if stage is not None:
             self._compact(messages, history, stage)
+        elif self.dual and len(messages) > self._remembered and (parts := dual_memory_bundle(messages, **self.dual)):
+            self._remember(messages, parts["summary_to"])
         return self.replaced
+
+    def _remember(self, messages: Sequence[Mapping[str, Any]], summary_to: int) -> None:
+        """Dual memory (LLD C12.4): the task, a summary of the whole history before the last turns, and those turns word for word."""
+        self._remembered = len(messages)
+        touched = tuple(sorted({a for m in history_of(messages) for a in m.touched}))
+        rel = f"{ARCHIVE_DIR}/{self.archives + 1}.jsonl"
+        shown = [m for m in history_of(messages[:summary_to]) if m.verbatim]
+        kept = [*shown, Message("system", handoff_of(messages[:summary_to], self.criteria)), *history_of(messages[summary_to:], task_first=False)]
+        if refused := refusals_of(messages[:summary_to]):
+            kept.append(Message("system", "\n- ".join([_REFUSALS, *refused]) + "]"))
+        kept.append(Message("system", f"{_ARCHIVED}{self.files_prefix}{rel}; files changed so far: {', '.join(touched) or 'none'}]"))
+        message = self._message(messages[0], kept)
+        if (after := _tokens([message])) < (before := self._estimate(messages, self.replaced.get("from", 0))):
+            self._replace(messages, kept, message, touched, rel, {"strategy": "dual_memory", "stage": 0, "full": False, "source": "turns",
+                                                                  "before_tokens": before, "after_tokens_estimate": after})
 
     def _estimate(self, messages: Sequence[Mapping[str, Any]], n: int) -> int:
         return _tokens([*([self.replaced["message"]] if n else []), *messages[n:]])
@@ -253,13 +273,17 @@ class RunContext:
         if after >= self._estimate(messages, self.replaced.get("from", 0)):
             self._can_shorten = not full
             return
+        self._replace(messages, kept, message, touched, rel, {"strategy": self.name, "stage": stage, "full": full, "source": source,
+                                                              "before_tokens": before, "after_tokens_estimate": after})
+
+    def _replace(self, messages: Sequence[Mapping[str, Any]], kept: list[Message], message: dict[str, Any], touched: Sequence[str], rel: str,
+                 record: Mapping[str, Any]) -> None:
         self._archive(messages, touched, rel)
         self.kept, self.replaced, self._prefix = kept, {"from": len(messages), "message": message}, _digest(messages)
         self.tokens = None                                 # the old count says nothing about the new context
-        if after < self.guard.thresholds[0] * self.guard.window_tokens:
+        if record["after_tokens_estimate"] < self.guard.thresholds[0] * self.guard.window_tokens:
             self.guard.reset()
-        self.on_compaction({"strategy": self.name, "stage": stage, "full": full, "source": source, "before_tokens": before,
-                            "after_tokens_estimate": after, "archive": archive, "touched": list(touched), "messages": len(messages)})
+        self.on_compaction({**record, "archive": self.files_prefix + rel, "touched": list(touched), "messages": len(messages)})
 
     def _archive(self, messages: Sequence[Mapping[str, Any]], touched: Sequence[str], rel: str) -> None:
         """The whole uncompacted history of the session, one entry a line, and at its end the files the run changed."""

@@ -121,7 +121,7 @@ class Joined(Run):
         with self.store.transaction() as u:
             self.engine._write_entity(u, Command("task", tid, "", 0, SVC, "", W.PROJECT), "task", tid, "SUCCEEDED",
                                       k5_entity("task", thaw(p.data), "SUCCEEDED"), p.version, causation_id=None, note="fixture")
-            u.projections.put(projection("run", new_id("run"), "SUCCEEDED", 1, {"project_id": W.PROJECT, "task_id": tid}), expected_version=0)
+            u.projections.put(projection("execution_run", new_id("run"), "SUCCEEDED", 1, {"project_id": W.PROJECT, "task_id": tid}), expected_version=0)
         self.engine.put_record("merge_request", new_id("art"), {"task": tid, "intent": intent, "status": "MERGED"}, project_id=W.PROJECT,
                                actor=SVC, idempotency_key=intent)
         made = self.product.composition

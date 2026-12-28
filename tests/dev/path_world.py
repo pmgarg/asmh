@@ -12,7 +12,7 @@ import json
 import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 from asmh.core.api import AsmhError, InMemoryStateStore, new_id, record_digest, thaw
 from asmh.evals.reviewers import ReviewerRegister, ReviewerTrust, ssh_register_entry, ssh_sign
@@ -29,6 +29,7 @@ from asmh.security.signer_deploy import LocalZone
 from asmh.thread.api import ArtifactStore, EvidenceProducer, EvidenceStore
 from tests.dev import release_world as W
 from tests.dev import test_integration_flow as IF
+from tests.dev import test_p5_parallel_composed as TPC
 from tests.dev.release_run import DEPENDENCIES
 
 VERIFIER = "asmh-verification-controller"
@@ -66,7 +67,7 @@ def discovery(p: Any, _t: Any) -> list:
 
 def elicitation(p: Any, t: Any) -> list:
     """The phase 2 trial's requirements, and one quality target (without a target the QUALITY gate of a release has nothing to decide)."""
-    out = IF._trial_elicitation(p, t)
+    out = TPC._elicitation(p, t)
     small = {"title": "Small source files", "statement": "The service stays small: no source file grows beyond 400 lines.", "kind": "NON_FUNCTIONAL",
              "priority": "MANDATORY", "quality_characteristic": "maintainability", "target": "max module lines <= 400 count",
              "acceptance_criteria": [IF._gwt("the packaged service is ready", "a client sends GET /health", 'the response is HTTP 200 with JSON body {"status": "UP"}')],
@@ -107,7 +108,60 @@ def decide(p: Any, checks: list[dict]) -> str:
     return out.entity_id
 
 
-SCRIPT = {**IF.TRIAL_SCRIPT, "DISCOVERY": discovery, "ELICITATION": elicitation, "DESIGN": design}
+CONTACT = "security@example.test"
+
+
+SECURITY = {"SECURITY.md": f"# Security\n\nReport a vulnerability to {CONTACT}. You get an answer within three working days.\n"}
+
+
+class Agents(TPC.BuildsOnMergedWork):
+    """The scripted agents. A builder clones the product's main branch, writes its files, commits and asks for the merge. `building`: for every
+    build task, who else was at work when it began."""
+    building: list[tuple[str, str, list[str]]] = []
+
+    def __init__(self, p: Any, *a: Any, **kw: Any):
+        super().__init__(p, *a, **kw)
+        # what a clone of its own per task isolates; the runtime's own answer (container_isolation) needs Pi containers
+        p.cp.worker_isolation = lambda _view, t: {"worktree": str(p.work / t.entity_id), "network": "none", "database": t.entity_id}
+
+    def launch_all(self, pid: str) -> Any:
+        for a in self.p.listing("approval"):             # STAND-IN: the owner's answer to the open question of the example research plan
+            if a.state == "REQUESTED" and a.data["kind"] == "RISK_ACCEPTANCE":
+                self.p.grant(a.entity_id, OWNER)
+        return super().launch_all(pid)
+
+
+def write(p: Any, t: Any, files: Mapping[str, str], says: str) -> list:
+    """STAND-IN for a building agent: these files on the task's branch, pushed, with the request to merge them."""
+    ws, branch = p.work / t.entity_id, f"task/{t.entity_id}"
+    W.git(p.work, "clone", "-q", str(p.product_repo), str(ws))
+    W.git(ws, "checkout", "-q", "-B", branch, "origin/main")
+    for name, text in files.items():
+        (ws / name).parent.mkdir(parents=True, exist_ok=True)
+        (ws / name).write_text(text)
+    W.git(ws, "add", "-A")
+    W.git(ws, "-c", "user.name=b", "-c", "user.email=b@x", "commit", "-q", "-m", says)
+    W.git(ws, "push", "-q", "origin", branch)
+    sha = W.git(ws, "rev-parse", "HEAD")
+    p.repos[t.data["current_run_id"]] = ws
+    return [("merge.request", "task", {"source_branch": branch, "target_branch": "main", "commit": sha}),
+            ("result", None, {"commit": sha, "claims": [f"{c}: built" for c in thaw(t.data["acceptance_criteria_refs"])[:1]]})]
+
+
+def build(p: Any, t: Any) -> list:
+    """The whole installable product first, then its port setting and its health answer by two builders beside each other (S5.1.1)."""
+    part = next(k for k, v in TPC._parts(p).items() if v == sorted(thaw(t.data["acceptance_criteria_refs"])))
+    Agents.building.append((part, t.entity_id, sorted(x.entity_id for x in p.tasks("IMPLEMENTATION") if x.state in ("LEASED", "RUNNING"))))
+    return write(p, t, {**TPC.FIRST, **SECURITY} if part == "first" else TPC.GOOD[part], f"build {part}")
+
+
+SCRIPT = {**IF.TRIAL_SCRIPT, "DISCOVERY": discovery, "ELICITATION": elicitation, "DESIGN": design, "PLANNING": TPC._planning, "IMPLEMENTATION": build}
+
+
+def bound(manifest: dict[str, Any]) -> dict[str, Any]:
+    """The phase 2 trial's runtime manifest, which also says at which address its operation is: the attack and the drills ask for it."""
+    manifest["interfaces"]["api"] = [{"name": "add", "kind": "calculate", "http": {"method": "GET", "path": "/add?a=2&b=3"}}]
+    return manifest
 
 
 class PathWorld:
@@ -133,11 +187,17 @@ class PathWorld:
     # ------------------------------------------------------------------------------------------------ until the merged product
     def product(self, **more: Any) -> Any:
         """The request, taken by the scripted agents to the merged and verified product."""
-        more = {"script": SCRIPT, "rounds": 400, "plane_kw": {"enabled_phase": 6},
+        Agents.building = []
+        more = {"script": SCRIPT, "rounds": 400, "conductor_opts": TPC.WAIT, "plane_kw": {"enabled_phase": 6},
                 "extra_workers": lambda p: {"phase2": p.plane.workers()["phase2"]}, **more}      # as every plane runs it: the rules measured on a merge tree
-        self.p, self.record, self.operator, self.agents = IF.trial(
-            InMemoryStateStore(), evidence=self.evidence, work=self.at / "work", merges=True, policy_registry=self.policy_registry,
-            project_id=self.pid, clock=self.clock, **more)
+        plain, IF.ScriptedAgents = (IF.ScriptedAgents, IF.trial_manifest), Agents
+        IF.trial_manifest = lambda criteria: bound(plain[1](criteria))
+        try:
+            self.p, self.record, self.operator, self.agents = IF.trial(
+                InMemoryStateStore(), evidence=self.evidence, work=self.at / "work", merges=True, policy_registry=self.policy_registry,
+                project_id=self.pid, clock=self.clock, **more)
+        finally:
+            IF.ScriptedAgents, IF.trial_manifest = plain
         return self.record
 
     # ------------------------------------------------------------------------------------------------ the release path
@@ -183,6 +243,14 @@ class PathWorld:
         register.assess(scope="the product and its deployment", requirements=digest, outcome="NO_RISK_IDENTIFIED", owner=OWNER, actor=OWNER,
                         review_date=(self.clock.dt() + timedelta(days=90)).strftime("%Y-%m-%dT%H:%M:%SZ"))
 
+    def declared(self) -> str | None:
+        """STAND-IN: what the owner of the product would write about its operation; the question goes to the owner like any other."""
+        return self.p.cp.operations.declare(self.pid, {
+            "services": [{"name": "calculator", "objective": 0.99, "window_days": 28}], "dependencies": [],
+            "drills": {"interval_days": 90, "rto_s": 120, "rpo_s": 60},
+            "disclosure": {"contact": CONTACT, "policy": "An answer within three working days."},
+            "runbook": {"calculator": {"seen_by": "the health question fails", "steps": ["look at the incident", "roll the release back"]}}})
+
     def answers_for(self, items: dict[str, str]) -> None:
         """STAND-IN, by name: a PASS for gate items nobody produces yet ({item: gate}), so that the steps behind them can be run at all. The path test
         reports each as a missing part, and a run with one counts for nothing."""
@@ -197,7 +265,7 @@ class PathWorld:
             kind, subject = a["kind"], a.get("subject") or {}
             if kind == "REVIEW" and subject.get("type") == "judged_review":
                 IF.TrialSourceReviewer(self.p, self.operator).decide(a)
-            elif kind in ("STAGING_DEPLOY", "RELEASE"):
+            elif kind in ("STAGING_DEPLOY", "RELEASE") or (kind == "ESCALATION" and "operating targets of the product" in str(a.get("scope"))):
                 self.p.cp.approvals.grant(a["id"], dict(OWNER), a["binds_digest"])
             else:
                 continue

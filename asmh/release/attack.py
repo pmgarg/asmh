@@ -7,6 +7,7 @@ report that is not there. What it does not see: pages behind a sign-in, and faul
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any, Mapping
 from urllib.parse import quote
@@ -18,6 +19,7 @@ from asmh.release.model import STAGING
 from asmh.release.operations import asked_for, sitemap, sitemap_path
 from asmh.release.targets import ContainerTarget, DeployFailed, Revision
 
+WARNED = 2                                     # ZAP's exit code: the plan ran to its end, with warnings
 HIGH, NOT_ONE = "3", "0"                       # ZAP's risk "high", and its confidence "false positive"
 MINUTES = 5
 DOM_XSS = 40026                                # needs a browser for every page; ZAP ends without a report where it cannot start one
@@ -49,8 +51,11 @@ def _attacked(target: ContainerTarget, release_id: str, runtime: Mapping[str, An
     (at / "plan.yaml").write_text(json.dumps(_plan(host, wanted)))                                     # JSON is YAML
     r = target.beside(STAGING, scanners.ZAP, ["zap.sh", "-Xmx1g", "-cmd", "-silent", "-autorun", "/zap/wrk/plan.yaml"], work=at, to="/zap/wrk",
                       timeout=60 * (MINUTES + 4))
-    if r.returncode or not (at / "report.json").is_file():
-        raise Unavailable(f"the attack ended without a report ({r.returncode}): {r.stdout.decode(errors='replace')[-300:]}")
+    said = r.stdout.decode(errors="replace")
+    if r.returncode not in (0, WARNED) or not (at / "report.json").is_file():
+        raise Unavailable(f"the attack ended without a report ({r.returncode}): {said[-300:]}")
+    if r.returncode == WARNED and (left := unexplained(said, host)):
+        out.open.append(f"the attack did not do all of its plan: {'; '.join(left)[:400]}")
     report = documents.read(at / "report.json", "the report of the attack", refuse=Unavailable)
     alerts = [a for s in report.get("site") or [] if s.get("@name") == host for a in s.get("alerts") or []]
     if not any(s.get("@name") == host for s in report.get("site") or []):
@@ -63,6 +68,14 @@ def _attacked(target: ContainerTarget, release_id: str, runtime: Mapping[str, An
             out.noted.append(f"attack: {where}")
     if target.restarts(STAGING, release_id):
         out.open.append("the product went down under the attack")
+
+
+def unexplained(said: str, host: str) -> list[str]:
+    """What the tool warned of, without the one warning that is no gap: a service that has no page at `/`. The spider starts there and says so;
+    the operations of the product were asked for by their own addresses."""
+    warned = [x.strip() for x in said.partition("Automation plan warnings:")[2].splitlines() if x.strip()]
+    no_page = re.compile(r"Job spider error accessing URL " + re.escape(host) + r"/? status code returned : 40[45] expected 200")
+    return [x for x in warned if not no_page.fullmatch(x)] or ([] if warned else ["it warned and did not say of what"])
 
 
 def _plan(host: str, wanted: list[dict[str, Any]]) -> dict[str, Any]:

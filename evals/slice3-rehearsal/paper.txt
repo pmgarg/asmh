@@ -1,0 +1,11 @@
+Rehearsal text: scaling and squaring for the matrix exponential
+
+1 Method
+The matrix exponential is approximated by the diagonal Pade approximant of degree m in {3, 5, 7, 9, 13}, computed from even powers of A.
+The scaling parameter s is chosen from the norms of powers of A, not from the norm of A alone, so that a large off-diagonal entry causes no overscaling.
+The result is X = r_m(A / 2^s) squared s times.
+
+2 Results
+For A = [[1, 1e6], [0, -1]] the entry (1, 2) of exp(A) is 1175201.1936438014.
+For A = [[0, 1], [-1, 0]] the trace of exp(A) is 1.0806046117362795.
+Both are reproduced with a relative tolerance of 1e-12.

@@ -15,7 +15,7 @@ from datetime import datetime
 from typing import Any, Callable, Mapping
 
 from asmh.core.api import AsmhError, Command, Conflict, OutcomeUnknown, PreconditionFailed, ReadView, ValidationError, record_digest, thaw
-from asmh.release.api import (CONTROLLER, DatasetBook, DeploymentVerifier, HealthRule, HealthWatch, ReleaseFacts, ReleaseGateEvidence, ReleaseJudge,
+from asmh.release.api import (CONTROLLER, DatasetBook, DeploymentVerifier, DrillCopy, HealthRule, HealthWatch, ReleaseFacts, ReleaseGateEvidence, ReleaseJudge,
                               ReleasePipeline, StagingChecks, StagingController, deployed_to_staging, gate_suites, level5_records, level5_suites, release_adapters, release_guards,
                               staging_environment)
 from asmh.sched.release_gates import ReleaseGates
@@ -27,7 +27,9 @@ ENDED_BADLY = ("ROLLED_BACK", "FAILED")
 LIVE = ("DRAFT", "CANDIDATE", "PRE_STAGING_CHECKS", "STAGING_AUTHORIZED", "DEPLOYING_STAGING", "STAGING_VERIFYING", "STAGING_VERIFIED",
         "READY_FOR_PRODUCTION_APPROVAL", "PRODUCTION_APPROVED", "CANARY", "PROMOTING", "ROLLING_BACK")
 BEFORE_STAGING = ("DRAFT", "CANDIDATE", "PRE_STAGING_CHECKS")
+LATE = ("STAGING_VERIFIED", "READY_FOR_PRODUCTION_APPROVAL", "PRODUCTION_APPROVED")
 APPROVAL_S = 7 * 86400
+DRILLS, DRILL_TRIES = "asmh-operations-drills", 3
 
 
 class Deployer:
@@ -94,7 +96,8 @@ class ReleasePath:
             **release_guards(verifier=self.verifier, evidence_of=self._evidence, current_of=gates.current, rule=rule, clock=clock),
             **product_guards(lambda pid: cp.products[pid].service(pid), self._product_inputs)}, verifier=self.verifier)
         machine.level5 = self._level5
-        self.store = store
+        self.store, self.producer = store, producer
+        self.copy = lambda: DrillCopy(project_id, manifest=self._manifest_of, file=build.file)
 
     @staticmethod
     def _looks() -> dict[str, Any]:
@@ -165,8 +168,32 @@ class ReleasePath:
             state = self.pipeline.run(rid)
             if state == "PRE_STAGING_CHECKS":
                 self._ask_staging(rid)
+            elif state in LATE and (drilled := self._drill(rid)):
+                out.append({"action": "DRILLS", "release": rid, "outcomes": drilled})
             out.append({"action": "RELEASE", "release": rid, "state": state, "waiting": self.pipeline.waiting(rid)})
         return out + [{"action": "PROJECT", "transition": t} for t in self._project()]
+
+    def _manifest_of(self, release_id: str) -> Mapping[str, Any]:
+        with self.cp.store.read() as u:
+            return self.gates._manifest(ReadView(u), release_id)
+
+    def _drill(self, release_id: str) -> dict[str, str]:
+        """S6.2.2: the drills that the owner's operations declaration asks of a release, on an isolated copy, once it is on staging: OPS-3 and
+        the promotion rest on them. Once per release and declaration; one that broke off is tried again, `DRILL_TRIES` times in all."""
+        ops = self.cp.operations
+        with self.cp.store.read() as u:
+            declared = None if ops is None else ops.resilience.in_force(ReadView(u), self.project_id)
+        if declared is None:
+            return {}
+        files, tries = sorted(a["digest"] for a in self._manifest_of(release_id)["artifacts"]), {}
+        for r in self.store.all_evidence():
+            if r["test_suite"]["suite_id"] == DRILLS and r["test_suite"]["digest"] == declared["digest"] and sorted(r["subject"]["artifact_digests"]) == files:
+                tries.setdefault(r["obligation_id"], []).append((r["created_at"], r["id"], r["result"]["outcome"]))
+        if tries and all(max(t)[2] != "ERROR" or len(t) >= DRILL_TRIES for t in tries.values()):
+            return {}
+        done = ops.run_drills(self.project_id, release_id, self.copy(), sign=lambda r: self.store.append_evidence(self.producer.produce(r)),
+                              bundle=lambda: self.judge.policy_bundle, version="1")
+        return {k: v[0] for k, v in done.items()}
 
     def _compose(self, out: list[dict[str, Any]]) -> str | None:
         """A release of what is merged and was never tried, while the project is releasing or operating."""

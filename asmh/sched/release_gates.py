@@ -96,9 +96,9 @@ class ReleaseGates:
         parts: tuple[Callable[[], dict[tuple[str, str], Answer]], ...] = (
             lambda: {("REQUIREMENTS", "REQ-1"): self._requirements(view, release_id, man)}, lambda: self._merged(view, pid, man),
             lambda: self._verified(view, pid, man), lambda: {("FUNCTIONALITY", "FUN-2"): self._reviewed(view, pid, man)},
-            lambda: self._product(view, pid, man))
+            lambda: self._product(view, pid, man), lambda: {("OPERATIONS", "OPS-3"): self._monitored(view, pid, release_id)})
         names = ((("REQUIREMENTS", "REQ-1"),), CARRIED, tuple(VERIFIED),
-                 (("FUNCTIONALITY", "FUN-2"),), (("FUNCTIONALITY", "APV-1"), ("FUNCTIONALITY", "APV-2"), ("OPERATIONS", "APV-3")))
+                 (("FUNCTIONALITY", "FUN-2"),), (("FUNCTIONALITY", "APV-1"), ("FUNCTIONALITY", "APV-2"), ("OPERATIONS", "APV-3")), (("OPERATIONS", "OPS-3"),))
         out: dict[tuple[str, str], Answer] = {}
         for part, items in zip(parts, names):
             try:
@@ -106,6 +106,11 @@ class ReleaseGates:
             except AsmhError as e:                              # what cannot be read is no answer, and says so
                 out |= dict.fromkeys(items, Answer(None, f"cannot be read: {e.detail}"[:600]))
         return out
+
+    def _monitored(self, view: Any, pid: str, release_id: str) -> Answer:
+        if self.cp.operations is None:
+            return Answer(None, "no operations component is composed: nobody watches the product")
+        return Answer(*self.cp.operations.monitoring_answer(view, pid, release_id))
 
     def _requirements(self, view: Any, release_id: str, man: Mapping[str, Any]) -> Answer:
         bad = self.cp.release_machine.requirement_problems(view, release_id)

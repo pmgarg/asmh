@@ -204,6 +204,19 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
         --target requirement=req_... --target version=1 --target change=@change.json --target reason=TEXT --ref REF --credential-file PATH --out FILE
         the next version of an approved requirement; change.json holds only the fields that change ({"statement": "..."}). Another
         person with the owner role reviews and approves it, never you; --operation withdraw --target requirement=req_... --target reason=TEXT drops it before that
+  reviewer_cli.py owner-operation --capability RESEARCH_ROUTE --operation expert|automated --project prj_...
+        --target research_task=tsk_... --target reason=TEXT --ref REF --credential-file PATH --out FILE
+        a level 2 or 3 research goes to an expert, whose review then decides it, or back to the automated route (task ids: "depths" in the
+        research packet)
+  reviewer_cli.py owner-operation --capability NVERSION --operation approve|withdraw --project prj_...
+        --target candidates=2 --target reason=TEXT --ref REF --credential-file PATH --out FILE
+        the critical parts of the project may be built in up to so many versions (2 to 5), of which the best is taken: it costs as many
+        times as much. withdraw names only the reason
+  reviewer_cli.py owner-operation --capability DATASET --operation declare --project prj_...
+        --target dataset=@dataset.json --target reason=TEXT --ref REF --credential-file PATH --out FILE
+        what one data set of the product holds: {"name": "...", "table": "..." or null, "made_by": "", "derived_from": [], "source_commit":
+        "...", "fields": {"id": {"personal": false}, "email": {"personal": true, "classification": "PERSONAL" or "SENSITIVE",
+        "minimisation": "why no less would do", "retention_days": 365, "deletion_test": "the obligation that shows its deletion"}}}
   reviewer_cli.py owner-operation --capability LEGAL_HOLD --operation place|release --project prj_... --status status.txt
         --target scope=project|class:SPEC|art_... --target reason=TEXT --ref REF --credential-file PATH --out FILE
   reviewer_cli.py owner-operation --capability PROJECT_KEY_CONTROL --operation revoke|reinstate|shred --project prj_...
@@ -913,7 +926,7 @@ def owner_operation_predicate(args, now) -> dict:
     import uuid
     from datetime import timedelta
 
-    from asmh.policy.api import (ATTESTATIONS, KEY_RECOVERY, LEGAL_HOLD, OWNER_OPERATIONS, PLANE_OPERATIONS, PROJECT_KEY_CONTROL,
+    from asmh.policy.api import (ATTESTATIONS, DATASET, KEY_RECOVERY, LEGAL_HOLD, OWNER_OPERATIONS, PLANE_OPERATIONS, PROJECT_KEY_CONTROL,
                                  REQUIREMENT_CHANGE, RISK_ASSESSMENT)
     known = {**OWNER_OPERATIONS, **ATTESTATIONS}
     if args.operation not in known.get(args.capability, ()):
@@ -921,7 +934,7 @@ def owner_operation_predicate(args, now) -> dict:
     if not 0 < args.hours <= 24:
         raise ValidationError("--hours is above 0 and at most 24")
     target = dict(t.split("=", 1) for t in args.target if "=" in t)
-    for capability, name in ((REQUIREMENT_CHANGE, "change"), (RISK_ASSESSMENT, "assessment")):   # the file's content is what is signed
+    for capability, name in ((REQUIREMENT_CHANGE, "change"), (RISK_ASSESSMENT, "assessment"), (DATASET, "dataset")):   # the file's content is what is signed
         if args.capability == capability and target.get(name, "").startswith("@"):
             target[name] = json.dumps(json.loads(Path(target[name][1:]).read_text(encoding="utf-8")), ensure_ascii=False, sort_keys=True)
     if len(target) != len(args.target) or not target:

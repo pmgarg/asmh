@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
 from asmh.core.api import AsmhError, NotFound, PolicyDenied, ReadView, ValidationError, record_digest, thaw
+from asmh.knowledge.api import snapshot as stack_snapshot
 from asmh.policy.api import enforced_openapi
 from asmh.research import api as R
 from asmh.security.api import canonical_host, is_metadata_host
@@ -43,7 +44,8 @@ PACKET, REFUSED = "packet.json", "refused.txt"
 ACTOR = {"id": "asmh-research-controller", "kind": "service"}
 SOURCES_PATH = "/v1/projects/{projectId}/research/sources"
 BODY_KEYS = {"project_id", "decision", "replaces", "content", "decided_by", "decided_at"}
-OPTIONAL_KEYS = ("approved_stack", "experiment_budget", "requirement_tags")
+STACK_CATALOGUE = "stack_catalogue"            # S3.2.2, from phase 3, in the signed file only
+OPTIONAL_KEYS = ("approved_stack", "experiment_budget", "requirement_tags", STACK_CATALOGUE)
 TAGS = ("MAJOR", "NOVEL_ALGORITHM")
 ENTRY_KEYS = {"quality", "domains", "current_version", "version_pattern"}
 
@@ -81,6 +83,7 @@ def catalog_content(content: Any, *, left_out: list[str] | None = None) -> dict[
     approved (C09.1 rule 1); experiment_budget: the grant of one experiment (G03; without it no experiment is leased);
     requirement_tags: what only a person can say of a requirement, for the depth selector (C09.1): it needs a new algorithm (level
     3), or the decision research prepares for it is a major one (level 2). No agent's field is read for either.
+    stack_catalogue?: the organisation's catalogue of its approved stack (S3.2.2, FR-KN-02), an asmh-catalogue/1 document.
     `left_out`: for a decision already in force, read again after the list of shared hosts grew: such a host is left out and named
     here, and the rest of the decision stands. Without it (signing and applying) the whole decision is refused."""
     if not isinstance(content, Mapping) or set(content) - {"catalog", "extra_allow", *OPTIONAL_KEYS} \
@@ -120,6 +123,9 @@ def catalog_content(content: Any, *, left_out: list[str] | None = None) -> dict[
                                                 or any(x not in TAGS for x in t) for r, t in tags.items()):
             raise ValidationError(f"requirement_tags is {{requirement id: [{' or '.join(TAGS)}]}}")
         checked["requirement_tags"] = {r: sorted(set(t)) for r, t in sorted(tags.items())}
+    if STACK_CATALOGUE in content:
+        stack_snapshot(content[STACK_CATALOGUE])
+        checked[STACK_CATALOGUE] = thaw(content[STACK_CATALOGUE])
     return checked
 
 
@@ -302,7 +308,10 @@ class ResearchDecisions:
                 str(body["content"].get("task_id")), body["content"].get("level"))):
             _fresh(body["decided_at"], _now())
         if body["decision"] == CATALOG:
-            tagged = catalog_content(body["content"]).get("requirement_tags") or {}
+            content = catalog_content(body["content"])
+            if STACK_CATALOGUE in content and self.cp.engine.enabled_phase < 3:
+                raise PolicyDenied("the catalogue of the approved stack is phase 3 work and this plane does not enable it (S3.2.2)")
+            tagged = content.get("requirement_tags") or {}
             rid = catalog_id(project_id)
             with self.cp.store.read() as u:
                 prior = u.projections.get(f"record:{CATALOG_RECORD}", rid)

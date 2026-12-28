@@ -156,3 +156,15 @@ def test_every_declared_page_and_operation_is_asked_for():
                                           {"method": "POST", "path": "/n"}]
     assert A.asked_for(bound, {"pages": 4, "api": {"a": 1}}) == [{"method": "GET", "path": "/"}, {"method": "GET", "path": "/n/1"}]
     assert json.loads(json.dumps(A._plan("http://h:1", [{"method": "GET", "path": "/a b"}])))["jobs"][0]["requests"][0]["url"] == "http://h:1/a%20b"
+
+
+def test_a_service_without_a_page_at_its_root_is_attacked_all_the_same():
+    """SEC-1 (AT-FR-GT-01): the tool ends with a warning for it. Any other warning, or one it does not name, leaves the attack open."""
+    from asmh.release.attack import unexplained
+    host = "http://p:8080"
+    root = f"Job spider error accessing URL {host} status code returned : 404 expected 200"
+    text = "Job report finished\nAutomation plan warnings:\n\t"
+    assert unexplained(text + root + "\n", host) == []
+    for bad in (root + "\n\tJob activeScan stopped early", root.replace("404", "500"), root.replace("p:8080", "q:8080"), ""):
+        assert unexplained(text + bad, host), bad
+    assert unexplained("no word about it", host)

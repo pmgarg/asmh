@@ -156,6 +156,11 @@ def plan_problems(contract: Mapping[str, Any]) -> list[dict[str, str]]:
         ok = False
     if not ok:
         bad("*", "REPLAY_COMMAND_MISSING")
+    # the author does not choose which checks a build owes; the numbers themselves are owed to the replay in any case
+    owed = ["IMPORT", "ENTRY_POINTS", "SMOKE", *(["INSTALL"] if contract["architecture"].get("dependencies") else [])]
+    for check in owed:
+        if check not in contract["validation_plan"]["runtime_checks"]:
+            bad(check, "RUNTIME_CHECK_MISSING")
     said = Counter((u["type"], normalise_ws(u["statement"]).casefold()) for u in active(contract))
     for u in active(contract):
         if said[(u["type"], normalise_ws(u["statement"]).casefold())] > 1:
