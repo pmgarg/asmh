@@ -99,16 +99,16 @@ class Session:
 
 def run_product(snapshot: FrozenCandidate, manifest: Mapping, packaged: bool, replay: bool, *, engine: Any = None, judge: Callable | None = None,
                 services: Mapping[str, ServiceSpec] = MappingProxyType({}), image: str | None = None, browser_image: str | None = None,
-                dependencies: Callable | None = None) -> tuple:
-    """(observations, verdict, separation, artifact, log) of one fresh product sandbox."""
+                dependencies: Callable | None = None, names: Iterable[str] | None = None) -> tuple:
+    """(observations, verdict, separation, artifact, log) of one fresh product sandbox. ``names``: the words of the approved criteria."""
     kw: dict[str, Any] = {k: v for k, v in (("image", image), ("dependencies", dependencies), ("engine", engine)) if v is not None}
     with ProductSandbox(snapshot, manifest, services, packaged=packaged, browser_image=browser_image, **kw) as sb:
         if replay:
-            obs, sep = J.replay(manifest, sb.act), sb.separation()
+            obs, sep = J.replay(manifest, sb.act, names), sb.separation()
             if sandbox_isolated(sep, sb.session):
                 obs = {**obs, "journeys": [], "checks": []}           # ran elsewhere than it should: nothing was replayed
             return obs, {}, sep, sb.artifact, list(sb.log)
-        obs = J.validate(manifest, sb.act, judge)
+        obs = J.validate(manifest, sb.act, judge, names=names)
         v = J.derive_product_verdict(obs, manifest)
         sep = sb.separation()
         problems = sandbox_isolated(sep, sb.session) + screenshot_problems(sb.log, browser=bool(browser_image))
@@ -216,9 +216,19 @@ class ProductValidationService:
                 raise ValidationError("the verification controller's service runs a product from its repository, without dependency services and "
                                       "under its own image (fail closed)")
             return self.remote.run(self.repo, snapshot.commit, {**ma.record, "manifest": manifest}, ma.signed, packaged=packaged,
-                                   replay=replay is not None, judge=judge, browser=bool(self.browser_image))
+                                   replay=replay is not None, judge=judge, browser=bool(self.browser_image), names=self._names())
         return run_product(snapshot, manifest, packaged, replay is not None, services=self.services, image=self.image,
-                           browser_image=self.browser_image, dependencies=self.dependencies, engine=self.runs_on, judge=judge)
+                           browser_image=self.browser_image, dependencies=self.dependencies, engine=self.runs_on, judge=judge,
+                           names=self._names())
+
+    def _names(self) -> list[str] | None:
+        """The words of the project's approved criteria and requirements, from committed records; None without them (development)."""
+        if self.engine is None:
+            return None
+        from asmh.core.api import ReadView
+        from asmh.verify.product_loop import criteria_texts
+        with self.engine.store.read() as u:
+            return sorted(OR.words_of(thaw(criteria_texts(ReadView(u), self.project_id))))
 
     def _refuse_stage(self, stage: str) -> None:
         if stage not in STAGES:
