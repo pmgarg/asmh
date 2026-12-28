@@ -439,6 +439,18 @@ def test_the_procedure_of_a_revoked_key(here, capsys):
     assert zones.open_revocations(fresh) == [] and key in zones.revocations(fresh)["keys"]
 
 
+def test_a_qa_key_is_revoked_the_same_way(here, capsys):
+    """The controller's side: tests/dev/test_controller_service.py, test_with_a_register_only_a_signed_manifest_runs. The broker does not wait for it."""
+    doc = here.doc()
+    register = here.path.with_name("qa-signers.json")
+    register.write_text(json.dumps({"entries": [{"key_id": "ssh-ed25519:qa", "identity": "quinn-qa"}]}))
+    here.path.write_text(json.dumps({**doc, "controller": {**doc["controller"], "qa_signers": str(register)}}))
+    assert S.main(["revoke", "--key-id", "ssh-ed25519:qa", "--reason", "lost"]) == 0
+    said = capsys.readouterr().out
+    assert "REVOKED ssh-ed25519:qa of quinn-qa" in said and "register of QA signers" in said and "for anybody" not in said
+    assert set(here.doc()["revocations"]["keys"]) == {"ssh-ed25519:qa"} and zones.open_revocations(here.doc()) == []
+
+
 def test_one_reservation_is_revoked_by_its_name(here, capsys):
     assert S.main(["revoke", "--reservation", "a b", "--reason", "x"]) == 1
     assert S.main(["revoke", "--reservation", "reservation:one", "--reason", "x"]) == 0

@@ -793,6 +793,9 @@ class ControllerService:
         """Whose signed review counts: the owners and the independent verifiers."""
         return tuple(S.register_now(self._now(), "controller", "reviewers")) or self.owners
 
+    def revoked_keys(self) -> frozenset[str]:
+        return frozenset(S.revocations(self._now())["keys"])
+
     def revoked_reservation(self, reservation: str) -> bool:
         return reservation in S.revocations(self._now())["reservations"]
 

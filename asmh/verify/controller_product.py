@@ -69,7 +69,8 @@ def signed_use(session: Any, record: Mapping, signed: Mapping | None) -> str | N
     if path is None:
         return None
     try:
-        register = QaSignerRegister.load(path)
+        register, gone = QaSignerRegister.load(path), session.service.revoked_keys()
+        register = QaSignerRegister([{**e, "status": "REVOKED"} if e["key_id"] in gone else e for e in register.entries])
     except (OSError, ValueError, AsmhError) as e:
         raise Unavailable(f"the QA signer register of the verification service cannot be read ({type(e).__name__})") from None
     problems = verify_attestation(signed or {}, register, fmt=PROJECT_FORMAT)

@@ -250,7 +250,7 @@ rights and keeps a container's limits, and then, as the runner's user, what a pr
   sudo python3 /opt/asmh-zones/src/tools/setup_zones.py check
   ```
 * **Also needed for a protected trial:** one passed run of the workflow `kvm-role-sandbox` for exactly that commit (no spend).
-* **Revoke** a key of yours or of a verifier, or your approval of one trial. Do step 1 at once, before anything else. When you cannot reach this
+* **Revoke** a key of yours, of a verifier or of a QA person, or your approval of one trial. Do step 1 at once, before anything else. When you cannot reach this
   computer, cancel the run on GitHub first, and do step 1 as soon as you can.
 
   1. On this computer. It works at any time, also while a trial runs, and needs no fetch, no install and no restart:
@@ -262,9 +262,10 @@ rights and keeps a container's limits, and then, as the runner's user, what a pr
 
      For one trial only: `--reservation RESERVATION` in place of `--key-id KEY`, and nothing else is to be done. The command must say `REVOKED`. The
      broker reads this before every call: it ends the trial's session and sends nothing more; a call that is already under way still ends and is
-     counted. `KEY` is the key's id as `install` showed it; a wrong one is refused and the right ones are shown.
+     counted. The controller reads it at every use: it takes no signature of that key any more and ends the session of a trial that you approved with
+     it. `KEY` is the key's id as `install` showed it; a wrong one is refused and the right ones are shown.
   2. Have the key marked `REVOKED` in `governance/reviewers/register.json`, by a pull request to the protected branch that you merge
-     (`tools/reviewer_cli.py revoke`). A new key is added in the same way.
+     (`tools/reviewer_cli.py revoke`); a QA key in the register of QA signers beside it. A new key is added in the same way.
   3. Install and start as in "For another commit" above, at the commit that is installed now or a newer one. Until this step the broker sends
      no call **for anybody**: the register installed here still names the revoked key as in use, and each refusal says so.
   4. What the revoked key had approved stays refused for good. Sign the protocol again with the new key, for a new reservation when the old

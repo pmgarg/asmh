@@ -398,14 +398,16 @@ def still_in_use(doc: dict) -> list[str]:
 
 
 def revoke(a: argparse.Namespace, do: Steps) -> None:
-    """CR-0098: the owner's word on this computer, in root's file, which the broker reads before every call. It only takes away, so it needs no
+    """CR-0098: the owner's word on this computer, in root's file, which the broker reads before every call and the controller at every use. It only takes away, so it needs no
     register and no commit; nothing here takes it back."""
     if do.dry:
         print(f"[dry-run] write into {ETC / 'zones.json'} that {a.key_id or a.reservation} is revoked: {a.reason}")
         return
     path = ETC / "zones.json"                                        # not `installed()`: it must work whatever the checkout is at
     doc = json.loads(path.read_text(encoding="utf-8"))
-    known = {e["key_id"]: e["identity"] for e in (*doc["broker"]["owners"], *(doc["controller"].get("reviewers") or ()))}
+    qa = Path(doc["controller"].get("qa_signers") or os.devnull)
+    signers = json.loads(qa.read_text(encoding="utf-8"))["entries"] if qa.is_file() else []
+    known = {e["key_id"]: e["identity"] for e in (*signers, *doc["broker"]["owners"], *(doc["controller"].get("reviewers") or ()))}
     if a.key_id and a.key_id not in known:
         raise Refused(f"no key {a.key_id!r} is installed here, so nothing was revoked. The keys: {', '.join(f'{k} ({who})' for k, who in known.items())}")
     if a.reservation and not RESERVATION.match(a.reservation):
@@ -415,10 +417,13 @@ def revoke(a: argparse.Namespace, do: Steps) -> None:
     said[what].setdefault(name, {"at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "reason": a.reason})
     do.write(path, json.dumps(doc, indent=1) + "\n")
     print(f"REVOKED {name}{f' of {known[name]}' if a.key_id else ''}: from now on the broker sends no call under it. A call that was already sent still ends and counts.")
-    if a.key_id:
+    if a.key_id in {e["key_id"] for e in signers}:
+        print("The controller takes no signature of this QA key from now on. Next: have the key marked REVOKED in the register of QA signers of the "
+              "governance branch, then fetch, install and start (tools/setup_zones.md, \"Revoke\").")
+    if a.key_id in {e["key_id"] for e in (*doc["broker"]["owners"], *(doc["controller"].get("reviewers") or ()))}:
         print("Next: have the key marked REVOKED in the reviewer register of the governance branch, then fetch, install and start "
               "(tools/setup_zones.md, \"Revoke\"). Until then the broker sends no call for anybody.")
-    elif a.reservation not in _reservations(Path(doc["broker"]["state"])):
+    if a.reservation and a.reservation not in _reservations(Path(doc["broker"]["state"])):
         print(f"NOTE: the broker's books do not know {a.reservation}: no trial has used it here. Look whether it is spelled right.")
 
 
