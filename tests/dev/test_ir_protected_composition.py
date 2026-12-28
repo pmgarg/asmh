@@ -598,6 +598,7 @@ def _owner_signs_tier_1(monkeypatch, F, folder):
         assert row is not None, "the owner is not asked to sign a test that only a person may accept"
         if cp.owner_operations is None:
             cp.owner_operations = OwnerOperations(cp, folder, trust_of=owner_register, clock=lambda: datetime.now(timezone.utc))
+            cp.directory.principals[SA.owner_key()[1].identity] = {"kind": "human", "roles": ["owner", "reviewer"]}    # as ApprovalReviewPort does
         inbox, now = cp.owner_operations.dir / project, datetime.now(timezone.utc)
         inbox.mkdir(parents=True, exist_ok=True)
         (inbox / f"{row['test']}.json").write_text(json.dumps(SA.signed_operation({
