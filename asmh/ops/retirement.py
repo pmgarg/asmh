@@ -114,14 +114,15 @@ class Retirement:
             "data_class": CLASS, "began_at": iso(self.clock.dt()), "had": {}, **(cur or {}), **new})
 
     # ------------------------------------------------------------------------------------------------------------ the owner's decision
-    def ask_end(self, project_id: str, reason: str, holds: Sequence[str], binds: Mapping[str, Any] | None) -> str:
-        """Ask the owner to end a project in operation. `binds`: the project's present binds, as P16 compares them."""
+    def ask_end(self, project_id: str, reason: str, target: RetirementTarget, binds: Mapping[str, Any] | None) -> str:
+        """Ask the owner to end a project in operation. The legal holds in the question are those the target finds, never the caller's word. `binds`: the project's present binds, as P16 compares them."""
         self.r.require_phase()
         state = self.r.read(lambda v: v.projection("project", project_id))
         if state is None or state.state != "OPERATIONS":
             raise PreconditionFailed(f"project {project_id} is not in OPERATIONS")
         if self.approvals is None or not binds:
             raise PreconditionFailed("an approval of the project's end needs the approval service and the project's binds (fail closed)")
+        holds = list(target.holds(project_id))
         text = (f"end project {project_id}: take away its credentials and infrastructure and delete its source, tests, traces, memory "
                 f"and customer data for good. Kept until their own periods end: its specification and audit trail. Legal holds: {_named(holds) or 'none'}. Reason given: {bounded(reason, 300)}")
         apr = self.approvals.request(project_id=project_id, kind="ESCALATION", subject=("project", project_id), binds=dict(binds),

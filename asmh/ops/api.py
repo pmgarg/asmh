@@ -138,9 +138,9 @@ class Operations:
         return {"incident.create": self.incidents.rollback_failed}
 
     # ---- S6.1.5, S6.1.2: the end of a project
-    def ask_end(self, project_id: str, reason: str, *, holds: Sequence[str], binds: Mapping[str, Any] | None) -> str:
-        """Ask the owner to end a project in operation, with its legal holds listed; the approval asked for."""
-        return self.retirement.ask_end(project_id, reason, holds, binds)
+    def ask_end(self, project_id: str, reason: str, *, target: RetirementTarget, binds: Mapping[str, Any] | None) -> str:
+        """Ask the owner to end a project in operation, with the legal holds that `target` finds listed; the approval asked for."""
+        return self.retirement.ask_end(project_id, reason, target, binds)
 
     def begin_retirement(self, project_id: str) -> None:
         """P16, once the owner said yes to exactly that question."""

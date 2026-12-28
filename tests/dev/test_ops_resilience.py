@@ -33,11 +33,11 @@ def _later_phase_machines_use_phase1_data(monkeypatch):
 class Copy:
     """STAND-IN for the isolated copy of the product: keeps markers, a backup and a clock that moves when it recovers."""
 
-    def __init__(self, w, *, restore_s=30, keeps=True, without=REFUSES, mends=True, loses=True,
+    def __init__(self, w, *, restore_s=30, keeps=True, without=REFUSES, mends=True, loses=True, cuts=True, there=True,
                  text="Report to security@example.test"):
         self.text = text
         self.w, self.restore_s, self.keeps, self.without, self.mends, self.loses = w, restore_s, keeps, without, mends, loses
-        self.stopped = 0
+        self.stopped, self.cuts, self.there = 0, cuts, there
 
     def start(self, release_id):
         self.data, self.saved, self.up, self.off = set(), set(), True, None
@@ -64,7 +64,10 @@ class Copy:
         self.data, self.up = set(self.saved) | (self.data if not self.loses else set()), True
 
     def cut(self, dependency):
-        self.off = dependency
+        self.off = dependency if self.cuts else None
+
+    def reaches(self, dependency):
+        return self.there and self.off != dependency
 
     def mend(self, dependency):
         self.off = None if self.mends else dependency
@@ -267,6 +270,14 @@ def test_a_drill_that_shows_no_recovery_fails(how, obligation):
     t = Copy(w, **how)
     out = _drill(w, rid, t)
     assert out[obligation][0] == "FAIL" and t.stopped == 4
+
+
+@pytest.mark.parametrize("target, seen", [({"cuts": False}, "could still be reached"), ({"there": False}, "could not be reached before")])
+def test_a_dependency_that_was_not_shown_to_be_cut_proves_nothing(w, target, seen):
+    ob = fault_obligation("db")
+    out = _drill(w, w.rid, Copy(w, without=WORKS, **target))
+    assert out[ob][0] == "FAIL" and seen in w.evidence.records[ob][-1]["result"]["details"]
+    assert any("db" in x for x in _why(w, w.rid))  # AT-FR-OP-06: NEGATIVE a-fault-that-was-never-injected-is-no-drill
 
 
 def test_a_drill_that_breaks_off_is_recorded_as_one(w):
