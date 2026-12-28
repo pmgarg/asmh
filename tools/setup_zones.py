@@ -21,6 +21,10 @@ Read tools/setup_zones.md first. The OWNER runs this with sudo on the paid compu
   sudo python3 /opt/asmh-zones/src/tools/setup_zones.py revoke (--key-id KEY | --reservation RESERVATION) --reason TEXT [--dry-run]
       ends what you approved, at once and for good: the broker sends no further call. KEY: a key of yours or of a verifier; nothing is sent for
       anybody until the updated reviewer register is installed (tools/setup_zones.md, "Revoke"). Needs no new commit and no restart.
+  sudo python3 /opt/asmh-zones/src/tools/setup_zones.py release-accounts [--project PROJECT ...] [--dry-run]
+      CR-0130 and CR-0137, both PROPOSED: give it after you approved them. Users asmh-builder (makes and signs releases) and asmh-deployer (holds the
+      containers of staging and production), each with a directory and a Docker without root rights of its own. PROJECT: also the small helper by which
+      the verification controller sees the staging environment of that project, and nothing else. After `install`; safe to repeat.
   sudo python3 /opt/asmh-zones/src/tools/setup_zones.py check
       whether the services run, whether the controller's Docker is its own, without root rights and keeps its limits, and, asked as the
       runner's user, whether the separation is real. Changes nothing.
@@ -48,11 +52,42 @@ ETC, UNITS, LIB, RUN = Path("/etc/asmh"), Path("/etc/systemd/system"), Path("/va
 SERVICES = {"signer": "asmh-signer", "broker": "asmh-broker", "controller": "asmh-verification-controller"}
 CONTROLLER = SERVICES["controller"]
 STAMP = BASE / "installed-commit"
+# CR-0130, CR-0137 (both proposed). Not among SERVICES: a trial of phases 1 and 2 needs neither
+ACCOUNTS = {"builder": "asmh-builder", "deployer": "asmh-deployer"}
+PROJECT = re.compile(r"^prj_[0-9A-HJKMNP-TV-Z]{26}$")
+STAGING_UNIT = """[Unit]
+Description=ASMH way of the verification controller to the staging environment of {project} (CR-0137)
+RequiresMountsFor={state}
+
+[Service]
+User={user}
+ExecStart={python} -I -B -m asmh.release.staging_access --config {config}
+Environment=HOME={state} XDG_RUNTIME_DIR=/run/user/{uid} TMPDIR={state}/tmp
+RuntimeDirectory=asmh-staging-{project}
+RuntimeDirectoryMode=0755
+ReadWritePaths={state}
+Restart=on-failure
+RestartSec=5
+LimitCORE=0
+NoNewPrivileges=yes
+ProtectSystem=strict
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+UMask=0022
+InaccessiblePaths=-/home -/root
+IPAddressDeny=any
+IPAddressAllow=localhost
+"""
 # The controller's Docker: a unit of the controller's own user manager, because only there the kernel's control groups are the user's to
 # hand on, and without them a container's limits do not hold. The file is root's. Its socket lies in /run/user/UID, open to that user alone.
 ENGINE, USER_UNITS = "asmh-verification-docker.service", Path("/etc/systemd/user")
 ENGINE_UNIT = """[Unit]
-Description=ASMH verification controller's Docker, without root rights
+Description=ASMH Docker of {user}, without root rights
 ConditionUser={user}
 
 [Service]
@@ -218,8 +253,8 @@ class Steps:
 
     def run(self, *argv: str, **kw) -> None:
         shown = list(map(str, argv))
-        if "-i" in shown and CONTROLLER in shown:                    # as_controller's environment, the same every time
-            shown = [f"as {CONTROLLER}:", *shown[len(as_controller(".")):]]
+        if shown[:2] == ["runuser", "-u"] and "-i" in shown:         # as_controller's environment, the same every time
+            shown = [f"as {shown[2]}:", *shown[len(as_controller(".")):]]
         print(("[dry-run] " if self.dry else "+ ") + " ".join(shown), flush=True)
         if not self.dry:
             child(argv, check=True, **kw)
@@ -233,18 +268,18 @@ class Steps:
             tmp.replace(path)
 
 
-def controller_uid() -> int | str:
+def controller_uid(user: str = CONTROLLER) -> int | str:
     try:
-        return pwd.getpwnam(CONTROLLER).pw_uid
+        return pwd.getpwnam(user).pw_uid
     except KeyError:                                                 # a dry run before the first install
         return "UID"
 
 
-def as_controller(state: str | Path) -> list[str]:
-    """How a program is started as the controller's user, with nothing of the caller's environment. Its Docker is found by the context that
+def as_controller(state: str | Path, user: str = CONTROLLER) -> list[str]:
+    """How a program is started as the controller's user (or `user`), with nothing of the caller's environment. Its Docker is found by the context that
     :func:`engine` writes into its home, as the service itself finds it."""
-    uid = controller_uid()
-    return ["runuser", "-u", CONTROLLER, "--", "env", "-i", "-C", str(state), "PATH=/usr/sbin:/usr/bin:/sbin:/bin", f"HOME={state}",
+    uid = controller_uid(user)
+    return ["runuser", "-u", user, "--", "env", "-i", "-C", str(state), "PATH=/usr/sbin:/usr/bin:/sbin:/bin", f"HOME={state}",
             f"TMPDIR={state}/tmp", f"XDG_RUNTIME_DIR=/run/user/{uid}", f"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus"]
 
 
@@ -257,16 +292,9 @@ def start_engine(doc: dict, do: Steps) -> None:
 def build_images(doc: dict, do: Steps) -> None:
     """What candidates run in, built by the controller's user in its own Docker from the installed commit: never by the runner's user, and
     never taken from the runner's Docker."""
-    state, me, tar = Path(doc["controller"]["state"]), as_controller(doc["controller"]["state"]), BASE / "images.tar"
+    state, me = Path(doc["controller"]["state"]), as_controller(doc["controller"]["state"])
     src, vm = state / "images", state / "vm"
-    do.run(*me, "sh", "-euc", "docker context inspect rootless > /dev/null 2>&1 || "
-                              "docker context create rootless --docker host=unix://$XDG_RUNTIME_DIR/docker.sock; docker context use rootless")
-    do.run("git", "-C", SOURCE, "archive", "--format=tar", "-o", tar, "HEAD", *IMAGE_SOURCES)
-    do.run("chmod", "0644", tar)
-    do.run(*me, "rm", "-rf", src)
-    do.run(*me, "mkdir", src)
-    do.run(*me, "tar", "-xf", tar, "-C", src)
-    do.run(*me, "bash", src / "tools/build_runner_image.sh")
+    runner_image(state, me, do)
     for name in ("browser", "cxx-verifier", "abi"):
         do.run(*me, "bash", src / f"asmh/verify/images/{name}/build.sh")
     if doc["controller"]["artefacts"] is not None:
@@ -278,7 +306,99 @@ def build_images(doc: dict, do: Steps) -> None:
     else:
         do.run(*me, "bash", src / "asmh/verify/images/repo-python/build.sh")
     do.run(*me, "rm", "-rf", src)
-    do.run("rm", "-f", tar)
+    do.run("rm", "-f", BASE / "images.tar")
+
+
+def runner_image(state: Path, me: list[str], do: Steps) -> None:
+    """The first of the images, in the Docker of the user that `me` starts programs as; the sources of all of them stay in `state`/images."""
+    tar, src = BASE / "images.tar", state / "images"
+    do.run(*me, "sh", "-euc", "docker context inspect rootless > /dev/null 2>&1 || "
+                              "docker context create rootless --docker host=unix://$XDG_RUNTIME_DIR/docker.sock; docker context use rootless")
+    do.run("git", "-C", SOURCE, "archive", "--format=tar", "-o", tar, "HEAD", *IMAGE_SOURCES)
+    do.run("chmod", "0644", tar)
+    do.run(*me, "rm", "-rf", src)
+    do.run(*me, "mkdir", src)
+    do.run(*me, "tar", "-xf", tar, "-C", src)
+    do.run(*me, "bash", src / "tools/build_runner_image.sh")
+
+
+def engine_of(user: str) -> str:
+    return f"{user}-docker.service"
+
+
+def release_accounts(a: argparse.Namespace, do: Steps) -> None:
+    """CR-0130, CR-0137: neither the control plane's user nor the controller's can read what the builder signs with, or touch the containers of staging and
+    production. What each account may do is in the units; root's deployment file names the accounts and the controller's way to staging."""
+    if bad := [p for p in a.project if not PROJECT.match(p)]:
+        raise Refused(f"{bad[0]!r} is no project id")
+    doc = installed() if not do.dry else {"python": str(BASE / "venv/bin/python"), "controller": {"state": f"/srv/asmh/data/{CONTROLLER}"}}
+    data = Path(doc["controller"]["state"]).parent
+    for name, user in ACCOUNTS.items():
+        state = data / user
+        try:
+            pwd.getpwnam(user)
+        except KeyError:
+            do.run("useradd", "--system", "--user-group", "--no-create-home", "--home-dir", state, "--shell", "/usr/sbin/nologin", user)
+        if not do.dry and os.path.lexists(state) and os.lstat(state).st_uid != pwd.getpwnam(user).pw_uid:
+            raise Refused(f"{state} exists and is not {user}'s: look at it, then move it away")
+        do.run("install", "-d", "-m", "0700", "-o", user, "-g", user, state, state / "tmp")
+        subordinate_ids(user, do)
+        do.run("install", "-d", "-m", "0755", USER_UNITS)
+        do.write(USER_UNITS / engine_of(user), ENGINE_UNIT.format(user=user, state=state))
+        do.run("loginctl", "enable-linger", user)
+        doc[name] = {**(doc.get(name) or {}), "user": user, "state": str(state)}
+    way = dict(doc["controller"].get("staging") or {})
+    for project in a.project:
+        way[project] = staging_way(project, doc, do)
+    doc["controller"]["staging"] = way
+    do.write(ETC / "zones.json", json.dumps(doc, indent=1) + "\n")
+    do.run("systemctl", "daemon-reload")
+    for name, user in ACCOUNTS.items():
+        start_account(doc[name], do)
+        me = as_controller(doc[name]["state"], user)
+        runner_image(Path(doc[name]["state"]), me, do)
+        do.run(*me, "rm", "-rf", Path(doc[name]["state"]) / "images")
+    do.run("rm", "-f", BASE / "images.tar")
+    for project in way:
+        do.run("systemctl", "restart", f"asmh-staging-{project}.service")
+    print(f"{'[dry-run] ' if do.dry else ''}NOT YET: the harness still builds and deploys under its own user. Until its build service and its deployments run under these "
+          "accounts, the helper sees no release on staging, and a release waits there by name")
+
+
+def accounts(do: Steps, *, start: bool) -> None:
+    """The accounts of releases and their helpers, where the owner made them, with the services: they lie on the same encrypted volume."""
+    path = ETC / "zones.json"
+    doc = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {"controller": {}}
+    helpers = [f"asmh-staging-{p}.service" for p in doc["controller"].get("staging") or {}]
+    if not start and helpers:
+        do.run("systemctl", "stop", *helpers)
+    for name in ACCOUNTS:
+        if name in doc:
+            start_account(doc[name], do) if start else do.run("systemctl", "stop", f"user@{controller_uid(doc[name]['user'])}.service")
+    if start and helpers:
+        do.run("systemctl", "restart", *helpers)
+
+
+def staging_way(project: str, doc: dict, do: Steps) -> dict:
+    """The helper of one project: root writes both ends of the way, the user that answers and the only one that is answered."""
+    user, state = ACCOUNTS["deployer"], doc["deployer"]["state"]
+    config, sock = ETC / f"staging-{project}.json", RUN / f"asmh-staging-{project}" / "s.sock"
+    do.write(config, json.dumps({"project_id": project, "root": f"{state}/targets/{project}", "socket": str(sock), "controller_uid": controller_uid()}, indent=1) + "\n")
+    do.write(UNITS / f"asmh-staging-{project}.service", STAGING_UNIT.format(project=project, user=user, uid=controller_uid(user), state=state, python=doc["python"], config=config))
+    return {"socket": str(sock), "uid": controller_uid(user)}
+
+
+def start_account(entry: dict, do: Steps) -> None:
+    do.run("systemctl", "restart", f"user@{controller_uid(entry['user'])}.service")
+    do.run(*as_controller(entry["state"], entry["user"]), "systemctl", "--user", "restart", engine_of(entry["user"]))
+
+
+def subordinate_ids(user: str, do: Steps) -> None:
+    for file, option in (("/etc/subuid", "--add-subuids"), ("/etc/subgid", "--add-subgids")):
+        text = Path(file).read_text(encoding="utf-8") if os.path.exists(file) else ""
+        if not any(line.startswith(f"{user}:") for line in text.splitlines()):
+            first = free_ids(text)
+            do.run("usermod", option, f"{first}-{first + SUBIDS - 1}", user)
 
 
 def install(a: argparse.Namespace, do: Steps) -> None:
@@ -359,11 +479,7 @@ def install(a: argparse.Namespace, do: Steps) -> None:
         raise Refused(f"{seal.parent} exists and is not {CONTROLLER}'s: look at it, then move it away")
     do.run("install", "-d", "-m", "0700", "-o", CONTROLLER, "-g", CONTROLLER, seal.parent)
     make_seal_key(seal, Path(doc["controller"]["state"]), do)
-    for file, option in (("/etc/subuid", "--add-subuids"), ("/etc/subgid", "--add-subgids")):
-        text = Path(file).read_text(encoding="utf-8") if os.path.exists(file) else ""
-        if not any(line.startswith(f"{CONTROLLER}:") for line in text.splitlines()):
-            first = free_ids(text)
-            do.run("usermod", option, f"{first}-{first + SUBIDS - 1}", CONTROLLER)
+    subordinate_ids(CONTROLLER, do)
     do.run("install", "-d", "-m", "0755", ETC)
     # whose signature on a QA manifest counts for the controller, which reads the file anew each time: root's, as the owners above are
     do.write(ETC / "qa-signers.json", qa)
@@ -390,12 +506,16 @@ def keep_the_owners_words(doc: dict) -> None:
     try:
         was = json.loads(path.read_text(encoding="utf-8"))
         days, revoked = was.get("controller", {}).get("retention_days"), was.get("revocations")
+        staging, accounts = was.get("controller", {}).get("staging"), {n: was[n] for n in ACCOUNTS if n in was}
     except (OSError, ValueError, AttributeError) as e:
         raise Refused(f"{path} cannot be read ({type(e).__name__}), so the retention periods and the revocations in it are not known: repair it") from None
     if revoked is not None:
         doc["revocations"] = revoked
     if days is not None:
         doc["controller"]["retention_days"] = days
+    if staging is not None:
+        doc["controller"]["staging"] = staging                      # of `release-accounts`, as the accounts are
+    doc.update(accounts)
 
 
 def still_in_use(doc: dict) -> list[str]:
@@ -572,6 +692,31 @@ def installed() -> dict:
     return doc
 
 
+def account_problems(doc: dict) -> list[str]:
+    """CR-0130, CR-0137: what is not as `release-accounts` left it. Nothing where the owner made no such account."""
+    out = []
+    for name, user in ACCOUNTS.items():
+        if name not in doc:
+            continue
+        try:
+            it, st = pwd.getpwnam(user), os.lstat(doc[name]["state"])
+        except (KeyError, OSError) as e:
+            out.append(f"{user} is not there as `release-accounts` made it ({type(e).__name__}): give the command again")
+            continue
+        if it.pw_uid in (0, doc["runner_uid"], controller_uid()):
+            out.append(f"{user} is not a user of its own")
+        if st.st_uid != it.pw_uid or not stat.S_ISDIR(st.st_mode) or st.st_mode & 0o077:
+            out.append(f"{doc[name]['state']} is not {user}'s alone")
+        groups = child(["id", "-nG", user], capture_output=True, text=True).stdout.split()
+        if groups != [user]:
+            out.append(f"{user} is in the groups {' '.join(groups)}: its own is enough")
+        said = child([*as_controller(doc[name]["state"], user), "docker", "info", "--format", ENGINE_ASKED], capture_output=True, text=True)
+        out += [p.replace("the controller's", f"{user}'s") for p in engine_problems(said.stdout, doc[name]["state"])] if said.returncode == 0 else [
+            f"{user}'s Docker does not answer: {said.stderr.strip()[-300:]}"]
+    return out + [f"asmh-staging-{p}.service does not run" for p in doc["controller"].get("staging") or {}
+                  if child(["systemctl", "is-active", "--quiet", f"asmh-staging-{p}.service"]).returncode != 0]
+
+
 def engine_problems(said: str, state: str) -> list[str]:
     """What the controller's Docker says of itself (ENGINE_ASKED), against what candidates need."""
     options, root, *limits = said.strip().split("|")
@@ -609,6 +754,7 @@ def check(do: Steps) -> int:
         problems.append(f"{CONTROLLER} is in the groups {' '.join(groups)}: its own is enough")
     problems += [f"the key {k} is revoked here and still in use in the installed reviewer register: the broker sends nothing (tools/setup_zones.md, \"Revoke\")"
                  for k in still_in_use(doc)]
+    problems += account_problems(doc)
     for p in problems:
         print(f"PROBLEM {p}")
     ask = ["runuser", "-u", runner.pw_name, "--", "env", "-i", "-C", "/", "PATH=/usr/sbin:/usr/bin:/sbin:/bin", f"HOME={runner.pw_dir}",
@@ -660,11 +806,13 @@ def store_file(path: Path, content: bytes, owner: pwd.struct_passwd) -> None:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("install", "key", "wrapping-keys", "start", "stop", "revoke", "check"):
+    for name in ("install", "key", "wrapping-keys", "release-accounts", "start", "stop", "revoke", "check"):
         p = sub.add_parser(name)
         p.add_argument("--dry-run", action="store_true")
         if name == "wrapping-keys":
             p.add_argument("--config", help="the runner's data-protection file")
+        if name == "release-accounts":
+            p.add_argument("--project", action="append", default=[], help="a project whose staging environment the verification controller may see")
         if name == "revoke":
             what = p.add_mutually_exclusive_group(required=True)
             what.add_argument("--key-id", help="the key as `install` shows it")
@@ -691,6 +839,8 @@ def main(argv: list[str] | None = None) -> int:
             make_wrapping_keys(a, do)
         elif a.cmd == "revoke":
             revoke(a, do)
+        elif a.cmd == "release-accounts":
+            release_accounts(a, do)
         elif a.cmd == "check":
             return check(do)
         elif a.cmd == "start":
@@ -699,7 +849,9 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 start_engine({"controller": {"state": f"/srv/asmh/data/{CONTROLLER}"}}, do)
             do.run("systemctl", "restart", *(f"{u}.service" for u in SERVICES.values()))
+            accounts(do, start=True)
         else:
+            accounts(do, start=False)
             do.run("systemctl", "stop", *(f"{u}.service" for u in reversed(SERVICES.values())))
             do.run("systemctl", "stop", f"user@{controller_uid()}.service")      # its Docker, which keeps the data volume busy
     except (Refused, subprocess.CalledProcessError, OSError) as e:
