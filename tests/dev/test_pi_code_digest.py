@@ -48,7 +48,7 @@ def _run_by(start: str) -> set[str]:
 def test_the_digest_covers_every_module_that_the_runtime_runs():
     needed = {str(Path(str(importlib.import_module(m).__file__)).relative_to(A.SRC)) for m in _run_by("asmh.adapters.pi.runtime")}
     assert {"adapters/proposal_tool.py", "context/run_context.py", "context/strategy.py", "context/repository_files.py"} <= needed
-    assert not needed - set(A.CODE_FILES)
+    assert not needed - set(A.CODE_FILES) and len(A.CODE_FILES) == len(set(A.CODE_FILES))
     assert not {str(p.relative_to(A.SRC)) for p in (A.SRC / "adapters/pi").glob("*.py") if p.name != "__init__.py"} - set(A.CODE_FILES)
 
 

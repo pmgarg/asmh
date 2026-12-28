@@ -148,7 +148,7 @@ def test_the_files_go_to_the_mac_come_back_and_the_way_is_closed(two):
     _nothing_left(p)
 
 
-def test_only_the_password_of_this_transfer_opens_one_folder_and_no_shell(two):
+def test_only_the_password_of_this_transfer_opens_one_folder_and_no_shell(two, tmp_path):
     paid, mac, _folder, _etc = two
     p = paid()
     fingerprint, password = _offer(p)
@@ -156,7 +156,7 @@ def test_only_the_password_of_this_transfer_opens_one_folder_and_no_shell(two):
     m.until(r"(?s)password:.*password:")
     assert "On this Mac" not in m.said
     m.p.terminate()
-    ask = TOP.parent / "asmh-test-askpass"
+    ask = tmp_path / "askpass"                                                   # not below /run: on some computers no program runs from there
     ask.write_text(f"#!/bin/sh\necho '{password}'\n")
     ask.chmod(0o700)
     try:
