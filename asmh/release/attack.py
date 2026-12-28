@@ -16,7 +16,7 @@ from asmh.core.api import Unavailable, documents, new_id, workdirs
 from asmh.release import scanners
 from asmh.release.code_scan import Scan
 from asmh.release.model import STAGING
-from asmh.release.operations import asked_for, sitemap, sitemap_path
+from asmh.release.operations import asked_for, pages, sitemap, sitemap_path
 from asmh.release.targets import ContainerTarget, DeployFailed, Revision
 
 WARNED = 2                                     # ZAP's exit code: the plan ran to its end, with warnings
@@ -41,7 +41,10 @@ def attack(digest: str, file: bytes, runtime: Mapping[str, Any], *, project_id: 
 
 
 def _attacked(target: ContainerTarget, release_id: str, runtime: Mapping[str, Any], at: Path, out: Scan) -> None:
-    wanted = asked_for(runtime, sitemap(target.ask(STAGING, release_id, [{"path": sitemap_path(runtime), "keep": 200_000}])["answers"]))
+    served = sitemap(target.ask(STAGING, release_id, [{"path": sitemap_path(runtime), "keep": 200_000}])["answers"])
+    if nameless := pages(runtime, served)[1]:
+        out.open.append(f"no address is declared for the pages {', '.join(nameless[:10])}")
+    wanted = asked_for(runtime, served)
     before = target.ask(STAGING, release_id, wanted)["answers"]
     if silent := [f"{r['method']} {r['path']}" for r, a in zip(wanted, before, strict=True) if a["code"] is None]:
         out.open.append(f"nobody answered {', '.join(silent[:10])}")

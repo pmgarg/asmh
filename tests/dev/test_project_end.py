@@ -82,6 +82,7 @@ def test_a_retiring_project_gives_its_archive_and_loses_its_keys_and_its_place(t
         with monkeypatch.context() as m, pytest.raises(Unavailable, match="would not be complete"):
             m.setattr(end, "envelope", lambda ref: (_ for _ in ()).throw(W_not_found(ref)))
             end.export(W.PROJECT)
+        assert len(list((tmp_path / "archive").iterdir())) == 1                       # no half archive
 
         # credentials: the plane ends what it can, and names who ends the signing keys
         end.revoke(W.PROJECT)
@@ -98,18 +99,21 @@ def test_a_retiring_project_gives_its_archive_and_loses_its_keys_and_its_place(t
 
         # infrastructure: not without the rule of CR-0134, not for a project that goes on, and then all of it
         project(run, "OPERATIONS")
-        end.decommission(W.PROJECT)
-        run.work()
-        assert any("is ABORTED" in r for r in end.resources(W.PROJECT)) and run.target.running("PRODUCTION")
+        for _ in range(7):                                                              # asked in rounds 1, 3 and 7, not in each
+            end.decommission(W.PROJECT)
+            run.work()
+        assert [p.state for p in end._intents("PRODUCTION")] == ["ABORTED"] * 3 and run.target.running("PRODUCTION")
+        assert any("was refused: project" in r and "is OPERATIONS, not RETIRING" in r for r in end.resources(W.PROJECT))
         for name in ("fencing_current", "intent_authorization_current"):  # what CR-0134 changes in the plane
             old = run.engine.guards[name]
             monkeypatch.setitem(run.engine.guards, name, lambda ctx, old=old: old(ctx) if str(ctx.entity.data["origin"]).startswith("release:") else (
                 (lambda why: (why is None, why or ""))(end_refusal(ctx.view, ctx.entity.data))))
-        end.decommission(W.PROJECT)
-        run.work()
+        for _ in range(8):
+            end.decommission(W.PROJECT)
+            run.work()
         assert run.target.running("PRODUCTION")                                        # the project is in operation
         project(run, RETIRED)
-        for _ in range(2):
+        for _ in range(17):
             end.decommission(W.PROJECT)
             run.work()
         assert end.resources(W.PROJECT) == [] and end.data_left(W.PROJECT) == []
