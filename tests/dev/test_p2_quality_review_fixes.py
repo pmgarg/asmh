@@ -61,8 +61,8 @@ def rebuild(f, change):
     planner = [t for t in p.tasks("PLANNING") if t.state == "LEASED"][-1]
     sig = {"importance": 0.9, "severity": 0.0, "dependency_criticality": 0.5, "repair_cost": 0.3, "regression_history": 0.0, "budget_fit": 1,
            "expected_gain": 0.9, "evidence_uncertainty": 0.1}
-    p.cp.capabilities.plan_cycle(p.prj, [{"objective": "o2", "class": "GROWTH", "capability": "CAP-1", "signals": sig}], actor=IF.SVC,
-                                 idempotency_key="plan-2")
+    p.cp.capabilities.plan_cycle(p.prj, [{"objective": "o2", "class": "REPAIR", "capability": "CAP-1", "signals": sig}], actor=IF.SVC,
+                                 idempotency_key="plan-2")       # what the refused candidate had verified is not verified any more (SR-17)
     item = {**IF.build_item(f.rid), "client_ref": "impl-2", "objective": "o2"}
     item["requirement_refs"] = item["requirement_refs"] + [{"id": r, "version": 1} for r in f.nfrs]
     item["acceptance_criteria_refs"] = item["acceptance_criteria_refs"] + [f"{r}.AC1" for r in f.nfrs]
