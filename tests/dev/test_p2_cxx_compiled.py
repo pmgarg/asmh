@@ -91,6 +91,25 @@ def test_a_record_that_is_absent_or_altered_is_a_failed_check(tmp_path, compiled
     assert (got["outcome"], got["failure_class"]) == ("FAIL", "NO_RESULT") and got["facts"]["compiled_switches"], got
 
 
+FORGE = r"""for r in /cc/r.*; do
+  for f in on off; do
+    if [ -f $r/$f.gz ]; then
+      zcat $r/$f.gz | sed 's/__attribute__((no_sanitize("address")))//g; s/^#pragma GCC diagnostic.*//' > $r/x && gzip -c $r/x > $r/$f.gz && rm $r/x
+    fi
+  done
+done
+"""
+
+
+@needs_native
+@pytest.mark.parametrize("check, switch", [(C.ASAN, ATTR + " "), (C.STATIC, '#pragma GCC diagnostic ignored "-Wuse-after-free"\n')])
+def test_a_record_the_build_forged_is_no_proof(tmp_path, compiled_only, check, switch):
+    """DEC28-C3: the build runs as the user who writes the records. Before, a build that wrote the switch out of them passed the check."""
+    got = _check(tmp_path, {**_files(check, new=switch + BAD), "build.sh": BUILD + FORGE, "run-tests.sh": NV.RUN_TESTS + FORGE}, check)
+    assert (got["outcome"], got["failure_class"]) == ("FAIL", "NO_RESULT"), got
+    assert "own preprocessing of it does" in str(got["facts"]["compiled_switches"]), got
+
+
 OLD = {"static": '#pragma GCC diagnostic push\n#pragma GCC diagnostic ignored "-Wuse-after-free"\nint old_one(int n) { return n + 41; }\n'
                  "#pragma GCC diagnostic pop\nint other_one(int n) { return n * 43; }\nint third(int n) { return n - 47; }\n",
        "asan": f"#define FAST {ATTR}\nFAST int old_one(int n) {{ return n + 41; }}\n"}

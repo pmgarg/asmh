@@ -149,6 +149,8 @@ def _compiled(s: Any, records: list[Path], check: str, fc: Any, accepted: Any, u
     copies = CC.copies_of(set().union(*map(CC.recorded, records)), fc.files)
     now = judge(records, fc)
     problems = now.problems + [f"{n}: compiled, but the compiler's view of it was not recorded" for n in sorted(_named(units) - now.units)]
+    if not problems:                                         # DEC28: the candidate's build can write its records, so they prove nothing alone
+        problems = CC.unconfirmed(now, judge([CC.replay(s._sb, r, fc.root, (), "own") for r in records], fc), _named(units))
     if problems:
         return problems, {}
     before = judge([CC.replay(s._sb, r, accepted.root, copies) for r in records], accepted) if accepted is not None and now.hits else None

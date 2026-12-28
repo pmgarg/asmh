@@ -9,6 +9,7 @@ import copy
 import importlib
 import inspect
 import json
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -17,9 +18,10 @@ import tests.dev.test_integration_flow as F
 import tests.dev.test_p2_impact_trace_composed as TC
 import tests.dev.test_p2_lane_b_composed as LB
 import tests.dev.test_research_slice as RS
-from asmh.core.api import InMemoryStateStore, thaw
+from asmh.core.api import InMemoryStateStore, record_digest, thaw
 from asmh.core.floors import _state_machines
 from asmh.evals.approval_review import NEED_ROUTES
+from asmh.policy.api import binds_digest
 from asmh.sched import design_stage as DS
 from asmh.sched.convergence import ProjectCapabilities
 from asmh.sched.integration.controller import PLAN, REASON_KINDS, WAIT
@@ -197,7 +199,7 @@ def _contracts(p):
     return [("interface_contract.update", "artifact", {"contract": {**base, "project_id": p.prj, "interface": thaw(i)}}) for i in comp["interfaces"]]
 
 
-def _trial(evidence, base_registry, tmp_path, *, script, answer):
+def _trial(evidence, base_registry, tmp_path, *, script, answer, also=lambda p: {}):
     seen = []
 
     def owner(p):
@@ -213,7 +215,7 @@ def _trial(evidence, base_registry, tmp_path, *, script, answer):
                         p.approvals.deny(a.entity_id, who, notes="Measure it, or choose without that gap.")
                     out.append(a.entity_id)
             return out
-        return {**RS.qa_stand_in(p), "owner (DEVELOPMENT stand-in)": step}
+        return {**RS.qa_stand_in(p), "owner (DEVELOPMENT stand-in)": step, **also(p)}
     p, rec, _op, agents = F.trial(
         InMemoryStateStore(), evidence=evidence, rounds=60, work=tmp_path / "w", merges=True, policy_registry=base_registry,
         script={**RS.SCRIPT, **script}, extra_workers=owner,
@@ -271,6 +273,94 @@ def test_the_owners_no_to_a_limitation_sends_the_question_to_the_designer(eviden
     assert [len(x) for x in told] == [1, 2] and "did not accept its unresolved limitations" in told[0][0][1]
     first, again = p.tasks("DESIGN")
     assert [r["type"] for r in again.data["reason"]] == ["ADR_REFUSED"] and first.state == again.state == "SUCCEEDED"
+
+
+def _recheck(p, status):
+    """The independent check of the same ledger again, with another answer about its first claim (the records the research controller writes)."""
+    led = p.listing("record:claim_ledger")[0]
+    data = thaw(led.data)
+    data["ledger"]["claims"][0]["status"] = status
+    who = {"kind": "service", "id": "asmh-research-controller"}
+    p.cp.engine.put_record("claim_ledger", led.entity_id, data, project_id=p.prj, actor=who, idempotency_key=f"recheck-{status}", expected_version=led.version)
+    if status != "PROPOSED":
+        rid = derived_id("evd", f"recheck-{status}")
+        p.cp.engine.put_record("claim_check", rid, {"project_id": p.prj, "ledger_id": led.entity_id, "status": "APPLIED",
+                                                    "applied_ledger_digest": record_digest(data["ledger"])}, project_id=p.prj, actor=who,
+                               idempotency_key=f"check-{status}", expected_version=0)
+
+
+@needs_grader
+@pytest.mark.parametrize("status", ["CONTRADICTED", "PROPOSED"])
+def test_a_claim_that_turns_out_wrong_after_the_design_reopens_the_decision_that_rests_on_it(evidence, base_registry, tmp_path, status):  # noqa: F811
+    """DEC28-C3, FR-02-3 (FR-RS-05, SR-04): the decision was accepted and the product is being built. BEFORE: nothing happened. A ledger whose
+    check is merely open again (PROPOSED) says nothing new and reopens nothing."""
+    late, told = [], []
+
+    def design(p, t):
+        (out,) = F._trial_design(p, t)
+        told.append([i for i in p.cp.phase2_research.findings({**thaw(t.data), "id": t.entity_id}) if i[0].startswith("adr-refused/")])
+        yield out
+
+    def science(p):
+        def step(_pid):
+            if not late and p.state("project", p.prj) == "IMPLEMENTATION":
+                assert _adrs(p)[0] and not _adrs(p)[1]
+                _recheck(p, status)
+                late.append(1)
+            return []
+        return {"a later check (stand-in)": step}
+    p, rec, _seen = _trial(evidence, base_registry, tmp_path, answer=lambda n: True, script={"RESEARCH": _research([], False), "DESIGN": design}, also=science)
+    assert rec.outcome == "DONE" and late, (rec.outcome, rec.final_state, rec.blockers, rec.pending_human)
+    acc, no = _adrs(p)
+    if status == "PROPOSED":
+        assert not no and len(p.tasks("DESIGN")) == 1
+        return
+    assert set(no) == acc and "is now CONTRADICTED" in next(iter(no.values()))["why"][0]
+    _first, again = p.tasks("DESIGN")
+    assert [r["type"] for r in again.data["reason"]] == ["ADR_REFUSED"] and again.state == "SUCCEEDED"
+    assert [len(x) for x in told] == [0, 1] and "CONTRADICTED" in told[1][0][1]
+
+
+def test_an_owners_answer_covers_exactly_the_limitation_that_was_shown():
+    """DEC28-C3, FR-02-2: the acceptance is bound to the digest of the decision's content; another word in the limitation, or another decision
+    with the same one, is a new question."""
+    from types import SimpleNamespace as NS
+    now = datetime(2026, 12, 28, tzinfo=timezone.utc)
+    body = {"project_id": "prj_1", "title": "T", "context": "c", "choice": "a", "options": [{"name": "a", "evidence_claims": ["C"]}, {"name": "b"}],
+            "evidence_refs": [], "unresolved_limitations": LIMIT, "status": "PROPOSED"}
+    plan = NS(entity_id="p", last_seq=1, version=1, data={"project_id": "prj_1", "plan": {"level": 2}})
+
+    def asks(adr_id, data, granted_for):
+        approval = NS(entity_id="apr_1", state="GRANTED", last_seq=2, version=1, data={
+            "project_id": "prj_1", "kind": "RISK_ACCEPTANCE", "subject": {"type": "artifact", "id": "art_1"},
+            "binds": (binds := {"artifact_digests": [DS.content_digest(granted_for)]}), "binds_digest": binds_digest(binds), "expires_at": "2027-01-28T00:00:00Z"})
+        view = NS(projections=lambda t: {"approval": [approval], "record:research_plan": [plan]}.get(t, []), projection=lambda *_a: None)
+        return DS.RISK_NEEDED in DS.adr_problems(view, "prj_1", NS(entity_id=adr_id, data=data, last_seq=1, version=1), now)
+    assert not asks("art_1", body, body)
+    assert asks("art_1", {**body, "unresolved_limitations": [LIMIT[0] + " or few"]}, body)
+    assert asks("art_1", {**body, "unresolved_limitations": [*LIMIT, "a second one"]}, body)
+    assert asks("art_1", {**body, "choice": "b"}, body)
+    assert asks("art_2", body, body)
+
+
+@needs_grader
+def test_a_corrected_mapping_gets_a_review_of_its_own(flow):  # noqa: F811
+    """DEC28-C3, FR-03-2: neither the no nor a yes to the first mapping says anything about the corrected one."""
+    f = flow(extra=TC.CHAIN, signature={"symbol": "app.service.process", "parameters": {"messages": "array"}, "returns": "string"})
+    f.verify()
+    f.merge()
+    f.worker("phase2")
+    (first,) = f.reviews("design_mapping")
+    f.p.approvals.deny(first.entity_id, F.REVIEWER, notes="IF-1 does not realise the criterion")
+    for n in (1, 2):
+        rec = f.p.proj("record:design_compilation", f.design)
+        data = thaw(rec.data)
+        data["content"]["interfaces"][0]["name"] += f"_{n}"
+        f.p.eng.put_record("design_compilation", f.design, data, project_id=f.p.prj, actor=F.SVC, idempotency_key=f"corrected-{n}", expected_version=rec.version)
+        f.worker("phase2")
+        new = [a for a in f.reviews("design_mapping") if a.state == "REQUESTED"]
+        assert [list(a.data["binds"]["artifact_digests"]) for a in new] == [[DS.design_record_digest(data)]] and new[0].entity_id != first.entity_id
+        f.p.approvals.grant(new[0].entity_id, F.REVIEWER, new[0].data["binds_digest"])              # the yes to correction 1 is none to correction 2
 
 
 @needs_grader

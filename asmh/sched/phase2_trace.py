@@ -448,8 +448,9 @@ class TraceControl:
                                       idempotency_key=f"trace-report:{rid}:{res['report']['version']}",
                                       expected_version=prior.version if prior else 0)
             actions.append({"action": "TRACE_REPORT", "edge": res["report"]["verdict"], "commit": commit})
-            actions += self._publish(pid, base, comp, res, rid, data)
-        return actions
+        else:
+            data = thaw(prior.data)
+        return actions + self._publish(pid, base, comp, res, rid, data)
 
     def _behaviour(self, pid: str, record: Mapping[str, Any], contract: Mapping[str, Any] | None) -> str:
         """What the controller itself observed of the behaviour ``contract`` (the CURRENT design's) states, in the run
@@ -561,15 +562,14 @@ class TraceControl:
 
     def _publish(self, pid: str, base: Mapping[str, Any], comp: Mapping[str, Any], res: Mapping[str, Any], rid: str,
                  data: Mapping[str, Any]) -> list[dict]:
+        """Sign what the stored report says, whatever of it is not signed yet under the environment and bundle in force: a report whose evidence was
+        interrupted got none at all before, and its gate waited for good (DEC28-13)."""
         rep, commit, gates = res["report"], base["verified_commit"], self.cp.phase2.gates
         suite = {"suite_id": TRACE_SUITE, "digest": data["facts"]}
         why = trace_req2(rep, candidate_commit=commit)
         text = "; ".join(why) or f"trace {rep['verdict']}: {rep['counts']}"
         common = dict(commit=commit, tree=base["tree"], suite=suite)
         ref = {"trace_report": {"artifact_id": rid, "digest": data["digest"]}}
-        gates.publish(pid, scope="TRACE_VALIDATION", outcome="FAIL" if why else "PASS", details=text, extra=ref, **common)
-        gates.publish(pid, scope="GATE_ITEM", gate_item={"gate": "REQUIREMENTS", "item": "REQ-2"},
-                      outcome="FAIL" if why else "PASS", details=text, **common)
         # ARC-2: every interface in scope has a validated implementation, and no implementation contradicts its signature
         scope = [i["id"] for i in comp.get("interfaces") or [] if i.get("realises")]
         by_symbol = {x["to"]["id"] for x in res["decisions_links"] if x["edge"] == "implements" and
@@ -580,12 +580,14 @@ class TraceControl:
                         and not (x["origin"] == "AGENT_PROPOSED" and x["to"]["id"] in by_symbol)})
         lacking = sorted(set(scope) - by_symbol)
         outcome = "FAIL" if clash or rep["unimplemented_interfaces"] else "PASS" if scope and not lacking else "UNVERIFIABLE"
-        gates.publish(pid, scope="GATE_ITEM", gate_item={"gate": "ARCHITECTURE", "item": "ARC-2"}, outcome=outcome,
-                      details=f"interfaces {scope}: contradicted {clash}, not implemented {rep['unimplemented_interfaces']}, "
-                              f"no symbol with a comparable signature {lacking}", **common)
-        out = [{"action": "GATE_EVIDENCE", "edge": f"REQ-2 {'FAIL' if why else 'PASS'}"},
-               {"action": "GATE_EVIDENCE", "edge": f"ARC-2 {outcome}"}]
-        return out + [{**a, "edge": f"{a['gate']} {a['result']}"} for a in gates.evaluate(pid, str(base["merge_request"]))]
+        said = {"TRACE": dict(scope="TRACE_VALIDATION", outcome="FAIL" if why else "PASS", details=text),
+                "REQ-2": dict(scope="GATE_ITEM", gate_item={"gate": "REQUIREMENTS", "item": "REQ-2"}, outcome="FAIL" if why else "PASS", details=text),
+                "ARC-2": dict(scope="GATE_ITEM", gate_item={"gate": "ARCHITECTURE", "item": "ARC-2"}, outcome=outcome,
+                              details=f"interfaces {scope}: contradicted {clash}, not implemented {rep['unimplemented_interfaces']}, "
+                                      f"no symbol with a comparable signature {lacking}")}
+        out = [{"action": "GATE_EVIDENCE", "edge": f"{item} {x['outcome']}"} for item, x in said.items()
+               if gates.recorded(pid, **x, **common) is None and gates.publish(pid, **x, **common, extra=ref if item == "TRACE" else None)]
+        return out and out + [{**a, "edge": f"{a['gate']} {a['result']}"} for a in gates.evaluate(pid, str(base["merge_request"]))]
 
     # ------------------------------------------------------------------------------------------- P10
     def _validated_report(self, view: Any, pid: str, base: Mapping[str, Any] | None) -> tuple[dict | None, str | None]:
