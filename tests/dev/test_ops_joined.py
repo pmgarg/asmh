@@ -15,6 +15,7 @@ import pytest
 from asmh.core.api import Command, ReadView, new_id, thaw
 from asmh.ops import api as ops
 from asmh.policy.approvals import ApprovalService
+from asmh.release.api import CONTROLLER
 from asmh.release.facts import ReleaseFacts
 from asmh.release.model import PRODUCTION
 from asmh.sched.release_machine import ServingFacts
@@ -60,10 +61,7 @@ class Joined(Run):
         self.approvals = ApprovalService(self.engine, clock=self.clock.dt)
         path = ReleaseFacts(self.engine, records=zones.records, envelope=zones.store.get, watch=self.watch, pipeline=self.pipeline,
                             rescan=zones.service.rescan, look_type=ops.HealthLook, scan_type=ops.Scan, finding_type=ops.Finding)
-
         self.facts = ServingFacts(self.machine, path)
-        if not hasattr(ServingFacts, "scan"):                         # asked of the join thread
-            self.facts.scan = path.scan
         self.ops = ops.Operations(self.engine, facts=self.facts, evidence=Evidence(), clock=self.clock,
                                   waits=WaitBounds(self.engine, clock=self.clock.dt), approvals=self.approvals)
         self.engine.effects.update(self.ops.effects())
@@ -89,6 +87,13 @@ class Joined(Run):
 
     def down(self, rid):
         self.target._docker("stop", "-t", "0", next(r["container"] for r in self.target._state(PRODUCTION)["active"] if r["release_id"] == rid))
+
+    def gates_written(self, rid):
+        """STAND-IN for asmh.sched.release_gates, which writes what the gates said on the release; here with the signed evidence of `Run._gates`."""
+        rel = self.read(lambda v: v.projection("release", rid))
+        self.engine.record_data("release", rid, {"gates": [{**thaw(g), "state": "PASS", "evidence_ids": [self.gate_evidence[rid, g["gate"]]]}
+                                                           for g in rel.data["gates"]]}, expected_version=rel.version, project_id=W.PROJECT,
+                                actor=CONTROLLER, note="gates evaluated")
 
     def repaired(self, version, task):
         """STAND-IN for the planner, the builder and the integration controller: a finished REPAIR task of this OPERATIONS task, its merge, and a
@@ -147,8 +152,8 @@ def test_a_release_that_fails_in_production_is_taken_back_and_only_its_repair_en
 
 
 @W.needs_build
-def test_a_known_vulnerability_of_a_real_scan_is_an_item_with_a_deadline_and_production_waits_for_the_drills(run):
-    """AT-FR-OP-04, first half, with the real Trivy report over the real SBOM; and FR-OP-06: without drills nothing is promoted."""
+def test_a_known_vulnerability_of_a_real_scan_gets_a_task_and_ends_with_the_release_that_no_longer_has_it(run):
+    """Proves AT-FR-OP-04 with the real Trivy report over the real SBOM of each release; and FR-OP-06: without drills nothing is promoted."""
     old = run.product.commit
     run.product.commit = lambda version: old(version, package=("requests", "2.31.0"), files={"shop/server.py": W.SERVER.format(version=version).replace(
         "import greeting", "class greeting: TEXT = 'x'")})
@@ -157,6 +162,8 @@ def test_a_known_vulnerability_of_a_real_scan_is_an_item_with_a_deadline_and_pro
     finally:
         run.product.commit = old
     assert run.go(one) == "DEPLOYED", run.pipeline.waiting(one)
+    # work on a lesser one starts a month before its day; the wall clock cannot be moved, so the day is made nearer
+    run.ops.maintenance.policy = replace(run.ops.policy, vulnerability_days=dict.fromkeys(("CRITICAL", "HIGH", "MEDIUM", "LOW"), 7))
     r = run.tick()
     assert r.problems == (), r
     items = [thaw(p.data["record"]) for p in run.read(lambda v: run.ops.maintenance.items(v, W.PROJECT))]
@@ -164,3 +171,18 @@ def test_a_known_vulnerability_of_a_real_scan_is_an_item_with_a_deadline_and_pro
                          and i["severity"] in ("MEDIUM", "LOW") and i["due_by"] for i in items), items
     why = run.read(lambda v: run.promotion_refusals(v, W.PROJECT, one, run.clock.dt()))
     assert any("no operations declaration" in x for x in why)
+    for _ in items:                                                                 # each item gets the task that plans its repair
+        run.tick()
+    open_ = run.read(lambda v: run.ops.maintenance.items(v, W.PROJECT))
+    tasks = [p.data["tasks"][-1] for p in open_ if p.data["tasks"]]
+    assert len(tasks) == len(items)
+    two = run.repaired("2", tasks[0])                                               # one release without the vulnerable package
+    assert run.go(two) == "DEPLOYED", run.pipeline.waiting(two)
+    run.gates_written(two)
+    assert run.tick().problems == ()
+    told = [p for p in run.read(lambda v: v.projections("approval")) if p.state == "REQUESTED" and "Have you told" in p.data["scope"]["target"]]
+    assert told and run.read(lambda v: run.ops.maintenance.items(v, W.PROJECT)), "the users were not told yet"
+    for a in told:
+        run.approvals.grant(a.entity_id, OWNER, a.data["binds_digest"])
+    run.tick()
+    assert run.read(lambda v: run.ops.maintenance.items(v, W.PROJECT)) == []  # AT-FR-OP-04: POSITIVE a-real-scan-to-a-repair-release-ends-the-item
