@@ -381,6 +381,24 @@ class PaperPlane:
             raise ValidationError("the decision on a review is PASS or FAIL")
         return thaw(p.data["score"])
 
+    def human_needs(self, project_id: str) -> list[dict[str, Any]]:
+        """What only a person can do for a paper now, beside the approvals: without it a trial would end as stalled while it waits for them."""
+        out = []
+        for w in self.stage.open_decisions(project_id):
+            row = {"kind": w["what"], "contract_id": w["contract_id"], "commit": w["commit"], "digest": w["digest"]}
+            if w["what"] == "SCIENTIFIC_REPLAY":
+                out.append({**row, "replay_id": w["replay_id"], "action": "an expert reads the record of the clean replay and signs their decision on it "
+                            "(tools/reviewer_cli.py owner-operation, REPLAY_DECISION decide; questions.json lists the replay)"})
+            elif w["what"] == "REQUIREMENT_REVIEW":
+                runs = {(v["by"] or {}).get("id") for v in w["units"].values()}
+                jobs = self._view(lambda v: sorted(p.data["job_id"] for p in v.projections(f"record:{REVIEW}")
+                                                   if p.data.get("project_id") == project_id and p.data["run_id"] in runs))
+                out.append({**row, "jobs": jobs, "action": "the judge is not calibrated: a person with the role qa or expert decides on its review of the code "
+                            f"(K4 POST /v1/projects/{project_id}/verification-jobs/{', '.join(jobs) or '<job>'}:human-decision)"})
+            else:
+                out.append({**row, "why": w["why"], "action": "no repair and no other run can cure this failure: a person withdraws the contract or removes the cause"})
+        return out
+
     # ---------------------------------------------------------------------------------------------- the research it belongs to
     def reproduction(self, view: Any, project_id: str, research_task: str) -> dict[str, Any] | None:
         return self.stage.reproduction(view, project_id, research_task)

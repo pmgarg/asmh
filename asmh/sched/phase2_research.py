@@ -536,7 +536,7 @@ class ResearchPlane:
                         "give this control plane a review directory (requirement_review_dir): only the signed packet decides a claim check "
                         "(CR-0067)" if packet is None else
                         cli(f"claim-check --job {job} --verdict PASS|FAIL --rationale TEXT", "claim-check.json")})
-        return out
+        return out if self.paper is None else out + self.paper.human_needs(project_id)
 
     def set_depth(self, task_id: str, level: int, actor: Mapping[str, Any]) -> dict[str, Any]:
         """C09.1 override by an authenticated human. Raising applies at once. Lowering below the rule result needs a

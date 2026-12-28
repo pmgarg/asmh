@@ -391,6 +391,31 @@ def test_what_a_judge_cannot_tell_is_a_persons_and_a_refused_review_is_done_agai
         x.f.cp.verification_decision(first, "PASS", "again", dict(QA))
 
 
+def test_at_fr_vr_27_a_trial_is_told_which_person_the_paper_waits_for(paper):
+    """AT-FR-VR-27: the review of a judge who is not calibrated and the clean replay are the work of named kinds of people, each with what to do; nobody is
+    named while the agents work. Without this the trial would end as stalled."""
+    x = paper()
+
+    def needs():
+        return [n for n in x.f.research.human_needs(x.prj) if n["kind"] in ("REQUIREMENT_REVIEW", "SCIENTIFIC_REPLAY", "PAPER_FAILURE")]
+    x.turn()
+    assert needs() == []
+    commit = x.write()[2]
+    x.turn()
+    assert needs() == []
+    job = x.judge(decision=None)
+    need, = needs()
+    assert (need["kind"], need["jobs"], need["commit"]) == ("REQUIREMENT_REVIEW", [job], commit) and f"{job}:human-decision" in need["action"]
+    x.f.cp.verification_decision(job, "PASS", "read the code beside the paper", dict(QA))
+    x.turn()
+    need, = needs()
+    d, = x.paper.stage.open_decisions(x.prj)
+    assert (need["kind"], need["replay_id"], need["digest"]) == ("SCIENTIFIC_REPLAY", d["replay_id"], d["digest"]) and "REPLAY_DECISION" in need["action"]
+    x.accept()
+    x.turn()
+    assert needs() == []
+
+
 def test_the_judge_sees_the_code_and_the_paper_and_not_the_numbers(paper):
     """AT-FR-RS-07, trust-zones.yaml semantic_judge: no expected answer reaches it, and the text of the product is data."""
     x = paper()
