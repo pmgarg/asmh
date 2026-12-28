@@ -191,8 +191,9 @@ INVALID = b"    status, payload = _call('/add?a=x&b=1')\n    _expect(status, pay
 
 class PathWithALeak(PathWithAPackage):
     """The path's world with a product that holds a fault nobody's test looked for: asked for the sum of `debug`, it answers with the names of its
-    settings. STAND-INS: the maintenance agent and the builder of the repair are scripts; the body of the new protected test is written here, as its
-    author would, and goes through the store's own admission, the analysis and the review (by the trial's operator, CR-0012) like any other."""
+    settings. STAND-INS: the maintenance agent and the builder of the repair are scripts; the new protected test is written here and not by an authoring
+    job, so the trial's operator may not let it in (it cannot say that its author saw no candidate): the reviewer, a person, does, by script. The
+    store's own admission and analysis judge it like any other."""
 
     def product(self, **more):
         script = {**SCRIPT, "IMPLEMENTATION": self.leaking, "OPERATIONS": self.operations, "REPAIR": self.repair}
@@ -208,9 +209,10 @@ class PathWithALeak(PathWithAPackage):
         return write(p, t, {"server.py": SERVER}, "no answer about the settings")
 
     def about_invalid(self):
-        """(obligation, its one test, that test's body) of the design's obligation about a sum of something that is no number."""
+        """(obligation, its one test, that test's body) of the design's obligation about a sum of something that is no number: the criterion's own,
+        because the obligation of the unit takes one of its criteria by their ids, which are new in every run, and that may be the same one."""
         store, why = self.p.cp.protected_store_of(self.pid), "the test of the criterion about invalid input"
-        (found,) = [(ob, h, body) for ob, tests in store.suite_parts(CONTROLLER, purpose=why).items() for h in tests
+        (found,) = [(ob, h, body) for ob, tests in store.suite_parts(CONTROLLER, purpose=why).items() if ob.startswith("TO-AC") for h in tests
                     if INVALID in (body := store.read_body(CONTROLLER, h, purpose=why))]
         return found
 
@@ -222,7 +224,9 @@ class PathWithALeak(PathWithAPackage):
         new = store.admit(CONTROLLER, {**rec, "status": "PROPOSED", "body": {**rec["body"], "content_digest": bytes_digest(body)}}, body,
                           obligation=cp._obligation(self.pid, obligation), approved_criteria=list(cp._approved_criteria(self.pid)), critical=True,
                           configuration=cp._configuration(self.pid) or [])
-        request_test_review(cp.approvals, cp.store, self.pid, store, new)
+        asked = request_test_review(cp.approvals, cp.store, self.pid, store, new)
+        (ask,) = [a for a in self.p.listing("approval") if a.entity_id == asked]
+        cp.approvals.grant(asked, {"id": "rita", "kind": "human"}, ask.data["binds_digest"])
         return lambda: store.suite_parts(CONTROLLER, purpose="whether the test counts")[obligation][new]["state"] == "USABLE"
 
 
