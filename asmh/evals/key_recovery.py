@@ -31,12 +31,13 @@ they attest."""
 from __future__ import annotations
 
 import json
+import logging
 import os
 import pwd
 import shutil
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Iterable, Mapping
+from typing import Any, Callable, Mapping
 
 from asmh.core.api import AsmhError, PolicyDenied, Unavailable, ValidationError, listing, record_digest, workdirs
 from asmh.evals import away_backup, current_deletions, deployment
@@ -53,6 +54,7 @@ OWN_PASSPHRASE = "own"
 DESTROYED, SOME_KEPT = "destroyed", "kept"          # older_backups
 ATTESTED: Mapping[str, str] = {"kept": "where you keep the copy of the keys", "backup_kept": "where you keep the backup, away from the computer",
                                "custody_passphrase": OWN_PASSPHRASE, "older_backups": "destroyed|kept"}
+log = logging.getLogger(__name__)
 _STEP = "tools/restore.md, 'Before a paid run'"
 
 
@@ -141,6 +143,9 @@ def recovery_problems(config: str | os.PathLike, doc: Mapping[str, Any], *, trus
     if service_backup.zones() is not None and not isinstance(demo.get("services"), dict):
         return [f"OWNER: the backup away from the computer was made without the files of the signer, the broker and the verification controller: "
                 f"make a new one, try it and sign ({_STEP})"]
+    if service_backup.zones() is not None and demo["deletions_applied"].get("established_by") not in (
+            current_deletions.CHECKPOINT, current_deletions.STATEMENT, f"{current_deletions.CHECKPOINT} and {current_deletions.STATEMENT}"):
+        return [f"OWNER: the recovery was tried with {current_deletions.OWN}, which may be an old copy: try it again ({_STEP})"]
     old = away_backup.age_problem(demo["away"]["made_at"], now, max_age_s)
     if old:
         return [f"OWNER: {old}: make a new one, try it and sign ({_STEP})"]
@@ -181,8 +186,10 @@ def problems(config: str | os.PathLike, doc: Mapping[str, Any], *, trust_of: Cal
             *recovery_problems(config, doc, trust_of=trust_of, now=now, keys=keys, max_age_s=max_age_s)]
 
 
-def older_backups_destroyed(config: str | os.PathLike, doc: Mapping[str, Any], kms: Any, *, trust_of: Callable[[], Any] | None, now: datetime) -> list[str]:
+def older_backups_destroyed(config: str | os.PathLike, doc: Mapping[str, Any], kms: Any, *, trust_of: Callable[[], Any] | None, now: datetime,
+                            service: Any = None) -> list[str]:
     """DEC28-05: note in the key records what the owner signed: every backup from before the demonstrated one is destroyed. Which are thereby gone.
+    `service`: the verification controller's, which verifies the same signature and notes it for itself; a proof waits for both.
     Without a signature that verifies, now, nothing changes, and `recovery_problems` says why."""
     from asmh.policy.api import KEY_RECOVERY, verify_attestation
     at = Path(config).expanduser().parent
@@ -199,6 +206,11 @@ def older_backups_destroyed(config: str | os.PathLike, doc: Mapping[str, Any], k
     gone = [n for n, (made_at, how) in kms.away_copies().items() if how is None and made_at < demo["away"]["made_at"]]
     if gone:
         kms.away_copies_gone(gone, f"the owner signed that it is destroyed ({said['decided_by']}, {record_digest(demo)})")
+    if service is not None:
+        try:
+            service.backups_gone(doc[OPERATIONS_PROJECT], envelope, demo)
+        except AsmhError as e:                                      # the proofs wait for its word too (`proofs_withheld`)
+            log.warning("the verification controller's service does not take the owner's word on older backups: %s", e)
     return gone
 
 
@@ -321,7 +333,17 @@ def services_part(config: str | os.PathLike, *, checkout: Path | str | None = No
     if (Path(doc["data_root"]) / "kms.sqlite").is_file():
         with service_backup.as_user(_owner(config), lambda out: _note(doc, at.timestamp(), (custodian, held[MASTER_KEY_FILE][1]))):            # before the first key of the controller is read
             pass
+    _name_there(zoned, away_backup.name_of(at.timestamp()), at.timestamp())
     return service_backup.take(zoned, custodian, project=doc[OPERATIONS_PROJECT], now=at)
+
+
+def _name_there(zoned: Mapping[str, Any], name: str, made_at: float) -> None:
+    """The records of the verification controller's service name the backup too, before its first byte: written by a process of its user."""
+    from asmh.evals import service_backup
+    from asmh.verify.api import deletion_records_of, note_backup_away
+    with service_backup.as_user(service_backup._user(zoned, "controller"), lambda _out: note_backup_away(
+            deletion_records_of(zoned["controller"], clock=lambda: made_at, clock_check=current_deletions.clock_check), name, made_at)):
+        pass
 
 
 def _owner(config: str | os.PathLike) -> pwd.struct_passwd:
@@ -329,17 +351,20 @@ def _owner(config: str | os.PathLike) -> pwd.struct_passwd:
     return pwd.getpwuid(os.stat(Path(config).expanduser()).st_uid)
 
 
-def _records(config: str | os.PathLike, doc: Mapping[str, Any], keys: Mapping[str, bytes], away: Path, since: Iterable[str]) -> Any:
-    """What must not come back from the backup `away` (asmh.evals.current_deletions), read as the runner's user."""
+def _records(config: str | os.PathLike, doc: Mapping[str, Any], keys: Mapping[str, bytes], away: Path, there: Mapping[str, Any] | None,
+             statement: Mapping[str, Any] | None = None) -> Any:
+    """What must not come back from the backup `away` (asmh.evals.current_deletions). What the runner's user keeps is read as that user."""
     from asmh.evals import service_backup
     with open(away, "rb") as f:
-        name = away_backup.name_of(away_backup.header(f)["made_at"])           # a changed header does not open later on
+        made_at = away_backup.header(f)["made_at"]                              # a changed header does not open later on
     both = keys[KEY_FILE], keys[MASTER_KEY_FILE]
-    with service_backup.as_user(_owner(config), lambda out: out.write(json.dumps(current_deletions.required(doc, both, name, since).plain()).encode())) as f:
-        return current_deletions.Records.of(json.loads(f.read()))
+    with service_backup.as_user(_owner(config), lambda out: out.write(json.dumps(current_deletions.known(doc, both).plain()).encode())) as f:
+        here = current_deletions.Records.of(json.loads(f.read()))
+    return current_deletions.established(doc, here, _of(away, made_at), there=there, statement=statement)
 
 
 def try_services(config: str | os.PathLike, copy: str | os.PathLike, passphrase: str, away: str | os.PathLike, *,
+                 there: Mapping[str, Any] | None = None, statement: Mapping[str, Any] | None = None,
                  checkout: Path | str | None = None, encryption_status: Callable[..., Any] | None = None) -> dict[str, Any] | None:
     """What of the three services comes back from the recovery copy and the backup alone; None where none are set up."""
     from asmh.evals import service_backup
@@ -348,7 +373,7 @@ def try_services(config: str | os.PathLike, copy: str | os.PathLike, passphrase:
         return None
     doc, keys = _doc(config, checkout), _keys(Path(copy).expanduser().read_bytes(), passphrase)
     away = Path(away).expanduser()
-    return service_backup.try_out(zoned, keys[KEY_FILE], away, project=doc[OPERATIONS_PROJECT], records=_records(config, doc, keys, away, ()),
+    return service_backup.try_out(zoned, keys[KEY_FILE], away, project=doc[OPERATIONS_PROJECT], records=_records(config, doc, keys, away, there, statement),
                                   days=_days(doc), encryption_status=encryption_status)
 
 
@@ -357,9 +382,9 @@ def _days(doc: Mapping[str, Any]) -> dict[tuple[str, str], int]:
 
 
 def restore_services(config: str | os.PathLike, copy: str | os.PathLike, passphrase: str, away: str | os.PathLike, *, spent_since: float | None = None,
-                     since: Iterable[str] = (), checkout: Path | str | None = None, encryption_status: Callable[..., Any] | None = None) -> dict[str, Any]:
+                     statement: Mapping[str, Any] | None = None, checkout: Path | str | None = None, encryption_status: Callable[..., Any] | None = None) -> dict[str, Any]:
     """After a loss: the files of every service that has none, from the backup (asmh.evals.service_backup.put_back). The key files need not be there.
-    `since`: what the owner ordered since the backup, where this computer does not know it (asmh.evals.current_deletions)."""
+    `statement`: the owner's signed reconciliation, needed where the verification controller's records are lost too (asmh.evals.current_deletions)."""
     from asmh.evals import service_backup
     from asmh.security.api import refuse_foreign_code_as_root
     refuse_foreign_code_as_root()
@@ -372,7 +397,7 @@ def restore_services(config: str | os.PathLike, copy: str | os.PathLike, passphr
     keys = _keys(Path(copy).expanduser().read_bytes(), passphrase)
     away = Path(away).expanduser()
     return service_backup.put_back(zoned, keys[KEY_FILE], away, project=doc[OPERATIONS_PROJECT], spent_since=spent_since,
-                                   records=_records(config, doc, keys, away, since), days=_days(doc), encryption_status=encryption_status)
+                                   records=_records(config, doc, keys, away, current_deletions.independent(), statement), days=_days(doc), encryption_status=encryption_status)
 
 
 def make_copy(config: str | os.PathLike, to: str | os.PathLike, passphrase: str, *, checkout: Path | str | None = None,
@@ -403,13 +428,15 @@ def _keys(raw: bytes, passphrase: str) -> dict[str, bytes]:
 
 def demonstrate(config: str | os.PathLike, copy: str | os.PathLike, passphrase: str, away: str | os.PathLike, *,
                 checkout: Path | str | None = None, encryption_status: Callable[..., Any] | None = None,
-                now: Callable[[], datetime] = lambda: datetime.now(timezone.utc), services: Mapping[str, Any] | None = None) -> dict[str, Any]:
+                now: Callable[[], datetime] = lambda: datetime.now(timezone.utc), services: Mapping[str, Any] | None = None,
+                there: Mapping[str, Any] | None = None, statement: Mapping[str, Any] | None = None, trust_of: Callable[[], Any] | None = None) -> dict[str, Any]:
     """The restoration with nothing but what the owner keeps away from the computer: the keys of the recovery copy open the KMS file in
     use, and from the backup `away` the newest trial with evidence is restored with its content, without what was deleted since. Writes the demonstration beside
-    the data-protection file and returns it. What was restored is deleted again. `services`: what `try_services` counted."""
+    the data-protection file and returns it. What was restored is deleted again. `services`: what `try_services` counted.
+    `there`, `statement`: as in `unpack_away`; where no services are set up, this trial alone may go by this computer's own records, and says so."""
     from asmh.evals import service_backup
     from asmh.evals import standing_maintenance as SM
-    if services is None and service_backup.zones() is not None:
+    if (services is None or there is None) and service_backup.zones() is not None:
         raise PolicyDenied("the files of the three services were not tried: that is done before this command leaves root (tools/data_protection_job.py)")
     from asmh.security.api import Kms, copy_database, key_fingerprint
     doc, raw = _doc(config, checkout), Path(copy).expanduser().read_bytes()
@@ -432,23 +459,22 @@ def demonstrate(config: str | os.PathLike, copy: str | os.PathLike, passphrase: 
         if old:
             raise PolicyDenied(f"{old}: make a new one")
         both = keys[KEY_FILE], keys[MASTER_KEY_FILE]
-        records = current_deletions.known(doc, both, away_backup.name_of(head["made_at"]))
-        if records is None:
-            raise PolicyDenied("the key records of this computer do not name this backup, so they do not show what was deleted since: make a new one")
+        records = current_deletions.established(doc, current_deletions.known(doc, both), _of(away, head["made_at"]), there=there, statement=statement,
+                                                trust_of=trust_of, try_out=True)
         left_out = current_deletions.leave_out(work / "away" / away_backup.CUSTODY, both, records)
-        there = {**doc, "backups_root": os.fspath(work / "away" / away_backup.BACKUPS), CUSTODY_ROOT: os.fspath(work / "away" / away_backup.CUSTODY)}
-        taken = sorted((b for b in SM.backups_in(there) if b.get("files", {}).get("evidence")), key=lambda b: b["taken_at"])
+        unpacked = {**doc, "backups_root": os.fspath(work / "away" / away_backup.BACKUPS), CUSTODY_ROOT: os.fspath(work / "away" / away_backup.CUSTODY)}
+        taken = sorted((b for b in SM.backups_in(unpacked) if b.get("files", {}).get("evidence")), key=lambda b: b["taken_at"])
         if not taken:
             raise PolicyDenied("no backup in it holds evidence, so restoring one would not show that evidence comes back: let one trial "
                                "without provider calls run first")
-        out = SM.restore_in(there, taken[-1]["backup"], work / "restored", keys=both)
+        out = SM.restore_in(unpacked, taken[-1]["backup"], work / "restored", keys=both, records=records)
         if out["content_problems"]:
             raise PolicyDenied("the state was restored, but not everything it needs: " + "; ".join(out["content_problems"][:5]),
                                issues=out["content_problems"])
     demo = {"format": DEMONSTRATION_FORMAT, "operations_project": doc[OPERATIONS_PROJECT], "keys": names, "copy": _digest(raw),
             "away": {"sha256": away_backup.digest(away), "made_at": head["made_at"]}, "evidence": out["trees"]["evidence"],
             "artifacts": out["trees"].get("artifacts", 0), "at": now().timestamp(), "backup": out["backup"], "backup_taken_at": out["taken_at"], "events": out["events"],
-            "custodian_copy": out["keys"], "deletions_applied": {
+            "custodian_copy": out["keys"], "deletions_applied": {"established_by": records.source,
                 "destroyed_keys_known": len(records.destroyed), "projects_shredded": len(records.shredded), "projects_revoked": len(records.revoked),
                 "left_out_of_the_backup": len(left_out), "past_their_period": len(out["ended"])}, **({} if services is None else {"services": dict(services)})}
     path = Path(config).expanduser().parent / DEMONSTRATION_FILE
@@ -485,10 +511,12 @@ def _foreign(doc: Mapping[str, Any], keys: Mapping[str, bytes], config: Path) ->
 
 
 def unpack_away(config: str | os.PathLike, copy: str | os.PathLike, passphrase: str, away: str | os.PathLike, to: str | os.PathLike, *,
-                since: Iterable[str] = (), checkout: Path | str | None = None, encryption_status: Callable[..., Any] | None = None) -> dict[str, Any]:
+                there: Mapping[str, Any] | None = None, statement: Mapping[str, Any] | None = None, trust_of: Callable[[], Any] | None = None,
+                checkout: Path | str | None = None, encryption_status: Callable[..., Any] | None = None) -> dict[str, Any]:
     """After the loss of the disk: what the backup away from the computer holds, into the new directory `to`, never outside an encrypted volume.
     The key files need not be there; the keys are those of the recovery copy. What was deleted, shredded or revoked since is left out: by the
-    key records of this computer, or, when they are gone too, by the owner's words `since` (asmh.evals.current_deletions)."""
+    records of the verification controller's service (`there`), or by the owner's signed reconciliation (`statement`); without one that covers this
+    backup nothing is written (asmh.evals.current_deletions.established)."""
     from asmh.security.api import unencrypted_paths
     doc, bad = data_protection_config_problems(config, checkout=checkout, key_files="away")
     to = Path(to).expanduser()
@@ -500,7 +528,8 @@ def unpack_away(config: str | os.PathLike, copy: str | os.PathLike, passphrase: 
     keys = _keys(Path(copy).expanduser().read_bytes(), passphrase)
     both, away = (keys[KEY_FILE], keys[MASTER_KEY_FILE]), Path(away).expanduser()
     with open(away, "rb") as f:
-        records = current_deletions.required(doc, both, away_backup.name_of(away_backup.header(f)["made_at"]), since)
+        made_at = away_backup.header(f)["made_at"]
+    records = current_deletions.established(doc, current_deletions.known(doc, both), _of(away, made_at), there=there, statement=statement, trust_of=trust_of)
     head = away_backup.unpack(away, to, keys[KEY_FILE], project=doc[OPERATIONS_PROJECT])
     try:
         left_out = current_deletions.leave_out(to / away_backup.CUSTODY, both, records)
@@ -510,6 +539,10 @@ def unpack_away(config: str | os.PathLike, copy: str | os.PathLike, passphrase: 
     return {"written": os.fspath(to), "backup made": away_backup.day(head["made_at"]),
             "backups": [p.name for p in listing.entries(to / away_backup.BACKUPS, "backup-*")],
             "deleted_since_by": records.source, "left_out": left_out, "kms_copies": len(listing.entries(to / away_backup.CUSTODY, "kms-custody-*.bin"))}
+
+
+def _of(away: Path, made_at: float) -> current_deletions.Of:
+    return current_deletions.Of(away_backup.digest(away), made_at, away_backup.name_of(made_at))
 
 
 def staged_keys() -> dict[str, bytes]:

@@ -127,10 +127,10 @@ from asmh.verify.api import ASSURANCE, CONTROLLER as PROTECTED_CONTROLLER
 from asmh.verify.api import proposal_committers as verify_committers
 from asmh.verify.api import judged_review_binds, persistent_protected_store, requirements_view, system_failure
 from asmh.verify.api import request_system_rerun, system_limitation, system_staleness
-from asmh.verify.api import PROTECTED_SUITE_ID, judged_apart, not_selected
-from asmh.verify.api import QUALIFICATION_SUBJECT, qualification_test_binds
+from asmh.verify.api import PROTECTED_LOOK_UPS, PROTECTED_SUITE_ID, Presenter, judged_apart, not_selected
+from asmh.verify.api import QUALIFICATION_SUBJECT, qualification_test_binds, sign_typed_record, verify_typed_record
 from asmh.verify.api import REVIEW_FAMILIES, HeldEvidence, JudgeJob, JudgeRegistry, RubricScorer, StoreHeldEvidence
-from asmh.thread.api import proposal_committers as thread_committers
+from asmh.thread.api import EvidenceRejected, proposal_committers as thread_committers
 from asmh.verify.api import (task_verification_guards, DEFECT_GUARDS, RECOVERY_GUARDS, DefectReportDesk, DiagnosisBook, FailureFacts,
                              EVAL_OPERATOR, MonitorEnforcer, OwnerTestReviews, ProtectedTestJobs, ReviewJobService, VerificationController,
                              protected_test_binds, review_request_port,
@@ -661,10 +661,13 @@ class SerializedStore:
     opens in the put_record transaction that re-offers A04 to the approvals binding it; called any other way (the plane's
     store handed out by ``protected_store_of``) it is refused, so no path changes the binding outside that transaction."""
 
-    __slots__ = ("_store", "_lock", "_operator", "_routed")
+    __slots__ = ("_store", "_lock", "_operator", "_routed", "_before")
     ROUTED = frozenset({"record_qualification_evidence"})
 
-    def __init__(self, store: Any, *, operator: OperatorDecision | None = None) -> None:
+    def __init__(self, store: Any, *, operator: OperatorDecision | None = None, before: Callable[[str], None] | None = None) -> None:
+        """`before(name)`: called before the outermost call takes the lock, as the operator check is (DEC28-02: what is approved is shown to
+        the verification controller's service first)."""
+        object.__setattr__(self, "_before", before)
         object.__setattr__(self, "_store", store)
         object.__setattr__(self, "_lock", threading.RLock())
         object.__setattr__(self, "_operator", operator)
@@ -688,12 +691,14 @@ class SerializedStore:
             raise PolicyDenied(f"protected store {name} changes what approvals bind: only through the control plane "
                                "(ControlPlane.record_qualification_evidence), whose transaction marks them STALE "
                                "(FR-GT-05)")
-        lock, operator = self._lock, self._operator
+        lock, operator, before = self._lock, self._operator, self._before
 
         def serialized(*a: Any, **kw: Any) -> Any:
             outer = operator is not None and not owned_by_caller(lock)
             if outer:                        # state store first (LOCK_ORDER), never inside the call
                 operator.decide()
+                if before is not None and name not in PROTECTED_LOOK_UPS:
+                    before(name)
             try:
                 with lock:
                     return value(*a, **kw)
@@ -1516,6 +1521,7 @@ class ControlPlane:
         # checkpoint 23 pass 3 (P3-PC-03): a missing record data key reads as a crypto-shred only when the plane's
         # hash-chained log records the project's (owner-verified) shred, never because the KMS file says so
         store.shred_status = self._recorded_shred_status
+        kms.before_destroy, store.away_elsewhere = expiry.record_end, expiry.away_there
         store.recorded_holds = self._recorded_holds          # SEC-04: a hold is the owner's signed, logged decision
         store.of_this_log = self._of_this_log                # V-SB-01: the volume is shared, the holds are in each log
         from asmh.core.api import SqliteStateStore
@@ -1742,12 +1748,14 @@ class ControlPlane:
         if operation == "place" and scope != "project" and scope not in {f"class:{c}" for c in DATA_CLASSES} \
                 and not self._holdable(project_id, scope):
             raise NotFound(f"no record {scope} in this project")
-        rid = new_id("art")
+        rid, at = new_id("art"), self.clock.ts()
+        if dp.expiry.service is not None:           # DEC28-05: there first. While it does not answer, the signed file waits and nothing is deleted
+            dp.expiry.service.legal_hold(operation, authorization, project=project_id, scope=scope, reason=reason, plane=dp.project, verified_at=at)
         with dp.hold_lock:                          # SEC-01: never between the last look at the holds and a key's destruction
             self.engine.put_record(
                 "legal_hold", rid,
                 {"project_id": dp.project, "subject_project": project_id, "operation": operation, "scope": scope,
-                 "reason": reason, "at": self.clock.ts(),
+                 "reason": reason, "at": at,
                  "by": {"kind": "human", "id": str(grant["decided_by"]), "keyid": str(grant.get("keyid")),
                         "decision_ref": str(grant.get("decision_ref"))},
                  "authorization": grant["authorization"], "nonce": grant["nonce"], "envelope": thaw(dict(authorization))},
@@ -1755,6 +1763,23 @@ class ControlPlane:
         if operation == "release":
             dp.store.drop_hold_row(project_id, scope)              # a hold kept from before the log recorded them
         return rid
+
+    def finish_holds(self) -> list[str]:
+        """DEC28-05: the holds and releases in force of this log that the verification controller's service does not know (it was put back from a
+        backup, or is younger than they are), sent again with the owner's signature, which it verifies as of the time of the record."""
+        dp = self._require_dp()
+        rows: dict[tuple[str, str], dict[str, Any]] = {}
+        for r in self._security_rows("legal_hold", "legal hold"):
+            rows[(r["subject_project"], r["scope"])] = r
+        if dp.expiry.service is None or not rows:
+            return []
+        there = {(h[0], h[1]): h[2] for h in dp.expiry.service.deletion_records()["holds"]}
+        out = []
+        for (project, scope), r in rows.items():
+            if r.get("envelope") is not None and there.get((project, scope), False) != (r["operation"] == "place"):
+                dp.expiry.service.legal_hold(r["operation"], r["envelope"], project=project, scope=scope, reason=r["reason"], plane=dp.project, verified_at=r["at"])
+                out.append(f"{r['operation']} {scope} of {project}")
+        return out
 
     def _holdable(self, project_id: str, item: str) -> bool:
         """Whether the project has a record of that id: in the protected store, or in what its other stores hold (SEC-01)."""
@@ -1998,9 +2023,10 @@ class ControlPlane:
         rec, by = self._verified_shred_intent(project_id, intent)
         rec = {**rec, "by": by}
         dp.cipher.block(project_id, "SHREDDED")
+        # DEC28-05: there first. While that fails nothing opens the content here, no key is destroyed yet, the intent stays and is finished later
+        there = self._ordered_there(project_id, "shred", rec)
         out = dp.kms.shred_project(project_id, reason=rec["reason"])            # idempotent
         out["protected_records_shredded"] = dp.store.mark_project_shredded(project_id)
-        there = self._ordered_there(project_id, "shred", rec)          # before the proof: while it fails the intent stays, and is finished later
         if there is not None:
             out["verification_controller"] = there
         with self.store.transaction() as u:
@@ -2097,7 +2123,7 @@ class ControlPlane:
                 from asmh.security.api import RetentionIncomplete
                 raise RetentionIncomplete(f"nothing was deleted: {why}")
             return step()
-        for name, step in (("shreds", lambda: self.complete_project_shreds(escalate=True)), ("revoked", self.finish_key_status), ("content", lambda: ended(dp.expiry.run, lambda: bool(dp.expiry.due()))),
+        for name, step in (("holds", self.finish_holds), ("shreds", lambda: self.complete_project_shreds(escalate=True)), ("revoked", self.finish_key_status), ("content", lambda: ended(dp.expiry.run, lambda: bool(dp.expiry.due()))),
                            ("retention", lambda: ended(dp.lifecycle.run, dp.store.any_due))):
             try:
                 out[name] = step()
@@ -4668,8 +4694,30 @@ class ControlPlane:
     # ------------------------------------------------------------------------------------------- D rubric scoring
     def judge_registry(self, project_id: str) -> JudgeRegistry:
         """D's judge calibration register of the project on this plane's store (records record:judge_*); before
-        phase 4 no judge configuration qualifies (S1.17.13), so every rubric score routes to a human."""
-        return JudgeRegistry(project_id, self.clock.iso, human_roles=self.directory.human_roles, engine=self.engine)
+        phase 4 no judge configuration qualifies (S1.17.13), so every rubric score routes to a human. From then on a calibration report
+        counts only with the signature of this project's verification controller (C13.9): without its session nothing is calibrated here."""
+        sign, sealed = self.typed_seal("artifacts/judge-calibration-report.schema.json")
+        enabled_phase = self.engine.enabled_phase
+        return JudgeRegistry(project_id, self.clock.iso, human_roles=self.directory.human_roles, engine=self.engine, enabled_phase=enabled_phase,
+                             seal=sign if project_id in self.evidence_producers else None, seal_ok=sealed)
+
+    def typed_seal(self, schema: str) -> tuple[Callable[[Mapping, Mapping], Mapping | None], Callable[[Any, Mapping, Mapping], bool]]:
+        """(sign, sealed) of the verification controller's typed records of this schema (K3 section 10). `bindings` names the project: it is signed in
+        that project's session (None: the plane has none), and the signature is checked with the register of its evidence store as it is now."""
+        def sign(record: Mapping, bindings: Mapping) -> Mapping | None:
+            producer = self.evidence_producers.get(str(bindings["project_id"]))
+            return None if producer is None else sign_typed_record(producer.signer, schema, record, bindings)
+
+        def sealed(envelope: Any, record: Mapping, bindings: Mapping) -> bool:
+            store = self.evidence_store_of(str(bindings["project_id"])) if self.evidence_store_of else None
+            if store is None:
+                return False
+            try:
+                said, bound, _ = verify_typed_record(thaw(envelope), store.verifier, schema)
+            except EvidenceRejected:
+                return False
+            return said == thaw(record) and bound == thaw(bindings)
+        return sign, sealed
 
     def rubric_scorer(self, project_id: str) -> RubricScorer | None:
         """Checkpoint 24 round 3 (FR-VR-17, S1.9.8 open item "HeldEvidence filled from B's EvidenceStore"): the project's
@@ -4936,11 +4984,14 @@ class ControlPlane:
                 operator = OperatorDecision(project_id, self.operator_allowed)
                 if self.verification_service is not None and self.verification_service.project != project_id:
                     raise PolicyDenied(f"the verification controller's session is not {project_id}'s")
+                before = None
+                if self.verification_service is not None:
+                    before = self.verification_service.before = Presenter(self.verification_service, self.store.read, project_id)
                 self._persistent_stores[project_id] = SerializedStore(self.verification_service.store(
                     operator=operator) if self.verification_service is not None else persistent_protected_store(
                     self.protected_root, project_id, self.clock.iso, human_roles=self.directory.human_roles,
                     operator_allowed=operator, sandbox_roots=self.sandbox_roots,
-                    seal_key=self.protected_seal_key, cipher=cipher), operator=operator)
+                    seal_key=self.protected_seal_key, cipher=cipher), operator=operator, before=before)
             return self._persistent_stores[project_id]
 
     def forget_protected_store(self, project_id: str) -> None:
@@ -5442,7 +5493,7 @@ class ControlPlane:
         # checkpoint 30 (CP26-02): a run's proposals are admitted only under its CURRENT data admission (the same
         # run_data_admission as its permission requests, runtime start and model calls)
         sink = EngineRunSink(self.engine, pipeline=pipeline, telemetry=telemetry, monitor=self.monitor,
-                             trajectory=trajectory, renew=self.leases.renew, admission=self._run_admission_problem,
+                             trajectory=trajectory, renew=self.leases.renew, admission=self._run_admission_problem, loops=loop_monitor,
                              task_context=self._monitor_context)
         # cold review 4 N4-05: the permission decision stays lock-free (K1 250 ms); its state changes (trajectory record,
         # loop warning, loop suspension with its checkpoint) go to the plane's serialized path (PlaneLock.defer)

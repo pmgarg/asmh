@@ -51,8 +51,8 @@ class LaterBroker:
     def __init__(self, reservation: str, budget_usd: float, protocol: Any, before: tuple[str, float] | None = None):
         from asmh.security import zones
         from asmh.security.broker_zone import open_broker
-        from tests.dev.kvm_real_model_trial import ROOT, base_reservation, model_prices
-        self.ask = {"reservation": base_reservation(reservation), "budget_usd": budget_usd, "prices": model_prices(),
+        from tests.dev.kvm_real_model_trial import ROOT, base_reservation, model_prices, trial_project
+        self.ask = {"reservation": base_reservation(reservation), "project": trial_project(reservation, None), "budget_usd": budget_usd, "prices": model_prices(),
                     "protocol_review": getattr(protocol, "record", None)}
         self.broker, self._lock = None, threading.Lock()
         open_broker(zones.deployment(zones.DEPLOYMENT), checkout=ROOT, look=True, **self.ask,

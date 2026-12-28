@@ -19,8 +19,8 @@ section 2, A-VER-10) and are made new by `put_back`; the provider's key, which t
 A name that is in neither list is reported, never passed over.
 
 What it cannot know: what happened after the backup. `put_back` therefore asks for the money spent since, and takes key revocations from the
-register's public copy where that is still there. What was deleted or revoked since comes from the key records of this computer, else from the
-owner's words. Their other orders that are younger must be given again (tools/setup_zones.md)."""
+register's public copy where that is still there. What was deleted, revoked or held since comes from the service's own records where they are still
+there, else from the owner's signed reconciliation (asmh.evals.current_deletions). Their other orders that are younger must be given again (tools/setup_zones.md)."""
 from __future__ import annotations
 
 import io
@@ -48,11 +48,11 @@ from asmh.security import api as S
 
 SEAL_KEY = "controller-key"
 KEPT: Mapping[str, tuple[str, ...]] = {
-    "controller": ("kms/kms.sqlite", "ledger", "stores", "log", "qa", "acceptance"),
+    "controller": ("kms/kms.sqlite", "records.jsonl", "records.jsonl.count", "ledger", "stores", "log", "qa", "acceptance"),
     "signer": ("keys/keyring.json", "keys/retired-projects.json", "signature-log.jsonl", "signature-log.jsonl.count", "key-log.jsonl"),
     "broker": ("spend.json", "calls.jsonl")}
 LEFT: Mapping[str, frozenset[str]] = {
-    "controller": frozenset({"ca", "work", "tmp", "review", "docker", "vm", "images", "seal.key", ".docker", ".config", ".cache", ".local"}),
+    "controller": frozenset({"ca", "work", "tmp", "review", "docker", "vm", "images", "seal.key", "deletion-records.head", ".docker", ".config", ".cache", ".local"}),
     "signer": frozenset({"ca", "kms", "tmp", ".cache", ".sigstore", ".config"}),
     "broker": frozenset({"ca", "tmp", "provider-key", ".cache", ".config"})}
 UNITS = (*KEPT, SEAL_KEY)

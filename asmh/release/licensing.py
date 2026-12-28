@@ -53,12 +53,21 @@ def packages(dependencies: Path) -> list[Package]:
             meta = BytesParser().parsebytes((info / "METADATA").read_bytes(), headersonly=True)
         except OSError:
             raise ValidationError(f"{info.name} has no METADATA") from None
-        said = stated_licence({"license_expression": meta.get("License-Expression"), "license": meta.get("License"),
-                               "classifiers": meta.get_all("Classifier") or []})
+        said = _stated(meta)
         texts = [(p.relative_to(info).as_posix(), p.read_bytes()[:MAX_TEXT].decode("utf-8", "replace")) for p in sorted(info.rglob("*"))
                  if p.is_file() and not p.is_symlink() and TEXTS.search(p.relative_to(info).as_posix())]
         out.append(Package(str(meta.get("Name")), str(meta.get("Version")), said, tuple(texts)))
     return sorted(out, key=lambda p: (p.name.lower(), p.version))
+
+
+def _stated(meta: Any) -> str | None:
+    return stated_licence({"license_expression": meta.get("License-Expression"), "license": meta.get("License"), "classifiers": meta.get_all("Classifier") or []})
+
+
+def stated_by(metadata: bytes) -> tuple[str, str | None]:
+    """(name and version, licence) as the METADATA of a package states them."""
+    meta = BytesParser().parsebytes(metadata, headersonly=True)
+    return f"{meta.get('Name')} {meta.get('Version')}", _stated(meta)
 
 
 def notice(dependencies: Path) -> bytes:
@@ -174,32 +183,47 @@ class CodeIndex:
                 for i in range(max(1, len(hashes) - KEPT + 1) if hashes else 0):
                     self.where.setdefault(min(hashes[i:i + KEPT]), (name, path))
 
+    @classmethod
+    def joined(cls, parts: Iterable["CodeIndex"]) -> "CodeIndex":
+        """One index of several; code that two works hold counts for the first."""
+        out = cls({})
+        for p in parts:
+            out.licence |= p.licence
+            out.where = p.where | out.where
+        return out
 
-def verbatim_matches(files: Mapping[str, bytes], index: CodeIndex, *, policy: Mapping[str, Any], profile: str) -> list[Match]:
-    """The first match of each file with each work, and the licence headers the files themselves carry."""
-    rules, out = policy["licences"]["profiles"][profile], []
+
+def verbatim_matches(files: Mapping[str, bytes], index: CodeIndex, *, policy: Mapping[str, Any] | None, profile: str) -> list[Match]:
+    """The first match of each file with each work, and the licence headers the files themselves carry. No policy: nobody judges (UNKNOWN)."""
+    def judged(licence: str) -> str:
+        return "UNKNOWN" if policy is None else licence_outcome(licence, policy["licences"]["profiles"][profile], policy)
+
+    out: list[Match] = []
     for path, data in sorted(files.items()):
         text, seen = data.decode("utf-8", "replace"), set[str]()
         for m in _HEADER.finditer(text):
             licence = (m[1] or _NAMED[" ".join(re.findall(r"\w+", m[2])).lower()]).strip().removesuffix("-->").strip()
             if licence not in seen:
                 seen.add(licence)
-                out.append(Match(path, text.count("\n", 0, m.start()) + 1, "the licence header of the file", licence, licence_outcome(licence, rules, policy)))
+                out.append(Match(path, text.count("\n", 0, m.start()) + 1, "the licence header of the file", licence, judged(licence)))
         for line, h in _windows(text):
             work = index.where.get(h)
             if work is not None and work[0] not in seen:
                 seen.add(work[0])
                 licence = index.licence[work[0]]
-                out.append(Match(path, line, f"{work[0]}: {work[1]}", licence, licence_outcome(licence, rules, policy)))
+                out.append(Match(path, line, f"{work[0]}: {work[1]}", licence, judged(licence)))
     return out
 
 
-def verbatim_refusal(files: Mapping[str, bytes], index: CodeIndex | None, *, policy: Mapping[str, Any], profile: str) -> str | None:
+def verbatim_refusal(files: Mapping[str, bytes], index: CodeIndex | None, *, policy: Mapping[str, Any] | None, profile: str,
+                     before: Mapping[str, bytes] | None = None) -> str | None:
     """For the merge decision: the verbatim matches with code whose licence the policy does not permit, or None. `files`: what the change
-    adds or changes. Without an index nobody knows, so the merge is refused."""
+    adds or changes; `before`: what those files held until now, whose matches are not the change's. Without an index nobody knows, so the
+    merge is refused."""
     if index is None:
         return "no index of licensed code is composed, so nobody can say whether this code is a copy"
-    bad = [m for m in verbatim_matches(files, index, policy=policy, profile=profile) if m.outcome != "PERMITTED"]
+    held = {(m.path, m.source, m.licence) for m in verbatim_matches(before or {}, index, policy=policy, profile=profile)}
+    bad = [m for m in verbatim_matches(files, index, policy=policy, profile=profile) if m.outcome != "PERMITTED" and (m.path, m.source, m.licence) not in held]
     return "verbatim matches with code under a licence the policy does not permit: " + "; ".join(
         f"{m.path}:{m.line} is {m.source} ({m.licence}: {m.outcome})" for m in bad[:10]) if bad else None
 

@@ -22,7 +22,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
-from asmh.core.api import (RUNTIME_PHASE, Conflict, NotFound, PolicyDenied, ValidationError, bounded, record_digest, thaw, workdirs)
+from asmh.core.api import (RUNTIME_PHASE, Conflict, NotFound, PolicyDenied, Unavailable, ValidationError, bounded, record_digest, thaw, workdirs)
 from asmh.schemas import k5
 from asmh.verify.scientific.numeric import comparison, frozen_targets, refuse_claimed_verdict, with_verdict
 from asmh.verify.scientific.package import KINDS, LOCKFILES, Clean, Dataset, Run, clean_package, run_once, shown
@@ -215,10 +215,13 @@ class ScientificReplays:
         refuse_claimed_verdict(final, contract=held["contract"], phase=self.phase)
         k5().validate("artifacts/scientific-replay-record.schema.json", final)
         data |= {"record": final, "status": "FINAL", "envelope": self._sealed(final, data)}
+        if self.sign is not None and data["envelope"] is None:
+            raise Unavailable("the project has no session of the verification controller that signs, and an unsigned replay counts for nothing: decide again when there is one")
         self._put(project_id, replay_id, data, version, who)
         return data
 
     def _sealed(self, record: Mapping[str, Any], data: Mapping[str, Any]) -> dict[str, Any] | None:
         if self.sign is None:
             return None
-        return dict(self.sign(record, {"project_id": record["project_id"], "contract_digest": data["contract_digest"], "source_commit": data["commit"]}))
+        env = self.sign(record, {"project_id": record["project_id"], "contract_digest": data["contract_digest"], "source_commit": data["commit"]})
+        return None if env is None else dict(env)

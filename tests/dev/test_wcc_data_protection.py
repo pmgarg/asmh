@@ -60,7 +60,8 @@ def _through(svc, *, down=(), refuses=None, dies=None):  # noqa: F811
             if dies is not None and not ask:
                 raise Unavailable("the connection broke")
             return real.end_scope(scope, days, ask=ask)
-        return SimpleNamespace(project=project, holdings=holdings, end_scope=end_scope)
+        return SimpleNamespace(project=project, holdings=holdings, end_scope=end_scope, record_end=real.record_end, legal_hold=real.legal_hold,
+                               deletion_records=real.deletion_records)
     return controller, asked
 
 
@@ -138,7 +139,8 @@ def test_no_proof_while_nobody_says_whether_the_key_is_still_there(trial, svc, o
             out = real.end_scope(scope, days, ask=ask)
             ended.extend([] if ask else [scope])
             return out
-        return SimpleNamespace(project=project, holdings=holdings, end_scope=end_scope)
+        return SimpleNamespace(project=project, holdings=holdings, end_scope=end_scope, record_end=real.record_end, legal_hold=real.legal_hold,
+                               deletion_records=real.deletion_records)
     said = t.on(370, controller)
     (row,) = [r for (p, s), r in opened(t).data_protection.expiry.records().items() if s.startswith("TEST_DATA/")]
     assert row["status"] == "PENDING" and "does not answer" in said["data_lifecycle"], said

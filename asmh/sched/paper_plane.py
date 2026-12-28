@@ -63,11 +63,12 @@ class PaperPlane:
     def stage(self) -> R.PaperStage:
         if self._stage is None:
             cp = self.cp
+            sign, sealed = cp.typed_seal("artifacts/scientific-replay-record.schema.json")
             self._stage = R.PaperStage(
                 cp.engine, approvals=self.research.approvals, clock=cp.clock.dt, human_roles=cp.directory.human_roles, research=cp.research,
                 executor=_Unlocked(self), repo_of=self._repository, judges=cp.judge_registry, licence_of=lambda _repo, _commit: None,
                 datasets_of=self.datasets, generate=self.generate, review=self.review,
-                ask=lambda pid, q: ask_review(cp, pid, tuple(q["subject"]), role="reviewer"), phase=cp.engine.enabled_phase)
+                ask=lambda pid, q: ask_review(cp, pid, tuple(q["subject"]), role="reviewer"), sign=sign, sealed=sealed, phase=cp.engine.enabled_phase)
         return self._stage
 
     def turn(self, project_id: str) -> int:

@@ -20,7 +20,7 @@ from asmh.release.api import (CONTROLLER, DatasetBook, DeploymentVerifier, Drill
                               ReleasePipeline, StagingChecks, StagingController, deciding, deployed_to_staging, gate_suites, level5_records, level5_suites, release_adapters,
                               release_guards, staging_environment)
 from asmh.sched.release_gates import ReleaseGates
-from asmh.sched.release_tree import releases, sequence_of, serving_release
+from asmh.sched.release_tree import order_problem, releases, sequence_of, serving_release
 from asmh.verify.api import product_guards
 
 DEPLOYS = ("DEPLOY_STAGING", "DEPLOY_CANARY", "DEPLOY_FULL", "ROLLBACK")
@@ -55,6 +55,10 @@ class Deployer:
         return a.observe(intent)
 
 
+NO_RELEASE_WAIT = "release-composition"
+REFUSED_TURNS = 3
+
+
 class ReleasePath:
     """`build`: asmh.release BuildService; `records`: BuildRecords; `envelope(ref)`: the bytes of a stored signed statement; `trust`: the trust
     policy; `licences`: (approved dependency policy, the project's licence profile); `owner`: asmh.evals ReviewerTrust; `target`: a DeployTarget; `producer`: the verification controller's signing session; `runtime(project
@@ -64,6 +68,7 @@ class ReleasePath:
                  licences: tuple[Mapping[str, Any], str], owner: Any, target: Any, producer: Any, runtime: Callable[[str], tuple[int, Mapping[str, Any]]], rule: HealthRule = HealthRule()):
         self.cp, self.project_id, self.target, self.runtime = cp, project_id, target, runtime
         self.why: str | None = None
+        self._refused = ("", 0)                                 # why nothing could be composed, and for how many turns in a row
         clock: Callable[[], datetime] = cp.clock.dt
         gates = self.gates = ReleaseGates(cp, file=build.file, more=self._more, targets=lambda pid: {
             f"{e}/{pid}" for e in ("staging", "production")} if pid == project_id else ())
@@ -210,22 +215,32 @@ class ReleasePath:
             view = ReadView(u)
             state = view.projection("project", self.project_id).state
             newest = self.newest(view)
-            tried = {r.data.get("source_commit") for r in releases(view, self.project_id)}
+            # one that lost its number to another composed at the same time never leaves DRAFT: its commit is composed again (REL-b)
+            tried = {r.data.get("source_commit") for r in releases(view, self.project_id)
+                     if r.state != "DRAFT" or order_problem(view, self.project_id, r.entity_id) is None}
         if state not in ("RELEASE", "OPERATIONS"):
             return None
         try:
             c = self.cp.release_machine.tree.compose(self.project_id)
-            if c.source_commit in tried:
-                return None                                     # it serves already, or it was tried and refused
-            rid = self.pipeline.create(c, name=f"release {c.sequence}")
+            # None: it serves already, or it was tried and refused
+            rid = None if c.source_commit in tried else self.pipeline.create(c, name=f"release {c.sequence}")
         except AsmhError as e:
-            out.append({"action": "NO_RELEASE", "reason": f"{e.detail} {e.extensions.get('failed') or ''}"[:900], "after": newest and newest.entity_id})
+            why = f"{e.detail} {e.extensions.get('failed') or ''}".strip()[:900]
+            out.append({"action": "NO_RELEASE", "reason": why, "after": newest and newest.entity_id})
+            n = self._refused[1] + 1 if self._refused[0] == why else 1
+            if n == REFUSED_TURNS:                              # no passing fault: the owner is told once. It holds nothing, so that the cause can be repaired
+                self.cp.waits.escalate(self.project_id, NO_RELEASE_WAIT, f"what is merged cannot be released: {why}", hold=False)
+            self._refused = (why, n)
+            return None
+        self._refused = ("", 0)
+        self.cp.waits.settle(self.project_id, NO_RELEASE_WAIT)
+        if rid is None:
             return None
         out.append({"action": "COMPOSED", "release": rid, "commit": c.source_commit})
         return rid
 
     def newest(self, view: Any) -> Any:
-        return max(releases(view, self.project_id), key=lambda r: sequence_of(view, r.entity_id) or 0, default=None)
+        return max(releases(view, self.project_id), key=lambda r: (sequence_of(view, r.entity_id) or 0, r.state != "DRAFT"), default=None)
 
     def _project(self) -> list[str]:
         """P12 (not again for a tree whose release already ended badly), P13, P14: about the newest release, never an old one."""

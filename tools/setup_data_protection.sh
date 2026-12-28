@@ -31,6 +31,9 @@
 #                              [REPO/.venv/bin/python, else /opt/asmh-zones/venv/bin/python, else python3]
 #   --dry-run                  print every privileged step instead of doing it (no root, no passphrase, no change)
 #
+# setup and open ask for passphrases, so they work only in root's own terminal, opened from Windows with `wsl -d Ubuntu -u root`; in a
+# terminal of the runner's user, with sudo too, a program of that user could read them. There give --user NAME.
+#
 # Passphrases: cryptsetup itself asks for each volume's passphrase on the terminal (never echoed). There is no option
 # that takes a passphrase or a key, and an argument that looks like one is refused. Nothing here logs a passphrase.
 # Idempotent: an existing LUKS container, an open mapping, a mounted volume, a file system, the two keys and the
@@ -62,7 +65,7 @@ die() { echo "setup_data_protection: $*" >&2; exit 1; }
 refuse() { echo "setup_data_protection: REFUSED: $*" >&2; exit 2; }
 say() { echo "== $*"; }
 
-usage() { sed -n '2,38p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,41p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 
 # ------------------------------------------------------------------------------------------- arguments
 refuse_secret_arg() {
@@ -205,6 +208,19 @@ foreign_path() {                            # the first path of this checkout, o
 
 need_tty() {
   [ "$DRY_RUN" = 1 ] || [ -t 0 ] || refuse "$CMD needs an interactive terminal: cryptsetup asks for the passphrase there (it is never read from a pipe, a file or an argument); nothing done"
+}
+
+need_own_terminal() {                       # CR-0087 clause 3: a program of the runner's user could read what is typed in that user's terminal
+  [ "$DRY_RUN" = 0 ] || return 0
+  local why="" pid="$PPID"
+  [ "$(stat -Lc %u /dev/fd/0)" = 0 ] || why="this terminal belongs to user $(stat -Lc %U /dev/fd/0)"
+  [ "${SUDO_UID:-0}" = 0 ] || why="this command was started with sudo by another user"
+  while [ -z "$why" ] && [ "$pid" -gt 1 ]; do
+    [ -z "$(awk '$1 == "Uid:" && $2 $3 $4 $5 != "0000"' "/proc/$pid/status")" ] || why="it was opened from a program of another user"
+    pid="$(awk '$1 == "PPid:" {print $2}' "/proc/$pid/status")"
+  done
+  [ -z "$why" ] || refuse "no passphrase is asked for here: $why, and every program of that user could read what you type. Open root's own terminal
+  from Windows (wsl -d Ubuntu -u root) and give the command there, with --user $RUN_USER"
 }
 
 need_user() {
@@ -501,7 +517,7 @@ Next (as described in tools/setup_data_protection.md):
   2. As $RUN_USER:  $REPO_ROOT/tools/setup_data_protection.sh verify --config $CONFIG
   3. The signer's service and the two keys, which it alone has: tools/setup_zones.md, sections 2 to 4
   4. Make the recovery copy of the keys, try it and sign it: tools/restore.md, "Before a paid run"
-  5. After every reboot of the runner (WSL2 included):  sudo /opt/asmh-zones/src/tools/setup_data_protection.sh open --user $RUN_USER
+  5. After every reboot of the runner (WSL2 included), in root's own terminal:  /opt/asmh-zones/src/tools/setup_data_protection.sh open --user $RUN_USER
 EOF
 }
 
@@ -514,7 +530,7 @@ main() {
     verify)
       verify ;;
     setup)
-      need_tty; need_root; need_user; need_tools; check_dm_crypt
+      need_tty; need_root; need_own_terminal; need_user; need_tools; check_dm_crypt
       [ "$DRY_RUN" = 0 ] || say "DRY RUN: nothing is changed, no passphrase is asked"
       resolve_project
       create_volume "$DATA_NAME" "$CONTAINERS/$DATA_NAME.luks" "$DATA_SIZE"
@@ -526,7 +542,7 @@ main() {
       write_config
       next_steps ;;
     open)
-      need_tty; need_root; need_user; need_tools; check_dm_crypt
+      need_tty; need_root; need_own_terminal; need_user; need_tools; check_dm_crypt
       for v in "$DATA_NAME" "$CUSTODY_NAME"; do
         [ "$DRY_RUN" = 1 ] || [ -e "$CONTAINERS/$v.luks" ] || die "no container $CONTAINERS/$v.luks: run setup first"
       done

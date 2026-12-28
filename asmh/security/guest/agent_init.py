@@ -8,10 +8,12 @@ It runs inside the guest as root only long enough to:
 4. bridge every listed Unix socket path to its vsock port on the host (CID 2). The guest sees ordinary Unix sockets,
    and the host end is the run's control or model channel. Nothing else leaves the VM: there is no network device.
 
-It then runs the run's command as the run's uid/gid, with the run's environment and working directory, and its
+It then writes the digest of its specification to /status/ready, the proof for the host that this guest started (DEC28-20), and
+runs the run's command as the run's uid/gid, with the run's environment and working directory, and its
 output goes to /status/output.log. Finally it writes the exit code to /status/exit_code, syncs the rw drives and
 reboots, which ends Firecracker. The spec comes from the read-only spec drive (vdb) as /spec/spec.json.
 """
+import hashlib
 import json
 import os
 import select
@@ -158,6 +160,16 @@ def devices():
             os.symlink(to, "/dev/" + name)
 
 
+def say_ready(raw, folder="/status"):
+    """DEC28-20: tell the host that this guest has started for this very run, on disk before the run's command starts. The run's own user
+    can neither write nor remove it. `sync` and not `fsync`: the host reads the drive without replaying its journal after a kill."""
+    os.chown(folder, 0, 0)
+    os.chmod(folder, 0o700)
+    with open(folder + "/ready", "w") as f:
+        f.write(hashlib.sha256(raw).hexdigest())
+    os.sync()
+
+
 def main():
     os.makedirs("/proc", exist_ok=True)
     sh("mount", "-t", "proc", "proc", "/proc")
@@ -166,7 +178,9 @@ def main():
     devices()
     sh("mount", "-t", "ext4", "-o", "ro,noload", "/dev/vdb", "/spec")
     sh("mount", "-t", "ext4", "-o", "rw", "/dev/vdc", "/status")
-    spec = json.load(open("/spec/spec.json"))
+    with open("/spec/spec.json", "rb") as f:
+        raw = f.read()
+    spec = json.loads(raw)
     uid, gid = spec["uid"], spec["gid"]
     for path, opts in spec["tmpfs"]:
         sh("mount", "-t", "tmpfs", "-o", opts, "tmpfs", path)
@@ -186,6 +200,7 @@ def main():
         bridge(s["guest"], s["port"], uid, gid)
     out = Printed("/status/output.log", uid)
     env = dict(spec["env"])
+    say_ready(raw)
 
     def drop():
         os.setgroups([])

@@ -62,6 +62,33 @@ def refuse_foreign_code_as_root(root: Path = Path(__file__).resolve().parents[2]
                                    f"cd / && sudo /opt/asmh-zones/venv/bin/python -I -B /opt/asmh-zones/src/tools/... (tools/setup_zones.md, section 2)")
 
 
+def watched_terminal(proc: Path = Path("/proc")) -> str:
+    """Why a program of another user could see what is typed here, or "": such a user's own terminal, a shell of theirs above this process, or
+    sudo from one (CR-0087 clause 3). A terminal that root's shell was opened in from outside, such as `wsl -u root`, has none of these."""
+    try:
+        owner = os.fstat(sys.stdin.fileno()).st_uid
+    except (OSError, ValueError, AttributeError):
+        owner = 0                                                       # no terminal: the command that asks says so itself
+    if owner != 0:
+        return f"this terminal belongs to user {owner}"
+    if os.environ.get("SUDO_UID", "0") != "0":
+        return "this command was started with sudo by another user"
+    pid = os.getppid()
+    while pid > 1:
+        said = dict(line.split(":", 1) for line in (proc / str(pid) / "status").read_text().splitlines() if ":" in line)
+        if set(said["Uid"].split()) != {"0"}:
+            return f"it was opened from the program {said['Name'].strip()} of another user"
+        pid = int(said["PPid"])
+    return ""
+
+
+def refuse_watched_terminal() -> None:
+    why = watched_terminal()
+    if why:
+        raise PolicyDenied(f"no passphrase is asked for here: {why}, and every program of that user could read what you type. Open root's own terminal from "
+                           "Windows (wsl -d Ubuntu -u root), or log in as root on a console, and give the command there without sudo (tools/restore.md)")
+
+
 def deployment(path: str | os.PathLike = DEPLOYMENT) -> dict[str, Any]:
     p = Path(path)
     try:
@@ -72,6 +99,27 @@ def deployment(path: str | os.PathLike = DEPLOYMENT) -> dict[str, Any]:
             not all(isinstance(doc.get(s), dict) for s in SERVICES):
         raise ValidationError(f"{p} is not an {FORMAT} document with runner_uid, {', '.join(SERVICES)}")
     return doc
+
+
+def revocations(doc: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+    """What the owner revoked on this computer (`tools/setup_zones.py revoke`): {"keys": {key id: when and why}, "reservations": {...}}."""
+    said = doc.get("revocations", {"keys": {}, "reservations": {}})
+    if not isinstance(said, dict) or set(said) != {"keys", "reservations"} or not all(isinstance(v, dict) for v in said.values()):
+        raise ValidationError("OWNER: the revocations in the deployment file cannot be read, so no approval counts (tools/setup_zones.md, \"Revoke\")")
+    return said
+
+
+def register_now(doc: Mapping[str, Any], service: str, whose: str = "owners") -> list[dict[str, Any]]:
+    """The reviewer register as `service` counts it: the entries of the owner's last setup, a key that was revoked here since then as revoked."""
+    gone = revocations(doc)["keys"]
+    return [{**e, "status": "REVOKED"} if e.get("key_id") in gone else dict(e) for e in doc[service].get(whose) or ()]
+
+
+def open_revocations(doc: Mapping[str, Any]) -> list[str]:
+    """The keys revoked here that the installed copy of the reviewer register still names as in use: the register is not updated yet."""
+    gone = revocations(doc)["keys"]
+    return sorted({str(e["key_id"]) for s in ("broker", "controller") for whose in ("owners", "reviewers") for e in doc[s].get(whose) or ()
+                   if e.get("key_id") in gone and e.get("status") == "ACTIVE"})
 
 
 RESTORING = ".restoring"                 # in a service's directory while it is put back from a backup (asmh.evals.service_backup)

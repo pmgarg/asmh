@@ -401,14 +401,20 @@ def test_a_runs_root_too_long_for_unix_socket_paths_is_refused_up_front(tmp_path
 # ------------------------------------------------------------------------------------------------ run lifecycle
 def fake_firecracker(tmp_path: Path, mode: str) -> Path:
     """Scripted VMM for the host-side lifecycle (the real boot runs on the KVM runner): `exit` writes the guest's
-    exit code 0 into the status drive (real debugfs) and ends; `hang` runs until killed."""
+    exit code 0 into the status drive (real debugfs) and ends; `hang` says that its guest has started, as the guest init does, and runs
+    until killed; `boots` hangs before its guest has started; `other` says it for another run's specification."""
     script = tmp_path / "firecracker"
     script.write_text(f"""#!{sys.executable}
-import json, subprocess, sys, time
+import hashlib, json, subprocess, sys, time
 cfg = json.load(open(sys.argv[sys.argv.index("--config-file") + 1]))
 status = [d["path_on_host"] for d in cfg["drives"] if d["drive_id"] == "status"][0]
+if {mode!r} in ("hang", "other"):
+    spec = [d["path_on_host"] for d in cfg["drives"] if d["drive_id"] == "spec"][0]
+    raw = subprocess.run([{shutil.which("debugfs")!r}, "-R", "cat /spec.json", spec], check=True, capture_output=True).stdout
+    open("ready", "w").write(hashlib.sha256(raw + (b" " if {mode!r} == "other" else b"")).hexdigest())
+    subprocess.run([{shutil.which("debugfs")!r}, "-w", "-R", "write ready ready", status], check=True, capture_output=True)
 print("fake vmm booted", flush=True)
-if {mode!r} == "hang":
+if {mode!r} in ("hang", "boots", "other"):
     time.sleep(600)
 if {mode!r} == "slow_exit":     # the guest has delivered its result and is still writing /exit_code, then powers off
     time.sleep(2)

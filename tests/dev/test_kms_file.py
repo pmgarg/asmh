@@ -12,6 +12,7 @@ import pytest
 from asmh.core.api import PolicyDenied, new_id
 from asmh.security.api import Kms, KmsCustody, ProjectCipher
 from asmh.security.privacy import KeyUnavailable
+from tests.dev.key_recovery_fixture import nothing_since
 from tests.dev.as_root import needs_root
 from tests.dev.test_at_production_root import Deployment, _project, compose, lifecycle_signer  # noqa: F401
 
@@ -103,7 +104,7 @@ def test_the_deployment_file_names_the_master_key(tmp_path, lifecycle_signer):  
     cp.store.close()
     from asmh.evals import standing_maintenance as SM
     (b,) = SM.backups(cfg)
-    assert SM.restore(cfg, b["backup"], dep.enc / "back")["events"] > 0
+    assert SM.restore(cfg, b["backup"], dep.enc / "back", **nothing_since(cfg, b["backup"]))["events"] > 0
     assert len(sqlite3.connect(dep.enc / "back" / "data" / "kms.sqlite").execute("SELECT key FROM kek").fetchone()[0]) == 61
     with pytest.raises(PolicyDenied, match="OWNER: kms_master_key_file"):                        # the setting was dropped
         plane(dep.write({k: v for k, v in dep.doc.items() if k != "kms_master_key_file"}, "n.json"))

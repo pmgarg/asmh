@@ -16,12 +16,14 @@ import pytest
 
 from asmh.core.api import Conflict, PolicyDenied, SqliteStateStore, Unavailable, ValidationError, new_id, thaw
 from asmh.evals import deployment as D
+from asmh.evals import current_deletions as CD
 from asmh.evals import standing_maintenance as SM
 from asmh.evals import trial_resume as TR
 from asmh.evals.conductor import Conductor
 from asmh.sched.composition import ControlPlane
 from asmh.security import event_shipping as ES
 from asmh.security.api import shipped_events, shipped_path
+from tests.dev.key_recovery_fixture import nothing_since
 from tests.dev.test_approvals import owner_trust
 from tests.dev.test_at_production_root import (Deployment, _project, _records, compose, lifecycle_signer,  # noqa: F401
                                                lived_in)
@@ -60,7 +62,7 @@ def test_every_commit_is_shipped_sealed_and_restored_by_the_drill(lived_in):  # 
     assert d["verdict"] == "PASS" and d["events_restored"] == b["events"] and d["events_unshipped"] == 0
     assert d["events_shipped"] >= 3 and d["rpo_s"] == 0.0 and d["rpo_target_s"] == 5.0
     # the operator's restore: a new machine that has the volumes and the owner's file only
-    out = SM.restore(w.dep.config, b["dir"], w.dep.enc / "restored")
+    out = SM.restore(w.dep.config, b["dir"], w.dep.enc / "restored", **nothing_since(w.dep.config, b["dir"]))
     assert out["events_shipped"] >= d["events_shipped"] and out["trees"]["evidence"] == 1
     root = w.dep.enc / "restored"
     from asmh.security.api import Kms, ProjectCipher
@@ -114,12 +116,12 @@ def test_a_log_cut_after_shipping_is_reported_and_the_shipped_copy_kept(lived_in
     s.execute("UPDATE events SET payload='{}' WHERE seq=?", (n,))
     s.close()
     with pytest.raises(PolicyDenied, match="does not verify"):
-        SM.restore(w.dep.config, b["dir"], w.dep.enc / "altered")
+        SM.restore(w.dep.config, b["dir"], w.dep.enc / "altered", **nothing_since(w.dep.config, b["dir"]))
     s = sqlite3.connect(path, isolation_level=None)
     s.execute("UPDATE events SET hash='sha256:00' WHERE seq=?", (b["events"],))
     s.close()
     with pytest.raises(PolicyDenied, match="not copies of one log"):
-        SM.restore(w.dep.config, b["dir"], w.dep.enc / "foreign")
+        SM.restore(w.dep.config, b["dir"], w.dep.enc / "foreign", **nothing_since(w.dep.config, b["dir"]))
 
 
 def test_a_process_that_died_before_shipping_is_caught_up_by_the_next(tmp_path):
@@ -199,7 +201,7 @@ def test_a_trial_that_waits_is_copied_and_never_written_to(waiting):
     assert waiting.run()[name] == {"backup": "nothing new since the last copy"}
     assert _log(waiting.state) == before
     (b,) = SM.backups(waiting.dep.config)
-    out = SM.restore(waiting.dep.config, b["backup"], waiting.dep.enc / "back")
+    out = SM.restore(waiting.dep.config, b["backup"], waiting.dep.enc / "back", **nothing_since(waiting.dep.config, b["backup"]))
     assert out["events"] == before[0] and out["trees"]["protected_tests"] == 1
     box = waiting.state / "owner-operations" / waiting.trial
     box.mkdir(parents=True)
@@ -223,7 +225,7 @@ def test_the_copy_of_a_waiting_trial_gives_way_to_its_next_own_backup(waiting, l
     assert [b["backup"] for b in SM.backups(waiting.dep.config)] == [own["dir"]]
 
 
-def test_the_job_leaves_a_new_trials_key_where_its_drill_and_restore_find_it(idle, lifecycle_signer):  # noqa: F811
+def test_the_job_leaves_a_new_trials_key_where_its_drill_and_restore_find_it(idle, lifecycle_signer, monkeypatch):  # noqa: F811
     """V-SA-03: the job's custodian copy has the later time in its name and was taken before the new trial had a key."""
     idle.run()
     drills = []
@@ -239,8 +241,9 @@ def test_the_job_leaves_a_new_trials_key_where_its_drill_and_restore_find_it(idl
     new.run(now=lambda: datetime.now(timezone.utc) + timedelta(days=30))
     got = {b["log"] for b in SM.backups(idle.dep.config)}
     assert len(got) == 2
+    monkeypatch.setattr(CD, "now", lambda: (datetime.now(timezone.utc) + timedelta(days=30, minutes=5)).timestamp())
     for i, b in enumerate(SM.backups(idle.dep.config)):
-        SM.restore(idle.dep.config, b["backup"], idle.dep.enc / f"back{i}")
+        SM.restore(idle.dep.config, b["backup"], idle.dep.enc / f"back{i}", **nothing_since(idle.dep.config, b["backup"]))
 
 
 def test_a_standing_backup_holds_the_protected_tests(idle):
@@ -249,7 +252,7 @@ def test_a_standing_backup_holds_the_protected_tests(idle):
     os.utime(note, (10**9, 10**9))
     idle.run()
     (b,) = SM.backups(idle.dep.config)
-    SM.restore(idle.dep.config, b["backup"], idle.dep.enc / "back")
+    SM.restore(idle.dep.config, b["backup"], idle.dep.enc / "back", **nothing_since(idle.dep.config, b["backup"]))
     back = idle.dep.enc / "back" / "trees" / "protected_tests" / note.name
     assert back.read_bytes() == note.read_bytes() and back.stat().st_mtime == 10**9
 
@@ -386,16 +389,24 @@ def test_one_refused_store_does_not_keep_the_others_from_their_backup(idle):
     assert "refused" in out["aaaaaa"] and out[idle.state.name]["backup"] == "RAN"
 
 
-def test_the_command_lists_restores_and_says_why_it_refuses(idle, capsys):
+def test_the_command_lists_restores_and_says_why_it_refuses(idle, capsys, tmp_path, monkeypatch):
     from tools import data_protection_job as T
     idle.run()
     (b,) = SM.backups(idle.dep.config)
     assert T.main(["backups", "--config", str(idle.dep.config)]) == 0 and b["backup"] in capsys.readouterr().out
     to = idle.dep.enc / "back"
-    assert T.main(["restore", "--config", str(idle.dep.config), "--backup", b["backup"], "--to", str(to)]) == 0
+    line = ["restore", "--config", str(idle.dep.config), "--backup", b["backup"], "--to", str(to)]
+    capsys.readouterr()
+    assert T.main(line) == 1 and "--operation reconcile" in capsys.readouterr().err and not to.exists()          # DEC28-05: no words, no old record
+    said = nothing_since(idle.dep.config, b["backup"])
+    file = tmp_path / "reconciliation.signed.json"
+    file.write_text(json.dumps(said["statement"]))
+    monkeypatch.setattr(T, "_owners", said["trust_of"])
+    line += ["--reconciliation", str(file)]
+    assert T.main(line) == 0
     assert (to / "restore.json").is_file() and (to / "state.db").is_file()
     capsys.readouterr()
-    assert T.main(["restore", "--config", str(idle.dep.config), "--backup", b["backup"], "--to", str(to)]) == 1
+    assert T.main(line) == 1
     assert "empty" in capsys.readouterr().err
     assert T.main(["restore", "--config", str(idle.dep.config), "--backup", "../data", "--to", str(to)]) == 1
     os.replace(idle.dep.key, str(idle.dep.key) + ".lost")
@@ -490,7 +501,7 @@ def test_a_backup_and_a_restore_are_readable_for_their_owner_only(idle):
         (sub / "test_a.py").write_text("x")
         idle.run()
         (b,) = SM.backups(idle.dep.config)
-        SM.restore(idle.dep.config, b["backup"], idle.dep.enc / "back")
+        SM.restore(idle.dep.config, b["backup"], idle.dep.enc / "back", **nothing_since(idle.dep.config, b["backup"]))
     finally:
         os.umask(old)
     for root in (idle.dep.enc / "back", Path(idle.dep.doc["backups_root"]) / b["backup"]):
