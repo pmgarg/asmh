@@ -65,11 +65,70 @@ def control_transport(sock_path: str, run_id: str, token: str) -> Callable[..., 
 
 
 MAX_BODY = 8_000_000      # what a run may send in one request: the largest honest one is an output of 1 MB in base64, or a model call
+MAX_CONNECTIONS = 32      # that one run's socket serves at once (V-F3-2); the next one waits until one of them is closed
+BODY_S = 60.0             # in which a request's whole body has to arrive
 
 
 class _UnixHTTPServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+    """The other end is a sandbox: with MAX_BODY, MAX_CONNECTIONS and BODY_S it cannot fill the control plane's memory (FR-13-1)."""
     daemon_threads = True
     allow_reuse_address = True
+    request_queue_size = 128                        # a Unix socket refuses a connection at once when this many wait
+
+    def __init__(self, *a: Any, **kw: Any):
+        self._free, self._stopping = threading.BoundedSemaphore(MAX_CONNECTIONS), threading.Event()
+        super().__init__(*a, **kw)
+
+    def process_request(self, request: Any, client_address: Any) -> None:
+        while not self._free.acquire(timeout=0.2):
+            if self._stopping.is_set():
+                self.shutdown_request(request)
+                return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:                       # no thread was started
+            self._free.release()
+            raise
+
+    def process_request_thread(self, request: Any, client_address: Any) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._free.release()
+
+    def shutdown(self) -> None:
+        self._stopping.set()
+        super().shutdown()
+
+
+def read_in_time(connection: socket.socket, read: Callable[[], bytes]) -> bytes:
+    """What `read` takes from `connection`, whose other end may go on sending only for BODY_S; ValueError when that was too short."""
+    late = threading.Event()
+
+    def stop() -> None:
+        late.set()
+        try:
+            connection.shutdown(socket.SHUT_RD)     # the read ends here, the answer can still be sent
+        except OSError:
+            pass
+    timer = threading.Timer(BODY_S, stop)
+    timer.daemon = True
+    timer.start()
+    try:
+        return read()
+    finally:
+        timer.cancel()
+        if late.is_set():
+            raise ValueError(f"the request's body did not arrive in {BODY_S:g} s")
+
+
+def read_body(handler: BaseHTTPRequestHandler) -> bytes:
+    """A request's body of a declared length (`body_length`), all of it: ValueError when the connection ended before."""
+    n = body_length(handler.headers, MAX_BODY)
+    body = read_in_time(handler.connection, lambda: handler.rfile.read(n)) if n else b""
+    if len(body) != n:
+        raise ValueError(f"the request's body ended after {len(body)} of {n} bytes")
+    return body
 
 
 def serve_json(sock_path: str | Path, handler: Callable[[str, dict[str, str], Any], tuple[int, Any]]
@@ -81,7 +140,7 @@ def serve_json(sock_path: str | Path, handler: Callable[[str, dict[str, str], An
 
         def do_POST(self):                          # noqa: N802
             try:
-                raw = self.rfile.read(body_length(self.headers, MAX_BODY))
+                raw = read_body(self)
                 body = parse_json(raw) if raw else None
             except BodyTooLarge as e:
                 self.close_connection = True

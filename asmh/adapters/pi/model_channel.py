@@ -19,8 +19,8 @@ from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Callable, Mapping
 
-from asmh.adapters.pi.channel import MAX_BODY, NOTHING, _UnixConn, _UnixHTTPServer
-from asmh.core.api import BodyTooLarge, body_length, cost_nothing, http_post
+from asmh.adapters.pi.channel import MAX_BODY, NOTHING, _UnixConn, _UnixHTTPServer, read_body, read_in_time
+from asmh.core.api import BodyTooLarge, cost_nothing, http_post
 
 Handler = Callable[[str, Mapping[str, str], bytes], "tuple[int, str, bytes]"]   # path, headers, body -> status, ctype, body
 MAX_LINE, MAX_TRAILERS = 1024, 100
@@ -119,10 +119,9 @@ def serve_model_channel(sock_path: str | Path, handler: Handler, *, head_wait_s:
         def do_POST(self):                      # noqa: N802
             try:
                 if "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():
-                    body = _read_chunked(self.rfile)
+                    body = read_in_time(self.connection, lambda: _read_chunked(self.rfile))
                 else:
-                    n = body_length(self.headers, MAX_BODY)
-                    body = self.rfile.read(n) if n else b""
+                    body = read_body(self)
             except ValueError as e:
                 # the body is not read, so the connection is closed after the answer: kept alive, the unread body
                 # was parsed as the next request and answered 414, hiding the 413 (cp21 scale preflight)
