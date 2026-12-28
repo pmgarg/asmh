@@ -1,11 +1,11 @@
-"""The owner's signed operations of phases 3 to 5: the route of a research (S5.3.6), a data set of the product (S4.5.3) and the catalogue of the
-approved stack (S3.2.2).
+"""The owner's signed operations of phases 3 to 5: the route of a research (S5.3.6), a data set of the product (S4.5.3), several versions of a
+critical part (S5.3.1) and the catalogue of the approved stack (S3.2.2).
 
 Trusts: the reviewer register the channel was composed with, the plane's directory, and the hash-chained log. Untrusted: the files. Probed for each
 operation: no signature, another person's key, another project, a used file, a file that a later one has overtaken, and a plane without the phase.
 
 Stand-in, which counts for no acceptance: the project has no real release path here, only the book of data sets in its
-place; and the plane of phase 3 runs under phase 1's data profile (tests/dev/later_phase_data.py)."""
+place; and the planes of phases 3 and 5 run under phase 1's data profile (tests/dev/later_phase_data.py)."""
 from __future__ import annotations
 
 import json
@@ -14,9 +14,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from asmh.core.api import PolicyDenied, ReadView, ValidationError, new_id
+from asmh.core.api import PolicyDenied, ReadView, ValidationError, new_id, thaw
 from asmh.evals.deployment_dependencies import ApprovedStack
-from asmh.policy.api import operation_claims
+from asmh.policy.api import Directory, operation_claims
 from asmh.release.api import DatasetBook
 from asmh.release.data_checks import dataset_id
 from asmh.sched.api import OwnerOperations
@@ -33,6 +33,18 @@ from tools import reviewer_cli
 
 COMMIT = "1" * 40
 EMAIL = {"personal": True, "classification": "PERSONAL", "minimisation": "the receipt is sent there", "retention_days": 365, "deletion_test": "OBL-DELETE-EMAIL"}
+
+
+def later_machines(monkeypatch):
+    """What a plane whose machines of phase 3 and later are enabled asks of this world."""
+    use_phase1_data_profile_for_later_phases(monkeypatch)
+    report = IF.discovery_report
+
+    def reviewed(pid):                                                       # what phase 3 asks of a discovery report (S3.2.1)
+        r = report(pid)
+        r["report"] |= {"scope": {"in": ["x"], "out": ["y"], "mvp": ["x"]}, "assumptions": []}
+        return r
+    monkeypatch.setattr(IF, "discovery_report", reviewed)
 
 
 class Inbox:
@@ -133,8 +145,9 @@ def test_a_route_whose_record_was_lost_in_a_crash_is_chosen_once_more(research, 
 
 # ------------------------------------------------------------------------------------------ a data set of the product
 @pytest.fixture
-def product(plane, tmp_path):  # noqa: F811
-    f = plane(phase=5)
+def product(plane, tmp_path, monkeypatch):  # noqa: F811
+    later_machines(monkeypatch)
+    f = plane(phase=5, enabled_phase=5)
     f.new_product()
     box = Inbox(f, tmp_path)
     book = DatasetBook(f.cp.engine, human_roles=f.cp.directory.human_roles, clock=f.cp.clock.iso)
@@ -217,14 +230,7 @@ STACK = {"format": "asmh-catalogue/1", "organisation_id": "acme", "approved_stac
 def phase3(desk, monkeypatch):  # noqa: F811
     """The desk of phase 2's tests, with the plane of phase 3 (the fixture `desk` composes phase 2)."""
     from tests.dev import phase2_research_world as PW
-    use_phase1_data_profile_for_later_phases(monkeypatch)
-    report = IF.discovery_report
-
-    def reviewed(pid):                                                       # what phase 3 asks of a discovery report (S3.2.1)
-        r = report(pid)
-        r["report"] |= {"scope": {"in": ["x"], "out": ["y"], "mvp": ["x"]}, "assumptions": []}
-        return r
-    monkeypatch.setattr(IF, "discovery_report", reviewed)
+    later_machines(monkeypatch)
     start = PW.Plane.__init__
     monkeypatch.setattr(PW.Plane, "__init__", lambda self, research=None, **kw: start(self, research, phase=3, enabled_phase=3, **kw))
     f, res, d = desk()
@@ -281,3 +287,64 @@ def test_at_fr_kn_02_before_phase_3_no_catalogue_is_taken(desk):  # noqa: F811
     f, _, d = desk()
     assert "phase 3" in d.place(d.catalog({**OWN, "stack_catalogue": STACK}))[0]
     assert owner_catalog(f.cp, f.prj) == (False, None) and tuple(ApprovedStack(f.cp, f.prj)) == ()
+
+
+# ------------------------------------------------------------------------------------------ several versions of a critical part
+def test_at_fr_tg_11_the_owner_allows_several_versions_and_takes_it_back(product):
+    """AT-FR-TG-11 (FR-TG-11, LLD C03.8): so many, for this project, until withdrawn; the signature is asked for at every reading."""
+    f, box, _ = product
+    ask = box.ops.nversion_approved
+    yes = {"candidates": "3", "reason": "payments may not fail"}
+    assert not ask(f.prj)
+    for what, bad in box.refused_forms("NVERSION", "approve", yes):
+        assert "refused" in box.put(bad) and not ask(f.prj), what
+    early = box.sign("NVERSION", "approve", yes, minutes=30)
+    assert "applied" in box.give("NVERSION", "approve", yes, minutes=20)
+    assert ask(f.prj) and ask(f.prj, 3) and not ask(f.prj, 4) and not ask(f.prj, 1) and not ask(f.prj, True) and not ask(new_id("prj"))
+    register = box.ops.trust_of
+    for trust in (lambda: None, lambda: owner_register({**box.key[0], "status": "REVOKED"}), lambda: owner_register(owner_key("someone")[0])):
+        box.ops.trust_of = trust
+        assert not ask(f.prj)
+    box.ops.trust_of = register
+    known = f.cp.directory
+    f.cp.directory = Directory({"olivia": {"kind": "human", "roles": ["reviewer"]}})           # no owner any more
+    assert not ask(f.prj)
+    f.cp.directory = known
+    assert ask(f.prj)
+    assert "applied" in box.give("NVERSION", "withdraw", {"reason": "too dear"}, minutes=10) and not ask(f.prj)
+    assert "signed later" in box.put(early) and not ask(f.prj)
+    assert "applied" in box.give("NVERSION", "approve", {**yes, "candidates": "2"}) and ask(f.prj) and not ask(f.prj, 3)
+
+
+def test_at_fr_tg_11_a_record_that_says_more_than_the_signed_file_allows_nothing(product):
+    """AT-FR-TG-11: an altered record, and an old yes recorded once more after it was withdrawn."""
+    f, box, _ = product
+    assert "applied" in box.give("NVERSION", "approve", {"candidates": "2", "reason": "r"}, minutes=20)
+    (yes,) = records(f, "owner_operation")
+
+    def again(key, **change):
+        f.cp.engine.put_record("owner_operation", new_id("art"), {**thaw(yes.data), **change}, project_id=f.prj, actor=IF.SVC, idempotency_key=key)
+    assert "applied" in box.give("NVERSION", "withdraw", {"reason": "r"}, minutes=10)
+    again("copy")
+    assert not box.ops.nversion_approved(f.prj)
+    forged = thaw(yes.data)["envelope"]
+    forged["body"] |= {"granted_at": f.cp.clock.iso(), "target": {"candidates": "5", "reason": "r"}}
+    again("forged", envelope=forged)
+    assert not box.ops.nversion_approved(f.prj)
+
+
+@pytest.mark.parametrize("operation, target, why", [
+    ("approve", {"candidates": "1", "reason": "r"}, "one of 2"), ("approve", {"candidates": "6", "reason": "r"}, "one of 2"), ("approve", {"reason": "r"}, "names exactly"),
+    ("approve", {"candidates": "2"}, "names exactly"), ("withdraw", {"candidates": "2", "reason": "r"}, "names exactly"), ("raise", {"reason": "r"}, "no owner operation")])
+def test_at_fr_tg_11_another_number_or_form_is_refused(product, operation, target, why):
+    """AT-FR-TG-11: K5 knows 2 to 5 candidates."""
+    f, box, _ = product
+    assert why in box.give("NVERSION", operation, target) and not box.ops.nversion_approved(f.prj)
+
+
+def test_at_fr_tg_11_before_phase_5_nobody_allows_it(plane, tmp_path):  # noqa: F811
+    """AT-FR-TG-11: the file is refused, so the owner knows."""
+    f = plane(phase=4)
+    f.new_product()
+    box = Inbox(f, tmp_path)
+    assert "phase 5" in box.give("NVERSION", "approve", {"candidates": "2", "reason": "r"}) and not box.ops.nversion_approved(f.prj)

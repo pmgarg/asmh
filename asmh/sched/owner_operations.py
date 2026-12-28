@@ -64,8 +64,14 @@ expert although the automated route is there, or back to it. The task ids are in
 
 DATASET / ``declare``, target ``{dataset, reason}`` (S4.5.3, FR-OP-08): what one data set of the product holds and derives from, or that
 statement anew. ``dataset`` is the JSON of asmh.release.api.DatasetBook.declare: name, table (null: a derived set), made_by, derived_from,
-fields, source_commit. It waits while the project has no release path. Of two files about one research or one data set, the one signed
-later holds, also when the earlier one arrives after it.
+fields, source_commit. It waits while the project has no release path.
+
+NVERSION / ``approve``, target ``{candidates, reason}`` (FR-TG-11, LLD C03.8): the critical parts of this project may be built in up to so
+many versions (2 to 5), at as many times the cost. ``withdraw``, target ``{reason}``. `nversion_approved` reads it, and verifies the
+signature again each time.
+
+Of two files about one research, one data set or the versions of one project, the one signed later holds, also when the earlier one
+arrives after it.
 
 PROJECT_KEY_CONTROL (``revoke``, ``reinstate``, ``shred``; target ``{reason}``) and LEGAL_HOLD (``place``, ``release``;
 target ``{plane, scope, reason}``) are operations of the whole plane (review finding SEC-04): their files go into the
@@ -94,6 +100,7 @@ REFUSAL_FILE = "refused.txt"
 STATUS_FILE = "status.txt"
 QUESTIONS_FILE = "questions.json"            # not an operation: read by the signing round
 log = logging.getLogger("asmh.owner_operations")
+CANDIDATES = ("2", "3", "4", "5")            # K5 nversion-selection
 _COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 
 
@@ -136,7 +143,9 @@ class OwnerOperations:
             ("RISK_ASSESSMENT", "accept"): self._accept_risk,
             ("RESEARCH_ROUTE", "expert"): lambda pid, target, grant: self._route(pid, target, grant, withdraw=False),
             ("RESEARCH_ROUTE", "automated"): lambda pid, target, grant: self._route(pid, target, grant, withdraw=True),
-            ("DATASET", "declare"): self._declare_dataset}
+            ("DATASET", "declare"): self._declare_dataset,
+            ("NVERSION", "approve"): self._approve_versions,
+            ("NVERSION", "withdraw"): self._withdraw_versions}
 
     # ------------------------------------------------------------------------------------------------ the files
     def step(self, project_id: str) -> list[str]:
@@ -456,6 +465,42 @@ class OwnerOperations:
         if book is None:
             raise Unavailable("the project has no release path on this plane yet: nothing keeps its data sets")
         return {"dataset": d["name"], "record": book.declare(project_id, actor=self._owner(project_id, grant), **d), "signed_at": grant["granted_at"]}
+
+    def _approve_versions(self, project_id: str, target: dict, grant: dict) -> dict:
+        _exactly(target, "candidates", "reason")
+        if target["candidates"] not in CANDIDATES:
+            raise ValidationError(f"candidates is one of {', '.join(CANDIDATES)}")
+        if self.cp.engine.enabled_phase < 5:
+            raise PolicyDenied("several versions of a critical part are phase 5 work and this plane does not enable it (FR-TG-11)")
+        self._not_overtaken(project_id, "NVERSION", "versions_of", project_id, grant)
+        return {"versions_of": project_id, "candidates": int(target["candidates"]), "signed_at": grant["granted_at"]}
+
+    def _withdraw_versions(self, project_id: str, target: dict, grant: dict) -> dict:
+        _exactly(target, "reason")
+        self._not_overtaken(project_id, "NVERSION", "versions_of", project_id, grant)
+        return {"versions_of": project_id, "candidates": 0, "signed_at": grant["granted_at"]}
+
+    def nversion_approved(self, project_id: str, candidates: int = 2) -> bool:
+        """K5 `activation.approved_by_policy`: whether the owner's newest decision allows this project so many versions of a critical part.
+        The record only says which file it was: the file is verified again, by the register and the owners as they are now."""
+        from asmh.policy.api import operation_claims, owner_operation_authorizer
+        with self.cp.store.read() as u:
+            files = [thaw(p.data["envelope"]) for p in u.projections.list(f"record:{RECORD}")
+                     if p.data.get("project_id") == project_id and p.data.get("capability") == "NVERSION"]
+        if not files:
+            return False
+        try:
+            signed = {i: datetime.fromisoformat(str(operation_claims(f)["granted_at"]).replace("Z", "+00:00")) for i, f in enumerate(files)}
+            last = max(signed, key=lambda i: (signed[i], _claims(files[i])["operation"] == "withdraw"))
+            claim, trust = _claims(files[last]), self.trust_of()
+            if claim["operation"] != "approve" or trust is None:
+                return False
+            grant = owner_operation_authorizer(trust, clock=lambda: signed[last])(
+                files[last], {k: claim[k] for k in ("capability", "operation", "target")} | {"project": project_id})
+            self._owner(project_id, grant)
+            return type(candidates) is int and 2 <= candidates <= int(claim["target"]["candidates"])
+        except (AsmhError, KeyError, TypeError, ValueError):
+            return False
 
     def _not_overtaken(self, project_id: str, capability: str, name: str, subject: str, grant: dict) -> None:
         """A file about something is refused once one that was signed later was applied to it."""
