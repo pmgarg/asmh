@@ -62,6 +62,9 @@ whole path. As soon as the tool has read the two keys it goes on as the runner's
 WSL: a drive letter of Windows is no place for step 2 to 4 unless you mount that drive (`sudo mkdir -p /mnt/usb && sudo mount -t drvfs E: /mnt/usb`).
 On Linux a drive with a Linux file system may belong to root: then make a directory for the runner's user on it and use that.
 `C:` is the same disk as the two volumes: the command cannot see that, so do not use it.
+Another drive of the same computer does not count either. Another computer of yours does, when this one has no login there and shares no folder with it. Then
+`--to` is a folder in memory (`sudo mount -t tmpfs -o size=4g,mode=700,uid=$(id -u),noswap tmpfs /mnt/asmh-out`), `tools/mac_copies.py` on the other computer takes
+the two files and gives them back for step 4, both sides show the digests, and unmounting the folder leaves nothing here. `kept` and `backup_kept` name that computer.
 
 **Why seven days, and what a deletion waits for.** The backup holds the keys of the content as it was. What is deleted later on the computer could
 still be opened with it. So no signed proof of a deletion is written while such a backup may exist. The job then says `proofs_waiting`, with the names of
