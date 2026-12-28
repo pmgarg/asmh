@@ -270,7 +270,7 @@ class DeploymentVerifier:
         step("gate.state", states)
         store, current = self.evidence(m["project_id"]), self.current(view, release_id)
         source = {tree_digest(m["source_tree"]), m["source_digest"]}
-        used = {i: g for g in needed if got[g].state == "PASS" for i in _deciding(store, current, got[g].evidence_ids)}
+        used = {i: g for g in needed if got[g].state == "PASS" for i in deciding(store, current, got[g].evidence_ids)}
         held: dict[str, Mapping[str, Any]] = {}
         about = {i: frozenset(digests) if g in FILE_GATES else frozenset(source | set(digests)) for i, g in used.items()}
         self._evidence(store, current, held, about, m, digests, step)
@@ -343,7 +343,7 @@ def level5_records(store: Any, current: Any, m: Mapping[str, Any]) -> tuple[str 
     return None, held
 
 
-def _deciding(store: Any, current: Any, ids: Iterable[str]) -> list[str]:
+def deciding(store: Any, current: Any, ids: Iterable[str]) -> list[str]:
     """The evidence a gate rests on, without what its evaluator left out: a record that decided nothing (UNVERIFIABLE, stale, revoked) and was
     followed by a current one of the same suite about the same item (asmh.gates.evaluator, VER-03)."""
     records, revoked = [store.get(i) for i in ids], store.revoked_ids()
@@ -414,5 +414,5 @@ def source_refusal(view: Any, m: Mapping[str, Any], trust: Mapping[str, Any]) ->
     return None if seen else "the release contains nothing that was merged after the baseline"
 
 
-__all__ = ["ACCEPT", "CHECKS", "DeploymentVerifier", "PRODUCTION_CHECKS", "REFUSE", "STAGING_CHECKS", "VerifyDecision", "level5_records", "manifest_refusal", "signed_checks",
+__all__ = ["ACCEPT", "CHECKS", "DeploymentVerifier", "PRODUCTION_CHECKS", "REFUSE", "STAGING_CHECKS", "VerifyDecision", "deciding", "level5_records", "manifest_refusal", "signed_checks",
            "source_refusal"]
