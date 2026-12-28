@@ -295,7 +295,7 @@ def test_a_product_session_is_bound_to_what_it_explores(zone, product, monkeypat
     env = digest({**env, "phase2": session_identity(product.record["manifest"], claimed)})
     with pytest.raises(PolicyDenied, match="which has no obligation"):
         product.publish(environment_digest=env)
-    design["obligations"].append("TO-1")
+    design["obligations"].append("TO-CLI")
     for c in (product.merge, product.alone):
         run(c, claimed)
     assert product.kept.get(product.publish(environment_digest=env))["result"]["outcome"] == "PASS"
@@ -363,7 +363,36 @@ def test_the_abi_of_a_library_is_compared_in_the_service(zone, tmp_path):  # noq
 
 
 # ------------------------------------------------------------------------------------------------ a signed allowance to leave a test out (CR-0080)
-def test_an_allowance_counts_only_under_the_services_own_reviewer_register(zone, tmp_path):  # noqa: F811
+def _registered(monkeypatch, controller):
+    """Sets whom root's deployment file names, with the same names for both lists."""
+    def to(entries):
+        monkeypatch.setattr(controller, "_now", lambda: {"controller": {"owners": list(entries), "reviewers": list(entries)}})
+    return to
+
+
+def test_what_is_mandatory_comes_from_the_requirements_that_were_signed(zone, monkeypatch):  # noqa: F811
+    """CR-0080 clause 2: the set an allowance is bound to is read from the authenticated current records, not from what the control plane says."""
+    from asmh.evals.reviewers import ReviewerRegister
+    from asmh.verify import allowed_skips as SK
+    store = zone.service.store()
+    must, may = SA.requirement(TVS.REQ), SA.requirement("REQ-MAY", priority="OPTIONAL")
+    store.inventory(CONTROLLER, purpose="opens the session")
+    session = next(iter(zone.controller._live.values()))
+    tool = C2.toolchain(session, SimpleNamespace(ask=None), {"phase": 2})
+    with pytest.raises(PolicyDenied, match="no signed requirement review"):
+        tool.mandatory({TVS.REQ: SK.said(must)})
+    SA.show(zone.service, must, may)
+    assert tool.mandatory({}) == {TVS.REQ: SK.said(must)}
+    first = SK.basis(tool.mandatory({}), [])
+    SA.show(zone.service, {**must, "version": 2, "statement": "The library adds, multiplies and divides whole numbers."}, {**may, "priority": "MANDATORY", "version": 2}, day=1)
+    now = tool.mandatory({TVS.REQ: SK.said(must)})
+    assert sorted(now) == ["REQ-MAY", TVS.REQ] and now[TVS.REQ]["version"] == 2 and SK.basis(now, []) != first
+    _registered(monkeypatch, zone.controller)(ReviewerRegister(list(zone.controller.reviewers)).revoke(SA.owner_key()[0]["key_id"], "lost").dump()["entries"])
+    with pytest.raises(PolicyDenied, match="no signed requirement review"):
+        tool.mandatory({})
+
+
+def test_an_allowance_counts_only_under_the_services_own_reviewer_register(zone, tmp_path, monkeypatch):  # noqa: F811
     from datetime import date
 
     from asmh.evals.api import ReviewerRegister
@@ -375,7 +404,8 @@ def test_an_allowance_counts_only_under_the_services_own_reviewer_register(zone,
 
     def tool_basis():                                                                # the tests are read from the service's own store
         return SK.basis({}, tool.protected_tests())
-    named, zone.controller.reviewers = zone.controller.reviewers, ()
+    named, to = zone.controller.reviewers, _registered(monkeypatch, zone.controller)
+    to(())
     assert tool.skip_trust() is None                                                  # a deployment that names nobody: no allowance counts
     keys = tmp_path / "keys"
     keys.mkdir(mode=0o700)
@@ -388,18 +418,15 @@ def test_an_allowance_counts_only_under_the_services_own_reviewer_register(zone,
 
     def refused():
         return SK.refusal(record, trust=tool.skip_trust(), scope=SK.scope_of(product), files=["t.cpp"], root=tmp_path, now=tool_basis())
-    try:
-        zone.controller.reviewers = named
-        assert "is not registered" in refused()
-        zone.controller.reviewers = (*named, entry)
-        assert refused() is None
-        rows.append({**rows[0], "handle": "pt_2"})
-        assert "have changed since" in refused()
-        rows.pop()
-        zone.controller.reviewers = tuple(ReviewerRegister([entry]).revoke(entry["key_id"], "lost").dump()["entries"])
-        assert "is revoked" in refused()
-    finally:
-        zone.controller.reviewers = named
+    to(named)
+    assert "is not registered" in refused()
+    to((*named, entry))
+    assert refused() is None
+    rows.append({**rows[0], "handle": "pt_2"})
+    assert "have changed since" in refused()
+    rows.pop()
+    to(ReviewerRegister([entry]).revoke(entry["key_id"], "lost").dump()["entries"])
+    assert "is revoked" in refused()
 
 
 def test_the_service_starts_with_the_reviewers_its_deployment_names(tmp_path):
