@@ -16,9 +16,9 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 from asmh.core.api import AsmhError, Command, Conflict, OutcomeUnknown, PreconditionFailed, ReadView, ValidationError, record_digest
-from asmh.release.api import (CONTROLLER, DatasetBook, DeploymentVerifier, DrillCopy, HealthRule, HealthWatch, ReleaseFacts, ReleaseGateEvidence, ReleaseJudge,
+from asmh.release.api import (CONTROLLER, DatasetBook, DeploymentVerifier, DrillCopy, HealthRule, HealthWatch, ReleaseFacts, ReleaseGateEvidence, ReleaseJudge, ServiceJudge,
                               ReleasePipeline, StagingChecks, StagingController, deciding, deployed_to_staging, gate_suites, level5_records, level5_suites, release_adapters,
-                              release_guards, staging_environment, signer, Unsigned)
+                              release_guards, staging_environment, signer, UNSIGNED, Unsigned)
 from asmh.sched.release_gates import ReleaseGates
 from asmh.sched.release_tree import order_problem, releases, sequence_of, serving_release
 from asmh.verify.api import product_guards
@@ -55,7 +55,7 @@ class Deployer:
         return a.observe(intent)
 
 
-NO_RELEASE_WAIT = "release-composition"
+NO_RELEASE_WAIT, NO_STAGING_WAIT = "release-composition", "release-staging"
 REFUSED_TURNS = 3
 
 
@@ -88,7 +88,8 @@ class ReleasePath:
         self.controller = StagingController(target, producer=producer, policy_bundle=ports["publisher"].bundle_in_force(), records=records,
                                             clock=cp.clock.iso, rule=rule)
         self.judge = ReleaseJudge(producer=producer, owner=owner, records=records, policy=trust, dependency_policy=licences[0], profile=licences[1],
-                                  environment=ports["environment"].current_digest, policy_bundle=ports["publisher"].bundle_in_force(), clock=clock)
+                                  environment=ports["environment"].current_digest, policy_bundle=ports["publisher"].bundle_in_force(), clock=clock) if cp.verification_service is None else ServiceJudge(
+            lambda **what: cp.phase2.gates.gate_signer(project_id)(**what), profile=licences[1], clock=clock)
         judged = ReleaseGateEvidence(cp.engine, judge=self.judge, envelope=lambda ref: json.loads(envelope(ref)), file=build.file, evidence=self._evidence,
                                      admitted=self._admitted, current=gates.current)
         self.adapters = release_adapters(cp.engine, target, self.verifier, self.watch)
@@ -142,6 +143,8 @@ class ReleasePath:
         self.why = "; ".join(bad) or None
 
     def _staging_allowed(self, view: Any, release_id: str) -> bool:
+        if self.producer is None:                               # nobody could sign what it does there (asmh.release signer)
+            return False
         return self.cp.release_machine.policy_allows_staging(view, view.projection("release", release_id))[0]
 
     def _product_inputs(self, view: Any, release_id: str) -> tuple[str, Any, Mapping[str, Any]]:
@@ -228,7 +231,6 @@ class ReleasePath:
         if state not in ("RELEASE", "OPERATIONS"):
             return None
         try:
-            signer(self.producer)
             c = self.cp.release_machine.tree.compose(self.project_id)
             # None: it serves already, or it was tried and refused
             rid = None if c.source_commit in tried else self.pipeline.create(c, name=f"release {c.sequence}")
@@ -280,7 +282,12 @@ class ReleasePath:
         with self.cp.store.read() as u:
             view = ReadView(u)
             rel = view.projection("release", release_id)
-            if machine.gate_problems(rel, "PRE_STAGING") or machine.policy_allows_staging(view, rel)[0]:
+            if machine.gate_problems(rel, "PRE_STAGING"):
+                return
+            if self.producer is None:                           # the owner is not asked for a deploy after which nothing could go on
+                self.cp.waits.escalate(self.project_id, NO_STAGING_WAIT, f"release {release_id} passed its gates before staging and cannot go there: {UNSIGNED}", hold=False)
+                return
+            if machine.policy_allows_staging(view, rel)[0]:
                 return
             binds = machine.binds(view, release_id)
             digest = record_digest(binds)

@@ -14,12 +14,13 @@ from __future__ import annotations
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Mapping
 
-from asmh.core.api import AsmhError, PreconditionFailed, ReadView, bytes_digest, new_id, record_digest, thaw, workdirs
+from asmh.core.api import AsmhError, PolicyDenied, PreconditionFailed, ReadView, ValidationError, bytes_digest, new_id, record_digest, thaw, workdirs
 from asmh.gates.api import ApplicabilityContext, GateInputs
-from asmh.release.api import CONTROLLER, PRODUCTION, STAGING, signer
+from asmh.release.api import CONTROLLER, PRODUCTION, STAGING, Unsigned, signer
 from asmh.sched.release_tree import BASELINE, manifest_of
 from asmh.verify.api import ReleaseUnderTest, freeze, judged_verdict, release_run, semantic_check
 
@@ -31,6 +32,8 @@ VERIFIED = (("FUNCTIONALITY", "FUN-1"), ("REGRESSION", "RGR-1"), ("SECURITY", "S
 MEASURED = (("ARCHITECTURE", "ARC-1"), ("ARCHITECTURE", "ARC-3"), ("QUALITY", "QLT-1"))
 RELEASE_CANDIDATE = "RELEASE_CANDIDATE"
 RISKY = ("HIGH", "CRITICAL")
+SERVICE_ITEMS = frozenset(i for _g, i in (*CARRIED, *VERIFIED)) | {"REQ-1", "FUN-2", "APV-1", "APV-2"}      # those of the row RELEASE_PRODUCT
+AGAIN_S = 600
 WORSE = {"PASS": 0, "UNVERIFIABLE": 1, "FAIL": 2}
 
 
@@ -295,7 +298,6 @@ class ReleaseGates:
             view = ReadView(u)
             man, rel = self._manifest(view, release_id), view.projection("release", release_id)
         pid = str(man["project_id"])
-        signer(self._ports(pid)["publisher"].producer)          # nobody signs: nothing is asked or measured for it either
         self.measure(man)
         self.validate(release_id, RELEASE_CANDIDATE)
         self.ask_review(man)
@@ -333,6 +335,8 @@ class ReleaseGates:
         if not env:
             return []                                           # no verification environment pinned: nothing is signed
         bundle, revoked, out = pub.bundle_in_force(), pub.store.revoked_ids(), []
+        by_service = pub.producer is None and getattr(pub, "publish_gate", None) is not None
+        asked: dict[str, str] = {}
         about = sorted({tree_digest(man["source_tree"]), *(a["digest"] for a in man["artifacts"])})
         for (gate, item), a in answers.items():
             if a.outcome is None:
@@ -342,7 +346,11 @@ class ReleaseGates:
             held = max((r for r in pub.store.by_subject({"scope": "GATE_ITEM", "subject": subject}) if r["subject"] == subject),
                        key=lambda r: (r["created_at"], r["id"]), default=None)
             if held is not None and held["id"] not in revoked | spent and (held["test_suite"], held["environment_digest"], held["policy_bundle"]) == (
-                    suite, env, bundle):
+                    suite, env, bundle) and not (by_service and held["result"]["outcome"] == "UNVERIFIABLE" and self._again(held)):
+                continue
+            if by_service:
+                if item in SERVICE_ITEMS:                       # the others rest on staging, which the service cannot reach yet (CR-0137): their gates stay open
+                    asked[item] = suite["digest"]
                 continue
             out.append(pub.store.append_evidence(signer(pub.producer).produce({
                 "id": new_id("evd"), "version": 1, "project_id": man["project_id"], "data_class": "EVIDENCE_AUDIT", "created_at": pub.clock(),
@@ -351,7 +359,28 @@ class ReleaseGates:
                 "execution_profile": "static", "level": 1,
                 "result": {"outcome": a.outcome, "details": a.why[:2000], "logs_digest": bytes_digest(a.why.encode()), "gaps": []},
                 "observation": {"channel": "CONTROLLER_OBSERVED", "integrity": "NONE"}})))
-        return out
+        return out if not asked else self._asked(man, answers, asked)
+
+    def _again(self, held: Mapping[str, Any]) -> bool:
+        """An answer of the service that it could not give is asked for again after a pause: what it lacked may be there now."""
+        return (self.cp.clock.dt() - datetime.fromisoformat(held["created_at"])).total_seconds() >= AGAIN_S
+
+    def _asked(self, man: Mapping[str, Any], answers: Mapping[tuple[str, str], Answer], asked: Mapping[str, str]) -> list[str]:
+        """Has the verification controller's service find and sign these items itself (asmh/verify/controller_release_gates.py). This plane says only which
+        of its own answers it asks about, so that it finds the signed one again; a result it cannot say."""
+        pid, commit = str(man["project_id"]), man["source_commit"]
+        store, by_item = self._ports(pid)["publisher"].store, {item: a for (_g, item), a in answers.items()}
+        with self.cp.store.read() as u:
+            view = ReadView(u)
+            rec = release_run(view, pid, commit)
+            review = self._reviewer().verdict_of(view, pid, semantic_check(view, pid, commit), commit, man["source_tree"])
+        try:
+            return self.cp.phase2.gates.gate_signer(pid)(gate="RELEASE_PRODUCT", commit=commit, other=commit, tree=man["source_tree"], task="", about={
+                "manifest": thaw(man), "asked": dict(asked), "review": review or {},
+                "evidence": [store.envelope(i) for i in sorted(set((rec or {}).get("evidence", {}).values()))],
+                "defects": list(by_item["APV-2"].facts.get("tickets") or ()), "risky": list(by_item["SEC-2"].facts.get("risky") or ())})["evidence"]
+        except (PolicyDenied, ValidationError) as e:
+            raise Unsigned(f"the verification service signed nothing about this release: {e.detail}"[:900]) from None
 
     def measure(self, man: Mapping[str, Any]) -> None:
         """MEASURED: a tree can merge before its rules were measured (a merge waits for them only where a target is set), and rules change later:

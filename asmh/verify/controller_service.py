@@ -74,7 +74,7 @@ from asmh.verify import controller_retention as retention
 from asmh.verify import controller_reviews as reviews
 from asmh.verify import controller_science as science
 from asmh.verify import wire
-from asmh.verify.attempts import attempt_tests
+from asmh.verify.attempts import attempt_regression, attempt_tests, level_selection
 from asmh.verify.build_jobs import stated_contracts
 from asmh.verify.controller_bodies import BODY_CALLS
 from asmh.verify.env_currency import DEFAULT_LOCKFILE, environment_identity, verification_config
@@ -442,7 +442,8 @@ class ControllerSession:
                 versions[q["id"]] = self.store.current_requirement_version(q["id"], q["version"])
         tree = None if repository is None else constraints.git(repo, "rev-parse", f"{commit}^{{tree}}").stdout.decode().strip()
         self.service.details.append(self.project, {"run": number, "candidate": commit, "plan": json.loads(wire.encode(plan)), "tree": tree, "task": plan.task_id,
-                                                   "outcome": run.outcome, "observed": attempt_tests(run), "coverage": attempt_coverage(run) or {}, "results": [
+                                                   "outcome": run.outcome, "observed": attempt_tests(run), "coverage": attempt_coverage(run) or {},
+                                                   "regression": attempt_regression(run), "levels": level_selection(run), "whole": plan.task_kind == approvals.SYSTEM, "results": [
             {"level": r.level, "check": r.check, "outcome": r.outcome, "detail": r.detail} for r in run.results if r.detail and r.level in (2, 3)]})
         self.service.ledger(self.project, {"kind": "RUN", "session": self.id, "run": number, "candidate": commit, "outcome": run.outcome, "suite": suite,
                                            "plan": plan_digest, "verifying_run": verifying_run, "phase": deployed["phase"], "omitted": omitted,

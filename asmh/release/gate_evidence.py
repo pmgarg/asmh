@@ -25,7 +25,7 @@ from typing import Any, Callable, Iterable, Mapping
 from asmh.core.api import AsmhError, PolicyDenied, ReadView, ValidationError, bytes_digest, canonical_json, new_id, record_digest, thaw, workdirs
 from asmh.release import attack, build, bundle, code_scan, deploy_verifier, licensing, operations, router, scanners, targets, trust
 from asmh.release.deploy_verifier import DATA_CHECKS, LEVEL5_CHECKS, LEVEL5_SUITE, signed_checks
-from asmh.release.model import STAGING, manifest_record, signer, tree_digest
+from asmh.release.model import STAGING, Unsigned, manifest_record, signer, tree_digest
 
 LATER = "it could not be established now: "   # nothing about the release: it is asked again
 SUITE = "asmh-release-gates/"                  # + the item: the gate evaluator lets a later answer replace an open one per suite
@@ -235,4 +235,27 @@ class ReleaseGateEvidence:
             store.append_evidence(e)
 
 
-__all__ = ["ReleaseGateEvidence", "ReleaseJudge", "SUITE", "gate_suites"]
+class ServiceJudge:
+    """A :class:`ReleaseJudge` that asks the verification controller's service, which computes and signs (asmh/verify/controller_release_gates.py).
+    `publish`: asmh.verify RemotePublisher.publish_gate with the project's repository and environment; it stores what the service signed."""
+
+    def __init__(self, publish: Callable[..., Mapping[str, Any]], *, profile: str, clock: Callable[[], datetime], policy_bundle: Mapping[str, str] | None = None):
+        self.publish, self.profile, self.clock, self.policy_bundle = publish, profile, clock, policy_bundle
+
+    def _ask(self, gate: str, m: Mapping[str, Any], **about: Any) -> list[dict[str, Any]]:
+        self.publish(gate=gate, commit=m["source_commit"], other=m["source_commit"], tree=m["source_tree"], task="", about={"manifest": m, **about})
+        return []                                               # stored already
+
+    def supply_chain(self, *, manifest: Mapping[str, Any], trust_record: Mapping[str, Any], trust_version: int, envelopes: Mapping[str, Mapping[str, Any]],
+                     reports: Mapping[str, str], file: bytes, admitted: Iterable[Iterable[str]], inputs: str) -> list[dict[str, Any]]:
+        return self._ask("RELEASE_SUPPLY", manifest, file=file, trust=trust_record, envelopes=envelopes, reports=reports, admitted=[list(x) for x in admitted],
+                         profile=self.profile)
+
+    def security(self, *, manifest: Mapping[str, Any], file: bytes, inputs: str) -> list[dict[str, Any]]:
+        return self._ask("RELEASE_SECURITY", manifest, file=file)
+
+    def staging(self, **_: Any) -> list[dict[str, Any]]:
+        raise Unsigned("OPEN: the verification service has no way to the staging environment yet (CR-0137), so nobody can sign what a release does there")
+
+
+__all__ = ["ReleaseGateEvidence", "ReleaseJudge", "ServiceJudge", "SUITE", "gate_suites"]

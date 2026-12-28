@@ -20,6 +20,7 @@ from asmh.req.constraint_graph import NOT_READ, NOT_SHOWN, CheckEvidence, diff_e
 
 UNREADABLE = "UNREADABLE"             # what the checks lack is not in the tree, which only its builder can change
 SUITE = "asmh-constraints"
+SHIPPED_SUITE = "asmh-constraints-shipped"           # of a tree that ships later changes too (R31 P13-c); no merge looks for it
 MAX_LINKED = 20_000                    # entries reached through links of one tree; past it no link counts as read
 _ENV = {"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "HOME": "/nonexistent"}
 
@@ -136,13 +137,15 @@ def verdict_of(evaluation: Mapping[str, Any], constraints: Sequence[Mapping[str,
     return "FAIL" if bad["FAIL"] else f"UNVERIFIABLE: {bad['UNVERIFIABLE'] or evaluation.get('conflicts')}"
 
 
-def statement_of(evaluation: Mapping[str, Any], constraints: Sequence[Mapping[str, Any]], *, commit: str, tree: str) -> dict[str, Any]:
-    """What the evidence of an evaluation says: the same at every call, so a repeat signs nothing twice."""
+def statement_of(evaluation: Mapping[str, Any], constraints: Sequence[Mapping[str, Any]], *, commit: str, tree: str, shipped: str | None = None) -> dict[str, Any]:
+    """What the evidence of an evaluation says: the same at every call, so a repeat signs nothing twice. ``shipped``: the later commit whose tree this is;
+    without it, ``tree`` is the merge tree of ``commit``."""
     undecided = any(r["verdict"] == "UNVERIFIABLE" for r in evaluation["results"]) and verdict_of(evaluation, constraints) != "FAIL"
     return {"scope": "CONSTRAINTS", "commit": commit, "tree": tree,
             "outcome": "PASS" if evaluation["strict_all_mandatory"] == "PASS" else "UNVERIFIABLE" if undecided else "FAIL",
-            "suite": {"suite_id": SUITE, "digest": evaluation["constraint_set_digest"]},
-            "details": json.dumps([{k: thaw(r[k]) for k in ("constraint", "verdict", "evidence")} for r in evaluation["results"]], sort_keys=True)}
+            "suite": {"suite_id": SUITE if shipped is None else SHIPPED_SUITE, "digest": evaluation["constraint_set_digest"]},
+            "details": ("" if shipped is None else f"on the tree of the later commit {shipped}: ") + json.dumps(
+                [{k: thaw(r[k]) for k in ("constraint", "verdict", "evidence")} for r in evaluation["results"]], sort_keys=True)}
 
 
 __all__ = ["SUITE", "UNREADABLE", "checked_evidence", "commit_message", "covers", "named_by", "outside", "statement_of", "tree_entries", "tree_texts", "verdict_of"]
