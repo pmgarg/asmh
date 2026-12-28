@@ -10,10 +10,13 @@ project; no commit, another commit, a cut pack, a pack beside a repository."""
 from __future__ import annotations
 
 import base64
+import io
 import json
 import os
 import pwd
 import shutil
+import socket
+import tarfile
 import tempfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -90,6 +93,40 @@ def test_a_release_is_built_and_signed_for_a_session_and_no_key_lies_in_a_file(z
         service._ask("build", project_id=W.PROJECT, commit=commit, runtime_manifest=W.MANIFEST, wheels={})
     with pytest.raises(ValidationError, match="itself"):
         Builder.build(SimpleNamespace(_project=lambda _p: {"repository": "x"}), project_id=W.PROJECT, commit=commit, runtime_manifest={}, wheels={}, pack="")
+
+
+@W.needs_build
+def test_the_products_own_build_script_reaches_neither_the_signer_nor_a_key(zone):
+    """NFR-SE-08, FR-RL-05: the build script is code of the candidate. It looks for all that would give it a signature and writes down what it found.
+    (GPG_KEY of the image is the public name of who released Python.)"""
+    host, port = zone.signer.tls.address
+    places = [str(zone.root), str(zone.root / "w"), zone.doc()["signer"]["socket"], zone.doc()["builder"]["socket"], "/var/run/docker.sock", "/run/docker.sock"]
+    assert all(map(os.path.exists, places[:4]))                                          # they are there for who runs on this computer
+    socket.create_connection((host, port), 2).close()
+    script = W.BUILD + f"""python3 - <<'END' > "$ASMH_BUILD_OUT/dist/found.json"
+import json, os, socket
+found = [p for p in {places!r} if os.path.exists(p)]
+for where in (({host!r}, {port}), ("172.17.0.1", {port}), ("1.1.1.1", 443)):
+    try:
+        socket.create_connection(where, 2).close()
+        found.append(list(where))
+    except OSError:
+        pass
+found += [k for k in os.environ if k != "GPG_KEY" and any(w in k.upper() for w in ("KEY", "TOKEN", "SECRET", "CERT"))]
+for d, _dirs, files in os.walk("/"):
+    if not d.startswith(("/proc", "/sys", "/usr", "/etc/ssl")):
+        found += [d + "/" + f for f in files if f in ("zones.json", "client.json", "ca.key") or f.endswith(".pem")]
+print(json.dumps({{"looked": True, "found": found}}))
+END
+tar -czf "$ASMH_BUILD_OUT/dist/shop.tar.gz" -C "$ASMH_BUILD_OUT/dist" found.json
+"""
+    commit = zone.product.commit("spy", files={"build.sh": script})
+    service = zone.service()
+    (a,) = service.build(zone.product.composition(commit), W.MANIFEST).artifacts
+    with tarfile.open(fileobj=io.BytesIO(service.file(a.digest))) as release:
+        built = release.extractfile(next(m for m in release if m.name.endswith("shop.tar.gz"))).read()
+    with tarfile.open(fileobj=io.BytesIO(built)) as t:
+        assert json.loads(t.extractfile("found.json").read()) == {"looked": True, "found": []}
 
 
 def test_only_the_builders_user_gets_the_builders_certificate(zone):

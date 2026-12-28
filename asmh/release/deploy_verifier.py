@@ -20,7 +20,7 @@ from asmh.gates.api import CurrentVersions as BoundVersions
 from asmh.gates.api import binding_problems
 from asmh.release.build import newest_report
 from asmh.release.model import ENVIRONMENTS, PRODUCTION, STAGE_OF_INTENT, STAGING, manifest_digest, manifest_record, tree_digest
-from asmh.release.statements import BLOCKING, PROVENANCE, SBOM, VULNERABILITIES, BuildRecords, sbom_invocation, subject_digests
+from asmh.release.statements import BLOCKING, LESSER, PROVENANCE, SBOM, VULNERABILITIES, BuildRecords, sbom_invocation, subject_digests
 from asmh.release.trust import project_trust
 from asmh.security.api import INTEGRATION_CONTROLLER
 from asmh.thread.api import stale_reasons
@@ -29,8 +29,8 @@ ACCEPT, REFUSE = "ACCEPT", "REFUSE"
 CHECKS = ("manifest.digest_only", "manifest.release", "trust.project_record", "signature.signer", "provenance.dsse", "provenance.subject_digest",
           "provenance.builder_id", "provenance.build_type", "provenance.repository", "provenance.source_commit", "provenance.workflow",
           "provenance.external_parameters", "provenance.build_inputs", "provenance.slsa_level", "source.l3_controls", "sbom.record", "sbom.same_build",
-          "sbom.dependencies", "vulnerabilities.record", "vulnerabilities.fresh", "vulnerabilities.findings", "gate.state", "evidence.signature",
-          "evidence.not_revoked", "evidence.outcome", "evidence.current", "evidence.artifact_digests")
+          "sbom.dependencies", "vulnerabilities.record", "vulnerabilities.fresh", "vulnerabilities.findings", "vulnerabilities.rated", "gate.state",
+          "evidence.signature", "evidence.not_revoked", "evidence.outcome", "evidence.current", "evidence.artifact_digests")
 STAGING_CHECKS = ("approval.staging_deploy",)
 PRODUCTION_CHECKS = ("evidence.staging_level5", "approval.release")
 # What a gate's evidence is about. The items of these three are judged on the release file itself; those of the other gates on the source it
@@ -153,6 +153,8 @@ def signed_checks(manifest: Mapping[str, Any], trust: Mapping[str, Any], policy:
         step("vulnerabilities.fresh", lambda: _old(now, scan=seen["metadata"]["scanFinishedOn"], database=seen["scanner"]["db"]["version"]))
         bad = sorted({f"{f['id']} in {f['package']} {f['version']}" for f in seen["scanner"]["result"]["findings"] if f["severity"] in BLOCKING})
         step("vulnerabilities.findings", lambda: None if not bad else f"{len(bad)} finding(s) of HIGH or CRITICAL severity: {', '.join(bad[:5])}")
+        open_ = sorted({f"{f['id']} in {f['package']} {f['version']}" for f in seen["scanner"]["result"]["findings"] if f["severity"] not in BLOCKING | LESSER})
+        step("vulnerabilities.rated", lambda: None if not open_ else f"{len(open_)} finding(s) without an established severity: {', '.join(open_[:5])}")
 
 
 def _old(now: datetime, **dates: str) -> str | None:

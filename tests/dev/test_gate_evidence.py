@@ -171,6 +171,7 @@ def test_the_security_and_quality_items_say_what_the_scans_found(built):
     """AT-FR-RL-03: the honest release with the real attack; a finding, no answer, a scanner that is away, another file or commit."""
     got = looked(built, attack=G.attack.attack)
     assert {i: o for i, (o, _) in got.items()} == {"SEC-1": "PASS", "QLT-2": "PASS"} and "zap" in got["SEC-1"][1] and "ruff" in got["QLT-2"][1]
+    assert "NOT judged here: the mutation score" in got["QLT-2"][1]
     assert looked(built, attack=lambda *a, **k: Scan(findings=["attack: XSS at /"], open=["x"]))["SEC-1"][0] == "FAIL"
     got = looked(built, attack=lambda *a, **k: Scan(open=["nobody answered GET /"]))
     assert (got["SEC-1"][0], got["QLT-2"][0]) == ("UNVERIFIABLE", "PASS") and "nobody answered" in got["SEC-1"][1]

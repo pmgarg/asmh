@@ -74,7 +74,7 @@ class ReleaseJudge:
         def step(name: str, holds: Callable[[], str | None]) -> None:
             at[0] = "SUP-1" if order.index(name) < order.index("sbom.record") else "SUP-2"
             if why := holds():
-                raise _Failed("UNVERIFIABLE" if name == "vulnerabilities.fresh" else "FAIL", f"{name}: {why}")
+                raise _Failed("UNVERIFIABLE" if name in ("vulnerabilities.fresh", "vulnerabilities.rated") else "FAIL", f"{name}: {why}")
 
         def judged(look: Callable[[], None]) -> None:
             try:
@@ -121,12 +121,13 @@ class ReleaseJudge:
                     raise ValidationError("the file is of another project or commit")
                 found = code_scan.scan(r)
                 quality = ("FAIL", "; ".join(found.defects[:20])) if found.defects else self._answered([], found)
+                quality = (quality[0], f"static analysis: {quality[1]}; NOT judged here: the mutation score (SEC-2, where level 3 is due)")
                 hit = self.attack(manifest["artifacts"][0]["digest"], file, r.runtime, project_id=manifest["project_id"])
         except AsmhError as e:
             wrong = isinstance(e, ValidationError)
             said = (("FAIL" if wrong else "UNVERIFIABLE"), f"{'' if wrong else LATER}{type(e).__name__}: {e.detail}")
             return [self._signed(manifest, i, *said, inputs) for i in items]
-        both = code_scan.Scan([*found.findings, *hit.findings], [], [*found.open, *hit.open], [*found.noted, *hit.noted], {**found.tools, **hit.tools})
+        both = code_scan.Scan([*found.findings, *hit.findings], [], [*found.open, *hit.open], [*hit.noted, *found.noted], {**found.tools, **hit.tools})
         return [self._signed(manifest, "SEC-1", *self._answered(both.findings, both), inputs), self._signed(manifest, "QLT-2", *quality, inputs)]
 
     @staticmethod

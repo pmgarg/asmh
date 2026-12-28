@@ -105,6 +105,8 @@ CASES = {
     "report from the future": (put(("vuln", "metadata", "scanFinishedOn"), D.iso(D.NOW + timedelta(hours=1))), "vulnerabilities.fresh", STAGING),
     "a HIGH finding": (put(("vuln", "scanner", "result", "findings"), [{"id": "CVE-1", "package": "greeting", "version": "1.0.0", "severity": "HIGH"}]),
                        "vulnerabilities.findings", STAGING),
+    "a finding nobody rated": (put(("vuln", "scanner", "result", "findings"), [{"id": "CVE-1", "package": "greeting", "version": "1.0.0", "severity": "UNKNOWN"}]),
+                               "vulnerabilities.rated", STAGING),
     "a finding of the rescan": (lambda c: setattr(c, "rescan", dict(c.vuln, scanner={**c.vuln["scanner"], "result": {"findings": [
         {"id": "CVE-1", "package": "greeting", "version": "1.0.0", "severity": "CRITICAL"}]}})), "vulnerabilities.findings", STAGING),
     "a gate that fails": (put(("gate_state", "SECURITY"), "FAIL"), "gate.state", STAGING),

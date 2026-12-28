@@ -7,6 +7,7 @@ import os
 import shutil
 import tarfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -106,6 +107,14 @@ def test_a_name_nobody_defined_is_a_defect_and_an_unused_import_is_not(tmp_path)
     assert len(s.defects) == 1 and "F821" in s.defects[0] and s.findings == []
 
 
+@needs_analysers
+def test_every_rule_of_the_list_is_one_the_pinned_analyser_has():
+    """SEC-1 (AT-FR-RL-03): a rule that a new version drops, or a slip of the pen, would block nothing and nobody would see it."""
+    known = {r["code"]: next(iter(r["status"])) for r in S.asked("the rules", [S.scanner(S.RUFF)[0], "rule", "--all", "--output-format", "json"], shape=list)}
+    assert {r: known.get(r) for r in code_scan.BLOCKING if r.startswith("S") and r[1:].isdigit() and known.get(r) != "Stable"} == {}
+    assert all(any(k.startswith(d) for k in known if k) for d in code_scan.DEFECTS)
+
+
 def test_a_scanner_that_fails_is_no_clean_scan(tmp_path, monkeypatch):
     """AT-FR-RL-03: a missing or altered scanner, and one that gives no answer."""
     monkeypatch.setattr(S, "tool_cache", lambda: tmp_path)
@@ -159,6 +168,22 @@ def test_a_finding_of_high_risk_blocks_whatever_its_confidence_and_an_unknown_ri
     A.judged([{"alert": n, "riskcode": r, "confidence": c, "instances": [{"uri": "http://p/x"}]} for n, r, c in
               (("a", "3", "0"), ("b", "3", "2"), ("c", "2", "3"), ("d", "4", "3"), ("e", None, "3"))], "http://p", s)
     assert ([f[8] for f in s.findings], [f[8] for f in s.noted], [f[8] for f in s.open]) == (["a", "b"], ["c"], ["d", "e"])
+
+
+def test_an_address_behind_a_sign_in_is_named_as_not_attacked(tmp_path):
+    """SEC-1: the tool does not sign in, so the signed record says which declared addresses it only knocked at; the others are not named."""
+    class Target:
+        def ask(self, stage, release_id, wanted):
+            return {"answers": [{"code": {"/sales": 401, "/admin": 403}.get(w["path"], 200), "text": ""} for w in wanted]}
+
+        def beside(self, stage, image, argv, *, work, to, timeout):
+            (work / "report.json").write_text(json.dumps({"site": [{"@name": "http://p", "alerts": []}]}))
+            return SimpleNamespace(returncode=0, stdout=b"")
+        host, restarts = (lambda self, *a: "http://p"), (lambda self, *a: 0)
+    s = code_scan.Scan()
+    ports = {"pages": {"/": [], "/sales": []}, "api": [{"name": "admin", "method": "POST", "path": "/admin"}], "cli": [], "devices": []}
+    A._attacked(Target(), "rel_1", {"interfaces": ports, "journeys": []}, tmp_path / "zap", s)
+    assert (s.findings, s.open, s.noted) == ([], [], ["attack: NOT attacked behind the sign-in: GET /sales, POST /admin"])
 
 
 def test_every_declared_page_and_operation_is_asked_for():
