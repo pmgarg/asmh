@@ -11,6 +11,7 @@ from asmh.release.gate_evidence import ReleaseGateEvidence, ReleaseJudge, gate_s
 from asmh.release.guards import confirmed_intent, deployed_to_staging, release_guards
 from asmh.release.health import HEALTH, HealthReading, HealthRule, HealthWatch
 from asmh.release.licensing import CodeIndex, licence_refusal, notice, obligations, verbatim_refusal
+from asmh.release.merge_licences import merge_licences
 from asmh.release.model import (CONTROLLER, MANIFEST, PRODUCTION, STAGING, BuildResult, BuiltArtifact, Composition, intent_params,
                                 manifest_digest, manifest_of, manifest_record, release_params_digest, tree_digest)
 from asmh.release.pipeline import ReleasePipeline
@@ -25,6 +26,6 @@ __all__ = ["BUILD_IDENTITY", "BuildRecords", "BuildResult", "BuildService", "Bui
            "HealthRule", "HealthWatch", "LEVEL5_CHECKS", "MANIFEST", "PRODUCTION", "ProjectEnd", "ReleaseFacts", "ReleaseGateEvidence", "ReleaseJudge",
            "ReleasePipeline", "Revision", "STAGING", "StagingChecks", "StagingController", "VerifyDecision", "confirmed_intent", "dataset_version",
            "datasets", "deletion_tested", "deployed_to_staging", "end_refusal", "gate_suites", "intent_params", "level5_records", "level5_suites",
-           "licence_refusal", "manifest_digest", "manifest_of", "manifest_record", "manifest_refusal", "notice", "obligations", "opened",
+           "licence_refusal", "manifest_digest", "manifest_of", "manifest_record", "manifest_refusal", "merge_licences", "notice", "obligations", "opened",
            "privacy_refusal", "project_trust", "release_adapters", "release_guards", "release_params_digest", "signed_body", "signed_checks",
            "staging_environment", "tree_digest", "verbatim_refusal", "verified_trust"]
