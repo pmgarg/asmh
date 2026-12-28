@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from asmh.core.api import Command, ReadView, new_id, thaw
+from asmh.core.api import Command, ReadView, new_id, projection, thaw
 from asmh.ops import api as ops
 from asmh.policy.approvals import ApprovalService
 from asmh.release.api import CONTROLLER
@@ -90,8 +90,8 @@ class Joined(Run):
 
     def gates_written(self, rid):
         """STAND-IN for asmh.sched.release_gates, which writes what the gates said on the release; here with the signed evidence of `Run._gates`."""
-        rel = self.read(lambda v: v.projection("release", rid))
-        self.engine.record_data("release", rid, {"gates": [{**thaw(g), "state": "PASS", "evidence_ids": [self.gate_evidence[rid, g["gate"]]]}
+        rel, said = self.read(lambda v: (v.projection("release", rid), self._gates(v, rid)))
+        self.engine.record_data("release", rid, {"gates": [{**thaw(g), "state": said[g["gate"]].state, "evidence_ids": list(said[g["gate"]].evidence_ids)}
                                                            for g in rel.data["gates"]]}, expected_version=rel.version, project_id=W.PROJECT,
                                 actor=CONTROLLER, note="gates evaluated")
 
@@ -106,6 +106,7 @@ class Joined(Run):
         with self.store.transaction() as u:
             self.engine._write_entity(u, Command("task", tid, "", 0, SVC, "", W.PROJECT), "task", tid, "SUCCEEDED",
                                       k5_entity("task", thaw(p.data), "SUCCEEDED"), p.version, causation_id=None, note="fixture")
+            u.projections.put(projection("run", new_id("run"), "SUCCEEDED", 1, {"project_id": W.PROJECT, "task_id": tid}), expected_version=0)
         self.engine.put_record("merge_request", new_id("art"), {"task": tid, "intent": intent, "status": "MERGED"}, project_id=W.PROJECT,
                                actor=SVC, idempotency_key=intent)
         made = self.product.composition
