@@ -2452,13 +2452,6 @@ class ControlPlane:
             raise Conflict("operations are already composed on this control plane")
         self.operations = operations
 
-    def _operations_turn(self, project_id: str) -> int:
-        """S6.1.1: one look at what serves, and what follows from it (phase 6). Nothing for a project that has nothing in production."""
-        if self.operations is None or project_id not in self.release_paths:
-            return 0
-        r = self.operations.operations_look(project_id)
-        return len(r.opened) + len(r.rollbacks) + len(r.asked) + len(r.resolved) + len(r.problems)
-
     def _repair_refusal(self, view: Any, planner_task_id: str, add: Mapping[str, Any]) -> str | None:
         """R31 INC-b at the planner's admission: why the incident's OPERATIONS task may not add this repair."""
         if self.operations is None:
@@ -4527,7 +4520,6 @@ class ControlPlane:
             jobs.register("release_path", HEARTBEAT, lambda: len(self.release_paths[project_id].work()) if project_id in self.release_paths else 0)
             if self.nversion is not None:
                 jobs.register("nversion", HEARTBEAT, lambda: len(self.nversion.step(project_id)))
-            jobs.register("operations", HEARTBEAT, lambda: self._operations_turn(project_id))
         jobs.register("projection_consistency", 7 * 86400.0, self._projection_consistency)
         if not operations:
             phase2_product.register_jobs(self, project_id, jobs)     # S2.8.3: defect tickets (nothing before phase 2)

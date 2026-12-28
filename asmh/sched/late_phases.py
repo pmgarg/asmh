@@ -15,7 +15,7 @@ from asmh.core.api import AsmhError, ReadView, thaw
 from asmh.discovery.api import CHECK, SUBJECT, ProductValidation, review_report
 from asmh.discovery.api import CAPABILITY as VALIDATION
 from asmh.knowledge.api import CAPABILITY as KNOWLEDGE
-from asmh.knowledge.api import CITATIONS, KnowledgeService, approved_names, stack_text
+from asmh.knowledge.api import CITATIONS, KnowledgeService, approved_names, context_entries, stack_text
 from asmh.ops.api import BUDGET_RISK, ITEM
 from asmh.sched.design_stage import ADR, ADR_ACCEPTANCE, acceptance_id, adr_problems, content_digest
 
@@ -81,6 +81,10 @@ class LatePhases:
         catalogue, profile = self._stack(project_id, view)
         return approved_names(catalogue, profile=profile)
 
+    def memory_entries(self, view: Any, project_id: str, *, query: str, max_chars: int) -> tuple[list[dict[str, Any]], list[str]]:
+        """What an agent is served of the project's memory (S3.3.1): verified, fresh and bound to nothing the project left."""
+        return context_entries(view, project_id, now=self.cp.clock.iso(), query=query, max_chars=max_chars)
+
     def stack_text(self, project_id: str) -> str | None:
         """The approved stack as an input of a task's context."""
         catalogue, profile = self._stack(project_id)
@@ -103,8 +107,8 @@ class LatePhases:
     def register_jobs(self, jobs: Any, project_id: str, every: float) -> None:
         jobs.register("knowledge", every, lambda: len(self.knowledge.round(project_id)) + self.cite(project_id))
         jobs.register("increment_acceptance", every, lambda: len(self.validation.ask(project_id)))
-        if self.phase >= 6 and self.cp.operations is not None:
-            jobs.register("operations_look", every, lambda: self.cp.operations.operations_look(project_id))
+        if self.phase >= 6:                                     # composed with the release path, which may come after the jobs
+            jobs.register("operations_look", every, lambda: self.cp.operations and self.cp.operations.operations_look(project_id))
 
     def acceptance_check(self, view: Any, project_id: str, release_id: str | None = None) -> tuple[str, str]:
         """The gate check `product_validation.accepted` (profile PVP-1)."""
