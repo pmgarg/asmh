@@ -113,7 +113,8 @@ TABLE: dict[str, dict[str, object]] = {
     "product": {
         "repository": ("none-such", "commit|repository|git"), "commit": ("0" * 40, "commit|git"), "record": ({"project_id": new_id("prj"), "manifest": {}}, "this session's project"),
         "signed": "OWNER: as for publish_journey", **dict.fromkeys(("packaged", "replay"), "SHOWN: such a run never counts for evidence (counts false in the ledger)"),
-        "browser": "SHOWN: another environment digest than the one the evidence names", "judged": "SHOWN: nobody is asked, so the check stays undecided"},
+        "browser": "SHOWN: another environment digest than the one the evidence names", "judged": "SHOWN: nobody is asked, so the check stays undecided",
+        "names": "SHOWN: it decides only between FAIL and UNVERIFIABLE, never for a PASS (tests/dev/test_dec28_open_questions.py); the ledger's line PRODUCT holds its digest"},
     "commit": {"repository": ("none-such", "commit|repository|git"), "commit": ("0" * 40, "commit|git")},
     "product_environment": {"browser": TOLD}, "acceptance": {"sha256": ("0" * 64, "suite")},
     "qa_answer": {"packet": "OWNER: the QA person's signature covers the packet (tests/dev/test_cp33_independent_qa.py)",

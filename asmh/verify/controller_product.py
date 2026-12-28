@@ -104,6 +104,7 @@ def run(session: Any, job: Any, *, repository: str, commit: str, record: Mapping
     session.service.ledger(session.project, {
         "kind": "PRODUCT", "session": session.id, "run": number, "candidate": candidate.commit, "tree": candidate.tree,
         "manifest": record_of(record["manifest"]), "qa": use, "environment": env, "verdict": verdict.get("verdict"), "counts": not (packaged or replay),
+        "names": None if names is None else record_digest(sorted(names)),
         "journeys": {str(j.get("id")): j.get("verdict") for j in obs.get("journeys") or []}, "result": bytes_digest(wire.encode(got))})
     return without_answers(got, record["manifest"], hidden)
 
