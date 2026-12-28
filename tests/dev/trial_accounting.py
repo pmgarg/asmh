@@ -15,9 +15,9 @@ from typing import Any, Iterable, Mapping
 
 EXACT_USD = 1e-6
 # owner decision 22 of 2026-12-27 (E2E-09): said in every trial report, so that no run is read as evidence for this requirement
-CONTEXT_MANAGEMENT = {"FR-CX-02": "NOT MET", "deferred_to": "phase 2",
-                      "why": "the agent runtime summarises its own history; the plane's context guard and archived compaction are not wired "
-                             "into runs"}
+CONTEXT_MANAGEMENT = {"FR-CX-02": "NOT MET", "deferred_to": "the first complete paid run of phase 2, then the owner's decision (CR-0102)",
+                      "why": "the agent runtime summarises its own history; the plane's context guard and archived compaction are built and "
+                             "switched off"}
 SYNTHETIC, PROVIDER = "TEST_DOUBLE", "PROVIDER"
 
 

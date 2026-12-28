@@ -12,8 +12,9 @@ from pathlib import Path
 import pytest
 
 from asmh.adapters.pi import runtime as R
+from asmh.adapters.pi.adapter import DEFAULT_CONTEXT_CONFIG, LaunchRefused, context_strategy
 from asmh.adapters.shim import PREVIEW_CHARS, Shim, ShimConfig
-from asmh.context.api import ArchiveFailed, LoopDetector, RepositoryContext, RunContext, WorkState, is_overflow, paths_in, select_strategy
+from asmh.context.api import ArchiveFailed, LoopDetector, RepositoryContext, RunContext, WorkState, is_overflow, paths_in
 from asmh.adapters.shim import validate_message
 from asmh.api.telemetry import REQUIRED, RUNTIME_SPANS
 from asmh.core.interfaces import new_id
@@ -25,7 +26,7 @@ TASK = {"role": "user", "content": "Build the parser.\nAC-1: it reads files.\nNe
 
 
 def strategy(name, **config):
-    return select_strategy({"context.strategy": name, **config}, model_id="m", task_kind="IMPLEMENTATION")
+    return context_strategy({"context.strategy": name, "context.guard": True, **config}, model_id="m", task_kind="IMPLEMENTATION")
 
 
 def said(n, tokens=100, **more):
@@ -359,10 +360,10 @@ def test_every_span_the_runtime_makes_has_a_name_the_contract_knows(tmp_path):
 WINDOW = 10_000
 
 
-def run(env, name="compact", window=WINDOW, files=None):
+def run(env, name="compact", window=WINDOW, files=None, config=None):
     limits = env.adapter.model_profile_of(None)
     env.adapter.model_profile_of = lambda _req: {**limits, "context_window": window}
-    env.adapter.context_config = {"context.strategy": name}
+    env.adapter.context_config = {"context.strategy": name, "context.guard": True} if config is None else config
     env.seed({"calc.py": "x = 1\n", **(files or {})})
     assert env.start()["status"] == "STARTED"
     logs = env.wait()
@@ -372,6 +373,33 @@ def run(env, name="compact", window=WINDOW, files=None):
 
 def shell(i, **more):
     return {"thinking": f"idea {i}", "tools": [{"name": "shell", "input": {"command": f"echo step-{i}-head; echo step-{i}-tail"}}], **more}
+
+
+def test_the_guard_is_off_unless_the_configuration_switches_it_on(tmp_path):
+    """CR-0102: deferred by the owner. A run as every composition starts it today keeps the session as the runtime has it."""
+    assert DEFAULT_CONTEXT_CONFIG == {"context.strategy": "compact"}
+    rec = context_strategy(DEFAULT_CONTEXT_CONFIG, model_id="m", task_kind="IMPLEMENTATION")
+    assert "guard" not in rec and rec["pi_settings"] == {"compaction": {"enabled": True}} and rec["digest"] != strategy("compact")["digest"]
+    done = []
+    c = RunContext(rec, window_tokens=1000, files_root=tmp_path, on_compaction=done.append)
+    c.answered(said(100, tokens=990))
+    assert c.request(session(9)) == {} == c.request([{"role": "user", "content": "a summary the runtime made"}])
+    assert not c.overflow({"status": 400, "error": "invalid_request_error", "error_message": "prompt is too long"})
+    assert not done and not list(tmp_path.iterdir())
+    for config in ({"context.strategy": "reset"}, {"context.guard": "yes"}):
+        with pytest.raises(LaunchRefused, match="CONTEXT_STRATEGY_UNSUPPORTED"):
+            context_strategy(config, model_id="m", task_kind="IMPLEMENTATION")
+
+
+def test_a_real_run_with_the_guard_off_gets_no_context_file(pi_image, tmp_path):  # noqa: F811
+    read = {"tools": [{"name": "view", "input": {"path": "src/a.py"}}]}
+    env = Env(tmp_path, [shell(0), read, shell(1), {"text": "Done."}], sink=ResultSink())
+    try:
+        logs = run(env, config=DEFAULT_CONTEXT_CONFIG, files={"src/a.py": "x = 1\n", "src/AGENTS.md": "Every function has a docstring."})
+        assert env.sink.results == [("COMPLETED", None)], logs
+        assert "docstring" not in json.dumps([r["messages"] for r in env.model.requests]) and not (env.ws / ".asmh/history").exists()
+    finally:
+        env.close()
 
 
 def test_the_scripted_provider_refuses_thinking_behind_another_conversation():
