@@ -174,6 +174,24 @@ class ContainerTarget:
         port = self._ok("port", self._door(environment), str(router.DOOR)).splitlines()[0].rpartition(":")[2]
         return f"http://127.0.0.1:{port}/"
 
+    def host(self, environment: str, release_id: str) -> str:
+        """The address of the revision of this release on the environment's own network."""
+        entry = next(r for r in self._state(environment)["active"] if r["release_id"] == release_id)
+        return f"http://{entry['container']}:{entry['port']}"
+
+    def beside(self, environment: str, image: str, command: Sequence[str], *, work: Path, to: str, timeout: float) -> subprocess.CompletedProcess:
+        """Runs a tool on the environment's network, which has no way out, with the folder `work` at `to`; what it said. Never in production."""
+        if environment == PRODUCTION:
+            raise ValidationError("no tool runs beside production")
+        name = f"asmh-{self.id}-tool"
+        self._discard([name])
+        try:
+            return self._docker("run", "--name", name, "--network", self._net(environment), *self._labels(environment), "--cap-drop", "ALL",
+                                "--security-opt", "no-new-privileges", "--memory", "4g", "--pids-limit", "2048", "--pull", "never",
+                                "-v", f"{work}:{to}", image, *command, timeout=timeout)
+        finally:
+            self._discard([name])
+
     def crash(self, environment: str, release_id: str) -> None:
         """Kills the product's processes as a fault would (recovery check, STAGING only); the engine starts the container again."""
         if environment == PRODUCTION:

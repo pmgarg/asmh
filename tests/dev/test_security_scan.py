@@ -1,0 +1,153 @@
+"""S4.1.2, gate SECURITY: what SEC-1 and QLT-2 rest on (asmh.release.code_scan, asmh.release.attack), AT-FR-RL-03. The scanners are the pinned ones."""
+from __future__ import annotations
+
+import io
+import json
+import os
+import shutil
+import tarfile
+from pathlib import Path
+
+import pytest
+
+from asmh.release import attack as A
+from asmh.release import bundle, code_scan
+from asmh.release import scanners as S
+from tests.dev import release_world as W
+from tests.dev.release_files import release_file
+
+
+def _ready(name):
+    return S._pin(name)[1].is_file()
+
+
+needs_analysers = pytest.mark.skipif(not all(map(_ready, (S.TRIVY, S.RUFF, S.BIOME))) and os.environ.get("ASMH_REQUIRE_SCANNERS") != "1",
+                                     reason="needs the pinned scanners (python -m asmh.release.scanners)")
+
+
+def release(at: Path, files: dict, *, artifact: dict | None = None, command=("python", "shop/server.py")) -> bundle.Release:
+    root = at / "r"
+    for name, text in {"src/install.sh": W.INSTALL, "src/build.sh": W.BUILD, **{f"src/{n}": t for n, t in files.items()}}.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_bytes(text if isinstance(text, bytes) else text.encode())
+    built = at / "shop.tar.gz"
+    with tarfile.open(built, "w:gz") as t:
+        for n, text in (files if artifact is None else artifact).items():
+            data = text if isinstance(text, bytes) else text.encode()
+            info = tarfile.TarInfo(n)
+            info.size = len(data)
+            t.addfile(info, io.BytesIO(data))
+    (root / "artifact").mkdir()
+    shutil.move(built, root / "artifact" / "shop.tar.gz")
+    runtime = {**W.MANIFEST, "startup": {"command": list(command), "env": {}}}
+    return bundle.Release(root, "sha256:" + "0" * 64, {"artifact": {"name": "shop.tar.gz"}}, runtime)
+
+
+CLEAN = {"shop/server.py": "import json\nprint(json.dumps({}))\n", "shop/page.html": "<html><script>const a = 1;</script></html>", "README.md": "A shop."}
+TOKEN = 'KEY = "gh' + 'p_abcdefghijklmnopqrstuvwxyz0123456789"\n'
+
+
+@needs_analysers
+def test_a_clean_release_passes_and_says_who_looked(tmp_path):
+    """AT-FR-RL-03, the honest case."""
+    s = code_scan.scan(release(tmp_path, CLEAN))
+    assert (s.findings, s.defects, s.open) == ([], [], []) and set(s.tools) == {S.RUFF, S.BIOME, S.TRIVY}
+    assert "install.sh was not analysed" in " ".join(s.noted) and "build.sh was not analysed" in " ".join(s.noted)
+
+
+@needs_analysers
+@pytest.mark.parametrize("name, text, why", [
+    ("shop/a.py", "def f(x):\n    return eval(x)  # noqa: S307\n", "S307"), ("shop/a.py", "# ruff: noqa\nimport os\ndef f(x):\n    os.system('ls ' + x)\n", "S605"),
+    ("shop/a.py", "def f(c, x):\n    c.execute(f'SELECT * FROM t WHERE id = {x}')\n", "S608"), ("tests/a.py", TOKEN, "a secret"), ("notes.md", TOKEN, "a secret"),
+    ("vendor/x/go.sum", TOKEN, "a secret"), ("node_modules/a/x.js", TOKEN, "a secret"), ("shop/a.js", "eval(location.hash);", "noGlobalEval"),
+    ("shop/p.html", "<html><script>eval(location.hash)</script></html>", "noGlobalEval"),
+    ("shop/a.js", "// biome-ignore lint/security/noGlobalEval: fine\neval(location.hash);", "turns the analyser off")],
+    ids=["eval behind noqa", "shell behind a file's noqa", "SQL", "secret in tests", "secret in a text", "secret in a vendored lock file",
+         "secret in node_modules", "eval in JavaScript", "eval in a page", "switched off"])
+def test_what_blocks_is_found_wherever_the_candidate_put_it(tmp_path, name, text, why):
+    """AT-FR-RL-03: the candidate's comments, folder names and configuration do not hide a finding."""
+    hide = {"ruff.toml": "exclude = ['*']\n", "biome.json": '{"linter": {"enabled": false}}', ".trivyignore": "github-pat\n", ".gitignore": "*\n"}
+    s = code_scan.scan(release(tmp_path, {**CLEAN, **{k: v for k, v in hide.items() if k != ".trivyignore"}, name: text}))
+    assert any(why in f and name in f for f in s.findings), s
+
+
+@needs_analysers
+@pytest.mark.parametrize("name, text", [
+    ("shop/main.go", "package main"), ("shop/run.sh", "echo hi"), ("shop/run", "#!/bin/sh\necho hi"), ("shop/view.vue", "<template/>"), ("shop/x.pyc", b"\xcb\r\r\n\0\0"),
+    ("shop/bad.py", "def (\n"), ("shop/bad.js", "x = {"), ("shop/old.py", b"# -*- coding: latin-1 -*-\nx = '\xe9'\n"), ("shop/pic.svg", "<svg><script>x()</script></svg>"),
+    ("shop/start.txt", "exec")], ids=lambda x: x if isinstance(x, str) and "/" in x else "")
+def test_what_nobody_analysed_is_open_and_no_pass(tmp_path, name, text):
+    """AT-FR-RL-03: another language, a file that does not parse, and a data file the start command runs."""
+    s = code_scan.scan(release(tmp_path, {**CLEAN, name: text}, command=("python", "shop/start.txt")))
+    assert any(name in o for o in s.open), s
+
+
+@needs_analysers
+def test_code_that_only_the_build_result_holds_is_read_too(tmp_path):
+    """AT-FR-RL-03: what runs is the build result, and a build may put into it what the commit does not show."""
+    s = code_scan.scan(release(tmp_path, CLEAN, artifact={**CLEAN, "shop/made.py": "def f(x):\n    return eval(x)\n"}))
+    assert [f for f in s.findings if "shop.tar.gz/shop/made.py" in f] and len(s.findings) == 1
+
+
+@needs_analysers
+def test_a_name_nobody_defined_is_a_defect_and_an_unused_import_is_not(tmp_path):
+    """Gate QUALITY, QLT-2."""
+    s = code_scan.scan(release(tmp_path, {**CLEAN, "shop/a.py": "import os\ndef f():\n    return nobody\n"}))
+    assert len(s.defects) == 1 and "F821" in s.defects[0] and s.findings == []
+
+
+def test_a_scanner_that_fails_is_no_clean_scan(tmp_path, monkeypatch):
+    """AT-FR-RL-03: a missing or altered scanner, and one that gives no answer."""
+    monkeypatch.setattr(S, "tool_cache", lambda: tmp_path)
+    with pytest.raises(S.Unavailable):
+        code_scan.scan(release(tmp_path, CLEAN))
+    monkeypatch.undo()
+    monkeypatch.setattr(S, "scanner", lambda name: ("/bin/false", "1"))
+    with pytest.raises(S.Unavailable, match="failed"):
+        code_scan.scan(release(tmp_path / "b", CLEAN))
+
+
+SERVER = '''import html, http.server, urllib.parse
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        u = urllib.parse.urlparse(self.path); name = urllib.parse.parse_qs(u.query).get("name", [""])[0]
+        body = {body}
+        code = 200 if u.path in ("/", "/greet", "/ready", "/health", "/dependencies") else 404
+        self.send_response(code); self.send_header("Content-Type", "text/html"); data = body.encode()
+        self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data)
+    def log_message(self, *a): pass
+http.server.ThreadingHTTPServer(("0.0.0.0", 8080), H).serve_forever()
+'''
+FORM = "'<html><form action=\"/greet\"><input name=\"name\"><input type=\"submit\"></form><p>hi ' + {} + '</p></html>'"
+
+
+@W.needs_grader
+@pytest.mark.parametrize("shown, found", [("html.escape(name)", False), ("name", True)], ids=["escaped", "not escaped"])
+def test_the_attack_finds_a_page_that_shows_what_it_was_sent(tmp_path, monkeypatch, shown, found):
+    """AT-FR-RL-03: the form is found from the start page; the product that escapes passes, the one that does not has a finding."""
+    monkeypatch.setattr(W, "SERVER", SERVER.replace("{body}", FORM.format(shown)).replace("{", "{{").replace("}", "}}"))
+    digest, file = release_file(tmp_path, "1")
+    s = A.attack(digest, file, bundle.opened(file, digest, tmp_path / "o").runtime, project_id=W.PROJECT)
+    assert s.open == [] and [("Cross Site Scripting" in f, "/greet" in f) for f in s.findings] == [(True, True)] * found, s
+
+
+@W.needs_grader
+def test_a_product_that_does_not_start_or_a_report_that_is_not_there_is_no_pass(tmp_path, monkeypatch):
+    """AT-FR-RL-03, the negative cases."""
+    digest, file = release_file(tmp_path / "a", "dead")
+    s = A.attack(digest, file, W.MANIFEST, project_id=W.PROJECT)
+    assert s.findings == [] and "did not start" in s.open[0]
+    digest, file = release_file(tmp_path / "b", "1")
+    monkeypatch.setattr(S, "ZAP", W.RUNNER_IMAGE if hasattr(W, "RUNNER_IMAGE") else "asmh-eval-runner:dev")
+    with pytest.raises(S.Unavailable, match="without a report"):
+        A.attack(digest, file, W.MANIFEST, project_id=W.PROJECT)
+
+
+def test_every_declared_page_and_operation_is_asked_for():
+    ports = {"pages": {"/": [], "/sales": []}, "page_views": {"about": "/about"}, "api": [
+        {"name": "add", "method": "post", "path": "/api/sales"}, {"name": "list", "path": "/api/sales"}, {"name": "inner"}], "cli": [], "devices": []}
+    journeys = [{"id": "j", "criteria": [], "steps": [{"do": "api", "op": "add", "body": {"amount": 7}}]}]
+    assert A.asked_for({"interfaces": ports, "journeys": journeys}) == [
+        {"method": "GET", "path": "/"}, {"method": "GET", "path": "/about"}, {"method": "GET", "path": "/sales"},
+        {"method": "POST", "path": "/api/sales", "body": {"amount": 7}}, {"method": "GET", "path": "/api/sales"}]
+    assert json.loads(json.dumps(A._plan("http://h:1", [{"method": "GET", "path": "/a b"}])))["jobs"][0]["requests"][0]["url"] == "http://h:1/a%20b"
