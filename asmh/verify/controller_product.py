@@ -11,8 +11,11 @@ builds, installs, starts and exercises the product in sandboxes of its own, and 
   only in a session whose execution scope an owner signed, under the policy bundle of that scope.
 * :func:`environment` and :func:`commit`: what the sandboxes are now, and what a commit holds.
 
-What the control plane says and the service cannot check: which criterion an obligation of the design covers, which
-approved mandatory criteria are about uniqueness, the names those criteria use, and the version of a requirement that no protected test names. All of it is in the ledger or in the record."""
+Which approved mandatory criteria are about uniqueness and the names those criteria use, the service reads from the approved requirements
+that it authenticated itself (asmh/verify/controller_approved.py, DEC28-19).
+
+What the control plane says and the service cannot check: which criterion an obligation of the design covers, and the version of a requirement
+that no protected test names. Both are in the ledger or in the record."""
 from __future__ import annotations
 
 import json
@@ -30,6 +33,7 @@ from asmh.verify.controller_phase2 import handed
 from asmh.verify.controller_reviews import person_verdict, scope_problems
 from asmh.verify.manifest import digest as record_of, runs_cli_then_file
 from asmh.verify.native_verify import NATIVE_IMAGE
+from asmh.verify.oracles import words_of
 from asmh.verify.phase2_product import Phase2Session, session_identity
 from asmh.verify.product_loop import docker_image_id, product_environment
 from asmh.verify.product_runtime import BROWSER_IMAGE
@@ -84,17 +88,27 @@ def signed_use(session: Any, record: Mapping, signed: Mapping | None) -> str | N
 
 
 # ------------------------------------------------------------------------------------------------------ one run
+def _names(session: Any) -> list[str] | None:
+    """The words of the approved criteria; None: the service was shown none. They decide only between FAIL and UNVERIFIABLE
+    (asmh.verify.oracles.known_names), never for a PASS."""
+    from asmh.verify.controller_approved import approved
+    try:
+        return sorted(words_of(approved(session).texts))
+    except AsmhError:
+        return None
+
+
 def run(session: Any, job: Any, *, repository: str, commit: str, record: Mapping, signed: Mapping | None, packaged: bool, replay: bool, browser: bool,
-        judged: bool, phase2: Mapping | None = None, installs: bool = False, names: list | None = None) -> tuple:
+        judged: bool, phase2: Mapping | None = None, installs: bool = False) -> tuple:
     """(observations, verdict, separation, artifact, log) of the product built from ``commit``. A ``replay`` of replaced obligations is of no
     manifest that anybody signed, and no evidence ever comes of it. ``phase2``: what the session explores and which regression scenarios it replays
-    (asmh.verify.phase2_product.Phase2Product.plan); the bodies of the admitted ones are compared with this service's own store. ``names``: the words of the approved
-    criteria as the caller has them; they decide only between FAIL and UNVERIFIABLE (asmh.verify.oracles.known_names), never for a PASS."""
+    (asmh.verify.phase2_product.Phase2Product.plan); the bodies of the admitted ones are compared with this service's own store."""
     if not isinstance(record.get("manifest"), Mapping) or record.get("project_id") != session.project:
         raise ValidationError("a product is run under a registered manifest of this session's project")
     record, hidden = {**record, "manifest": full(session, record["manifest"])}, withheld_ids(record["manifest"])
     use = None if replay else signed_use(session, record, signed)
     env = digest({**environment(session, browser=browser), **({"phase2": session_identity(record["manifest"], phase2)} if phase2 else {})})
+    names = _names(session)
     with workdirs.held("product", session._sub("product")) as d:
         candidate = freeze(session.repository(repository), commit, d / "tree")
         judge = (lambda check, observations: person_verdict(session, check, candidate, job.ask(

@@ -121,7 +121,6 @@ TABLE: dict[str, dict[str, object]] = {
         "repository": ("none-such", "commit|repository|git"), "commit": ("0" * 40, "commit|git"), "record": ({"project_id": new_id("prj"), "manifest": {}}, "this session's project"),
         "signed": "OWNER: as for publish_journey", **dict.fromkeys(("packaged", "replay"), "SHOWN: such a run never counts for evidence (counts false in the ledger)"),
         "browser": "SHOWN: another environment digest than the one the evidence names", "judged": "SHOWN: nobody is asked, so the check stays undecided",
-        "names": "SHOWN: it decides only between FAIL and UNVERIFIABLE, never for a PASS (tests/dev/test_dec28_open_questions.py); the ledger's line PRODUCT holds its digest",
         "phase2": "SHOWN: another environment digest than the one the evidence names, test_a_product_session_is_bound_to_what_it_explores",
         "installs": "SHOWN: without it a product that needs an admitted dependency does not start; the files are those the candidate's commit lists by sha256"},
     "commit": {"repository": ("none-such", "commit|repository|git"), "commit": ("0" * 40, "commit|git")},
