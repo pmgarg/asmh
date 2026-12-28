@@ -30,6 +30,7 @@ from asmh.security import zones
 from asmh.security.broker_zone import SpendBook
 from asmh.security.signer_deploy import keyring
 from asmh.security.toolchain import cache_dir
+from asmh.verify.api import deletion_records_of
 from tests.dev import zone_services as Z
 from tests.dev.as_root import needs_root
 from tests.dev.key_recovery_fixture import nothing_since
@@ -481,6 +482,14 @@ def test_the_owners_steps_with_the_three_services(host, dep, monkeypatch):  # no
     Z.with_key_files(host.path, dep.doc)
     for name in KR.KEY_FILES:
         os.chown(dep.doc[name], pwd.getpwnam(host.doc["signer"]["user"]).pw_uid, -1)
+
+    def begin_anew(_out):
+        """The service wrote its first line today, and these steps have another date: its records begin with the backup, as they are set up just before it."""
+        kept = deletion_records_of(host.doc["controller"], clock=at.timestamp, clock_check=lambda: None)
+        for f in (kept.path, kept.log.count, kept.head):
+            f.unlink()
+    with SB.as_user(SB._user(host.doc, "controller"), begin_anew):
+        pass
     part = KR.services_part(dep.config, checkout=ROOT, now=lambda: at)
     made = KR.make_away_backup(dep.config, dep.drive, now=lambda: at, services=part, **kw)
     assert made["services"]["files"]["controller"] == 8
