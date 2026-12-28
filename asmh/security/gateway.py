@@ -44,7 +44,7 @@ from dataclasses import asdict, dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Mapping, Protocol
 
-from asmh.core.api import PolicyDenied, ValidationError, body_length, cost_nothing, http_post, provider_refusal
+from asmh.core.api import AsmhError, BodyTooLarge, PolicyDenied, ValidationError, body_length, cost_nothing, http_post, provider_refusal
 from asmh.security.connect import connect_checked, resolve as resolve_name
 from asmh.security.egress import EgressPolicy
 
@@ -1338,6 +1338,12 @@ class ModelGateway:
             self._log(UsageRecord(time.time(), path, "", 403, 0.0, 0.0, refused=str(e)), sink)
             return 403, "application/json", json.dumps({"error": {"type": "gateway_refused",
                                                                   "message": str(e)}}).encode()
+        try:                                             # FR-11-5: before anything is held for the call; without the key nothing is sent
+            credential = self.cfg.secret()
+        except (AsmhError, OSError, ValueError) as e:
+            self._log(UsageRecord(time.time(), path, model, 403, 0.0, 0.0, refused=f"the provider's key cannot be read: {e}"), sink)
+            return 403, "application/json", json.dumps({"error": {"type": "gateway_refused",
+                                                                  "message": "the provider's key cannot be read"}}).encode()
         price = self.cfg.prices[model]
         reserve = worst_case_usd(body, max_tokens, price)
         try:
@@ -1361,7 +1367,7 @@ class ModelGateway:
         fwd = {k: v for k, v in ((k.lower(), v) for k, v in headers.items()) if k in FORWARD_HEADERS}
         fwd.setdefault("content-type", "application/json")
         fwd.setdefault("anthropic-version", "2023-06-01")
-        fwd[self.cfg.credential_header] = self.cfg.secret()
+        fwd[self.cfg.credential_header] = credential
         try:
             # C1-06: the call's own ticket for the provider transport; with no account, no network at all
             with (_ticket_bound(ticket) if ticket is not None else _no_network()):
@@ -1430,12 +1436,9 @@ class ModelGateway:
         class H(BaseHTTPRequestHandler):
             def do_POST(self):  # noqa: N802
                 try:
-                    n = body_length(self.headers)
+                    n = body_length(self.headers, gw.cfg.max_request_bytes)
                 except ValueError as e:
-                    self.send_error(400, str(e))
-                    return
-                if n > gw.cfg.max_request_bytes:
-                    self.send_error(413)
+                    self.send_error(413 if isinstance(e, BodyTooLarge) else 400, str(e))
                     return
                 status, ctype, body = gw.handle(self.path, dict(self.headers), self.rfile.read(n))
                 self.send_response(status)

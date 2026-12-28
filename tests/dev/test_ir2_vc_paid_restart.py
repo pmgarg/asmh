@@ -78,6 +78,21 @@ def test_a_leaked_key_stops_every_start_until_it_is_replaced_and_the_report_name
 
 
 @needs_ext4
+def test_a_key_that_a_calibration_finds_in_a_guests_output_is_written_down_too(tmp_path, monkeypatch, capsys):
+    """FR-16-8: only the run did so, and the next command in the folder took the same key."""
+    ex = _executor(tmp_path, monkeypatch, spend=0.0)
+    sample = ex._sample
+    monkeypatch.setattr(ex, "_sample", lambda *a: {**sample(*a), "leaked": True})
+    a = SimpleNamespace(tasks=[T], trials=1, model="m", budget_usd=1.0, out=tmp_path / "out")
+    assert pb.calibrate(a, None, ex) == 1 and "provider key found" in capsys.readouterr().err
+    (line,) = [x for x in ex.folder.lines if "stopped" in x]
+    assert line["trial"] == f"calibration/{T}/trial-1" and "unused" not in json.dumps(line)
+    ex.folder._file.close()                                         # the process ends
+    with pytest.raises(SystemExit, match="replace the key first"):
+        _executor(tmp_path, monkeypatch, spend=0.0).start()
+
+
+@needs_ext4
 @pytest.mark.parametrize("how", ["raised", "recorded"])
 def test_a_reservation_that_refuses_in_the_middle_stops_the_run_and_grades_nothing(tmp_path, monkeypatch, real_policy_register, how):
     """The real session asks through `gw.handle`; here the gateway refuses from the third trial on, as the registry or the ledger does."""

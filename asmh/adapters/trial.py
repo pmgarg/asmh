@@ -33,6 +33,8 @@ whole port.
 from __future__ import annotations
 
 import hashlib
+import os
+import shutil
 import subprocess
 import threading
 from datetime import datetime, timezone
@@ -572,16 +574,21 @@ class PiTrial:
         ws = self.root / "projects" / pid
         with self._lock:
             if not (ws / ".git").is_dir():
+                # FR-13-5: made aside and renamed when it is complete; one left by a process that ended is ours by name, no run ever saw it
+                made = ws.parent / f".staging-{pid}"
+                if made.exists():
+                    shutil.rmtree(made)
                 repo = self._repo_of(pid) if self._repo_of is not None else None
                 if repo is not None:              # a clone of the project's repository (its default branch)
                     ws.parent.mkdir(parents=True, exist_ok=True)
-                    subprocess.run(["git", "clone", "-q", str(repo), str(ws)], check=True, capture_output=True)
+                    subprocess.run(["git", "clone", "-q", str(repo), str(made)], check=True, capture_output=True)
                 else:
-                    ws.mkdir(parents=True, exist_ok=True)
-                    g = ["git", "-C", str(ws), "-c", "user.name=asmh-trial", "-c", "user.email=trial@asmh.invalid"]
-                    subprocess.run(["git", "init", "-q", str(ws)], check=True)
+                    made.mkdir(parents=True)
+                    g = ["git", "-C", str(made), "-c", "user.name=asmh-trial", "-c", "user.email=trial@asmh.invalid"]
+                    subprocess.run(["git", "init", "-q", str(made)], check=True)
                     subprocess.run(g + ["commit", "-q", "--allow-empty", "-m", "project workspace"], check=True)
-                subprocess.run(["chmod", "-R", "a+rwX", str(ws)], check=True)
+                subprocess.run(["chmod", "-R", "a+rwX", str(made)], check=True)
+                os.rename(made, ws)
         return {"ref": f"projects/{pid}", "mode": mode}
 
     def verified_starts(self, project_id: str) -> bool:

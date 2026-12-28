@@ -1072,6 +1072,7 @@ class PolicyEngine:
             if d2.get("decision") not in RANK or not d2.get("reasons"):
                 raise PdpError("malformed decision")
         except PdpError as e:
+            self.registry.revive()                              # FR-12-1: for the next decision; this one stays a DENY
             return deny("fail_closed", "pdp_error:" + str(e)[:80]), "pdp_error"
         d = d2
         if self.risk_hint is not None:

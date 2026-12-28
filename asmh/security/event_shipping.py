@@ -1,6 +1,7 @@
 """Continuous event-log shipping (NFR-PR-07: "default daily full, continuous event-log shipping"; SEC-07).
 
-`EventShipper` copies every committed event of the plane's state store, and the effects waiting on it, to
+`EventShipper` copies every committed event of the plane's state store, the effects waiting on it and the stored answers (table
+`idempotency`: what is asked again is answered from it, and it says which tool decisions were released; no event holds that), to
 `<backups>/shipped/<store>.sqlite`: a background pass right after each commit (commits that arrive within COALESCE_S share
 one), one more when the store closes, and one when it is composed, which catches up what a process that died left behind.
 The log is what the state is rebuilt from (LLD C02.3), so a restore is the newest full backup plus the shipped events
@@ -24,12 +25,12 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
-from asmh.core.api import EVENT_COLUMNS, OUTBOX_COLUMNS, SqliteStateStore, state_store_ddl
+from asmh.core.api import ANSWER_COLUMNS, EVENT_COLUMNS, OUTBOX_COLUMNS, SqliteStateStore, state_store_ddl
 
 log = logging.getLogger("asmh.event_shipping")
 COALESCE_S = 0.05
 SHIPPED_DIR = "shipped"
-_EVENTS, _OUTBOX = ", ".join(EVENT_COLUMNS), ", ".join(OUTBOX_COLUMNS)
+_EVENTS, _OUTBOX, _ANSWERS = ", ".join(EVENT_COLUMNS), ", ".join(OUTBOX_COLUMNS), ", ".join(ANSWER_COLUMNS)
 
 
 def _read_only(path: str | os.PathLike) -> sqlite3.Connection:
@@ -126,6 +127,7 @@ class EventShipper:
                     for e, f in out.execute("SELECT event_id, effect FROM outbox WHERE state IN ('PENDING', 'PARKED')").fetchall():
                         waiting += src.execute(f"SELECT {_OUTBOX} FROM outbox WHERE event_id=? AND effect=?",
                                                (e, f)).fetchall()
+                    _ship_answers(out, src)
                 if rows and self.keep_keys is not None:
                     self.keep_keys(sorted({r[EVENT_COLUMNS.index("project_id")] for r in rows}))
                 _insert(out, rows, waiting)
@@ -194,6 +196,25 @@ def _insert(db: sqlite3.Connection, events: list[tuple], outbox: list[tuple]) ->
                    "next_at=excluded.next_at, state=excluded.state, last_error=excluded.last_error", outbox)
 
 
+def _put_answers(db: sqlite3.Connection, rows: list[tuple]) -> None:
+    db.executemany(f"INSERT OR REPLACE INTO idempotency({_ANSWERS}) VALUES ({', '.join('?' * len(ANSWER_COLUMNS))})", rows)
+
+
+def _ship_answers(out: sqlite3.Connection, src: sqlite3.Connection) -> None:
+    """The stored answers after the last one shipped. They are only ever added, but those of a shredded project are deleted, and the store
+    then gives their row numbers again: where the last one shipped is not the live one of its number, all are copied anew."""
+    out.execute("DELETE FROM idempotency WHERE rowid > ?", src.execute("SELECT COALESCE(MAX(rowid), 0) FROM idempotency").fetchone())
+    last = out.execute("SELECT rowid, scope, key FROM idempotency ORDER BY rowid DESC LIMIT 1").fetchone()
+    live = last and src.execute("SELECT rowid, scope, key FROM idempotency WHERE rowid=?", last[:1]).fetchone()
+    _put_answers(out, src.execute(f"SELECT {_ANSWERS} FROM idempotency WHERE rowid > ?", (last[0] if last and live == last else 0,)).fetchall())
+
+
+def stored_answers(store: str | os.PathLike) -> set[tuple[str, str]]:
+    """(scope, key) of every stored answer in a state store file or a shipped copy."""
+    with closing(_read_only(store)) as c:
+        return set(c.execute("SELECT scope, key FROM idempotency"))
+
+
 def apply_shipped(state: str | os.PathLike, shipped: str | os.PathLike) -> int:
     """Append to the RESTORED state store file `state` every shipped event after its head, with the effects as they last
     were; the number of events. The restored head must be a shipped event with the same hash (LogDiverged otherwise). The
@@ -211,6 +232,7 @@ def apply_shipped(state: str | os.PathLike, shipped: str | os.PathLike) -> int:
             _joined_at(src, db, head)
         rows = src.execute(f"SELECT {_EVENTS} FROM events WHERE seq > ? ORDER BY seq", (head,)).fetchall()
         _insert(db, rows, src.execute(f"SELECT {_OUTBOX} FROM outbox").fetchall())
+        _put_answers(db, src.execute(f"SELECT {_ANSWERS} FROM idempotency").fetchall())
         db.execute("COMMIT")
     return len(rows)
 
@@ -229,4 +251,5 @@ def _joined_at(shipped: sqlite3.Connection, restored: sqlite3.Connection, seq: i
         raise LogDiverged(f"the shipped log and the backup differ at event {seq}: they are not copies of one log")
 
 
-__all__ = ["EventShipper", "LogDiverged", "SHIPPED_DIR", "apply_shipped", "logged_projects", "shipped_events", "shipped_path"]
+__all__ = ["EventShipper", "LogDiverged", "SHIPPED_DIR", "apply_shipped", "logged_projects", "shipped_events", "shipped_path",
+           "stored_answers"]

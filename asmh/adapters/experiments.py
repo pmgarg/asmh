@@ -348,10 +348,13 @@ class ExperimentWorkspaces:
         try:
             rows = json.loads(raw)
             out = [{"name": r["name"], "option": r["option"], "value": r["value"]} for r in rows]
+            good = bool(out) and all(isinstance(r["name"], str) and isinstance(r["option"], str) and type(r["value"]) in (int, float)
+                                     and math.isfinite(r["value"]) for r in out)
+        except OverflowError:                       # FR-13-3: a whole number beyond every float
+            good = False
         except (ValueError, TypeError, KeyError, RecursionError):
             return [], f"{METRICS_FILE} is not a list of {{name, option, value}}"
-        if not out or not all(isinstance(r["name"], str) and isinstance(r["option"], str) and type(r["value"]) in (int, float)
-                              and math.isfinite(r["value"]) for r in out):
+        if not good:
             return [], f"{METRICS_FILE} has a row without a name, an option and a finite number"
         return out, None
 

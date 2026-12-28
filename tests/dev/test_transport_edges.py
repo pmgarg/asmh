@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import socket
 import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -62,7 +63,7 @@ def test_the_agent_facing_servers_answer_a_bad_length(tmp_path, head):
     s = socket.socket(socket.AF_UNIX)
     s.connect(str(tmp_path / "m.sock"))
     try:
-        assert b" 413 " in _ask(s, head).split(b"\r\n")[0]
+        assert b" 400 " in _ask(s, head).split(b"\r\n")[0]
     finally:
         srv.shutdown()
 
@@ -72,6 +73,120 @@ def test_a_chunk_size_is_checked_before_it_is_read(size):
     import io
     with pytest.raises(ValueError):
         model_channel._read_chunked(io.BytesIO(size + b"\r\nabc"))
+
+
+FLOOD = [("a.sock", b"POST /v1/runs/x/result HTTP/1.1\r\nHost: x\r\nContent-Length: 8000001\r\n\r\n", b"413"),
+         ("a.sock", b"POST /v1/runs/x/result HTTP/1.1\r\nHost: x\r\nContent-Length: " + b"9" * 5000 + b"\r\n\r\n", b"413"),
+         ("m.sock", b"POST /v1/messages HTTP/1.1\r\nHost: x\r\nContent-Length: 8000001\r\n\r\n", b"413"),
+         ("m.sock", b"POST /v1/messages HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n7a1201\r\n", b"413"),
+         ("m.sock", b"POST /v1/messages HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n" + b"1" * 1024, b"400"),
+         ("m.sock", b"POST /v1/messages HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nx" + b"y" * 1024, b"400"),
+         ("m.sock", b"POST /v1/messages HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n" + b"a: b\r\n" * 100, b"400")]
+
+
+@pytest.mark.parametrize("name, sent, status", FLOOD)
+def test_a_program_in_the_sandbox_cannot_fill_the_control_planes_memory(tmp_path, name, sent, status):
+    """FR-13-1: the answer comes at the limit, while the client could go on to send, and the connection is closed."""
+    def refuse(*a):
+        raise AssertionError("the request reached the handler")
+    srv = channel.serve_json(tmp_path / name, refuse) if name == "a.sock" else model_channel.serve_model_channel(tmp_path / name, refuse)
+    s = socket.socket(socket.AF_UNIX)
+    s.settimeout(5)
+    s.connect(str(tmp_path / name))
+    try:
+        s.sendall(sent)
+        got = b""
+        while more := s.recv(65536):
+            got += more
+    finally:
+        s.close()
+        (srv[0] if isinstance(srv, tuple) else srv).shutdown()
+    assert got.split(b" ")[1] == status, got[:200]
+
+
+@pytest.mark.parametrize("head, name", [("Content-Length: 8000000\r\n\r\n", "a.sock"), ("Content-Length: 8000000\r\n\r\n", "m.sock"),
+                                        ("Transfer-Encoding: chunked\r\n\r\n7a1200\r\n", "m.sock")])
+def test_many_requests_that_never_end_are_a_few_at_a_time_and_only_for_a_while(tmp_path, monkeypatch, head, name):
+    """V-F3-2: 200 connections, each one byte below the limit, held 1.5 GB of the control plane's memory for as long as they liked."""
+    monkeypatch.setattr(channel, "BODY_S", 2.0)
+    asked = []
+
+    def answer(path, headers, body):
+        asked.append(path)
+        return (200, {}) if name == "a.sock" else (200, "application/json", b"{}")
+    srv = channel.serve_json(tmp_path / name, answer) if name == "a.sock" else model_channel.serve_model_channel(tmp_path / name, answer)
+    srv = srv[0] if isinstance(srv, tuple) else srv
+    serving = [0]
+    before = srv.finish_request
+
+    def counted(*a):
+        serving[0] += 1
+        most.append(serving[0])
+        try:
+            before(*a)
+        finally:
+            serving[0] -= 1
+    most: list[int] = []
+    srv.finish_request = counted
+    got: list[bytes] = []
+
+    def client(text: str) -> None:
+        s = socket.socket(socket.AF_UNIX)
+        s.settimeout(30)
+        s.connect(str(tmp_path / name))
+        s.sendall(f"POST /v1/x HTTP/1.1\r\nHost: x\r\nConnection: close\r\n{text}".encode())
+        got.append(s.recv(65536).split(b"\r\n")[0])
+        s.close()
+    threads = [threading.Thread(target=client, args=(head + "{",)) for _ in range(40)]
+    threads.append(threading.Thread(target=client, args=("Content-Length: 2\r\n\r\n{}",)))       # an honest one behind them
+    try:
+        for t in threads:
+            t.start()
+            time.sleep(0.01)
+        for t in threads:
+            t.join(30)
+    finally:
+        srv.shutdown()
+        srv.server_close()
+    assert max(most) == channel.MAX_CONNECTIONS == 32
+    assert [x for x in got if b" 400 " not in x and b" 200 " not in x] == []
+    assert sum(b" 400 " in x for x in got) == 40 and sum(b" 200 " in x for x in got) == 1 and asked == ["/v1/x"]
+
+
+def test_a_server_whose_connections_are_all_taken_can_still_be_stopped(tmp_path, monkeypatch):
+    monkeypatch.setattr(channel, "MAX_CONNECTIONS", 1)
+    srv, t = channel.serve_json(tmp_path / "a.sock", lambda *a: (200, {}))
+    held = [socket.socket(socket.AF_UNIX) for _ in range(3)]
+    for s in held:
+        s.connect(str(tmp_path / "a.sock"))
+    time.sleep(0.3)
+    threading.Thread(target=srv.shutdown, daemon=True).start()
+    t.join(5)
+    assert not t.is_alive()
+    for s in held:
+        s.close()
+
+
+@pytest.mark.parametrize("name", ["a.sock", "m.sock"])
+def test_a_body_that_was_cut_off_reaches_no_handler(tmp_path, name):
+    def refuse(*a):
+        raise AssertionError("the request reached the handler")
+    srv = channel.serve_json(tmp_path / name, refuse) if name == "a.sock" else model_channel.serve_model_channel(tmp_path / name, refuse)
+    s = socket.socket(socket.AF_UNIX)
+    s.settimeout(5)
+    s.connect(str(tmp_path / name))
+    s.sendall(b"POST /v1/x HTTP/1.1\r\nHost: x\r\nContent-Length: 9\r\n\r\n{}")
+    s.shutdown(socket.SHUT_WR)
+    got = s.recv(65536)
+    s.close()
+    (srv[0] if isinstance(srv, tuple) else srv).shutdown()
+    assert b" 400 " in got.split(b"\r\n")[0] and b"2 of 9 bytes" in got
+
+
+def test_a_chunked_body_is_read_to_its_end():
+    import io
+    rest = io.BytesIO(b"5;x=1\r\nhello\r\n1\r\n!\r\n0\r\nTrailer: a\r\n\r\nNEXT")
+    assert model_channel._read_chunked(rest) == b"hello!" and rest.read() == b"NEXT"
 
 
 def test_every_checked_address_is_tried():

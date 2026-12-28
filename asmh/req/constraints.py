@@ -204,8 +204,8 @@ def output_capacities(then: Any, about: Any = "") -> list[dict[str, Any]]:
                 continue
             if named.strip() and not _SAID.search(named) and not _CUT_TO.search(before) and _VERB_NEXT.match(after[u.end() if u else 0:]):
                 continue
-            if limit <= 0 or (kind == "AMOUNT" and limit == 100 and re.match(r"\s*(?:%|percent)", after)):
-                continue                                    # nothing is over 100 %
+            if not 0 < limit < float("inf") or (kind == "AMOUNT" and limit == 100 and re.match(r"\s*(?:%|percent)", after)):
+                continue                                    # nothing is over 100 %, or over a number of 309 digits
             cap = {"limit": int(limit) if limit == int(limit) else limit, "strict": side[0] == "below", "kind": kind,
                    "text": clause.strip(" ,;.")}
             if cap not in out:

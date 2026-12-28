@@ -31,9 +31,10 @@ from asmh.verify.partial_views import ShownSoFar, entity_of_controls, narrowed_l
 PHASES = ("BUILD", "INSTALL", "START", "READY", "HEALTH", "DEPENDENCIES")
 READ_KINDS = ("list", "get", "read", "search", "health")
 VIEW_KINDS = ("list", "search", "get", "read")
-LIST_ANSWER_KEYS = ("code", "items", "records", "error")
+LIST_ANSWER_KEYS = ("code", "items", "records", "error", "twice")
 RECORD_ANSWER_KEYS = ("code", "record", "error", "id")
-PAGE_PROTOCOL_KEYS = ("status", "controls", "error")
+PAGE_PROTOCOL_KEYS = ("status", "controls", "error", "twice")
+TWICE = "shown more than once"
 EFFECTS = {"create": "create", "update": "merge", "patch": "merge", "put": "merge", "edit": "merge", "upsert": "upsert",
            "delete": "delete", "remove": "delete"}
 DEFECT_ROUTES = {
@@ -186,6 +187,7 @@ class ShadowModel:
         self.dirty_since_restart: set = set()
         self.unverified: set = set()
         self.failed_reads: set = set()
+        self.twice: list = []                      # what the last reads showed more than once
         self.taken: dict[str, set] = {}                         # operation -> the values (values_key) the product took on a record known here
         # what each view showed: some views show only some records (V-RE-02), where the approved operations declare it (V-XD-01)
         self.shown = ShownSoFar(approved=self.ops.values() if approved is None else approved)
@@ -221,6 +223,7 @@ class ShadowModel:
             return {}
         if view != "db":
             self._ans(view, o, LIST_ANSWER_KEYS)
+            self.twice += shown_twice(view, o)
         rec = o.get("records")
         if not isinstance(rec, dict):
             rec = {i: None for i in (o.get("items") if view != "db" else o.get("rows")) or []}
@@ -285,6 +288,7 @@ class ShadowModel:
 
     def diff(self, do, ent, durable=False):
         out = []
+        self.twice = []
         exp = self.state.get(ent, {})
         full, narrow = self._full_views(ent), narrowed_lists(self.ops.values())
         for v in self.views_of(ent):
@@ -299,6 +303,7 @@ class ShadowModel:
                         continue
                     o = do({"op": "api", "name": v, "body": q})
                     self._ans(v, o, LIST_ANSWER_KEYS)
+                    self.twice += shown_twice(v, o)
                     got = o.get("records") if isinstance(o.get("records"), dict) else {i: None for i in o.get("items") or []}
                     self._cmp_set(v, {rid: vals}, got, out, exact=False)
             else:
@@ -328,6 +333,7 @@ class ShadowModel:
                 continue
             if pe != ent:
                 continue
+            self.twice += shown_twice(f"page:{p}", o)
             for k, x in shown.items():
                 if isinstance(x, list) and all(isinstance(i, str) for i in x):
                     self._cmp_set(f"page:{p}", exp, {i: None for i in x}, out)
@@ -339,7 +345,7 @@ class ShadowModel:
             self._cmp_set("db", exp, self.read_view(do, "db", ent), out)
         out += [(v, None, "observation failed") for v in sorted(self.failed_reads)]
         self.failed_reads = set()
-        return out
+        return out + list(dict.fromkeys(self.twice))
 
 
 def run_journeys(act: Callable[[dict], dict], manifest: Mapping, model: ShadowModel | None = None) -> list[dict]:
@@ -447,6 +453,12 @@ def run_journeys(act: Callable[[dict], dict], manifest: Mapping, model: ShadowMo
                     "verdict": "PASS" if ok else ("UNVERIFIABLE" if unv else "FAIL"), "reason": why, "trace": trace,
                     **({} if j.get("mandatory", True) else {"mandatory": False})})
     return out
+
+
+def shown_twice(view, answer) -> list[tuple]:
+    """FR-06-3: the records that a list, a search or a page shows more than once, as the adapter found them (``twice``), as differences from the
+    expected state. The records themselves reach the model by id, where a second one can no longer be seen."""
+    return [(view, str(r), TWICE) for r in (answer.get("twice") if isinstance(answer, dict) else None) or []]
 
 
 class _Exhausted(Exception):
@@ -698,7 +710,10 @@ class Explorer:
             return None
 
     def _check(self, ent, where, cls_missing="NOT_PERSISTED", durable=False):
-        d = self._explained(ent, where, self.M.diff(self._do, ent, durable=durable), durable)
+        d = self.M.diff(self._do, ent, durable=durable)
+        for view in dict.fromkeys(x[0] for x in d if x[2] == TWICE):              # a wrong view; what was written is stored all the same
+            self._find("VIEW_MISMATCH", view.removeprefix("page:"), self.trajectory[-4:], [x for x in d if x[0] == view and x[2] == TWICE][:3])
+        d = self._explained(ent, where, [x for x in d if x[2] != TWICE], durable)
         if not d:
             return True
         failed = [x for x in d if x[2] == "observation failed"]
@@ -1033,12 +1048,14 @@ def _failing(findings) -> list:
 
 def derive_product_verdict(obs, manifest) -> dict:
     """PASS only when every lifecycle phase PASSED, every mandatory journey and check ran and PASSED, the exploration completed with
-    no mandatory finding and nothing is unverified; a definite failure is FAIL; anything missing or not run is UNVERIFIABLE."""
-    reasons = []
+    no mandatory finding and nothing is unverified; a definite failure is FAIL; anything missing or not run is UNVERIFIABLE. What is
+    definite is read from the verdicts, never from the text of a reason, which holds names and values of the product (FR-06-2)."""
+    reasons, definite = [], False
     ph = (obs or {}).get("phases") or {}
     for p in PHASES:
         if ph.get(p) != "PASS":
             reasons.append(f"phase {p}: {ph.get(p, 'MISSING')}")
+            definite |= ph.get(p, "MISSING") not in OR.UNDECIDED
     js = {j.get("id"): j for j in (obs or {}).get("journeys") or [] if isinstance(j, dict)}
     for j in manifest.get("journeys", []):
         if j.get("mandatory", True):
@@ -1046,9 +1063,11 @@ def derive_product_verdict(obs, manifest) -> dict:
             if r is None:
                 reasons.append(f"journey {j['id']}: MISSING")
             elif r.get("verdict") != "PASS":
+                definite |= r.get("verdict") not in OR.UNDECIDED
                 reasons.append(f"journey {j['id']}: {'NOT_RUN (UNVERIFIABLE)' if r.get('verdict') == 'UNVERIFIABLE' else r.get('verdict')} {r.get('reason', '')}")
     for c in (obs or {}).get("checks") or []:
         if c.get("mandatory", True) and c.get("verdict") != "PASS":
+            definite |= c.get("verdict") not in OR.UNDECIDED
             reasons.append(f"check {c.get('id')}: {'NOT_RUN (UNVERIFIABLE)' if c.get('verdict') == 'UNVERIFIABLE' else c.get('verdict')} {c.get('reason', '')}")
     cj = {c.get("id") for c in (obs or {}).get("checks") or []}
     for c in manifest.get("checks") or []:
@@ -1083,8 +1102,8 @@ def derive_product_verdict(obs, manifest) -> dict:
     else:
         for f in ex.get("findings") or []:
             if f.get("mandatory", True):
+                definite = True
                 reasons.append(f"exploration finding {f.get('class')} at {f.get('where')}")
-    definite = [r for r in reasons if not any(t in r for t in ("MISSING", "UNKNOWN", "NOT_RUN"))]
     pending = OR.pending_review_reasons((obs or {}).get("checks"), reasons)
     # cp30 (V06): the reasons that only wait on a requested human review (compare_sessions: not a regression); named only
     # when there are any, so a verdict without a pending review is exactly the reference kernel's

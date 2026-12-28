@@ -53,7 +53,7 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
         on the terminal when --verdict is not given), type the confirmation phrase, and the decision is signed with
         your own INDEPENDENT_VERIFIER or OWNER_APPROVER key and written to DECISION.json (the trial reads it there).
         --wait DIR (the runner's review folder, default ~/asmh-source-reviews): start it when the run starts; it waits
-        (up to 90 minutes) for the run's first undecided packet, unpacks source.tar into <packet dir>/source for you
+        (up to 90 minutes) for the run's first undecided packet, unpacks source.tar into a new folder, which it names, for you
         to read, then asks for the verdicts and writes <packet dir>/decision.json
         Checkpoint 24 CP23-05: run it on your own signing machine against a COPY of the packet folder (packet.json
         and source.tar), never on a runner: --wait only where that folder is synced to your machine.
@@ -114,6 +114,10 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
         Fruntime-01: OWNER_APPROVER only. Confirm the project's stakeholder map (every class CONSULTED, SIMULATED or
         NOT_APPLICABLE, C06.7) shown from the packet (<review dir>/<project>/stakeholder-map-packet.json); write it as
         stakeholder-map.json there
+  reviewer_cli.py sign-again --signed DECISION.json --out FILE --credential-file PATH
+        after your key was revoked: your own signed requirement review or stakeholder map (the plane keeps the file beside its packet as
+        ...json.ingested-*), shown and signed again word for word with your new registered key. Place FILE as decision.json or
+        stakeholder-map.json in that folder; it changes no decision
   reviewer_cli.py requirement-review-verify --packet PACKET.json --decision DECISION.json [--register PATH]
         check a signed requirement review against its packet and the reviewer register
 
@@ -522,15 +526,16 @@ def _ask_verdict(item: str) -> str:
     return input("> ").strip().upper()
 
 
-def _checked_packet(pf: Path) -> tuple[dict, list[str]]:
-    """The packet at `pf` and the paths of its source.tar, once source.tar is checked to be the packet's archive and
+def _checked_packet(pf: Path) -> tuple[dict, list[str], bytes]:
+    """The packet at `pf`, the paths of its source.tar and its bytes, once source.tar is checked to be the packet's archive and
     the exact git tree the packet names (asmh.evals.source_review.verify_source_archive, checkpoint 22 FEVALS-01)."""
     from asmh.evals.source_review import verify_source_archive
     packet = json.loads(Path(pf).read_text(encoding="utf-8"))
     tar = Path(pf).with_name("source.tar")
     if not tar.is_file():
         raise ValidationError(f"no source.tar next to {pf}: there is no source to review")
-    return packet, verify_source_archive(packet, tar.read_bytes())
+    raw = tar.read_bytes()
+    return packet, verify_source_archive(packet, raw), raw
 
 
 def checked_source(pf: Path) -> list[str]:
@@ -540,8 +545,11 @@ def checked_source(pf: Path) -> list[str]:
 
 
 def await_packet(root: Path, *, timeout_s: float = 5400.0, poll_s: float = 5.0, sleep=None, clock=None) -> Path:
-    """The first packet under `root` (any depth) without a decision; its source.tar unpacked next to it."""
+    """The first packet under `root` (any depth) without a decision; its source.tar unpacked into a new folder of the person's own at every
+    call: a source/ beside the packet can be another text than the one the signature covers (FR-17-4)."""
+    import io
     import tarfile
+    import tempfile
     import time
     sleep, clock = sleep or time.sleep, clock or time.monotonic
     t0, told = clock(), False
@@ -551,11 +559,10 @@ def await_packet(root: Path, *, timeout_s: float = 5400.0, poll_s: float = 5.0, 
                        key=lambda p: p.stat().st_mtime)
         if open_:
             pf = open_[0]
-            src = pf.with_name("source")
-            packet, paths = _checked_packet(pf)   # FEVALS-01: the exact tree the packet names, before anything is shown
-            if not src.exists():
-                with tarfile.open(pf.with_name("source.tar")) as t:
-                    t.extractall(src, filter="data")
+            packet, paths, raw = _checked_packet(pf)   # FEVALS-01: the exact tree the packet names, before anything is shown
+            src = Path(tempfile.mkdtemp(prefix="asmh-source-to-read-"))
+            with tarfile.open(fileobj=io.BytesIO(raw)) as t:
+                t.extractall(src, filter="data")
             sys.stderr.write(f"\nSource review packet {quoted(pf)}\nCommit {quoted(packet.get('commit'))}\nTree {quoted(packet.get('tree'))} "
                              f"(source.tar checked: every tracked file, {len(paths)} paths)\nSource to read: {src}\n"
                              "Tracked paths:\n" + "".join(f"  {quoted(x)}\n" for x in paths) +
@@ -1123,6 +1130,10 @@ def _main(argv, confirm) -> int:
         x.add_argument("--credential-file")
         x.add_argument("--packet", required=True)
         x.add_argument("--out", required=True)
+    p = sub.add_parser("sign-again")
+    p.add_argument("--credential-file")
+    p.add_argument("--signed", required=True)
+    p.add_argument("--out", required=True)
     p = sub.add_parser("requirement-review-verify")
     p.add_argument("--packet", required=True)
     p.add_argument("--decision", required=True)
@@ -1277,12 +1288,15 @@ def _main(argv, confirm) -> int:
             _write_new(args.out + ".partial", signed)
             _publish_new(args.out + ".partial", args.out)
             print(f"signed test review written to {args.out}")
-        elif args.cmd in ("requirement-review", "stakeholder-map", "research-catalog", "research-depth", "claim-check"):
+        elif args.cmd in ("requirement-review", "stakeholder-map", "sign-again", "research-catalog", "research-depth", "claim-check"):
             cred = load_credential(_cred_path(args))
-            packet = json.loads(Path(args.packet).read_text(encoding="utf-8"))
+            packet = json.loads(Path(args.signed if args.cmd == "sign-again" else args.packet).read_text(encoding="utf-8"))
             if args.cmd == "requirement-review":
                 signed = requirement_review(cred, packet, verdicts=args.verdict, notes=args.notes, confirm=confirm,
                                             withdraw=args.withdraw, security=args.security)
+            elif args.cmd == "sign-again":
+                from asmh.req.api import sign_again
+                signed = sign_again(packet, cred, confirm)
             elif args.cmd == "stakeholder-map":
                 signed = stakeholder_map(cred, packet, confirm=confirm)
             elif args.cmd == "research-catalog":

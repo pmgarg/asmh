@@ -29,7 +29,7 @@ import time
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Iterable, Iterator, Mapping
+from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.keywrap import InvalidUnwrap, aes_key_unwrap, aes_key_wrap
@@ -462,6 +462,20 @@ class Kms:
                 return project, bytes.fromhex(got[0])
         return None
 
+    def take_back(self, copies: Iterable[Iterable[Sequence[str]]]) -> None:
+        """FR-11-4: before the custodian's old copies (the `dek` rows of each) go, every content key that this KMS lost and only they
+        may still hold comes back. A key that was destroyed on purpose was taken out of every copy, and is not brought back by this one's word."""
+        with self._alone():
+            self._require_same_master()
+            for record, project in sorted({(r, p) for rows in copies for r, p, _w in rows if _is_content_key(r, p)}):
+                if self.project_status(project) != "SHREDDED" and not self._c.execute(
+                        "SELECT 1 FROM dek WHERE record=? UNION SELECT 1 FROM dek_destroyed WHERE record=?", (record, record)).fetchone():
+                    if not self._c.execute("SELECT 1 FROM kek WHERE project=?", (project,)).fetchone() and not self._recover(project):
+                        continue                                     # shredded, by a newer copy's word
+                    if not self._c.execute("SELECT 1 FROM dek WHERE record=?", (record,)).fetchone():
+                        self._recover_key(project, record)
+                    log.warning("the key %s was missing in the KMS and is back from a custodian copy", record)
+
     def scopes(self, project: str) -> set[str]:
         """The scopes of the project's content whose key this KMS holds."""
         with self._lock:
@@ -842,6 +856,9 @@ class KmsCustody:
         """V-SB-08: once a KMS file is wrapped under a master key it stays so. The copies here, sealed under another key on another
         volume, say whether it was: a file without the mark is then an older or an altered one, whose plain keys anybody who can
         write the data volume may have put there."""
+        if not Path(kms_file).exists() and self.backups():
+            log.warning("%s is not there and is made new, though the custodian holds copies of it: it was lost. Each key comes back from "
+                        "them when it is needed, and before the last copy with it is rotated away", kms_file)
         if Kms.holds_unmarked_keys(kms_file) and any(body.get("master") for _name, body in self.bodies()):
             raise PolicyDenied("the KMS file is not wrapped under its master key any more, though a custodian copy says it was: "
                                "an older or altered file (restore the KMS from the custodian's copy)")
@@ -884,6 +901,7 @@ class KmsCustody:
             old = self.older_than(now - window_s)
             if old and kms is not None:
                 kept = set().union(*(self.content_keys(n) for n in self.readable() if n not in old))
+                kms.take_back(self._open(n)["dek"] for n in old)
                 if set().union(*(self.content_keys(n) for n in old)) & kms.content_keys() - kept:
                     self.export(kms)
             for name in old:

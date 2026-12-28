@@ -341,8 +341,8 @@ class ProtectedTestStore:
         if approval.get("subject") not in (None, handle):
             raise PolicyDenied("TEST_REVIEW approval is bound to another test")
         if "retired" in e.notes:
-            raise PolicyDenied("the test's requirement was superseded or withdrawn: it is retired and is never reviewed "
-                               "again (its replacement test is reviewed instead)")
+            raise PolicyDenied("the test's requirement or the design it was written for was replaced: it is retired and is never "
+                               "reviewed again (its replacement test is reviewed instead)")
         problems = self.review_binding_problems(handle, approval)
         if problems:
             raise PolicyDenied("TEST_REVIEW approval is not bound to this test as it is now: " + "; ".join(problems))
@@ -504,6 +504,24 @@ class ProtectedTestStore:
                 e.stale, e.reviewed_by = True, None
                 e.notes.pop("semantic_review", None)
                 e.notes["retired"] = {"requirement": requirement_id, "reason": "REQUIREMENT_SUPERSEDED"}
+                out.append(h)
+        return out
+
+    def design_replaced(self, principal: Mapping, obligations: Iterable[Mapping], configuration: Iterable[Mapping] | None) -> list[str]:
+        """FR-07-5: the design in force has these test obligations and startup settings. A test of one of them that launches the
+        candidate in a way this design does not allow (a setting it dropped or narrowed, another set of settings) can neither be
+        run nor be bound to its review: it is retired like a test of a superseded requirement, and its obligation reads MISSING.
+        Controller only; logged; idempotent: returns the handles this call retired."""
+        now, declared = {o["id"]: o for o in obligations}, list(configuration or ())
+        self._gate(principal, "mark_stale", "design.replaced", ",".join(sorted(now)) or "*", {"controller"})
+        out = []
+        for h, e in sorted(self._tests.items()):
+            ob = now.get(e.record.get("obligation_id"))
+            why = LAUNCH.launch_problems(e.record, ob, declared) if ob is not None and "retired" not in e.notes else []
+            if why:
+                e.stale, e.reviewed_by = True, None
+                e.notes.pop("semantic_review", None)
+                e.notes["retired"] = {"obligation": ob["id"], "reason": "DESIGN_REPLACED", "problems": why}
                 out.append(h)
         return out
 

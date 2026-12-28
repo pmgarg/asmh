@@ -133,6 +133,19 @@ def test_both_arms_in_one_job(side):
     assert side.full == 1 and side.base == [BASE]
 
 
+@pytest.mark.parametrize("resumable", [True, False, "NOT KEPT: OSError: No space left on device"])
+def test_a_full_arm_that_waits_or_was_not_kept_is_not_over(side, monkeypatch, resumable):
+    """FR-18-2. BEFORE: anything but True counted as ended for good: the paid baseline ran, and an unfinished full arm was archived."""
+    real = side.drive_trial
+    monkeypatch.setattr(K, "drive_trial", lambda **kw: {**real(**kw), "outcome": "AWAITING_HUMAN", "resumable": resumable})
+    if resumable is True:
+        assert side.run()[0] is None
+    else:
+        with pytest.raises(RuntimeError, match="ended AWAITING_HUMAN and cannot be resumed"):
+            side.run()
+    assert side.base == [] and not list(side.archive.glob("slice-*"))
+
+
 def test_after_a_resume_the_baseline_has_the_whole_trials_budget_not_what_is_left(side):
     """V-P1B-01: a full arm resumed with USD 0.50 left of 5 gave its baseline a route that ends at 0.50: no fair comparison."""
     side.record = {"reservation": RES, "status": "SUSPENDED", "budget_usd": 5.0, "charged_usd": 4.5, "model_id": "m", "process": {}}

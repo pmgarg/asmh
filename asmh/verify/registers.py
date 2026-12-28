@@ -212,6 +212,7 @@ NOT_DECISIONS = {
                                                        "readiness decision is verify.test_jobs:suite_status over the store",
     "verify.env_currency:EnvironmentChange._finish": "completes a re-pin the owner's GRANTED escalation already decided (SW3-10); recover_environment checks it",
     "verify.product_validation:ProductValidationService._not_recurred": "selects committed PASS sessions; close_ticket still needs a person's decision",
+    "verify.oracles:_left_out": "FR-06-1: true makes the verdict FAIL, never a pass",
     "verify.oracles:_expected_output": "per-type evaluator reached only through verify.oracles:evaluate (registered)",
     "verify.oracles:_numerical": "as above",
     "verify.oracles:_property": "as above",

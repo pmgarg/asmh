@@ -483,6 +483,9 @@ def pair(*, case: Case, ledger_run: str, budget: float, state: Path, archive_roo
                                 policy_bundle=policy_bundle, monkeypatch=monkeypatch, carry_of=carried, **drive_kw)
             if rep.get("resumable") is True:
                 return None, rep
+            if K.TR.status_of(rep["outcome"]) != K.TR.FINISHED:       # FR-18-2: neither resumable nor over, so nothing is paid or archived after it
+                raise RuntimeError(f"the full arm of {trial} ended {rep['outcome']} and cannot be resumed ({rep.get('resume_blocked') or rep.get('resumable')}): "
+                                   "the pair goes no further")
             kept_full(planes[-1], **{"report.json": json.dumps(rep, indent=1, sort_keys=True, default=str).encode()})
         if base is not None:
             if time_left is not None and time_left() < baseline_s:

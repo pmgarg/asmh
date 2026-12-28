@@ -19,6 +19,7 @@ trust-zones.yaml services.signer / services.kms).
 from __future__ import annotations
 
 import base64
+import fcntl
 import hashlib
 import json
 import logging
@@ -168,14 +169,33 @@ class SignerServer(_Endpoint):
                  on_request: Callable[[int, str], None] | None = None):
         self.service, self.path, self.peers = service, Path(socket_path), dict(peers)
         _closed_dir(self.path.parent)
-        if self.path.exists():
-            raise ValidationError(f"{self.path} exists")
         self._on_request = on_request
         self._sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self._sock.bind(str(self.path))
-        os.chmod(self.path, 0o660)
-        self._sock.listen(16)
+        folder = os.open(self.path.parent, os.O_RDONLY)
+        try:
+            fcntl.flock(folder, fcntl.LOCK_EX)                       # two that start side by side: the second finds the first's socket served
+            if os.path.lexists(self.path):
+                self._take_leftover()
+            self._sock.bind(str(self.path))
+            os.chmod(self.path, 0o660)
+            self._sock.listen(16)
+        finally:
+            os.close(folder)
         self._start("asmh-signer")
+
+    def _take_leftover(self) -> None:
+        """FR-11-6: the socket of a signer that was killed stays in its directory. Nobody answers there, so it is taken away."""
+        if stat.S_ISSOCK(os.lstat(self.path).st_mode):
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+                probe.settimeout(5)
+                try:
+                    probe.connect(str(self.path))
+                except ConnectionRefusedError:
+                    self.path.unlink()
+                    return
+                except OSError:                                      # e.g. its queue is full: somebody is there
+                    pass
+        raise ValidationError(f"{self.path} exists")
 
     def _handle(self, conn: socket.socket, deadline: float) -> dict[str, Any]:
         uid = _peer_uid(conn)

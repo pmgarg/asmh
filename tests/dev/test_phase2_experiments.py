@@ -471,7 +471,7 @@ ROW = '[{"name": "m", "option": "a", "value": 1.5}]'
 
 @pytest.mark.parametrize("put,why", [
     (None, "wrote no"), ("", "is not a list"), (ROW[:-5], "is not a list"), ("{}", "without a name"), ("[1]", "is not a list"), ("[" * 100_000, "is not a list"),
-    ('[{"name": "m", "option": "a", "value": NaN}]', "finite number"), ('[{"name": "m", "option": "a", "value": true}]', "finite number"),
+    ('[{"name": "m", "option": "a", "value": NaN}]', "finite number"), ('[{"name": "m", "option": "a", "value": 1' + "0" * 400 + '}]', "finite number"), ('[{"name": "m", "option": "a", "value": true}]', "finite number"),
     ("dir", "is not a file"), ("link", "cannot be read"), ("fifo", "is not a file"), (b"\xff\xfe", "is not a list"), (ROW, None)])
 def test_a_result_that_cannot_be_read_is_named_and_never_taken(tmp_path, put, why):
     f = tmp_path / METRICS_FILE

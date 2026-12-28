@@ -37,7 +37,7 @@ from typing import Any, Callable, Mapping
 from urllib.parse import quote
 
 from asmh.core.api import PolicyDenied, SqliteStateStore, Unavailable, ValidationError, documents, listing, new_id, rebuild, thaw, workdirs
-from asmh.security.event_shipping import EventShipper, LogDiverged, apply_shipped, shipped_path
+from asmh.security.event_shipping import COALESCE_S, EventShipper, LogDiverged, apply_shipped, shipped_path, stored_answers
 from asmh.security.machine_clock import dated_ahead
 
 BACKUP_RECORD = "backup"
@@ -315,6 +315,7 @@ def restore_drill(backup_dir: str | os.PathLike, clean_dir: str | os.PathLike, *
             problems.append(f"restored stores could not be verified: {e!r}"[:300])
     shipped_events, unshipped, lag = 0, 0, 0.0
     if shipped is not None:
+        answers = stored_answers(live_state)
         unshipped, lag = shipped.lag                         # as it was when the drill began: nothing is caught up for it
         try:
             if shipped.path is None or not Path(shipped.path).is_file():
@@ -323,6 +324,12 @@ def restore_drill(backup_dir: str | os.PathLike, clean_dir: str | os.PathLike, *
             shipped_events = apply_shipped(clean / "state.db", shipped.path)
             state, chain, more = _open_restored(clean, shipped.cipher, manifest, after_events=True)
             problems += [f"with the shipped events: {p}" for p in more]
+            lost = answers - stored_answers(clean / "state.db")
+            if lost and not unshipped:                           # FR-11-2: one written just before the drill may still be on its way
+                time.sleep(20 * COALESCE_S)
+                lost -= stored_answers(shipped.path)
+            if lost:
+                problems.append(f"{len(lost)} of {len(answers)} stored answers (idempotency records) are neither in the backup nor shipped")
         except (LogDiverged, sqlite3.Error, OSError) as e:
             problems.append(f"the shipped events could not be restored: {e}"[:300])
     rto = time.monotonic() - t0

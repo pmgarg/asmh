@@ -180,10 +180,12 @@ def proposal_config(role: str, task_kind: str, composed: Collection[str] | None 
 
 
 def envelope_ids(run_id: str, kind: str, target: Mapping[str, Any], body: Mapping[str, Any],
-                 rationale: str | None = None) -> tuple[str, str]:
+                 rationale: str | None = None, refused: int = 0) -> tuple[str, str]:
     """(proposal_id, idempotency_key) as a function of the run and everything the message carries: the endpoint
-    answers a reused key with a different request with 409, (reason IDEMPOTENCY_KEY_REUSED), which refuses that delivery only (sdk.lease_lost)."""
-    canon = json.dumps({"kind": kind, "target": target, "body": body, "rationale": rationale}, sort_keys=True,
+    answers a reused key with a different request with 409, (reason IDEMPOTENCY_KEY_REUSED), which refuses that delivery only (sdk.lease_lost).
+    `refused`: how often the control plane has REJECTED exactly this in this run. A delivery repeated by the shim keeps its key; the same
+    proposal sent again after a refusal is a new request, because its cause may lie elsewhere and be put right by now (FR-13-4)."""
+    canon = json.dumps({"kind": kind, "target": target, "body": body, "rationale": rationale, **({"refused": refused} if refused else {})}, sort_keys=True,
                        separators=(",", ":"),
                        ensure_ascii=False)
     h = hashlib.sha256(f"{run_id}\0{canon}".encode()).digest()

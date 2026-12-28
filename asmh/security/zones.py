@@ -138,21 +138,27 @@ class SessionDesk:
         self._sock.bind(str(self.path))
         os.chmod(self.path, 0o666)                                   # who may connect is decided by the kernel's peer uid, below
         self._sock.listen(16)
-        self._slots, self._conns = threading.BoundedSemaphore(MAX_SESSIONS), set()
+        self._slots, self._conns, self._closed = threading.BoundedSemaphore(MAX_SESSIONS), set(), threading.Event()
         threading.Thread(target=self._serve, name="asmh-session-desk", daemon=True).start()
 
     def _serve(self) -> None:
-        while True:
+        while not self._closed.is_set():
             try:
                 conn, _ = self._sock.accept()
-            except OSError:
-                return
+            except OSError:                                              # FR-12-2: e.g. no file descriptor free for a moment
+                self._closed.wait(0.2)
+                continue
             pid, uid = peer(conn)
             if uid not in self.uids or not self._slots.acquire(blocking=False):
                 with conn:
                     self._send(conn, _refusal(PolicyDenied(f"user {uid} opens no session here" if uid not in self.uids else "too many sessions")))
                 continue
-            threading.Thread(target=self._session, args=(conn, pid, uid), name="asmh-session", daemon=True).start()
+            try:
+                threading.Thread(target=self._session, args=(conn, pid, uid), name="asmh-session", daemon=True).start()
+            except RuntimeError as e:                                    # no thread can be started now
+                self._slots.release()
+                with conn:
+                    self._send(conn, _refusal(Unavailable(str(e))))
 
     @staticmethod
     def _send(conn: socket.socket, doc: Mapping[str, Any]) -> bool:
@@ -189,6 +195,7 @@ class SessionDesk:
             self._slots.release()
 
     def close(self) -> None:
+        self._closed.set()
         for s in (self._sock, *self._conns):
             try:
                 s.shutdown(socket.SHUT_RDWR)

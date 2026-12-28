@@ -611,6 +611,8 @@ def calibrate(a, price: Price, ex: "VmExecutor | None" = None) -> int:
         task = load_task(ROOT / "evals" / "corpus" / tid)
         smp = ex._sample(cfg, task, 1, 1, cap, "PLAIN_AGENT")
         leaked |= smp["leaked"]
+        if leaked:                                       # FR-16-8: written down, so that the next command refuses the same key
+            ex.folder.leaked(f"calibration/{tid}/trial-1", ex.secret())
         if _lost_to(smp):
             print(f"{tid}: {smp['fault']}: calibration stopped after USD {smp['spend']:.4f} for this task", file=sys.stderr)
             return 1

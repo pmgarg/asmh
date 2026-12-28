@@ -139,3 +139,39 @@ def test_a_counted_log_goes_on_after_a_crash_at_every_place_and_tells_a_loss(tmp
         log.read()
     done = subprocess.run([sys.executable, "tools/repair_line_log.py", "--recount", str(log.path)], capture_output=True, text=True, timeout=60)
     assert done.returncode == 0 and "2 lines from now on" in done.stdout and log.read() == [b"1", b"2"]
+
+
+FULL = """
+import json, resource, sys
+from asmh.core import line_log
+path, mode, size = sys.argv[1], sys.argv[2], int(sys.argv[3])
+f = open(path, mode)
+f.read()
+resource.setrlimit(resource.RLIMIT_FSIZE, (size + 4000, resource.RLIM_INFINITY))      # room for a part of the line, as on a disk that fills up
+try:
+    line_log.append_line(f, json.dumps({"x": "b" * 6000}).encode())
+except OSError as e:
+    print("refused", e.errno)
+f.seek(0, 2)
+f.close()
+"""
+
+
+@pytest.mark.parametrize("mode", ["a+b", "r+b"])
+def test_a_line_that_did_not_fit_leaves_nothing_behind_not_even_when_the_file_is_closed(tmp_path, mode):
+    """FR-01-1: the rest of the line stayed in the file's buffer and came behind the truncation as a whole line that is no record."""
+    p, r = _register(tmp_path)
+    whole = p.read_bytes()
+    out = subprocess.run([sys.executable, "-c", FULL, str(p), mode, str(len(whole))], capture_output=True, text=True, cwd=ROOT)
+    assert out.stdout.startswith("refused") and p.read_bytes() == whole, out.stderr
+    r.start("t3", arm="F", task="x", index=3)                       # and the register goes on when there is room again
+    assert TrialRegister.load("b", p).open_trials() == ["t3"]
+
+
+def test_a_line_the_system_takes_in_parts_is_whole(tmp_path, monkeypatch):
+    write = os.write
+    monkeypatch.setattr(line_log.os, "write", lambda fd, data: write(fd, bytes(data[:7])))
+    with open(tmp_path / "log", "w+b") as f:
+        line_log.append_line(f, b"0123456789" * 3)
+        line_log.append_line(f, b"next")
+    assert (tmp_path / "log").read_bytes() == b"0123456789" * 3 + b"\nnext\n"

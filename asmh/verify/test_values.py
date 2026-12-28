@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import ast
 import itertools
+import math
 import re
 from typing import Any, Iterable, Mapping
 
@@ -1907,7 +1908,7 @@ def numbers(literals: Iterable[Any]) -> set[float]:
     out = set()
     for v in literals:
         if isinstance(v, (int, float)) and not isinstance(v, bool):
-            out.add(float(v))
+            out.add(float(v) if abs(v) < 1e308 else -math.inf if v < 0 else math.inf)      # 10**400 is no float
         elif isinstance(v, str):
             out |= {float(m.replace("_", "")) for m in re.findall(r"(?<![\w.])-?\d+(?:\.\d+)?(?![\w]|\.\d)", v)}
     return out
@@ -1938,6 +1939,22 @@ def _json_carried(v: Any, flow: Flow) -> bool:
     if isinstance(v, list):
         return all(_json_carried(x, flow) for x in v)
     return v is None or isinstance(v, bool) or value_present(str(v), flow)     # ``assert b["ok"]`` states true
+
+
+_ONE_NUMBER = re.compile(r"-?(?:\d{1,3}(?:,\d{3})+|\d+(?:_\d+)*)(?:\.\d+)?")
+
+
+def _number(text: str) -> float | None:
+    """The number a text is, or None when it is none: a version ("1.2.3"), an address, a date, a list ("1,2,3"), "1.234,50" (FR-08-1).
+    A comma separates thousands only before groups of three digits (FR-08-3)."""
+    return float(text.replace(",", "").replace("_", "")) if _ONE_NUMBER.fullmatch(text) else None
+
+
+def _stands_whole(t: str, texts: Iterable[str]) -> bool:
+    """``t``, which begins or ends with a number, stands in one of the texts and not as a piece of a longer one: "1.2.3" is not in
+    "1.2.3.4" or "11.2.3", "1,234.50" not in "-1,234.50"."""
+    rx = re.compile(r"(?<![\w.,])(?<!(?<!\w)-)" + re.escape(t) + r"(?![\w]|[.,]\d)", re.IGNORECASE)
+    return any(rx.search(x) for x in texts)
 
 
 def _names_text(t: str, texts: Iterable[str]) -> bool:
@@ -1994,10 +2011,12 @@ def value_present(v: str, flow: Flow, extra: str = "", settings: Iterable[str] =
             not path or any(re.search(pattern + r"/?(?![\w/-])", x, re.IGNORECASE) for x in texts))
     unit = re.fullmatch(r"(-?\d+(?:[.,_]\d+)*)(?:\s*([A-Za-z%]+))?", t)
     if unit:
-        n = float(unit.group(1).replace(",", "").replace("_", ""))
+        n = _number(unit.group(1))
+        if _stands_whole(t, texts) or n is None:
+            return _stands_whole(t, texts)
         have = numbers(flow.observed)
         return any(abs(n * f - h) < 1e-9 for f in _UNIT_FACTORS.get((unit.group(2) or "").lower(), (1,)) for h in have)
     if _names_text(t, texts):
         return True
-    nums = _NUM.findall(t)
-    return bool(nums) and all(float(x.replace(",", "").replace("_", "")) in numbers(flow.observed) for x in nums)
+    nums = [_number(x) for x in _NUM.findall(t)]
+    return bool(nums) and None not in nums and set(nums) <= numbers(flow.observed)
