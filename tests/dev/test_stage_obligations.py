@@ -31,7 +31,8 @@ def _task(key, pid="prj_01ARZ3NDEKTSV4RRFFQ69G5FAV"):
             "VERIFICATION_JOB": "verifier"}.get(kind, "planner")
     if kind == "RESEARCH" and at:                          # keyed by the fields only the controller writes (phase 2, C09)
         return {"kind": kind, "role": role, "project_id": pid,
-                **({"research_level": 1} if at == "LEVEL1" else {"research_level": 2, "research_of": "tsk_root"})}
+                **({"research_level": 1} if at == "LEVEL1" else {"research_level": 2, "research_of": "tsk_root"}),
+                **({"paper_order": {"asked": "GENERATE"}} if at == "REPRODUCTION" else {})}
     if key == "OPERATIONS/INCIDENT":                       # phase 6 (R31 INC-b): keyed by the basis the control plane wrote
         return {"kind": kind, "role": role, "project_id": pid,
                 "authorization_basis": {"kind": "INCIDENT", "incident_id": "inc_01M9MRT67F3AF3YG7ZXSA47NTW"}}

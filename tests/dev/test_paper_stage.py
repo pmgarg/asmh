@@ -4,6 +4,7 @@ replays, the git repository and the snapshots are the real ones."""
 from __future__ import annotations
 
 import copy
+import json
 import hashlib
 import subprocess
 import threading
@@ -33,11 +34,11 @@ class Plane:
         self.git("init", "-q")
         self.task("RUNNING")
         self.products, self.made, self.ready, self.briefs, self.asked = list(products), [], True, [], []
-        self.executor, self.route, self.diagnosed, self.datasets, self.runs = ChildProcess(), "JUDGE", True, [], 0
+        self.executor, self.route, self.datasets, self.runs = ChildProcess(), "JUDGE", [], 0
         self.verdict = {}
         self.stage = PaperStage(self.w.engine, **{**dict(
             approvals=self.w.approvals, clock=lambda: NOW, human_roles=lambda i: NAMES.get(i, ()), research=SimpleNamespace(root=lambda t: self.w.task, level=lambda p, t: level),
-            executor=self.executor, repo_of=lambda p: self.repo, judges=lambda p: SimpleNamespace(route=lambda f, j: self.route), repair_allowed=self.allowed,
+            executor=self.executor, repo_of=lambda p: self.repo, judges=lambda p: SimpleNamespace(route=lambda f, j: self.route),
             licence_of=lambda repo, commit: None, datasets_of=lambda p, c: self.datasets, generate=self.generate, review=self.review,
             ask=lambda p, q: self.asked.append(q), timeout_s=60, phase=phase), **ports})
 
@@ -47,11 +48,6 @@ class Plane:
 
     def git(self, *a):
         return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(self.repo), *a], check=True, capture_output=True, text=True).stdout.strip()
-
-    def allowed(self, task):
-        assert task == self.w.task
-        if not self.diagnosed:
-            raise PolicyDenied("no current diagnosis says REPAIR")
 
     def generate(self, project, task, brief):
         assert (project, task) == (self.w.prj, self.w.task)
@@ -124,9 +120,9 @@ def test_the_builder_is_told_how_a_product_hands_in_its_results(tmp_path):
 
 def test_what_the_plane_forgot_is_not_composed():
     """AT-FR-RS-07: a missing port refuses the stage instead of leaving its check out (avoid-list kind 58)."""
-    with pytest.raises(TypeError, match="repair_allowed"):
+    with pytest.raises(TypeError, match="datasets_of"):
         PaperStage(World().engine, approvals=None, clock=None, human_roles=None, research=None, executor=None, repo_of=None, judges=None, licence_of=None,
-                   datasets_of=None, generate=None, review=None, ask=None)
+                   generate=None, review=None, ask=None)
 
 
 @pytest.mark.skipif(not _image(), reason="the runner image is not in this machine's Docker")
@@ -140,21 +136,51 @@ def test_a_round_in_the_isolated_executor(tmp_path):
 
 
 # ------------------------------------------------------------------ repair
-def test_a_failed_check_is_repaired_only_when_the_diagnosis_allows_it(tmp_path):
-    """AT-FR-RS-12: the ticket waits for the diagnosis, then names the file and what to check again, and the repaired candidate is replayed."""
+def test_a_failed_check_is_diagnosed_and_then_repaired(tmp_path):
+    """AT-FR-RS-12: the controller's diagnosis says REPAIR, the ticket names the file, a person allows the edit of what had passed, and the repaired
+    candidate is replayed."""
     p = ready(tmp_path, [WRONG, {}])
-    p.diagnosed = False
-    row = p.one()
-    assert row["state"] == "TICKET" and "diagnosis" in row["why"] and len(p.made) == 1
-    p.diagnosed = True
-    p.w.approvals.granted = lambda *_: None
-    row = p.one()
-    assert row["state"] == "APPROVAL"                             # every unit had passed its review, so the edit needs a person
+    assert p.one()["state"] == "APPROVAL"                         # every unit had passed its review, so the edit needs a person
     q = p.asked[-1]
-    del p.w.approvals.granted
     p.w.approvals.grant("REVIEW", q["subject"][1], q["binds"]["artifact_digests"][0])
     assert p.one()["state"] == "AWAITING_EXPERT" and len(p.made) == 2
     assert p.briefs[-1]["asked"] == "REPAIR" and "src/newton.py" in p.briefs[-1]["ticket"]["target_files"]
+
+
+def test_a_missing_dataset_is_waited_for_and_never_repaired(tmp_path):
+    """AT-FR-RS-12: the program fails because the registry has no copy: no ticket, no attempt used, the checks run again when it has come."""
+    p = ready(tmp_path, [{"reproduce.py": "open('_asmh_datasets/d.csv').close()\n" + FILES["reproduce.py"]}])
+    data = tmp_path / "d.csv"
+    data.write_text("1\n")
+    digest = "sha256:" + hashlib.sha256(b"1\n").hexdigest()
+    p.datasets = [scientific.Dataset("d.csv", digest, None)]
+    row = p.one()
+    assert row["state"] == "TICKET" and "waits for the dataset d.csv" in row["why"] and p.reproduction() is None
+    n = len(p.executor.calls)
+    assert p.one() == row and len(p.executor.calls) == n and p.stage.open_decisions(p.w.prj) == []
+    p.datasets = [scientific.Dataset("d.csv", digest, data)]
+    assert p.one()["state"] == "AWAITING_EXPERT" and len(p.made) == 1
+
+
+def test_a_failure_outside_the_product_is_a_persons_after_its_reruns(tmp_path):
+    """AT-FR-RS-12: every check takes too long: it runs again, bounded, and is then shown to a person; nobody repairs a product for it."""
+    p, calls = ready(tmp_path), []
+    p.executor.build = lambda *a, **k: calls.append(1) or ExecResult(None, True, None, "late")
+    row = p.one()
+    assert row["state"] == "TICKET" and "a person decides" in row["why"] and len(p.made) == 1
+    n = len(calls)
+    assert p.one() == row and len(calls) == n
+    d, = p.stage.open_decisions(p.w.prj)
+    assert d["what"] == "PAPER_FAILURE" and d["diagnosis"]["recovery_class"] == "ENVIRONMENT"
+
+
+def test_a_dependency_the_image_lacks_is_no_repair(tmp_path):
+    """AT-FR-RS-12: the frozen contract asks for it, so no edit of the product can cure it: RESEARCH, for a person."""
+    p = ready(tmp_path, contract=lambda c: changed(changed(c, ["architecture", "dependencies"], ["surely-not-there==1.0"]), ["validation_plan", "runtime_checks"], ["INSTALL", "IMPORT", "ENTRY_POINTS", "SMOKE"]))
+    row = p.one()
+    assert row["state"] == "TICKET" and "INCOMPATIBLE_DEPENDENCY, recovery RESEARCH" in row["why"], row
+    d, = p.stage.open_decisions(p.w.prj)
+    assert d["what"] == "PAPER_FAILURE"
 
 
 def test_an_old_candidate_handed_in_again_is_no_repair_and_no_endless_round(tmp_path):
@@ -380,3 +406,16 @@ def test_a_contract_of_another_run_task_or_level_is_refused(tmp_path, ctx, level
     with pytest.raises(PolicyDenied, match=says):
         p.stage.committers()["paper_contract.submit"](_ctx(p, **ctx))
     assert p.turn() == []
+
+
+def test_a_unit_that_breaks_the_invariant_is_a_failure_of_its_own():
+    """AT-FR-VR-21: all verdicts PASS and every check ran well, but an empty predicate names a unit: it is diagnosed, and it is part of the failure's key."""
+    from asmh.verify.scientific import failures
+    d = "sha256:" + "a" * 64
+    args = dict(project_id="prj_01ARZ3NDEKTSV4RRFFQ69G5FAV", task_id="tsk_01ARZ3NDEKTSV4RRFFQ69G5FAV", contract_digest=d, commit="c" * 40, attempt=1,
+                created_at="2026-12-28T12:00:00.000Z", verdicts={"unit_001": {"verdict": "PASS"}},
+                runtime=[{"check": "smoke", "outcome": "PASS", "observed": None, "log_digest": d}])
+    with pytest.raises(PolicyDenied, match="has not failed"):
+        failures.diagnose(**args, violations=[])
+    one, other = (failures.diagnose(**args, violations=[{"unit_id": u, "predicate": "Resp"}]) for u in ("unit_001", "unit_002"))
+    assert one["recovery_action"] == "REPAIR" and "unit_001: Resp" in json.dumps(one["record"]) and one["failure_key"] != other["failure_key"]
