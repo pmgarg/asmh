@@ -29,7 +29,7 @@ from typing import Any
 
 import pytest
 
-from asmh.core.api import record_digest, thaw
+from asmh.core.api import Unavailable, record_digest, thaw
 from asmh.policy.api import PolicyEngine, settled_decision_id
 from asmh.policy.engine import b2_delivered
 from asmh.security.dep_install import EngineDependencyAdmissions, InstallRefused
@@ -126,8 +126,13 @@ def test_dep_install_never_reaches_a_settled_request_record(w):
     """Equivalent-defect audit (dep_install): the admission path looks a policy decision up by (decision id, decision
     id); a settled request's record is keyed by its request key, so an OPEN dep.add release is not found (refused),
     whatever its release state; its resolver status is UNRESOLVED once past its bound."""
-    k = "b2:run-x:permission:dep-open-req-0001"
-    d = w.pol.decide(_dep_input(), request_key=k)
+    for n in range(5):                                    # a loaded machine may miss the 250 ms: that request is a DENY and the next one is asked
+        try:
+            d = w.pol.decide(_dep_input(), request_key=f"b2:run-x:permission:dep-open-req-000{n}")
+        except Unavailable:
+            continue
+        if d["decision"] == "ALLOW":
+            break
     assert d["decision"] == "ALLOW"
     time.sleep(0.3)
     adm = EngineDependencyAdmissions(w.eng, project_id=_closure(d["decision_id"]).project_id)

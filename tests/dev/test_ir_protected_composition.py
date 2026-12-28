@@ -576,10 +576,26 @@ def test_evidence_of_a_protected_run_is_accepted_only_with_all_of_it():
         assert len(PC.evidence_problems(bad)) == 1, bad
 
 
-def test_a_whole_trial_is_verified_and_signed_by_the_service(tmp_path, services, base_registry):
+def _operator_decides_tier_1(monkeypatch, F):
+    """The rule that the owner-approved protocol of a phase 2 run names: the operator decides the tests of the design compiler's tier 1 obligations too.
+    The scripted reviewer's unsigned yes to them counts for nothing with the service (DEC28-01)."""
+    from asmh.evals import operator as O
+    from tests.dev.test_vertical_slice_protocol import approved
+    plain, packaged = F._Phase2Reviewer.decide, F._eval_protocol
+
+    def protocol(qa=None):
+        proto = packaged(qa)[0]
+        proto["human_steps"]["operator_rule_digest"] = O.rule_digest(O.load_rule(2))
+        return proto, approved(proto)
+    monkeypatch.setattr(F, "_eval_protocol", protocol)
+    monkeypatch.setattr(F._Phase2Reviewer, "decide", lambda self, a: self.op.decide(a) if a.get("kind") == "TEST_REVIEW" else plain(self, a))
+
+
+def test_a_whole_trial_is_verified_and_signed_by_the_service(tmp_path, services, base_registry, monkeypatch):
     """Every signature of a finished trial (verification, whole product, integration) is one of the verification controller's service."""
     from asmh.core.api import InMemoryStateStore
     from tests.dev import test_integration_flow as F
+    _operator_decides_tier_1(monkeypatch, F)
     zone, controller = _both(policy=base_registry.active()[0].ref()["digest"])
     evidence = F.Evidence(controller.producer, zone.verifier, tmp_path)
     try:

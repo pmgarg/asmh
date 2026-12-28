@@ -162,7 +162,7 @@ CELLS = {
               "deps:npm", "deps:uv", "deps:no_controller_paths", "uid_gid", "env", "cwd"),
     "cancel_timeout_destroy": ("busy_vm_started", "vmm_running_before", "destroy_returned", "vmm_reaped_when_destroy_returned",
                                "isolation_record_failed_not_booting", "killed_run_still_shown_isolated", "vm_forgotten",
-                               "forced_without_grace"),
+                               "forced_without_grace", "killed_before_its_guest_started_not_isolated"),
     "secret_scan": ("run_vm_started", "harness_secrets_not_found", "nothing_unreadable", "guest_memory_read", "every_drive_scanned",
                     "control_vm_started", "control_found_in_guest_memory", "control_base64_found_in_guest_memory",
                     "control_hex_found_in_workspace_drive", "control_not_on_spec_drive", "control_scan_not_ok")}
@@ -410,6 +410,14 @@ def cancel_timeout_cells(rt, eng, fresh_run, image) -> dict:
         _cell(cells, "killed_run_still_shown_isolated", av.execution_isolation_problems(rec) == [], av.execution_isolation_problems(rec))
         _cell(cells, "vm_forgotten", not rt.exists(name) and not rt.running(name))
         _cell(cells, "forced_without_grace", took < rt.remove_grace_s, f"{took:.1f}s (grace {rt.remove_grace_s}s)")
+        rid2, _ws, flags2, servers2 = fresh_run("run6early")                 # DEC28-20: killed at once, before its guest says that it started
+        servers += servers2
+        ok, err = rt.start_detached(av.name_for(rid2), image, ["true"], flags2)
+        if ok:
+            rt.destroy(av.name_for(rid2), reason="cancel.timeout")
+        rec, _ = av.IsolationRecorder(eng).current(rid2)
+        _cell(cells, "killed_before_its_guest_started_not_isolated", ok and (rec or {}).get("guest_ready") is False
+              and bool(av.execution_isolation_problems(rec)), err or f"{(rec or {}).get('status')}, guest_ready {(rec or {}).get('guest_ready')}")
         return cells
     finally:
         if rt.exists(name):
