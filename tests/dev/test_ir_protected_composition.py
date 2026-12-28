@@ -625,7 +625,7 @@ def test_a_whole_trial_is_verified_and_signed_by_the_service(tmp_path, services,
                                  policy_registry=base_registry, project_id=PRJ, verification_service=controller.service,
                                  requirement_review=SA.owner_signs(monkeypatch, tmp_path / "requirement-review"))
         assert p.prj == PRJ and rec.outcome == "DONE", (rec.outcome, rec.blockers, rec.errors)
-        assert signed
+        assert signed and not [e for e in rec.errors if e.get("unexpected")], rec.errors
         log = [json.loads(line) for line in services.log.read_text().splitlines()]
         assert len(log) > 3 and {(e["result"], e["requester"], e["project_id"]) for e in log} == {("SIGNED", PC.CONTROLLER, PRJ)}
         assert _signed(controller.report()) == (len(log), len(log), 0, 0)
