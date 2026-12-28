@@ -204,7 +204,7 @@ def compare(p, w, reg, execute, lost, **over):  # noqa: F811
 
 @pytest.mark.parametrize("sid, worse", [("SLICE-1", False), ("SLICE-3", True)])
 def test_a_preregistered_comparison_reports_its_category_and_what_went_against_the_harness(p, monkeypatch, sid, worse):  # noqa: F811
-    """AT-FR-EV-20: per category paired differences with intervals and failure classes, including runs where ASMH is worse."""
+    """AT-FR-EV-20, AT-FR-EV-17: per category paired differences with intervals and failure classes, including runs where ASMH is worse."""
     w = world(p, monkeypatch, sid, grade=lambda e: (4 if e["arm"] in "ABCDE" else 2) if worse else (4 if e["arm"].startswith("F") else 1))
     broken = next(t["trial_id"] for t in w.pre.inventory if t["arm"] == "A")
     old, w.reg = w.reg, TrialRegister(BATCH, preregistration=w.pre)

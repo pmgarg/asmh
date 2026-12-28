@@ -28,7 +28,7 @@ import os
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Collection, Iterator, Mapping
 
 from asmh.core.api import AsmhError, Outage, ValidationError, documents
 from asmh.security.api import GithubArchives, GuardedFetcher, OrgContext, PypiRegistry, RegistrySource, verified_policy
@@ -175,6 +175,26 @@ class DependencyStatus:
         return of
 
 
+class ApprovedStack(Collection[str]):
+    """S3.2.2 (FR-KN-02): the names of the approved stack, read from the owner's decision in force each time an admission asks; none before phase 3."""
+
+    def __init__(self, cp: Any, project_id: str):
+        self.cp, self.project_id = cp, project_id
+
+    def _names(self) -> tuple[str, ...]:
+        late = getattr(self.cp, "late", None)
+        return () if late is None else late.stack_names(self.project_id)
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._names())
+
+    def __len__(self) -> int:
+        return len(self._names())
+
+    def __contains__(self, name: object) -> bool:
+        return name in self._names()
+
+
 def compose_dependencies(cp: Any, project_id: str, config_path: str | os.PathLike | None, *, checkout: Path | str | None,
                          fetchers: Mapping[str, GuardedFetcher] | None = None) -> DependencyStatus:
     """Compose the project's dependency and source archive controllers onto ``cp`` (module doc). ``fetchers``: per ecosystem, the guarded
@@ -199,7 +219,7 @@ def _compose(cp: Any, st: DependencyStatus, doc: Mapping[str, Any], fetchers: Ma
     sources = {eco: {name: RegistrySource.from_config(eco, name, cfg)} for eco, reg in doc["registries"].items() for name, cfg in reg.items()}
     wanted = list(doc.get("source_archives", []))
     org = OrgContext(approved_registries={eco: frozenset(s) for eco, s in sources.items()}, registry_sources=sources,
-                     source_repositories=frozenset(a["repository"] for a in wanted),
+                     source_repositories=frozenset(a["repository"] for a in wanted), approved_stack=ApprovedStack(cp, st.project_id),
                      **({"profile": doc["licence_profile"]} if doc.get("licence_profile") else {}))
     (pypi,) = sources["pypi"].values()
     st.controller = cp.dependency_controller(st.project_id, registry=PypiRegistry(pypi, fetcher=fetchers.get("pypi")), org=org,

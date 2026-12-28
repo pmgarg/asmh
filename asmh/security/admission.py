@@ -20,7 +20,7 @@ import json
 import re
 from dataclasses import dataclass, field
 from importlib import resources
-from typing import Any, Iterable, Mapping
+from typing import Any, Collection, Iterable, Mapping
 
 from asmh.core.api import PolicyDenied, ValidationError, record_digest
 
@@ -203,7 +203,7 @@ class OrgContext:
     profile: str = "COMMERCIAL_SAAS"
     known_hallucinated: frozenset[str] = frozenset()
     popular: frozenset[str] = frozenset()
-    approved_stack: frozenset[str] = frozenset()
+    approved_stack: Collection[str] = frozenset()
     module_map: Mapping[str, str] = field(default_factory=dict)
     min_age_days: int = 30
     no_attestation_ecosystems: frozenset[str] = frozenset()
