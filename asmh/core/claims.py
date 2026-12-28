@@ -140,8 +140,8 @@ CLAIM_CONTROLS: dict[str, tuple[str, str]] = {
         "sandbox (D) and only controller-observed evidence counts"),
     # ---- task_graph.update (A's PlannerAdmission)
     "proposals/task-graph-update.add_tasks[].repairs_incident": (
-        "RESTRICTS_ONLY", "PlannerAdmission refuses any task that names an incident (R31: incident repairs are "
-        "planned by the incident's OPERATIONS task, phase 6)"),
+        "MUST_EQUAL", "PlannerAdmission refuses any task that names an incident, unless the proposing task is the OPERATIONS task the "
+        "control plane created for exactly that incident (its authorization_basis; phase 6, R31 INC-b)"),
     "proposals/task-graph-update.add_tasks[].risk_class": (
         "RESTRICTS_ONLY", "PlannerAdmission stores max(declared, the project's owner-assessed risk class): the "
         "planner can raise a task's risk (deeper verification, stricter gates and routes), never lower it below the "

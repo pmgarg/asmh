@@ -6,6 +6,7 @@ whose guards run in the committing transaction (INV-16)."""
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
@@ -635,8 +636,13 @@ def test_policy_allow_current_rechecks_inside_the_claim_without_nested_writes(ba
                                          record_digest({})}})()
         command = type("C", (), {"project_id": PRJ})()
         view = None
+    assert w.g.policy_allow_current(Ctx()) == (True, "")                  # TICKET is an api.call (S3.1.2)
+    Ctx.entity.data = {**Ctx.entity.data, "kind": "PAGE"}
     assert w.g.policy_allow_current(Ctx())[1].startswith("no K6 action type")
-    assert w.g.intent_authorization_current(Ctx()) == (True, "")
+    Ctx.entity.data = {**Ctx.entity.data, "kind": "TICKET"}
+    assert "nobody decides" in w.g.intent_authorization_current(Ctx())[1]                    # no claim composed: refused
+    claims = replace(w.g, intent_claims={"TICKET": lambda ctx: (True, "")})
+    assert claims.intent_authorization_current(Ctx()) == (True, "")
     for kind in RELEASE_INTENTS:
         Ctx.entity.data = {"kind": kind}
         assert "R31" in w.g.intent_authorization_current(Ctx())[1]

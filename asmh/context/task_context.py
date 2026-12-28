@@ -524,6 +524,11 @@ _DELIVERABLES: dict[str, str | Callable[[Callable[..., str]], str]] = {
 DELIVERABLES = deliverables()
 # phase 2 (C09): stage rows that only a deployed phase 2 plane creates (asmh.sched.phase2_research), whose committers it composes
 PHASE2_DELIVERABLES: dict[str, str] = {
+    "OPERATIONS/INCIDENT": "Plan the repair of this task's production incident. Deliver exactly one `task_graph.update`: every added "
+                           "task has kind REPAIR, role builder and `repairs_incident` with this task's incident id, names the approved "
+                           "requirement versions and acceptance criteria the incident breaks, and its completion check is what shows the "
+                           "fault gone. Its objectives come from `planning_cycle.candidates` in the same proposal. You may add no other "
+                           "work and change no other task. Do not write code.\n",
     "RESEARCH/LEVEL1": "Answer the objective from primary documentation and code, read with `fetch_source` in this run (a "
                        "source not fetched in this run supports nothing). Deliver exactly one "
                        "`research_evidence.add`: `level` 1, the question, and a short claim ledger. Each claim is one checkable "
@@ -579,6 +584,7 @@ CONSUMES: dict[str, tuple[str, ...]] = {
     "PLANNING": ("constraints", "requirements", "design", "capabilities", "build_tasks", "parameters", "integration_refusals",
                  "product_defects"),
     "RESEARCH": ("discovery", "requirements", "research_plan", "product_defects"),
+    "OPERATIONS": ("constraints", "requirements", "design", "capabilities", "build_tasks", "parameters", "product_defects"),
     "IMPLEMENTATION": ("constraints", "task_requirements", "design"),
     "REPAIR": ("constraints", "task_requirements", "design"),
     "VERIFICATION_JOB": ("assurance_inputs",),

@@ -134,8 +134,15 @@ STAGE_OBLIGATIONS: dict[str, StageObligation] = {o.kind: o for o in (
         "a trace_link.discover of this run is ACCEPTED", ("k5_body", "id_refs", "trace_link"), IN_RUN, JOB_REWORK,
         RUN_BOUND, "the controller validates the link (SR-11)"),
     StageObligation(
-        "OPERATIONS", (), "refused: operations runs are enabled from phase 6 (R31)", (), "refused", "-", "-", "-",
-        enabled=False),
+        "OPERATIONS/INCIDENT", ("task_graph.update",),
+        "a task_graph.update of this run is ACCEPTED that adds the REPAIR tasks of its incident",
+        ("k5_body", "id_refs", "planner_admission"), IN_RUN,
+        "none (no independent decision on a task graph)", RUN_BOUND,
+        "PlannerAdmission (deterministic: only REPAIR tasks that name this incident, R31 INC-b); each repair is then verified "
+        "and merged like any build"),
+    StageObligation(
+        "OPERATIONS", (), "refused: only the OPERATIONS task of an incident runs an agent (R31); a maintenance item is worked by "
+        "the operations component", (), "refused", "-", "-", "-", enabled=False),
 )}
 
 
@@ -145,6 +152,8 @@ def stage_key(task: Mapping[str, Any]) -> str:
         return "RESEARCH/EXPERIMENT"
     if kind == "RESEARCH" and task.get("research_level") == 1:          # written by the controller only (C09.1)
         return "RESEARCH/LEVEL1"
+    if kind == "OPERATIONS" and (task.get("authorization_basis") or {}).get("kind") == "INCIDENT":
+        return "OPERATIONS/INCIDENT"
     return f"{kind}/{task.get('assurance_type')}" if kind == "VERIFICATION_JOB" else kind
 
 
