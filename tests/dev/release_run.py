@@ -1,17 +1,18 @@
-"""A whole release run for the pipeline tests: real builds, signatures, evidence store, verifier, target, health readings, executor and
-reconciler. STAND-INS, named here because they count for no acceptance: the release decision and the other guards of the release machine that
-its owner writes (`allowed`), the evaluation of the ten gates (`_gates`: signed evidence, no gate rule), the people who approve
-(`approve`), and the product validation session (`validated`)."""
+"""A whole release run for the pipeline tests: real builds, signatures, evidence store, verifier, target, health readings, executor, reconciler,
+and the release machine of the control plane (asmh.sched.release_machine) with its guards, intents and rollback target. STAND-INS, named here
+because they count for no acceptance: the release decision about the merged tree (`tree_problems`), the evaluation of the ten gates (`_gates`:
+signed evidence, no gate rule), the people who approve (`approve`), operations (`Operations`) and the product validation session (`validated`)."""
 from __future__ import annotations
 
 import json
 import subprocess
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
-from asmh.core.api import InMemoryStateStore, TransitionEngine, k2, new_id, projection, record_digest, thaw
-from asmh.core.intents import IntentOwner, Reconciler, SideEffectExecutor, create_in, intent_guards
+from asmh.core.api import InMemoryStateStore, TransitionEngine, k2, new_id, projection, record_digest
+from asmh.core.intents import Reconciler, SideEffectExecutor, intent_guards
 
 from asmh.core.outbox import OutboxDispatcher
 from asmh.core.transitions import ReadView
@@ -21,11 +22,13 @@ from asmh.release import deploy_verifier as V
 from asmh.release.build_service import workflow
 from asmh.release.guards import release_guards
 from asmh.release.health import HealthRule, HealthWatch
-from asmh.release.model import intent_params, manifest_digest, manifest_record, release_params_digest, tree_digest
+from asmh.release.model import manifest_digest, manifest_record, tree_digest
 from asmh.release.pipeline import ReleasePipeline
 from asmh.release.staging import VERIFIER, StagingChecks, StagingController, level5_suites, staging_environment
 from asmh.release.targets import ContainerTarget, release_adapters
 from asmh.release.trust import signed_body
+from asmh.sched.release_machine import ReleaseMachine
+from asmh.sched.release_tree import serving_release
 from asmh.security.api import INTEGRATION_CONTROLLER, SourceProvenanceLog
 from asmh.thread.api import CurrentVersions, EvidenceProducer, EvidenceStore
 from tests.dev import release_world as W
@@ -35,7 +38,24 @@ MERGER = {"id": INTEGRATION_CONTROLLER, "kind": "service"}
 BUNDLE = {"version": "1", "digest": "sha256:" + "7" * 64}
 GATE_SUITE, GATE_ENV = "sha256:" + "8" * 64, "sha256:" + "5" * 64
 RULE = HealthRule(window_s=0.5, gap_s=60)
-FENCE = {"L05": ("DEPLOY_STAGING", "staging"), "L10": ("DEPLOY_CANARY", "production"), "L11": ("DEPLOY_FULL", "production")}
+REQUIREMENT = "req_01J00000000000000000000001"
+
+
+class Operations:
+    """STAND-IN of asmh.ops: the open incidents a test names."""
+
+    def __init__(self):
+        self.incidents = []
+
+    def open_incidents(self, view, project_id):
+        return self.incidents
+
+    def had_health_incident(self, view, release_id):
+        return any(i.release_id == release_id for i in self.incidents)
+
+
+def rid_in(validated, ctx):
+    return ctx.entity.entity_id in validated, "no product validation session"
 
 
 def stamp(at: datetime | None = None) -> str:
@@ -49,7 +69,8 @@ class Run:
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "", "-f", str(self.owner_key)], check=True)
         entry = ssh_register_entry(self.owner_key.with_suffix(".pub").read_text().strip(), "owner-1", "OWNER_APPROVER", now="2026-12-01T00:00:00Z")
         self.key_id = entry["key_id"]
-        self.allowed: dict[str, bool] = {"release_authorization_stale": False}
+        self.tree_problems: list[str] = []
+        self.operations = Operations()
         self.validated: list[str] = []
         self.now = lambda: datetime.now(timezone.utc)
         self.evidence = EvidenceStore(at / "evidence.sqlite", zones.records, project_id=W.PROJECT)
@@ -60,14 +81,22 @@ class Run:
         self.verifier = V.DeploymentVerifier(policy=W.TRUST, owner=ReviewerTrust(ReviewerRegister([entry])), records=zones.records,
                                              envelope=lambda ref: json.loads(zones.store.get(ref)), gates=self._gates,
                                              evidence=lambda pid: self.evidence, current=self.current, clock=lambda: self.now())
-        names = {p.split("(")[0].strip() for t in K2.transitions.values() for p in t.pre}
-        standing = {n: (lambda ctx, n=n: (self.allowed.get(n, True), f"the stand-in of {n} says no")) for n in names}
-        intents = intent_guards(clock=lambda: 1e12, release_digest=self._fence)
+        cp = SimpleNamespace(_gates={W.PROJECT: SimpleNamespace(
+            catalogue=SimpleNamespace(gates={g: {"stage": "PRE_STAGING" if where == "STAGING" else where} for g, where in V.STAGE_OF_GATE.items()}),
+            evaluate=self._gate)}, _approval_ok=self._approved, policy_engine=None, operations=self.operations, _integration={},
+            _project_decision_part=lambda view, project_id: None, directory=None)
+        self.machine = ReleaseMachine(cp)
+        self.machine.tree = SimpleNamespace(problems=lambda view, rid, stage, tree_only=False: list(self.tree_problems))
         mine = release_guards(verifier=self.verifier, evidence_of=lambda pid: self.evidence, current_of=self.current, rule=RULE, clock=lambda: self.now())
+        said = {n: (lambda ctx: rid_in(self.validated, ctx)) for n in ("product_validation_pass", "product_evidence_current")}
+        self.machine.path, self.machine.verifier = {**mine, **said}, self.verifier
+        names = {p.split("(")[0].strip() for t in K2.transitions.values() for p in t.pre}
+        intents = intent_guards(clock=lambda: 1e12, release_digest=self.machine.params_digest)
         self.engine = TransitionEngine(self.store, enabled_phase=6, effects={
-            **{e: (lambda ctx: None) for e, v in K2.effect_registry.items() if v.get("timing") == "in_txn"}, "intent.create": self._intent},
-            guards={**standing, **intents, **mine, "intent_authorization_current": self._claim, "intent_confirmed": self._confirmed,
-                    "approval_current": self._approved, "abandon_authorised_or_refused": self._refused})
+            **{e: (lambda ctx: None) for e, v in K2.effect_registry.items() if v.get("timing") == "in_txn"}, **self.machine.effects()},
+            guards={**{n: (lambda ctx: True) for n in names - set(self.machine.guards())}, **intents, **self.machine.guards(),
+                    "intent_authorization_current": self.machine.claim, "approval_current": lambda ctx: self._approved(ctx, ctx.arg)})
+        self.engine.state_recorders.update(self.machine.recorders())
         self.watch = HealthWatch(self.engine, self.target, rule=RULE)
         controller = StagingController(self.target, producer=self.producer, policy_bundle=BUNDLE, clock=stamp)
         self.adapters = release_adapters(self.engine, self.target, self.verifier, self.watch)
@@ -99,7 +128,11 @@ class Run:
             project_id=W.PROJECT, repo="shop", branch="main", old=self.last, new=commit, tree=tree, parents=[self.last] if self.last else [],
             merge_request="mr", intent_id="int", gate_evidence=["evd"], actor=MERGER, at=stamp())
         self.last, self.commits = commit, self.commits + 1
-        return self.pipeline.create(self.product.composition(commit, self.commits), name=f"shop {version}")
+        with self.store.transaction() as u:
+            if u.projections.get("requirement", REQUIREMENT) is None:
+                u.projections.put(projection("requirement", REQUIREMENT, "APPROVED", 1, {"project_id": W.PROJECT, "version": 1}), expected_version=0)
+        composition = replace(self.product.composition(commit, self.commits), requirement_versions=({"id": REQUIREMENT, "version": 1},))
+        return self.pipeline.create(composition, name=f"shop {version}")
 
     def approve(self, kind: str, rid: str, **changes) -> None:
         """STAND-IN for the person and the approval service."""
@@ -110,7 +143,7 @@ class Run:
             ids += list(V.level5_records(self.evidence, current, m)[1]) if kind == "RELEASE" else []
             a = {"kind": kind, "project_id": W.PROJECT, "subject": {"type": "release", "id": rid}, "approver": {"id": "olivia", "kind": "human"},
                  "expires_at": stamp(datetime.now(timezone.utc) + timedelta(days=1)),
-                 "binds": {"requirement_versions": [], "artifact_digests": [m["artifacts"][0]["digest"], manifest_digest(view, rid)], "evidence_ids": ids}}
+                 "binds": {"requirement_versions": [{"id": REQUIREMENT, "version": 1}], "artifact_digests": [m["artifacts"][0]["digest"], manifest_digest(view, rid)], "evidence_ids": ids}}
             a.update(changes)
             a["binds_digest"] = binds_digest(a["binds"])
             u.projections.put(projection("approval", new_id("apr"), "GRANTED", 1, a), expected_version=0)
@@ -142,47 +175,19 @@ class Run:
     def intents(self, rid: str) -> list[tuple[str, str]]:
         with self.store.read() as u:
             mine = [p for p in u.projections.list("side_effect_intent") if p.data["params"]["release_id"] == rid]
-            return [(p.data["kind"], p.state) for p in sorted(mine, key=lambda p: p.data["params"]["authorisation"])]
+            return [(p.data["kind"], p.state) for p in sorted(mine, key=lambda p: p.entity_id)]
 
     def serving(self, view, project_id):
-        up = [p for p in view.projections("release") if p.state == "DEPLOYED"]
-        return max(up, key=lambda p: manifest_record(view, p.entity_id)["sequence"]).entity_id if up else None
+        return serving_release(view, project_id)
 
     # ------------------------------------------------------------------------------------------------ stand-ins
-    def _claim(self, ctx):
-        why = self.verifier.claim_refusal(ctx.view, thaw(ctx.entity.data))
-        return why is None, why or ""
+    def _gate(self, rid, gate):
+        with self.store.read() as u:
+            return self._gates(ReadView(u), rid)[gate]
 
-    def _confirmed(self, ctx):
-        from asmh.release.guards import confirmed_intent
-        return confirmed_intent(ctx.view, ctx.entity.entity_id, ctx.arg) is not None, f"no CONFIRMED {ctx.arg} intent"
-
-    def _approved(self, ctx):
-        found = [p for p in ctx.view.projections("approval") if p.data["kind"] == ctx.arg and p.data["subject"]["id"] == ctx.entity.entity_id and p.state == "GRANTED"]
-        return bool(found), f"no {ctx.arg} approval"
-
-    def _refused(self, ctx):
-        said = ctx.entity.data.get("verify_refused") or {}
-        return said.get("manifest_digest") == manifest_digest(ctx.view, ctx.entity.entity_id), "no refusal of this manifest"
-
-    def _fence(self, view, rid):
-        """The digest of the newest intent of the release: the release machine's own fence is its owner's."""
-        assert release_params_digest(view, rid)
-        mine = [p for p in view.projections("side_effect_intent") if p.data["params"]["release_id"] == rid]
-        return max(mine, key=lambda p: p.data["params"]["authorisation"]).data["params_digest"]
-
-    def _intent(self, ctx):
-        if ctx.machine != "release":
-            return IntentOwner().effect(ctx)
-        kind, rid = ctx.arg, ctx.entity_id
-        n = 1 + sum(p.data["params"]["release_id"] == rid for p in ctx.view.projections("side_effect_intent"))
-        params = {**intent_params(manifest_record(ctx.view, rid)), "authorisation": n}
-        side = "staging" if kind == "DEPLOY_STAGING" else "production"
-        if kind == "ROLLBACK":
-            side = "production" if any(p.data["kind"] == "DEPLOY_CANARY" and p.data["params"]["release_id"] == rid
-                                       for p in ctx.view.projections("side_effect_intent")) else "staging"
-            params["restores"] = self.serving(ctx.view, W.PROJECT) if side == "production" else None
-        create_in(ctx, kind, f"{side}/{W.PROJECT}", params, origin=f"release:{rid}")
+    def _approved(self, ctx, kind):
+        found = [p for p in ctx.view.projections("approval") if p.data["kind"] == kind and p.data["subject"]["id"] == ctx.entity.entity_id and p.state == "GRANTED"]
+        return bool(found), f"no {kind} approval"
 
     def _gates(self, view, rid):
         m, out = manifest_record(view, rid), {}
@@ -204,7 +209,7 @@ class Run:
         m, suites = manifest_record(view, rid), level5_suites()
         if not hasattr(self, "_environment"):
             self._environment = staging_environment(self.target)
-        return CurrentVersions(requirements={}, source_commit=m["source_commit"],
+        return CurrentVersions(requirements={REQUIREMENT: 1}, source_commit=m["source_commit"],
                                artifact_digests=frozenset({m["artifacts"][0]["digest"], m["source_digest"], tree_digest(m["source_tree"])}),
                                suites={"gates": GATE_SUITE, **suites}, environment_digest=GATE_ENV, policy_bundle_digest=BUNDLE["digest"],
                                suite_environments=dict.fromkeys(suites, self._environment))

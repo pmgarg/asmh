@@ -11,19 +11,21 @@ from typing import Any, Callable
 from asmh.core.api import ReadView, ValidationError, bytes_digest, canonical_json, record_digest
 from asmh.release.health import HEALTHY, UNKNOWN, HealthWatch, questions
 from asmh.release.model import CONTROLLER, PRODUCTION, manifest_record
-from asmh.release.statements import SBOM, BuildRecords, subject_digests
+from asmh.release.statements import SBOM, VULNERABILITIES, BuildRecords, subject_digests
 
 ASKED = "release_rollback_request"             # record:release_rollback_request, id = incident id, version 1 only
 
 
 class ReleaseFacts:
     """`envelope(ref)`: the bytes of a signed statement from the plane's store. `look_type(release_id, status, question, answer, observed_at)`:
-    the operations loop's `HealthLook`."""
+    the operations loop's `HealthLook`; `scan_type`, `finding_type`: its `Scan` and `Finding`. `rescan(project id, digest of the file)`:
+    asmh.release.build.BuildService.rescan."""
 
     def __init__(self, engine: Any, *, records: BuildRecords, envelope: Callable[[str], bytes], watch: HealthWatch, pipeline: Any,
-                 look_type: Callable[..., Any] = dict, clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc)):
+                 rescan: Callable[[str, str], str], look_type: Callable[..., Any] = dict, scan_type: Callable[..., Any] = dict,
+                 finding_type: Callable[..., Any] = dict, clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc)):
         self.engine, self.records, self.envelope, self.watch, self.pipeline, self.look_type = engine, records, envelope, watch, pipeline, look_type
-        self.clock = clock
+        self.rescan, self.scan_type, self.finding_type, self.clock = rescan, scan_type, finding_type, clock
 
     def sbom(self, release_id: str) -> tuple[str, bytes]:
         """(sha256 digest of these bytes, the exact CycloneDX bytes): the predicate of the signed SBOM statement of the release's file, after
@@ -37,6 +39,19 @@ class ReleaseFacts:
             raise ValidationError(f"the SBOM record of {release_id} is not about its file")
         data = canonical_json(json.loads(base64.b64decode(envelope["payload"]))["predicate"])
         return bytes_digest(data), data
+
+    def scan(self, release_id: str) -> Any:
+        """A new signed vulnerability report over the release's own SBOM, made now by the build service, and what it says."""
+        m, a = self._manifest(release_id), self._manifest(release_id)["artifacts"][0]
+        ref = self.rescan(m["project_id"], a["digest"])
+        st = self.records.statement(json.loads(self.envelope(ref)), m["project_id"])
+        if st["predicateType"] != VULNERABILITIES or subject_digests(st) != [a["digest"]]:
+            raise ValidationError(f"the vulnerability report of {release_id} is not about its file")
+        seen = st["predicate"]
+        findings = tuple(self.finding_type(vulnerability=f["id"], package=f["package"], version=f["version"], severity=f["severity"],
+                                           fixed_in=f.get("fixed_in") or "") for f in seen["scanner"]["result"]["findings"])
+        return self.scan_type(release_id=release_id, reference=ref, finished_at=seen["metadata"]["scanFinishedOn"],
+                              database_at=seen["scanner"]["db"]["version"], findings=findings)
 
     def look(self, release_id: str) -> Any:
         """One real question to the running release: HEALTHY, FAILED or UNKNOWN."""

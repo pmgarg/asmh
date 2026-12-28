@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 
@@ -44,6 +45,12 @@ def production(run):
     return [(r.release_id, r.percent) for r in run.target.running("PRODUCTION")]
 
 
+def deployments(run, rid):
+    with run.store.read() as u:
+        found = [p.data for p in ReadView(u).projections("record:deployment") if p.data["release_ref"]["id"] == rid]
+    return [(d["environment"], d["rollout"]["stage_percent"], d["rollout"]["state"]) for d in sorted(found, key=lambda d: d["intent_id"])]
+
+
 @W.needs_build
 def test_a_release_reaches_production_and_a_refused_promotion_takes_the_next_one_back(run):
     """AT-FR-RL-06, RV30-CAN-a. The honest run: L01 to L14, DEPLOYED only behind a CONFIRMED DEPLOY_FULL. Then a canary the release decision
@@ -57,21 +64,27 @@ def test_a_release_reaches_production_and_a_refused_promotion_takes_the_next_one
     until(run, two, "CANARY")
     run.work()
     assert production(run) == [(one, 95), (two, 5)]
-    run.allowed["release_admissible"] = False
+    run.tree_problems = ["a flagged package"]
     assert run.go(two) == "ROLLED_BACK"
     assert run.intents(two)[-1] == ("ROLLBACK", "CONFIRMED") and "DEPLOY_FULL" not in dict(run.intents(two)) and production(run) == [(one, 100)]
-    run.allowed["release_admissible"] = True
-    facts = ReleaseFacts(run.engine, records=run.zones.records, envelope=run.zones.store.get, watch=run.watch, pipeline=run.pipeline)
+    run.tree_problems = []
+    facts = ReleaseFacts(run.engine, records=run.zones.records, envelope=run.zones.store.get, watch=run.watch, pipeline=run.pipeline,
+                         rescan=run.zones.service.rescan)
     digest, sbom = facts.sbom(one)
     assert bytes_digest(sbom) == digest and [c["name"] for c in json.loads(sbom)["components"]] == ["greeting"]
     assert facts.look(one)["status"] == "HEALTHY" and facts.look(two)["status"] == "UNKNOWN"
-    run.allowed["incident_requires_rollback"] = False
+    before, scan = datetime.now(timezone.utc) - timedelta(seconds=1), facts.scan(one)
+    assert scan["findings"] == () and datetime.fromisoformat(scan["finished_at"].replace("Z", "+00:00")) >= before.replace(microsecond=0) and scan["database_at"]
+    assert deployments(run, one) == [("STAGING", 100, "HEALTHY"), ("PRODUCTION", 5, "HEALTHY"), ("PRODUCTION", 100, "HEALTHY")]
+    assert deployments(run, two) == [("STAGING", 0, "ROLLED_BACK"), ("PRODUCTION", 0, "ROLLED_BACK")]
+    three = run.merged("3")
+    assert run.go(three) == "DEPLOYED" and production(run) == [(three, 100)]
     with pytest.raises(PreconditionFailed):
-        facts.rollback(one, incident_id=INCIDENT, reason="it answers wrongly")
-    run.allowed["incident_requires_rollback"] = True
+        facts.rollback(three, incident_id=INCIDENT, reason="it answers wrongly")
+    run.operations.incidents.append(SimpleNamespace(release_id=three, required_action="ROLLBACK"))
     for _ in range(2):
-        facts.rollback(one, incident_id=INCIDENT, reason="it answers wrongly")
-        assert run.go(one) == "ROLLED_BACK" and production(run) == []
+        facts.rollback(three, incident_id=INCIDENT, reason="it answers wrongly")
+        assert run.go(three) == "ROLLED_BACK" and production(run) == [(one, 100)]
 
 
 @W.needs_build
@@ -97,7 +110,8 @@ def test_a_release_that_fails_its_staging_checks_or_its_canary_health_goes_back(
     one, bad = run.merged("1"), None
     assert run.go(one) == "DEPLOYED"
     bad = run.merged("broken")
-    assert run.go(bad) == "ROLLED_BACK" and production(run) == [(one, 100)] and run.target.running("STAGING") == ()
+    assert run.go(bad) == "ROLLED_BACK" and production(run) == [(one, 100)]
+    assert [r.release_id for r in run.target.running("STAGING")] == [one]                 # staging holds what serves again
     assert run.intents(bad) == [("DEPLOY_STAGING", "CONFIRMED"), ("ROLLBACK", "CONFIRMED")]
     three = run.merged("3")
     until(run, three, "CANARY")
@@ -128,7 +142,7 @@ def test_a_lost_answer_is_settled_by_looking_and_a_new_finding_ends_the_release(
         m = manifest_record(ReadView(u), rid)
 
     def rescan(project, digest):
-        finding = {"id": "CVE-2026-1", "severity": [{"method": "nvd", "score": "HIGH"}]}
+        finding = {"id": "CVE-2026-1", "package": "greeting", "version": "1", "severity": "HIGH", "fixed_in": ""}
         predicate = {"scanner": {"db": {"version": stamp(start + timedelta(hours=12))[:19] + "Z"}, "result": {"findings": [finding]}},
                      "metadata": {"scanFinishedOn": stamp(start + timedelta(hours=13))[:19] + "Z"}}
         envelope = signer.sign(BUILD_IDENTITY, statement(m["name"], digest, VULNERABILITIES, predicate), IN_TOTO_PAYLOAD_TYPE)

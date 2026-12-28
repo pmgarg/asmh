@@ -17,7 +17,8 @@ from asmh.core.api import Command, Conflict, NotFound, PreconditionFailed, ReadV
 from asmh.release import health
 from asmh.release.build import REPORT, newest_report
 from asmh.release.deploy_verifier import CHECKS, REPORT_AGE, level5_records
-from asmh.release.guards import INTENTS, confirmed_intent
+from asmh.release.deployments import record_deployments
+from asmh.release.guards import confirmed_intent, intents_of
 from asmh.release.model import CONTROLLER, MANIFEST, PRODUCTION, STAGING, Composition, manifest_digest, manifest_of, manifest_record
 
 RESCAN_AFTER = REPORT_AGE / 2
@@ -38,8 +39,7 @@ class ReleasePipeline:
     """`build`: asmh.release.build.BuildService. `runtime_manifest(composition)`: (version, content) of the registered manifest of its source.
     `verifier`, `watch`, `staging`: DeploymentVerifier, HealthWatch, StagingChecks. `validate_staging(release id)`: has the STAGING product
     validation session run on the release file. `evaluate_gates(release id)`: evaluates and records the gates now. `evidence`, `current`: as in
-    `release_guards`. `rollback_decision(release id)`: writes on the release what a rollback restores (its `rollback_to`), the release
-    machine's own rule."""
+    `release_guards`."""
 
     def __init__(self, engine: Any, *, build: Any, runtime_manifest: Callable[[Composition], tuple[int, Mapping[str, Any]]], verifier: Any,
                  watch: health.HealthWatch, staging: Any, validate_staging: Callable[[str], None], evidence: Callable[[str], Any],
@@ -73,6 +73,13 @@ class ReleasePipeline:
         return rid
 
     def step(self, release_id: str) -> str:
+        """`_step`, and the deployment records follow what is so now (also what an earlier, broken off step left behind)."""
+        record_deployments(self.engine, release_id, self.clock())
+        state = self._step(release_id)
+        record_deployments(self.engine, release_id, self.clock())
+        return state
+
+    def _step(self, release_id: str) -> str:
         """The next step the records allow now; the release's state afterwards. A step that waits (a person, an intent, an observation
         window) changes nothing and `waiting` says for what."""
         self._why.pop(release_id, None)
@@ -205,20 +212,18 @@ class ReleasePipeline:
         return self.clock() - datetime.fromisoformat(st["predicate"]["metadata"]["scanFinishedOn"].replace("Z", "+00:00"))
 
     # ------------------------------------------------------------------------------------------------ records
-    def _intents(self, release_id: str, kind: str) -> list[Any]:
-        with self.engine.store.read() as u:
-            return [p for p in ReadView(u).projections(INTENTS)
-                    if p.data.get("kind") == kind and (p.data.get("params") or {}).get("release_id") == release_id]
-
     def _confirmed(self, release_id: str, kind: str) -> str | None:
         with self.engine.store.read() as u:
             return confirmed_intent(ReadView(u), release_id, kind)
 
     def _ended(self, release_id: str, kind: str) -> str | None:
-        """intent.mismatch or intent.aborted, when the newest intent of this kind came to nothing."""
-        mine = self._intents(release_id, kind)
-        last = max(mine, key=lambda p: (p.data["params"].get("authorisation") or 0, p.entity_id), default=None)
-        return None if last is None or last.state not in ("MISMATCH", "ABORTED") else f"intent.{last.state.lower()}"
+        """intent.mismatch or intent.aborted, when the intent of this kind came to nothing."""
+        with self.engine.store.read() as u:
+            view = ReadView(u)
+            mine = intents_of(view, release_id, kind)
+            if not mine or confirmed_intent(view, release_id, kind) or any(p.state not in ("MISMATCH", "ABORTED", "RECONCILED") for p in mine):
+                return None
+        return "intent.aborted" if all(p.state == "ABORTED" for p in mine) else "intent.mismatch"
 
     def _release(self, release_id: str, *, missing: bool = False) -> Any:
         with self.engine.store.read() as u:

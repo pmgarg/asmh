@@ -13,10 +13,22 @@ DEPLOYED_BY = {"CANARY": "DEPLOY_CANARY", "PROMOTING": "DEPLOY_FULL", "DEPLOYED"
 
 
 def confirmed_intent(view: Any, release_id: str, kind: str) -> str | None:
-    """The intent of this kind whose effect for this release was confirmed last."""
-    mine = [p for p in view.projections(INTENTS) if p.data.get("kind") == kind and p.state == "CONFIRMED"
-            and (p.data.get("params") or {}).get("release_id") == release_id]
-    return max(mine, key=lambda p: ((p.data["params"].get("authorisation") or 0), p.entity_id)).entity_id if mine else None
+    """The intent of this kind whose effect is established for the release's authorisation of now: confirmed by the executor or the
+    reconciler, or reconciled by a person who saw it present (K2 I02, I04, I07)."""
+    return next((p.entity_id for p in intents_of(view, release_id, kind) if established(p)), None)
+
+
+def established(intent: Any) -> bool:
+    """The effect of this intent is there: the executor or the reconciler saw it, or a person did."""
+    return intent.state == "CONFIRMED" or intent.state == "RECONCILED" and (intent.data.get("resolution") or {}).get("observed") == "PRESENT"
+
+
+def intents_of(view: Any, release_id: str, kind: str) -> list[Any]:
+    """The release's intents of this kind under its authorisation of now (`authorisation`, counted by the release machine at L03)."""
+    rel = view.projection("release", release_id)
+    now = None if rel is None else rel.data.get("authorisation")
+    return [p for p in view.projections(INTENTS) if p.data.get("kind") == kind and p.data.get("origin") == f"release:{release_id}"
+            and now is not None and (p.data.get("params") or {}).get("authorisation") == now]
 
 
 def deployed_to_staging(engine: Any) -> Callable[[str], bool]:
@@ -69,4 +81,4 @@ def release_guards(*, verifier: DeploymentVerifier, evidence_of: Callable[[str],
             "health_ok": closed(healthy)}
 
 
-__all__ = ["confirmed_intent", "deployed_to_staging", "release_guards"]
+__all__ = ["confirmed_intent", "deployed_to_staging", "established", "intents_of", "release_guards"]
