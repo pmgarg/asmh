@@ -13,6 +13,7 @@ from asmh.ops import api as ops
 from asmh.ops.maintenance import ITEM, Maintenance
 from asmh.ops.resilience import BUDGET_RISK, Resilience
 from asmh.policy.approvals import ApprovalGuards, ApprovalService, Directory, dispatch_by_machine, make_effects
+from asmh.sched.composition import project_binds
 from asmh.sched.waits import WAIT_SUBJECT, WaitBounds, wait_binds
 from tests.dev.k5_fixtures import k5_entity, k5_project
 from tests.dev.test_integration_flow import Clock
@@ -80,7 +81,7 @@ class Evidence:
 class World:
     def __init__(self, store=None, *, phase=6, risk="LOW", policy=ops.OpsPolicy(), **project):
         self.store, self.clock = store or InMemoryStateStore(), Clock()
-        binds = {WAIT_SUBJECT: wait_binds, "release": lambda view, rid: {"artifact_digests": [record_digest([rid])]}}
+        binds = {"project": project_binds, WAIT_SUBJECT: wait_binds, "release": lambda view, rid: {"artifact_digests": [record_digest([rid])]}}
         binds.update({BUDGET_RISK: Resilience.risk_binds, ITEM: Maintenance.risk_binds})
         g = ApprovalGuards(Directory({"olivia": {"kind": "human", "roles": ["owner"]}}), binds, clock=self.clock.dt)
         guards = {p: (lambda ctx: True) for p in PREDICATES}

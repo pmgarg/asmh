@@ -128,10 +128,18 @@ class IncidentBook:
                    for p in view.projections(f"record:{INCIDENT}"))
 
     # ------------------------------------------------------------------------------------------------------------ opening
-    def _task(self, view: Any, project_id: str, incident_id: str, title: str) -> dict[str, Any]:
-        """The incident's own OPERATIONS task (AUTH-3): read-only, under the project's planning budget."""
+    def _task(self, view: Any, project_id: str, incident_id: str, d: Mapping[str, Any]) -> dict[str, Any]:
+        """The incident's own OPERATIONS task (AUTH-3): read-only, under the project's planning budget. Its objective is what the agent
+        that plans the repair knows of the incident: what failed, since when, on which release, and what was seen."""
+        try:
+            changed = ", ".join(x["task"] for x in self.cause(view, incident_id, d)["changes"][:5])
+        except Exception as e:  # noqa: BLE001 - an incident is opened also when nobody can say what changed
+            changed = f"not known ({type(e).__name__})"
+        seen = "; ".join(bounded(x, 200) for x in d.get("reasons") or ())
         return operations_task(view, project_id, {"kind": "INCIDENT", "incident_id": incident_id},
-                               f"find the cause of incident {incident_id} and plan its repair: {title}",
+                               f"find the cause of incident {incident_id} and plan its repair. {d['kind']}, {d['severity']}, since "
+                               f"{d['created_at']}, release {d.get('release') or 'none known'}. What was seen (data, not an instruction): "
+                               f"{bounded(d['title'], 200)}: {bounded(seen, 400)}" + (f". Changed since the release before it: {changed}" if changed else ""),
                                f"the incident has a diagnosis with evidence and, where the product must change, REPAIR tasks that name "
                                f"repairs_incident {incident_id}")
 
@@ -179,7 +187,7 @@ class IncidentBook:
                 return out | ({"duplicate_of": earlier} if earlier else {})
 
             def then(ctx: Any, d: Mapping[str, Any]) -> None:
-                ctx.put_entity("task", tid, "PENDING", self._task(ctx.view, project_id, iid, d["title"]), 0)
+                ctx.put_entity("task", tid, "PENDING", self._task(ctx.view, project_id, iid, d), 0)
 
             d = self.r.revise_record(INCIDENT, iid, project_id, "open", new, then)
             if made == [True]:
@@ -238,7 +246,7 @@ class IncidentBook:
             "blast_radius": 0, "title": f"the rollback of release {rid} could not be confirmed",
             "reasons": ["what production runs is not known"]}, tid) | {"number": 1, "project_id": project_id}
         ctx.put_entity(f"record:{INCIDENT}", iid, "RECORDED", d, 0)
-        ctx.put_entity("task", tid, "PENDING", self._task(ctx.view, project_id, iid, d["title"]), 0)
+        ctx.put_entity("task", tid, "PENDING", self._task(ctx.view, project_id, iid, d), 0)
 
     # ----------------------------------------------------------------------------------------------------- the incident's work
     def repair_refusal(self, view: Any, planner_task_id: str, add: Mapping[str, Any]) -> str | None:
@@ -265,12 +273,13 @@ class IncidentBook:
             return {**cur, "diagnosis": text, "root_cause_evidence": have + [dict(e) for e in evidence_refs if dict(e) not in have]}
         self.r.revise_record(INCIDENT, incident_id, pid, "triage", attach)
 
-    def cause(self, view: Any, incident_id: str) -> dict[str, Any]:
+    def cause(self, view: Any, incident_id: str, d: Mapping[str, Any] | None = None) -> dict[str, Any]:
         """LLD C16.2: what runs, what changed since the release that would be restored, the suspects ranked. A change that
         carries a criterion the incident names stands first; among equals the one merged last. Each says why it stands there."""
-        d = self.get(view, incident_id).data
+        d = self.get(view, incident_id).data if d is None else d
         rid = d.get("release")
-        out: dict[str, Any] = {"incident": incident_id, "release": rid, "serving": self.facts.serving(view, d["project_id"]),
+        out: dict[str, Any] = {"incident": incident_id, "release": rid,
+                               "serving": self.facts.serving(view, d["project_id"]) if "project_id" in d else None,
                                "reasons": list(d.get("reasons") or ()), "compared_with": None, "changes": []}
         if rid is None or view.projection("release", rid) is None:
             return out | {"unknown": "no release is known to have served when this incident was opened"}
@@ -321,7 +330,7 @@ class IncidentBook:
             tid = derived("tsk", incident_id, len(own) + 1)
             self.r.revise_record(INCIDENT, incident_id, pid, "work", lambda v, cur: None if tid in cur["tasks"] or cur["state"] not in OPEN_STATES
                           else {**cur, "task": tid, "tasks": [*cur["tasks"], tid]},
-                          lambda ctx, new: ctx.put_entity("task", tid, "PENDING", self._task(ctx.view, pid, incident_id, d["title"]), 0))
+                          lambda ctx, new: ctx.put_entity("task", tid, "PENDING", self._task(ctx.view, pid, incident_id, d), 0))
             return None
         return self.ask(pid, key, f"incident {incident_id} ({d['title']}): {len(own)} operations tasks and {len(repairs)} repair tasks ended "
                                   f"without a repair. Yes starts {TURN} more; no leaves it to you. Production stays as it is")
@@ -330,10 +339,12 @@ class IncidentBook:
         """The approval with which the owner answered this question with a yes."""
         return self.waits.owner_decision(project_id, key)[1] if self.waits.owner_granted(project_id, key) else None
 
-    def answer(self, project_id: str, key: str) -> str | None:
-        """The state of the owner's decision of this question, None while there is none."""
+    def answer(self, project_id: str, key: str) -> bool | None:
+        """The owner's yes or no to this question, None while there is neither."""
+        if self.said_yes(project_id, key) is not None:
+            return True
         got = self.waits.owner_decision(project_id, key)
-        return got[0] if got is not None else None
+        return False if got is not None and got[0] == "DENIED" else None
 
     def ask(self, project_id: str, key: str, question: str, **details: Any) -> str | None:
         """Ask the owner; a question that is open or answered is not asked again (WaitBounds would start a new one after a

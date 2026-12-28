@@ -43,9 +43,9 @@ def severity_of(text: Any) -> str:
 
 class Maintenance:
     def __init__(self, records: Records, facts: ReleaseFacts, clock: Any, policy: OpsPolicy, resilience: Resilience, approvals: Any,
-                 ask: Callable[..., str | None], answer: Callable[[str, str], str | None], withdraw: Callable[[str, str], Any],
+                 ask: Callable[..., str | None], answer: Callable[[str, str], bool | None], withdraw: Callable[[str, str], Any],
                  open_incidents: Callable[[Any, str], list[Any]]):
-        """`ask`, `answer`: one durable question to the owner, and GRANTED, DENIED or None. `withdraw`: the
+        """`ask`, `answer`: one durable question to the owner, and their yes, no or None. `withdraw`: the
         question is about nothing any more."""
         self.r, self.facts, self.clock, self.policy, self.resilience, self.approvals = records, facts, clock, policy, resilience, approvals
         self.ask, self.answer, self.withdraw, self.open_incidents = ask, answer, withdraw, open_incidents
@@ -279,7 +279,7 @@ class Maintenance:
             return None
         title = f"{rec['kind']} {rec['source']} in {', '.join(rec['affected_components'][:5])}, due by {rec['due_by']}"
         key = f"maintenance-stuck:{iid}:{len(own) // TURN}"
-        if own and len(own) % TURN == 0 and self.answer(project_id, key) != "GRANTED":
+        if own and len(own) % TURN == 0 and self.answer(project_id, key) is not True:
             return self.ask(project_id, key, f"maintenance item {iid} ({title}): {len(own)} operations tasks ended without a repair. Yes starts "
                                              f"{TURN} more; no leaves it to you")
         tid = derived("tsk", iid, len(own) + 1)
@@ -312,7 +312,7 @@ class Maintenance:
             return None
         rec, key = d["record"], f"vulnerability-notice:{iid}:{record_digest(served)}"
         fix = f"it is repaired in the release after {served[-1]}" if rec["state"] == "DONE" else f"a repair is due by {rec['due_by']}"
-        answer = {"GRANTED": "SENT", "DENIED": "NOT_SENT"}.get(str(self.answer(project_id, key)), "TO_SEND")
+        answer = {True: "SENT", False: "NOT_SENT"}.get(self.answer(project_id, key), "TO_SEND")
         for rid in served:
             self.r.revise_record(NOTICE, derived("art", iid, NOTICE, rid), project_id, "notice", lambda v, cur: {
                 "data_class": CLASS, "at": iso(self.clock.dt()), "text": f"Release {rid} is affected by {rec['source']} ({rec['severity']}) in "

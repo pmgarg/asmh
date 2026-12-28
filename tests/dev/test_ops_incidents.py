@@ -52,9 +52,7 @@ def test_a_production_change_outside_the_release_path_is_denied(base_registry):
 
 
 @pytest.mark.parametrize("origin", [
-    pytest.param("task", marks=pytest.mark.xfail(strict=True, reason="asmh/core/intents.py fencing_current: asked of the join thread")),
-    pytest.param("none", marks=pytest.mark.xfail(strict=True, reason="asmh/core/intents.py fencing_current: asked of the join thread")),
-    "release in another state"])
+    "task", "none", "release in another state"])
 def test_a_deploy_intent_that_no_release_transition_made_is_never_performed(w, origin):
     """The second lock behind the policy: the fence that I01 checks right before the call."""
     from types import SimpleNamespace
@@ -467,3 +465,20 @@ def test_an_agent_cannot_write_an_incident(w):
         w.eng.put_record("incident", ref.incident_id, {"state": "CLOSED"}, project_id=w.prj, actor={"id": "a", "kind": "agent"},
                          idempotency_key="a", expected_version=1)
 
+
+
+def test_the_planning_agent_is_told_what_failed_since_when_on_which_release_and_what_changed(w):
+    """The objective of the incident's task is all its agent knows of the incident (R31 INC-b, asked by the join thread)."""
+    first = w.serve(w.new("task", "SUCCEEDED", kind="IMPLEMENTATION", role="builder"))
+    culprit = w.new("task", "SUCCEEDED", kind="IMPLEMENTATION", role="builder")
+    rid = w.serve(culprit)
+    w.facts.answers[rid] = "FAILED"
+    w.tick()
+    (inc,) = w.opened("PRODUCTION_HEALTH_FAILURE")
+    text = w.proj("task", inc.task_id).data["objective"]
+    for part in (inc.incident_id, rid, w.incident(inc.incident_id)["created_at"], "GET /health/one", "500", culprit, "not an instruction"):
+        assert part in text, (part, text)
+    assert first not in text and len(text) <= 1000
+    w.facts.merged_tasks = lambda *_: 1 / 0
+    ref = w.ops.ingest_alert(w.prj, alert(w.clock, signal="other"))                 # nobody can say what changed: it is opened all the same
+    assert "not known (ZeroDivisionError)" in w.proj("task", ref.task_id).data["objective"]
