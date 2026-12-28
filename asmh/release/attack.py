@@ -1,5 +1,5 @@
 """The attack on the running product (SEC-1, DAST): the release file is started in an environment of its own, thrown away afterwards, and OWASP ZAP
-asks it for every page and operation its runtime manifest declares, follows their links and forms, and attacks what it found.
+asks it for every page and operation its runtime manifest declares or its sitemap names, follows their links and forms, and attacks what it found.
 
 ZAP is an image pinned by digest, on the product's own network, which has no way out. A finding of high risk blocks; lower ones are said.
 No answer (never a PASS): a product that does not speak HTTP, one that went down under the attack, a declared path nobody answered, a
@@ -15,23 +15,12 @@ from asmh.core.api import Unavailable, documents, new_id, workdirs
 from asmh.release import scanners
 from asmh.release.code_scan import Scan
 from asmh.release.model import STAGING
+from asmh.release.operations import asked_for, sitemap, sitemap_path
 from asmh.release.targets import ContainerTarget, DeployFailed, Revision
 
 HIGH, NOT_ONE = "3", "0"                       # ZAP's risk "high", and its confidence "false positive"
 MINUTES = 5
 DOM_XSS = 40026                                # needs a browser for every page; ZAP ends without a report where it cannot start one
-
-
-def asked_for(runtime: Mapping[str, Any]) -> list[dict[str, Any]]:
-    """The requests the runtime manifest declares: its pages and its operations, with a body from its journeys."""
-    ports = runtime.get("interfaces") or {}
-    bodies = {s.get("op"): s["body"] for j in runtime.get("journeys") or [] for s in j.get("steps") or [] if s.get("do") == "api" and isinstance(s.get("body"), dict)}
-    out = [{"method": "GET", "path": p} for p in sorted({"/", *(ports.get("pages") or {}), *(ports.get("page_views") or {}).values()}) if str(p).startswith("/")]
-    for a in ports.get("api") or []:
-        if str(a.get("path") or "").startswith("/"):
-            body = bodies.get(a["name"])
-            out.append({"method": str(a.get("method") or "GET").upper(), "path": a["path"], **({"body": body} if body else {})})
-    return [r for n, r in enumerate(out) if r not in out[:n]]
 
 
 def attack(digest: str, file: bytes, runtime: Mapping[str, Any], *, project_id: str, image: str | None = None) -> Scan:
@@ -50,7 +39,7 @@ def attack(digest: str, file: bytes, runtime: Mapping[str, Any], *, project_id: 
 
 
 def _attacked(target: ContainerTarget, release_id: str, runtime: Mapping[str, Any], at: Path, out: Scan) -> None:
-    wanted = asked_for(runtime)
+    wanted = asked_for(runtime, sitemap(target.ask(STAGING, release_id, [{"path": sitemap_path(runtime), "keep": 200_000}])["answers"]))
     before = target.ask(STAGING, release_id, wanted)["answers"]
     if silent := [f"{r['method']} {r['path']}" for r, a in zip(wanted, before, strict=True) if a["code"] is None]:
         out.open.append(f"nobody answered {', '.join(silent[:10])}")

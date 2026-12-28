@@ -150,4 +150,9 @@ def test_every_declared_page_and_operation_is_asked_for():
     assert A.asked_for({"interfaces": ports, "journeys": journeys}) == [
         {"method": "GET", "path": "/"}, {"method": "GET", "path": "/about"}, {"method": "GET", "path": "/sales"},
         {"method": "POST", "path": "/api/sales", "body": {"amount": 7}}, {"method": "GET", "path": "/api/sales"}]
+    bound = {"interfaces": {"api": [{"name": "get", "kind": "get", "http": {"method": "GET", "path": "/n/{id}"}}, {"name": "add", "kind": "create"}]}}
+    served = {"pages": ["/more", {"no": "page"}], "api": [{"name": "add", "http": {"method": "POST", "path": "/n"}}, {"name": "get", "path": "/other"}, 3]}
+    assert A.asked_for(bound, served) == [{"method": "GET", "path": "/"}, {"method": "GET", "path": "/more"}, {"method": "GET", "path": "/n/1"},
+                                          {"method": "POST", "path": "/n"}]
+    assert A.asked_for(bound, {"pages": 4, "api": {"a": 1}}) == [{"method": "GET", "path": "/"}, {"method": "GET", "path": "/n/1"}]
     assert json.loads(json.dumps(A._plan("http://h:1", [{"method": "GET", "path": "/a b"}])))["jobs"][0]["requests"][0]["url"] == "http://h:1/a%20b"

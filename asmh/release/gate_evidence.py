@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
 from asmh.core.api import AsmhError, PolicyDenied, ReadView, ValidationError, bytes_digest, canonical_json, new_id, record_digest, thaw, workdirs
-from asmh.release import attack, build, bundle, code_scan, deploy_verifier, licensing, router, scanners, targets, trust
+from asmh.release import attack, build, bundle, code_scan, deploy_verifier, licensing, operations, router, scanners, targets, trust
 from asmh.release.deploy_verifier import DATA_CHECKS, LEVEL5_CHECKS, LEVEL5_SUITE, signed_checks
 from asmh.release.model import STAGING, manifest_record, tree_digest
 
@@ -37,7 +37,7 @@ RESTS_ON = {"OPS-1": LEVEL5_CHECKS[:1], "OPS-2": LEVEL5_CHECKS[1:], "DAT-1": DAT
 def gate_suites() -> dict[str, str]:
     """{suite id: digest} of these judgements as this code makes them, for the versions in force (CurrentVersions.suites)."""
     code = record_digest({Path(str(m)).name: bytes_digest(Path(str(m)).read_bytes()) for m in (
-        m.__file__ for m in (attack, bundle, code_scan, deploy_verifier, licensing, router, scanners, targets, trust))} | {
+        m.__file__ for m in (attack, bundle, code_scan, deploy_verifier, licensing, operations, router, scanners, targets, trust))} | {
             "judge": bytes_digest(Path(__file__).read_bytes())})
     return {SUITE + i: record_digest({"item": i, "code": code}) for i in GATE}
 
