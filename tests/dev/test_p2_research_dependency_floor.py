@@ -44,6 +44,7 @@ def test_the_engine_passes_the_trusted_profile_and_never_the_parameters_alone(ba
     """The shipped bundle would allow this pinned package: only the floor stands before it."""
     engine = PolicyEngine(base_registry, InMemoryStateStore())
     assert engine.recheck(ask(OPEN), confinement=EXPERIMENT)["decision"] == "ALLOW"
-    assert engine.recheck(ask(OPEN))["decision"] == "DENY"
+    assert engine.recheck(ask(OPEN))["decision"] == "DENY", "defect: NEGATIVE the parameters alone opened the rule"
     d = engine.decide(ask(OPEN))
-    assert d["decision"] == "DENY" and "task_kind_forbids:RESEARCH:dep.add" in d["reasons"]
+    assert d["decision"] == "DENY", "defect: NEGATIVE the parameters alone opened the rule"
+    assert "task_kind_forbids:RESEARCH:dep.add" in d["reasons"]
