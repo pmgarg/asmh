@@ -3,6 +3,7 @@ the control plane (asmh/sched/phase2_trace.py) and the verification controller's
 on the requirements, the design, the tree and the runs that it holds itself."""
 from __future__ import annotations
 
+import json
 from typing import Any, Iterable, Mapping, Sequence
 
 from asmh.core.api import record_digest
@@ -166,8 +167,21 @@ def trace_items(report: Mapping[str, Any], compilation: Mapping[str, Any], links
             "REQ-2": {"scope": "GATE_ITEM", "gate_item": {"gate": "REQUIREMENTS", "item": "REQ-2"}, **whole},
             "ARC-2": {"scope": "GATE_ITEM", "gate_item": {"gate": "ARCHITECTURE", "item": "ARC-2"}, "outcome": outcome,
                       "details": f"interfaces {scope}: contradicted {clash}, not implemented {report['unimplemented_interfaces']}, "
-                                 f"no symbol with a comparable signature {lacking}"}}
+                                 f"{UNMATCHED}{json.dumps(lacking)}"}}
+
+
+UNMATCHED = "no symbol with a comparable signature "
+
+
+def unmatched_of(details: str) -> list[str] | None:
+    """The interfaces that a signed ARC-2 answer of :func:`trace_items` names as not comparable; None: it does not say."""
+    _, found, names = str(details).rpartition(UNMATCHED)
+    try:
+        got = json.loads(names) if found else None
+    except ValueError:
+        return None
+    return got if isinstance(got, list) and all(isinstance(x, str) for x in got) else None
 
 
 __all__ = ["PROTECTED_PATHS", "behaviour_kinds", "changed_regions", "executed_links", "executed_symbols", "interface_facts", "interface_version", "observations", "requirement_facts",
-           "stated_behaviour", "trace_items", "trace_suite", "tree_symbols"]
+           "stated_behaviour", "trace_items", "trace_suite", "tree_symbols", "unmatched_of"]

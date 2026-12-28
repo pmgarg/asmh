@@ -98,7 +98,13 @@ def design(p: Any, t: Any) -> list:
     the size of a module), submitted and accepted through the design controller."""
     decide(p, [{"kind": "LAYERING", "ref": "json:" + json.dumps(LAYERS)},
                {"kind": "FITNESS_FUNCTION", "ref": "json:" + json.dumps({"metric": "max module lines", "max": 400})}])
-    return IF._trial_design(p, t)
+    out = IF._trial_design(p, t)
+    for i in out[0][2]["compilation"]["interfaces"]:             # what the interfaces state about errors is what the criteria name (CR-0111)
+        if i["id"] == "IF-ADD":
+            i["semantics"]["errors"] = [{"code": "400", "condition": "a or b is no number"}]
+        if i["kind"] == "CLI_COMMAND":
+            i["signature"]["exit_codes"] = [0]
+    return out
 
 
 def decide(p: Any, checks: list[dict]) -> str:
