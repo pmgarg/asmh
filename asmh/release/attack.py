@@ -3,7 +3,7 @@ asks it for every page and operation its runtime manifest declares or its sitema
 
 ZAP is an image pinned by digest, on the product's own network, which has no way out. A finding of high risk blocks; lower ones are said.
 No answer (never a PASS): a product that does not speak HTTP, one that went down under the attack, a declared path nobody answered, a
-report that is not there. What it does not see: pages behind a sign-in, and faults that only a script inside a browser shows."""
+report that is not there. What it does not see: what lies behind a sign-in (the record names each such address), and faults that only a script inside a browser shows."""
 from __future__ import annotations
 
 import json
@@ -49,6 +49,8 @@ def _attacked(target: ContainerTarget, release_id: str, runtime: Mapping[str, An
     before = target.ask(STAGING, release_id, wanted)["answers"]
     if silent := [f"{r['method']} {r['path']}" for r, a in zip(wanted, before, strict=True) if a["code"] is None]:
         out.open.append(f"nobody answered {', '.join(silent[:10])}")
+    if doors := [f"{r['method']} {r['path']}" for r, a in zip(wanted, before, strict=True) if a["code"] in (401, 403)]:
+        out.noted.append(f"attack: NOT attacked behind the sign-in: {', '.join(doors[:20])}{f' and {len(doors) - 20} more' if len(doors) > 20 else ''}")
     at.mkdir()
     at.chmod(0o777)                                             # the image's own user writes the report
     host = target.host(STAGING, release_id)

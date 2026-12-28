@@ -7,6 +7,7 @@ import os
 import shutil
 import tarfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -159,6 +160,22 @@ def test_a_finding_of_high_risk_blocks_whatever_its_confidence_and_an_unknown_ri
     A.judged([{"alert": n, "riskcode": r, "confidence": c, "instances": [{"uri": "http://p/x"}]} for n, r, c in
               (("a", "3", "0"), ("b", "3", "2"), ("c", "2", "3"), ("d", "4", "3"), ("e", None, "3"))], "http://p", s)
     assert ([f[8] for f in s.findings], [f[8] for f in s.noted], [f[8] for f in s.open]) == (["a", "b"], ["c"], ["d", "e"])
+
+
+def test_an_address_behind_a_sign_in_is_named_as_not_attacked(tmp_path):
+    """SEC-1: the tool does not sign in, so the signed record says which declared addresses it only knocked at; the others are not named."""
+    class Target:
+        def ask(self, stage, release_id, wanted):
+            return {"answers": [{"code": {"/sales": 401, "/admin": 403}.get(w["path"], 200), "text": ""} for w in wanted]}
+
+        def beside(self, stage, image, argv, *, work, to, timeout):
+            (work / "report.json").write_text(json.dumps({"site": [{"@name": "http://p", "alerts": []}]}))
+            return SimpleNamespace(returncode=0, stdout=b"")
+        host, restarts = (lambda self, *a: "http://p"), (lambda self, *a: 0)
+    s = code_scan.Scan()
+    ports = {"pages": {"/": [], "/sales": []}, "api": [{"name": "admin", "method": "POST", "path": "/admin"}], "cli": [], "devices": []}
+    A._attacked(Target(), "rel_1", {"interfaces": ports, "journeys": []}, tmp_path / "zap", s)
+    assert (s.findings, s.open, s.noted) == ([], [], ["attack: NOT attacked behind the sign-in: GET /sales, POST /admin"])
 
 
 def test_every_declared_page_and_operation_is_asked_for():

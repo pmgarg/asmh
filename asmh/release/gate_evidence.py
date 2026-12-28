@@ -126,7 +126,7 @@ class ReleaseJudge:
             wrong = isinstance(e, ValidationError)
             said = (("FAIL" if wrong else "UNVERIFIABLE"), f"{'' if wrong else LATER}{type(e).__name__}: {e.detail}")
             return [self._signed(manifest, i, *said, inputs) for i in items]
-        both = code_scan.Scan([*found.findings, *hit.findings], [], [*found.open, *hit.open], [*found.noted, *hit.noted], {**found.tools, **hit.tools})
+        both = code_scan.Scan([*found.findings, *hit.findings], [], [*found.open, *hit.open], [*hit.noted, *found.noted], {**found.tools, **hit.tools})
         return [self._signed(manifest, "SEC-1", *self._answered(both.findings, both), inputs), self._signed(manifest, "QLT-2", *quality, inputs)]
 
     @staticmethod
