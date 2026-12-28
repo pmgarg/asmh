@@ -11,10 +11,10 @@ PHASE5 = ["asmh.sched.parallel.workers", "asmh.sched.parallel.integration", "asm
           "asmh.sched.nversion", "asmh.router.escalation", "asmh.research.deep.plan", "asmh.research.deep.frontier",
           "asmh.research.deep.rubrics", "asmh.research.deep.claims", "asmh.research.deep.discovery",
           "asmh.research.deep.adr",
-          "asmh.context.optional_strategies", "asmh.evals.research_slice"]
+          "asmh.context.optional_strategies"]
 # built, no skeleton any more: S5.3.5 (test_scientific_numeric.py), S5.4.2 (test_paper_contract.py), S5.2.3 and S5.3.4 (test_paper_repair.py),
-# S5.2.4 (test_scientific_replay.py)
-BUILT = {"S5.3.5", "S5.4.2", "S5.2.3", "S5.2.4", "S5.3.4"}
+# S5.2.4 (test_scientific_replay.py), S5.4.5 and S5.4.6 (test_research_slice.py)
+BUILT = {"S5.3.5", "S5.4.2", "S5.2.3", "S5.2.4", "S5.3.4", "S5.4.5", "S5.4.6"}
 PACKAGES = ["asmh.sched.parallel", "asmh.research.deep"]
 HELPERS = [f"asmh.{p}._skeleton" for p in ("sched", "router", "research", "context", "verify", "evals")]
 
@@ -38,7 +38,7 @@ def test_phase5_is_not_enabled():
 
 
 def test_phase5_story_coverage():
-    """Every phase 5 backlog story has a skeleton module or is evaluation-only (S5.4.5/S5.4.6 in research_slice)."""
+    """Every phase 5 backlog story has a skeleton module or is built."""
     import importlib
     stories = {s for m in PHASE5 for s in importlib.import_module(m).STORIES}
     expected = {"S5.1.1", "S5.1.2", "S5.1.3", "S5.1.4", "S5.1.5", "S5.2.1", "S5.2.2", "S5.2.3", "S5.2.4", "S5.3.1",
