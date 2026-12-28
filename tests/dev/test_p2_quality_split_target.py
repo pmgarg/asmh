@@ -202,9 +202,11 @@ def test_the_release_scope_fails_on_a_missed_target_and_sends_it_to_repair(split
 
 @needs_grader
 def test_source_in_another_language_is_counted_or_leaves_the_target_and_the_rule_without_a_pass(flow):  # noqa: F811
-    """D5 on the plane: a Python service with a long JavaScript file in the layer an accepted ADR rules on."""
+    """D5 on the plane: a Python service with a long JavaScript file in the layer an accepted ADR rules on, which loads a file of another part
+    (CR-0078: a script that loads nothing may stand there)."""
     f = flow(nfrs=[("maintainability", "max module lines <= 100 count"), ("maintainability", "import cycles <= 0 count"),
-                   ("maintainability", "python import cycles <= 0 count")], extra={"calc/app.js": "let x = 1;\n" * 500})
+                   ("maintainability", "python import cycles <= 0 count")], extra={
+                       "calc/app.js": "import '../service/a.js';\n" + "let x = 1;\n" * 499})
     f.adr([{"kind": "LAYERING", "ref": LB.LAYERS},
            {"kind": "FITNESS_FUNCTION", "ref": 'json:{"metric": "max function lines", "max": 50}'}])
     assert f.verify()[0]["action"] == "T12"
@@ -362,10 +364,11 @@ def test_a_layering_rule_never_passes_over_a_language_it_does_not_read(extra, ve
 
 
 def test_forbidden_and_independent_rules_read_the_same_and_imports_from_a_source_folder_are_seen():
-    js = {**OK, "core/b.js": "x\n"}
+    js, still = {**OK, "core/b.js": "import '../service/a'\n"}, {**OK, "core/b.js": "let x = 1\n", "web/c.py": "y = 1\n"}
     base = {"layers": [{"name": "service", "modules": ["service"]}]}
     for rule in ({"forbidden": [{"from": "core", "to": "service"}]}, {"independent": [["core", "web"]]}):
         assert check_layering({**base, **rule}, js)["verdict"] == "UNVERIFIABLE"
+        assert check_layering({**base, **rule}, still)["verdict"] == "PASS"                # CR-0078: this script loads nothing
     src = {f"src/{k}": v for k, v in {**OK, "core/b.py": "import service.a\n"}.items()}
     rule = {"layers": [{"name": x, "modules": [f"src.{x}"]} for x in ("service", "core")]}
     assert check_layering(rule, src)["verdict"] == "FAIL" and check_layering({**RULE, "root": "src/"}, src)["verdict"] == "FAIL"
