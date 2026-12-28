@@ -87,7 +87,8 @@ class Run:
                                              evidence=lambda pid: self.evidence, current=self.current, clock=lambda: self.now())
         cp = SimpleNamespace(_gates={W.PROJECT: SimpleNamespace(
             catalogue=SimpleNamespace(gates={g: {"stage": "PRE_STAGING" if where == "STAGING" else where} for g, where in V.STAGE_OF_GATE.items()}),
-            evaluate=self._gate)}, _approval_ok=self._approved, policy_engine=None, operations=self.operations, _integration={},
+            evaluate=self._gate)}, _approval_ok=self._approved, approval_guards=SimpleNamespace(grant_of=self._grant),
+            policy_engine=SimpleNamespace(registry=SimpleNamespace(active=lambda: (SimpleNamespace(ref=lambda: BUNDLE), None))), operations=self.operations, _integration={},
             _project_decision_part=lambda view, project_id: None, directory=None)
         self.machine = ReleaseMachine(cp)
         self.machine.tree = SimpleNamespace(problems=lambda view, rid, stage, tree_only=False: list(self.tree_problems))
@@ -200,9 +201,11 @@ class Run:
         with self.store.read() as u:
             return self._gates(ReadView(u), rid)[gate]
 
+    def _grant(self, view, kind, subject):
+        return next((p for p in view.projections("approval") if p.data["kind"] == kind and p.data["subject"]["id"] == subject[1] and p.state == "GRANTED"), None)
+
     def _approved(self, ctx, kind):
-        found = [p for p in ctx.view.projections("approval") if p.data["kind"] == kind and p.data["subject"]["id"] == ctx.entity.entity_id and p.state == "GRANTED"]
-        return bool(found), f"no {kind} approval"
+        return self._grant(ctx.view, kind, ("release", ctx.entity.entity_id)) is not None, f"no {kind} approval"
 
     def _inputs(self, rid):
         with self.store.read() as u:

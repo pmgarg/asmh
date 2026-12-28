@@ -13,7 +13,7 @@ import pytest
 from asmh.release.api import MANIFEST, PRODUCTION
 from asmh.sched import release_path
 from asmh.sched.release_machine import ReleaseMachine
-from asmh.core.api import PreconditionFailed
+from asmh.core.api import GuardContext, PreconditionFailed
 from asmh.sched.release_path import ReleasePath
 from asmh.sched.release_tree import ReleaseTree, order_problem, serving_release
 
@@ -161,3 +161,31 @@ def test_nobody_restores_without_operations():
     m = machine()
     m.cp.operations = None
     assert m.rollback_target(View(**THREE), "C") is None
+
+
+# ---- CR-0112 point 5: the target is judged again when the executor claims the rollback
+def claimed(m, view, rid, restores):
+    intent = SimpleNamespace(data={"kind": "ROLLBACK", "origin": f"release:{rid}", "params": {"restores": restores}})
+    ctx = GuardContext(**{**dict.fromkeys(GuardContext.__dataclass_fields__), "view": view, "entity": intent})
+    assert m.claim(ctx) == m.covered(ctx)                        # the policy's question and the authorisation say the same
+    return m.claim(ctx)
+
+
+def test_a_rollback_goes_on_while_its_target_passes_the_release_decision():
+    """AT-FR-RL-06, AT-FR-OP-01, the honest case: nobody is asked."""
+    assert claimed(machine(), View(**THREE), "C", "B")[0] is True
+
+
+@pytest.mark.parametrize("failed, broken, restores", [((), {"B"}, "B"), ({"B"}, (), "B"), ((), (), "A"), ((), (), None), ((), {"A", "B"}, None)],
+                         ids=["refused since", "failed since", "not the last that served", "nothing named", "none is sound"])
+def test_a_rollback_whose_target_does_not_pass_any_more_restores_nothing(failed, broken, restores):
+    """AT-FR-OP-01: chosen when the rollback began, refused when it is carried out."""
+    ok, why = claimed(machine(failed, broken), View(**THREE), "C", restores)
+    assert ok is False and "escalated" in why
+
+
+@pytest.mark.parametrize("restores, ok", [("C", True), ("B", False), (None, False)])
+def test_a_release_that_never_served_everybody_is_only_taken_away(restores, ok):
+    """What serves goes on serving, whatever is found about it meanwhile: a bad canary never stays because of that."""
+    v = View(**THREE, D=rel("ROLLING_BACK", 4))
+    assert claimed(machine(broken={"C"}), v, "D", restores)[0] is ok
