@@ -68,7 +68,8 @@ def routing(monkeypatch, declared=None):
 
 
 @pytest.mark.parametrize("phase, model, escalation", [(5, ABLE, "ESCALATED_1"), (2, MODEL["model_id"], None)])
-def test_a_task_that_failed_twice_runs_on_the_next_model_that_fits(tmp_path, pi_image, monkeypatch, phase6_data, phase, model, escalation):  # noqa: F811  # AT-FR-MR-02
+def test_a_task_that_failed_twice_runs_on_the_next_model_that_fits(tmp_path, pi_image, monkeypatch, phase6_data, phase, model, escalation):  # noqa: F811
+    """AT-FR-MR-02."""
     gen = trial(tmp_path, monkeypatch, phase, **routing(monkeypatch))
     t, p, agent, _merges = next(gen)
     try:
@@ -88,7 +89,8 @@ def test_a_task_that_failed_twice_runs_on_the_next_model_that_fits(tmp_path, pi_
         next(gen, None)
 
 
-def test_a_fallback_model_the_runtime_does_not_know_is_refused_when_the_plane_is_composed(tmp_path, pi_image, monkeypatch):  # noqa: F811  # AT-FR-MR-02 (NEGATIVE)
+def test_a_fallback_model_the_runtime_does_not_know_is_refused_when_the_plane_is_composed(tmp_path, pi_image, monkeypatch):  # noqa: F811
+    """AT-FR-MR-02 (NEGATIVE)."""
     with pytest.raises(ValidationError, match="profiles the runtime does not declare"):
         next(trial(tmp_path, monkeypatch, 5, **routing(monkeypatch, declared=[PROFILE])))
 
@@ -100,7 +102,8 @@ def reminded(request):
             if b.get("type") == "text" and "[asmh reminder" in b["text"]]
 
 
-def test_a_run_is_reminded_when_the_configuration_says_so(tmp_path, pi_image, monkeypatch, phase6_data):  # noqa: F811                 # AT-FR-CX-04
+def test_a_run_is_reminded_when_the_configuration_says_so(tmp_path, pi_image, monkeypatch, phase6_data):  # noqa: F811
+    """AT-FR-CX-04."""
     gen = trial(tmp_path, monkeypatch, 5, context_config=OPTIONAL)
     t, p, agent, _merges = next(gen)
     try:
@@ -122,7 +125,8 @@ def test_a_run_is_reminded_when_the_configuration_says_so(tmp_path, pi_image, mo
         next(gen, None)
 
 
-def test_the_plane_knows_how_the_runtime_keeps_builders_apart(tmp_path, pi_image, monkeypatch, phase6_data):  # noqa: F811   # AT-FR-TG-04
+def test_the_plane_knows_how_the_runtime_keeps_builders_apart(tmp_path, pi_image, monkeypatch, phase6_data):  # noqa: F811
+    """AT-FR-TG-04."""
     gen = trial(tmp_path, monkeypatch, 5)
     t, p, *_ = next(gen)
     try:
@@ -142,7 +146,8 @@ def test_the_plane_knows_how_the_runtime_keeps_builders_apart(tmp_path, pi_image
     next(gen, None)
 
 
-def test_no_plane_before_phase_5_takes_an_optional_strategy(tmp_path, pi_image, monkeypatch):  # noqa: F811               # AT-FR-CX-04 (NEGATIVE)
+def test_no_plane_before_phase_5_takes_an_optional_strategy(tmp_path, pi_image, monkeypatch):  # noqa: F811
+    """AT-FR-CX-04 (NEGATIVE)."""
     with pytest.raises(ValidationError, match="available from phase 5"):
         next(trial(tmp_path, monkeypatch, 2, context_config=OPTIONAL))
     gen = trial(tmp_path / "off", monkeypatch, 5)

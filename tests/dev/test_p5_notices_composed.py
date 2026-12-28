@@ -88,7 +88,8 @@ class Plane:
         return jobs["coordination"]()
 
 
-def test_a_change_one_builder_asks_for_reaches_the_design_owner_and_stops_the_other_builder(phase4_registry, phase6_data):  # AT-FR-TG-14
+def test_a_change_one_builder_asks_for_reaches_the_design_owner_and_stops_the_other_builder(phase4_registry, phase6_data):
+    """AT-FR-TG-14."""
     w = Plane(phase4_registry)
     p = w.p
     assert at_work(p, w.a, w.b) == sorted([w.a, w.b])                               # the plane's own scheduler leased both
@@ -115,7 +116,8 @@ def test_a_change_one_builder_asks_for_reaches_the_design_owner_and_stops_the_ot
     assert {t.entity_id for t in p.tasks("PLANNING")} - plans
 
 
-def test_the_other_builder_is_told_in_its_context_and_that_is_the_acknowledgement(phase4_registry, phase6_data):       # AT-FR-TG-14
+def test_the_other_builder_is_told_in_its_context_and_that_is_the_acknowledgement(phase4_registry, phase6_data):
+    """AT-FR-TG-14."""
     w = Plane(phase4_registry)
     w.start(w.a)
     assert w.told(w.b) == {}
@@ -224,8 +226,8 @@ def test_the_schema_and_the_controllers_own_check_say_the_same():
 
 
 @pytest.mark.parametrize("phase", [5, 4])
-def test_a_builder_in_its_container_can_send_a_notice_from_phase_5(tmp_path, pi_image, monkeypatch, phase6_data, phase):  # noqa: F811     # AT-FR-TG-14
-    """A real Pi run (the model is scripted; the pipeline allows every kind it knows): the kind is offered, its schema is shown, the message leaves
+def test_a_builder_in_its_container_can_send_a_notice_from_phase_5(tmp_path, pi_image, monkeypatch, phase6_data, phase):  # noqa: F811
+    """AT-FR-TG-14. A real Pi run (the model is scripted; the pipeline allows every kind it knows): the kind is offered, its schema is shown, the message leaves
     the container and is committed by the plane's own committer. One phase lower the run is not even offered the kind."""
     from asmh.sched.parallel.api import Coordination, coordination_committers
     real = SA.ProposalPipeline

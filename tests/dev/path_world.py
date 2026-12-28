@@ -4,13 +4,17 @@ composed control plane, and then the real release path of that same project.
 Real here: the control plane with its guards and machines, the signer zone and the build service (processes of their own), the pinned scanners, the
 builds and the running environments (containers), the evidence store, the deployment verifier, the integration controller with its git host, the
 approval service. STAND-INS, each named and none counted for an acceptance: the agents and the people are scripts (no model is called), the
-data-admission profile of the later phases is phase 1's (the fixture `phase6_data`)."""
+data-admission profile of the later phases is phase 1's (the fixture `phase6_data`).
+
+`PathWorld(pi=True)`: every agent task runs in its own Pi container (PiTrial: sandbox, shim, run endpoints, budgeted model gateway) and works in the
+checkout the runtime makes. The same scripts then answer as the model behind the gateway, which is the only stand-in left on the agents' side."""
 from __future__ import annotations
 
 import copy
 import json
 import subprocess
 import threading
+import time
 import urllib.error
 import urllib.request
 from collections import Counter
@@ -18,6 +22,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
+from asmh.adapters.scripted_agent import TASK_RE, TRANSIENT_RE, _system, _tool_results
 from asmh.core.api import AsmhError, InMemoryStateStore, new_id, record_digest, thaw
 from asmh.evals.reviewers import ReviewerRegister, ReviewerTrust, ssh_register_entry, ssh_sign
 from asmh.release import scanners
@@ -58,6 +63,10 @@ class WallClock(IF.Clock):
 
     def iso(self) -> str:
         return self.dt().strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+    @property
+    def at(self) -> datetime:                     # type: ignore[override]
+        return self.dt()
 
     def advance(self, **kw: Any) -> None:
         self.ahead += timedelta(**kw)
@@ -120,6 +129,18 @@ CONTACT = "security@example.test"
 SECURITY = {"SECURITY.md": f"# Security\n\nReport a vulnerability to {CONTACT}. You get an answer within three working days.\n"}
 
 
+def starting_point(p: Any) -> None:
+    """STAND-IN: the owner takes the repository's first commit, which holds only the code host's rules, as the product's start (CR-0151)."""
+    from asmh.core.api import ReadView
+    from asmh.sched.waits import wait_question
+    for a in p.listing("approval"):
+        if a.state == "REQUESTED" and a.data["kind"] == "ESCALATION":
+            with p.store.read() as u:
+                asked = wait_question(ReadView(u), a.data)
+            if "GRANTED starts the product from this commit" in asked:
+                p.grant(a.entity_id, OWNER)
+
+
 class Agents(TPC.BuildsOnMergedWork):
     """The scripted agents. A builder clones the product's main branch, writes its files, commits and asks for the merge. `building`: for every
     build task, who else was at work when it began."""
@@ -131,6 +152,7 @@ class Agents(TPC.BuildsOnMergedWork):
         p.cp.worker_isolation = lambda _view, t: {"worktree": str(p.work / t.entity_id), "network": "none", "database": t.entity_id}
 
     def launch_all(self, pid: str) -> Any:
+        starting_point(self.p)
         for a in self.p.listing("approval"):             # STAND-IN: the owner's answer to the open question of the example research plan
             if a.state == "REQUESTED" and a.data["kind"] == "RISK_ACCEPTANCE":
                 self.p.grant(a.entity_id, OWNER)
@@ -138,7 +160,12 @@ class Agents(TPC.BuildsOnMergedWork):
 
 
 def write(p: Any, t: Any, files: Mapping[str, str], says: str) -> list:
-    """STAND-IN for a building agent: these files on the task's branch, pushed, with the request to merge them."""
+    """STAND-IN for a building agent: these files on the task's branch, pushed, with the request to merge them. In a container the agent's own
+    tool calls write and commit them, and nothing is pushed: the controller fetches the commit."""
+    if getattr(p, "in_containers", False):
+        return [*(("write", k, v) for k, v in files.items()), ("commit", says),
+                ("merge.request", None, {"source_branch": f"task/{t.entity_id}", "target_branch": "main", "commit": "{{commit}}"}),
+                ("claim", thaw(t.data["acceptance_criteria_refs"])[0], "built"), ("text", says)]
     ws, branch = p.work / t.entity_id, f"task/{t.entity_id}"
     W.git(p.work, "clone", "-q", str(p.product_repo), str(ws))
     W.git(ws, "checkout", "-q", "-B", branch, "origin/main")
@@ -154,21 +181,33 @@ def write(p: Any, t: Any, files: Mapping[str, str], says: str) -> list:
             ("result", None, {"commit": sha, "claims": [f"{c}: built" for c in thaw(t.data["acceptance_criteria_refs"])[:1]]})]
 
 
+def part_of(p: Any, t: Any) -> str:
+    return next(k for k, v in TPC._parts(p).items() if v == sorted(thaw(t.data["acceptance_criteria_refs"])))
+
+
+def planning(p: Any, t: Any) -> list:
+    done = TPC._planning(p, t)
+    for item in done[0][2]["add_tasks"] if done else ():
+        item["budget"] = dict(p.task_budget)                      # a real container's model calls are reserved against it
+    return done
+
+
 # builds by hand and in GitHub's own check too, as the harness tells its agents (asmh/context/task_context.py): there nobody names the folder
 BY_HAND = {"build.sh": TPC.FIRST["build.sh"].replace("${ASMH_BUILD_OUT:?}", "${ASMH_BUILD_OUT:-.}")}
 
 
 def build(p: Any, t: Any) -> list:
     """The whole installable product first, then its port setting and its health answer by two builders beside each other (S5.1.1)."""
-    part = next(k for k, v in TPC._parts(p).items() if v == sorted(thaw(t.data["acceptance_criteria_refs"])))
-    Agents.building.append((part, t.entity_id, sorted(x.entity_id for x in p.tasks("IMPLEMENTATION") if x.state in ("LEASED", "RUNNING"))))
+    part = part_of(p, t)
+    if not getattr(p, "in_containers", False):                    # there a run is at work from its first question to the model (Containers)
+        Agents.building.append((part, t.entity_id, sorted(x.entity_id for x in p.tasks("IMPLEMENTATION") if x.state in ("LEASED", "RUNNING"))))
     return write(p, t, {**TPC.FIRST, **BY_HAND, **SECURITY} if part == "first" else TPC.GOOD[part], f"build {part}")
 
 
 def operations(p: Any, t: Any) -> list:
     """The OPERATIONS task of an incident plans one repair of the product, which names the incident (CR-0110)."""
     refs = thaw(p.tasks("DESIGN")[0].data["requirement_refs"])
-    item = dict(IF.build_item(refs[0]["id"], IF.BUDGET), kind="REPAIR", client_ref="repair", objective="o1", requirement_refs=refs,
+    item = dict(IF.build_item(refs[0]["id"], p.task_budget), kind="REPAIR", client_ref="repair", objective="o1", requirement_refs=refs,
                 acceptance_criteria_refs=sorted(p.criteria()), completion_check="the product answers its health question",
                 repairs_incident=thaw(t.data["authorization_basis"])["incident_id"])
     signals = {"importance": 0.9, "severity": 0.9, "dependency_criticality": 0.5, "repair_cost": 0.3, "regression_history": 0.0, "budget_fit": 1,
@@ -191,6 +230,58 @@ BAD_SERVER = TPC.SERVER.replace('n = add(int(q["a"][0]), int(q["b"][0]))', f"""n
 def bad_repair(p: Any, t: Any) -> list:
     """A change that no check in staging sees: the service now fails for sums over a million, which only customers ask for."""
     return write(p, t, {"server.py": BAD_SERVER}, "a new table of sums")
+
+
+class Containers(IF.PiRuntime):
+    """The agents' side in containers: every task's run is a Pi container that the plane starts. The two later builders get their first answer when
+    both have asked, so that they are at work together whatever the host's load; who was at work then is read from the plane's records. The
+    containers' side stays open after the merged product, because the agents of phase 6 come later; PathWorld.close ends it."""
+    PROJECT_BUDGET = {"tokens": 16_000_000, "cost_usd": 40.0, "wall_seconds": 72000}          # synthetic: no model is billed
+    LATER = ("health", "port")
+    # a permission check that finds the plane busy is refused after a quarter second, and the script asks again once. A real model needs seconds
+    # for its next answer; the script's own comes at once and finds the plane as busy as before, and the action is lost
+    BEFORE_IT_ASKS_AGAIN_S = 3.0
+    finished = False
+
+    def bind(self, p: Any, *a: Any, **kw: Any) -> None:
+        p.in_containers = True
+        super().bind(p, *a, **kw)
+        answer, self.asked, together = self.agent.answer, set(), threading.Barrier(2)
+
+        def first_question(request: dict[str, Any]) -> Any:
+            m = TASK_RE.search(_system(request))
+            if m and m.group(1) == "IMPLEMENTATION" and m.group(2) not in self.asked:
+                self.asked.add(m.group(2))
+                part = part_of(p, p.proj("task", m.group(2)))
+                try:
+                    if part in self.LATER:
+                        together.wait(timeout=20)                     # the gateway gives a model 30 seconds
+                    others = sorted(x.entity_id for x in p.tasks("IMPLEMENTATION") if x.state == "RUNNING" and x.entity_id != m.group(2))
+                    Agents.building.append((part, m.group(2), others))
+                    if part in self.LATER:
+                        together.wait(timeout=6)                      # neither goes on before both were looked at
+                except threading.BrokenBarrierError:                  # not beside each other: the run goes on, the step does not hold
+                    pass
+            if any(TRANSIENT_RE.match(said.strip()) for said in _tool_results({"messages": request.get("messages", [])[-1:]}).values()):
+                time.sleep(self.BEFORE_IT_ASKS_AGAIN_S)
+            return answer(request)
+        self.agent.answer = first_question
+
+    def plan(self, t: Any) -> list:
+        kind = t.data["kind"]
+        return self.script[kind](self.p, t) if kind in ("IMPLEMENTATION", "REPAIR") else super().plan(t)
+
+    def launch_all(self, pid: str) -> Any:
+        starting_point(self.p)
+        TPC.answer_research(self.p)
+        later = [t for t in self.p.tasks("IMPLEMENTATION") if t.state == "LEASED" and part_of(self.p, t) in self.LATER]
+        if len(later) == 1 and not {t.entity_id for t in self.p.tasks("IMPLEMENTATION") if part_of(self.p, t) in self.LATER} & self.asked:
+            return []                                                 # the scheduler leases the other one beside it, or the path ends here
+        return super().launch_all(pid)
+
+    def close(self, *, stopped: bool = False) -> None:
+        if self.finished or stopped:
+            super().close(stopped=stopped)
 
 
 class Customers:
@@ -219,7 +310,7 @@ class Customers:
         return self.seen
 
 
-SCRIPT = {**IF.TRIAL_SCRIPT, "DISCOVERY": discovery, "ELICITATION": elicitation, "DESIGN": design, "PLANNING": TPC._planning, "IMPLEMENTATION": build,
+SCRIPT = {**IF.TRIAL_SCRIPT, "DISCOVERY": discovery, "ELICITATION": elicitation, "DESIGN": design, "PLANNING": planning, "IMPLEMENTATION": build,
           "OPERATIONS": operations, "REPAIR": repair}
 
 
@@ -237,10 +328,13 @@ class PathWorld:
     """`request`, `qa`: another product than the adding service, with its own request text and what QA adds to its runtime manifest
     (tests/dev/path_storing.py); its scripted agents come as `script` of `product`."""
 
-    def __init__(self, at: Path, *, policy_registry: Any, on_github: bool | Callable[[Path], CodeHost] = True, request: str | None = None, qa: Callable[[dict[str, Any]], dict[str, Any]] | None = None):
+    def __init__(self, at: Path, *, policy_registry: Any, on_github: bool | Callable[[Path], CodeHost] = True, pi: bool = False,
+                 request: str | None = None, qa: Callable[[dict[str, Any]], dict[str, Any]] | None = None):
         if request is not None and on_github:
             raise ValueError("the stand-in of GitHub brings the issue of the adding service: another request comes without it")
-        self.request, self.qa = request, qa
+        if request is not None and pi:
+            raise ValueError("the containers' side knows the parts of the adding service only")
+        self.pi, self.world, self.request, self.qa = pi, [], request, qa
         self.at, self.pid, self.clock, self.policy_registry = at, new_id("prj"), WallClock(), policy_registry
         self.store: Any = InMemoryStateStore()
         self.host = None if not on_github else CodeHost(at) if on_github is True else on_github(at)
@@ -266,8 +360,10 @@ class PathWorld:
         """The request, taken by the scripted agents to the merged and verified product."""
         Agents.building = []
         more = {"script": SCRIPT, "rounds": 400, "conductor_opts": TPC.WAIT, "plane_kw": {"enabled_phase": 6},
-                "extra_workers": self._workers, **more}
-        swapped = {"ScriptedAgents": Agents, "trial_manifest": lambda criteria, plain=IF.trial_manifest: bound(plain(criteria))}
+                "extra_workers": self._workers, "world": self.world, **more}
+        if self.pi:                                                   # the plane's clock is the wall clock here, so waiting is only waiting
+            more |= {"pi": True, "rounds": 4000, "conductor_opts": {**more["conductor_opts"], "wait": time.sleep, "wall_limit_s": 3600.0}}
+        swapped = {"ScriptedAgents": Agents, "PiRuntime": Containers, "trial_manifest": lambda criteria, plain=IF.trial_manifest: bound(plain(criteria))}
         if self.request is not None:
             swapped["TRIAL_REQUEST"] = {"text": self.request}
         if self.qa is not None:
@@ -388,6 +484,9 @@ class PathWorld:
     def round(self) -> list[Any]:
         """The conductor's round (agents, verification, merges, jobs), then the turn of the release path."""
         self.p.conductor.round(self.record)
+        while self.pi and self.agents.trial.live():                   # a container needs its time; a script answers within the round
+            time.sleep(0.5)
+            self.p.conductor.round(self.record)
         return self.turn()
 
     def until(self, reached: Any, *, turns: int = 40) -> list[Any]:
@@ -415,6 +514,9 @@ class PathWorld:
             return self.path.newest(ReadView(u))
 
     def close(self) -> None:
+        for _p, agents in self.world if self.pi else ():
+            agents.finished = True
+            agents.close()
         for part in (self.host, self.build_zone, self.signer):
             try:
                 if part is not None:

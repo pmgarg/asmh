@@ -52,6 +52,7 @@ from typing import Any, Callable, Mapping
 from asmh.arch.api import current_design_record
 from asmh.core.api import AsmhError, Conflict, Outage, PolicyDenied, ReadView, Unavailable, ValidationError, new_id, thaw
 from asmh.req.api import tree_entries
+from asmh.sched.integration import intake
 from asmh.sched.integration.controller import (DEPENDENCY_MANIFESTS, DEPS_FILE, INTEGRATION_CONTROLLER,
                                                HOST_HUMAN_WAITS, WAIT, IntegrationController, MergeNotReady, MergeSuperseded, MergeChecks,
                                                is_dependency_manifest, refusal_kind)
@@ -345,6 +346,8 @@ class IntegrationWorker:
             from asmh.verify.api import recover_attempts
             recover_attempts(ctl.engine, project_id, kind="merge_request", clock=self.clock)
         out: list[dict] = self._host_refreshed(project_id)
+        if ctl.engine is not None:
+            out += intake.ask(ctl.engine, self.waits, ctl.host, project_id)                          # CR-0151
         outage: BaseException | None = None
         # FR-02-1: a merge whose baseline is not written comes first, and while it is not, nothing else is merged: the next merge's
         # baseline would be older than this one, and work would start from a tree without it

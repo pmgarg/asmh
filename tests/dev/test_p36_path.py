@@ -17,9 +17,10 @@ from asmh.core.api import ReadView, thaw
 from asmh.release.model import PRODUCTION
 from tests.dev import release_world as W
 from tests.dev.path_world import Agents, Customers, PathWorld, bad_repair
+from tests.dev.test_pi_composed import pi_image  # noqa: F401 (fixture)
 from tests.dev.test_verify_service import needs_grader
 
-STAND_INS = ("the agents are scripts: no model is called", "the persons (owner, reviewer, QA) are scripts", "GitHub, its check runner and its code owner",
+STAND_INS = ("the agents are scripts, or scripts answer as the model of agents in containers: no model is called", "the persons (owner, reviewer, QA) are scripts", "GitHub, its check runner and its code owner",
              "customers", "the data-admission profile of phases 3 to 6 (fixture phase6_data, CR-0135)",
              "the policy bundle with the deploy rule is signed by test keys (fixture phase4_registry, CR-0112)", "the architecture round of the design",
              "the owner's risk assessment and declaration of operation", "an observation window of half a second")
@@ -196,8 +197,12 @@ def walk(w: PathWorld, say: Callable[[str], None] = lambda _text: None) -> list[
 
 @needs_grader
 @pytest.mark.usefixtures("phase6_data")
-def test_the_path_from_an_issue_to_a_release_that_goes_back_by_itself(phase4_registry, tmp_path):
-    w = PathWorld(tmp_path, policy_registry=phase4_registry)
+@pytest.mark.parametrize("pi", [False, True], ids=["scripts", "containers"])
+def test_the_path_from_an_issue_to_a_release_that_goes_back_by_itself(phase4_registry, tmp_path, request, pi):
+    """`containers`: every agent task, from the discovery to the repairs, runs in its own Pi container."""
+    if pi:
+        request.getfixturevalue("pi_image")
+    w = PathWorld(tmp_path, policy_registry=phase4_registry, pi=pi)
     try:
         rows = walk(w)
     finally:
