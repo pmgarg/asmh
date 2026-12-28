@@ -32,7 +32,7 @@ import re
 import unicodedata
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Iterable, Mapping
+from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from asmh.core.api import RUNTIME_PHASE, PolicyDenied, ValidationError, bytes_digest, canonical_json, new_id, thaw
 from asmh.schemas import k5
@@ -242,6 +242,9 @@ class JudgeRegistry:
     # none here. With `seal_ok` composed, a report without a good signature grants nothing.
     seal: Callable[[Mapping, Mapping], Mapping] | None = None
     seal_ok: Callable[[Mapping, Mapping, Mapping], bool] | None = None
+    # why the labels of these item sets do not stand any more ("" or None: they do), asked whenever a judge is measured or used: the people who gave them
+    # signed them, and a key that was revoked since counts for nothing.
+    labels_stand: Callable[[Sequence[JudgeRecord]], str | None] | None = None
     id_of: Callable[[str], str] = lambda _kind: new_id("art")
     _log: list[JudgeRecord] = field(default_factory=list)
 
@@ -387,6 +390,8 @@ class JudgeRegistry:
             if st.seq < last_bad:
                 STALE.append(f"{sid} was registered before the latest failed or revoked qualification")
             good.append(st)
+        if good and self.labels_stand is not None and (why := self.labels_stand(good)):
+            E.append(f"the labels do not stand: {why}")
         items = [i for st in good for i in st.record["items"]]
         item_digests = [i["content_digest"] for i in items]
         used = {d for r in mine if r.kind == "report" for d in r.record.get("item_digests", [])}
@@ -518,6 +523,10 @@ class JudgeRegistry:
             return False, f"current qualification is {a.status}"
         if self.seal_ok is not None and not (a.envelope and self.seal_ok(a.envelope, a.record, self._bindings(a.id))):
             return False, "current qualification is not signed by the verification controller"
+        if self.labels_stand is not None:
+            sets = [self.get(i) for i in a.record["calibration_set"].get("item_sets") or ()]
+            if not sets or None in sets or (why := self.labels_stand(sets)):
+                return False, f"the labels behind the current qualification do not stand: {why if sets and None not in sets else 'their item sets are not here'}"
         vu, now = _parse_ts(a.record.get("valid_until")), self._now()
         if vu is None or vu <= now:
             return False, "current qualification expired"

@@ -76,6 +76,9 @@ def _persons(s: Mapping[str, Any], trust: Any, project: str) -> str:
     entry = A.principals(config["principals_file"]).get(p["reviewer"]) or {}
     if not {"reviewer", "owner"} & {*entry.get("org_roles", ()), *entry.get("project_roles", {}).get(project, ())}:      # the role qa: `people`
         return f"{p['reviewer']}, the reviewer, has neither the role reviewer nor owner for {project} at the plane's API"
+    entries = [[e for e in trust.register.entries if e["identity"] == who] for who in (p["reviewer"], p["expert"])]
+    if why := persons_problem(p["reviewer"], entries[0], p["expert"], entries[1]):                   # else the plane refuses the decision after the money is spent
+        return f"whoever reviews the code does not decide on its replay: {why}"
     return ""
 
 

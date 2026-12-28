@@ -7,15 +7,18 @@ from __future__ import annotations
 
 import json
 import subprocess
+from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
 
 from asmh.adapters.experiments import ExperimentWorkspaces, store_paths
-from asmh.core.api import PolicyDenied, PreconditionFailed, ReadView, Unavailable, ValidationError, bytes_digest, thaw
+from asmh.core.api import PolicyDenied, PreconditionFailed, ReadView, ValidationError, bytes_digest, new_id, thaw
 from asmh.research import api as R
 from asmh.sched import paper_plane as PP
+from asmh.sched.owner_operations import OwnerOperations
 from tests.dev import test_integration_flow as IF
+from tests.dev.owner_signing import owner_key, owner_register, signed_operation
 from tests.dev.paper_world import FILES, PAPER, ChildProcess, contract
 from tests.dev.phase2_research_world import EXPERIMENT_BUDGET, LAB_DOC, QA, contested_settings
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401
@@ -163,11 +166,31 @@ class Paper:
             self.f.cp.verification_decision(tid, decision, "read the code beside the paper", dict(QA))
         return tid
 
+    def channel(self, inbox):
+        """The owner's inbox of this plane, with a register that says who holds which key."""
+        self.keys, self.persons = {w: owner_key(w) for w in ("erin", "quinn")}, {"erin": "Erin E.", "quinn": "Quinn Q."}
+        cp = self.f.cp
+        self.ops = cp.owner_operations = OwnerOperations(cp, inbox, trust_of=lambda: owner_register(*({**k[0], "person": self.persons[w]} for w, k in self.keys.items())))
+        self.dir = inbox / self.prj
+        self.dir.mkdir(parents=True)
+
+    def needs(self):
+        self.ops.step(self.prj)
+        return json.loads((self.dir / "questions.json").read_text()).get("replays", [])
+
+    def give(self, who="erin", **target):
+        """The signed decision of `who` on the replay that waits, as the plane takes it: the line of the plane's report."""
+        at, w = self.f.cp.clock.dt(), self.needs()[0]
+        (self.dir / "op.json").write_text(json.dumps(signed_operation({
+            "capability": "REPLAY_DECISION", "operation": "decide", "projects": [self.prj], "decision_ref": "d", "nonce": new_id("evt"), "granted_at": at.isoformat(),
+            "expires_at": (at + timedelta(hours=1)).isoformat(), "target": {"replay": w["replay"], "digest": w["digest"], "decision": "ACCEPT", "tolerances_approved": "true",
+                                                                           "scores": "{}", "reason": "I read it", **target}}, key=self.keys[who])))
+        line, = self.ops.step(self.prj)
+        return line
+
     def accept(self):
-        d, = self.paper.stage.open_decisions(self.prj)
-        assert d["what"] == "SCIENTIFIC_REPLAY"
-        self.paper.stage.replays(self.prj).review(project_id=self.prj, replay_id=d["replay_id"], expected_digest=d["digest"], decision="ACCEPT",
-                                                  principal={"id": "erin", "kind": "human"}, tolerances_approved=True)
+        line = self.give()
+        assert "applied" in line, line
 
     def reproduction(self):
         return self.f.cp.research.reproduction(None, self.prj, self.task)
@@ -192,6 +215,7 @@ def paper(plane, tmp_path, monkeypatch, producer, verifier):  # noqa: F811
         x.f.cp.evidence_store_of = x.ev.store
         if signs:
             x.f.cp.evidence_producers[x.prj] = producer
+        x.channel(tmp_path / "inbox")
         x.level(level)
         x.no = x.research(level=level, **kw)
         return x
@@ -235,11 +259,11 @@ def test_a_replay_counts_with_the_controllers_signature_only(paper):
     x.turn()
     x.judge()
     x.turn()
-    with pytest.raises(Unavailable, match="unsigned replay counts for nothing"):
-        x.accept()
+    assert "waits" in (line := x.give()) and "unsigned replay counts for nothing" in line, line
     assert x.one()["state"] == "AWAITING_EXPERT"
     x.f.cp.evidence_producers[x.prj] = x.ev.producer
-    x.accept()
+    line, = x.ops.step(x.prj)                                       # the same signed file, which waited
+    assert "applied" in line, line
     assert x.one()["verdict"] == "REPRODUCED" and x.reproduction()["problems"] == []
     x.f.cp.evidence_store_of = None
     assert "good seal" in x.reproduction()["problems"][0], x.reproduction()

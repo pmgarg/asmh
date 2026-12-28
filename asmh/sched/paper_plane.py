@@ -69,8 +69,15 @@ class PaperPlane:
                 executor=_Unlocked(self), repo_of=self._repository, judges=cp.judge_registry, licence_of=lambda _repo, _commit: None,
                 datasets_of=self.datasets, generate=self.generate, review=self.review,
                 ask=lambda pid, q: ask_review(cp, pid, tuple(q["subject"]), role="reviewer"), sign=sign, sealed=sealed, science_of=self._science,
-                phase=cp.engine.enabled_phase)
+                phase=cp.engine.enabled_phase, decision_problem=self._decision_problem)
         return self._stage
+
+    def _decision_problem(self, view: Any, project_id: str, replay_id: str, record: Mapping[str, Any]) -> str | None:
+        ops = self.cp.owner_operations
+        return "this plane has no channel for an expert's signed decision" if ops is None else ops.decision_problem(view, project_id, replay_id, record)
+
+    def reviewers(self, project_id: str, contract_id: str) -> list[str]:
+        return self.stage.builds(project_id).reviewers(project_id, contract_id)
 
     def _science(self, project_id: str) -> Any:
         """The verification controller's process, when this project has one: it runs the product and signs the replay."""

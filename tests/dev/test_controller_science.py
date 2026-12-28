@@ -476,26 +476,9 @@ def test_at_fr_vr_20_an_experts_own_key_decides_on_a_replay_and_signs_nothing_el
 # ------------------------------------------------------------------------------------------------ paper to code on the control plane, with the service
 @pytest.fixture
 def paper_served(paper, zone, tmp_path):  # noqa: F811
-    from asmh.sched.owner_operations import OwnerOperations
-    from tests.dev.owner_signing import owner_register
-
     def make():
         x = paper()
-        x.z, cp = on_service(x.f.cp, x.prj, zone, tmp_path / "served"), x.f.cp
-        x.ops = cp.owner_operations = OwnerOperations(cp, tmp_path / "inbox", trust_of=lambda: owner_register(owner_key("erin")[0], owner_key("quinn")[0]))
-        x.dir = tmp_path / "inbox" / x.prj
-        x.dir.mkdir(parents=True)
-
-        def give(who="erin", **target):
-            at, w = cp.clock.dt(), x.needs()[0]
-            (x.dir / "op.json").write_text(json.dumps(signed_operation({
-                "capability": "REPLAY_DECISION", "operation": "decide", "projects": [x.prj], "decision_ref": "d", "nonce": new_id("evt"), "granted_at": at.isoformat(),
-                "expires_at": (at + timedelta(hours=1)).isoformat(), "target": {"replay": w["replay"], "digest": w["digest"], "decision": "ACCEPT", "tolerances_approved": "true",
-                                                                               "scores": "{}", "reason": "I read it", **target}}, key=owner_key(who))))
-            line, = x.ops.step(x.prj)
-            return line
-        x.give = give
-        x.needs = lambda: (x.ops.step(x.prj), json.loads((x.dir / "questions.json").read_text()))[1].get("replays", [])
+        x.z = on_service(x.f.cp, x.prj, zone, tmp_path / "served")
         return x
     return make
 
@@ -518,7 +501,8 @@ def test_at_fr_rs_07_the_plane_has_the_product_run_and_judged_by_the_service(pap
     shown = json.loads((x.dir / need["read"]).read_text())
     assert record_digest(shown["record"]) == need["digest"] and shown["remarks"] and x.reproduction() is None
     with pytest.raises(PolicyDenied, match="with their signature only"):
-        x.accept()
+        x.paper.stage.replays(x.prj).review(project_id=x.prj, replay_id=need["replay"], expected_digest=need["digest"], decision="ACCEPT",
+                                            principal={"id": "erin", "kind": "human"}, tolerances_approved=True)
     line = x.give("quinn")
     assert "refused" in line and "role expert" in line, line
     assert "applied" in x.give()

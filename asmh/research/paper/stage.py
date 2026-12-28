@@ -62,6 +62,8 @@ class PaperStage:
 
     `science_of(project_id)` -> its RemoteScience when the verification controller is a process of its own, which then runs the checks and the replay and
     signs; None: `executor` runs them here.
+    `decision_problem(view, project_id, replay_id, record)`: why the expert's decision in a final replay does not count now (their key was revoked), "" when
+    their signed file is not on record yet, None when it counts.
     `sign(record, bindings)` seals a final replay and `sealed(envelope, record, bindings)` says that a seal is good; both or neither."""
 
     def __init__(self, engine: Any, *, approvals: Approvals, clock: Callable[[], datetime], human_roles: Callable[[str], Iterable[str]], research: Research,
@@ -70,14 +72,15 @@ class PaperStage:
                  generate: Callable[[str, str, Mapping[str, Any]], tuple[str, str, list] | None],
                  review: Callable[[str, str, Mapping[str, Any]], tuple[str, Mapping, Mapping] | None], ask: Callable[[str, Mapping[str, Any]], Any],
                  sign: Callable[[Mapping, Mapping], Mapping] | None = None, sealed: Callable[[Any, Mapping, Mapping], bool] | None = None,
-                 science_of: Callable[[str], Any] = lambda _project: None, timeout_s: int = 3600, phase: int = RUNTIME_PHASE):
+                 science_of: Callable[[str], Any] = lambda _project: None, timeout_s: int = 3600, phase: int = RUNTIME_PHASE,
+                 decision_problem: Callable[[Any, str, str, Mapping], str | None] = lambda *_: None):
         if (sign is None) != (sealed is None):
             raise ValidationError("a plane that seals its replays also checks the seals: give `sign` and `sealed` together")
         self.engine, self.approvals, self.clock, self.human_roles, self.research, self.executor = engine, approvals, clock, human_roles, research, executor
         self.repo_of, self.judges, self.datasets_of = repo_of, judges, datasets_of
         self.generate, self.review, self.ask, self.sign, self.sealed, self.timeout_s, self.phase = generate, review, ask, sign, sealed, timeout_s, phase
         self.contracts = PaperContracts(engine, approvals=approvals, clock=clock, human_roles=human_roles, licence_of=licence_of, phase=phase)
-        self.science_of = science_of
+        self.science_of, self.decision_problem = science_of, decision_problem
         self._busy: dict[str, Lock] = {}
         self._one = Lock()
 
@@ -327,6 +330,8 @@ class PaperStage:
             return said("the record of the replay does not carry a good seal of the verification controller")
         if d["contract_digest"] != held["digest"] or d["commit"] != s.commit or rec["submission"]["source_commit"] != s.commit:
             return said("the replay on record is of another contract or commit")
+        if rec.get("expert_review") and (why := self.decision_problem(view, project_id, r.entity_id, rec)) is not None:
+            return said(why) if why else None
         return said() if rec["verdict"] == "REPRODUCED" else said(f"the clean replay of the paper's results ended {rec['verdict']}")
 
     def result(self, project_id: str, research_task_id: str, into: Path) -> dict[str, Any] | None:
