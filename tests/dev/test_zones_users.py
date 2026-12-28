@@ -29,8 +29,12 @@ from types import SimpleNamespace
 import pytest
 
 from asmh.core.api import new_id
+from asmh.evals.protocol import project_of
 from asmh.verify.service import RUNNER_IMAGE
-from tests.dev.zone_services import COMMIT, MODEL, PRICE, owners, signed_for, under_protocol
+from tests.dev import signed_approvals as SA
+from tests.dev import test_verify_service as TVS
+from tests.dev.test_controller_service import OBLIGATIONS, TASKS
+from tests.dev.zone_services import COMMIT, MODEL, PRICE, RESERVATION, owners, signed_for, under_protocol
 
 ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location("setup_zones", ROOT / "tools/setup_zones.py")
@@ -209,7 +213,7 @@ def host():
                               "commit": COMMIT},
                "broker": {"user": "t-broker", "state": f"{top}/custody/broker", "socket": f"{top}/run-b/s", "key_file": f"{top}/custody/broker/key",
                           "upstream_host": "api.anthropic.com", "max_run_usd": 5.0, "total_usd": 8.0, "prices": {MODEL: PRICE},
-                          "owners": owners()}}
+                          "owners": owners(), "commit": COMMIT}}
         _root("tee", top / "zones.json", input=json.dumps(doc))
         _root("chmod", "0644", top / "zones.json")
         _root("tee", top / "custody/broker/key", input="test-provider-key-0123456789")
@@ -240,6 +244,14 @@ def _says(p: subprocess.Popen) -> dict:
     return json.loads(out.splitlines()[-1])
 
 
+def _of(reservation: str) -> str:
+    """The names of TRIAL for the project of this reservation: what the owner signed for it, made here, since the runner has no key of theirs."""
+    prj = project_of(reservation)
+    packet = SA.packet(prj, SA.requirement(TVS.REQ))
+    shown = {"packet": packet, "signed": SA.decision(packet), "design": SA.design(prj, OBLIGATIONS, {TVS.REQ: 1})}
+    return f"PRJ, SCOPE, SHOWN, TASKS = {prj!r}, *json.loads({json.dumps([under_protocol(reservation), shown, TASKS])!r})\n"
+
+
 # a whole trial of the runner's user: two protected tests admitted, a candidate handed over, verified and its evidence published
 TRIAL = """
 import tempfile
@@ -253,17 +265,20 @@ from tests.dev.zone_services import BUNDLE
 z = PC.SignerZone(project=PRJ, operations=OPS)
 c = PC.ControllerZone(project=PRJ, signer=z, harness_version="0.1.0", **SCOPE)
 store, mine = c.service.store(), Path(tempfile.mkdtemp(prefix="trial-"))
+c.service.ask("approve_requirements", packet=SHOWN["packet"], signed=SHOWN["signed"], derived=[])
+c.service.ask("approve_design", compilation=SHOWN["design"])
+RUN = new_id("run")
+c.service.ask("check_context", run=RUN, task=TVS.plan().task_id, items={"objective": "Add and multiply numbers."})
 if not store.inventory(CONTROLLER, purpose="look"):
     for crit, body, oid in ((TVS.C1, TVS.PROT1, "TO-ADD"), (TVS.C2, TVS.PROT2, "TO-MUL")):
-        store.admit(CONTROLLER, {**TVS.ptest(crit, body, oid), "project_id": PRJ}, body, critical=False, approved_criteria=[TVS.C1, TVS.C2],
-                    obligation={"id": oid, "criteria": [crit], "contract": {"polarity": "POSITIVE"}})
+        store.admit(CONTROLLER, {**TVS.ptest(crit, body, oid), "project_id": PRJ}, body)
 pinned = environment_identity(c.service.executor, DEFAULT_LOCKFILE, lambda: verification_config("0.1.0"))
 kept = EvidenceStore(mine / "evidence.sqlite", z.verifier, project_id=PRJ)
 publisher = RemotePublisher(c.service, kept, PRJ, lambda: "2026-12-27T00:00:00.000Z", BUNDLE, "0.1.0")
 def verify(calc=TVS.GOOD):
     repo, sha = TVS.make_repo(mine / os.urandom(4).hex(), calc)
-    return RemoteVerifier(c.service, store, lambda: pinned).verify(repo=repo, commit=sha, plan=TVS.plan(project_id=PRJ), builder=TVS.BUILDER,
-                                                                  candidate_run="run_a", verifying_run="run_v")
+    return RemoteVerifier(c.service, store, lambda: pinned, tasks_of=lambda _project: TASKS).verify(repo=repo, commit=sha, plan=TVS.plan(project_id=PRJ),
+                                    builder=TVS.BUILDER, candidate_run=RUN, verifying_run="run_v")
 def publish(run):
     return publisher.publish(run, requirement_versions={TVS.REQ: 1}, suite={"suite_id": "asmh-protected", "digest": store.suite_digest()},
                              attempt_id=new_id("art"))
@@ -284,8 +299,8 @@ def attempt(name, fn):
 @pytest.fixture(scope="module")
 def trial(host):
     """A trial that has verified and published, and is still open."""
-    prj = new_id("prj")
-    p = host.runner(f"PRJ = {prj!r}\n" + TRIAL + textwrap.dedent("""
+    prj = project_of(RESERVATION)
+    p = host.runner(_of(RESERVATION) + TRIAL + textwrap.dedent("""
         run = verify()
         ids = publish(run)
         kinds = {o: kept.get(i)["result"]["outcome"] for o, i in ids.items()}
@@ -340,8 +355,7 @@ print(json.dumps(tried))
 
 
 def test_no_program_of_the_runners_user_signs_or_speaks_for_the_controller(host, trial):
-    other = new_id("prj")
-    got = _says(host.runner(f"PRJ, OTHER = {other!r}, {trial.project!r}\n" + TRIAL + ATTEMPTS + """
+    got = _says(host.runner(_of("reservation:zone-tests-2") + f"OTHER = {trial.project!r}\n" + TRIAL + ATTEMPTS + """
 import socket, threading
 from asmh.core.api import record_digest
 attempt("signer session as the controller", lambda: zones.ServiceSession("signer", {"project": OTHER, "lifecycle": []}, doc=doc))
@@ -397,7 +411,7 @@ def test_a_candidate_in_the_controllers_container_reaches_nothing_of_the_service
     files = [f"{top}/{p}" for p in ("zones.json", "custody", "custody/broker/key", "custody/signer", "data/controller", "custody/controller/seal.key",
                                     "data/controller/kms/kms.sqlite", "run-c/s", "run-s/s", "run-b/s", "run-user/docker.sock")]
     files += ["/run/docker.sock", "/var/run/docker.sock", str(ROOT / "asmh/verify/controller_service.py")]
-    got = _says(host.runner(f"PRJ = {new_id('prj')!r}\n" + TRIAL + f"""
+    got = _says(host.runner(_of("reservation:zone-tests-3") + TRIAL + f"""
 calls = [z.session.answer["address"], c.session.answer["address"]]
 gateway = [["172.17.0.1", a[1]] for a in calls] + [["10.0.2.2", a[1]] for a in calls]
 def outcome(places):
@@ -408,8 +422,7 @@ print(json.dumps({{"services": outcome({files!r} + calls + gateway), "its own fo
 
 
 def test_what_another_program_had_verified_shows_in_the_next_trials_count(host):
-    prj = new_id("prj")
-    code = f"PRJ = {prj!r}\n" + TRIAL + "publish(verify())\nprint(json.dumps(c.report()))"
+    code = _of("reservation:zone-tests-4") + TRIAL + "publish(verify())\nprint(json.dumps(c.report()))"
     first, second = _says(host.runner(code)), _says(host.runner(code))
     assert first["service_uid"] == CONTROLLER and [r["signatures"]["in_own_sessions"] for r in (first, second)] == [2, 2]
     assert [r["signatures"][k] for r in (first, second) for k in ("not_by_this_trial", "not_by_this_service")] == [0, 0, 2, 0], (first, second)
@@ -417,8 +430,8 @@ def test_what_another_program_had_verified_shows_in_the_next_trials_count(host):
 
 def test_the_daily_job_of_the_runners_user_sees_what_is_kept_and_ends_nothing_early(host):
     """tools/data_protection_job.py's way to the service (NFR-PR-02): a session without a project."""
-    prj = new_id("prj")
-    _says(host.runner(f"PRJ = {prj!r}\n" + TRIAL + "publish(verify())\nprint(json.dumps(1))"))
+    prj = project_of("reservation:zone-tests-5")
+    _says(host.runner(_of("reservation:zone-tests-5") + TRIAL + "publish(verify())\nprint(json.dumps(1))"))
     got = _says(host.runner(f"PRJ = {prj!r}\n" + """
 from asmh.core.api import AsmhError
 from asmh.security.api import CallClient
@@ -484,7 +497,7 @@ def test_the_service_opens_nothing_while_its_engine_keeps_no_limits(host):
 
 def test_the_brokers_look_says_it_speaks_with_the_provider(host):
     got = _says(host.runner(f"from asmh.security.broker_zone import open_broker\nfrom asmh.security.gateway import Price\n"
-                            f"s = open_broker(doc, reservation='reservation:look', budget_usd=1.0, look=True, protocol_review={signed_for('reservation:look')!r}, "
+                            f"s = open_broker(doc, reservation='reservation:look', project={project_of('reservation:look')!r}, budget_usd=1.0, look=True, protocol_review={signed_for('reservation:look')!r}, "
                             f"prices={{{MODEL!r}: Price(**{PRICE!r})}})\n"
                             "print(json.dumps([s.uid, s.answer['upstream']]))"))
     assert got == [BROKER, "api.anthropic.com:443"]

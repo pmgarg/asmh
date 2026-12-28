@@ -223,6 +223,17 @@ def _bound_operation(envelope: Mapping[str, Any], trust: Any, capability: str, r
     return auth, predicate
 
 
+def _decided(request: Mapping[str, Any], now: datetime) -> datetime:
+    """Checkpoint 23 fix wave 2 (P2-POLICY-CORE-01): an operation that was verified and recorded before is verified again as of the time it was
+    recorded (`decided_at`), never a future one; without that, now."""
+    at = request.get("decided_at")
+    if at is None:
+        return now
+    if not isinstance(at, (int, float)) or isinstance(at, bool) or at > now.timestamp():
+        raise PolicyDenied("the recorded decision time of the authorization is not a past time")
+    return datetime.fromtimestamp(float(at), timezone.utc)
+
+
 def log_anchor_recovery_authorizer(trust: Any, *, clock: Callable[[], datetime] | None = None
                                    ) -> Callable[[Mapping[str, Any], Mapping[str, Any]], dict[str, Any]]:
     """Independent review CP22-03: the verifier asmh.core LogAnchor.adopt / .restore call before they (re)establish a
@@ -270,14 +281,7 @@ def project_key_authorizer(trust: Any, *, clock: Callable[[], datetime] | None =
     def check(envelope: Mapping[str, Any], request: Mapping[str, Any]) -> dict[str, Any]:
         if request.get("operation") not in ("revoke", "reinstate", "shred"):
             raise ValidationError(f"not a project key operation: {request.get('operation')!r}")
-        now = now_of()
-        at = request.get("decided_at")
-        if at is not None:
-            # checkpoint 23 fix wave 2 (P2-POLICY-CORE-01): completing an interrupted shred re-verifies the envelope
-            # kept in its SHRED_PENDING intent as of the time the intent was recorded (never a future time)
-            if not isinstance(at, (int, float)) or isinstance(at, bool) or at > now.timestamp():
-                raise PolicyDenied("the recorded decision time of the authorization is not a past time")
-            now = datetime.fromtimestamp(float(at), timezone.utc)
+        now = _decided(request, now_of())
         auth, predicate = _bound_operation(envelope, trust, PROJECT_KEY_CONTROL, request, now)
         if request.get("project") not in auth.projects:
             raise PolicyDenied(f"the owner's authorization does not cover project {request.get('project')!r}")
@@ -314,22 +318,23 @@ OWNER_OPERATIONS: Mapping[str, tuple[str, ...]] = {EVIDENCE_REVOCATION: ("revoke
                                                    REQUIREMENT_REVIEW_CONTROL: ("reopen",),
                                                    INCREMENT_EXCLUSION: ("exclude",), TASK_BUDGET: ("raise",),
                                                    REQUIREMENT_CHANGE: ("propose", "withdraw"),
-                                                   QA_REPLACEMENT: ("approve",), PROTECTED_TEST: ("accept",),
+                                                   QA_REPLACEMENT: ("approve",), PROTECTED_TEST: ("accept", "retire"),
                                                    RISK_ASSESSMENT: ("record", "accept"), **PLANE_OPERATIONS}
 
 
 # SEC-09: a fact the owner attests about the deployment, checked whenever it is composed; no operation a running plane performs
 KEY_RECOVERY = "KEY_RECOVERY"
-ATTESTATIONS: Mapping[str, tuple[str, ...]] = {KEY_RECOVERY: ("attest",)}
+ATTESTATIONS: Mapping[str, tuple[str, ...]] = {KEY_RECOVERY: ("attest", "reconcile")}
 
 
-def verify_attestation(envelope: Mapping[str, Any], trust: Any, *, capability: str, project: str, now: datetime) -> dict[str, Any]:
-    """The target of an owner attestation of ATTESTATIONS for exactly `project`, signed with an owner key of the register given.
+def verify_attestation(envelope: Mapping[str, Any], trust: Any, *, capability: str, project: str, now: datetime,
+                       operation: str = "attest") -> dict[str, Any]:
+    """The target of the owner attestation `operation` of ATTESTATIONS for exactly `project`, signed with an owner key of the register given.
     It states what the owner saw at `granted_at`, so it does not end with the short window of an operation; it ends when
     the register no longer holds the key, and when what it names is no longer what the deployment uses (the caller checks)."""
     auth, predicate = _verified_operation(envelope, trust)
-    if auth.capability != capability or predicate.get("operation") not in ATTESTATIONS[capability]:
-        raise PolicyDenied(f"the owner's record is for {auth.capability} {predicate.get('operation')!r}, not {capability}")
+    if auth.capability != capability or predicate.get("operation") != operation or operation not in ATTESTATIONS[capability]:
+        raise PolicyDenied(f"the owner's record is for {auth.capability} {predicate.get('operation')!r}, not {capability} {operation}")
     if auth.projects != {project}:
         raise PolicyDenied(f"the owner's attestation covers {sorted(auth.projects)}, not exactly {project}")
     if auth.granted_at > now:
@@ -355,7 +360,7 @@ def owner_operation_authorizer(trust: Any, *, clock: Callable[[], datetime] | No
             raise ValidationError("a project key operation is verified by project_key_authorizer (plane, prior status)")
         if request.get("operation") not in OWNER_OPERATIONS.get(capability, ()):
             raise ValidationError(f"not an owner operation: {capability} {request.get('operation')!r}")
-        auth, predicate = _bound_operation(envelope, trust, capability, request, now_of())
+        auth, predicate = _bound_operation(envelope, trust, capability, request, _decided(request, now_of()))
         if auth.projects != {request.get("project")}:
             raise PolicyDenied(f"the owner's authorization covers {sorted(auth.projects)}, not exactly project "
                                f"{request.get('project')!r}")
@@ -363,7 +368,7 @@ def owner_operation_authorizer(trust: Any, *, clock: Callable[[], datetime] | No
             raise PolicyDenied(f"the owner's authorization names target {predicate.get('target')!r}, not "
                                f"{request.get('target')!r}")
         return {"decided_by": auth.decided_by, "decision_ref": auth.decision_ref, "keyid": auth.keyid,
-                "nonce": predicate["nonce"], "authorization": envelope_digest(envelope)}
+                "nonce": predicate["nonce"], "authorization": envelope_digest(envelope), "granted_at": auth.granted_at.timestamp()}
 
     return check
 

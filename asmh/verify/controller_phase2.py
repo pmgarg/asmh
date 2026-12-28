@@ -279,6 +279,7 @@ def _done(session: Any, job: Any, kind: str, **facts: Any) -> None:
 def profile_checks(session: Any, job: Any, *, repository: str, commit: str, plan: Any, accepted: str | None, deployed: Mapping) -> dict[str, dict]:
     if plan.project_id not in (None, session.project):
         raise PolicyDenied("the plan is of another project than this session")
+    plan = session.with_every_criterion(plan)
     with workdirs.held("profile", session._sub("verify")) as d:
         native = toolchain(session, job, deployed)
         out = run_profile_checks(_Verifier(None if native is None else native.stoppable(job.stop.is_set), session.store, d),

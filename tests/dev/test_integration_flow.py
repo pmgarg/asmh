@@ -2770,6 +2770,8 @@ class ScriptedAgents:
         digest = record_digest({"scripted_context": t.entity_id, "run": run, "kind": t.data.get("kind")})
         record_run_context(self.p.eng)(run, {"task_id": t.entity_id, "mode": self.p.proj("execution_run", run).data.get(
             "mode"), "context_bundle": {"ref": f"scripted/{run}", "digest": digest}})
+        if getattr(self.p.cp, "verification_service", None) is not None:        # which is shown every context, here the task alone (DEC28-04)
+            self.p.cp.protected_store_of(self.p.prj).check_context(run=run, task=t.entity_id, items={f"task/{t.entity_id}": str(t.data.get("objective"))})
 
     def launch_all(self, pid):
         out = []
@@ -3918,9 +3920,10 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
             agents[0].done, agents[0].outputs, agents[0].results = (set(resume["agents"]["done"]),
                                                                     dict(resume["agents"]["outputs"]),
                                                                     dict(resume["agents"]["results"]))
-    op = EvaluationOperator(store, rule, test_facts=p.cp.protected_test_facts,
-                            qa_manifests={"SLICE-1": (template, pre)} if pre else {}, operator_allowed=p.cp.operator_allowed,
-                            record=p.cp.engine.put_record)
+    op = op_rule = EvaluationOperator(store, rule, test_facts=p.cp.protected_test_facts,
+                                      qa_manifests={"SLICE-1": (template, pre)} if pre else {}, operator_allowed=p.cp.operator_allowed,
+                                      record=p.cp.engine.put_record)
+    p.cp.test_reviews.left_to_sign = lambda: op_rule.left_to_sign          # the owner is asked to sign what its rule leaves to a person
     if getattr(runtime, "real_model", None) is None and getattr(p, "requirement_review", None) is None:
         # checkpoint 23 B2: the human REQUIREMENT_REVIEW of a SCRIPTED trial is decided by the DEVELOPMENT stand-in
         # (labelled, never qualified evidence); a real-model run waits for a real person (the operator never decides it)

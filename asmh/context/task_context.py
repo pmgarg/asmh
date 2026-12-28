@@ -650,6 +650,17 @@ WITHHELD_SENTENCE = "[A sentence that tells what a protected test holds is withh
 QUOTED_TOKENS = 5                         # this many tokens in a row out of a protected line are a quotation
 
 
+def requirement_words(content: Mapping[str, Any]) -> list[str]:
+    """What an approved requirement says, as the items show it (JSON) and in plain words: the only text that makes a protected test's words public."""
+    def words(v: Any) -> Iterator[str]:
+        if isinstance(v, str):
+            yield v
+        for x in v.values() if isinstance(v, dict) else v if isinstance(v, list) else ():
+            yield from words(x)
+    said = {k: thaw(content[k]) for k in ("title", "statement", "target", "acceptance_criteria", "criteria", "prohibitions", "clarifications") if content.get(k)}
+    return [_json(said), *words(said)]
+
+
 def words_reveal(words: str, protected: Sequence[str | bytes], public: Sequence[str] = (), *, of: str = "") -> bool:
     """Whether a person's words tell something of the protected material that no approved requirement says: QUOTED_TOKENS
     tokens of one protected line in a row (whatever the quotation marks, case or line breaks), the name of a protected test,
@@ -847,8 +858,8 @@ class ProtectedSources:
 @dataclasses.dataclass(frozen=True)
 class ProtectedMaterial:
     """Protected texts of a project to compare words with: those held here and, for tests that lie with the verification controller's
-    service, the store that asks it. That service answers for one whole context of a run, and for words that a person signed, never for a text
-    on its own (DEC28-04; asmh/verify/controller_contexts.py). `inventory`: count and digest per source."""
+    service, the store that hands them to it. That service takes one whole context of a run and says nothing of what it found, and it gives back words
+    that a person signed; what is public it knows itself (DEC28-04; asmh/verify/controller_contexts.py). `inventory`: count and digest per source."""
     held: Sequence[str | bytes]
     there: Any = None
     inventory: Mapping[str, Any] | None = None
@@ -857,17 +868,18 @@ class ProtectedMaterial:
         return bool(self.held) or self.there is not None
 
     def leaks(self, texts: Mapping[str, str], public: Sequence[str] = (), *, run: str, task: str) -> list[str]:
-        """Which items of the context `texts` of `run` for `task` carry the material; the service says only that some item does."""
+        """Which items of the context `texts` of `run` for `task` carry material that is held here. The service is shown every context that goes to a
+        worker and answers with a receipt only: a context that held a protected test there ends the project at its next evidence."""
         here = protected_leaks(texts, self.held, public)
-        if here or self.there is None or self.there.check_context(run=run, task=task, items=dict(texts), public=list(public)) is True:
-            return here
-        return ["the context (the verification controller's log names the items)"]
+        if not here and self.there is not None:
+            self.there.check_context(run=run, task=task, items=dict(texts))
+        return here
 
     def without_revealing(self, words: str, public: Sequence[str] = (), signed: Mapping[str, Any] | None = None) -> str | None:
         """A person's words as the worker may read them: without the sentences that quote the material or tell something of it
         (``words_reveal``); None: nothing of them. `signed`: the signed review they stand in, which the service demands."""
         if self.there is not None:
-            words = None if signed is None else self.there.approver_words(signed=signed, public=list(public))
+            words = None if signed is None else self.there.approver_words(signed=signed)
         if words is None:
             return None
 
@@ -1196,16 +1208,9 @@ class TaskContext:
     @staticmethod
     def _approved_text(u, pid: str) -> list[str]:
         """What the project's APPROVED requirements say, and what those said that a newer version replaced (Q04 replaces only an approved
-        one): the only text that makes a protected test's words public. As the items show it (JSON) and in plain words."""
-        def words(v: Any) -> Iterator[str]:
-            if isinstance(v, str):
-                yield v
-            for x in v.values() if isinstance(v, dict) else v if isinstance(v, list) else ():
-                yield from words(x)
-        keys = ("title", "statement", "target", "acceptance_criteria", "criteria", "prohibitions", "clarifications")
-        said = [{k: thaw(p.data).get(k) for k in keys if p.data.get(k)} for p in u.projections.list("requirement")
-                if p.data.get("project_id") == pid and p.state in ("APPROVED", "SUPERSEDED")]
-        return [t for d in said for t in (_json(d), *words(d))]
+        one)."""
+        return [t for p in u.projections.list("requirement") if p.data.get("project_id") == pid and p.state in ("APPROVED", "SUPERSEDED")
+                for t in requirement_words(p.data)]
 
     def _protected(self, pid: str) -> ProtectedMaterial:
         """The protected material of the project (``protected_of``), and the record of what this scan read (``last_scan``)."""

@@ -101,7 +101,7 @@ CLOCKS: dict[str, dict[str, int]] = {
         "asmh/security/reservation_registry.py:settle": 1, "asmh/security/signer_deploy.py:SignerSessions._key_call": 1,
         "asmh/thread/evidence.py:revocation_record": 1, "asmh/verify/qa_signers.py:register_entry": 1,
         "asmh/verify/qa_signers.py:_main": 1, "tools/classifier_accuracy.py:_now": 1, "tools/pf01_reference.py:run": 3, "tools/reviewer_cli.py:_now": 1,
-        "tools/role_sandbox.py:boot_once": 1,
+        "tools/role_sandbox.py:boot_once": 1, "tools/setup_zones.py:revoke": 1,
     },
     REPORTED: {"tools/run_contract_validator.py:main": 2},          # a protected tool: changed by a governance request only
     SPAN: {
