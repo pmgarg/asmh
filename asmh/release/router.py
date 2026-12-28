@@ -112,8 +112,9 @@ def ask(requests):
         t0 = time.monotonic()
         try:
             body = None if q.get("body") is None else json.dumps(q["body"]).encode()
-            code, _, data = send(q, q.get("method", "GET"), q["path"], body, {"Content-Type": "application/json"} if body else {}, q.get("timeout", 5))
-            answer = {"code": code, "text": data[:q.get("keep", 2000)].decode("utf-8", "replace")}
+            code, back, data = send(q, q.get("method", "GET"), q["path"], body, {"Content-Type": "application/json"} if body else {}, q.get("timeout", 5))
+            answer = {"code": code, "text": data[:q.get("keep", 2000)].decode("utf-8", "replace"),
+                      "to": next((v for k, v in back if k.lower() == "location"), None) if 300 <= code < 400 else None}
         except (OSError, http.client.HTTPException) as e:
             answer = {"code": None, "error": type(e).__name__}
         out.append({**answer, "ms": round((time.monotonic() - t0) * 1000, 3)})

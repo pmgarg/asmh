@@ -161,9 +161,9 @@ def test_another_licence_profile_or_an_approved_policy_is_another_question(built
     assert all(before[i] != d for i, d in G.gate_suites().items())
 
 
-def looked(built, *, file=None, attack=lambda *a, **k: Scan(tools={"zap": "none"}), **manifest):
+def looked(built, *, file=None, adversarial={"outcome": "PASS", "said": "mutation score 0.9 reaches the threshold 0.7"}, attack=lambda *a, **k: Scan(tools={"zap": "none"}), **manifest):
     judge = another_judge(built, attack=attack)
-    return results(judge.security(manifest={**built.handed["manifest"], **manifest}, file=built.handed["file"] if file is None else file, inputs="x"))
+    return results(judge.security(manifest={**built.handed["manifest"], **manifest}, file=built.handed["file"] if file is None else file, adversarial=adversarial, inputs="x"))
 
 
 @W.needs_build
@@ -171,7 +171,10 @@ def test_the_security_and_quality_items_say_what_the_scans_found(built):
     """AT-FR-RL-03: the honest release with the real attack; a finding, no answer, a scanner that is away, another file or commit."""
     got = looked(built, attack=G.attack.attack)
     assert {i: o for i, (o, _) in got.items()} == {"SEC-1": "PASS", "QLT-2": "PASS"} and "zap" in got["SEC-1"][1] and "ruff" in got["QLT-2"][1]
-    assert "NOT judged here: the mutation score" in got["QLT-2"][1]
+    assert "mutation threshold: SEC-2 is PASS: mutation score 0.9 reaches the threshold 0.7; static analysis: PASS" in got["QLT-2"][1]
+    for outcome, qlt in (("FAIL", "FAIL"), ("UNVERIFIABLE", "UNVERIFIABLE"), (None, "UNVERIFIABLE")):          # CR-0132 point 4: QLT-2 refers to SEC-2 and never improves it
+        got = looked(built, adversarial={"outcome": outcome, "said": "why"})
+        assert (got["SEC-1"][0], got["QLT-2"][0]) == ("PASS", qlt) and f"SEC-2 is {outcome or qlt}: why" in got["QLT-2"][1]
     assert looked(built, attack=lambda *a, **k: Scan(findings=["attack: XSS at /"], open=["x"]))["SEC-1"][0] == "FAIL"
     got = looked(built, attack=lambda *a, **k: Scan(open=["nobody answered GET /"]))
     assert (got["SEC-1"][0], got["QLT-2"][0]) == ("UNVERIFIABLE", "PASS") and "nobody answered" in got["SEC-1"][1]
@@ -206,6 +209,15 @@ def test_an_open_scan_stands_and_one_that_did_not_run_is_asked_for_again(built, 
     built.service.security(built.rid)
     built.service.security(built.rid)
     assert len(asked) == 5
+    with monkeypatch.context() as anew:
+        anew.setattr(built.service, "_held", lambda *_a, **_k: False)
+        anew.setattr(built.service, "adversarial", lambda m: None)                                 # nobody verified the whole product yet: QLT-2 has nothing to refer to
+        built.service.security(built.rid)
+    assert len(asked) == 5
+    for n, found in enumerate(({"outcome": "FAIL"}, {"risky": ["tsk_1"]}, {"of": {"record": "another run"}}), 6):          # another answer of SEC-2 is another question
+        monkeypatch.setattr(built.service, "adversarial", lambda m, found=found: {"outcome": "PASS", "said": "", "risky": [], "of": {}, **found})
+        built.service.security(built.rid)
+        assert len(asked) == n, found
 
 
 def level5(built, check, outcome="PASS", *, at=0, project=W.PROJECT, scope="STAGING_LEVEL5", **subject):

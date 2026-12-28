@@ -20,7 +20,8 @@ import pytest
 
 from asmh.core.api import PolicyDenied, ValidationError, new_id, record_digest
 from asmh.evals.reviewers import ssh_sign
-from asmh.release.api import ServiceJudge, signed_body
+from asmh.release.api import LATER, ReleaseJudge, ServiceJudge, security_inputs, signed_body
+from asmh.release.code_scan import Scan
 from asmh.security import zones
 from asmh.verify.api import RemotePublisher
 from asmh.verify.controller_gates import GATES
@@ -87,6 +88,15 @@ def zone(built, monkeypatch):
         assert getattr(it.judge, what)(**handed) == []                         # nothing for the plane to sign or to keep: it is stored already
         return {r["subject"]["gate_item"]["item"]: r for r in kept.all_evidence() if r["id"] not in before}
     it.items = items
+
+    def whole(outcome="PASS", **levels):
+        """STAND-IN, named because it counts for no acceptance: what a run of the whole product leaves with the service (the real one: test_controller_release_product.py)."""
+        m, run = built.handed["manifest"], f"vrun_{len(controller.entries(PRJ))}"
+        controller.details.append(PRJ, {"run": run, "whole": True, "candidate": m["source_commit"], "tree": m["source_tree"],
+                                        "levels": {"levels": [1, 2], "security_relevant": False, "reason": "none", **levels}})
+        controller.ledger(PRJ, {"kind": "RUN", "run": run, "session": "s", "candidate": m["source_commit"], "outcome": outcome, "omitted": [], "suite": record_digest([])})
+    it.whole = whole
+    monkeypatch.setattr("asmh.verify.protected_persist.PersistentProtectedTestStore.suite_grew_from", lambda _s, digest: digest == record_digest([]))
     yield it
     for x in (cz, sz, controller, signer):
         x.close()
@@ -106,14 +116,48 @@ def change(built, how=lambda h: None):
 @W.needs_build
 def test_the_service_computes_and_signs_the_items_of_an_honest_release(built, zone):
     """The records are about this commit, its tree and the file; the control plane finds them again as its answer; the ledger holds each one."""
-    got = {**zone.items(built.handed), **zone.items({k: built.handed[k] for k in ("manifest", "file", "inputs")}, "security")}
+    zone.whole()
+    got = {**zone.items(built.handed), **zone.items(security(built), "security")}
     assert outcomes(got) == {"SUP-1": "PASS", "SUP-2": "PASS", "SEC-1": "PASS", "QLT-2": "PASS"}, {i: r["result"]["details"] for i, r in got.items()}
     m = built.handed["manifest"]
     assert {tuple(r["subject"]["artifact_digests"]) for r in got.values()} == {tuple(sorted([m["artifacts"][0]["digest"], record_digest({"git_tree": m["source_tree"]})]))}
     assert all(got[i]["result"]["details"].startswith(built.handed["inputs"]) for i in ("SUP-1", "SUP-2"))      # ReleaseGateEvidence._held reads it so
     assert "by the control plane: 1 packages admitted now" in got["SUP-2"]["result"]["details"]
+    found = security(built)["adversarial"]
+    assert all(got[i]["result"]["details"].startswith(security_inputs(m, [], record_digest({"outcome": found["outcome"], "of": found["of"]}))) for i in ("SEC-1", "QLT-2"))
+    assert "mutation threshold: SEC-2 is PASS: level 3 mutation testing is NOT applicable" in got["QLT-2"]["result"]["details"]
     signed = [e for e in zone.controller.entries(PRJ) if e["kind"] == "EVIDENCE"]
     assert {e["evidence"] for e in signed} == {r["id"] for r in got.values()}
+
+
+def security(built, **adversarial):
+    """What the control plane hands over for SEC-1 and QLT-2, with its own answer for SEC-2."""
+    return {**{k: built.handed[k] for k in ("manifest", "file", "inputs")}, "adversarial": {"outcome": "PASS", "said": "of the control plane", "risky": [], "of": {}, **adversarial}}
+
+
+COUNTS = {"check": "mutation", "outcome": "PASS", "threshold": 0.7, "killed": 9, "survived": 1, "unverifiable": 0, "mutants": 10}
+
+
+@W.needs_build
+def test_qlt_2_refers_to_the_services_own_answer_for_sec_2(built, zone, monkeypatch):
+    """CR-0132 point 4: whatever the control plane found, QLT-2 is no better than what this service finds in its own ledger for SEC-2."""
+    monkeypatch.setattr(ReleaseJudge.__init__, "__kwdefaults__", {**ReleaseJudge.__init__.__kwdefaults__, "attack": lambda *a, **k: Scan(tools={"zap": "stand-in"})})
+
+    def qlt(**adversarial):
+        r = zone.items(security(built, **adversarial), "security")["QLT-2"]["result"]
+        return r["outcome"], r["details"]
+    outcome, why = qlt()
+    assert outcome == "UNVERIFIABLE" and LATER in why and "no run of the whole product" in why
+    zone.whole(levels=[1, 2, 3], level3=[COUNTS])
+    outcome, why = qlt(risky=["tsk_1"], outcome="FAIL")
+    assert outcome == "PASS", why
+    assert "SEC-2 is PASS" in why and "mutation score 0.9 reaches the threshold 0.7" in why and "1 merged tasks of high risk" in why
+    zone.whole(levels=[1, 2, 3], level3=[{**COUNTS, "killed": 5, "survived": 5}])
+    assert qlt()[0] == "FAIL"
+    zone.whole()
+    assert qlt()[0] == "PASS" and qlt(risky=["tsk_1"])[0] == "UNVERIFIABLE"
+    zone.whole("FAIL")
+    assert qlt()[0] == "FAIL"
 
 
 def tampered(h):
@@ -180,7 +224,8 @@ def test_a_row_is_asked_with_what_it_names_and_nothing_else(built, zone):
     m = h["manifest"]
     good = {"manifest": m, "file": h["file"], "trust": h["trust_record"], "envelopes": h["envelopes"], "reports": h["reports"], "admitted": [list(x) for x in h["admitted"]],
             "profile": "COMMERCIAL_SAAS"}
-    assert set(good) == set(GATES["RELEASE_SUPPLY"].about)
+    look = {"manifest": m, "file": h["file"], "risky": [], "asked": record_digest([])}
+    assert (set(good), set(look)) == (set(GATES["RELEASE_SUPPLY"].about), set(GATES["RELEASE_SECURITY"].about))
 
     def ask(gate="RELEASE_SUPPLY", about=good, **over):
         return zone.publish(**{"gate": gate, "commit": m["source_commit"], "other": m["source_commit"], "tree": m["source_tree"], "task": "", "about": about, **over})
@@ -192,9 +237,15 @@ def test_a_row_is_asked_with_what_it_names_and_nothing_else(built, zone):
             ask(about=about)
     with pytest.raises(ValidationError, match="named by its name"):
         ask(about={**good, "admitted": [7]})
-    for gate in ("RELEASE_SUPPLY", "RELEASE_SECURITY"):
+    for name in look:
+        with pytest.raises(ValidationError, match="asked about with exactly"):
+            ask("RELEASE_SECURITY", {**look, name: 7})
+    for asked in ("", "PASS", "sha256:1"):
+        with pytest.raises(ValidationError, match="by the digest of what the control plane found"):
+            ask("RELEASE_SECURITY", {**look, "asked": asked})
+    for gate, about in (("RELEASE_SUPPLY", good), ("RELEASE_SECURITY", look)):
         with pytest.raises(ValidationError, match="about no build task"):
-            ask(gate, {k: good[k] for k in GATES[gate].about}, task="tsk_1")
+            ask(gate, about, task="tsk_1")
     assert ask(about={**good, "profile": "NOBODY"})["outcomes"]["SUP-2"] != "PASS"
     kept = zone.kept.all_evidence()
     assert zone.judge.staging(manifest=m, envelopes=[], inputs="") == [] and zone.kept.all_evidence() == kept      # signed with the checks they rest on

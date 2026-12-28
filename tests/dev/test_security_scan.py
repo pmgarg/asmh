@@ -81,14 +81,46 @@ def test_what_blocks_is_found_wherever_the_candidate_put_it(tmp_path, name, text
     assert any(why in f and name in f for f in s.findings), s
 
 
+JS = "eval(location.hash)"
+HIDDEN = [
+    ("shop/a.txt", b"\x7fELF\2\1\1\0"), ("shop/a.json", b"MZ\x90\0"), ("shop/a.png", b"\0asm\1\0\0\0"), ("shop/a.csv", b"PK\x03\x04\x14\0"), ("shop/a.md", b"\x1f\x8b\x08\0"),
+    ("shop/tar.txt", b"x" * 257 + b"ustar\0"), ("shop/LICENSE", b"\x7fELF\2\1\1\0"), ("Makefile", "all:\n\tsh run\n"), ("Dockerfile", "FROM x\nRUN y\n"),
+    ("shop/a.pdf", b"%PDF-1.7\n1 0 obj << /S /JavaScript /JS (x) >>"), ("shop/on.svg", "<svg onload='x()'/>"), ("shop/link.svg", "<svg><a href='javascript:x()'/></svg>"),
+    ("shop/a.sql", "COPY t FROM PROGRAM 'id';"), ("shop/package.json", '{"scripts": {"postinstall": "node x"}}'),
+    ("build.sh", "#!/bin/sh\npython -c 'import os'\n"), ("build.sh", "#!/bin/sh\npython3 - <<'E'\nimport os\nE\n"), ("build.sh", "#!/bin/sh\ncat x | sh\n"),
+    ("build.sh", "#!/bin/sh\nnode \\\n  -e 'x()'\n"), ("shop/run.py", "import subprocess\nsubprocess.run(['node', '-e', 'x()'], check=True)\n"),
+    ("shop/w.html", "<html><iframe srcdoc='<b>x</b>'></iframe></html>")]
+
+
+@needs_analysers
+@pytest.mark.parametrize("name, text", [
+    ("shop/p.html", f"<html><button onclick='{JS}'>x</button></html>"), ("shop/v.py", f'PAGE = """<html><script>{JS}</script></html>"""\n'),
+    ("shop/v.py", f"def f(x):\n    return f\"<b onclick='{JS}'>{{x}}</b>\"\n"),
+    ("shop/v.py", "import subprocess, sys\nsubprocess.run([sys.executable, '-c', 'eval(input())'], check=True)\n"),
+    ("shop/v.py", "import subprocess\nA = ['python3', '-c', \"import subprocess\\nsubprocess.run(['python3', '-c', 'eval(input())'], check=True)\"]\n")],
+    ids=["event handler of a page", "script in a page that Python holds", "event handler in a page that Python holds", "Python that Python starts", "a program inside a program"])
+def test_a_program_inside_another_file_is_read_as_a_program(tmp_path, name, text):
+    """AT-FR-RL-03, CR-0132 point 5: embedded code is taken out and read by the analyser of its language."""
+    s = code_scan.scan(release(tmp_path, {**CLEAN, name: text}))
+    assert any(f"{name} (a program inside it)" in f and ("noGlobalEval" in f or "S307" in f) for f in s.findings), s
+
+
+def test_a_program_in_the_command_of_the_manifest_is_open(tmp_path):
+    """CR-0132 point 5: the runtime manifest is a file of the candidate as well."""
+    from asmh.release.embedded import commands
+    assert commands({"startup": {"command": ["python", "shop/server.py"]}, "build": {"command": ["sh", "build.sh"]}}) == []
+    assert len(commands({"startup": {"command": ["sh", "-c", "x"]}, "build": {"command": ["/usr/bin/python3", "-I", "-c", "x"]}})) == 2
+
+
 @needs_analysers
 @pytest.mark.parametrize("name, text", [
     ("shop/main.go", "package main"), ("shop/run.sh", "echo hi"), ("shop/run", "#!/bin/sh\necho hi"), ("shop/view.vue", "<template/>"), ("shop/x.pyc", b"\xcb\r\r\n\0\0"),
     ("shop/bad.py", "def (\n"), ("shop/bad.js", "x = {"), ("shop/old.py", b"# -*- coding: latin-1 -*-\nx = '\xe9'\n"), ("shop/pic.svg", "<svg><script>x()</script></svg>"),
     ("shop/start.txt", "exec"), ("install.sh", "if [ \n"), ("install.sh", "#!/usr/bin/env python3\nimport os\n"), ("build.sh", "#!/bin/sh\n. ./README.md\n"),
-    ("build.sh", b"#!/bin/sh\necho \0\n")], ids=lambda x: x if isinstance(x, str) and "/" in x else "")
+    ("build.sh", b"#!/bin/sh\necho \0\n"), *HIDDEN], ids=lambda x: x if isinstance(x, str) and "/" in x else "")
 def test_what_nobody_analysed_is_open_and_no_pass(tmp_path, name, text):
-    """AT-FR-RL-03: another language, a file that does not parse, and a data file the start command runs."""
+    """AT-FR-RL-03: another language, a file that does not parse, a data file the start command runs; CR-0132 point 5: a program or an archive under the name
+    of a data file, a file that runs something although it is no program, a program inside a script."""
     s = code_scan.scan(release(tmp_path, {**CLEAN, name: text}, command=("python", "shop/start.txt")))
     assert any(name in o for o in s.open), s
 
@@ -170,8 +202,8 @@ def test_a_finding_of_high_risk_blocks_whatever_its_confidence_and_an_unknown_ri
     assert ([f[8] for f in s.findings], [f[8] for f in s.noted], [f[8] for f in s.open]) == (["a", "b"], ["c"], ["d", "e"])
 
 
-def test_an_address_behind_a_sign_in_is_named_as_not_attacked(tmp_path):
-    """SEC-1: the tool does not sign in, so the signed record says which declared addresses it only knocked at; the others are not named."""
+def test_an_address_behind_a_sign_in_leaves_the_attack_open(tmp_path):
+    """SEC-1 (AT-FR-RL-03, CR-0132 point 3): the tool does not sign in, so what stands behind the sign-in has no answer; the record names each such address."""
     class Target:
         def ask(self, stage, release_id, wanted):
             return {"answers": [{"code": {"/sales": 401, "/admin": 403}.get(w["path"], 200), "text": ""} for w in wanted]}
@@ -183,7 +215,41 @@ def test_an_address_behind_a_sign_in_is_named_as_not_attacked(tmp_path):
     s = code_scan.Scan()
     ports = {"pages": {"/": [], "/sales": []}, "api": [{"name": "admin", "method": "POST", "path": "/admin"}], "cli": [], "devices": []}
     A._attacked(Target(), "rel_1", {"interfaces": ports, "journeys": []}, tmp_path / "zap", s)
-    assert (s.findings, s.open, s.noted) == ([], [], ["attack: NOT attacked behind the sign-in: GET /sales, POST /admin"])
+    assert (s.findings, s.open, s.noted) == ([], ["NOT attacked behind the sign-in: GET /sales, POST /admin"], [])
+
+
+SITE = {"/": (200, '<a href="/open">o</a><a href="https://elsewhere.example/x">e</a><a href="/hidden?a=1&amp;b=2">h</a>'), "/open": (200, "x"), "/hidden?a=1&b=2": (401, ""),
+        "/form": (200, "<form><input name=p type='password'></form>"), "/script": (200, "f.type = 'password';"), "/moved": (302, "", "/form"), "/moved-open": (301, "", "/open"),
+        "/elsewhere": (302, "", "https://login.example/"), "/round": (302, "", "/round"), "/lost": (303, ""), "/dead": (None, ""), "/proxy": (407, ""), "/missing": (404, "")}
+
+
+@pytest.mark.parametrize("path, doors, untold", [
+    ("/open", [], []), ("/missing", [], []), ("/moved-open", [], []), ("/", ["GET /hidden?a=1&b=2"], []), ("/form", ["GET /form"], []), ("/script", ["GET /script"], []),
+    ("/moved", ["GET /moved"], []), ("/elsewhere", ["GET /elsewhere"], []), ("/proxy", ["GET /proxy"], []), ("/lost", ["GET /lost"], []), ("/round", [], ["GET /round"]), ("/dead", [], ["GET /dead"])])
+def test_a_sign_in_is_known_by_what_the_product_answers(path, doors, untold):
+    """CR-0132 point 3: a refusal, a field for a password, a redirect to one or out of the product, and an address that only a link names."""
+    def ask(wanted):
+        return [{"code": c, "text": t, "to": to[0] if to else None} for c, t, *to in (SITE[r["path"]] for r in wanted)]
+    first = {"method": "GET", "path": path}
+    assert A.behind_a_sign_in(ask, [(first, ask([first])[0])]) == (doors, untold)
+
+
+def test_more_links_than_are_asked_for_are_said_and_no_pass():
+    page = "".join(f'<a href="/p{n}">' for n in range(A.MORE + 7))
+    doors, untold = A.behind_a_sign_in(lambda wanted: [{"code": 200, "text": ""} for _ in wanted], [({"path": "/"}, {"code": 200, "text": page})])
+    assert doors == [] and untold == ["7 further addresses that pages link to"]
+
+
+@W.needs_grader
+@pytest.mark.parametrize("kind, behind", [("password", True), ("text", False)])
+def test_a_real_product_with_a_sign_in_does_not_pass_the_attack(tmp_path, monkeypatch, kind, behind):
+    """CR-0132 point 3 with the real container, door and tool: the start page sends its visitor to a form. One that asks for a password is a sign-in; another passes."""
+    server = SERVER.replace("{body}", f'"<form><input type={kind} name=p></form>" if u.path == "/greet" else ""').replace(
+        "self.send_response(code)", 'self.send_response(302 if u.path == "/" else code); self.send_header("Location", "/greet") if u.path == "/" else None')
+    monkeypatch.setattr(W, "SERVER", server.replace("{", "{{").replace("}", "}}"))
+    digest, file = release_file(tmp_path, "1")
+    s = A.attack(digest, file, bundle.opened(file, digest, tmp_path / "o").runtime, project_id=W.PROJECT)
+    assert (any(o.startswith("NOT attacked behind the sign-in: GET /") for o in s.open) if behind else s.open == []), s
 
 
 def test_every_declared_page_and_operation_is_asked_for():

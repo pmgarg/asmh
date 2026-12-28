@@ -7,10 +7,9 @@ so no configuration, ignore file or folder name of the candidate is seen; Ruff i
 
 Which findings block is `BLOCKING` and `DEFECTS`, an owner's list (CR-0132). What nobody analysed is told in `open`, and an open scan is no PASS:
 a file of another language, a file its analyser cannot read, something the start command runs that is no code file, a shell script that nothing
-builds or installs with, a script that reads in another file.
+builds or installs with, a script that reads in another file, a program inside another file that nobody can take out (asmh.release.embedded).
 
-What it does not see: data flow between functions, a secret inside something compressed (a picture, an archive in the release), and a program in another language written
-inside a shell script."""
+What it does not see: data flow between functions, and a secret inside the compressed part of a picture."""
 from __future__ import annotations
 
 import json
@@ -22,7 +21,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from asmh.core.api import Unavailable, ValidationError, bounded, workdirs
-from asmh.release import scanners
+from asmh.release import embedded, scanners
 from asmh.release.bundle import MAX_MEMBERS, MAX_UNPACKED, SOURCE, Release, unpack
 
 PYTHON = frozenset({".py", ".pyw", ".pyi"})
@@ -80,9 +79,7 @@ def _kind(path: Path, name: str, builds: frozenset[str]) -> str | None:
         head = f.read(256)
     if head.startswith(b"#!"):
         return "python" if b"python" in head.splitlines()[0] else None
-    if suffix == ".svg":
-        return None if b"<script" in path.read_bytes().lower() else "data"
-    return "data" if suffix in DATA or low in NO_SUFFIX or not head else None
+    return "data" if suffix in DATA or suffix == ".svg" or low in NO_SUFFIX or not head else None
 
 
 def _by_build(runtime: Mapping[str, Any]) -> frozenset[str]:
@@ -102,6 +99,9 @@ def scan(release: Release) -> Scan:
         at = {k: Path(work) / k for k in ("python", "script", "shell", "text", "rules")}
         for d in at.values():
             d.mkdir()
+        out.open += embedded.commands(release.runtime)
+        if packages := release.about.get("dependencies"):
+            out.noted.append(f"{len(packages)} packages that the product depends on are not read here: SUP-2 answers for each by its admission and its known vulnerabilities")
         for n, (p, name) in enumerate(files):
             if p.is_symlink():
                 out.open.append(f"{name}: a link")
@@ -122,6 +122,13 @@ def scan(release: Release) -> Scan:
                     out.findings.append(f"{name}: it turns the analyser off ({mark[0].decode().strip()})")
                 if kind == "shell" and b"\0" in data:
                     out.open.append(f"{name}: it is no script the analyser can read")
+            parts, unread = embedded.unfolded(kind, p, name, data) if kind is not None else ([], [])
+            out.open += [f"{name}: {why}" for why in unread]
+            for i, (language, ending, program) in enumerate(parts):
+                named[f"{key}-{i}"] = f"{name} (a program inside it)"
+                (at[language] / f"{key}-{i}{ending}").write_bytes(program)
+                if language in MARKS and MARKS[language].search(program):
+                    out.findings.append(f"{name}: a program inside it turns the analyser off")
         _python(at["python"], named, out)
         _script(at["script"], at["rules"], named, out)
         _shell(at["shell"], named, out)

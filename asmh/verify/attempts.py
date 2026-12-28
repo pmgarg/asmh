@@ -179,9 +179,12 @@ def attempt_mutation(run: Any) -> dict[str, Any] | None:
 
 
 def level_selection(run: Any) -> dict[str, Any]:
-    """VER-06: the levels the run selected and whether the security trigger asked for level 3, with the reason either way."""
-    return {"levels": sorted(int(x) for x in getattr(run, "levels", ()) or ()),
-            "security_relevant": getattr(run, "security_relevant", None), "reason": getattr(run, "security_reason", None)}
+    """VER-06: the levels the run selected and whether the security trigger asked for level 3, with the reason either way; and the
+    counts of its level 3, from which SEC-2 of a release computes the score again (CR-0132)."""
+    from asmh.verify.mutation import level3_shown
+    levels = sorted(int(x) for x in getattr(run, "levels", ()) or ())
+    return {"levels": levels, "security_relevant": getattr(run, "security_relevant", None), "reason": getattr(run, "security_reason", None),
+            **({"level3": level3_shown(getattr(run, "results", None) or ())} if 3 in levels else {})}
 
 
 def attempt_regression(run: Any) -> dict[str, Any] | None:

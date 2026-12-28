@@ -5,7 +5,7 @@
 * SUP-1: the build's signatures, provenance, builder, repository, commit, workflow and digests, by the deployment verifier's own checks;
 * SUP-2: the SBOM, every package in the file admitted, the NOTICE and the licences, a fresh vulnerability report without a blocking finding;
 * SEC-1: the code, its secrets and the running product (code_scan, attack); known vulnerabilities are in SUP-2, which nobody can waive either;
-* QLT-2: static analysis; the mutation score is part of the adversarial tests (SEC-2), which fail below its threshold;
+* QLT-2: static analysis, and the answer of SEC-2 about the mutation threshold, which it refers to and never improves (CR-0132);
 * OPS-1, OPS-2, DAT-1: read from the level 5 records of this release file, which the controller signed itself: smoke; recovery and rollback
   rehearsal; migration, backup, reconciliation and personal data.
 
@@ -24,10 +24,11 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
 from asmh.core.api import AsmhError, PolicyDenied, ReadView, ValidationError, bytes_digest, canonical_json, new_id, record_digest, thaw, workdirs
-from asmh.release import attack, build, bundle, code_scan, deploy_verifier, licensing, operations, router, scanners, targets, trust
+from asmh.release import attack, build, bundle, code_scan, deploy_verifier, embedded, licensing, operations, router, scanners, targets, trust
 from asmh.release.deploy_verifier import DATA_CHECKS, LEVEL5_CHECKS, LEVEL5_SUITE, signed_checks
 from asmh.release.model import STAGING, manifest_record, signer, tree_digest
 
+OUTCOMES = ("PASS", "UNVERIFIABLE", "FAIL")     # the later, the worse
 LATER = "it could not be established now: "   # nothing about the release: it is asked again
 SUITE = "asmh-release-gates/"                  # + the item: the gate evaluator lets a later answer replace an open one per suite
 VERIFIER = "asmh-verification-controller"
@@ -43,10 +44,15 @@ def pause_s(tried: int) -> int:
 def gate_suites() -> dict[str, str]:
     """{suite id: digest} of these judgements as this code makes them, for the versions in force (CurrentVersions.suites)."""
     code = record_digest({Path(str(m)).name: bytes_digest(Path(str(m)).read_bytes()) for m in (
-        m.__file__ for m in (attack, bundle, code_scan, deploy_verifier, licensing, operations, router, scanners, targets, trust))} | {
+        m.__file__ for m in (attack, bundle, code_scan, deploy_verifier, embedded, licensing, operations, router, scanners, targets, trust))} | {
             "judge": bytes_digest(Path(__file__).read_bytes()),
             "policies": bytes_digest(resources.files("asmh.core").joinpath("contracts/approved-policies.json").read_bytes())})
     return {SUITE + i: record_digest({"item": i, "code": code}) for i in GATE}
+
+
+def security_inputs(manifest: Mapping[str, Any], risky: Iterable[str], asked: str) -> str:
+    """The digest by which the plane finds the answer of SEC-1 and QLT-2 again. `asked`: the digest of its own answer for SEC-2: another one is asked about again."""
+    return record_digest([manifest, sorted(risky), asked])
 
 
 class _Failed(Exception):
@@ -111,7 +117,8 @@ class ReleaseJudge:
         judged(contents)
         return [self._signed(manifest, i, *failed.get(i, ("PASS", "")), inputs) for i in ("SUP-1", "SUP-2")]
 
-    def security(self, *, manifest: Mapping[str, Any], file: bytes, inputs: str) -> list[dict[str, Any]]:
+    def security(self, *, manifest: Mapping[str, Any], file: bytes, adversarial: Mapping[str, Any], inputs: str) -> list[dict[str, Any]]:
+        """`adversarial`: the answer of SEC-2 about this commit, {"outcome", "said"}."""
         found = code_scan.Scan()
         items = {"SEC-1": lambda: found.findings, "QLT-2": lambda: found.defects}
         try:
@@ -121,7 +128,8 @@ class ReleaseJudge:
                     raise ValidationError("the file is of another project or commit")
                 found = code_scan.scan(r)
                 quality = ("FAIL", "; ".join(found.defects[:20])) if found.defects else self._answered([], found)
-                quality = (quality[0], f"static analysis: {quality[1]}; NOT judged here: the mutation score (SEC-2, where level 3 is due)")
+                shown = adversarial["outcome"] if adversarial["outcome"] in OUTCOMES else "UNVERIFIABLE"
+                quality = (max(quality[0], shown, key=OUTCOMES.index), f"mutation threshold: SEC-2 is {shown}: {adversarial['said']}"[:700] + f"; static analysis: {quality[0]}: {quality[1]}")
                 hit = self.attack(manifest["artifacts"][0]["digest"], file, r.runtime, project_id=manifest["project_id"])
         except AsmhError as e:
             wrong = isinstance(e, ValidationError)
@@ -174,14 +182,16 @@ class ReleaseJudge:
 class ReleaseGateEvidence:
     """The plane's side. `judge`: a ReleaseJudge, or the call that reaches it. `envelope(ref)`, `file(digest)`: the plane's store.
     `evidence(project id)`: its evidence store. `admitted(manifest)`: (name, version, sha256) of the packages whose admission holds now
-    (DependencyController.current of each admission that the commit lists). `current(view, release id)`: the versions in force."""
+    (DependencyController.current of each admission that the commit lists). `current(view, release id)`: the versions in force.
+    `adversarial(manifest)`: what stands for SEC-2 of the release now, {"outcome", "said", "risky": merged tasks of high risk, "of": what it rests on};
+    None while the whole product was not verified at the commit: SEC-1 and QLT-2 wait for that, because QLT-2 refers to it."""
 
     def __init__(self, engine: Any, *, judge: Any, envelope: Callable[[str], Mapping[str, Any]], file: Callable[[str], bytes], evidence: Callable[[str], Any],
                  admitted: Callable[[Mapping[str, Any]], Iterable[tuple[str, str, str]]], current: Callable[[Any, str], Any],
-                 clock: Callable[[], datetime] | None = None):
+                 adversarial: Callable[[Mapping[str, Any]], Mapping[str, Any] | None], clock: Callable[[], datetime] | None = None):
         self.clock = clock or judge.clock
         self.engine, self.judge, self.envelope, self.file, self.evidence = engine, judge, envelope, file, evidence
-        self.admitted, self.current = admitted, current
+        self.admitted, self.current, self.adversarial = admitted, current, adversarial
 
     def supply_chain(self, release_id: str) -> None:
         with self.engine.store.read() as u:
@@ -202,9 +212,12 @@ class ReleaseGateEvidence:
         with self.engine.store.read() as u:
             view = ReadView(u)
             m, now = manifest_record(view, release_id), self.current(view, release_id)
-        inputs = record_digest(m)
+        found = self.adversarial(m)
+        if found is None:
+            return
+        inputs = security_inputs(m, found["risky"], record_digest({"outcome": found["outcome"], "of": found["of"]}))
         if not self._held(m, now, ("SEC-1", "QLT-2"), inputs, open_too=True):
-            self._keep(m, self.judge.security(manifest=m, file=self.file(m["artifacts"][0]["digest"]), inputs=inputs))
+            self._keep(m, self.judge.security(manifest=m, file=self.file(m["artifacts"][0]["digest"]), adversarial=found, inputs=inputs))
 
     def staging(self, release_id: str) -> None:
         with self.engine.store.read() as u:
@@ -254,11 +267,13 @@ class ServiceJudge:
         return self._ask("RELEASE_SUPPLY", manifest, file=file, trust=trust_record, envelopes=envelopes, reports=reports, admitted=[list(x) for x in admitted],
                          profile=self.profile)
 
-    def security(self, *, manifest: Mapping[str, Any], file: bytes, inputs: str) -> list[dict[str, Any]]:
-        return self._ask("RELEASE_SECURITY", manifest, file=file)
+    def security(self, *, manifest: Mapping[str, Any], file: bytes, adversarial: Mapping[str, Any], inputs: str) -> list[dict[str, Any]]:
+        """The service finds SEC-2 itself; it is told of the merged tasks of high risk, which can only take a PASS away, and never of an outcome."""
+        return self._ask("RELEASE_SECURITY", manifest, file=file, risky=list(adversarial["risky"]),
+                         asked=record_digest({"outcome": adversarial["outcome"], "of": adversarial["of"]}))
 
     def staging(self, **_: Any) -> list[dict[str, Any]]:
         return []                                               # DAT-1, OPS-1 and OPS-2 are signed with the checks they rest on (asmh.release.staging.ServiceStaging)
 
 
-__all__ = ["ReleaseGateEvidence", "ReleaseJudge", "ServiceJudge", "SUITE", "gate_suites"]
+__all__ = ["ReleaseGateEvidence", "ReleaseJudge", "ServiceJudge", "SUITE", "gate_suites", "security_inputs"]

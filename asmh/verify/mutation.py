@@ -157,6 +157,42 @@ def scoped_mutants(generate: "Callable[..., list[Mutant]]", files: Mapping[str, 
     return ms, rec
 
 
+COUNTS = re.compile(r"mutation score [\d.]+ >= ([\d.]+) \(killed (\d+), survived (\d+), unverifiable (\d+) of (\d+)\b.*", re.S)
+
+
+def level3_shown(results: Iterable[Any]) -> list[dict[str, Any]]:
+    """What the level 3 of a run said of itself, for its record: each result with its counts, where it passed with any."""
+    out = []
+    for r in results:
+        if r.level == 3:
+            m = COUNTS.fullmatch(str(r.detail or ""))
+            out.append({"check": r.check, "outcome": r.outcome, **({} if m is None else {
+                "threshold": float(m[1]), "killed": int(m[2]), "survived": int(m[3]), "unverifiable": int(m[4]), "mutants": int(m[5])})})
+    return out
+
+
+def threshold_met(rows: Any, minimum: float) -> tuple[str, str]:
+    """(outcome, why) of the mandatory mutation threshold, computed again from the counts of `level3_shown` (CR-0132 point 4): the word of the run alone is not
+    taken. `minimum`: the configured one; a run that was held to a higher one has to reach that."""
+    rows = list(rows or ())
+    if not rows:
+        return "UNVERIFIABLE", "level 3 was due and no mutation score is on record"
+    said = []
+    for r in rows:
+        if r.get("outcome") == "FAIL":
+            return "FAIL", "the mutation tests (level 3) failed"
+        if r.get("outcome") != "PASS" or not isinstance(r.get("killed"), int):
+            return "UNVERIFIABLE", "the mutation tests (level 3) gave no score"
+        judged, need = r["killed"] + r["survived"], max(minimum, r["threshold"])
+        if not judged or r["unverifiable"] or judged != r["mutants"]:
+            return "UNVERIFIABLE", f"{r['mutants'] - judged} of {r['mutants']} mutants (level 3) have no answer"
+        score = round(r["killed"] / judged, 4)
+        if score < need:
+            return "FAIL", f"mutation score {score} is below the threshold {need} ({r['killed']} of {judged} mutants noticed)"
+        said.append(f"mutation score {score} reaches the threshold {need} ({r['killed']} of {judged} mutants noticed)")
+    return "PASS", "; ".join(said)
+
+
 def change_covered(result: "MutationResult", results: Iterable[tuple[Mutant, str]], drawn: Iterable[Mutant],
                    rec: dict | None) -> tuple["MutationResult", dict | None]:
     """(the result, the recorded scope with ``mutants_in_change``: how many judged mutants stand on a line the change touched, and

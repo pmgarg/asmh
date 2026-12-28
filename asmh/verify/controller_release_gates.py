@@ -4,7 +4,7 @@
   read from this service's own ledger: its runs of the whole product at exactly this commit, its sessions of exactly this file, its own evaluations of exactly
   this tree, the person's signature under the review;
 * RELEASE_SUPPLY: SUP-1, SUP-2 (signatures, provenance, SBOM, admitted packages, licences, a fresh vulnerability report; FR-RL-02 to FR-RL-04, FR-AD-05);
-* RELEASE_SECURITY: SEC-1, QLT-2 (the scan of the code, the attack on the running product, static analysis).
+* RELEASE_SECURITY: SEC-1, QLT-2 (the scan of the code, the attack on the running product, static analysis; QLT-2 refers to this service's own answer for SEC-2).
 
 The last two run the checks of asmh.release ReleaseJudge, the same as on a plane that signs itself. The service gives the judge what it holds itself: the signer's
 published keys, the owners of its deployment, both approved policies by their approved digest, its own time, and the commit and the tree that it exported. The
@@ -12,13 +12,14 @@ file is what was handed over, by its own digest, and it must be the one that the
 
 What it takes from the control plane, and the signed text says so: which packages are admitted now, under which licence profile the project runs, which
 statement and which report are the newest (their age is measured here), and what the manifest says beside commit, tree and file. An owner's trust record that
-is older than one shown before is refused: the ledger keeps the newest. For RELEASE_PRODUCT it takes which defects are open and which merged tasks are of
+is older than one shown before is refused: the ledger keeps the newest. For RELEASE_PRODUCT and RELEASE_SECURITY it takes which defects are open and which merged tasks are of
 high risk (both can only take a PASS away), and by which digest the control plane finds each answer again (`asked`).
 
 Level 5, and APV-3, OPS-1, OPS-2, OPS-3 and DAT-1 that rest on staging, are not here: the service has no way to the staging environment (CR-0137, proposed)."""
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime, timezone
 from importlib import resources
 from pathlib import Path
@@ -26,11 +27,11 @@ from typing import Any, Mapping
 
 from asmh.core.api import PolicyDenied, ValidationError, bytes_digest, documents, record_digest, thaw
 from asmh.security.api import DEPENDENCY_POLICY_KEY, TRUST_FILE, verified_policy, verified_trust_policy
-from asmh.verify.gate_checks import observed_interfaces
+from asmh.verify.gate_checks import adversarial, observed_interfaces
 
 TRUST = "RELEASE_TRUST"
 SUPPLY = {"manifest": Mapping, "file": bytes, "trust": Mapping, "envelopes": Mapping, "reports": Mapping, "admitted": (list, tuple), "profile": str}
-SECURITY = {"manifest": Mapping, "file": bytes}
+SECURITY = {"manifest": Mapping, "file": bytes, "risky": (list, tuple), "asked": str}
 PRODUCT = {"manifest": Mapping, "asked": Mapping, "evidence": (list, tuple), "review": Mapping, "defects": (list, tuple), "risky": (list, tuple),
            "operations": Mapping}
 MERGED = {"REQ-2": ("REQUIREMENTS", "TRACE"), "ARC-1": ("ARCHITECTURE", "ARCHITECTURE"), "ARC-2": ("ARCHITECTURE", "TRACE"),
@@ -39,6 +40,7 @@ ITEMS = {"REQ-1": "REQUIREMENTS", "FUN-1": "FUNCTIONALITY", "RGR-1": "REGRESSION
          "FUN-2": "FUNCTIONALITY", "APV-1": "FUNCTIONALITY", "APV-2": "FUNCTIONALITY", "APV-3": "OPERATIONS", "OPS-3": "OPERATIONS", **{i: g for i, (g, _row) in MERGED.items()}}
 WORSE = {"PASS": 0, "UNVERIFIABLE": 1, "FAIL": 2}
 OPEN = "UNVERIFIABLE"
+DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 
 
 class _Unsigned:
@@ -132,8 +134,15 @@ def supply(session: Any, job: Any, a: Any) -> Any:
 
 def security(session: Any, job: Any, a: Any) -> Any:
     """SEC-1 and QLT-2."""
-    m = _manifest(session, a)
-    return _found(_judge(session, a).security(manifest=m, file=a.about["file"], inputs=""), record_digest(m), "by the control plane: nothing but the manifest's other words")
+    from asmh.release.api import LATER, security_inputs
+    m, risky, asked = _manifest(session, a), sorted(map(str, a.about["risky"])), a.about["asked"]
+    if not DIGEST.fullmatch(asked):
+        raise ValidationError("a release is asked about by the digest of what the control plane found for SEC-2")
+    outcome, why = _adversarial(session, a)
+    if outcome == OPEN:
+        why = LATER + why                                       # QLT-2 is asked for again: a run of the whole product may answer it
+    got = _judge(session, a).security(manifest=m, file=a.about["file"], adversarial={"outcome": outcome, "said": why}, inputs="")
+    return _found(got, security_inputs(m, risky, asked), f"by the control plane: {len(risky)} merged tasks of high risk")
 
 
 # ------------------------------------------------------------------------------------------------------ what the service saw of the product
@@ -183,21 +192,35 @@ def _requirements(a: Any, m: Mapping[str, Any]) -> dict[str, tuple[str, str]]:
     return {"REQ-1": ("FAIL", f"not in scope as they are approved: {bad[:10]}") if bad or not named else ("PASS", f"{len(named)} requirements in scope are approved in that version")}
 
 
-def _verified(session: Any, a: Any, own: list) -> dict[str, tuple[str, str]]:
-    """FUN-1, RGR-1, SEC-2, REQ-3, FUN-3 by the newest run of the whole product at this commit, and by the evidence that was signed of it."""
-    items = ("FUN-1", "RGR-1", "SEC-2", "REQ-3", "FUN-3")
+def _whole_run(session: Any, a: Any) -> tuple[Mapping[str, Any], Mapping[str, Any]] | tuple[str, str]:
+    """(its line in the ledger, its details) of the newest run of the whole product at this commit; or why it carries nothing."""
     kept = {e["run"]: e for e in session.service.details.read(session.project) if e.get("whole") is True and e.get("candidate") == a.commit and e.get("tree") == a.tree}
     runs = [e for e in session.service.entries(session.project) if e["kind"] == "RUN" and e["run"] in kept]
     if not runs:
-        return dict.fromkeys(items, (OPEN, "no run of the whole product at this commit"))
+        return OPEN, "no run of the whole product at this commit"
     line, run = runs[-1], kept[runs[-1]["run"]]
     if line["outcome"] != "PASS" or line["omitted"]:
         outcome = "FAIL" if line["outcome"] == "FAIL" else OPEN
-        return dict.fromkeys(items, (outcome, f"the run {line['run']} of the whole product is {line['outcome']}; omitted: {line['omitted'][:3]}"[:900]))
+        return outcome, f"the run {line['run']} of the whole product is {line['outcome']}; omitted: {line['omitted'][:3]}"[:900]
     if not session.store.suite_grew_from(line["suite"]):
-        return dict.fromkeys(items, (OPEN, f"the protected tests changed since the run {line['run']}"))
-    if other := _profile(session, a):
-        return dict.fromkeys(items, other)
+        return OPEN, f"the protected tests changed since the run {line['run']}"
+    return _profile(session, a) or (line, run)
+
+
+def _adversarial(session: Any, a: Any) -> tuple[str, str]:
+    """SEC-2: the adversarial tests (level 3) of that run, and whether its counts reach the mandatory mutation threshold of this service's own policy."""
+    line, run = _whole_run(session, a)
+    if isinstance(line, str):
+        return line, str(run)
+    outcome, why = adversarial(run.get("levels") or {}, [str(t)[:80] for t in a.about["risky"]])
+    return outcome, f"{why} (run {line['run']})"
+
+
+def _verified(session: Any, a: Any, own: list) -> dict[str, tuple[str, str]]:
+    """FUN-1, RGR-1, SEC-2, REQ-3, FUN-3 by the newest run of the whole product at this commit, and by the evidence that was signed of it."""
+    line, run = _whole_run(session, a)
+    if isinstance(line, str):
+        return dict.fromkeys(("FUN-1", "RGR-1", "SEC-2", "REQ-3", "FUN-3"), (line, str(run)))
     shown = {rec["subject"]["requirement"]["criterion_id"] for rec, _line in own}
     out = {}
     for names, what, crits in ((("FUN-1",), "mandatory", set(a.what.mandatory_criteria)), (("REQ-3", "FUN-3"), "preferred", set(a.what.criteria) - set(a.what.mandatory_criteria))):
@@ -205,18 +228,12 @@ def _verified(session: Any, a: Any, own: list) -> dict[str, tuple[str, str]]:
         said = (OPEN, f"no evidence in force at this commit for the {what} criteria {lacking[:10]}") if lacking or what == "mandatory" and not crits else (
             "PASS", f"run {line['run']}: evidence of this service at this commit for each of the {len(crits)} {what} criteria")
         out |= dict.fromkeys(names, said)
-    reg, levels = run.get("regression") or {}, run.get("levels") or {}
+    reg = run.get("regression") or {}
     bad = sorted(t for t, o in (reg.get("outcomes") or {}).items() if o != "PASS")
     whole = reg.get("release") is True and reg.get("scope") == "FULL_SUITE" and reg.get("build") == "PASS" and set(reg.get("suite") or ()) == set(reg.get("tests") or ())
     out["RGR-1"] = (OPEN, f"the run {line['run']} was not the full regression suite") if not whole else (
         "FAIL" if bad else "PASS", f"run {line['run']}: full suite of {len(reg['suite'])} test files" + (f"; not passed: {bad[:10]}" if bad else ""))
-    if 3 in (levels.get("levels") or ()):
-        out["SEC-2"] = ("PASS", f"the adversarial tests (level 3) ran in {line['run']} and passed")
-    elif a.about["risky"] or levels.get("security_relevant") is not False:
-        out["SEC-2"] = (OPEN, f"high risk, or security ({levels.get('reason')}), and no adversarial tests (level 3) ran in {line['run']}"[:600])
-    else:
-        out["SEC-2"] = ("PASS", "no merged task of high risk, and nothing that touches security by the approved requirements and the design")
-    return out
+    return {**out, "SEC-2": _adversarial(session, a)}
 
 
 def _profile(session: Any, a: Any) -> tuple[str, str] | None:
