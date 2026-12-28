@@ -9,6 +9,7 @@ from __future__ import annotations
 from asmh.core.api import InMemoryStateStore
 from asmh.policy.api import Confinement, PolicyEngine, deny_floor
 from tests.dev.policy_fixtures import RUN, TSK, action_input
+from tests.dev.timely import needs_timely_decisions
 
 PKG = {"name": "requests", "version": "2.32.3", "hash": "sha256:" + "a" * 64, "registry": "pypi"}
 OPEN = {**PKG, "scope": "SCRATCH", "profile": "research_experiment"}
@@ -38,6 +39,7 @@ def test_a_context_from_a_runs_own_request_path_never_carries_a_profile():
     assert Confinement.from_mapping({"workspace_root": "/w", "run_profile": "research_experiment"}).run_profile is None
 
 
+@needs_timely_decisions
 def test_the_engine_passes_the_trusted_profile_and_never_the_parameters_alone(base_registry):
     """The shipped bundle would allow this pinned package: only the floor stands before it."""
     engine = PolicyEngine(base_registry, InMemoryStateStore())
