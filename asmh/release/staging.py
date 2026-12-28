@@ -20,6 +20,7 @@ machine and is removed with the rehearsal environment."""
 from __future__ import annotations
 
 import json
+import os
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -123,6 +124,10 @@ class StagingController:
                    stated: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
         files = {m["artifacts"][0]["digest"]: file, **({previous[0]["artifacts"][0]["digest"]: previous[1]} if previous else {})}
         runtime = json.loads(_member(file, bundle.RUNTIME))
+        if previous is not None:
+            was, now = (stored_data.store_of(r) for r in (json.loads(_member(previous[1], bundle.RUNTIME)), runtime))
+            if was is not None and (now is None or os.path.basename(was) != os.path.basename(now)):                                   # it would start empty beside the customers' data, and every check of the data would pass
+                raise CheckFailed(f"the release before stores its data in {was} and this one in {now or 'no file'}: what is stored would be left behind")
         with workdirs.held("release-rehearsal") as d:
             place = ContainerTarget(Path(d) / "target", m["project_id"], file=files.__getitem__, image=self.target.image, passing=True)
             try:

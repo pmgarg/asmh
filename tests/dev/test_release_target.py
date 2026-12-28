@@ -118,6 +118,28 @@ def test_a_crashed_product_comes_back_and_stored_data_outlives_a_release(target,
         target.crash("PRODUCTION", "rel_2")
 
 
+@W.needs_grader
+def test_production_never_starts_a_release_that_leaves_the_stored_data_behind(target, files, tmp_path):
+    """AT-FR-RL-07: as a canary, for everybody and as a rollback; also when the state of the environment is of before this rule."""
+    made = {n: release_file(tmp_path / n, n, **how) for n, how in (("1", {"stores": True}), ("2", {"stores": True, "file": "shop2.db"}), ("3", {}), ("4", {"stores": True}))}
+    target.file = dict(made.values()).__getitem__
+
+    def deploy(n, percent, key):
+        target.apply("PRODUCTION", Revision(f"{key}_{n}_{percent}", f"rel_{n}", (made[n][0],), percent))
+    deploy("1", 100, "first")
+    assert [get(target, "PRODUCTION", "/add")[0] for _ in range(3)] == [200] * 3
+    for key in ("new", "old"):
+        for n, percent in (("2", 5), ("2", 100), ("3", 100)):
+            with pytest.raises(DeployFailed, match="shop.db .*would be left behind"):
+                deploy(n, percent, key)
+        assert [(r.release_id, r.percent) for r in target.running("PRODUCTION")] == [("rel_1", 100)]
+        with target._held("PRODUCTION") as state:
+            assert state.pop("store", "shop.db") == "shop.db"
+            target._save("PRODUCTION", state)
+    deploy("4", 100, "next")
+    assert json.loads(target.ask("PRODUCTION", "rel_4", [{"path": "/count"}])["answers"][0]["text"])["text"] == 3
+    target.apply("STAGING", Revision("s_2", "rel_2", (made["2"][0],), 100))               # staging is where it may fail its checks
+
 HELD = '''
 import pathlib, sys, time
 from asmh.release.model import STAGING

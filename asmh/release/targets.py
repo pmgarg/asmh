@@ -68,6 +68,12 @@ class DeployTarget(Protocol):
 LISTINGS = {"container": ("ps", "-a", "--format", "{{.Names}}"), "network": ("network", "ls", "--format", "{{.Name}}"), "volume": ("volume", "ls", "--format", "{{.Name}}")}
 
 
+def _file(runtime: Mapping[str, Any]) -> str | None:
+    """The name of the file in which a product stores its data; the volume of an environment keeps it from release to release."""
+    store = stored_data.store_of(runtime)
+    return None if store is None else os.path.basename(store)
+
+
 class ContainerTarget:
     """`file(digest)`: the bytes of a release file from the plane's store. `ports`: {environment: the port on 127.0.0.1 its door has}; none
     given: a free one, kept as long as the door exists. `passing`: the place of one check, which ends with its process; what a killed process
@@ -111,6 +117,8 @@ class ContainerTarget:
                 kept += [{**r, "percent": share}] if share else []
             self._change_over(environment, state, [*kept, {**entry, "key": revision.key, "percent": revision.percent if others else 100}])
             state["keys"][revision.key]["state"] = "DONE"
+            if kept_in := _file(self.runtime(revision.digests[0])):
+                state["store"] = kept_in
             self._save(environment, state)
             return {"revision": revision.key, "release_id": revision.release_id, "percent": state["active"][-1]["percent"], "digest": revision.digests[0]}
 
@@ -371,6 +379,9 @@ class ContainerTarget:
         mounts = ["-v", f"{tree / bundle.SOURCE}:/src:ro", "-v", f"{tree / bundle.ARTIFACT}:/artifact:ro"]
         mounts += ["-v", f"{tree / bundle.DEPENDENCIES}:{PRODUCT_DEPS_ROOT}/{DEPS_DIR}:ro"] if deps else []
         store = stored_data.store_of(runtime)
+        if environment == PRODUCTION and (known := state.get("store") or next(filter(None, (_file(self.runtime(r["digest"])) for r in state["active"])), None)):
+            if _file(runtime) != known:                         # a canary, a full deployment and a rollback all start here
+                raise DeployFailed(f"what production stores is in {known} and this release uses {_file(runtime) or 'no file'}: the customers' data would be left behind")
         if store:
             mounts += ["-v", f"{self._volume(environment)}:{stored_data.DATA}"]
             self._back_up(environment, revision.key, os.path.basename(store))
