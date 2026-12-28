@@ -1,4 +1,4 @@
-"""The path of phases 3 to 6 on the real test repository, started by its owner on the computer that holds a key of the GitHub App. No model is called.
+"""The path of phases 3 to 6 on the real test repository, started where a key of the GitHub App may be. No model is called.
 
   python -m tests.dev.path_on_github --app-id 6428713 --key FILE
 
@@ -6,6 +6,8 @@ It says before it starts what this computer or the repository still lacks. Then 
 at each point what it waits for: you (the issue, the approval of each pull request) or GitHub (the check). Ctrl-C stops it; a stopped run is not
 taken up again, because its records are in memory. `--start-over` first takes the product of an earlier run off main, through a pull request that
 the code owner approves.
+
+It is meant for a computer of its own: the verifier's housekeeping also removes from Docker what ended programs of the same user left there.
 
 What it shows: the 15 steps with the real GitHub, its real check and its real code owner. What it does not show: everything in STAND_INS of the path
 test except GitHub (scripted agents, the scripted owner and reviewer of the plane, test keys, simulated customers). It is no acceptance of any story."""
@@ -85,6 +87,12 @@ def computer_lacks() -> list[str]:
     return out
 
 
+def settings_of_its_own() -> None:
+    """The computer has other installations of the harness: their settings are not this run's."""
+    for name in [n for n in os.environ if n.startswith("ASMH_") and n != "ASMH_VULN_DB"]:
+        del os.environ[name]
+
+
 def ready(s: Setup, *, start_over: bool, say: Callable[[str], None], sleep: Callable[[float], None]) -> bool:
     """The repository is as the path needs it: the App's rights, the branch protection, and a main without a product."""
     c = Check(s, say=say)
@@ -125,6 +133,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--pause", type=float, default=20.0, help=argparse.SUPPRESS)
     a = ap.parse_args(argv)
     key, state = a.key.expanduser().resolve(), a.state.expanduser().resolve()
+    settings_of_its_own()
     if lacks := computer_lacks():
         for x in lacks:
             print(f"NOT READY: {x}", file=sys.stderr)

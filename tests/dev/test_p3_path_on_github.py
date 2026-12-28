@@ -182,6 +182,13 @@ def test_the_first_product_builds_where_nobody_names_the_output_folder(tmp_path)
     assert (tmp_path / "dist/product.tar.gz").is_file()
 
 
+def test_settings_of_other_programs_on_the_computer_do_not_reach_the_run(monkeypatch):
+    monkeypatch.setenv("ASMH_DATA_ROOT", "/somewhere/of/phase1")
+    monkeypatch.setenv("ASMH_VULN_DB", "/db")
+    START.settings_of_its_own()
+    assert "ASMH_DATA_ROOT" not in os.environ and os.environ["ASMH_VULN_DB"] == "/db"
+
+
 def test_a_computer_that_is_not_linux_is_refused_by_name(monkeypatch):
     monkeypatch.setattr(START.sys, "platform", "darwin")
     assert "Linux" in START.computer_lacks()[0]
