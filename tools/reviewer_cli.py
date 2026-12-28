@@ -208,6 +208,10 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
         --target research_task=tsk_... --target reason=TEXT --ref REF --credential-file PATH --out FILE
         a level 2 or 3 research goes to an expert, whose review then decides it, or back to the automated route (task ids: "depths" in the
         research packet)
+  reviewer_cli.py owner-operation --capability NVERSION --operation approve|withdraw --project prj_...
+        --target candidates=2 --target reason=TEXT --ref REF --credential-file PATH --out FILE
+        the critical parts of the project may be built in up to so many versions (2 to 5), of which the best is taken: it costs as many
+        times as much. withdraw names only the reason
   reviewer_cli.py owner-operation --capability DATASET --operation declare --project prj_...
         --target dataset=@dataset.json --target reason=TEXT --ref REF --credential-file PATH --out FILE
         what one data set of the product holds: {"name": "...", "table": "..." or null, "made_by": "", "derived_from": [], "source_commit":
