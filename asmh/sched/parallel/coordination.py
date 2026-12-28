@@ -14,10 +14,14 @@ What it trusts: the lease of the sending run, checked again in the committing tr
 the interface, the sender, the status, the acknowledgements and the routing are written here, never taken from the message."""
 from __future__ import annotations
 
+import json
+from functools import lru_cache
+from importlib import resources
 from typing import Any, Callable, Mapping
 
 from asmh.arch.api import current_design_record
 from asmh.core.api import RUNTIME_PHASE, Conflict, EffectContext, NotFound, PolicyDenied, ReadView, Unavailable, ValidationError, thaw
+from asmh.schemas import k5, validator_for
 from asmh.sched.leases import lease_of
 from asmh.sched.parallel.integration import BUILDS
 from asmh.sched.parallel.workers import stable_design
@@ -36,6 +40,22 @@ CONTROLLER = {"id": "asmh-coordination", "kind": "service"}
 MAX_BODY, MAX_NOTICES = 4_000, 10            # characters of one notice; notices of one task
 ENDED = (*FINISHED, "FAILED_TERMINAL")
 REASON = "COORDINATION_NOTICE"
+
+
+@lru_cache(maxsize=1)
+def _form() -> Any:
+    return validator_for(json.loads(resources.files("asmh.schemas").joinpath("overlays", "CR-0150.coordination-notice.schema.json").read_text(
+        encoding="utf-8")), registry=k5().registry)
+
+
+def document(notice_id: str, project_id: str, version: int, data: Mapping[str, Any]) -> dict[str, Any]:
+    """The notice as the typed record of CR-0150 (`coordination-notice`), checked by its schema: what does not fit is never written."""
+    out = {"artifact_type": "CoordinationNotice", "schema_version": "1.0.0-draft.6", "project_id": project_id, "version": version,
+           "produced_by": {"principal": dict(CONTROLLER), "run_id": data["run_id"], "task_id": data["from_task"]}, "notice_id": notice_id,
+           **{k: thaw(v) for k, v in data.items() if k not in ("run_id", "request", "project_id")}}
+    if bad := sorted(_form().iter_errors(out), key=lambda e: list(map(str, e.path))):
+        raise ValidationError(f"no coordination notice: {bad[0].message[:300]}")
+    return out
 
 
 def body_problems(body: Any) -> list[str]:
@@ -80,6 +100,7 @@ class Coordination:
                     raise Conflict(f"notice {nid} was sent with other words")
                 return old                                                     # the same message again
             data = self._data(view, project_id, task_id, run_id, token, body)
+        document(nid, project_id, 1, data)
         return self.engine.put_record(RECORD, nid, data, project_id=project_id, actor=CONTROLLER, idempotency_key=key,
                                       then=lambda ctx: self._apply(ctx, nid, data, token))
 
@@ -203,6 +224,7 @@ class Coordination:
         return done
 
     def _put(self, p: Any, data: Mapping[str, Any]) -> None:
+        document(p.entity_id, p.data["project_id"], p.version + 1, data)
         self.engine.put_record(RECORD, p.entity_id, {k: v for k, v in data.items() if k != "project_id"}, project_id=p.data["project_id"],
                                actor=CONTROLLER, idempotency_key=f"v{p.version + 1}", expected_version=p.version)
 
@@ -211,4 +233,4 @@ def data_project(ctx: EffectContext, nid: str) -> str:
     return ctx.view.projection(f"record:{RECORD}", nid).data["project_id"]
 
 
-__all__ = ["CONTROLLER", "Coordination", "RECORD", "body_problems"]
+__all__ = ["CONTROLLER", "Coordination", "RECORD", "body_problems", "document"]

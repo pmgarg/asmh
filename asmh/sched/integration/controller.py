@@ -229,7 +229,9 @@ def latest_verified_baseline(engine, project_id: str) -> dict | None:
     with engine.store.read() as u:
         recs = [thaw(p.data) | {"id": p.entity_id} for p in u.projections.list(f"record:{BASELINE_RECORD}")
                 if p.data.get("project_id") == project_id]
-    return max(recs, key=lambda d: d["sequence"], default=None)
+    last = max(recs, key=lambda d: d["sequence"], default=None)
+    first = next((r for r in recs if r.get("intake") == intake.KIND), None)
+    return last if last is None or first is None else last | {"begins": first["commit"]}      # CR-0151: what came before it is no part of the product
 
 
 class IntegrationController:
@@ -241,6 +243,7 @@ class IntegrationController:
         self.open_incident = open_incident
         self.baseline = baseline
         self.waits: Any = None                       # CR-0151: the owner's questions, composed by the verification plane
+        self.repository_host_of: Callable[[str], Any] | None = None      # CR-0151: project -> its code host, which says what repository it is
         self._cache: dict[str, MergeRequest] = {}
 
     @property
@@ -743,7 +746,7 @@ class IntegrationController:
         E += [f"approval not current: {x}" for x in approval_problems(rec)]
         if E:
             raise PolicyDenied("baseline 0 refused (CR-0010)", issues=E)
-        more: dict[str, str] = {}
+        more: dict[str, Any] = {}
         bf = report.get("brownfield_baseline") if isinstance(report, Mapping) else None
         if bf:
             commit, kind = bf["repo_commit"], "BROWNFIELD_BASELINE_INDEX"
@@ -757,10 +760,11 @@ class IntegrationController:
                 raise PolicyDenied(f"baseline 0 refused: {target_branch} has no initial commit")
             tree = self.host.tree_of(commit)
             if self.host.parents_of(commit) or tree != EMPTY_TREE:
-                yes, why = intake.accepted(self.engine, self.waits, self.host, self.project_id, commit)        # CR-0151
+                yes, why = intake.accepted(self.engine, self.waits, self.host, self.project_id, commit, branch=target_branch,        # CR-0151
+                                           adapter=None if self.repository_host_of is None else self.repository_host_of(self.project_id))
                 if yes is None:
                     raise PolicyDenied(f"baseline 0 refused: {why}")
-                kind, more = intake.KIND, {"intake_approval_id": yes}
+                kind, more = intake.KIND, yes
         data = {"commit": commit, "tree": tree, "verified_commit": commit, "target_branch": target_branch,
                 "evidence": [], "sequence": 0, "intake": kind,
                 **({"config_digest": self.baseline.config_digest(self.project_id),

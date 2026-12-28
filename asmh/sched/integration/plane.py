@@ -384,7 +384,7 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any = None, workdi
                                 # run 39 (CR-0017): prohibitions are decided by the human judged source review
                                 **({"constraint_graph_of": graph_of} | dict(merge_ports or {})))
     ctl = cp.integration_controller(host, plane.checks, project_id=project_id)
-    plane.integration, ctl.waits = ctl, getattr(cp, "waits", None)
+    plane.integration, ctl.waits, ctl.repository_host_of = ctl, getattr(cp, "waits", None), host_of
     if phase2 is not None:
         phase2.attach(project_id, host=host, executor=executor, publisher=publisher, environment=env, controller=ctl,
                       product_of=product_of, branch=next(iter(protected_branches)))

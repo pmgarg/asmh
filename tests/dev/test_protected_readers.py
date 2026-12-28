@@ -960,6 +960,7 @@ ELSEWHERE = {
     "verify/controller_release:records_of": "the shared reader, and the policy is held against its approved digest at every use (test_controller_release.py)",
     **dict.fromkeys(("verify/controller_release_gates:dependency_policy", "verify/controller_release_gates:_judge", "verify/controller_release_gates:_newest"),
                     "the shared reader, on the service's own code; each policy is held against its approved digest at every use (test_controller_release_gates.py)"),
+    "sched/parallel/coordination:_form": "the schema of a notice, a file of the package; without it no notice is written (test_p5_coordination.py)",
     "release/attack:_attacked": "what the scanner wrote in the same call; `documents` refuses one that does not read, so the attack ends without a result",
     "evals/research_slice:rehearsal_files": "the made-up products of the free rehearsal, public files of the repository; nothing counts on them, and one "
                                             "that is damaged stops the rehearsal (tests/dev/test_paper_slice.py)",
@@ -981,6 +982,7 @@ ELSEWHERE = {
     **dict.fromkeys(("release/bundle:opened", "release/targets:ContainerTarget._start", "release/targets:ContainerTarget.runtime"),
                     "out of a release file whose bytes were compared with their signed digest a moment before (test_build_service.py)"),
     "release/build_service:_own_name": CANDIDATE,
+    "sched/parallel/coordination:_form": "the schema of a notice, a file of the package; without it no notice is written (test_p5_coordination.py)",
     "release/attack:_attacked": "the report a container that this process started has just written; without one that reads there is no answer",
     "release/build_service:main": "the configuration that its starter wrote a moment before; without it the service does not start",
     "release/build_service:BuildZone.__init__": "the answer of a process this one has just started; written whole under another name first",

@@ -3789,7 +3789,7 @@ class ControlPlane:
         task is often opened BECAUSE a version changed or a verification failed, and nothing is built on this tree. The
         record itself is trusted as for a build task (written once by the integration controller)."""
         _, baseline = self._task_baseline(task_id)
-        head = checkout_baseline(repo, baseline.commit, workspace, tree=baseline.tree)
+        head = checkout_baseline(repo, baseline.commit, workspace, tree=baseline.tree, begins=baseline.begins)
         return IncrementStart(baseline.digest(), head, str(workspace), (), tuple(sorted(baseline.evidence)))
 
     def _task_baseline(self, task_id: str) -> tuple[Any, VerifiedBaseline]:
@@ -3814,7 +3814,8 @@ class ControlPlane:
                                     evidence=tuple(rec["evidence"]),
                                     capability_register_digest=rec.get("capability_register_digest"),
                                     verified_commit=rec.get("verified_commit"), tree=rec.get("tree"),
-                                    sequence=rec.get("sequence"), basis=rec.get("basis"))   # CR-0010 baseline 0
+                                    sequence=rec.get("sequence"), basis=rec.get("basis"),   # CR-0010 baseline 0
+                                    begins=rec.get("begins"))                               # CR-0151
 
     def approval_problems(self, rec: Mapping[str, Any]) -> list[str]:
         """B's currency check of one approval record at use time (CR-0010 intake): GRANTED, unexpired, its binds

@@ -8,9 +8,10 @@ from __future__ import annotations
 import pytest
 
 from asmh.core.api import Conflict, PolicyDenied, ReadView, Unavailable, ValidationError, new_id, thaw
-from asmh.sched.parallel.coordination import MAX_NOTICES, RECORD, Coordination, body_problems
+from asmh.sched.parallel.coordination import KINDS, MAX_NOTICES, RECORD, Coordination, body_problems, document
 from tests.dev import test_integration_flow as IF
 from tests.dev.test_p2_ancestor_adaptation import adder, build, commit, end, only, page, report
+from tests.dev.test_phase2_design import review_design
 from tests.dev.test_p5_parallel_builders import at_work, put, why, world
 
 
@@ -68,6 +69,39 @@ def test_worker_b_is_stopped_and_planned_again_when_the_interface_change_a_asked
         w.send(w.b, "CLARIFICATION", ADD, key="late")                            # B's old lease says nothing any more
 
 
+def test_an_accepted_change_reaches_what_is_running_and_what_is_finished_and_both_are_planned_again():
+    """AT-FR-TG-14, LLD C03.12: "invalidates every RUNNING or SUCCEEDED task built against I@v". Of four tasks two were built on the old
+    contract, one running and one finished; one waits for the finished one; the report has nothing to do with it."""
+    w = Pair()
+    p = w.p
+    done, after, other = build(p, p.c[1], "SUCCEEDED"), None, build(p, p.c[2], "SUCCEEDED")
+    after = build(p, p.c[0], depends=[done])
+    old_run, old_token = w.run(w.b), w.tok[w.b]
+    n = w.send(w.a, "INTERFACE_CHANGE_REQUEST", ADD)
+    v1 = w.notice(n)["subject"]["interface_version"]
+    (d,) = w.designs()
+    w.co.step(p.prj)
+    assert [p.state("task", t) for t in (w.b, done)] == ["RUNNING", "SUCCEEDED"]                    # the request alone stops nothing
+    seen = {t.entity_id for t in p.tasks("PLANNING")}
+    commit(p, only(p, page([p.c[0]]), adder([p.c[1]], op="POST /costs"), report([p.c[2]])), task=d.entity_id)
+    end(p, d.entity_id)
+    for _ in range(4):
+        p.cp.design_compiler.step(p.prj)
+    assert [p.state("task", t) for t in (w.b, done, after)] == ["INVALIDATED"] * 3
+    assert [p.state("task", t) for t in (w.a, other)] == ["RUNNING", "SUCCEEDED"]                    # what does not rest on it stays
+    b = p.proj("task", w.b).data
+    assert p.state("execution_run", old_run) in ("CANCELLING", "CANCELLED") and not b.get("lease_id")
+    with pytest.raises(Conflict):                                                                    # the stopped run has no say any more
+        w.send(w.b, "CLARIFICATION", ADD, key="late", run=old_run, token=old_token)
+    plans = [t for t in p.tasks("PLANNING") if t.entity_id not in seen]
+    assert plans and all(t.state in ("PENDING", "READY", "LEASED") for t in plans)                   # and the work is planned again
+    assert w.co.step(p.prj) == [] and w.notice(n)["status"] == "ROUTED"                             # answered once the new design passed its review
+    review_design(p)
+    assert w.co.step(p.prj) == [f"INTERFACE_CHANGE_REQUEST {n.entity_id} CLOSED ACCEPTED"]
+    new = w.send(w.a, "CLARIFICATION", ADD, key="after")
+    assert w.notice(new)["subject"]["interface_version"] != v1 == w.notice(n)["subject"]["interface_version"]     # each notice keeps its version
+
+
 def test_a_request_the_design_owner_does_not_follow_ends_refused_and_nobody_is_stopped():
     """AT-FR-TG-14."""
     w = Pair()
@@ -77,6 +111,25 @@ def test_a_request_the_design_owner_does_not_follow_ends_refused_and_nobody_is_s
     end(w.p, d.entity_id)
     assert w.co.step(w.p.prj) == [f"INTERFACE_CHANGE_REQUEST {n.entity_id} CLOSED REFUSED"]
     assert [w.p.state("task", t) for t in (w.a, w.b)] == ["RUNNING", "RUNNING"]
+
+
+def test_every_kind_of_notice_is_a_typed_record_with_its_version(monkeypatch):
+    """AT-FR-TG-14: the six kinds of the requirement, no other; each recorded by the control plane and valid by the schema of CR-0150."""
+    w = Pair()
+    done = build(w.p, w.p.c[1], "SUCCEEDED")                 # nothing asked for a merge of it, or the merge is in the baseline
+    task, sent = lambda t: {"type": "TASK", "task_id": t}, {}                                        # noqa: E731
+    for kind, frm, subject in (("BLOCKER", w.a, task(w.b)), ("CLARIFICATION", w.a, ADD), ("DEPENDENCY_READY", w.a, task(done)),
+                               ("INTERFACE_CHANGE_REQUEST", w.a, ADD), ("HANDOFF", w.b, task(w.b)), ("CANCELLATION", w.a, task(w.a))):
+        sent[kind] = w.send(frm, kind, subject, key=kind)
+    assert set(sent) == set(KINDS) == {"BLOCKER", "INTERFACE_CHANGE_REQUEST", "DEPENDENCY_READY", "CLARIFICATION", "CANCELLATION", "HANDOFF"}
+    w.co.step(w.p.prj)
+    for kind, n in sent.items():
+        p = w.p.proj(f"record:{RECORD}", n.entity_id)
+        doc = document(p.entity_id, w.p.prj, p.version, p.data)
+        assert (doc["kind"], doc["version"], ("interface_version" in doc["subject"])) == (kind, p.version, doc["subject"]["type"] == "INTERFACE")
+    for change in ({"status": "DONE"}, {"kind": "CHAT"}, {"chat": "hello"}, {"subject": dict(ADD)}):         # the version of the interface left out
+        with pytest.raises(ValidationError, match="no coordination notice"):
+            document(p.entity_id, w.p.prj, 1, {**thaw(p.data), **change})
 
 
 def test_only_the_live_run_of_a_build_task_sends_notices():
@@ -155,6 +208,7 @@ def test_an_acknowledgement_is_what_the_control_plane_put_into_the_run():
     w.co.told(n.entity_id, w.b, w.run(w.b))
     d = w.notice(n)
     assert d["status"] == "ACKNOWLEDGED" and [a["task_id"] for a in d["acks"]] == [w.b]
+    document(n.entity_id, w.p.prj, 2, d)
 
 
 def test_below_phase_5_a_notice_is_refused():

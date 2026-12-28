@@ -197,6 +197,10 @@ class RepositoryHostAdapter:
         rows = [x.split("\t") for x in out.splitlines() if x]
         return next((sha for sha, ref in rows if ref == f"refs/heads/{branch}" and SHA.match(sha)), None)
 
+    def release_head(self) -> str | None:
+        """The commit the release branch is at on the host now (CR-0151)."""
+        return self._remote_head(self.config.release_branch)
+
     def _fetch(self, branch: str) -> str | None:
         """The host's head of ``branch`` with its history, kept in the mirror under a ref of its own; no branch of the mirror moves."""
         with self._lock:
