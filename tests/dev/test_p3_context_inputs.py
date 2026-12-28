@@ -45,3 +45,31 @@ def test_the_approved_stack_reaches_the_work_that_chooses_technology_and_no_othe
 def test_discovery_is_told_from_phase_3_on_what_confirms_an_assumption(kind, phase, told):           # AT-FR-RQ-05
     text = objective_text({"kind": kind, "role": "engineer", "objective": "x"}, [], phase=phase)
     assert ("consultation id" in text and "CONFIRMED only" in text) is told
+
+
+@pytest.mark.parametrize("break_it,words", [
+    (lambda r: r["scope"].update(mvp=["something else"]), "one of `scope.in`, word for word"),
+    (lambda r: r["scope"].update(out=r["scope"]["in"]), "nothing is in both"),
+    (lambda r: r["requirement_seeds"][0].update(metric_ids=[]), "every success metric is named by a requirement seed"),
+    (lambda r: r["feasibility"].update(technical="UNKNOWN", research_needed=[]), "names the `research_needed`"),
+    (lambda r: r["assumptions"].append({"id": "ASM-9", "statement": "x", "basis": "SOURCE_DOCUMENT", "risk_if_wrong": "LOW", "owner": "olivia",
+                                          "validation_status": "UNVALIDATED", "affects": []}), "names its `source_refs`")])
+def test_what_the_check_refuses_in_a_discovery_report_was_told_to_the_agent(break_it, words):
+    """AT-FR-RQ-05: a real model pays for every refusal of a rule that nobody told it."""
+    from asmh.discovery.api import full_problems
+    from tests.dev.path_world import discovery
+
+    class P:
+        prj = "prj_01J00000000000000000000000"
+    r = discovery(P, None)[0][2]["report"]
+    assert full_problems(r) == []
+    break_it(r)
+    assert full_problems(r) != []
+    assert words in objective_text({"kind": "DISCOVERY", "role": "engineer", "objective": "x"}, [], phase=3)
+
+
+@pytest.mark.parametrize("level,phase,told", [(2, 5, True), (3, 6, True), (2, 4, False), (1, 5, False)])
+def test_a_research_plan_is_told_the_rules_of_phase_5(level, phase, told):
+    """AT-FR-RS-05: the explicit window and the order of the subtasks, which phase 2's plan check did not ask for."""
+    text = objective_text({"kind": "RESEARCH", "role": "engineer", "objective": "x", "research_level": level}, [], phase=phase)
+    assert ("explicit `time_window`" in text and "no subtask depends on a VERIFY_CLAIM" in text) is told
