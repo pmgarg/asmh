@@ -7,14 +7,13 @@ import pytest
 
 from tests.dev.skeleton_support import check_not_wired, check_phase_disabled, check_records, check_refuses
 
-PHASE5 = ["asmh.evals.research_slice"]
+PHASE5: list[str] = []
 # built, no skeleton any more: S5.3.5 (test_scientific_numeric.py), S5.4.2 (test_paper_contract.py), S5.2.3 and S5.3.4 (test_paper_repair.py),
-# S5.2.4 (test_scientific_replay.py), the others of research test_research_level2_*.py; S5.1.1, S5.1.2, S5.1.4, S5.1.5, S5.3.1, S5.4.1 and
+# S5.2.4 (test_scientific_replay.py), S5.4.5 and S5.4.6 (test_paper_slice.py), the others of research test_research_level2_*.py; S5.1.1, S5.1.2, S5.1.4, S5.1.5, S5.3.1, S5.4.1 and
 # S5.4.3 test_p5_*.py
-BUILT = {"S5.3.5", "S5.4.2", "S5.2.3", "S5.2.4", "S5.3.4", "S5.1.3", "S5.3.6", "S5.2.1", "S5.2.2", "S5.3.2", "S5.3.3", "S5.4.4",
+BUILT = {"S5.3.5", "S5.4.2", "S5.2.3", "S5.2.4", "S5.3.4", "S5.4.5", "S5.4.6", "S5.1.3", "S5.3.6", "S5.2.1", "S5.2.2", "S5.3.2", "S5.3.3", "S5.4.4",
          "S5.1.1", "S5.1.2", "S5.1.4", "S5.1.5", "S5.3.1", "S5.4.1", "S5.4.3"}
 PACKAGES: list[str] = []
-HELPERS = [f"asmh.{p}._skeleton" for p in ("sched", "research", "verify", "evals")]
 
 
 @pytest.mark.parametrize("module", PHASE5)
@@ -28,7 +27,7 @@ def test_phase5_record_types_are_k5_schemas(module):
 
 
 def test_phase5_skeletons_are_not_wired():
-    check_not_wired(PHASE5 + PACKAGES + HELPERS)
+    check_not_wired(PHASE5 + PACKAGES)
 
 
 def test_phase5_is_not_enabled():
@@ -36,7 +35,7 @@ def test_phase5_is_not_enabled():
 
 
 def test_phase5_story_coverage():
-    """Every phase 5 backlog story has a skeleton module or is evaluation-only (S5.4.5/S5.4.6 in research_slice)."""
+    """Every phase 5 backlog story has a skeleton module or is built."""
     import importlib
     stories = {s for m in PHASE5 for s in importlib.import_module(m).STORIES}
     expected = {"S5.1.1", "S5.1.2", "S5.1.3", "S5.1.4", "S5.1.5", "S5.2.1", "S5.2.2", "S5.2.3", "S5.2.4", "S5.3.1",
