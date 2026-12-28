@@ -530,7 +530,7 @@ def run_checks(act: Callable[[dict], dict], manifest: Mapping, judge=None) -> li
         else:
             v, why = decide(c.get("oracle"), observations)
             ended = next((o for o in (x["observation"] for x in observations) if o.get("timed_out") is True or o.get("crash") is True), None)
-            if v == "UNVERIFIABLE" and ended is not None:            # the product, not the adapter, left the oracle nothing to read
+            if v != "PASS" and ended is not None:                    # the product, not the adapter, left the oracle nothing (right) to read
                 cls = "TIME_LIMIT" if ended.get("timed_out") is True else "RUNTIME_ERROR"
                 v, why = "FAIL", f"{cls}: the command {'reached its timeout' if cls == 'TIME_LIMIT' else 'crashed'} ({why})"
         if v in ("PASS", "FAIL") and lim and observations:

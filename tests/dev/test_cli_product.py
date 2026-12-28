@@ -201,6 +201,10 @@ def test_a_command_that_never_answered_fails_even_when_the_oracle_has_nothing_to
     assert (c["verdict"], c["failure_class"]) == ("FAIL", cls) and "json.count" in c["reason"]
     (c,) = run_checks(lambda a: {"status": "PASS", "cost_ms": 5}, man)               # the adapter's gap stays a gap
     assert c["verdict"] == "UNVERIFIABLE" and c["failure_class"] is None
+    # the same class when the oracle reads a part that FR-06-1 already calls left out by the product, or finds a wrong exit code
+    for oracle in ({"type": "EXPECTED_OUTPUT", "field": "result", "expected": 1}, {"type": "EXPECTED_OUTPUT", "field": "exit_code", "expected": 0}):
+        (c,) = run_checks(lambda a: {"status": "DOWN", "cost_ms": 5000, "exit_code": 137, **ended}, {"checks": [{**man["checks"][0], "oracle": oracle}]})
+        assert (c["verdict"], c["failure_class"]) == ("FAIL", cls) and c["reason"].startswith(cls)
 
 
 @needs_cxx

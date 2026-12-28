@@ -394,6 +394,17 @@ def test_a_record_with_an_answer_of_its_own_is_missed_only_in_a_whole_list(steps
     assert bool(found) is want
 
 
+@pytest.mark.parametrize("step, where, want", [
+    ((LIST, {"code": 200, "items": ["1", "2"], "twice": ["2"]}), LIST["name"], True), ((LIST, {"code": 200, "items": ["1", "2"]}), LIST["name"], False),
+    ((LIST, {"code": 200, "items": ["1", "2"], "twice": ["2"]}), "notes", False),
+    (({"op": "page", "page": "notes"}, {"status": "PASS", "rows": ["1", "2"], "twice": ["1"]}), "notes", True)])
+def test_a_view_that_shows_a_record_twice_confirms_the_finding_alone(step, where, want):
+    """FR-06-3, phase 2's half: without it the job's own finding was dropped, and the replay of its ticket said "not recurred"."""
+    rec = view_log(step)
+    found, dropped = X.confirm([{"class": "VIEW_MISMATCH", "where": where}], rec, Notes(["name"]).surfaces)
+    assert (bool(found), bool(dropped)) == (want, not want)
+
+
 def view_log(*steps):
     rec = X.Recorder(lambda a: a.pop("obs"))
     for a, obs in steps:

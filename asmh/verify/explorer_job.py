@@ -45,7 +45,7 @@ from typing import Any, Callable, Iterable, Mapping, Protocol
 
 from asmh.core.api import ValidationError, canonical_json
 from asmh.verify.jcs_values import encode
-from asmh.verify.journeys import (EXPLORE_MAX_ACTIONS, Explorer, ShadowModel, effect_of,
+from asmh.verify.journeys import (EXPLORE_MAX_ACTIONS, Explorer, ShadowModel, effect_of, shown_twice,
                                   route_defect, synth, values_kept)
 from asmh.verify.oracles import PUBLIC_OPS
 from asmh.verify.partial_views import PUTS, TAKES, ShownSoFar, narrowed_lists
@@ -485,6 +485,10 @@ def _evidence(cls: str, where: str, log: list[dict], ix: _Index) -> list[int] | 
             ent, eff = ix.write_entity(e)
             o = e["observation"]
             if eff == "create" and _code(o) and _code(o) < 300 and _ack_id(o) is None and e["action"].get("body"):
+                return [e["i"]]
+    if cls == "VIEW_MISMATCH":                                 # FR-06-3: one view that shows a record twice proves it alone
+        for e in acts:
+            if shown_twice(w, e["observation"]):
                 return [e["i"]]
     if cls in ("UNEXPECTED_STATE", "VIEW_MISMATCH"):
         acked: dict[str, set] = {}
