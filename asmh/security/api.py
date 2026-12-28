@@ -5,6 +5,7 @@ Exports the egress deny-floor helpers (C19.2), the pinned tool chain (OPA, cosig
 """
 from asmh.security.egress import canonical_host, is_metadata_host  # noqa: F401
 from asmh.security.toolchain import PINS, PinnedTool, tool_path  # noqa: F401
+from asmh.security.toolchain import cache_dir as tool_cache, host_platform  # noqa: F401
 from asmh.security.dsse import (IN_TOTO_PAYLOAD_TYPE, CosignKeySigner, VerifiedEnvelope, generate_key_pair,  # noqa: F401
                                 add_signature, key_id, pae, sign_envelope, verify_envelope, verify_signature)
 

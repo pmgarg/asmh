@@ -2,8 +2,9 @@
 
 :class:`ProductValidationService` is the verification controller's ``validate_product(subject, stage)``:
 
-* refuses without a CURRENT runtime manifest (APV-16) and refuses STAGING and PRODUCTION_HEALTH while release and deployment are
-  disabled at runtime (phase 1, R31: no CONFIRMED staging or production deployment can exist);
+* refuses without a CURRENT runtime manifest (APV-16); refuses STAGING without a CONFIRMED staging deployment of exactly the release file
+  it is asked about, and installs that file in a sandbox of its own (its journeys write, so they do not run on the deployed product, whose
+  door the level 5 checks ask); refuses PRODUCTION_HEALTH, which is a health reading (asmh/release/health.py) and no session;
 * runs the exact subject in a fresh product sandbox: lifecycle, journeys, checks and exploration sharing one expected-state model
   (:func:`asmh.verify.journeys.validate`); at RELEASE_CANDIDATE also the development build (PACKAGING_DIFFERENCE), at
   MERGE_CANDIDATE also the candidate alone against the merge tree (REGRESSION_AFTER_INTEGRATION);
@@ -24,10 +25,11 @@ from __future__ import annotations
 import copy
 import hashlib
 from dataclasses import dataclass, field
+from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Callable, Iterable, Mapping
 
-from asmh.core.api import PolicyDenied, ValidationError, canonical_json, new_id, refusal, thaw
+from asmh.core.api import PolicyDenied, ValidationError, canonical_json, holes, new_id, refusal, thaw
 from asmh.schemas import k5
 from asmh.verify import journeys as J
 from asmh.verify.attempts import ETYPE as ATTEMPT, finish_attempt, start_attempt
@@ -38,7 +40,7 @@ from asmh.verify import oracles as OR
 from asmh.verify.native_explorer import deterministic, native_inputs, with_design
 from asmh.verify.phase2_product import native_runner, session_verdict
 from asmh.verify.manifest import RequirementsView, RuntimeManifestRegistry, require_active
-from asmh.verify.product_runtime import BROWSER_IMAGE, ProductSandbox, ServiceSpec, compare_sessions, sandbox_isolated
+from asmh.verify.product_runtime import BROWSER_IMAGE, ProductSandbox, ServiceSpec, compare_sessions, file_digest, sandbox_isolated
 from asmh.verify.product_store import ProductEvidenceStore
 from asmh.verify.service import CONTROLLER, ExecutorUnavailable, FrozenCandidate
 
@@ -99,18 +101,47 @@ class Session:
         return self.record["verdict"]
 
 
+@dataclass(frozen=True)
+class ReleaseUnderTest:
+    """The release file a session of the stages RELEASE_CANDIDATE and STAGING is about (FR-VR-37: "exactly these artifacts"). The caller
+    unpacked it only after its bytes had the digest."""
+    digest: str
+    artifact: Path                    # the build result inside it
+
+
+@dataclass
+class ReleasedSandbox(ProductSandbox):
+    """Installs the build result of a release file; nothing is built again, so what is validated is what is deployed."""
+    prebuilt: Path | None = None
+
+    def _build(self, _a) -> dict:
+        if not self.packaged:
+            return super()._build(_a)
+        dist = self._work / "artifact"
+        dist.mkdir()
+        self.artifact_path = dist / self.prebuilt.name
+        holes.copy_for_all(self.prebuilt, self.artifact_path)
+        self.artifact = file_digest(self.artifact_path)
+        return {"status": "PASS", "artifact": self.artifact, "prebuilt": True}
+
+
 def run_product(snapshot: FrozenCandidate, manifest: Mapping, packaged: bool, replay: bool, *, engine: Any = None, judge: Callable | None = None,
                 services: Mapping[str, ServiceSpec] = MappingProxyType({}), image: str | None = None, browser_image: str | None = None,
-                dependencies: Callable | None = None, phase2: Any = None, names: Iterable[str] | None = None) -> tuple:
+                dependencies: Callable | None = None, phase2: Any = None, names: Iterable[str] | None = None,
+                release: ReleaseUnderTest | None = None) -> tuple:
     """(observations, verdict, separation, artifact, log) of one fresh product sandbox. ``phase2``: the session's exploratory job and
     regression replays (asmh.verify.phase2_product.Phase2Session), which also brings the runtimes of native products; None: phase 1.
-    ``names``: the words of the approved criteria."""
+    ``names``: the words of the approved criteria. ``release``: a packaged run installs its build result instead of building one."""
+    if release is not None and native_runner(manifest) is not None:
+        raise ValidationError("a release of a native product cannot be validated yet: its runtime builds the product itself")
     extend = None if phase2 is None or replay else phase2.extend
     if phase2 is not None and (native := native_runner(manifest, judge=judge, extend=extend, engine=engine, names=names)) is not None:
         obs, v, *rest = native(snapshot, manifest, packaged)
         return obs, v if extend is None else session_verdict(obs, v), *rest
     kw: dict[str, Any] = {k: v for k, v in (("image", image), ("dependencies", dependencies), ("engine", engine)) if v is not None}
-    with ProductSandbox(snapshot, manifest, services, packaged=packaged, browser_image=browser_image, **kw) as sb:
+    sandbox = ProductSandbox if release is None else ReleasedSandbox
+    kw.update({} if release is None else {"prebuilt": release.artifact})
+    with sandbox(snapshot, manifest, services, packaged=packaged, browser_image=browser_image, **kw) as sb:
         if replay:
             obs, sep = J.replay(manifest, sb.act, names), sb.separation()
             if sandbox_isolated(sep, sb.session):
@@ -156,6 +187,9 @@ class ProductValidationService:
     # that holds the commits it is handed
     remote: Any = None
     repo: Any = None
+    # digest of a release file -> its DEPLOY_STAGING intent is CONFIRMED (asmh.release.api.deployed_to_staging); None: no STAGING validation
+    deployed: Callable[[str], bool] | None = None
+    _release: ReleaseUnderTest | None = None    # the release file of the validation that runs now
 
     def __post_init__(self):
         if self.engine is None:
@@ -228,6 +262,7 @@ class ProductValidationService:
                 return self.runner(snapshot, manifest, packaged)
             obs, v, *rest = self.runner(snapshot, manifest, packaged, extend=self.phase2.session(self.project_id, plan).extend)
             return obs, session_verdict(obs, v), *rest
+        about = {} if self._release is None else {"release": self._release}
         judge = self.judge.bind(self.project_id, snapshot) if hasattr(self.judge, "bind") else self.judge
         if self.remote is not None:
             if self.repo is None or self.services or self.image is not None:
@@ -235,10 +270,10 @@ class ProductValidationService:
                                       "under its own image (fail closed)")
             return self.remote.run(self.repo, snapshot.commit, {**ma.record, "manifest": manifest}, ma.signed, packaged=packaged,
                                    replay=replay is not None, judge=judge, browser=bool(self.browser_image), phase2=plan,
-                                   dependencies=self.dependencies, names=self._names())
+                                   dependencies=self.dependencies, names=self._names(), **about)
         return run_product(snapshot, manifest, packaged, replay is not None, services=self.services, image=self.image,
                            browser_image=self.browser_image, dependencies=self.dependencies, engine=self.runs_on, judge=judge,
-                           phase2=None if plan is None else self.phase2.session(self.project_id, plan), names=self._names())
+                           phase2=None if plan is None else self.phase2.session(self.project_id, plan), names=self._names(), **about)
 
     def _plan(self, manifest: Mapping) -> dict:
         """What phase 2 adds to the session that starts now (asmh.verify.phase2_product.Phase2Session)."""
@@ -268,10 +303,15 @@ class ProductValidationService:
         with self.engine.store.read() as u:
             return sorted(OR.words_of(thaw(criteria_texts(ReadView(u), self.project_id))))
 
-    def _refuse_stage(self, stage: str) -> None:
+    def _refuse_stage(self, stage: str, release: ReleaseUnderTest | None = None) -> None:
         if stage not in STAGES:
             raise ValidationError(f"unknown validation stage {stage!r}")
-        if stage in ("STAGING", "PRODUCTION_HEALTH"):
+        if release is not None and (stage not in ("RELEASE_CANDIDATE", "STAGING") or self.runner is not None):
+            raise ValidationError("a release file is validated in the stages RELEASE_CANDIDATE and STAGING, in the product sandbox")
+        if stage == "STAGING" and self.deployed is not None:
+            if release is None or self.deployed(release.digest) is not True:
+                raise PolicyDenied("FR-VR-37: STAGING validation needs a CONFIRMED staging deployment of exactly this release file")
+        elif stage in ("STAGING", "PRODUCTION_HEALTH"):
             kind = "DEPLOY_STAGING" if stage == "STAGING" else "DEPLOY_CANARY"
             why = refusal("side_effect_intent", "PENDING", {"kind": kind}, None)
             raise PolicyDenied(f"FR-VR-37: {stage} validation needs a CONFIRMED deployment of exactly these artifacts; "
@@ -279,8 +319,10 @@ class ProductValidationService:
 
     # ------------------------------------------------------------------ validate_product(subject, stage)
     def validate(self, snapshot: FrozenCandidate, stage: str, req: RequirementsView, *, environment: Mapping,
-                 subject: str | None = None, candidate_alone: FrozenCandidate | None = None) -> Session:
-        self._refuse_stage(stage)
+                 subject: str | None = None, candidate_alone: FrozenCandidate | None = None, release: ReleaseUnderTest | None = None) -> Session:
+        """``release``: the subject is this release file and its build result is what is installed; ``snapshot`` is its source."""
+        self._refuse_stage(stage, release)
+        self._release, subject = release, subject if release is None else release.digest
         ma = require_active(self.registry, req.digest)
         self._design = req.approved_interfaces
         subject = subject or snapshot.commit
@@ -628,6 +670,28 @@ class ProductValidationService:
                                      f"{self.open_mandatory_defects(tree)}"), None
             return True, "", {"session": s.id, "evidence_digest": s.record["evidence_digest"]}
         return check
+
+
+def product_guards(service_of: Callable[[str], ProductValidationService], inputs: Callable[[Any, str], tuple[str, RequirementsView, Mapping]]
+                   ) -> dict[str, Callable[[Any], tuple[bool, str]]]:
+    """The guards product_validation_pass(stage) (L07) and product_evidence_current (L08 to L11, L14) of the release machine. `service_of`: the
+    project's service, its sessions read from the committed records; `inputs(view, release id)`: (digest of the release file, requirements in
+    force, product environment now). Whatever cannot be read is no pass."""
+    def guard(ask: Callable[[Any, ProductValidationService, str, RequirementsView, Mapping], tuple[bool, str]]) -> Callable[[Any], tuple[bool, str]]:
+        def check(ctx: Any) -> tuple[bool, str]:
+            try:
+                return ask(ctx, service_of(ctx.entity.data["project_id"]), *inputs(ctx.view, ctx.entity.entity_id))
+            except Exception as e:  # noqa: BLE001 - fail closed
+                return False, f"product validation cannot be read ({type(e).__name__}: {e})"[:400]
+        return check
+
+    def passed(ctx: Any, service: ProductValidationService, subject: str, req: RequirementsView, env: Mapping) -> tuple[bool, str]:
+        return service.validation_ok(subject, ctx.arg, req, env), f"no CURRENT PASS {ctx.arg} session of {subject}, or an OPEN mandatory defect ticket"
+
+    def current(_ctx: Any, service: ProductValidationService, subject: str, req: RequirementsView, env: Mapping) -> tuple[bool, str]:
+        ok, why = service.product_evidence_current(subject, req, env)
+        return ok, "; ".join(why)
+    return {"product_validation_pass": guard(passed), "product_evidence_current": guard(current)}
 
 
 def replacement_of(s: Session, regression_test: str) -> Mapping:

@@ -1,0 +1,167 @@
+"""S4.2.1: AT-FR-RL-06, whole release runs on the local environment (tests/dev/release_run.py says what is real and what stands in)."""
+from __future__ import annotations
+
+import json
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+
+import pytest
+
+from asmh.core.api import PreconditionFailed, ReadView, bytes_digest, canonical_json, new_id
+from asmh.release.facts import ReleaseFacts
+from asmh.release.model import manifest_record
+from asmh.release.statements import BUILD_IDENTITY, VULNERABILITIES, statement
+from asmh.security.api import IN_TOTO_PAYLOAD_TYPE
+from tests.dev import release_world as W
+from tests.dev.later_phase_data import use_phase1_data_profile_for_later_phases
+from tests.dev.release_run import Run, stamp
+
+
+@pytest.fixture(autouse=True)
+def _later_phase_machines_use_phase1_data(monkeypatch):
+    """The phase profile has no entry for phase 4 yet (tests/dev/later_phase_data.py, CP27-01)."""
+    use_phase1_data_profile_for_later_phases(monkeypatch)
+
+
+@pytest.fixture(scope="module")
+def zones(tmp_path_factory):
+    at = tmp_path_factory.mktemp("zones")
+    z = W.Zones(at, W.Product(at))
+    yield z
+    z.close()
+
+
+@pytest.fixture
+def run(tmp_path, zones):
+    r = Run(tmp_path, zones)
+    yield r
+    r.target.remove()
+
+
+INCIDENT = new_id("inc")
+
+
+def production(run):
+    return [(r.release_id, r.percent) for r in run.target.running("PRODUCTION")]
+
+
+def deployments(run, rid):
+    with run.store.read() as u:
+        found = [p.data for p in ReadView(u).projections("record:deployment") if p.data["release_ref"]["id"] == rid]
+    return [(d["environment"], d["rollout"]["stage_percent"], d["rollout"]["state"]) for d in sorted(found, key=lambda d: d["intent_id"])]
+
+
+@W.needs_build
+def test_a_release_reaches_production_and_a_refused_promotion_takes_the_next_one_back(run):
+    """AT-FR-RL-06, RV30-CAN-a. The honest run: L01 to L14, DEPLOYED only behind a CONFIRMED DEPLOY_FULL. Then a canary the release decision
+    refuses to promote does not stay in production; and operations can take a deployed one back, once per incident."""
+    one = run.merged("1")
+    assert run.state(one) == "CANDIDATE"
+    assert run.go(one) == "DEPLOYED" and run.validated == [one]
+    assert run.intents(one) == [("DEPLOY_STAGING", "CONFIRMED"), ("DEPLOY_CANARY", "CONFIRMED"), ("DEPLOY_FULL", "CONFIRMED")]
+    assert production(run) == [(one, 100)]
+    two = run.merged("2")
+    until(run, two, "CANARY")
+    run.work()
+    assert production(run) == [(one, 95), (two, 5)]
+    run.tree_problems = ["a flagged package"]
+    assert run.go(two) == "ROLLED_BACK"
+    assert run.intents(two)[-1] == ("ROLLBACK", "CONFIRMED") and "DEPLOY_FULL" not in dict(run.intents(two)) and production(run) == [(one, 100)]
+    run.tree_problems = []
+    facts = ReleaseFacts(run.engine, records=run.zones.records, envelope=run.zones.store.get, watch=run.watch, pipeline=run.pipeline,
+                         rescan=run.zones.service.rescan)
+    digest, sbom = facts.sbom(one)
+    assert bytes_digest(sbom) == digest and [c["name"] for c in json.loads(sbom)["components"]] == ["greeting"]
+    assert facts.look(one)["status"] == "HEALTHY" and facts.look(two)["status"] == "UNKNOWN"
+    before, scan = datetime.now(timezone.utc) - timedelta(seconds=1), facts.scan(one)
+    assert scan["findings"] == () and datetime.fromisoformat(scan["finished_at"].replace("Z", "+00:00")) >= before.replace(microsecond=0) and scan["database_at"]
+    assert deployments(run, one) == [("STAGING", 100, "HEALTHY"), ("PRODUCTION", 5, "HEALTHY"), ("PRODUCTION", 100, "HEALTHY")]
+    assert deployments(run, two) == [("STAGING", 0, "ROLLED_BACK"), ("PRODUCTION", 0, "ROLLED_BACK")]
+    three = run.merged("3")
+    assert run.go(three) == "DEPLOYED" and production(run) == [(three, 100)]
+    with pytest.raises(PreconditionFailed):
+        facts.rollback(three, incident_id=INCIDENT, reason="it answers wrongly")
+    run.operations.incidents.append(SimpleNamespace(release_id=three, required_action="ROLLBACK"))
+    for _ in range(2):
+        facts.rollback(three, incident_id=INCIDENT, reason="it answers wrongly")
+        assert run.go(three) == "ROLLED_BACK" and production(run) == [(one, 100)]
+
+
+@W.needs_build
+def test_nothing_reaches_production_without_staging_evidence_and_a_release_approval(run, monkeypatch):
+    """AT-FR-RL-06. Every step waits and says for what; the approval of another manifest does not help."""
+    rid = run.merged("1")
+    until(run, rid, "STAGING_VERIFYING")
+    run.work()
+    monkeypatch.setattr(run.pipeline.staging, "controller", lambda *a: [])
+    assert run.pipeline.run(rid) == "STAGING_VERIFYING" and "no level 5 record of the check smoke" in run.pipeline.waiting(rid)
+    monkeypatch.undo()
+    use_phase1_data_profile_for_later_phases(monkeypatch)
+    assert run.pipeline.run(rid) == "READY_FOR_PRODUCTION_APPROVAL" and "no RELEASE approval" in run.pipeline.waiting(rid)
+    run.approve("RELEASE", rid, approver={"id": "asmh-release-controller", "kind": "service"})
+    assert run.pipeline.run(rid) == "PRODUCTION_APPROVED" and "was not decided by a person" in run.pipeline.waiting(rid)
+    run.work()
+    assert production(run) == [] and dict(run.intents(rid)).keys() == {"DEPLOY_STAGING"}
+
+
+@W.needs_build
+def test_a_release_that_fails_its_staging_checks_or_its_canary_health_goes_back(run):
+    """AT-FR-RL-06. The first answers its page with 500 in staging; the second goes down as a canary."""
+    one, bad = run.merged("1"), None
+    assert run.go(one) == "DEPLOYED"
+    bad = run.merged("broken")
+    assert run.go(bad) == "ROLLED_BACK" and production(run) == [(one, 100)]
+    assert [r.release_id for r in run.target.running("STAGING")] == [one]                 # staging holds what serves again
+    assert run.intents(bad) == [("DEPLOY_STAGING", "CONFIRMED"), ("ROLLBACK", "CONFIRMED")]
+    three = run.merged("3")
+    until(run, three, "CANARY")
+    run.work()
+    run.target._docker("stop", "-t", "0", next(r["container"] for r in run.target._state("PRODUCTION")["active"] if r["release_id"] == three))
+    assert run.go(three) == "ROLLED_BACK" and production(run) == [(one, 100)]
+
+
+@W.needs_build
+def test_a_lost_answer_is_settled_by_looking_and_a_new_finding_ends_the_release(run, monkeypatch):
+    """AT-FR-RL-06, FR-RL-03. The executor loses the answer of the staging deployment: the reconciler finds the revision and nothing is
+    deployed twice. Then the report grows old: it is made again, and what it finds refuses the file for good."""
+    rid = run.merged("1")
+    until(run, rid, "DEPLOYING_STAGING")
+    real, calls = run.adapters["DEPLOY_STAGING"].perform, []
+
+    def lost(intent, *, idempotency_key):
+        calls.append(real(intent, idempotency_key=idempotency_key))
+        raise TimeoutError
+    monkeypatch.setattr(run.adapters["DEPLOY_STAGING"], "perform", lost)
+    run.work()
+    assert run.intents(rid) == [("DEPLOY_STAGING", "CONFIRMED")] and len(calls) == 1
+    until(run, rid, "PRODUCTION_APPROVED")
+    start = datetime.now(timezone.utc)
+    run.now = lambda: start + timedelta(hours=13)
+    signer, m = run.zones.signer.client(BUILD_IDENTITY), None
+    with run.store.read() as u:
+        m = manifest_record(ReadView(u), rid)
+
+    def rescan(project, digest):
+        finding = {"id": "CVE-2026-1", "package": "greeting", "version": "1", "severity": "HIGH", "fixed_in": ""}
+        predicate = {"scanner": {"db": {"version": stamp(start + timedelta(hours=12))[:19] + "Z"}, "result": {"findings": [finding]}},
+                     "metadata": {"scanFinishedOn": stamp(start + timedelta(hours=13))[:19] + "Z"}}
+        envelope = signer.sign(BUILD_IDENTITY, statement(m["name"], digest, VULNERABILITIES, predicate), IN_TOTO_PAYLOAD_TYPE)
+        return run.zones.store.put(canonical_json(envelope), data_class="EVIDENCE_AUDIT")
+    monkeypatch.setattr(run.zones.service, "rescan", rescan)
+    assert run.pipeline.step(rid) == "FAILED" and production(run) == []
+
+
+def until(run, rid, state):
+    """Steps, with approvals and outside work, until the release has just reached this state."""
+    for _ in range(40):
+        if run.state(rid) == state:
+            return
+        now = run.pipeline.step(rid)
+        if now == state:
+            return
+        if now == "PRE_STAGING_CHECKS":
+            run.approve("STAGING_DEPLOY", rid)
+        if now == "READY_FOR_PRODUCTION_APPROVAL":
+            run.approve("RELEASE", rid)
+        run.work()
+    raise AssertionError(f"{run.state(rid)}: {run.pipeline.waiting(rid)}")
