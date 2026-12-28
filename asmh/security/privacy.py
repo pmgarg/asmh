@@ -1419,12 +1419,12 @@ class ProtectedStore:
                                  {"authorized_by": dict(authorized_by)}, signer)
 
     def _shred_proof(self, proof_id: str, project_id: str, reason: str, name: str, said: str, outcome: Mapping[str, Any],
-                     extra: Mapping[str, Any], signer: Any) -> dict[str, Any]:
+                     extra: Mapping[str, Any], signer: Any, *, keyed: bool = True) -> dict[str, Any]:
         row = self._c.execute("SELECT b.body, p.envelope FROM proof_body b JOIN proof p ON p.id = b.id WHERE b.id=?",
                               (proof_id,)).fetchone()
         if row is not None:
             return {"proof": json.loads(row[0]), "envelope": json.loads(row[1])}
-        wait = self.withheld(proof_id, ())
+        wait = self.withheld(proof_id, ()) if keyed else []
         if wait:                                                        # the callers ask first and record what waits
             raise PolicyDenied(f"no proof of deletion while a copy of the key may exist: {', '.join(wait)}")
         digest = hashlib.sha256(canonical_json(dict(outcome))).hexdigest()
@@ -1444,6 +1444,14 @@ class ProtectedStore:
         digest of the list, and where its key was destroyed). One proof per id, however often it is asked for."""
         return self._shred_proof(proof_id, project_id, reason, f"content:{project_id}/{scope}", "CONTENT_CRYPTO_SHREDDED", outcome,
                                  {}, signer)
+
+    def place_proof(self, proof_id: str, project_id: str, data_class: str, place: str, reason: str, outcome: Mapping[str, Any],
+                    signer: Any) -> dict[str, Any]:
+        """FR-OP-05: the signed proof that data outside the plane's stores is gone (what a retired product had stored where it ran). It was
+        deleted there and had no key of this KMS, so no copy of a key can be waited for and the proof claims no crypto-shredding."""
+        if data_class not in DATA_CLASSES:
+            raise ValidationError(f"{data_class!r} is no K5 data class")
+        return self._shred_proof(proof_id, project_id, reason, f"content:{project_id}/{data_class}/{place}", "DELETED", outcome, {}, signer, keyed=False)
 
     def mark_project_shredded(self, project_id: str) -> int:
         """cp23 B1: after the KMS shredded the whole project, its records' ciphertext is dropped here too (their keys
