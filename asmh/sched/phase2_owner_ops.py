@@ -15,7 +15,7 @@ from typing import Any, Mapping
 from asmh.core.api import PolicyDenied, PreconditionFailed, Unavailable, ValidationError, thaw
 from asmh.sched.phase2_product import ProductDefects
 from asmh.sched.phase2_statements import Statements
-from asmh.sched.research_decisions import (CATALOG, CATALOG_RECORD, SOURCES_PATH, api_operation_in_force, catalog_content,
+from asmh.sched.research_decisions import (CATALOG, CATALOG_RECORD, SOURCES_PATH, STACK_CATALOGUE, api_operation_in_force, catalog_content,
                                            catalog_id, decision_body, state_of)
 from asmh.verify.api import REVIEW_ROLES
 
@@ -49,7 +49,8 @@ class OwnerOperations:
         research = self._research
         with self.cp.mutations:                              # the state and what is in force are of one moment
             now = state_of(self._catalog(pid))
-            return {"project_id": pid, "replaces": now, "etag": etag(now), "in_force": research.catalog_view(pid)}
+            return {"project_id": pid, "replaces": now, "etag": etag(now),
+                    "in_force": {k: v for k, v in research.catalog_view(pid).items() if k != STACK_CATALOGUE}}
 
     def set_sources(self, pid: str, content: Any, actor: Mapping[str, str], if_match: str | None) -> dict[str, Any]:
         """Replaces the whole catalogue. `if_match`: the ETag the owner read; another one in force changes nothing (412)."""
@@ -60,6 +61,9 @@ class OwnerOperations:
         if not api_operation_in_force(SOURCES_PATH, "put"):
             raise Unavailable("the K4 operation for research sources is not in force")
         checked = catalog_content(content)
+        if STACK_CATALOGUE in checked or self._research.granted(pid, STACK_CATALOGUE):
+            raise PolicyDenied("the catalogue of the approved stack is decided in a signed file only, and this decision would replace the whole one it "
+                               "is part of: sign the new decision (tools/reviewer_cli.py research-catalog)")
         with self.cp.mutations:
             now = state_of(self._catalog(pid))
             if if_match.strip() != etag(now):

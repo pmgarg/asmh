@@ -308,6 +308,8 @@ PROTECTED_TEST = "PROTECTED_TEST"            # CR-0093: a person's yes to one pr
 REQUIREMENT_CHANGE = "REQUIREMENT_CHANGE"    # CR-0083: the next version of an approved requirement (Q04, P06; FR-SM-07)
 KNOWLEDGE = "KNOWLEDGE"                      # phase 3 (S3.3.1): a person verifies or retires one entry of the project's knowledge
 VALIDATION = "VALIDATION"                    # phase 3 (S3.3.2): the owner's reading of a declared outcome measure after the release
+RESEARCH_ROUTE = "RESEARCH_ROUTE"            # phase 5 (S5.3.6, FR-SM-14): one deep research goes to an expert, or back to the automated route
+DATASET = "DATASET"                          # phase 4 (S4.5.3, FR-OP-08): what one data set of the product holds and derives from
 # SEC-04: operations of the whole plane (its operations project records them), each about one project
 PLANE_OPERATIONS: Mapping[str, tuple[str, ...]] = {PROJECT_KEY_CONTROL: ("revoke", "reinstate", "shred"),
                                                    LEGAL_HOLD: ("place", "release")}
@@ -318,7 +320,8 @@ OWNER_OPERATIONS: Mapping[str, tuple[str, ...]] = {EVIDENCE_REVOCATION: ("revoke
                                                    REQUIREMENT_CHANGE: ("propose", "withdraw"),
                                                    QA_REPLACEMENT: ("approve",), PROTECTED_TEST: ("accept",),
                                                    RISK_ASSESSMENT: ("record", "accept"), KNOWLEDGE: ("promote", "retire"),
-                                                   VALIDATION: ("reading",), **PLANE_OPERATIONS}
+                                                   VALIDATION: ("reading",), RESEARCH_ROUTE: ("expert", "automated"),
+                                                   DATASET: ("declare",), **PLANE_OPERATIONS}
 
 
 # SEC-09: a fact the owner attests about the deployment, checked whenever it is composed; no operation a running plane performs
@@ -349,7 +352,7 @@ def owner_operation_authorizer(trust: Any, *, clock: Callable[[], datetime] | No
     key of the register given) with the request's capability and operation, in force now and at most 24 h long, whose
     `projects` list is exactly the project and whose predicate names the exact `target` and a nonce. The caller refuses
     a nonce or envelope it recorded before (single use). Returns {decided_by, decision_ref, keyid, nonce,
-    authorization (the envelope's digest)}."""
+    authorization (the envelope's digest), granted_at (seconds)}."""
     now_of = clock or (lambda: datetime.now(timezone.utc))
 
     def check(envelope: Mapping[str, Any], request: Mapping[str, Any]) -> dict[str, Any]:
@@ -366,7 +369,7 @@ def owner_operation_authorizer(trust: Any, *, clock: Callable[[], datetime] | No
             raise PolicyDenied(f"the owner's authorization names target {predicate.get('target')!r}, not "
                                f"{request.get('target')!r}")
         return {"decided_by": auth.decided_by, "decision_ref": auth.decision_ref, "keyid": auth.keyid,
-                "nonce": predicate["nonce"], "authorization": envelope_digest(envelope)}
+                "nonce": predicate["nonce"], "authorization": envelope_digest(envelope), "granted_at": auth.granted_at.timestamp()}
 
     return check
 
