@@ -125,6 +125,16 @@ def incident_of(task: Mapping[str, Any]) -> str | None:
     return str(basis["incident_id"]) if basis.get("incident_id") else None
 
 
+def maintenance_of(task: Mapping[str, Any]) -> str | None:
+    """The maintenance item (a record:maintenance_item) an OPERATIONS task was created for (FR-OP-04); None: any other task. A step of a
+    project's retirement carries its item on the task itself and is worked by no agent."""
+    basis = task.get("authorization_basis")
+    if (task.get("kind") != "OPERATIONS" or not isinstance(basis, Mapping) or basis.get("kind") != "MAINTENANCE"
+            or task.get("maintenance_item") is not None):
+        return None
+    return str(basis["maintenance_item"]) if basis.get("maintenance_item") else None
+
+
 class Rejected(ValidationError):
     """A proposal refused with every reason found (422-style validation, nothing committed)."""
 
@@ -337,9 +347,10 @@ class PlannerAdmission:
             raise PolicyDenied(f"{PROPOSAL} is not allowed for role {d.get('role')} on a {d.get('kind')} task")
         if planner.state not in ("LEASED", "RUNNING"):
             raise PolicyDenied(f"proposing task is {planner.state}, not running")
-        incident = incident_of(d)
-        if d.get("kind") == "OPERATIONS" and incident is None:
-            raise PolicyDenied(f"{PROPOSAL}: only the OPERATIONS task of an incident plans work, and only that incident's repairs (R31)")
+        incident, item = incident_of(d), maintenance_of(d)
+        if d.get("kind") == "OPERATIONS" and incident is None and item is None:
+            raise PolicyDenied(f"{PROPOSAL}: only the OPERATIONS task of an incident or of a maintenance item plans work, and only its "
+                               f"repairs (R31)")
         pid = d["project_id"]
         errs = [f"schema: {e.message} at /{'/'.join(map(str, e.absolute_path))}"
                 for e in k5().validator(BODY_SCHEMA).iter_errors(body)]
@@ -362,7 +373,7 @@ class PlannerAdmission:
             errs.append("FR-TG-01: duplicate client_ref")
         for a in body["add_tasks"]:
             errs += self._task_errors(view, a, objectives, approved, request_ok, cli_only)
-            errs += self._repair_errors(view, planner.entity_id, incident, a)
+            errs += self._repair_errors(view, planner.entity_id, incident, item, a)
             errs += self._lease_errors(view, pid, a)
             if self.design_first is not None and a["kind"] == "IMPLEMENTATION":
                 errs += [f"FR-AC-04 design first: {a['client_ref']}: {w}" for w in self.design_first(view, pid, a)]
@@ -376,6 +387,8 @@ class PlannerAdmission:
                 errs.append(f"FR-TG-01: remove {rid}: not an unstarted task of this project")
             elif incident is not None and t.data.get("repairs_incident") != incident:
                 errs.append(f"R31: remove {rid}: the OPERATIONS task of {incident} replaces only repairs of that incident")
+            elif item is not None and (t.data.get("created_by") or {}).get("id") != planner.entity_id:
+                errs.append(f"R31: remove {rid}: the OPERATIONS task of maintenance item {item} replaces only the repairs it added itself")
             elif incident is None and t.data.get("repairs_incident"):
                 errs.append(f"R31: remove {rid}: a repair of an incident is replaced only by that incident's OPERATIONS task")
         errs += _planned_already(planner.entity_id, body["add_tasks"], [t for i, t in existing.items() if i not in removed])
@@ -468,17 +481,20 @@ class PlannerAdmission:
                             f"verified by a protected test")
         return errs
 
-    def _repair_errors(self, view, planner_id: str, incident: str | None, a: Mapping[str, Any]) -> list[str]:
+    def _repair_errors(self, view, planner_id: str, incident: str | None, item: str | None, a: Mapping[str, Any]) -> list[str]:
         """R31 INC-b, LLD C16 "Repair during suspension": a repair is an owned link. The OPERATIONS task of an incident adds REPAIR tasks
-        that name this incident and nothing else; no other task may name one."""
+        that name this incident and nothing else; no other task may name one. The OPERATIONS task of a maintenance item (FR-OP-04) adds
+        REPAIR tasks too; they belong to the item by who added them."""
         c, named = a["client_ref"], a.get("repairs_incident")
-        if incident is None:
+        if item is not None and (a["kind"] != "REPAIR" or "repairs_incident" in a):
+            return [f"R31: {c}: the OPERATIONS task of maintenance item {item} adds only REPAIR tasks, without repairs_incident"]
+        if incident is None and item is None:
             return [] if "repairs_incident" not in a else [
                 f"R31: {c}: incident repairs are planned only by the incident's own OPERATIONS task (phase 6)"]
-        if a["kind"] != "REPAIR" or named != incident:
+        if incident is not None and (a["kind"] != "REPAIR" or named != incident):
             return [f"R31: {c}: the OPERATIONS task of incident {incident} adds only REPAIR tasks with repairs_incident {incident!r}"]
         if self.repair_refusal is None:
-            return [f"R31: {c}: no operations component is composed, so nobody can say what repairs {incident} (fail closed)"]
+            return [f"R31: {c}: no operations component is composed, so nobody can say what repairs {incident or item} (fail closed)"]
         why = self.repair_refusal(view, planner_id, a)
         return [] if why is None else [f"R31: {c}: {why}"]
 

@@ -43,6 +43,7 @@ CLOCKS: dict[str, dict[str, int]] = {
         "asmh/security/restore.py:BackupSchedule.__init__": 1, "asmh/security/run_effects.py:RunCredentials.__init__": 1,
         "asmh/security/signer.py:SigningService.__init__": 1, "asmh/verify/env_currency.py:EnvironmentCurrency.__init__": 1,
         "asmh/verify/test_interface.py:TestInterfaceGateway": 1,
+        "asmh/release/deploy_verifier.py:DeploymentVerifier.__init__": 1,
     },
     MACHINE: {
         # phase 2: what a person signed with their key (time calibrations, research decisions); the age of a source archive's commit
@@ -65,6 +66,8 @@ CLOCKS: dict[str, dict[str, int]] = {
         "asmh/verify/controller_service.py:now_iso": 1, "asmh/verify/controller_service.py:ControllerService.__init__": 1,
         # the date of a package registry's answer, and whether a file is still being copied
         "asmh/security/dep_controller.py:PypiRegistry.__init__": 1, "asmh/evals/review_files.py:settling": 1,
+        # S4.1.1: when the build, the SBOM and the scan of a release ran, on the machine that ran them
+        "asmh/release/build_service.py:_now": 1,
         # the probes of a sandbox hold a real run's endpoints to real time
         "tools/role_sandbox.py:ProbeProxy.__init__": 1, "tools/role_sandbox.py:ProbeProxy._alt_tokens": 2, "tools/role_sandbox.py:RunApiProbe.__init__": 1,
         "tools/role_sandbox.py:_probe_run_endpoints": 1, "tools/role_sandbox.py:_throwaway_tls": 1,

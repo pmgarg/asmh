@@ -71,6 +71,7 @@ from asmh.req.api import proposal_committers as req_committers
 from asmh.req.api import spec_binding, status_only_problem
 from asmh.req.api import recovery_consultation
 from asmh.research.api import proposal_committers as research_committers, research_found, research_resolved
+from asmh.sched.late_phases import LatePhases, subject_binds as late_binds
 from asmh.sched.parallel.api import ParallelWriters
 from asmh.sched.phase2_research import compose_research
 from asmh.sched.tree_imports import checked_imports
@@ -997,6 +998,8 @@ class ControlPlane:
         if self.deployed_phase >= 2:
             from asmh.sched.phase2 import subject_binds as phase2_binds
             self.subject_binds = {**phase2_binds(self), **self.subject_binds}
+        self.late: LatePhases | None = None     # phases 3 and 6, from enabled phase 3 (composed below)
+        self.subject_binds = {**late_binds(self), **self.subject_binds}
         self.leases = LeaseManager(None, clock=self.clock.ts, ttl=self.lease_ttl)
         self.lifecycle = ProjectLifecycle()
         self.task_effects = TaskRunEffects(runtime_for=self.runtime_for, profile_for=(_run_profile if self.phase2_research is None else
@@ -1190,6 +1193,8 @@ class ControlPlane:
             self.requirements.constraint_intake = self.phase2.constraints.propose
             self.requirements.baseline_problem = self._baseline_index_problem
             self.requirements.criterion_check = status_only_problem      # one obligation per criterion (C10.6)
+        if self.engine.enabled_phase >= 3:
+            self.late = LatePhases(self)
         # SW3-01, CORE2-01: a question that lapsed without an answer is asked again while the work waits for it
         self.lapsed_questions = LapsedQuestions(
             self.engine, self.approvals, self.approval_guards, clock=self.clock.dt, integrates=self.integrates,
@@ -4497,6 +4502,8 @@ class ControlPlane:
             self.phase2.register_jobs(jobs, project_id, HEARTBEAT)
         if self.phase2_research is not None and not operations:
             self.phase2_research.register_jobs(jobs, project_id, HEARTBEAT)
+        if self.late is not None and not operations:
+            self.late.register_jobs(jobs, project_id, HEARTBEAT)
         jobs.register("projection_consistency", 7 * 86400.0, self._projection_consistency)
         if not operations:
             phase2_product.register_jobs(self, project_id, jobs)     # S2.8.3: defect tickets (nothing before phase 2)

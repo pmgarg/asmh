@@ -321,6 +321,9 @@ class ServingFacts:
     def sbom(self, release_id: str) -> Any:
         return self.path.sbom(release_id)
 
+    def scan(self, release_id: str) -> Any:
+        return self.path.scan(release_id)
+
     def look(self, release_id: str) -> Any:
         return self.path.look(release_id)
 
