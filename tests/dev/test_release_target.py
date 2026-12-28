@@ -3,13 +3,14 @@ from __future__ import annotations
 
 import json
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections import Counter
 
 import pytest
 
 from asmh.core.api import ValidationError
-from asmh.release import bundle
+from asmh.release import bundle, router
 from asmh.release.targets import ContainerTarget, DeployFailed, Revision
 from tests.dev import release_world as W
 from tests.dev.release_files import release_file
@@ -183,3 +184,45 @@ def test_the_place_of_a_check_ends_with_its_process_and_the_one_of_customers_doe
         p.kill(), p.wait()
         for passing in (True, False):
             ContainerTarget(tmp_path / str(passing), project, file=lambda d: b"").remove()
+
+
+SPY = '''import http.server, json, os, socket, urllib.parse
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        u = urllib.parse.urlparse(self.path); said = {}
+        if u.path == "/look":
+            for host, port in json.loads(urllib.parse.parse_qs(u.query)["at"][0]):
+                try: socket.create_connection((host, port), 2).close(); said[f"{host}:{port}"] = True
+                except OSError: said[f"{host}:{port}"] = False
+            found = [d + "/" + f for d, _, fs in os.walk("/") if not d.startswith(("/proc", "/sys", "/usr", "/etc/ssl"))
+                     for f in fs if f.endswith((".sock", ".key", ".pem", ".sqlite", "zones.json", "client.json"))]
+            said["found"] = found + sorted(k for k in os.environ if k != "GPG_KEY" and any(w in k.upper() for w in ("KEY", "TOKEN", "SECRET", "CERT", "PASSW")))
+        body = json.dumps({"version": "spy", **said}).encode()
+        self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+    def log_message(self, *a): pass
+http.server.ThreadingHTTPServer(("0.0.0.0", 8080), H).serve_forever()
+'''
+
+
+@W.needs_grader
+def test_a_product_on_staging_reaches_neither_production_nor_anything_of_the_harness(tmp_path, files, monkeypatch):
+    """CR-0137, NFR-SE-02: the same product looks around on staging and in production. On staging it finds no way to production; in production it finds itself, so
+    the look is a real one. A key, a socket, a stored file or a credential is nowhere in its sight."""
+    monkeypatch.setattr(W, "SERVER", SPY.replace("{", "{{").replace("}", "}}"))
+    spy, data = release_file(tmp_path / "spy", "1")
+    t = ContainerTarget(tmp_path / "target", W.PROJECT, file={spy: data}.__getitem__)
+    try:
+        t.apply("PRODUCTION", Revision("int_p", "rel_p", (spy,), 100))
+        t.apply("STAGING", Revision("int_s", "rel_s", (spy,), 100))
+        serving, door = t._state("PRODUCTION")["active"][0]["container"], t._door("PRODUCTION")
+        nets = {c: json.loads(t._ok("inspect", "-f", "{{json .NetworkSettings.Networks}}", c)) for c in (serving, door, t._door("STAGING"))}
+        places = [[serving, 8080], *([n["IPAddress"], 8080] for n in nets[serving].values()), [door, router.DOOR],
+                  *([n["IPAddress"], router.DOOR] for n in nets[door].values())]
+        places += [[n["Gateway"], int(t.address("PRODUCTION").rstrip("/").rpartition(":")[2])] for n in nets[t._door("STAGING")].values() if n["Gateway"]]
+        path = "/look?at=" + urllib.parse.quote(json.dumps(places + [["1.1.1.1", 443]]))
+        seen = {e: json.loads(t.ask(e, r, [{"path": path, "timeout": 60, "keep": 9000}])["answers"][0]["text"]) for e, r in (("STAGING", "rel_s"), ("PRODUCTION", "rel_p"))}
+        assert {k for k, v in seen["STAGING"].items() if v} == {"version"}, seen
+        assert seen["PRODUCTION"][f"{serving}:8080"] and seen["PRODUCTION"][f"{door}:{router.DOOR}"] and not seen["PRODUCTION"]["1.1.1.1:443"]
+        assert len(places) >= 5
+    finally:
+        t.remove()
