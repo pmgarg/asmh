@@ -26,6 +26,7 @@ from asmh.verify.capabilities import criterion_text_entry
 from asmh.verify.controller_contexts import remember
 from asmh.verify.obligations import BUILDER_KINDS, cli_only_criteria, cli_only_obligation, expected_obligations, expected_of
 from asmh.verify.protected_store import CONTROLLER
+from asmh.verify.quality_route import measures
 
 APPROVED, WITHDRAWN, DESIGN, RETIRED = "APPROVED", "WITHDRAWN", "DESIGN", "RETIRED"
 SYSTEM = "SYSTEM"
@@ -53,8 +54,9 @@ class Approved:
 
     @property
     def texts(self) -> dict[str, dict[str, Any]]:
-        """As asmh.verify.product_loop.criteria_texts gives them."""
-        return {c["id"]: criterion_text_entry(c, r, d["version"], d) for r, d in self.requirements.items() for c in d.get("acceptance_criteria") or ()}
+        """As asmh.verify.product_loop.criteria_texts gives them. A target that this service measures itself on the merge tree
+        (asmh/verify/controller_gates.py QUALITY) says so: without it no test of its criterion could be accepted."""
+        return {c["id"]: criterion_text_entry(c, r, d["version"], d, measures(d)) for r, d in self.requirements.items() for c in d.get("acceptance_criteria") or ()}
 
     @property
     def criteria(self) -> list[str]:

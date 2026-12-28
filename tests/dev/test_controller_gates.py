@@ -14,6 +14,7 @@ import pytest
 from asmh.arch.api import design_record_digest
 from asmh.core.api import PolicyDenied, ValidationError, new_id, record_digest
 from asmh.verify.api import RemotePublisher
+from asmh.verify.controller_approved import Approved
 from asmh.verify.controller_client import RemoteVerifier
 from asmh.verify.controller_gates import GATES
 from asmh.verify.controller_phase2 import recorders
@@ -255,3 +256,11 @@ def test_only_a_gate_of_the_table_is_asked_about(gate):
     for name in GATES:
         with pytest.raises(ValidationError, match="asked about with exactly"):
             gate.ask(name, c, {"outcome": "PASS"}, other=c.integrated)
+
+
+@pytest.mark.parametrize("target, how", [("max module lines <= 40 count", "TREE"), ("p95 response time <= 5 ms", "RESPONSE_TIME"), ("availability >= 99.9 %", None)])
+def test_the_service_knows_which_targets_it_measures_itself(target, how):
+    """Before, its analysis found no route for a test of any quality target: each such test was denied, and no protected project with one was built."""
+    r = SA.requirement(SIZE, (1,), kind="NON_FUNCTIONAL", title="T", statement="It holds.", quality_characteristic="performance efficiency", target=target)
+    (text,) = Approved(requirements={SIZE: r}, decision="").texts.values()
+    assert text["requirement"].get("measured") == how
