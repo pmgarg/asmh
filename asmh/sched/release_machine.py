@@ -13,6 +13,7 @@ R31: RB-a, a release that ever failed in production is never restored; CAN-a, `e
 """
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import replace
 from typing import Any, Callable, Mapping
 
@@ -71,7 +72,9 @@ class ReleaseMachine:
         if svc is None:
             return ["no gate service is composed for the project"]
         need = [g for g, spec in sorted(svc.catalogue.gates.items()) if which == "ALL" or spec["stage"] == which]
-        states = {g: svc.evaluate(rel.entity_id, g).state for g in need}
+        path = getattr(self.cp, "release_paths", {}).get(rel.data.get("project_id"))
+        with path.gates.one_look() if path is not None else nullcontext():
+            states = {g: svc.evaluate(rel.entity_id, g).state for g in need}
         return [f"gate {g} is {s}" for g, s in states.items() if s not in ("PASS", "WAIVED", "NOT_APPLICABLE")] or (
             [] if need else [f"no gate of stage {which}"])
 
@@ -124,8 +127,9 @@ class ReleaseMachine:
         none of them can hold a release for ever."""
         rel, state = ctx.entity, ctx.entity.state
         late = state in ("STAGING_VERIFIED", "READY_FOR_PRODUCTION_APPROVAL", "PRODUCTION_APPROVED")
-        why = self.requirement_problems(ctx.view, rel.entity_id) + self.gate_problems(rel, "ALL" if late and state != "STAGING_VERIFIED"
-                                                                                      else "PRE_STAGING")
+        why = self.requirement_problems(ctx.view, rel.entity_id)
+        if state != "PRE_STAGING_CHECKS":                       # there no gate let it on yet: it waits for them, and they are asked at every step
+            why += self.gate_problems(rel, "ALL" if late and state != "STAGING_VERIFIED" else "PRE_STAGING")
         if state != "PRE_STAGING_CHECKS" and not (ok := self.digests_unchanged(ctx))[0]:
             why.append(ok[1])
         why += self.tree.problems(ctx.view, rel.entity_id, STAGING, tree_only=True)

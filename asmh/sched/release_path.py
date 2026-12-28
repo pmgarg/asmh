@@ -26,6 +26,7 @@ DEPLOYS = ("DEPLOY_STAGING", "DEPLOY_CANARY", "DEPLOY_FULL", "ROLLBACK")
 ENDED_BADLY = ("ROLLED_BACK", "FAILED")
 LIVE = ("DRAFT", "CANDIDATE", "PRE_STAGING_CHECKS", "STAGING_AUTHORIZED", "DEPLOYING_STAGING", "STAGING_VERIFYING", "STAGING_VERIFIED",
         "READY_FOR_PRODUCTION_APPROVAL", "PRODUCTION_APPROVED", "CANARY", "PROMOTING", "ROLLING_BACK")
+BEFORE_STAGING = ("DRAFT", "CANDIDATE", "PRE_STAGING_CHECKS")
 APPROVAL_S = 7 * 86400
 
 
@@ -103,7 +104,8 @@ class ReleasePath:
 
     def _gates(self, _view: Any, release_id: str) -> dict[str, Any]:
         svc = self.cp.phase2.gates._service(self.project_id)
-        return {g: svc.evaluate(release_id, g) for g in svc.catalogue.gates}
+        with self.gates.one_look():
+            return {g: svc.evaluate(release_id, g) for g in svc.catalogue.gates}
 
     def _evaluate(self, release_id: str) -> None:
         bad = self.gates.evaluate(release_id)
@@ -133,9 +135,11 @@ class ReleasePath:
         out = [{"action": "PROJECT", "transition": t} for t in self._project()]
         with self.cp.store.read() as u:
             view = ReadView(u)
-            live = [r.entity_id for r in releases(view, self.project_id) if r.state in LIVE]
-        if not live and (rid := self._compose(out)) is not None:
-            live = [rid]
+            rows = [r for r in releases(view, self.project_id) if r.state in LIVE]
+        live = [r.entity_id for r in rows]
+        # one release at a time from staging on; before it, a release of an older tree does not keep the newer tree from being tried
+        if all(r.state in BEFORE_STAGING for r in rows) and (rid := self._compose(out)) is not None:
+            live.append(rid)
         self.cp.release_machine.tree.check_constraints(self.project_id)
         for rid in live:
             state = self.pipeline.run(rid)

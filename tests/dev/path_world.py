@@ -7,6 +7,7 @@ approval service. STAND-INS, each named and none counted for an acceptance: the 
 data-admission profile of the later phases is phase 1's (the fixture `phase6_data`)."""
 from __future__ import annotations
 
+import copy
 import json
 import subprocess
 from datetime import datetime, timedelta, timezone
@@ -62,6 +63,52 @@ def discovery(p: Any, _t: Any) -> list:
     return [("discovery_report.submit", "artifact", {"report": r})]
 
 
+def elicitation(p: Any, t: Any) -> list:
+    """The phase 2 trial's requirements, and one quality target (without a target the QUALITY gate of a release has nothing to decide)."""
+    out = IF._trial_elicitation(p, t)
+    small = {"title": "Small source files", "statement": "The service stays small: no source file grows beyond 400 lines.", "kind": "NON_FUNCTIONAL",
+             "priority": "MANDATORY", "quality_characteristic": "maintainability", "target": "max module lines <= 400 count",
+             "acceptance_criteria": [IF._gwt("the small service is ready", "a client sends GET /health", 'the response is HTTP 200 with JSON body {"status": "UP"}')],
+             "source_refs": IF._cite(p, "S1"), "assumption_ids": []}
+    return [out[0], ("requirement.draft", "artifact", small), *out[1:]]
+
+
+LAYERS = {"layers": [{"name": "service", "modules": ["server"]}, {"name": "core", "modules": ["calc"]}]}
+
+
+def design(p: Any, t: Any) -> list:
+    """The phase 2 trial's design. STAND-IN for the architecture round of the project: one decision with two executable checks (the layers, and
+    the size of a module), submitted and accepted through the design controller."""
+    decide(p, [{"kind": "LAYERING", "ref": "json:" + json.dumps(LAYERS)},
+               {"kind": "FITNESS_FUNCTION", "ref": "json:" + json.dumps({"metric": "max module lines", "max": 400})}])
+    return IF._trial_design(p, t)
+
+
+def decide(p: Any, checks: list[dict]) -> str:
+    """An architecture decision over a reviewed claim ledger, accepted by the design controller (SR-04)."""
+    from asmh.sched import design_stage as DS
+    from tests.dev.test_design_stage import example
+    who = {"id": "eve", "kind": "human"}
+    ledger = copy.deepcopy(example("artifacts", "claim-ledger", "valid-full"))
+    ledger.update(project_id=p.prj, claims=[dict(ledger["claims"][0], id="CLM-1", status="SUPPORTED")])
+    rec = DS.put_artifact(p.eng, DS.CLAIM_LEDGER, ledger, project_id=p.prj, actor=who, idempotency_key="path-ledger")
+    asked = p.approvals.request(project_id=p.prj, kind="REVIEW", scope={"action": "approve.REVIEW", "target": f"artifact/{rec.entity_id}"},
+                                binds={"artifact_digests": [DS.content_digest(rec.data)]}, subject=("artifact", rec.entity_id),
+                                requested_by=IF.SVC, required_role="reviewer")
+    p.grant(asked, IF.REVIEWER)
+    adr = copy.deepcopy(example("entities", "architecture-decision", "valid-full"))
+    adr.pop("risk_acceptance_approval", None)
+    adr.update(id=new_id("adr"), project_id=p.prj, status="PROPOSED", unresolved_limitations=[], checks=checks,
+               evidence_refs=[{"id": rec.entity_id, "version": rec.version}], choice="one module",
+               options=[dict(adr["options"][0], name="one module", evidence_claims=["CLM-1"]), dict(adr["options"][1], name="a framework", evidence_claims=[])])
+    out = DS.submit_adr(p.eng, adr, project_id=p.prj, actor=who, idempotency_key="path-adr")
+    DS.accept_adr(p.eng, out.entity_id, now=p.clock.dt(), idempotency_key="path-adr-accepted")
+    return out.entity_id
+
+
+SCRIPT = {**IF.TRIAL_SCRIPT, "DISCOVERY": discovery, "ELICITATION": elicitation, "DESIGN": design}
+
+
 class PathWorld:
     def __init__(self, at: Path, *, policy_registry: Any):
         self.at, self.pid, self.clock, self.policy_registry = at, new_id("prj"), WallClock(), policy_registry
@@ -85,7 +132,7 @@ class PathWorld:
     # ------------------------------------------------------------------------------------------------ until the merged product
     def product(self, **more: Any) -> Any:
         """The request, taken by the scripted agents to the merged and verified product."""
-        more = {"script": {**IF.TRIAL_SCRIPT, "DISCOVERY": discovery}, "rounds": 400, "plane_kw": {"enabled_phase": 6}, **more}
+        more = {"script": SCRIPT, "rounds": 400, "plane_kw": {"enabled_phase": 6}, **more}
         self.p, self.record, self.operator, self.agents = IF.trial(
             InMemoryStateStore(), evidence=self.evidence, work=self.at / "work", merges=True, policy_registry=self.policy_registry,
             project_id=self.pid, clock=self.clock, **more)
@@ -114,8 +161,9 @@ class PathWorld:
 
     def trusted(self) -> None:
         """The owner's signed statement of who builds the project's releases, from where and how."""
+        intake = W.git(self.p.product_repo, "rev-list", "--max-parents=0", "main")
         trust = {"format": "asmh-project-trust/1", "project_id": self.pid, "version": 1, "trust_policy_digest": record_digest(W.TRUST),
-                 "source_repository": W.SOURCE_URI, "release_branch": "main", "source_baseline": None,
+                 "source_repository": W.SOURCE_URI, "release_branch": "main", "source_baseline": intake,
                  "workflow": {"path": "asmh/release/workflows/product-build-v1.json", "digest": workflow()[1]},
                  "builders": [{"builder_id": W.BUILDER_ID, "signing_identity": BUILD_IDENTITY, "build_type": workflow()[0]["build_type"], "level": 2,
                                "qualification_digest": "sha256:" + "e" * 64}]}
