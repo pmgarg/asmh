@@ -69,8 +69,7 @@ def copy_phase4(dest: Path) -> Path:
     for case in cases:
         if case["name"] == "deploy_deny_r31":                   # a person never deploys, whoever they are
             case.update(name="deploy_by_a_person", expect={"decision": "DENY", "reason": "deploy_only_by_release_controller"})
-    (dest / "examples" / "decisions.json").write_text(json.dumps(cases, indent=1) + "
-")
+    (dest / "examples" / "decisions.json").write_text(json.dumps(cases, indent=1) + "\n")
     meta = json.loads((dest / "bundle.json").read_text())
     set_meta(dest, version="1.2.0-phase4.0", serial=3, **{k: [*meta[k], "asmh.host"] for k in ("packages", "mandatory")})
     return dest

@@ -189,8 +189,8 @@ def test_a_release_goes_through_the_deployers_program_to_production_and_the_proj
 def test_a_refusal_that_comes_before_the_question_was_read_is_still_heard(tmp_path, monkeypatch):
     """AT-FR-RL-06: the program refuses a foreign user without reading a word and hangs up, often before the caller has written. The caller hears "no", which
     ends the call, and not "did not answer", which would be asked again."""
-    from asmh.core.api import call_refusal
     from asmh.release import staging_access as A
+    from asmh.security.api import call_refusal
     path = Path(tempfile.mkdtemp(prefix="dr-")) / "s"
     said, real = {"answer": b""}, A._uid
 
