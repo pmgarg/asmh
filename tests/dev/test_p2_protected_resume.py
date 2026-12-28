@@ -17,6 +17,7 @@ from asmh.evals import deployment as D
 from asmh.evals import run_archive as RA
 from asmh.evals import trial_resume as TR
 from asmh.evals.reviewers import OWNER_APPROVER, ReviewerTrust, load_credential
+from asmh.security import toolchain
 from tests.dev import test_p2_real_trial_people as P
 from tests.dev.key_recovery_fixture import attest, new_key
 from tests.dev.test_cp23_archive_roots import owner_checkpoint, owner_signed
@@ -45,6 +46,7 @@ def runner(tmp_path, monkeypatch):
     root, cred, register = P.people(tmp_path)
     home = root / "home"
     home.mkdir(mode=0o700)
+    monkeypatch.setenv("ASMH_TOOL_CACHE", str(toolchain.cache_dir()))        # the pinned tools stay where this machine has them
     monkeypatch.setenv("HOME", str(home))
     for name in ("XDG_CONFIG_HOME", "XDG_STATE_HOME", RA.SEAL_KEY_ENV, RA.WITNESS_ENV):
         monkeypatch.delenv(name, raising=False)

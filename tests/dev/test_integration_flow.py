@@ -2789,9 +2789,12 @@ class ScriptedAgents:
                     continue
                 for blob in (files[0] if files else ()):                   # the run's outputs, by content digest
                     self.outputs[(run, bytes_digest(blob))] = blob
-                r = _b2_call(self.p, self.b2, "proposals", run, bearer,
-                             {"task_id": t.entity_id, "proposal_id": new_id("prp"), "kind": kind,
-                              "target": {"entity": target}, "body": body})
+                for _ in range(3):                                         # a real agent submits again what nobody could decide in time
+                    r = _b2_call(self.p, self.b2, "proposals", run, bearer,
+                                 {"task_id": t.entity_id, "proposal_id": new_id("prp"), "kind": kind,
+                                  "target": {"entity": target}, "body": body})
+                    if r.body.get("status") != "REJECTED" or "Unavailable (fail closed)" not in str(r.body.get("errors")):
+                        break
                 self.acks.append((t.data.get("kind"), kind, r.body.get("status"), r.body.get("errors") or r.body.get("detail")))
             res = {"task_id": t.entity_id, "status": "COMPLETED", "commit": "0" * 40, "changed_files": [],
                    "artifacts": [], "local_tests": [], "proposal_ids": [], "final_message": "done", "claims": [],
