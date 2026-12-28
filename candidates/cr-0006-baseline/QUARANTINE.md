@@ -21,7 +21,7 @@ What replaces them is the remeasurement S1.15.2 with the separated grader (`asmh
 ## A second reason for two tasks (DEC28-17, external review of 28 December 2026)
 
 The scores of `notes-saas` and `rate-limiter` have a second fault, which the separated grader does not cure: the tests that made
-them let wrong products pass (FR-EV-09, FR-VR-02). Nothing in the tests checked, for example, that a tenant without notes leaves the list, that
+them let wrong products pass (FR-EV-09). Nothing in the tests checked, for example, that a tenant without notes leaves the list, that
 a refused delete is not written down as a delete, that titles of two words are compared without case, or that `tokens` cannot be set.
 The tests have only become stricter, so a success may have been counted too often and never too seldom. How often is not known.
 
