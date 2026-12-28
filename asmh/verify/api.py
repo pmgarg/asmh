@@ -363,3 +363,8 @@ __all__ += ["SELECTION", "not_selected"]
 from asmh.verify.leftovers import labels as owner_labels  # noqa: E402
 
 __all__ += ["owner_labels"]
+# phase 4 (S4.3.1): the answers of two people to a labelling sheet, and the item sets that follow
+from asmh.verify.calibration import agreement, load_examples, register_labels  # noqa: E402
+from asmh.verify.judges import LABELLER_ROLES  # noqa: E402
+
+__all__ += ["LABELLER_ROLES", "agreement", "load_examples", "register_labels"]

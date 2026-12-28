@@ -128,9 +128,9 @@ from asmh.verify.api import proposal_committers as verify_committers
 from asmh.verify.api import judged_review_binds, persistent_protected_store, requirements_view, system_failure
 from asmh.verify.api import request_system_rerun, system_limitation, system_staleness
 from asmh.verify.api import PROTECTED_SUITE_ID, judged_apart, not_selected
-from asmh.verify.api import QUALIFICATION_SUBJECT, qualification_test_binds
+from asmh.verify.api import QUALIFICATION_SUBJECT, qualification_test_binds, sign_typed_record, verify_typed_record
 from asmh.verify.api import REVIEW_FAMILIES, HeldEvidence, JudgeJob, JudgeRegistry, RubricScorer, StoreHeldEvidence
-from asmh.thread.api import proposal_committers as thread_committers
+from asmh.thread.api import EvidenceRejected, proposal_committers as thread_committers
 from asmh.verify.api import (task_verification_guards, DEFECT_GUARDS, RECOVERY_GUARDS, DefectReportDesk, DiagnosisBook, FailureFacts,
                              EVAL_OPERATOR, MonitorEnforcer, OwnerTestReviews, ProtectedTestJobs, ReviewJobService, VerificationController,
                              protected_test_binds, review_request_port,
@@ -4662,8 +4662,30 @@ class ControlPlane:
     # ------------------------------------------------------------------------------------------- D rubric scoring
     def judge_registry(self, project_id: str) -> JudgeRegistry:
         """D's judge calibration register of the project on this plane's store (records record:judge_*); before
-        phase 4 no judge configuration qualifies (S1.17.13), so every rubric score routes to a human."""
-        return JudgeRegistry(project_id, self.clock.iso, human_roles=self.directory.human_roles, engine=self.engine)
+        phase 4 no judge configuration qualifies (S1.17.13), so every rubric score routes to a human. From then on a calibration report
+        counts only with the signature of this project's verification controller (C13.9): without its session nothing is calibrated here."""
+        sign, sealed = self.typed_seal("artifacts/judge-calibration-report.schema.json")
+        enabled_phase = self.engine.enabled_phase
+        return JudgeRegistry(project_id, self.clock.iso, human_roles=self.directory.human_roles, engine=self.engine, enabled_phase=enabled_phase,
+                             seal=sign if project_id in self.evidence_producers else None, seal_ok=sealed)
+
+    def typed_seal(self, schema: str) -> tuple[Callable[[Mapping, Mapping], Mapping | None], Callable[[Any, Mapping, Mapping], bool]]:
+        """(sign, sealed) of the verification controller's typed records of this schema (K3 section 10). `bindings` names the project: it is signed in
+        that project's session (None: the plane has none), and the signature is checked with the register of its evidence store as it is now."""
+        def sign(record: Mapping, bindings: Mapping) -> Mapping | None:
+            producer = self.evidence_producers.get(str(bindings["project_id"]))
+            return None if producer is None else sign_typed_record(producer.signer, schema, record, bindings)
+
+        def sealed(envelope: Any, record: Mapping, bindings: Mapping) -> bool:
+            store = self.evidence_store_of(str(bindings["project_id"])) if self.evidence_store_of else None
+            if store is None or not isinstance(envelope, Mapping):
+                return False
+            try:
+                said, bound, _ = verify_typed_record(thaw(envelope), store.verifier, schema)
+            except EvidenceRejected:
+                return False
+            return said == thaw(record) and bound == thaw(bindings)
+        return sign, sealed
 
     def rubric_scorer(self, project_id: str) -> RubricScorer | None:
         """Checkpoint 24 round 3 (FR-VR-17, S1.9.8 open item "HeldEvidence filled from B's EvidenceStore"): the project's

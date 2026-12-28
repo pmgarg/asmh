@@ -311,6 +311,7 @@ VALIDATION = "VALIDATION"                    # phase 3 (S3.3.2): the owner's rea
 RESEARCH_ROUTE = "RESEARCH_ROUTE"            # phase 5 (S5.3.6, FR-SM-14): one deep research goes to an expert, or back to the automated route
 DATASET = "DATASET"                          # phase 4 (S4.5.3, FR-OP-08): what one data set of the product holds and derives from
 NVERSION = "NVERSION"                        # phase 5 (FR-TG-11, LLD C03.8): several versions of a critical part may be built, at several times the cost
+CALIBRATION_LABELS = "CALIBRATION_LABELS"    # phase 4 (S4.3.1, LLD C13.9): one person's answers to the labelling sheet of a rubric family
 # SEC-04: operations of the whole plane (its operations project records them), each about one project
 PLANE_OPERATIONS: Mapping[str, tuple[str, ...]] = {PROJECT_KEY_CONTROL: ("revoke", "reinstate", "shred"),
                                                    LEGAL_HOLD: ("place", "release")}
@@ -322,7 +323,8 @@ OWNER_OPERATIONS: Mapping[str, tuple[str, ...]] = {EVIDENCE_REVOCATION: ("revoke
                                                    QA_REPLACEMENT: ("approve",), PROTECTED_TEST: ("accept",),
                                                    RISK_ASSESSMENT: ("record", "accept"), KNOWLEDGE: ("promote", "retire"),
                                                    VALIDATION: ("reading",), RESEARCH_ROUTE: ("expert", "automated"),
-                                                   DATASET: ("declare",), NVERSION: ("approve", "withdraw"), **PLANE_OPERATIONS}
+                                                   DATASET: ("declare",), NVERSION: ("approve", "withdraw"),
+                                                   CALIBRATION_LABELS: ("answer",), **PLANE_OPERATIONS}
 
 
 # SEC-09: a fact the owner attests about the deployment, checked whenever it is composed; no operation a running plane performs
