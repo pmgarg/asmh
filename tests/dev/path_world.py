@@ -232,6 +232,7 @@ ANSWERED = ("operating targets of the product", "serves, is healthy and passes t
 class PathWorld:
     def __init__(self, at: Path, *, policy_registry: Any, on_github: bool = True):
         self.at, self.pid, self.clock, self.policy_registry = at, new_id("prj"), WallClock(), policy_registry
+        self.store: Any = InMemoryStateStore()
         self.host = CodeHost(at) if on_github else None
         self.signer = LocalZone(at / "signer", {BUILD_IDENTITY: [self.pid], VERIFIER: [self.pid]})
         self.build_zone: Any = None
@@ -265,7 +266,7 @@ class PathWorld:
             setattr(IF, name, value)
         try:
             self.p, self.record, self.operator, self.agents = IF.trial(
-                InMemoryStateStore(), evidence=self.evidence, work=self.at / "work", merges=True, policy_registry=self.policy_registry,
+                self.store, evidence=self.evidence, work=self.at / "work", merges=True, policy_registry=self.policy_registry,
                 project_id=self.pid, clock=self.clock, **more)
         finally:
             for name, value in plain.items():

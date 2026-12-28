@@ -15,7 +15,7 @@ from asmh.ops.interface import Alert, EvidenceReader, Incident, IncidentRef, Ops
 from asmh.ops.interface import __all__ as _interface
 from asmh.ops.look import HealthLog, Round
 from asmh.ops.maintenance import ITEM, Maintenance
-from asmh.ops.records import Records
+from asmh.ops.records import ENDING, Records
 from asmh.ops.resilience import BUDGET_RISK, Resilience
 from asmh.ops.disposal import RetirementRound
 from asmh.ops.retirement import P18_STEPS, Retirement, RetirementReport, RetirementTarget
@@ -47,7 +47,11 @@ class Operations:
 
     def operations_look(self, project_id: str) -> TickReport:
         """One round (called by the plane's maintenance tick): looks at every exposed release, runs the release decision
-        again, opens incidents, asks for rollbacks, and resolves what the owner agreed is over."""
+        again, opens incidents, asks for rollbacks, and resolves what the owner agreed is over. A project whose owner ended it is looked
+        at no more: what is taken away does not answer, and the repairs of that would never let the project end."""
+        p = self.records.read(lambda v: v.projection("project", project_id))
+        if p is not None and p.state in ENDING:
+            return TickReport()
         return Round(self.records, self.incidents, self.health, self.facts, self.policy, {
             "operations declaration": self.resilience.settle, "error budget": self.resilience.ask_for_risk,
             "maintenance": self.maintenance.round}).run(project_id)

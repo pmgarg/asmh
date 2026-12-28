@@ -13,6 +13,7 @@ missing, and moves no further than the first step that is not shown to be done:
 
 What is kept: SPEC and EVIDENCE_AUDIT, the record of what was built and why, to which this retirement belongs. They end with
 their own retention periods (asmh/sched/content_expiry.py). SECRET is never in a project store: step 3 ends it in the vault.
+The archive and the owner's git repository are the owner's: only what the plane keeps is deleted, and the question says so.
 
 Before it: the owner decides about the end of THIS project in so many words, with the legal holds listed (`ask_end`). K2 P16 asks
 for a current ESCALATION approval of the project, and a yes to any other question about the project is one too; so nothing is
@@ -124,10 +125,18 @@ class Retirement:
             raise PreconditionFailed("an approval of the project's end needs the approval service and the project's binds (fail closed)")
         holds = list(target.holds(project_id))
         text = (f"end project {project_id}: take away its credentials and infrastructure and delete its source, tests, traces, memory "
-                f"and customer data for good. Kept until their own periods end: its specification and audit trail. Legal holds: {_named(holds) or 'none'}. Reason given: {bounded(reason, 300)}")
+                f"and customer data for good. Kept until their own periods end: its specification and audit trail. Not touched, because they are yours: "
+                f"the archive and the git repository. Legal holds: {_named(holds) or 'none'}. Reason given: {bounded(reason, 300)}")
+        rec = self.r.read(lambda v: self.get(v, project_id))
+        last = thaw(rec.data).get("end") if rec is not None else None
+        if last is not None and last["text"] == text and self.r.read(
+                lambda v: (a := v.projection("approval", last["approval"])).state == "REQUESTED" and a.data["binds_digest"] == record_digest(dict(binds))):
+            return last["approval"]                              # this question is open
         apr = self.approvals.request(project_id=project_id, kind="ESCALATION", subject=("project", project_id), binds=dict(binds),
                                      scope={"action": "approve.ESCALATION", "target": text}, expires_in_s=7 * 86400,
-                                     requested_by={"id": ACTOR["id"], "kind": "service"})
+                                     requested_by={"id": ACTOR["id"], "kind": "service"},
+                                     # the same one when a crash came before the note below; another one after an answer
+                                     idempotency_key=f"end:{project_id}:{record_digest([dict(binds), text, last and last['approval']])}")
         digest = self.r.read(lambda v: v.projection("approval", apr).data["binds_digest"])
         self._keep(project_id, end={"approval": apr, "binds_digest": digest, "text": text})
         return apr

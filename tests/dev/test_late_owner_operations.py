@@ -14,12 +14,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from asmh.core.api import PolicyDenied, ReadView, ValidationError, new_id, thaw
+from asmh.core.api import PolicyDenied, PreconditionFailed, ReadView, ValidationError, new_id, thaw
 from asmh.evals.deployment_dependencies import ApprovedStack
 from asmh.policy.api import Directory, operation_claims
 from asmh.release.api import DatasetBook
 from asmh.release.data_checks import dataset_id
 from asmh.sched.api import OwnerOperations
+from asmh.sched.composition import project_binds
 from asmh.sched.late_phases import LatePhases
 from asmh.sched.research_decisions import CATALOG_RECORD, owner_catalog
 from tests.dev import test_integration_flow as IF
@@ -348,3 +349,31 @@ def test_at_fr_tg_11_before_phase_5_nobody_allows_it(plane, tmp_path):  # noqa: 
     f.new_product()
     box = Inbox(f, tmp_path)
     assert "phase 5" in box.give("NVERSION", "approve", {"candidates": "2", "reason": "r"}) and not box.ops.nversion_approved(f.prj)
+
+
+# ------------------------------------------------------------------------------------------ the end of a project
+def test_at_fr_op_05_the_owners_file_asks_whether_the_project_ends(product):
+    """AT-FR-OP-05: it asks once more in full and ends nothing; a plane that cannot do it yet keeps the file."""
+    f, box, _ = product
+    asked, said = [], {"why": None}
+
+    def ask(project, reason, binds):
+        if said["why"]:
+            raise PreconditionFailed(said["why"])
+        asked.append((project, reason, binds))
+        return "apr_1"
+    order = ("PROJECT_END", "ask", {"reason": "nobody uses it"})
+    assert "phase 6" in box.give(*order, minutes=30)
+    f.cp.engine.enabled_phase = 6
+    for what, bad in box.refused_forms(*order):
+        assert "refused" in box.put(bad) and asked == [], what
+    assert "names exactly" in box.give("PROJECT_END", "ask", {"reason": "r", "archive": "none"}, minutes=25) and asked == []
+    assert "no owner operation" in box.give("PROJECT_END", "end", {"reason": "r"}, minutes=25) and asked == []
+    f.cp.late.retirement = None
+    assert "waits: the retirement of projects is not composed" in box.give(*order, minutes=20)
+    f.cp.late.retirement = SimpleNamespace(ask=ask)
+    (line,) = box.ops.step(f.prj)
+    with f.cp.store.read() as u:
+        assert "applied" in line and asked == [(f.prj, "nobody uses it", project_binds(ReadView(u), f.prj))]
+    said["why"] = "project is DESIGN"
+    assert "refused" in (line := box.give(*order)) and "cannot be ended now: project is DESIGN" in line and len(asked) == 1

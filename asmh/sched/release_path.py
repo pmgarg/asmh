@@ -12,7 +12,8 @@ from __future__ import annotations
 
 import json
 from datetime import datetime
-from typing import Any, Callable, Mapping
+from pathlib import Path
+from typing import Any, Callable, Mapping, Sequence
 
 from asmh.core.api import AsmhError, Command, Conflict, OutcomeUnknown, PreconditionFailed, ReadView, ValidationError, record_digest
 from asmh.release.api import (CONTROLLER, DatasetBook, DeploymentVerifier, DrillCopy, HealthRule, HealthWatch, ReleaseFacts, ReleaseGateEvidence, ReleaseJudge,
@@ -96,7 +97,7 @@ class ReleasePath:
             **release_guards(verifier=self.verifier, evidence_of=self._evidence, current_of=gates.current, rule=rule, clock=clock),
             **product_guards(lambda pid: cp.products[pid].service(pid), self._product_inputs)}, verifier=self.verifier)
         machine.level5, machine.deciding = self._level5, self._deciding
-        self.store, self.producer = store, producer
+        self.store, self.producer, self.file, self.envelope = store, producer, build.file, envelope
         self.copy = lambda: DrillCopy(project_id, manifest=self._manifest_of, file=build.file)
 
     @staticmethod
@@ -159,6 +160,9 @@ class ReleasePath:
 
     # ------------------------------------------------------------------------------------------------ a turn
     def work(self) -> list[dict[str, Any]]:
+        with self.cp.store.read() as u:
+            if ReadView(u).projection("project", self.project_id).state in ("RETIRING", "RETIRED"):
+                return []                                       # its owner ended it: no release goes on beside the taking down
         self.controller.policy_bundle = self.judge.policy_bundle = dict(self.gates._ports(self.project_id)["publisher"].bundle_in_force())
         out: list[dict[str, Any]] = [{"action": "PROJECT", "transition": t} for t in self._project()]
         with self.cp.store.read() as u:
@@ -281,6 +285,34 @@ def compose(cp: Any, project_id: str, **parts: Any) -> ReleasePath:
     return path
 
 
+def compose_retirement(cp: Any, project_id: str, *, archives: Path, state: Path, repository: Path, keys: Callable[[], Sequence[Mapping[str, Any]]],
+                       verify: Callable[[Mapping[str, Any]], bytes | None], credentials: Sequence[Any] = ()) -> Any:
+    """The end of a project (S6.1.5) as the job "retirement" of the plane runs it, once. `archives`: the folder that outlives the project; `state`:
+    a folder of the plane; `repository`: the project's host repository; `keys()`: the public register of the signer; `verify(envelope)`: the payload that
+    the lifecycle manager's key signed, or None; `credentials`: what else of the project works outside the plane (asmh.release.api Credential)."""
+    from asmh.ops.api import RetirementRound
+    from asmh.release.api import ProjectEnd
+    path, dp = cp.release_paths.get(project_id), cp.data_protection
+    if path is None or cp.operations is None:
+        raise PreconditionFailed("a project ends through its release path and the operations of phase 6: they are not composed on this plane")
+    if dp is None:
+        raise PreconditionFailed("no data protection is composed on this plane: nothing could delete a project's content or prove it")
+    if getattr(dp.lifecycle.signer, "absent", False) or verify is None:
+        raise PreconditionFailed("the lifecycle manager's signer and the check of its signature are needed: a retirement ends with its signed proofs")
+    if cp.late.retirement is not None:
+        raise Conflict("the retirement is already composed on this control plane")
+    end = ProjectEnd(cp.engine, project_id, target=path.target, archives=archives, repository=repository, file=path.file, envelope=path.envelope,
+                     evidence=path.store, keys=keys, holds=lambda pid: [h["scope"] for h in dp.store.holds(pid)], proofs=dp.store,
+                     signer=dp.lifecycle.signer, state=state, credentials=credentials)
+
+    def end_of(pid: str) -> Any:
+        if pid != project_id:
+            raise PreconditionFailed(f"project {pid} has no release path on this plane, through which it could be ended")
+        return end
+    cp.late.retirement = RetirementRound(cp.operations, end_of, dp, dp.expiry, dp.store.active, verify)
+    return cp.late.retirement
+
+
 class VerifiedEvidence:
     """asmh.ops EvidenceReader: the project's verified, unrevoked records of an obligation, whatever their outcome."""
 
@@ -293,4 +325,4 @@ class VerifiedEvidence:
         return [r for r in store.all_evidence() if r["id"] not in gone and r.get("obligation_id") == obligation_id]
 
 
-__all__ = ["DEPLOYS", "Deployer", "ReleasePath", "VerifiedEvidence", "compose"]
+__all__ = ["DEPLOYS", "Deployer", "ReleasePath", "VerifiedEvidence", "compose", "compose_retirement"]
