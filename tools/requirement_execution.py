@@ -479,10 +479,13 @@ def candidate_equivalent(commit: str, candidate: str, root: Path) -> str | None:
 # CR-0047 (owner speed-up decision 2026-12-24, item 3): a run of KVM workflow W at an ancestor of the candidate still
 # describes the candidate when every file that differs between them is KVM-INERT for W: a checklist output, a
 # requirement/ledger/CR paper (KVM_INERT_DIRS, KVM_INERT_FILES), a Markdown file outside the code trees, ANOTHER
-# workflow file under .github/workflows/, or a .py file under tests/ or tools/ that W cannot execute at either commit
-# (outside kvm_closure). Everything else (asmh/, evals/, W's own workflow file, the rest of .github/, lock files, data
-# files under tests/ or tools/, any file in W's closure, anything unparsable) is KVM-relevant: W must run again. CI
-# evidence keeps the exact rule (candidate_equivalent): only KVM records use this one.
+# workflow file under .github/workflows/, or a test module `test_*.py` under tests/ or tools/ outside kvm_closure at both
+# commits. Everything else (asmh/, evals/, W's own workflow file, the rest of .github/, lock files, data files under tests/
+# or tools/, any file in W's closure, anything unparsable) is KVM-relevant: W must run again. The closure follows only what
+# source text names, and a harness can load a helper in ways no text shows (importlib, a shell script, a copied folder, a name
+# put together while it runs). So (DEC28, CR-0100) a .py file under tests/ or tools/ that is no test module counts as such a
+# dependency although the closure does not hold it, and so does a file whose name, or a CR paper whose path, stands anywhere in
+# the text of a closure file (kvm_named). CI evidence keeps the exact rule (candidate_equivalent): only KVM records use this one.
 KVM_INERT_DIRS = ("candidates/", "governance/change-requests/", "governance/handoffs/")
 KVM_INERT_FILES = ("governance/implementation-ledger.json",)
 KVM_CODE_TREES = ("asmh/", "evals/", "tests/", "tools/", ".github/")
@@ -586,14 +589,39 @@ def _closure_at(root: Path, commit: str, workflow: str) -> frozenset[str] | None
     return frozenset(seen)
 
 
+@lru_cache(maxsize=None)
+def _words_in(root: Path, blob: str) -> frozenset[str] | None:
+    """The words of a text (letters, digits and `_`) and its paths under governance/change-requests/, kept by the blob's id like _names_in."""
+    text = git(root, "cat-file", "blob", blob)
+    return None if text is None else frozenset(re.findall(r"\w+", text)) | frozenset(
+        re.findall(r"governance/change-requests/[\w./-]*\w", text))
+
+
+@lru_cache(maxsize=None)
+def _closure_words(root: Path, commit: str, workflow: str) -> frozenset[str] | None:
+    """Every such word and path in the closure files of the workflow at an exact commit, and in the workflow file."""
+    files, closure = _git_blobs(root, commit), _closure_at(root, commit, workflow)
+    got = [None] if closure is None else [_words_in(root, files[f]) for f in closure | ({workflow} & set(files))]
+    return None if None in got else frozenset().union(*got)
+
+
+def kvm_named(root: Path, rev: str, workflow: str, paths: Collection[str]) -> set[str] | None:
+    """Those of `paths` that a closure file of `workflow` at `rev`, or the workflow file, names in its text (code, string or comment): a
+    test module by its bare name, a paper by its path. None when a file cannot be read."""
+    commit = git(root, "rev-parse", "--verify", "-q", f"{rev}^{{commit}}")
+    words = _closure_words(root, commit, workflow) if commit else None
+    return None if words is None else {p for p in paths if (Path(p).stem if p.endswith(".py") else p) in words}
+
+
 def kvm_inert(path: str, closure: set[str], workflow: str) -> bool:
-    """True when a change to `path` cannot change what the KVM workflow file `workflow` executed (CR-0047)."""
-    if is_output(path) or path.startswith(KVM_INERT_DIRS) or path in KVM_INERT_FILES:
+    """True when a change to `path` cannot change what the KVM workflow file `workflow` executed (CR-0047, CR-0100). `closure`: with the
+    files that closure files name (kvm_named)."""
+    if is_output(path) or path in KVM_INERT_FILES or path.startswith(KVM_INERT_DIRS) and path not in closure:
         return True
     if path.startswith(".github/workflows/") and path.count("/") == 2 and path != workflow:
         return True
     if path.startswith(("tests/", "tools/")):
-        return path.endswith(".py") and path not in closure
+        return re.fullmatch(r"test_\w*\.py", path.rsplit("/", 1)[-1]) is not None and path not in closure
     return path.endswith(".md") and not path.startswith(KVM_CODE_TREES)
 
 
@@ -614,7 +642,11 @@ def kvm_candidate_equivalent(commit: str, candidate: str, root: Path, workflow: 
     if a is None or b is None:
         return (f"stale: the KVM closure of {commit[:12]} or {candidate[:12]} cannot be read, so every changed file "
                 "counts as KVM-relevant")
-    other = [p for p in changed if not kvm_inert(p, a | b, workflow)]
+    asked = [p for p in changed if p.endswith(".py") or p.startswith("governance/change-requests/")]
+    named = [kvm_named(root, rev, workflow, asked) for rev in (commit, candidate)] if asked else [set(), set()]
+    if None in named:
+        return f"stale: a file of the KVM closure of {commit[:12]} or {candidate[:12]} cannot be read"
+    other = [p for p in changed if not kvm_inert(p, a.union(b, *named), workflow)]
     if other:
         return (f"stale: commit {commit[:12]} differs from the candidate {candidate[:12]} in {len(other)} KVM-relevant "
                 f"file(s) (e.g. {other[0]}; CR-0047)")
