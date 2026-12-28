@@ -13,6 +13,7 @@ R31: RB-a, a release that ever failed in production is never restored; CAN-a, `e
 """
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import replace
 from typing import Any, Callable, Mapping
 
@@ -71,7 +72,9 @@ class ReleaseMachine:
         if svc is None:
             return ["no gate service is composed for the project"]
         need = [g for g, spec in sorted(svc.catalogue.gates.items()) if which == "ALL" or spec["stage"] == which]
-        states = {g: svc.evaluate(rel.entity_id, g).state for g in need}
+        path = getattr(self.cp, "release_paths", {}).get(rel.data.get("project_id"))
+        with path.gates.one_look() if path is not None else nullcontext():
+            states = {g: svc.evaluate(rel.entity_id, g).state for g in need}
         return [f"gate {g} is {s}" for g, s in states.items() if s not in ("PASS", "WAIVED", "NOT_APPLICABLE")] or (
             [] if need else [f"no gate of stage {which}"])
 
@@ -124,8 +127,9 @@ class ReleaseMachine:
         none of them can hold a release for ever."""
         rel, state = ctx.entity, ctx.entity.state
         late = state in ("STAGING_VERIFIED", "READY_FOR_PRODUCTION_APPROVAL", "PRODUCTION_APPROVED")
-        why = self.requirement_problems(ctx.view, rel.entity_id) + self.gate_problems(rel, "ALL" if late and state != "STAGING_VERIFIED"
-                                                                                      else "PRE_STAGING")
+        why = self.requirement_problems(ctx.view, rel.entity_id)
+        if state != "PRE_STAGING_CHECKS":                       # there no gate let it on yet: it waits for them, and they are asked at every step
+            why += self.gate_problems(rel, "ALL" if late and state != "STAGING_VERIFIED" else "PRE_STAGING")
         if state != "PRE_STAGING_CHECKS" and not (ok := self.digests_unchanged(ctx))[0]:
             why.append(ok[1])
         why += self.tree.problems(ctx.view, rel.entity_id, STAGING, tree_only=True)
@@ -186,6 +190,15 @@ class ReleaseMachine:
                                                           (i.data.get("resolution") or {}).get("observed") == "PRESENT")
                  for i in self.intents(ctx.view, ctx.entity, str(ctx.arg)))
         return ok, f"no confirmed {ctx.arg} intent of this authorisation"
+
+    def covered(self, ctx: GuardContext) -> tuple[bool, str]:
+        """What answers the policy's ASK about a deploy intent (CR-0112): the approval bound to this release as it is now. A rollback needs none."""
+        d = thaw(ctx.entity.data)
+        kind, rid = d["kind"], str(d.get("origin") or "").partition("release:")[2]
+        rel = ctx.view.projection("release", rid) if rid else None
+        if rel is None or kind not in (*STAGE_OF, "ROLLBACK"):
+            return False, f"{kind} was not asked for by a release"
+        return (True, "") if kind == "ROLLBACK" else self._approved(ctx, rel, "STAGING_DEPLOY" if STAGE_OF[kind] == STAGING else "RELEASE")
 
     def claim(self, ctx: GuardContext) -> tuple[bool, str]:
         """C13.30: the executor asks again before it deploys (I01, `intent_authorization_current`). A rollback is always authorised."""

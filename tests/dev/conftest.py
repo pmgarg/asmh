@@ -163,6 +163,19 @@ def base_registry(policy_trust, signed_base):
 
 
 @pytest.fixture
+def phase4_registry(policy_trust, policy_keys, tmp_path):
+    """The proposed rules of the later phases (CR-0110, CR-0112) under synthetic keys; the owner has signed no such bundle."""
+    from asmh.policy.api import PolicyBundleRegistry
+    from tests.dev.policy_fixtures import copy_phase4, sign
+    b = copy_phase4(tmp_path / "phase4-bundle")
+    sign(b, policy_keys)
+    reg = PolicyBundleRegistry(policy_trust)
+    reg.load(b)
+    yield reg
+    reg.close()
+
+
+@pytest.fixture
 def old_registry(policy_trust, policy_keys, tmp_path):
     """The base bundle that was in force before owner decisions 6 and 10 (serial 1), signed with the same synthetic keys."""
     from asmh.policy.api import PolicyBundleRegistry

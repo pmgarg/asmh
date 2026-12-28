@@ -74,7 +74,7 @@ class Host:
         rev = self.repo.host.head("main")
         b = {"task": self.task, "commit": commit, "target_branch": "main", "target_revision": rev, "merge_request": new_id("art"),
              "tree": self.repo.host.merge_tree(rev, commit).tree, "evidence": ["evd_1"]}
-        self.intent = submit_intent(self.engine, "MERGE", "main", b, project_id=PRJ, actor={"id": "c", "kind": "service"}, origin="t", idempotency_key="k")
+        self.intent = submit_intent(self.engine, "MERGE", "main", b, project_id=PRJ, actor={"id": "c", "kind": "service"}, origin="t", idempotency_key=self.task)
         return self.intent
 
     def state(self):
@@ -385,6 +385,108 @@ def test_a_target_that_moved_on_the_host_waits_for_a_new_verification_and_refres
     assert h.codes(c) == ["HOST_BEHIND"]                     # the candidate itself has to be brought up to date
     h.gh.git("update-ref", "refs/heads/main", h.main)
     assert h.adapter.refresh()["action"] == "REWRITTEN" and h.repo.host.head("main") == out
+
+
+class Second:
+    """A second builder's candidate, made before the first one's merge, and the merge commit that its integration verification ran on."""
+
+    def __init__(self, h, files=None):
+        self.h, self.c = h, h.candidate(files or {**A, "second.txt": "2\n"}, branch="second")
+        self.first, self.task = h.ready({"first.txt": "1\n"})[0], None
+        h.merge(self.first)
+        h.d.drain()
+        assert h.state() == "CONFIRMED" and not h.repo.host.is_ancestor(h.repo.host.head("main"), self.c)
+        h.task = new_id("tsk")
+
+    def integrated(self, tree=None, parents=None):
+        host = self.h.repo.host
+        main = host.head("main")
+        return host.commit_tree(tree or host.merge_tree(main, self.c).tree, parents or [main, self.c], "prospective merge\n")
+
+
+def test_two_builders_at_once_the_second_is_merged_as_it_was_tested_without_a_new_build(h):
+    two = Second(h)
+    h.deliver(two.c)
+    assert "HOST_BEHIND" in h.codes(two.c)                   # the candidate alone was never tested with the first one's work
+    m, main = two.integrated(), h.repo.host.head("main")
+    n = h.deliver(two.c, integrated=m)["number"]
+    assert len(h.gh.pulls) == 2 and h.gh.head(f"asmh/{h.task}") == m and two.c in h.gh.pulls[n]["body"] and m in h.gh.pulls[n]["body"]
+    h.gh.check(two.c)
+    h.gh.says(n, "olivia", sha=two.c)
+    assert h.codes(two.c) == ["HOST_CHECK_WAITING", "HOST_APPROVAL_MISSING"]        # check and approval count for what is merged
+    h.gh.check(m)
+    h.gh.says(n, "olivia")
+    assert h.codes(two.c) == []
+    h.merge(two.c)
+    h.d.drain()
+    mc = h.repo.host.head("main")
+    assert h.state() == "CONFIRMED" and h.repo.host.parents_of(mc) == [main, m] and h.repo.host.tree_of(mc) == h.repo.host.tree_of(m)
+    assert {"first.txt", "second.txt"} <= set(h.repo.host.tree_paths(mc)) and h.gh.head("main") == mc
+
+
+def test_a_lost_answer_of_such_a_merge_is_found_again(h):
+    two = Second(h)
+    m = two.integrated()
+    n = h.deliver(two.c, integrated=m)["number"]
+    h.gh.check(m)
+    h.gh.says(n, "olivia")
+    h.gh.lose.append(("PUT", "/merge$"))
+    h.merge(two.c)
+    h.d.drain()
+    assert h.state() == "CONFIRMED" and len(h.merges()) == 2
+
+
+@pytest.mark.parametrize("wrong", ["other tree", "other order", "other candidate", "old target"])
+def test_only_the_merge_that_git_itself_makes_of_the_candidate_stands_for_it(h, wrong):
+    two, host = Second(h), h.repo.host
+    main = host.head("main")
+    m = {"other tree": lambda: two.integrated(tree=host.tree_of(main)), "other order": lambda: two.integrated(parents=[two.c, main]),
+         "other candidate": lambda: two.integrated(parents=[main, two.first]), "old target": lambda: two.integrated(parents=[h.main, two.c])}[wrong]()
+    with pytest.raises(Conflict, match="is not the merge of candidate"):
+        h.deliver(two.c, integrated=m)
+    assert h.gh.head(f"asmh/{h.task}") is None
+    # the same commit merged on the host under the harness's trailer is not the authorised merge either
+    b = h.merge(two.c)
+    with h.store.read() as u:
+        intent = thaw(u.projections.get("side_effect_intent", b).data)
+    h.gh.git("fetch", str(host.repo), m, two.integrated())
+    mc = h.gh.git("commit-tree", intent["params"]["tree"], "-p", main, "-p", m, stdin=f"Merge\n\n{TRAILER}: {b}\n")
+    h.gh.git("update-ref", "refs/heads/main", mc)
+    assert h.adapter.observe(intent)[0] == "DIFFERENT" and host.head("main") == main
+
+
+def test_when_the_target_moves_again_the_next_merge_commit_replaces_the_first_and_is_approved_anew(h):
+    two = Second(h)
+    m = two.integrated()
+    n = h.deliver(two.c, integrated=m)["number"]
+    h.gh.check(m)
+    h.gh.says(n, "olivia")
+    main = h.gh.head("main")
+    out = h.gh.git("commit-tree", h.gh.git("rev-parse", f"{main}^{{tree}}"), "-p", main, stdin="hotfix")
+    h.gh.git("update-ref", "refs/heads/main", out)
+    h.adapter.refresh()
+    assert h.codes(two.c) == ["HOST_BEHIND"]
+    m2 = two.integrated()
+    assert m2 != m and h.deliver(two.c, integrated=m2)["number"] == n and h.gh.head(f"asmh/{h.task}") == m2
+    assert h.codes(two.c) == ["HOST_CHECK_WAITING", "HOST_APPROVAL_MISSING"]
+
+
+def test_a_persons_no_stands_for_the_candidate_whatever_it_is_merged_onto(h):
+    two = Second(h)
+    n = h.deliver(two.c, integrated=two.integrated())["number"]
+    h.gh.pulls[n]["state"] = "closed"
+    main = h.gh.head("main")
+    h.gh.git("update-ref", "refs/heads/main", h.gh.git("commit-tree", h.gh.git("rev-parse", f"{main}^{{tree}}"), "-p", main, stdin="hotfix"))
+    h.adapter.refresh()
+    with pytest.raises(PolicyDenied, match="said no"):
+        h.deliver(two.c, integrated=two.integrated())
+    assert len(h.gh.pulls) == 2
+
+
+def test_a_candidate_that_is_up_to_date_is_shown_as_it_is(h):
+    c = h.candidate()
+    m = h.repo.host.commit_tree(h.repo.host.tree_of(c), [h.main, c], "prospective merge\n")
+    assert h.deliver(c, integrated=m)["commit"] == c == h.gh.head(f"asmh/{h.task}")
 
 
 def test_refresh_leaves_a_merge_that_is_being_settled_to_its_intent(h):

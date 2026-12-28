@@ -1023,6 +1023,7 @@ class ControlPlane:
                                               policy_engine=self.policy_engine,
                                               decision_context=self._intent_decision_context, enabled_phase=enabled_phase,
                                               intent_claims={**{k: self.release_machine.claim for k in (*STAGE_OF, "ROLLBACK")}, "TICKET": self._ticket_claim},
+                                              deploy_covered=self.release_machine.covered,
                                               spec_quality=partial(spec_quality_problem, other_person=self.other_person))
         # CR-0021: a request part's exclusion, ambiguity or conflict counts as resolved only through B's owner-only
         # reader (a GRANTED owner ASK decided by a human owner, bound to the current resolution record)
@@ -2443,6 +2444,13 @@ class ControlPlane:
         if self.operations is not None:
             raise Conflict("operations are already composed on this control plane")
         self.operations = operations
+
+    def _operations_turn(self, project_id: str) -> int:
+        """S6.1.1: one look at what serves, and what follows from it (phase 6). Nothing for a project that has nothing in production."""
+        if self.operations is None or project_id not in self.release_paths:
+            return 0
+        r = self.operations.operations_look(project_id)
+        return len(r.opened) + len(r.rollbacks) + len(r.asked) + len(r.resolved) + len(r.problems)
 
     def _repair_refusal(self, view: Any, planner_task_id: str, add: Mapping[str, Any]) -> str | None:
         """R31 INC-b at the planner's admission: why the incident's OPERATIONS task may not add this repair."""
@@ -4509,6 +4517,7 @@ class ControlPlane:
             self.late.register_jobs(jobs, project_id, HEARTBEAT)
         if self.engine.enabled_phase >= 4 and not operations:
             jobs.register("release_path", HEARTBEAT, lambda: len(self.release_paths[project_id].work()) if project_id in self.release_paths else 0)
+            jobs.register("operations", HEARTBEAT, lambda: self._operations_turn(project_id))
         jobs.register("projection_consistency", 7 * 86400.0, self._projection_consistency)
         if not operations:
             phase2_product.register_jobs(self, project_id, jobs)     # S2.8.3: defect tickets (nothing before phase 2)
