@@ -15,13 +15,14 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
-from asmh.core.api import AsmhError, Command, Conflict, OutcomeUnknown, PreconditionFailed, ReadView, ValidationError, record_digest
+from asmh.core.api import AsmhError, Command, Conflict, OutcomeUnknown, PreconditionFailed, ReadView, ValidationError, record_digest, thaw
 from asmh.release.api import (CONTROLLER, DatasetBook, DeploymentVerifier, DrillCopy, HealthRule, HealthWatch, ReleaseFacts, ReleaseGateEvidence, ReleaseJudge,
                               ReleasePipeline, StagingChecks, StagingController, deciding, deployed_to_staging, gate_suites, level5_records, level5_suites, release_adapters,
                               release_guards, staging_environment, signer, Unsigned)
+from asmh.sched.design_stage import compilation_of, current_design_record
 from asmh.sched.release_gates import ReleaseGates
-from asmh.sched.release_tree import order_problem, releases, sequence_of, serving_release
-from asmh.verify.api import product_guards
+from asmh.sched.release_tree import manifest_of, order_problem, releases, sequence_of, serving_release
+from asmh.verify.api import CONTROLLER as VERIFIER, evidence_tests, product_guards, release_run
 
 DEPLOYS = ("DEPLOY_STAGING", "DEPLOY_CANARY", "DEPLOY_FULL", "ROLLBACK")
 ENDED_BADLY = ("ROLLED_BACK", "FAILED")
@@ -304,7 +305,8 @@ def compose(cp: Any, project_id: str, **parts: Any) -> ReleasePath:
     if cp.engine.enabled_phase >= 6:                            # below phase 6 no incident can be opened, so a deploy that fails refuses to end (R31)
         from asmh.ops.api import Operations
         cp.compose_operations(Operations(cp.engine, facts=cp.serving_facts(path.facts), evidence=VerifiedEvidence(path._evidence), clock=cp.clock,
-                                         waits=cp.waits, approvals=cp.approvals))
+                                         waits=cp.waits, approvals=cp.approvals, tests=ObligationTests(cp, path._evidence),
+                                         roles=cp.directory.human_roles))
     return path
 
 
@@ -353,4 +355,55 @@ class VerifiedEvidence:
         return [r for r in store.all_evidence() if r["id"] not in gone and r.get("obligation_id") == obligation_id]
 
 
-__all__ = ["DEPLOYS", "Deployer", "ReleasePath", "VerifiedEvidence", "compose", "compose_retirement"]
+class ObligationTests:
+    """asmh.ops ProtectedTests: the protected tests of one obligation, and the verification controller's signed evidence of it on a release."""
+
+    def __init__(self, cp: Any, store_of: Callable[[str], Any]):
+        self.cp, self.store_of = cp, store_of
+        self._read: dict[tuple[Any, ...], dict[str, Any] | None] = {}
+
+    def obligation(self, view: Any, project_id: str, obligation_id: str) -> dict[str, Any] | None:
+        design = current_design_record(view, project_id)
+        content, _why = compilation_of(design)
+        row = next((o for o in (content or {}).get("test_obligations") or () if o["id"] == obligation_id), None)
+        store = None if self.cp.protected_store_of is None else self.cp.protected_store_of(project_id)
+        if row is None or store is None:
+            return None
+        parts = store.suite_parts(VERIFIER, purpose="the tests that show a reported vulnerability").get(obligation_id) or {}
+        return {"design": {"id": design.entity_id, "version": design.version}, "digest": record_digest(thaw(row)),
+                "tests": sorted({t["body_digest"] for t in parts.values() if t["state"] == "USABLE"})}
+
+    def ran(self, view: Any, project_id: str, release_id: str, obligation_id: str) -> dict[str, Any] | None:
+        """Read from the run of the whole product at the release's own commit, each record as it was signed: about this obligation, this commit,
+        not revoked, and tied by the controller's attempt to the bodies of the tests that ran."""
+        man, rel = manifest_of(view, release_id), view.projection("release", release_id)
+        if man is None or rel is None or {man["project_id"], rel.data.get("project_id")} != {project_id} \
+                or sorted(a["digest"] for a in man["artifacts"]) != sorted(a["digest"] for a in rel.data["artifacts"]):
+            return None
+        run = release_run(view, project_id, man["source_commit"])
+        ids = sorted({e for k, e in run["evidence"].items() if k.split("#", 1)[0] == obligation_id}) if run is not None else []
+        if not ids or set(ids) & set((store := self.store_of(project_id)).revoked_ids()):
+            return None
+        key = (project_id, release_id, obligation_id, *ids)           # signed records and an ended attempt never change; reading them goes through the log
+        if key not in self._read:
+            self._read[key] = self._signed(store, project_id, man["source_commit"], obligation_id, ids)
+        return self._read[key]
+
+    def _signed(self, store: Any, project_id: str, commit: str, obligation_id: str, ids: Sequence[str]) -> dict[str, Any] | None:
+        tests, said = dict[str, str](), set[str]()
+        for eid in ids:
+            rec = store.get(eid)
+            if rec["obligation_id"] != obligation_id or rec["project_id"] != project_id or rec["subject"]["source_commit"] != commit \
+                    or rec["observation"]["channel"] != "CONTROLLER_OBSERVED":
+                return None
+            got = evidence_tests(self.cp.engine, project_id, rec)
+            if got["problems"]:
+                return None
+            said.add(rec["result"]["outcome"])
+            for t in got["tests"]:
+                if tests.get(t["test_digest"], "PASS") == "PASS":     # the same body run twice: the worse answer counts
+                    tests[t["test_digest"]] = t["outcome"]
+        return {"commit": commit, "outcome": "PASS" if said == {"PASS"} else "FAIL" if "FAIL" in said else "UNVERIFIABLE", "evidence": ids, "tests": tests}
+
+
+__all__ = ["DEPLOYS", "Deployer", "ObligationTests", "ReleasePath", "VerifiedEvidence", "compose", "compose_retirement"]

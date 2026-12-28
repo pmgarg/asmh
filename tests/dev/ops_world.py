@@ -79,6 +79,21 @@ class Evidence:
         return list(self.records.get(obligation_id, ()))
 
 
+class StandInTests:
+    """The protected tests and the controller's evidence about them (STAND-IN of asmh.sched.release_path ObligationTests)."""
+
+    def __init__(self):
+        self.now, self.runs = {}, {}
+
+    def obligation(self, view, project_id, obligation_id):
+        o = self.now.get(obligation_id)
+        return None if o is None else {"design": {"id": "art_design", "version": 3}, "digest": record_digest(o["text"]), "tests": list(o["tests"])}
+
+    def ran(self, view, project_id, release_id, obligation_id):
+        tests = self.runs.get((release_id, obligation_id))
+        return None if tests is None else {"commit": "c" * 40, "outcome": "FAIL" if "FAIL" in tests.values() else "PASS", "evidence": ["evd_1"], "tests": dict(tests)}
+
+
 class World:
     def __init__(self, store=None, *, phase=6, risk="LOW", policy=ops.OpsPolicy(), **project):
         self.store, self.clock = store or InMemoryStateStore(), Clock()
@@ -89,14 +104,16 @@ class World:
         guards.update(g.guards())
         for name, parts in g.machine_scoped().items():
             guards[name] = dispatch_by_machine(name, parts)
-        self.facts, self.evidence = StandInRelease(self.clock), Evidence()
+        self.facts, self.evidence, self.tests = StandInRelease(self.clock), Evidence(), StandInTests()
+        self.roles = {"olivia": {"owner"}, "quinn": {"qa"}, "rey": {"reviewer"}}
         effects = {e: (lambda ctx: None) for e in IN_TXN}
         effects.update(make_effects(binds, clock=self.clock.dt))
         self.eng = TransitionEngine(self.store, guards=guards, effects=effects, enabled_phase=phase)
         self.waits = WaitBounds(self.eng, clock=self.clock.dt)
         self.approvals = ApprovalService(self.eng, clock=self.clock.dt)
         self.ops = ops.Operations(self.eng, facts=self.facts, evidence=self.evidence, clock=self.clock, waits=self.waits,
-                                  approvals=self.approvals, policy=policy)
+                                  approvals=self.approvals, policy=policy, tests=self.tests,
+                                  roles=lambda who: frozenset(self.roles.get(who, ())))
         self.eng.effects.update(self.ops.effects())
         self.prj = new_id("prj")
         self.eng.create("project", self.prj, project_id=self.prj, actor=SVC, idempotency_key="c",

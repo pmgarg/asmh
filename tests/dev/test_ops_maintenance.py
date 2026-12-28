@@ -11,9 +11,9 @@ from datetime import timedelta
 
 import pytest
 
-from asmh.core.api import PolicyDenied, PreconditionFailed, Unavailable, ValidationError, bytes_digest, new_id, thaw
+from asmh.core.api import NotFound, PolicyDenied, PreconditionFailed, Unavailable, ValidationError, bytes_digest, new_id, thaw
 from asmh.ops import api as ops
-from asmh.ops.maintenance import CERTIFICATE, EOL, regression_obligation, severity_of
+from asmh.ops.maintenance import CERTIFICATE, EOL, severity_of
 from tests.dev.later_phase_data import use_phase1_data_profile_for_later_phases
 from tests.dev.ops_world import World
 
@@ -218,13 +218,120 @@ def test_a_reported_vulnerability_ends_only_with_its_own_repair_and_its_own_test
     _tell(w)
     w.tick()
     assert _why(w, r3) == [] and _items(w)
-    arts = [a["digest"] for a in w.proj("release", r3).data["artifacts"]]
-    w.evidence.records[regression_obligation(iid)] = [{
-        "id": "evd_1", "project_id": w.prj, "obligation_id": regression_obligation(iid), "observation": {"channel": "CONTROLLER_OBSERVED"},
-        "created_at": w.clock.iso(), "subject": {"artifact_digests": arts}, "result": {"outcome": "PASS", "details": "{}"}}]
+    assert "nobody in the role qa" in _open(w, iid)  # AT-FR-OP-07: NEGATIVE a-clean-scan-and-the-regression-gate-do-not-close-a-reported-one
+    w.tests.now["TO-9"] = {"text": "a user sees only their own", "tests": ["t1"]}
+    w.ops.state_test(w.prj, iid, SAID, QUINN)
+    assert "no signed evidence" in _open(w, iid)
+    w.tests.runs[r3, "TO-9"] = {"t1": "PASS"}
+    w.tests.runs[r1, "TO-9"] = {"t1": "FAIL"}
     w.tick()
     assert {n.data["release"] for n in w.all("record:vulnerability_notice")} == {r1, other}
     assert not _items(w)
+    end = thaw(w.proj("record:maintenance_item", iid).data)
+    assert end["shown_by"]["by"] == {"id": "quinn", "kind": "human"} and end["shown_by"]["design"] == {"id": "art_design", "version": 3}
+    assert end["closed"]["shown"]["on_affected"][r1]["result"] == "FAILED"
+    assert "never ran there" in end["closed"]["shown"]["on_affected"][other]["says"]  # AT-FR-OP-07: POSITIVE a-person-names-the-test-and-its-own-pass-closes
+
+
+SAID, QUINN = {"obligation_id": "TO-9", "reason": "it reads another user's sum"}, {"id": "quinn", "kind": "human"}
+
+
+def _open(w, iid):
+    """Why the item cannot be closed now."""
+    with pytest.raises(PreconditionFailed) as e:
+        w.ops.maintenance.close(w.prj, iid)
+    return e.value.detail
+
+
+def _reported(w):
+    """A reported vulnerability whose repair serves and whose users were told: only the test is missing."""
+    r1 = w.serve()
+    iid = w.ops.report_vulnerability(w.prj, reporter="a user", summary="sums can be read", severity="HIGH")
+    w.tick()
+    w.tests.now["TO-9"] = {"text": "a user sees only their own", "tests": ["t1", "t2"]}
+    r2 = _fixed(w, iid)
+    w.tick()
+    _tell(w)
+    w.tick()
+    return r1, r2, iid
+
+
+def test_who_may_name_the_test_of_a_reported_vulnerability_and_what_it_must_be(w):
+    """AT-FR-OP-07: not an agent, not the plane, not a person of another role, and only a test that is there."""
+    r1, _, iid = _reported(w)
+    for by in ({"id": "quinn", "kind": "agent_role"}, {"id": "asmh-control-plane", "kind": "service"}, {"id": "olivia", "kind": "human"},
+               {"id": "rey", "kind": "human"}, {"id": "nobody", "kind": "human"}, {}):
+        with pytest.raises(PolicyDenied, match="role qa"):
+            w.ops.state_test(w.prj, iid, SAID, by)
+    for said in ({}, "TO-9", {**SAID, "reason": " "}, {**SAID, "close": True}, {**SAID, "obligation_id": 9}):
+        with pytest.raises(ValidationError):
+            w.ops.state_test(w.prj, iid, said, QUINN)
+    w.tests.now["TO-8"] = {"text": "x", "tests": []}
+    for ob in ("TO-8", "TO-7"):
+        with pytest.raises(PreconditionFailed, match="no test obligation"):
+            w.ops.state_test(w.prj, iid, {**SAID, "obligation_id": ob}, QUINN)
+    with pytest.raises(NotFound):
+        w.ops.state_test(new_id("prj"), iid, SAID, QUINN)
+    w.tests.runs[r1, "TO-9"] = {"t1": "PASS", "t2": "PASS"}
+    with pytest.raises(PreconditionFailed, match="they do not show the fault"):
+        w.ops.state_test(w.prj, iid, SAID, QUINN)
+    assert "shown_by" not in w.proj("record:maintenance_item", iid).data and _items(w)
+
+
+def test_a_test_is_named_only_for_a_reported_vulnerability(w):
+    _, iid, _ = _seeded(w)
+    w.tests.now["TO-9"] = {"text": "x", "tests": ["t1"]}
+    with pytest.raises(PreconditionFailed, match="no open item of a reported"):
+        w.ops.state_test(w.prj, iid, SAID, QUINN)
+
+
+@pytest.mark.parametrize("ran, why", [({"t1": "PASS"}, "1 of 2"), ({"t1": "PASS", "t2": "FAIL"}, "FAIL"), ({"t1": "PASS", "other": "PASS"}, "1 of 2"), ({}, "2 of 2")])
+def test_only_the_named_tests_on_the_serving_release_close_it(w, ran, why):
+    """AT-FR-OP-07: another obligation's pass, a pass on another release, or a part of the tests is not it."""
+    r1, r2, iid = _reported(w)
+    w.ops.state_test(w.prj, iid, SAID, QUINN)
+    w.tests.runs[r2, "TO-8"] = w.tests.runs[new_id("rel"), "TO-9"] = {"t1": "PASS", "t2": "PASS"}
+    assert "no signed evidence" in _open(w, iid)
+    w.tests.runs[r2, "TO-9"] = ran
+    assert why in _open(w, iid)
+    w.tick()
+    assert _items(w)
+
+
+def test_a_test_that_passes_on_the_affected_release_too_does_not_close_it(w):
+    r1, r2, iid = _reported(w)
+    w.ops.state_test(w.prj, iid, SAID, QUINN)
+    w.tests.runs[r2, "TO-9"] = w.tests.runs[r1, "TO-9"] = {"t1": "PASS", "t2": "PASS"}
+    assert "passed on release" in _open(w, iid)  # AT-FR-OP-07: NEGATIVE a-test-that-passes-on-both-shows-nothing
+    w.tests.runs[r1, "TO-9"] = {"t1": "PASS", "t2": "FAIL"}
+    w.tick()
+    assert not _items(w)
+
+
+@pytest.mark.parametrize("now", [{"text": "another behaviour", "tests": ["t1", "t2"]}, {"text": "a user sees only their own", "tests": ["t1", "t3"]},
+                                 {"text": "a user sees only their own", "tests": ["t1"]}, None])
+def test_the_statement_falls_when_its_obligation_or_a_test_of_it_changes_and_is_asked_for_again(w, now):
+    r1, r2, iid = _reported(w)
+    (row,) = w.ops.unstated_tests(w.prj)
+    assert row["item"] == iid and "nobody in the role qa" in row["why"]
+    wait = lambda: w.waits.record(w.prj, "reported-vulnerability-test")                       # noqa: E731
+    assert wait()["status"] == "ESCALATED" and wait()["escalation"]["details"]["items"] == [iid]
+    w.ops.state_test(w.prj, iid, SAID, QUINN)
+    w.tick()
+    assert w.ops.unstated_tests(w.prj) == [] and wait()["status"] != "ESCALATED"
+    w.tests.now["TO-9"] = now
+    w.tests.runs[r2, "TO-9"] = {"t1": "PASS", "t2": "PASS"}
+    assert "changed since quinn" in _open(w, iid)
+    w.tick()
+    assert _items(w) and "changed since" in w.ops.unstated_tests(w.prj)[0]["why"] and wait()["status"] == "ESCALATED"
+
+
+def test_without_the_protected_tests_composed_a_reported_vulnerability_stays_open(w):
+    _, r2, iid = _reported(w)
+    w.ops.maintenance.shown.tests = None
+    with pytest.raises(PreconditionFailed, match="not composed"):
+        w.ops.state_test(w.prj, iid, SAID, QUINN)
+    assert "nobody" in _open(w, iid)
 
 
 @pytest.mark.parametrize("bad", [{"severity": "SEV1"}, {"summary": " "}, {"reporter": ""}])
