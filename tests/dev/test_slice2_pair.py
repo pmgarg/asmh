@@ -55,9 +55,16 @@ def test_the_development_grader_tells_a_solution_from_the_start_tree_and_from_a_
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
     P.start_tree(repo)
     start = P.grade(repo / ".git", commit_of(repo, []))["criteria"]
-    assert start == {"plain": "FAIL", "non-ascii": "FAIL", "empty": "FAIL", "existing-calls": "PASS", "own-tests": "PASS"}
+    assert start == {"plain": "FAIL", "non-ascii": "FAIL", "empty": "FAIL", "existing-calls": "PASS"}
     solved = P.grade(repo / ".git", commit_of(repo, DRY.S2_T2))["criteria"]
     assert set(solved.values()) == {"PASS"}, solved
+    # its own tests say no, although the library answers every question right: that counts against it, their yes alone for nothing
+    mine = repo / "tests" / f"{P.OWN_TESTS[0]}.cpp"
+    before = mine.read_text()
+    mine.write_text("#error no\n")
+    assert P.grade(repo / ".git", commit_of(repo, []))["criteria"] == {**solved, "existing-calls": "FAIL"}
+    mine.write_text(before)
+    assert "existing-calls" in P.CRITERIA and "own-tests" not in P.CRITERIA and P.case("S2-T2-compatible-api-extension").own_report == ()
     (repo / "src" / "simdjson.cpp").write_text("this does not compile\n")
     broken = P.grade(repo / ".git", commit_of(repo, []))["criteria"]
     assert set(broken.values()) == set(P.grade(repo / ".git", None)["criteria"].values()) == {"FAIL"}

@@ -25,7 +25,7 @@ from typing import Any, Callable, Mapping, Protocol
 import yaml
 
 from asmh.core.frozen import thaw
-from asmh.core.interfaces import Conflict, PreconditionFailed, ValidationError, new_id, record_digest
+from asmh.core.interfaces import Conflict, Outage, PreconditionFailed, ValidationError, new_id, record_digest
 from asmh.core.store import OutboxItem
 from asmh.core.transitions import Command, EffectContext, GuardContext, TransitionEngine
 
@@ -36,6 +36,7 @@ LIVE = ("INTENDED", "EXECUTING", "UNKNOWN", "MISMATCH")
 EXECUTOR = {"id": "side-effect-executor", "kind": "service"}
 RECONCILER = {"id": "reconciler", "kind": "service"}
 RECOVERY = {"id": "recovery-manager", "kind": "service"}
+OUTAGE_PATIENCE_S = 86400.0                  # then a person decides (I09)
 CONFIRMABLE = ("NATIVE", "KEY_LOOKUP")       # external-operations.yaml: absence can be confirmed after settle_seconds
 RELEASE_FENCE = {"DEPLOY_STAGING": ("DEPLOYING_STAGING",), "DEPLOY_CANARY": ("CANARY",), "DEPLOY_FULL": ("PROMOTING",),
                  "ROLLBACK": ("ROLLING_BACK",)}
@@ -72,7 +73,7 @@ def fingerprint(kind: str, target: str, params: Mapping[str, Any]) -> str:
 # ------------------------------------------------------------------------------------------------- record
 
 class IntentOwner:
-    """Owner of `intent.create` (C02.intents). The target and parameters come from the transitioning entity's data
+    """`intent.create` of a machine without rules of its own (C02.intents; the release machine's are in asmh.sched.release_machine). The target and parameters come from the transitioning entity's data
     (`intent_requests[kind]`), which the controller wrote, never from the caller of the command."""
 
     owner = "C02.intents"
@@ -202,7 +203,7 @@ def intent_binds(view, intent_id: str) -> dict[str, Any] | None:
 
 def intent_guards(*, clock: Callable[[], float] = time.time,
                   approval_ok: Callable[[GuardContext, str], Any] | None = None, directory: Any = None,
-                  release_digest: Callable[[Any, str], str | None] | None = None) -> dict[str, Callable]:
+                  release_digest: Callable[[Any, str, str], str | None] | None = None) -> dict[str, Callable]:
     """Every guard predicate of the side_effect_intent machine (I01-I09) except the policy and authorisation ones (B:
     policy_allow_current, intent_authorization_current). Ports absent = the predicate refuses (fail closed)."""
 
@@ -211,12 +212,13 @@ def intent_guards(*, clock: Callable[[], float] = time.time,
 
     def fencing_current(ctx: GuardContext):
         """I01: an intent that moves a release (origin release:<id>) still matches that release: the release is in
-        the state its kind requires and its digest equals the intent's params digest. Other intents were recorded
+        the state its kind requires and the digest of what it is now (`release_digest(view, release id, kind)`) equals the
+        intent's params digest. A kind that moves a release comes from a release and nothing else. Other intents were recorded
         inside their origin's own fenced transaction (or by the integration controller), so nothing else to fence."""
         d = _intent(ctx)
         origin = str(d.get("origin") or "")
         if not origin.startswith("release:"):
-            return True, ""
+            return (False, "a release intent comes only from a release transition") if d.get("kind") in RELEASE_FENCE else (True, "")
         rid = origin.split(":", 1)[1]
         rel = ctx.view.projection("release", rid)
         if rel is None or d.get("kind") not in RELEASE_FENCE:
@@ -225,7 +227,7 @@ def intent_guards(*, clock: Callable[[], float] = time.time,
             return False, f"release is {rel.state}"
         if release_digest is None:
             return False, "no release digest composed (fail closed)"
-        return (release_digest(ctx.view, rid) == d.get("params_digest")), "the release manifest changed"
+        return (release_digest(ctx.view, rid, d["kind"]) == d.get("params_digest")), "the release manifest changed"
 
     def mismatch_resolution_recorded(ctx: GuardContext):
         """I07: an owner resolved the mismatch through an ESCALATION approval bound to the intent, and the
@@ -391,6 +393,10 @@ class Reconciler:
         adapter = self.adapters.get(it.data["kind"])
         try:
             observed, detail = adapter.observe(thaw(it.data)) if adapter else ("INDETERMINATE", {"reason": "no adapter"})
+        except Outage as exc:           # the target cannot be asked now, which says nothing about the effect: asked again next round
+            if self.clock() < float(it.data["executed_at"]) + OUTAGE_PATIENCE_S:
+                return it.state
+            observed, detail = "INDETERMINATE", {"error": type(exc).__name__, "reason": "the target could not be asked for a day"}
         except Exception as exc:  # noqa: BLE001 - observation failed: indeterminate, escalated by I09
             observed, detail = "INDETERMINATE", {"error": type(exc).__name__}
         if observed not in OBSERVATIONS:

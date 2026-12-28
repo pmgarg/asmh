@@ -29,9 +29,9 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Callable, Iterator, Mapping
 
-from asmh.core.api import AsmhError, PolicyDenied, ReadView, ValidationError, check_proposal, record_digest, thaw
+from asmh.core.api import RUNTIME_PHASE, AsmhError, PolicyDenied, ReadView, ValidationError, check_proposal, proposal_kinds, record_digest, thaw
 from asmh.schemas import k5
-from asmh.sched.admission import PLANNING_MEMBERS, proposal_kinds
+from asmh.sched.admission import PLANNING_MEMBERS
 from asmh.sched.leases import lease_of
 
 ENVELOPE = "events/proposal.schema.json"
@@ -116,8 +116,9 @@ class ProposalPipeline:
 
     def __init__(self, store: Any, *, committers: Mapping[str, Committer], decide: Decide,
                  clock: Callable[[], datetime], profiles_of: Callable[[str], Any] | None = None,
-                 budget_of: Callable[[ReadView, str], float | None] | None = None):
-        unknown = set(committers) - set(proposal_kinds())
+                 budget_of: Callable[[ReadView, str], float | None] | None = None, phase: int = RUNTIME_PHASE):
+        self.kinds = proposal_kinds(phase)
+        unknown = set(committers) - set(self.kinds)
         if unknown:
             raise ValueError(f"committers for kinds the contract does not list: {sorted(unknown)}")
         self.store, self.committers, self.decide = store, dict(committers), decide
@@ -202,7 +203,7 @@ class ProposalPipeline:
             return None, ["lease expired: worker authority has ended (FR-CP-15)"]
         # 3. who may propose this kind
         kind = p["kind"]
-        entry = proposal_kinds()[kind]
+        entry = self.kinds[kind]
         role, task_kind = td.get("role"), td.get("kind")
         if role not in entry["roles"] or task_kind not in entry["task_kinds"]:
             return None, [f"{kind} is not permitted for role {role!r} on a {task_kind} task (proposal-kinds.yaml)"]
@@ -257,7 +258,8 @@ def _committed(entity: str, proj: Any) -> Committed:
 def planner_committers(engine: Any, leases: Any, capabilities: Any = None, *,
                        runtime_for_of: Callable[[], Any] | None = None,
                        call_reservation_of: Callable[[], Any] | None = None,
-                       design_first: Callable[[Any, str, Mapping[str, Any]], list[str]] | None = None
+                       design_first: Callable[[Any, str, Mapping[str, Any]], list[str]] | None = None,
+                       repair_refusal: Callable[[Any, str, Mapping[str, Any]], str | None] | None = None
                        ) -> dict[str, Committer]:
     """task_graph.update through A's PlannerAdmission (S1.2.4): the admission re-checks the lease and fencing token in
     its own transaction and commits all new tasks or none. The ack names the first new task (or, for a removal-only
@@ -273,9 +275,9 @@ def planner_committers(engine: Any, leases: Any, capabilities: Any = None, *,
     runtime is composed), read at each submission; admission check 9 refuses a task no composed runtime could lease.
     `call_reservation_of()`: the plane's per-call reservation port (task -> amounts one model call reserves), read
     the same way; check 9 refuses a task budget that cannot hold MIN_RUN_CALLS such calls.
-    `design_first`: admission check 10 (phase 2 S2.2.4), None = not composed."""
+    `design_first`: admission check 10 (phase 2 S2.2.4), None = not composed. `repair_refusal`: R31 INC-b (phase 6), as in PlannerAdmission."""
     from asmh.sched.admission import PLANNING_MEMBERS, PlannerAdmission, Rejected, body_problems
-    admission = PlannerAdmission(engine, leases, design_first=design_first)
+    admission = PlannerAdmission(engine, leases, design_first=design_first, repair_refusal=repair_refusal)
 
     def task_graph_update(ctx: ProposalContext) -> Committed:
         body = thaw(ctx.body)
@@ -284,6 +286,8 @@ def planner_committers(engine: Any, leases: Any, capabilities: Any = None, *,
             errs = body_problems({**body, **planning})
             if errs:
                 raise Rejected(errs)
+            if "capabilities" in planning and ctx.task.get("kind") == "OPERATIONS":
+                raise Rejected(["R31: the OPERATIONS task of an incident plans repairs; it does not define the project's capabilities"])
             if capabilities is None:
                 raise Rejected(["the capability register is not composed: capabilities and planning_cycle are "
                                 "refused (fail closed)"])

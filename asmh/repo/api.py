@@ -19,7 +19,7 @@ from asmh.repo.index import (EDGE_KINDS, HUB_PREFIXES, TEST_FILE, RepoIndex, Sym
                              normalise_route)
 from asmh.repo.pyimports import python_imports  # noqa: F401
 from asmh.repo.signatures import symbols as language_symbols  # noqa: F401
-from asmh.repo.sources import UNKNOWN as UNKNOWN_LANGUAGE, git_text, language as source_language  # noqa: F401
+from asmh.repo.sources import UNKNOWN as UNKNOWN_LANGUAGE, git_text, language as source_language, python_code  # noqa: F401
 
 __all__ = ["COST_LIMIT", "EDGE_KINDS", "HUB_PREFIXES", "SANDBOX_ISOLATION", "Change", "Command", "CommandRunner",
            "CoverageMap", "Discovery", "RepoIndex", "RunOutcome", "Symbol", "TEST_FILE", "UNKNOWN_LANGUAGE", "WHOLE_REPOSITORY", "analyse", "build_index", "changed_since",

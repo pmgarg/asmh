@@ -342,3 +342,6 @@ __all__ += ["SHRED_DAYS"]
 from asmh.verify import scientific  # noqa: E402
 
 __all__ += ["scientific"]
+# phase 4: what a release takes from the admitted dependencies (S4.2.1), and what a merge tree may import (R31 P17-c)
+from asmh.verify.product_deps import DEPS_DIR, PRODUCT_DEPS_ROOT, declared_closures, with_dependencies  # noqa: F401,E402
+__all__ += ["DEPS_DIR", "PRODUCT_DEPS_ROOT", "declared_closures", "with_dependencies"]
