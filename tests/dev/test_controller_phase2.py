@@ -56,7 +56,7 @@ def library(zone, tmp_path):  # noqa: F811
         (tmp_path / name).mkdir()
         repo, sha = TNV._commit(tmp_path / name, {**TNV.GOOD, **(files or {})})
         plan = TVS.plan(project_id=project, build_command=("sh", "build.sh"), timeout_s=300, native=native_plan(TNV.PRODUCT, 2), **kw)
-        v = RemoteVerifier(zone.service, store, lambda: pinned, None, deployed or Deployed(2))
+        v = RemoteVerifier(zone.service, store, lambda: pinned, deployed=deployed or Deployed(2))
         return v, repo, sha, plan
     return verify
 
@@ -84,7 +84,7 @@ def test_a_verification_of_another_phase_is_of_another_environment(zone, tmp_pat
     for asked, stated in ((1, 2), (2, 1)):
         env = environment_identity(zone.service.executor, DEFAULT_LOCKFILE, lambda n=stated: {**verification_config("0.1.0"), **C2.recorders(n)})
         with pytest.raises(AsmhError, match="another candidate or environment"):
-            _run(RemoteVerifier(zone.service, store, lambda e=env: e, None, Deployed(asked)), repo, sha, plan)
+            _run(RemoteVerifier(zone.service, store, lambda e=env: e, deployed=Deployed(asked)), repo, sha, plan)
 
 
 def test_the_toolchain_is_named_by_the_service(zone, monkeypatch):  # noqa: F811

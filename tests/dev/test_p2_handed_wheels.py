@@ -45,7 +45,7 @@ def _verify(zone, verified, tmp_path, calc, deps, handed):  # noqa: F811
         for name, data in handed.items():
             (Path(target) / name).write_bytes(data)
     pinned = environment_identity(zone.service.executor, DEFAULT_LOCKFILE, lambda: {**verification_config("0.1.0"), **C2.recorders(2)})
-    v = RemoteVerifier(zone.service, verified.store, lambda: pinned, None, Deployed(2, install=port))
+    v = RemoteVerifier(zone.service, verified.store, lambda: pinned, deployed=Deployed(2, install=port))
     (tmp_path / "h").mkdir()
     repo, sha = TVS.make_repo(tmp_path / "h", calc, {PD.DEPS_FILE: deps})
     return v.verify(repo=repo, commit=sha, plan=TVS.plan(project_id=PRJ), builder=TVS.BUILDER, candidate_run="run_a", verifying_run="run_v")

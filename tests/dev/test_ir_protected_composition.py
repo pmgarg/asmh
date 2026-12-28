@@ -12,6 +12,7 @@ import shutil
 import tempfile
 import threading
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -580,26 +581,42 @@ def test_evidence_of_a_protected_run_is_accepted_only_with_all_of_it():
         assert len(PC.evidence_problems(bad)) == 1, bad
 
 
-def _operator_decides_tier_1(monkeypatch, F):
-    """The rule that the owner-approved protocol of a phase 2 run names: the operator decides the tests of the design compiler's tier 1 obligations too.
-    The scripted reviewer's unsigned yes to them counts for nothing with the service (DEC28-01)."""
-    from asmh.evals import operator as O
-    from tests.dev.test_vertical_slice_protocol import approved
-    plain, packaged = F._Phase2Reviewer.decide, F._eval_protocol
+def _owner_signs_tier_1(monkeypatch, F, folder):
+    """The tests of the design compiler's tier 1 obligations are a person's to decide under the packaged protocol. The scripted reviewer's unsigned yes
+    counts for nothing with the service (DEC28-01), so the owner signs for each, with the command that questions.json shows. -> what was signed"""
+    from asmh.sched.owner_operations import OwnerOperations
+    from tests.dev.owner_signing import owner_register
+    plain, signed = F._Phase2Reviewer.decide, []
 
-    def protocol(qa=None):
-        proto = packaged(qa)[0]
-        proto["human_steps"]["operator_rule_digest"] = O.rule_digest(O.load_rule(2))
-        return proto, approved(proto)
-    monkeypatch.setattr(F, "_eval_protocol", protocol)
-    monkeypatch.setattr(F._Phase2Reviewer, "decide", lambda self, a: self.op.decide(a) if a.get("kind") == "TEST_REVIEW" else plain(self, a))
+    def decide(self, a):
+        subject, cp, project = a.get("subject") or {}, self.p.cp, a["project_id"]
+        if a.get("kind") != "TEST_REVIEW" or not cp.protected_store_of(project).review_facts(
+                CONTROLLER, subject["id"], purpose="scripted trial test review")["obligation_id"].startswith("TO-U-"):
+            return plain(self, a)
+        row = next((t for t in cp.test_reviews.needs(project) if t["test"] == subject["id"]), None)
+        if row is None:
+            return None
+        if cp.owner_operations is None:
+            cp.owner_operations = OwnerOperations(cp, folder, trust_of=owner_register, clock=lambda: datetime.now(timezone.utc))
+        inbox, now = cp.owner_operations.dir / project, datetime.now(timezone.utc)
+        inbox.mkdir(parents=True, exist_ok=True)
+        (inbox / f"{row['test']}.json").write_text(json.dumps(SA.signed_operation({
+            "capability": "PROTECTED_TEST", "operation": "accept", "projects": [project], "decision_ref": "CR-0093", "nonce": new_id("evt"),
+            "target": {"test": row["test"], "digest": row["digest"], "reason": "I read it"}, "granted_at": now.isoformat(),
+            "expires_at": (now + timedelta(hours=1)).isoformat()})))
+        (line,) = cp.owner_operations.step(project)
+        assert "applied" in line, line
+        signed.append(row["test"])
+        return None                                                  # the owner's signature granted it, not the conductor
+    monkeypatch.setattr(F._Phase2Reviewer, "decide", decide)
+    return signed
 
 
 def test_a_whole_trial_is_verified_and_signed_by_the_service(tmp_path, services, base_registry, monkeypatch):
     """Every signature of a finished trial (verification, whole product, integration) is one of the verification controller's service."""
     from asmh.core.api import InMemoryStateStore
     from tests.dev import test_integration_flow as F
-    _operator_decides_tier_1(monkeypatch, F)
+    signed = _owner_signs_tier_1(monkeypatch, F, tmp_path / "owner")
     zone, controller = _both(policy=base_registry.active()[0].ref()["digest"])
     evidence = F.Evidence(controller.producer, zone.verifier, tmp_path)
     try:
@@ -607,6 +624,7 @@ def test_a_whole_trial_is_verified_and_signed_by_the_service(tmp_path, services,
                                  policy_registry=base_registry, project_id=PRJ, verification_service=controller.service,
                                  requirement_review=SA.owner_signs(monkeypatch, tmp_path / "requirement-review"))
         assert p.prj == PRJ and rec.outcome == "DONE", (rec.outcome, rec.blockers, rec.errors)
+        assert signed
         log = [json.loads(line) for line in services.log.read_text().splitlines()]
         assert len(log) > 3 and {(e["result"], e["requester"], e["project_id"]) for e in log} == {("SIGNED", PC.CONTROLLER, PRJ)}
         assert _signed(controller.report()) == (len(log), len(log), 0, 0)

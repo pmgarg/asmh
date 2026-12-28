@@ -235,7 +235,7 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any = None, workdi
                                         http_timing=None if calibrations is None else calibrations.http)
     else:
         verifier = RemoteVerifier(service, store, env.verification_identity, semantic,
-                                  Deployed(deployed, calibrations, dependencies, place if native is not None else None),
+                                  deployed=Deployed(deployed, calibrations, dependencies, place if native is not None else None),
                                   tasks_of=lambda pid: _tasks_in_force(cp, pid))
     # FR-POL-04: with a policy engine on the plane, every record binds the signed bundle in force when it is made (a
     # later activation is bound by later records); `policy` is used only by a plane without a policy engine

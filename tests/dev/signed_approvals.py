@@ -13,7 +13,7 @@ from asmh.core.api import record_digest
 from asmh.req import review as RV
 from asmh.req import signed_review as SR
 from asmh.req.records import spec_binding
-from tests.dev.owner_signing import owner_key
+from tests.dev.owner_signing import owner_key, signed_operation
 
 EXAMPLE = Path(__file__).resolve().parents[2] / "asmh/schemas/examples/artifacts/design-compilation/valid-min.json"
 T0 = datetime(2026, 12, 1, tzinfo=timezone.utc)
@@ -81,7 +81,6 @@ def show(service: Any, *requirements: Mapping[str, Any], obligations: Mapping[st
 
 
 def signed_retirement(project: str, handle: str, digest: str, *, key: tuple | None = None, operation: str = "retire") -> dict[str, Any]:
-    from tests.dev.owner_signing import signed_operation
     return signed_operation({"capability": "PROTECTED_TEST", "operation": operation, "projects": [project], "decision_ref": "CR-0093", "target":
                              {"test": handle, "digest": digest, "reason": "it asks for what the environment cannot give"}, "granted_at": "2026-12-01T00:00:00Z",
                              "expires_at": "2026-12-01T12:00:00Z", "nonce": record_digest([handle, digest])[7:27]}, key=key)
