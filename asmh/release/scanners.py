@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from asmh.core.api import Unavailable, bounded, bytes_digest, utc_of
+from asmh.release import database_route
 from asmh.security.api import host_platform, tool_cache
 
 SYFT, TRIVY, RUFF, BIOME, SHELLCHECK = "syft", "trivy", "ruff", "biome", "shellcheck"
@@ -180,7 +181,7 @@ def fetch(root: Path, parts: Sequence[str] = ("tools", "image", "database")) -> 
         subprocess.run(["docker", "pull", "-q", ZAP], check=True, timeout=1800, stdout=subprocess.DEVNULL)
     if "database" in parts:
         subprocess.run([scanner(TRIVY)[0], "image", "--download-db-only", "--cache-dir", str(root), "--db-repository", ",".join(DATABASE)],
-                       check=True, timeout=1800)
+                       check=True, timeout=1800, env=database_route.fetching_env(os.environ))
 
 
 def database_root() -> Path:
@@ -189,8 +190,8 @@ def database_root() -> Path:
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description="fetches the pinned scanners, the image of the attack and today's vulnerability database")
-    ap.add_argument("parts", nargs="*", choices=("tools", "image", "database"), default=("tools", "image", "database"))
-    wanted = ap.parse_args().parts
+    ap.add_argument("parts", nargs="*", choices=("tools", "image", "database"))
+    wanted = ap.parse_args().parts or ("tools", "image", "database")
     fetch(database_root(), wanted)
     print(json.dumps({"fetched": list(wanted), **({"database": database(database_root()).updated_at} if "database" in wanted else {})}))
     sys.exit(0)

@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import pwd
+import re
 import subprocess
 import sys
 import tempfile
@@ -16,7 +17,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from asmh.release import database_route
 from asmh.release.staging_access import StagingDesk
+from asmh.release.targets import ADDRESS
 from asmh.security import zones
 from tests.dev import release_world as W
 from tests.dev.as_root import needs_root
@@ -40,7 +43,7 @@ def computer(tmp_path, monkeypatch):
         if n not in IDS:
             raise KeyError(n)
         return pwd.struct_passwd((n, "x", IDS[n], IDS[n], "", "/", ""))
-    monkeypatch.setattr(S, "pwd", SimpleNamespace(struct_passwd=pwd.struct_passwd, getpwnam=account))
+    monkeypatch.setattr(S, "pwd", SimpleNamespace(struct_passwd=pwd.struct_passwd, getpwnam=account, getpwuid=pwd.getpwuid))
     for name in ("ETC", "UNITS", "USER_UNITS", "BASE", "RUN"):
         (tmp_path / name).mkdir()
         monkeypatch.setattr(S, name, tmp_path / name)
@@ -80,9 +83,19 @@ def test_each_account_has_its_own_folder_and_docker_and_the_way_leads_to_the_dep
     unit = (computer.at / "UNITS/asmh-builder.service").read_text()
     assert "User=asmh-builder\n" in unit and f"--deployment {computer.at}/ETC/zones.json\n" in unit and Path(builder["socket"]).parent.name == "asmh-builder" and "IPAddressDeny=any\n" in unit
     unit = (computer.at / "UNITS/asmh-builder-database.service").read_text()
-    assert "User=asmh-builder\n" in unit and f"ASMH_VULN_DB={builder['database']}\n" in unit and unit.count("Type=oneshot") == 1 and "Restart=" not in unit
-    order = [computer.ran.index(x) for x in ("systemctl restart asmh-signer.service", "systemctl start asmh-builder-database.service",
-                                             f"systemctl restart asmh-builder.service asmh-staging-{PRJ}.service asmh-deploy-{PRJ}.service")]
+    assert "User=asmh-builder\n" in unit and f"ASMH_VULN_DB={builder['database']} " in unit and unit.count("Type=oneshot") == 1 and "Restart=" not in unit
+    # CR-0130: what fetches the database reaches one address; only the way itself reaches the network, under a user without a name, let in by root's word
+    word, at = computer.at / "ETC" / database_route.CREDENTIAL, f"{database_route.ADDRESS}:{database_route.PORT}"
+    assert "IPAddressDeny=any\n" in unit and re.findall("IPAddressAllow=(.*)", unit) == [database_route.ADDRESS] and f"{database_route.VARIABLE}={at}\n" in unit
+    assert f"LoadCredential={database_route.CREDENTIAL}:{word}\n" in unit and word.stat().st_mode & 0o777 == 0o600 and len(word.read_text()) > 32
+    way = (computer.at / "UNITS/asmh-registry-route.service").read_text()
+    assert "DynamicUser=yes\n" in way and "-m asmh.release.database_route\n" in way and f"LoadCredential={database_route.CREDENTIAL}:{word}\n" in way and "User=asmh" not in way
+    reach = {p.name for p in (computer.at / "UNITS").glob("*.service") if "IPAddressDeny=any\n" not in p.read_text()}
+    assert reach == {"asmh-registry-route.service"} and word.read_text() not in unit + way + json.dumps(doc)
+    # CR-0137: the verification controller speaks with one address, and the doors of staging and production are not there
+    assert re.findall("IPAddress.*", S.unit("controller", doc)) == ["IPAddressDeny=any", "IPAddressAllow=127.0.0.1 ::1"] and ADDRESS not in ("127.0.0.1", "::1")
+    order = [computer.ran.index(x) for x in ("systemctl restart asmh-signer.service", "systemctl restart asmh-registry-route.service", "systemctl start asmh-builder-database.service",
+                                             f"systemctl restart asmh-builder.service asmh-registry-route.service asmh-staging-{PRJ}.service asmh-deploy-{PRJ}.service")]
     assert order == sorted(order)                                              # the signer knows the builder before the builder asks it
     kept = {k: v for k, v in doc.items() if k not in S.ACCOUNTS}
     kept["controller"] = {k: v for k, v in kept["controller"].items() if k != "staging"}
@@ -106,10 +119,10 @@ def test_start_and_stop_take_the_accounts_along_only_where_they_are(computer):
     computer.make(PRJ)
     computer.ran.clear()
     S.accounts(computer.steps(), start=True)
-    assert computer.ran[-1] == f"systemctl restart asmh-builder.service asmh-staging-{PRJ}.service asmh-deploy-{PRJ}.service" and "systemctl restart user@63003.service" in computer.ran
+    assert computer.ran[-1] == f"systemctl restart asmh-builder.service asmh-registry-route.service asmh-staging-{PRJ}.service asmh-deploy-{PRJ}.service" and "systemctl restart user@63003.service" in computer.ran
     computer.ran.clear()
     S.accounts(computer.steps(), start=False)
-    assert computer.ran == [f"systemctl stop asmh-builder.service asmh-staging-{PRJ}.service asmh-deploy-{PRJ}.service", "systemctl stop user@63002.service", "systemctl stop user@63003.service"]
+    assert computer.ran == [f"systemctl stop asmh-builder.service asmh-registry-route.service asmh-staging-{PRJ}.service asmh-deploy-{PRJ}.service", "systemctl stop user@63002.service", "systemctl stop user@63003.service"]
 
 
 def test_the_check_names_what_is_not_as_it_was_made(computer, monkeypatch):
@@ -140,7 +153,7 @@ def test_the_check_names_what_is_not_as_it_was_made(computer, monkeypatch):
                              (("runuser", "asmh-deployer"), (1, ""), "asmh-deployer's Docker does not answer"),
                              (("runuser", "asmh-builder"), (0, "[]|/var/lib/docker|true|true|true"), "asmh-builder's Docker"),
                              *((("systemctl", u), (3, ""), f"{u} does not run") for u in (
-                                 f"asmh-staging-{PRJ}.service", f"asmh-deploy-{PRJ}.service", "asmh-builder.service", "asmh-builder-database.timer"))):
+                                 f"asmh-staging-{PRJ}.service", f"asmh-deploy-{PRJ}.service", "asmh-builder.service", "asmh-registry-route.service", "asmh-builder-database.timer"))):
         says[key] = answer
         got = S.account_problems(computer.doc())
         assert got and all(why in g for g in got), got
