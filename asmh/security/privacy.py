@@ -126,6 +126,7 @@ class Kms:
         self._keys = WrappingKeys.of(master)
         self.path, self.clock, self.backup_window_s = Path(path), clock, backup_window_s
         self.clock_check: Callable[[], str | None] | None = None      # V-XE-03: why `clock` may not be believed
+        self.before_destroy: Callable[[str], Any] | None = None     # DEC28-05: notes the record where this user cannot write; raises: nothing is destroyed
         self.custody: "KmsCustody | None" = None         # cp22d Fpolicy-05/08: the separate custodian backup target
         self._scope_keys: dict[str, tuple[tuple, bytes, str]] = {}      # record -> (the rows it was unwrapped from, key, key id)
         with _readable(self.path):
@@ -511,6 +512,8 @@ class Kms:
         return self._destroy(scope_record(project, scope))
 
     def _destroy(self, record: str) -> dict[str, int]:
+        if self.before_destroy is not None:
+            self.before_destroy(record)
         with self._lock:
             self._scope_keys.pop(record, None)
             # checkpoint 23 fix wave 2 (P2-POLICY-CORE-04): the destruction is remembered (record id only, no key), so
@@ -1229,6 +1232,7 @@ class ProtectedStore:
     # released only through ControlPlane.place_legal_hold / release_legal_hold; a row in this file's own table can only
     # add a hold, never take one away. None = a standalone store (no plane log).
     recorded_holds: Callable[[str], list[dict[str, str]]] | None = None
+    away_elsewhere: Callable[[], Mapping[str, Any]] | None = None          # DEC28-05: the backups away that the verification controller's service knows
     of_this_log: Callable[[str], bool] = staticmethod(lambda _project: True)     # V-SB-01: whose holds the plane's log knows
 
     def _standalone_hold(self) -> None:
@@ -1342,10 +1346,23 @@ class ProtectedStore:
         if here:
             self._c.execute("DELETE FROM ended WHERE proof_id=?", (proof_id,))
             return here
-        known = self.kms.away_copies()
+        try:
+            known = self._away_known()
+        except Unavailable as e:                                        # before anything is noted: which backups there are is not known
+            return [f"a backup that nobody can name now: {e.detail}"]
         self._c.execute("INSERT OR IGNORE INTO ended VALUES (?, ?, ?)", (proof_id, self.clock(), json.dumps(
             {n: at for n, (at, gone) in known.items() if gone is None})))
         return self._still_away(self._c.execute("SELECT away FROM ended WHERE proof_id=?", (proof_id,)).fetchone()[0], known)
+
+    def _away_known(self) -> dict[str, tuple[float, str | None]]:
+        """`Kms.away_copies` and what `away_elsewhere` knows. An older KMS file agrees with itself and forgets a backup, or says of one that it is
+        gone: gone is what both say, where both know it."""
+        out = self.kms.away_copies()
+        for name, (at, gone) in (self.away_elsewhere() if self.away_elsewhere is not None else {}).items():
+            if name not in out and gone is None:
+                self.kms.note_away_copy(name, at)                       # it must be reported once it counts no longer, by either
+            out[name] = (at, gone if out.get(name, (at, gone))[1] is not None else None)
+        return out
 
     def _still_away(self, noted: str, known: Mapping[str, tuple[float, str | None]]) -> list[str]:
         out = []
@@ -1359,7 +1376,10 @@ class ProtectedStore:
     def proofs_withheld(self) -> dict[str, list[str]]:
         """proof id -> the backups away from the computer that it waits for (reported)."""
         rows = self._c.execute("SELECT proof_id, away FROM ended WHERE proof_id NOT IN (SELECT id FROM proof) ORDER BY at, proof_id").fetchall()
-        known = self.kms.away_copies() if rows else {}
+        try:
+            known = self._away_known() if rows else {}
+        except Unavailable:                                             # the job says that it does not answer
+            known = self.kms.away_copies()
         return {pid: names for pid, away in rows if (names := self._still_away(away, known))}
 
     def pending_deletions(self) -> list[str]:

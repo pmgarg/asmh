@@ -524,14 +524,14 @@ def _(tmp, mp):
 
 
 # ------------------------------------------------------------------------------------------------ approvals, reviews, qualification
-@row("approvals of held-out suites", "evals/heldout_approval:qualification_report", names="approvals")
+@row("approvals of held-out suites", names="approvals")
 def _(tmp, mp):
     from asmh.evals import heldout_approval as H
     f = put(tmp / "approvals.json", {"format": H.APPROVALS_FORMAT, "approvals": [], "revocations": []})
     return f, lambda: H.load_approvals(f)
 
 
-@row("signed qualification result", "evals/heldout_approval:qualification_report", names="qualification result")
+@row("signed qualification result", "evals/heldout_approval:signed_result", names="qualification result")
 def _(tmp, mp):
     from asmh.evals import heldout_approval as H
     approvals = put(tmp / "approvals.json", {"format": H.APPROVALS_FORMAT, "approvals": [], "revocations": []})
@@ -956,6 +956,9 @@ ELSEWHERE = {
     "release/attack:_attacked": "what the scanner wrote in the same call; `documents` refuses one that does not read, so the attack ends without a result",
     "evals/research_slice:rehearsal_files": "the made-up products of the free rehearsal, public files of the repository; nothing counts on them, and one "
                                             "that is damaged stops the rehearsal (tests/dev/test_paper_slice.py)",
+    "evals/standing_maintenance:restore": "the manifest of the backup it is about to restore: `restore_in` verifies it and refuses it by name (test_standing_data_protection.py)",
+    "evals/current_deletions:statement_file": CLI,
+    "verify/controller_records:DeletionRecords._behind": "absent, altered, of another key or older: the records begin anew and cover no earlier backup; tests/dev/test_dec28_current_records.py",
     "evals/key_recovery:_records": "the answer of a process this one has just started, over a pipe",
     "security/signer_deploy:new_keys_sign": "a copy of the register in a folder of the try-out; the reader names the file",
     "evals/key_recovery:older_backups_destroyed": "a file that does not read proves no deletion, so the proofs wait; `recovery_problems` (its rows) names the file",

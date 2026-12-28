@@ -48,6 +48,7 @@ def test_root_seals_with_no_key_that_the_runners_file_names(runners, monkeypatch
     """The runner's own key, and one of another service: neither is read, nothing is sealed, and the refusal names both paths."""
     d, used = runners, []
     monkeypatch.setattr(SB, "take", lambda _zoned, key, **_kw: used.append(key) or key)
+    monkeypatch.setattr(KR, "_name_there", lambda *_a: None)                            # no verification controller in this deployment
     first = lambda: KR.services_part(d.config, checkout=ROOT)  # noqa: E731
     assert d.fork(lambda: D.leave_root(d.config, first))[1] == ("ok", d.key.read_bytes())
     for name in KR.KEY_FILES:
@@ -70,6 +71,7 @@ def test_the_key_of_the_services_part_is_roots_choice_even_without_the_first_che
     evil = _file(d.enc / "evil.key", b"E" * 32, 65534)
     _file(Path(d.config), json.dumps({**d.doc, D.KEY_FILE: str(evil)}).encode(), 65534)
     monkeypatch.setattr(SB, "take", lambda _zoned, key, **_kw: key)
+    monkeypatch.setattr(KR, "_name_there", lambda *_a: None)
     monkeypatch.setattr(KR, "_doc", lambda *_a: {**d.doc, D.KEY_FILE: str(evil)})
     assert KR.services_part(d.config, checkout=ROOT) == d.key.read_bytes()
 
@@ -307,12 +309,13 @@ def test_the_commands_that_write_keys_or_content_for_a_moment_use_it():
 
 
 def test_the_answers_name_a_date(dep):  # noqa: F811
+    from tests.dev.key_recovery_fixture import nothing_since
     from tests.dev.test_sec09_key_recovery import PASS, _copy
     _copy(dep)
     kw = {"checkout": ROOT, "encryption_status": dep.status}
     made = KR.make_away_backup(dep.config, dep.drive, **kw)
     away = made["written"]
-    back = KR.unpack_away(dep.config, dep.copy, PASS, away, dep.enc / "back", **kw)
+    back = KR.unpack_away(dep.config, dep.copy, PASS, away, dep.enc / "back", **nothing_since(dep.config, Path(away)), **kw)
     demo = KR.demonstrate(dep.config, dep.copy, PASS, away, **kw)
     for out in (made, back, demo):
         assert datetime.fromisoformat(out["backup made"]).tzinfo is not None

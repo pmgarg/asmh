@@ -125,6 +125,7 @@ def envelope_digest(envelope: Mapping[str, Any]) -> str:
 
 OPERATION_FORMAT = "asmh-owner-operation/1"
 OPERATION_SIGNER_ROLE = "OWNER_APPROVER"
+# CR-0170 (proposed): one operation may also be signed with a key that has no other right (OPERATION_SIGNERS below)
 OPERATION_ALGORITHM = "SSH-ED25519"              # verified with the public register alone: a plane holds no key
 _OPERATION_FIELDS = frozenset({"format", "capability", "operation", "projects", "decided_by", "decision_ref", "nonce", "granted_at",
                                "expires_at", "signer"})
@@ -147,11 +148,16 @@ def operation_phrase(body: Mapping[str, Any]) -> str:
     return f"{body['operation']} {body['projects'][0]} {record_digest(dict(body))[7:19]}"
 
 
+def _signer_roles(body: Mapping[str, Any]) -> tuple[str, ...]:
+    return OPERATION_SIGNERS.get(str(body.get("capability")), (OPERATION_SIGNER_ROLE,))
+
+
 def sign_owner_operation(predicate: Mapping[str, Any], credential: Any, confirm: Callable[[str], str]) -> dict[str, Any]:
     """The owner's signed record of one operation, after they typed the confirmation phrase shown with exactly what is
     signed. `credential`: their OWNER_APPROVER SSH-ED25519 key (asmh.evals.reviewers.LoadedCredential)."""
-    if getattr(credential, "role", None) != OPERATION_SIGNER_ROLE or getattr(credential, "algorithm", None) != OPERATION_ALGORITHM:
-        raise PolicyDenied(f"an owner operation is signed with the owner's {OPERATION_SIGNER_ROLE} {OPERATION_ALGORITHM} key only")
+    roles = _signer_roles(predicate)
+    if getattr(credential, "role", None) not in roles or getattr(credential, "algorithm", None) != OPERATION_ALGORITHM:
+        raise PolicyDenied(f"an owner operation is signed with the owner's {' or '.join(roles)} {OPERATION_ALGORITHM} key only")
     body = {**predicate, "format": OPERATION_FORMAT, "decided_by": credential.identity,
             "signer": {"identity": credential.identity, "role": credential.role, "key_id": credential.key_id}}
     phrase = operation_phrase(body)
@@ -172,14 +178,14 @@ def _verified_record(record: Mapping[str, Any], trust: Any) -> tuple[OwnerAuthor
         raise PolicyDenied(f"not a signed {OPERATION_FORMAT} record")
     if not _OPERATION_FIELDS <= set(body) or not set(body) <= _OPERATION_FIELDS | _BOUND_FIELDS:
         raise PolicyDenied("the owner operation holds other fields than an owner operation")
-    if who["role"] != OPERATION_SIGNER_ROLE:
-        raise PolicyDenied(f"an owner operation is signed by the owner's {OPERATION_SIGNER_ROLE} key only, not {who['role']!r}")
-    entry = trust.register.find(str(who["identity"]), OPERATION_SIGNER_ROLE, str(who["key_id"]))
+    if who["role"] not in (roles := _signer_roles(body)):
+        raise PolicyDenied(f"an owner operation is signed by the owner's {' or '.join(roles)} key only, not {who['role']!r}")
+    entry = trust.register.find(str(who["identity"]), str(who["role"]), str(who["key_id"]))
     if entry is None:
-        raise PolicyDenied(f"signer {who['identity']!r} with key {who['key_id']!r} is not registered as {OPERATION_SIGNER_ROLE}")
+        raise PolicyDenied(f"signer {who['identity']!r} with key {who['key_id']!r} is not registered as {who['role']}")
     if entry.get("algorithm") != OPERATION_ALGORITHM:
         raise PolicyDenied(f"an owner operation is verified with an {OPERATION_ALGORITHM} key of the register only")
-    trust.verify(str(who["identity"]), OPERATION_SIGNER_ROLE, str(who["key_id"]), record["body"], record["signature"],
+    trust.verify(str(who["identity"]), str(who["role"]), str(who["key_id"]), record["body"], record["signature"],
                  "owner operation")                                         # ACTIVE now, and the signature
     if body["decided_by"] != who["identity"]:
         raise PolicyDenied("the authorization names a different decider than the key that signed it")
@@ -221,6 +227,17 @@ def _bound_operation(envelope: Mapping[str, Any], trust: Any, capability: str, r
     if not isinstance(nonce, str) or not nonce:
         raise PolicyDenied(f"the owner's {capability} authorization carries no nonce (single use cannot be proved)")
     return auth, predicate
+
+
+def _decided(request: Mapping[str, Any], now: datetime) -> datetime:
+    """Checkpoint 23 fix wave 2 (P2-POLICY-CORE-01): an operation that was verified and recorded before is verified again as of the time it was
+    recorded (`decided_at`), never a future one; without that, now."""
+    at = request.get("decided_at")
+    if at is None:
+        return now
+    if not isinstance(at, (int, float)) or isinstance(at, bool) or at > now.timestamp():
+        raise PolicyDenied("the recorded decision time of the authorization is not a past time")
+    return datetime.fromtimestamp(float(at), timezone.utc)
 
 
 def log_anchor_recovery_authorizer(trust: Any, *, clock: Callable[[], datetime] | None = None
@@ -270,14 +287,7 @@ def project_key_authorizer(trust: Any, *, clock: Callable[[], datetime] | None =
     def check(envelope: Mapping[str, Any], request: Mapping[str, Any]) -> dict[str, Any]:
         if request.get("operation") not in ("revoke", "reinstate", "shred"):
             raise ValidationError(f"not a project key operation: {request.get('operation')!r}")
-        now = now_of()
-        at = request.get("decided_at")
-        if at is not None:
-            # checkpoint 23 fix wave 2 (P2-POLICY-CORE-01): completing an interrupted shred re-verifies the envelope
-            # kept in its SHRED_PENDING intent as of the time the intent was recorded (never a future time)
-            if not isinstance(at, (int, float)) or isinstance(at, bool) or at > now.timestamp():
-                raise PolicyDenied("the recorded decision time of the authorization is not a past time")
-            now = datetime.fromtimestamp(float(at), timezone.utc)
+        now = _decided(request, now_of())
         auth, predicate = _bound_operation(envelope, trust, PROJECT_KEY_CONTROL, request, now)
         if request.get("project") not in auth.projects:
             raise PolicyDenied(f"the owner's authorization does not cover project {request.get('project')!r}")
@@ -310,7 +320,11 @@ KNOWLEDGE = "KNOWLEDGE"                      # phase 3 (S3.3.1): a person verifi
 VALIDATION = "VALIDATION"                    # phase 3 (S3.3.2): the owner's reading of a declared outcome measure after the release
 RESEARCH_ROUTE = "RESEARCH_ROUTE"            # phase 5 (S5.3.6, FR-SM-14): one deep research goes to an expert, or back to the automated route
 DATASET = "DATASET"                          # phase 4 (S4.5.3, FR-OP-08): what one data set of the product holds and derives from
+PROJECT_TRUST = "PROJECT_TRUST"              # phase 4 (FR-RL-04): who builds the project's releases, from where and how
 NVERSION = "NVERSION"                        # phase 5 (FR-TG-11, LLD C03.8): several versions of a critical part may be built, at several times the cost
+PROJECT_END = "PROJECT_END"                  # phase 6 (S6.1.5, FR-OP-05): the plane asks the owner whether a project in operation ends
+CALIBRATION_LABELS = "CALIBRATION_LABELS"    # phase 4 (S4.3.1, LLD C13.9): one person's answers to the labelling sheet of a rubric family
+OPERATION_SIGNERS: Mapping[str, tuple[str, ...]] = {CALIBRATION_LABELS: (OPERATION_SIGNER_ROLE, "LABELLER")}
 # SEC-04: operations of the whole plane (its operations project records them), each about one project
 PLANE_OPERATIONS: Mapping[str, tuple[str, ...]] = {PROJECT_KEY_CONTROL: ("revoke", "reinstate", "shred"),
                                                    LEGAL_HOLD: ("place", "release")}
@@ -319,24 +333,27 @@ OWNER_OPERATIONS: Mapping[str, tuple[str, ...]] = {EVIDENCE_REVOCATION: ("revoke
                                                    REQUIREMENT_REVIEW_CONTROL: ("reopen",),
                                                    INCREMENT_EXCLUSION: ("exclude",), TASK_BUDGET: ("raise",),
                                                    REQUIREMENT_CHANGE: ("propose", "withdraw"),
-                                                   QA_REPLACEMENT: ("approve",), PROTECTED_TEST: ("accept",),
+                                                   QA_REPLACEMENT: ("approve",), PROTECTED_TEST: ("accept", "retire"),
                                                    RISK_ASSESSMENT: ("record", "accept"), KNOWLEDGE: ("promote", "retire"),
                                                    VALIDATION: ("reading",), RESEARCH_ROUTE: ("expert", "automated"),
-                                                   DATASET: ("declare",), NVERSION: ("approve", "withdraw"), **PLANE_OPERATIONS}
+                                                   DATASET: ("declare",), PROJECT_TRUST: ("record",),
+                                                   NVERSION: ("approve", "withdraw"), PROJECT_END: ("ask",),
+                                                   CALIBRATION_LABELS: ("answer",), **PLANE_OPERATIONS}
 
 
 # SEC-09: a fact the owner attests about the deployment, checked whenever it is composed; no operation a running plane performs
 KEY_RECOVERY = "KEY_RECOVERY"
-ATTESTATIONS: Mapping[str, tuple[str, ...]] = {KEY_RECOVERY: ("attest",)}
+ATTESTATIONS: Mapping[str, tuple[str, ...]] = {KEY_RECOVERY: ("attest", "reconcile")}
 
 
-def verify_attestation(envelope: Mapping[str, Any], trust: Any, *, capability: str, project: str, now: datetime) -> dict[str, Any]:
-    """The target of an owner attestation of ATTESTATIONS for exactly `project`, signed with an owner key of the register given.
+def verify_attestation(envelope: Mapping[str, Any], trust: Any, *, capability: str, project: str, now: datetime,
+                       operation: str = "attest") -> dict[str, Any]:
+    """The target of the owner attestation `operation` of ATTESTATIONS for exactly `project`, signed with an owner key of the register given.
     It states what the owner saw at `granted_at`, so it does not end with the short window of an operation; it ends when
     the register no longer holds the key, and when what it names is no longer what the deployment uses (the caller checks)."""
     auth, predicate = _verified_operation(envelope, trust)
-    if auth.capability != capability or predicate.get("operation") not in ATTESTATIONS[capability]:
-        raise PolicyDenied(f"the owner's record is for {auth.capability} {predicate.get('operation')!r}, not {capability}")
+    if auth.capability != capability or predicate.get("operation") != operation or operation not in ATTESTATIONS[capability]:
+        raise PolicyDenied(f"the owner's record is for {auth.capability} {predicate.get('operation')!r}, not {capability} {operation}")
     if auth.projects != {project}:
         raise PolicyDenied(f"the owner's attestation covers {sorted(auth.projects)}, not exactly {project}")
     if auth.granted_at > now:
@@ -362,7 +379,7 @@ def owner_operation_authorizer(trust: Any, *, clock: Callable[[], datetime] | No
             raise ValidationError("a project key operation is verified by project_key_authorizer (plane, prior status)")
         if request.get("operation") not in OWNER_OPERATIONS.get(capability, ()):
             raise ValidationError(f"not an owner operation: {capability} {request.get('operation')!r}")
-        auth, predicate = _bound_operation(envelope, trust, capability, request, now_of())
+        auth, predicate = _bound_operation(envelope, trust, capability, request, _decided(request, now_of()))
         if auth.projects != {request.get("project")}:
             raise PolicyDenied(f"the owner's authorization covers {sorted(auth.projects)}, not exactly project "
                                f"{request.get('project')!r}")

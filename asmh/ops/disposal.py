@@ -108,6 +108,7 @@ class RetirementRound:
     def __init__(self, operations: Any, end_of: Callable[[str], Any], data_protection: Any, content: Any,
                  active: Callable[[str, str], Sequence[str]], verify: Callable[[Mapping[str, Any]], bytes | None]):
         self.ops, self.end_of, self.verify = operations, end_of, verify
+        operations.retirement.verify = verify                    # what signs the statement of a round is what P18 believes
         self.dp, self.content, self.active = data_protection, content, active
 
     def target(self, project_id: str) -> PlaneRetirement:

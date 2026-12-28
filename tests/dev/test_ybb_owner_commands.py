@@ -18,6 +18,7 @@ import pytest
 
 from asmh.core.api import PolicyDenied, Unavailable
 from asmh.evals import deployment as D
+from asmh.evals import current_deletions as CD
 from asmh.evals import key_recovery as KR
 from asmh.evals import standing_maintenance as SM
 from asmh.security import restore as R
@@ -207,8 +208,9 @@ def _as_nobody(work):
 
 
 @needs_root
-def test_the_key_commands_read_the_keys_and_are_the_runners_user_from_then_on(runners):
+def test_the_key_commands_read_the_keys_and_are_the_runners_user_from_then_on(runners, monkeypatch):
     d = runners
+    monkeypatch.setattr(CD, "established", lambda *_a, **_kw: CD.Records())                    # whose word counts: test_dec28_current_records.py
 
     def work():
         D.leave_root(d.config)
@@ -244,14 +246,16 @@ def test_the_key_commands_read_the_keys_and_are_the_runners_user_from_then_on(ru
 
 
 @needs_root
-def test_a_link_of_the_runners_user_leads_the_key_commands_nowhere(runners, tmp_path):
+def test_a_link_of_the_runners_user_leads_the_key_commands_nowhere(runners, tmp_path, monkeypatch):
     d, theirs = runners, tmp_path / "root-only"
     theirs.mkdir(mode=0o700)
     (d.enc / "restored").symlink_to(theirs)
+    monkeypatch.setattr(CD, "established", lambda *_a, **_kw: CD.Records())
 
     def work():
         D.leave_root(d.config)
-        SM.restore(d.config, SM.backups(d.config, checkout=ROOT)[0]["backup"], d.enc / "restored", checkout=ROOT)
+        name = SM.backups(d.config, checkout=ROOT)[0]["backup"]
+        SM.restore(d.config, name, d.enc / "restored", checkout=ROOT)
     said, why = d.fork(work)[1]
     assert said == "PermissionError", why
     assert list(theirs.iterdir()) == [] and theirs.stat().st_uid == 0

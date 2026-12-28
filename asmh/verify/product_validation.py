@@ -268,9 +268,11 @@ class ProductValidationService:
             if self.repo is None or self.services or self.image is not None:
                 raise ValidationError("the verification controller's service runs a product from its repository, without dependency services and "
                                       "under its own image (fail closed)")
+            if self._release is not None:       # its session builds the product anew and would say nothing about the bytes that are released
+                raise ExecutorUnavailable("the verification controller's service has no session for a release file yet: a release is not validated here")
             return self.remote.run(self.repo, snapshot.commit, {**ma.record, "manifest": manifest}, ma.signed, packaged=packaged,
                                    replay=replay is not None, judge=judge, browser=bool(self.browser_image), phase2=plan,
-                                   dependencies=self.dependencies, names=self._names(), **about)
+                                   dependencies=self.dependencies)
         return run_product(snapshot, manifest, packaged, replay is not None, services=self.services, image=self.image,
                            browser_image=self.browser_image, dependencies=self.dependencies, engine=self.runs_on, judge=judge,
                            phase2=None if plan is None else self.phase2.session(self.project_id, plan), names=self._names(), **about)

@@ -11,7 +11,7 @@ from asmh.schemas import k5
 from asmh.verify.scientific.package import Dataset, clean_package, collect, stays
 from asmh.verify.scientific.replay import ScientificReplays
 from asmh.verify.scientific.runtime import validate_runtime
-from asmh.verify.service import DockerExecutor, ExecutorUnavailable, freeze
+from asmh.verify.service import DockerExecutor, ExecResult, ExecutorUnavailable, freeze
 from tests.dev.paper_world import EXPERT, FILES, NOW, OWNER, ROLES, ChildProcess, World, changed
 
 OK = {f"unit_00{i}": "PASS" for i in (1, 2, 3)}
@@ -251,10 +251,10 @@ def test_a_final_record_is_sealed_and_phase_2_refuses(tmp_path):
 
 
 # ------------------------------------------------------------------ runtime validation
-def checks(tmp_path, files=None, plan=("INSTALL", "IMPORT", "ENTRY_POINTS", "SMOKE", "BENCHMARK"), contract=lambda c: c):
+def checks(tmp_path, files=None, datasets=(), plan=("INSTALL", "IMPORT", "ENTRY_POINTS", "SMOKE", "BENCHMARK"), contract=lambda c: c):
     lab = Lab(tmp_path, files, contract=lambda c: contract(changed(c, ["validation_plan", "runtime_checks"], list(plan))))
     f = lab.candidate(None, lab.commit)
-    return {c["check"]: c for c in validate_runtime(f.root, f.files, contract=lab.frozen["contract"], executor=lab.executor, phase=5)}
+    return {c["check"]: c for c in validate_runtime(f.root, f.files, contract=lab.frozen["contract"], executor=lab.executor, datasets=datasets, phase=5)}
 
 
 def test_the_runtime_checks_pass_for_a_working_candidate(tmp_path):
@@ -263,19 +263,40 @@ def test_the_runtime_checks_pass_for_a_working_candidate(tmp_path):
     assert {k: v["outcome"] for k, v in got.items()} == dict.fromkeys(("INSTALL", "IMPORT", "ENTRY_POINTS", "SMOKE", "BENCHMARK"), "PASS"), got
 
 
-@pytest.mark.parametrize("files, check, names", [
-    ({"src/noise.py": "import nothing_like_this\ndef residual(s): return 0.25\n"}, "IMPORT", ["src/noise.py"]),
-    ({"reproduce.py": "def (\n"}, "ENTRY_POINTS", ["reproduce.py"]), ({"reproduce.py": "import sys; sys.exit(2)\n"}, "SMOKE", []),
-    ({"reproduce.py": "print('nothing written')\n"}, "SMOKE", []),
-    ({"reproduce.py": FILES["reproduce.py"].replace('("residual", residual(seed))', '("other", 1.0)')}, "BENCHMARK", [])])
-def test_a_broken_candidate_fails_the_check_that_sees_it(tmp_path, files, check, names):
+@pytest.mark.parametrize("files, check, names, observed", [
+    ({"src/noise.py": "import nothing_like_this\ndef residual(s): return 0.25\n"}, "IMPORT", ["src/noise.py"], "CRASH"),
+    ({"reproduce.py": "def (\n"}, "ENTRY_POINTS", ["reproduce.py"], "BUILD_ERROR"), ({"reproduce.py": "import sys; sys.exit(2)\n"}, "SMOKE", [], "CRASH"),
+    ({"reproduce.py": "print('nothing written')\n"}, "SMOKE", [], "TEST_FAILED"),
+    ({"reproduce.py": FILES["reproduce.py"].replace('("residual", residual(seed))', '("other", 1.0)')}, "BENCHMARK", [], "TEST_FAILED")])
+def test_a_broken_candidate_fails_the_check_that_sees_it(tmp_path, files, check, names, observed):
     got = checks(tmp_path, {**FILES, **files})
     assert got[check]["outcome"] == "FAIL" and got[check]["detail"] and set(names) <= set(got[check]["files"])
+    assert got[check]["observed"] == observed and all(c["observed"] == "" for c in got.values() if c["outcome"] == "PASS")
 
 
 def test_a_dependency_the_image_does_not_have_fails_install(tmp_path):
     got = checks(tmp_path, contract=lambda c: changed(c, ["architecture", "dependencies"], ["pytest", "surely-not-there==1.0"]))
-    assert got["INSTALL"]["outcome"] == "FAIL" and "surely-not-there" in got["INSTALL"]["detail"]
+    assert got["INSTALL"]["observed"] == "INSTALL_FAILED" and got["INSTALL"]["outcome"] == "FAIL" and "surely-not-there" in got["INSTALL"]["detail"]
+
+
+def test_a_crash_while_a_dataset_is_missing_is_not_the_candidates(tmp_path):
+    """AT-FR-RS-12: what the program lacks is not in the registry; what is wrong with its text still is its own."""
+    crash = {**FILES, "reproduce.py": "open('_asmh_datasets/d.csv')\n"}
+    got = checks(tmp_path, crash, [Dataset("d.csv", "sha256:" + "0" * 64, None)])
+    assert got["SMOKE"]["observed"] == "SANDBOX_ERROR" and "missing from the dataset registry: d.csv" in got["SMOKE"]["detail"]
+    (tmp_path / "b").mkdir()
+    got = checks(tmp_path / "b", {**FILES, "reproduce.py": "def (\n"}, [Dataset("d.csv", "sha256:" + "0" * 64, None)])
+    assert got["ENTRY_POINTS"]["observed"] == "BUILD_ERROR"
+
+
+@pytest.mark.parametrize("result, observed", [(ExecResult(None, True, None, ""), "TIMEOUT"), (ExecResult(None, False, None, ""), "SANDBOX_ERROR")])
+def test_a_program_that_did_not_end_by_itself_did_not_crash(tmp_path, result, observed):
+    """AT-FR-RS-12."""
+    lab = Lab(tmp_path)
+    lab.executor.build = lambda *a, **k: result
+    f = lab.candidate(None, lab.commit)
+    got = validate_runtime(f.root, f.files, contract=lab.frozen["contract"], executor=lab.executor, phase=5)
+    assert {c["observed"] for c in got if c["check"] != "ENTRY_POINTS"} == {observed}
 
 
 # ------------------------------------------------------------------ the real isolated executor

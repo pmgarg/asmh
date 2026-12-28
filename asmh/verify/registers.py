@@ -183,6 +183,8 @@ COMPARATORS = {
 
 # Functions the scan finds that return a positive literal but decide nothing on their own (reason given).
 NOT_DECISIONS = {
+    "verify.approved_records:shown_records": "picks from the plane's log what it shows to the verification controller; the controller verifies the "
+                                             "signatures itself and decides (verify.controller_approved)",
     "verify.reference_run:reference_runs": "whether a test sees a bound; one input of verify.test_analysis:vacuity_verdict, which decides. A "
                                            "run without a result leaves OPEN, a question, never SEES (tests/dev/test_reference_run.py)",
     "verify.reference_run:reference_runs.of": "one run of reference_runs: whether its outcome is PASS",

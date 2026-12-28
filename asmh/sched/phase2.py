@@ -51,7 +51,8 @@ class Phase2:
         self.trajectory = TrajectoryControl(cp)
         self.statements = Statements(cp)
         self.gates = GateControl(cp)
-        self.constraints.held = lambda project_id, **statement: self.gates.recorded(project_id, **statement) is not None
+        self.constraints.held = lambda project_id, **statement: self.gates.signs(project_id) and self.gates.recorded(project_id, **statement) is not None
+        self.constraints.signs = self.gates.signs
         self.trace = TraceControl(cp)
         self.package = PackageControl(cp)
         self._tree: tuple[str, str, dict[str, str]] | None = None          # the tree last read (immutable by its id)

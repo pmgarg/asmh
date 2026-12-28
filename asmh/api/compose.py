@@ -43,7 +43,7 @@ def build_api(engine, *, verify_token: TokenVerifier, lifecycle: Any = None, app
               telemetry: Any = None, idempotency: IdempotencyCache | None = None) -> ApiApp:
     components = {"engine": engine, "lifecycle": lifecycle, "approvals": approvals, "requirements": requirements,
                   "run_endpoints": run_endpoints, **dict(extra or {})}
-    authz = ApiAuthorizer(current_fencing=_fencing(engine), record_role=_record_role(engine))
+    authz = ApiAuthorizer(current_fencing=_fencing(engine), record_role=_record_role(engine), phase=engine.enabled_phase)
     # cp22 F-runtime-06: the K4 Idempotency-Key answers live in the state store, so they survive a restart
     app = ApiApp(authorizer=authz, verify_token=verify_token,
                  components={k: v for k, v in components.items() if v is not None},

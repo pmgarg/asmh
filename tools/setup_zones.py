@@ -18,6 +18,9 @@ Read tools/setup_zones.md first. The OWNER runs this with sudo on the paid compu
       runner's data-protection file, when it is not at its usual place.
   sudo python3 /opt/asmh-zones/src/tools/setup_zones.py start | stop [--dry-run]
       start after each boot, once the encrypted volumes are open; stop before they are closed.
+  sudo python3 /opt/asmh-zones/src/tools/setup_zones.py revoke (--key-id KEY | --reservation RESERVATION) --reason TEXT [--dry-run]
+      ends what you approved, at once and for good: the broker sends no further call. KEY: a key of yours or of a verifier; nothing is sent for
+      anybody until the updated reviewer register is installed (tools/setup_zones.md, "Revoke"). Needs no new commit and no restart.
   sudo python3 /opt/asmh-zones/src/tools/setup_zones.py check
       whether the services run, whether the controller's Docker is its own, without root rights and keeps its limits, and, asked as the
       runner's user, whether the separation is real. Changes nothing.
@@ -36,6 +39,7 @@ import shutil
 import stat
 import subprocess
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 SOURCE = Path(__file__).resolve().parents[1]
@@ -77,6 +81,7 @@ WRAPPING_KEYS = {"kms_master_key_file": "kms-wrapping.key", "kms_custodian_key_f
 STAGED = ".next"                              # asmh/evals/deployment.py reads them under this name
 RENEWED = "wrapping-keys-renewed"
 KEY_BYTES = 32
+RESERVATION = re.compile(r"^[A-Za-z0-9][A-Za-z0-9:._-]{0,127}$")      # asmh/security/broker_zone.py
 KEY = re.compile(r"^[!-~]{20,300}$")
 
 UNIT = """[Unit]
@@ -165,7 +170,7 @@ def reviewers(source: Path = SOURCE) -> list[dict]:
 
 def document(runner_uid: int, custody: Path, data: Path, *, total_usd: float, max_run_usd: float, owners: list[dict], reviewers: list[dict],
              commit: str, microvm: bool = True, wrapping: bool = False) -> dict:
-    """`wrapping`: the signer has the two wrapping keys of data protection. `commit`: what is installed; the controller takes an owner's
+    """`wrapping`: the signer has the two wrapping keys of data protection. `commit`: what is installed; controller and broker take an owner's
     protocol for this candidate only."""
     s, b, c = custody / SERVICES["signer"], custody / SERVICES["broker"], data / CONTROLLER
     return {"format": "asmh-zones/1", "runner_uid": runner_uid, "code": str(SOURCE), "python": str(BASE / "venv/bin/python"),
@@ -179,7 +184,7 @@ def document(runner_uid: int, custody: Path, data: Path, *, total_usd: float, ma
                            "owners": owners, "reviewers": reviewers, "commit": commit},
             "broker": {"user": SERVICES["broker"], "state": str(b), "socket": str(RUN / "asmh-broker/sessions.sock"),
                        "key_file": str(b / "provider-key"), "upstream_host": "api.anthropic.com", "max_run_usd": max_run_usd,
-                       "total_usd": total_usd, "prices": prices(), "owners": owners}}
+                       "total_usd": total_usd, "prices": prices(), "owners": owners, "commit": commit}}
 
 
 def unit(service: str, doc: dict) -> str:
@@ -325,7 +330,10 @@ def install(a: argparse.Namespace, do: Steps) -> None:
             print(f"{'[dry-run] ' if do.dry else ''}independent verifier whose signed source review counts: {e['identity']} {e['key_id']} {e['status']}", flush=True)
     doc = document(runner, custody, data, total_usd=a.total_usd, max_run_usd=a.max_run_usd, owners=signers, reviewers=reads, commit=head(), microvm=microvm,
                    wrapping=signer_holds_the_keys(custody))
-    keep_periods(doc)
+    keep_the_owners_words(doc)
+    for key in still_in_use(doc):
+        print(f"{'[dry-run] ' if do.dry else ''}THE KEY {key} IS REVOKED HERE, and the reviewer register of the governance branch still names it as in use: the broker "
+              "sends no call until that register is updated and installed", flush=True)
     if not do.dry and pwd.getpwnam(CONTROLLER).pw_dir != doc["controller"]["state"]:
         do.run("usermod", "--home", doc["controller"]["state"], CONTROLLER)
     venv = BASE / "venv"
@@ -372,17 +380,64 @@ def install(a: argparse.Namespace, do: Steps) -> None:
     do.write(STAMP, ("COMMIT" if do.dry else head()) + "\n")
 
 
-def keep_periods(doc: dict) -> None:
-    """The owner's longer retention periods outlive an install: without them content would end too early."""
+def keep_the_owners_words(doc: dict) -> None:
+    """The owner's longer retention periods and the revocations outlive an install: without them content would end too early, and a revoked key
+    would count again when the register that is installed is an older one."""
     path = ETC / "zones.json"           # not `installed()`: this install may be the one for another commit
     if not os.path.lexists(path):
         return
     try:
-        days = json.loads(path.read_text(encoding="utf-8")).get("controller", {}).get("retention_days")
+        was = json.loads(path.read_text(encoding="utf-8"))
+        days, revoked = was.get("controller", {}).get("retention_days"), was.get("revocations")
     except (OSError, ValueError, AttributeError) as e:
-        raise Refused(f"{path} cannot be read ({type(e).__name__}), so the retention periods in it are not known: repair it or move it away") from None
+        raise Refused(f"{path} cannot be read ({type(e).__name__}), so the retention periods and the revocations in it are not known: repair it") from None
+    if revoked is not None:
+        doc["revocations"] = revoked
     if days is not None:
         doc["controller"]["retention_days"] = days
+
+
+def still_in_use(doc: dict) -> list[str]:
+    """The keys revoked here that the register in `doc` names as in use (asmh.security.zones.open_revocations, which the broker asks)."""
+    gone = doc.get("revocations", {}).get("keys", {})
+    return sorted({e["key_id"] for e in (*doc["broker"]["owners"], *doc["controller"]["reviewers"]) if e["key_id"] in gone and e["status"] == "ACTIVE"})
+
+
+def revoke(a: argparse.Namespace, do: Steps) -> None:
+    """CR-0098: the owner's word on this computer, in root's file, which the broker reads before every call and the controller at every use. It only takes away, so it needs no
+    register and no commit; nothing here takes it back."""
+    if do.dry:
+        print(f"[dry-run] write into {ETC / 'zones.json'} that {a.key_id or a.reservation} is revoked: {a.reason}")
+        return
+    path = ETC / "zones.json"                                        # not `installed()`: it must work whatever the checkout is at
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    qa = Path(doc["controller"].get("qa_signers") or os.devnull)
+    signers = json.loads(qa.read_text(encoding="utf-8"))["entries"] if qa.is_file() else []
+    known = {e["key_id"]: e["identity"] for e in (*signers, *doc["broker"]["owners"], *(doc["controller"].get("reviewers") or ()))}
+    if a.key_id and a.key_id not in known:
+        raise Refused(f"no key {a.key_id!r} is installed here, so nothing was revoked. The keys: {', '.join(f'{k} ({who})' for k, who in known.items())}")
+    if a.reservation and not RESERVATION.match(a.reservation):
+        raise Refused(f"{a.reservation!r} is no reservation, so nothing was revoked")
+    said = doc.setdefault("revocations", {"keys": {}, "reservations": {}})
+    what, name = ("keys", a.key_id) if a.key_id else ("reservations", a.reservation)
+    said[what].setdefault(name, {"at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "reason": a.reason})
+    do.write(path, json.dumps(doc, indent=1) + "\n")
+    print(f"REVOKED {name}{f' of {known[name]}' if a.key_id else ''}: from now on the broker sends no call under it. A call that was already sent still ends and counts.")
+    if a.key_id in {e["key_id"] for e in signers}:
+        print("The controller takes no signature of this QA key from now on. Next: have the key marked REVOKED in the register of QA signers of the "
+              "governance branch, then fetch, install and start (tools/setup_zones.md, \"Revoke\").")
+    if a.key_id in {e["key_id"] for e in (*doc["broker"]["owners"], *(doc["controller"].get("reviewers") or ()))}:
+        print("Next: have the key marked REVOKED in the reviewer register of the governance branch, then fetch, install and start "
+              "(tools/setup_zones.md, \"Revoke\"). Until then the broker sends no call for anybody.")
+    if a.reservation and a.reservation not in _reservations(Path(doc["broker"]["state"])):
+        print(f"NOTE: the broker's books do not know {a.reservation}: no trial has used it here. Look whether it is spelled right.")
+
+
+def _reservations(state: Path) -> set[str]:
+    try:
+        return set(json.loads((state / "spend.json").read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        return set()
 
 
 def make_seal_key(path: Path, state: Path, do: Steps) -> None:
@@ -551,6 +606,8 @@ def check(do: Steps) -> int:
     groups = child(["id", "-nG", CONTROLLER], capture_output=True, text=True).stdout.split()
     if groups != [CONTROLLER]:
         problems.append(f"{CONTROLLER} is in the groups {' '.join(groups)}: its own is enough")
+    problems += [f"the key {k} is revoked here and still in use in the installed reviewer register: the broker sends nothing (tools/setup_zones.md, \"Revoke\")"
+                 for k in still_in_use(doc)]
     for p in problems:
         print(f"PROBLEM {p}")
     ask = ["runuser", "-u", runner.pw_name, "--", "env", "-i", "-C", "/", "PATH=/usr/sbin:/usr/bin:/sbin:/bin", f"HOME={runner.pw_dir}",
@@ -602,11 +659,16 @@ def store_file(path: Path, content: bytes, owner: pwd.struct_passwd) -> None:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("install", "key", "wrapping-keys", "start", "stop", "check"):
+    for name in ("install", "key", "wrapping-keys", "start", "stop", "revoke", "check"):
         p = sub.add_parser(name)
         p.add_argument("--dry-run", action="store_true")
         if name == "wrapping-keys":
             p.add_argument("--config", help="the runner's data-protection file")
+        if name == "revoke":
+            what = p.add_mutually_exclusive_group(required=True)
+            what.add_argument("--key-id", help="the key as `install` shows it")
+            what.add_argument("--reservation", help="the base reservation of one trial")
+            p.add_argument("--reason", required=True)
         if name == "install":
             p.add_argument("--runner", required=True, help="the user the GitHub runner works as")
             p.add_argument("--total-usd", type=float, required=True, help="the most the broker ever spends since its first install, over all trials")
@@ -626,6 +688,8 @@ def main(argv: list[str] | None = None) -> int:
             set_key(do)
         elif a.cmd == "wrapping-keys":
             make_wrapping_keys(a, do)
+        elif a.cmd == "revoke":
+            revoke(a, do)
         elif a.cmd == "check":
             return check(do)
         elif a.cmd == "start":

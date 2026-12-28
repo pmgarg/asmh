@@ -243,6 +243,9 @@ def _not_admitted() -> dict[str, tuple[str, str]]:
 CLAIM_CONTROLS.update({k: v for k, v in _not_admitted().items() if k not in CLAIM_CONTROLS})
 
 GRANTED_USES: dict[str, tuple[str, str]] = {
+    "asmh/sched/paper_plane.py::denied_on": (
+        "NON_AUTHORITY", "phase 5 S5.2.4 (FR-RS-12): finds a person's DENIED of exactly this content that no later GRANTED of the same binds replaced, "
+        "so that the work stops; what a yes allows is read by granted_on"),
     "asmh/discovery/report.py::effective": (
         "AUTHORITY", "phase 3 S3.2.1 (FR-RQ-05): discovery outputs take effect only on a GRANTED, unexpired DISCOVERY approval of "
         "the same project, decided by a human, whose binds_digest equals this exact report's digest"),
