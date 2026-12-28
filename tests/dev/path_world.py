@@ -302,7 +302,8 @@ class PathWorld:
 
     def trusted(self) -> None:
         """The owner's signed statement of who builds the project's releases, from where and how, as a file in the owner's inbox."""
-        intake = W.git(self.p.product_repo, "rev-list", "--max-parents=0", "main")
+        # the head of main when the project was taken in: what people committed before that has no provenance
+        intake = getattr(self.host, "intake", "") or W.git(self.p.product_repo, "rev-list", "--max-parents=0", "main")
         trust = {"format": "asmh-project-trust/1", "project_id": self.pid, "version": 1, "trust_policy_digest": record_digest(W.TRUST),
                  "source_repository": W.SOURCE_URI, "release_branch": "main", "source_baseline": intake,
                  "workflow": {"path": "asmh/release/workflows/product-build-v1.json", "digest": workflow()[1]},

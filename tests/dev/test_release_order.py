@@ -5,12 +5,15 @@ The decisions are the real ones of `asmh.sched.release_tree` and `release_machin
 """
 from __future__ import annotations
 
+from contextlib import nullcontext
 from types import SimpleNamespace
 
 import pytest
 
 from asmh.release.api import MANIFEST, PRODUCTION
+from asmh.sched import release_path
 from asmh.sched.release_machine import ReleaseMachine
+from asmh.sched.release_path import ReleasePath
 from asmh.sched.release_tree import ReleaseTree, order_problem, serving_release
 
 P = "PRJ-1"
@@ -67,6 +70,24 @@ def test_the_newest_composition_becomes_a_candidate():
 def test_two_releases_composed_at_once_never_both_become_candidates(other):
     """RV30-REL-b: composed in the same tick they hold the same number; the second is composed again."""
     assert "compose it again" in order_problem(View(A=rel("CANDIDATE", other), B=rel("DRAFT", 2)), P, "B")
+
+
+@pytest.mark.parametrize("raced, again", [(rel("DRAFT", 2, source_commit="new"), True), (rel("CANDIDATE", 3, source_commit="new"), False),
+                                          (rel("DRAFT", 3, source_commit="new"), False)], ids=["lost its number", "a candidate", "about to become one"])
+def test_a_change_whose_release_lost_its_number_is_composed_again(monkeypatch, raced, again):
+    """RV30-REL-b: the release of an older tree took the number first, so the one of the newer tree stays a draft for good. Its change still ships."""
+    v = View(A=rel("CANDIDATE", 2, source_commit="old"), B=raced)
+    v.rows["PRJ"] = rel("RELEASE", None)
+    look = v.projection
+    monkeypatch.setattr(v, "projection", lambda kind, rid: look("release", "PRJ") if kind == "project" else look(kind, rid))
+    monkeypatch.setattr(v, "projections", lambda _kind: [look("release", r) for r in ("A", "B")])
+    monkeypatch.setattr(release_path, "ReadView", lambda _u: v)
+    path, made = object.__new__(ReleasePath), []
+    path.project_id = P
+    path.cp = SimpleNamespace(store=SimpleNamespace(read=nullcontext),
+                              release_machine=SimpleNamespace(tree=SimpleNamespace(compose=lambda _p: SimpleNamespace(source_commit="new", sequence=3))))
+    path.pipeline = SimpleNamespace(create=lambda c, name: made.append(c.sequence) or "C")
+    assert path._compose([]) == ("C" if again else None) and made == ([3] if again else [])
 
 
 @pytest.mark.parametrize("mine", [None, 0, "2", True], ids=str)

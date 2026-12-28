@@ -19,7 +19,7 @@ from asmh.release.api import (CONTROLLER, DatasetBook, DeploymentVerifier, Drill
                               ReleasePipeline, StagingChecks, StagingController, deciding, deployed_to_staging, gate_suites, level5_records, level5_suites, release_adapters,
                               release_guards, staging_environment)
 from asmh.sched.release_gates import ReleaseGates
-from asmh.sched.release_tree import releases, sequence_of, serving_release
+from asmh.sched.release_tree import order_problem, releases, sequence_of, serving_release
 from asmh.verify.api import product_guards
 
 DEPLOYS = ("DEPLOY_STAGING", "DEPLOY_CANARY", "DEPLOY_FULL", "ROLLBACK")
@@ -206,7 +206,9 @@ class ReleasePath:
             view = ReadView(u)
             state = view.projection("project", self.project_id).state
             newest = self.newest(view)
-            tried = {r.data.get("source_commit") for r in releases(view, self.project_id)}
+            # one that lost its number to another composed at the same time never leaves DRAFT: its commit is composed again (REL-b)
+            tried = {r.data.get("source_commit") for r in releases(view, self.project_id)
+                     if r.state != "DRAFT" or order_problem(view, self.project_id, r.entity_id) is None}
         if state not in ("RELEASE", "OPERATIONS"):
             return None
         try:
@@ -221,7 +223,7 @@ class ReleasePath:
         return rid
 
     def newest(self, view: Any) -> Any:
-        return max(releases(view, self.project_id), key=lambda r: sequence_of(view, r.entity_id) or 0, default=None)
+        return max(releases(view, self.project_id), key=lambda r: (sequence_of(view, r.entity_id) or 0, r.state != "DRAFT"), default=None)
 
     def _project(self) -> list[str]:
         """P12 (not again for a tree whose release already ended badly), P13, P14: about the newest release, never an old one."""
