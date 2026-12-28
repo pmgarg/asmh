@@ -20,6 +20,7 @@ from asmh.release.deploy_verifier import CHECKS, REPORT_AGE, level5_records
 from asmh.release.deployments import record_deployments
 from asmh.release.guards import confirmed_intent, intents_of
 from asmh.release.model import CONTROLLER, MANIFEST, PRODUCTION, STAGING, Composition, manifest_digest, manifest_of, manifest_record
+from asmh.release.people import makers
 
 RESCAN_AFTER = REPORT_AGE / 2
 STAGING_TRIES = 3                              # of a check that could not be established, before a person is waited for
@@ -38,14 +39,17 @@ TIME = ("intent_confirmed", "health_ok")
 class ReleasePipeline:
     """`build`: asmh.release.build.BuildService. `runtime_manifest(composition)`: (version, content) of the registered manifest of its source.
     `verifier`, `watch`, `staging`: DeploymentVerifier, HealthWatch, StagingChecks. `validate_staging(release id)`: has the STAGING product
-    validation session run on the release file. `evaluate_gates(release id)`: evaluates and records the gates now. `evidence`, `current`: as in
+    validation session run on the release file. `evaluate_gates(release id)`: evaluates and records the gates now, after `gate_evidence` (asmh.release.gate_evidence.
+    ReleaseGateEvidence) had the items judged that the release itself decides. `evidence`, `current`: as in
     `release_guards`."""
 
     def __init__(self, engine: Any, *, build: Any, runtime_manifest: Callable[[Composition], tuple[int, Mapping[str, Any]]], verifier: Any,
                  watch: health.HealthWatch, staging: Any, validate_staging: Callable[[str], None], evidence: Callable[[str], Any],
                  current: Callable[[Any, str], Any], evaluate_gates: Callable[[str], None] = lambda rid: None,
+                 gate_evidence: Any = None,
                  clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc)):
         self.engine, self.build, self.runtime_manifest, self.verifier, self.watch, self.staging = engine, build, runtime_manifest, verifier, watch, staging
+        self.gate_evidence = gate_evidence
         self.validate_staging, self.evidence, self.current, self.evaluate_gates, self.clock = validate_staging, evidence, current, evaluate_gates, clock
         self._why: dict[str, str] = {}
 
@@ -93,6 +97,11 @@ class ReleasePipeline:
         if p.state in VERIFIED:
             self._fresh_report(release_id)
         if p.state in ("PRE_STAGING_CHECKS", "STAGING_VERIFIED"):
+            if self.gate_evidence is not None:
+                self.gate_evidence.supply_chain(release_id)
+                self.gate_evidence.security(release_id)
+                if p.state == "STAGING_VERIFIED":
+                    self.gate_evidence.staging(release_id)
             self.evaluate_gates(release_id)
         if p.state == "STAGING_VERIFYING" and (failed := self._staged(release_id)):
             return self._back(release_id, "staging.checks_failed", failed)
@@ -234,7 +243,10 @@ class ReleasePipeline:
 
     def _fire(self, release_id: str, tid: str, *, trigger: str | None = None, reason: str | None = None, actor: Mapping[str, str] = CONTROLLER) -> str:
         p = self._release(release_id)
-        payload = {k: v for k, v in (("trigger", trigger), ("reason", reason and reason[:900])) if v}
+        payload: dict[str, Any] = {k: v for k, v in (("trigger", trigger), ("reason", reason and reason[:900])) if v}
+        if tid == "L08":                                       # it asks for the RELEASE approval: whom FR-POL-06 keeps from giving it
+            with self.engine.store.read() as u:
+                payload["approval"] = makers(view := ReadView(u), manifest_record(view, release_id))
         return self.engine.transition(Command("release", release_id, tid, p.version, actor, f"{tid}:{release_id}:{p.version}", p.data["project_id"],
                                               payload=payload)).state
 

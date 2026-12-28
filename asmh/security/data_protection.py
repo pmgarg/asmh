@@ -123,7 +123,7 @@ _EVIDENCE_AUDIT += ("reopen_limits",)
 _EVIDENCE_AUDIT += ("deployment", "release_manifest", "release_vulnerability_report", "release_health", "release_rollback_request",
                     "incident", "incident_evidence", "production_health", "error_budget_risk", "maintenance_item", "vulnerability_scan",
                     "vulnerability_notice", "expiry_date", "project_retirement")
-_SPEC += ("operations_declaration",)
+_SPEC += ("operations_declaration", "product_dataset")
 # phase 5 (S5.2.3, S5.2.4, S5.3.4, S5.4.2): what a paper reproduction has to show, and what its builds and replays showed
 _SPEC += ("paper_contract", "scientific_rubric")
 _EVIDENCE_AUDIT += ("paper_build", "scientific_replay")
