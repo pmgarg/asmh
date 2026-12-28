@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 import math
 from datetime import datetime, timedelta
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any, Callable, Collection, Mapping, Sequence
 
 from asmh.core.api import NotFound, ValidationError, record_digest, thaw
 from asmh.ops.incidents import INCIDENT, MONITORING_ALERT
@@ -48,6 +48,41 @@ def _entry(e: Any) -> dict[str, Any] | None:
         return None
     steps = [bounded(x, 300) if isinstance(x, str) else "" for x in e["steps"]]
     return {"seen_by": bounded(e["seen_by"], 300), "steps": steps} if bounded(e["seen_by"]) and 0 < len(steps) <= MAX_STEPS and all(steps) else None
+
+
+def critical_dependencies(runtime: Mapping[str, Any], text: Mapping[str, Any]) -> list[str]:
+    """The dependencies of this runtime manifest that the declaration calls critical, by name."""
+    return [n for n in sorted({str(x["name"]) for x in runtime.get("dependencies") or ()}) if text["dependencies"].get(n, {}).get("critical")]
+
+
+def watch_answer(runtime: Mapping[str, Any], text: Mapping[str, Any], without: Mapping[str, tuple[str | None, str | None]],
+                 alerted: Collection[str]) -> tuple[str | None, str, dict[str, Any]]:
+    """The decision of the gate item OPS-3 (`Resilience.watched` says what it asks), from what its caller read and trusts: (PASS, FAIL or None
+    when nobody can say yet, why, facts). ``runtime``: the runtime manifest of the release; ``text``: the declaration as `checked_declaration`
+    returned it; ``without``: per critical dependency what a passing drill saw the product do without it (REFUSES, DEAD, WORKS), or None and why
+    there is no such drill; ``alerted``: the names about which an alert arrived once."""
+    service, deps = text["services"][0]["name"], sorted({str(x["name"]) for x in runtime.get("dependencies") or ()})
+    lacks, unknown = [], []
+    if not runtime.get("readiness") and not runtime.get("monitoring"):
+        lacks.append("the runtime manifest names nothing that production could be asked (readiness, monitoring)")
+    lacks += [f"the declaration says nothing about {n}" for n in deps if n not in text["dependencies"]]
+    critical = critical_dependencies(runtime, text)
+    lacks += [f"the runbook has no entry for {n}" for n in (service, *critical) if _entry((text.get("runbook") or {}).get(n)) is None]
+    shown = {service: "health question"}
+    for n in critical:
+        did, why = without.get(n, (None, "no drill of it was given"))
+        if why or did is None:
+            unknown.append(f"failure of {n} injected: {why or 'the drill does not say what the product did'}")
+        elif did in ("REFUSES", "DEAD"):
+            shown[n] = "health question"
+        elif n in alerted:
+            shown[n] = "alert"
+        else:
+            lacks.append(f"the product goes on without {n}, so the health question does not show its failure, and no alert about it ever arrived")
+    facts = {"components": [service, *critical], "seen_by": shown}
+    if lacks or unknown:
+        return "FAIL" if lacks else None, "; ".join([*lacks, *unknown]), facts
+    return "PASS", f"{', '.join(facts['components'])}: watched, and in the runbook of the declaration", facts
 
 
 def checked_declaration(d: Mapping[str, Any]) -> dict[str, Any]:
@@ -271,29 +306,13 @@ class Resilience:
         runtime, d = thaw(found["record"]["manifest"]), self.in_force(view, project_id)
         if d is None:
             return None, "the owner has approved no operations declaration, so there is no runbook", {}
-        t = d["text"]
-        service, deps = t["services"][0]["name"], sorted({str(x["name"]) for x in runtime.get("dependencies") or ()})
-        lacks, unknown = [], []
-        if not runtime.get("readiness") and not runtime.get("monitoring"):
-            lacks.append("the runtime manifest names nothing that production could be asked (readiness, monitoring)")
-        lacks += [f"the declaration says nothing about {n}" for n in deps if n not in t["dependencies"]]
-        critical = [n for n in deps if t["dependencies"].get(n, {}).get("critical")]
-        lacks += [f"the runbook has no entry for {n}" for n in (service, *critical) if _entry((t.get("runbook") or {}).get(n)) is None]
-        shown = {service: "health question"}
-        for n in critical:
-            arts, ob = self._digests(view, release_id), fault_obligation(n)
-            if why := self.drill_problem(view, project_id, ob, now, {}, artifacts=arts):
-                unknown.append(f"failure of {n} injected: {why}")
-            elif json.loads(self._records(view, project_id, ob, arts)[-1]["result"]["details"]).get("without") in ("REFUSES", "DEAD"):
-                shown[n] = "health question"
-            elif record(INCIDENT, lambda i, n=n: i["project_id"] == project_id and i["kind"] == MONITORING_ALERT and i.get("service") == n):
-                shown[n] = "alert"
-            else:
-                lacks.append(f"the product goes on without {n}, so the health question does not show its failure, and no alert about it ever arrived")
-        facts = {"runtime_manifest": used, "components": [service, *critical], "seen_by": shown}
-        if lacks or unknown:
-            return "FAIL" if lacks else None, "; ".join([*lacks, *unknown]), facts
-        return "PASS", f"{', '.join(facts['components'])}: watched, and in the runbook of the declaration {d['digest']}", facts
+        arts, without = self._digests(view, release_id), {}
+        for n in critical_dependencies(runtime, d["text"]):
+            why = self.drill_problem(view, project_id, fault_obligation(n), now, {}, artifacts=arts)
+            without[n] = (None, why) if why else (json.loads(self._records(view, project_id, fault_obligation(n), arts)[-1]["result"]["details"]).get("without"), None)
+        alerted = {n for n in without if record(INCIDENT, lambda i, n=n: i["project_id"] == project_id and i["kind"] == MONITORING_ALERT and i.get("service") == n)}
+        outcome, why, facts = watch_answer(runtime, d["text"], without, alerted)
+        return outcome, f"{why} {d['digest']}" if outcome == "PASS" else why, {"runtime_manifest": used, **facts}
 
     # ----------------------------------------------------------------------------------------------------- the release decision
     def refusals(self, view: Any, project_id: str, release_id: str, now: datetime) -> list[str]:
