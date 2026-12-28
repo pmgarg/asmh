@@ -45,7 +45,7 @@ CLAIM = ({"text": "add handles negatives", "criterion": C3},)
 
 
 @needs_grader
-def test_a_sibling_criterion_with_a_test_of_its_obligation_passes_and_its_claim_is_supported(tmp_path):
+def test_a_sibling_criterion_passes_with_its_obligation_and_its_claim_is_supported(tmp_path):
     run = _run(tmp_path, claims=CLAIM)
     (r,) = _l2(run, C3)
     assert (r.outcome, r.obligation_id) == ("PASS", "TO-ADD") and "#" not in r.check, r
@@ -74,7 +74,7 @@ def test_a_sibling_criterion_fails_with_its_obligation_and_its_claim_is_a_gap(tm
 
 
 @needs_grader
-def test_the_whole_obligation_is_run_for_a_sibling_even_when_its_first_criterion_is_not_in_the_plan(tmp_path):
+def test_the_obligation_is_run_for_a_sibling_even_when_its_own_criterion_is_not_in_the_plan(tmp_path):
     run = _run(tmp_path, criteria=(C3,), claims=CLAIM)
     assert [r.outcome for r in _l2(run, C3)] == ["PASS"] and run.gaps == ()
     assert {r.criterion for r in run.results if r.obligation_id == "TO-ADD"} == {C1, C3}
