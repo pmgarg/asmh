@@ -75,6 +75,7 @@ CLOCKS: dict[str, dict[str, int]] = {
         "asmh/release/build_service.py:_now": 1,
         # the probes of a sandbox hold a real run's endpoints to real time
         "tools/role_sandbox.py:ProbeProxy.__init__": 1, "tools/role_sandbox.py:ProbeProxy._alt_tokens": 2, "tools/role_sandbox.py:RunApiProbe.__init__": 1,
+        "tools/repository_host_check.py:Check.__init__": 3,
         "tools/role_sandbox.py:_probe_run_endpoints": 1, "tools/role_sandbox.py:_throwaway_tls": 1,
     },
     HOST: {
