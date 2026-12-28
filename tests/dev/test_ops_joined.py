@@ -90,8 +90,8 @@ class Joined(Run):
 
     def gates_written(self, rid):
         """STAND-IN for asmh.sched.release_gates, which writes what the gates said on the release; here with the signed evidence of `Run._gates`."""
-        rel = self.read(lambda v: v.projection("release", rid))
-        self.engine.record_data("release", rid, {"gates": [{**thaw(g), "state": "PASS", "evidence_ids": [self.gate_evidence[rid, g["gate"]]]}
+        rel, said = self.read(lambda v: (v.projection("release", rid), self._gates(v, rid)))
+        self.engine.record_data("release", rid, {"gates": [{**thaw(g), "state": said[g["gate"]].state, "evidence_ids": list(said[g["gate"]].evidence_ids)}
                                                            for g in rel.data["gates"]]}, expected_version=rel.version, project_id=W.PROJECT,
                                 actor=CONTROLLER, note="gates evaluated")
 
