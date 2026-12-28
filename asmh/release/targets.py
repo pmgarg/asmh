@@ -31,7 +31,7 @@ from asmh.release import bundle, router
 from asmh.release import stored_data
 from asmh.release.model import ENVIRONMENTS, PRODUCTION, STAGE_OF_INTENT, manifest_record
 from asmh.verify.api import (DEPS_DIR, HARDENING, INSTALL_ROOT, PRODUCT_DEPS_ROOT, PRODUCT_USER, RUNNER_IMAGE, InstalledDependencies,
-                             with_dependencies)
+                             owner_labels, with_dependencies)
 
 LABEL = "asmh.target"
 FULL_STAGES = (25, 100)                        # LLD C15 step 7; the canary before them has CANARY_PERCENT
@@ -70,11 +70,14 @@ LISTINGS = {"container": ("ps", "-a", "--format", "{{.Names}}"), "network": ("ne
 
 class ContainerTarget:
     """`file(digest)`: the bytes of a release file from the plane's store. `ports`: {environment: the port on 127.0.0.1 its door has}; none
-    given: a free one, kept as long as the door exists."""
+    given: a free one, kept as long as the door exists. `passing`: the place of one check, which ends with its process; what a killed process
+    left of it is then removed by the next product session on this machine (asmh.verify.leftovers), never what serves customers."""
 
-    def __init__(self, root: Path, project_id: str, *, file: Callable[[str], bytes], image: str = RUNNER_IMAGE, ports: Mapping[str, int] | None = None):
+    def __init__(self, root: Path, project_id: str, *, file: Callable[[str], bytes], image: str = RUNNER_IMAGE, ports: Mapping[str, int] | None = None,
+                 passing: bool = False):
         self.root, self.project_id, self.file, self.image, self.ports = Path(root), project_id, file, image, dict(ports or {})
         self.root.mkdir(parents=True, exist_ok=True)
+        self._owner = tuple(owner_labels()) if passing else ()
         self.id = hashlib.sha256(f"{self.root.resolve()}\0{project_id}".encode()).hexdigest()[:12]
 
     # -------------------------------------------------------------------------------------------------- what changes it
@@ -461,7 +464,7 @@ class ContainerTarget:
         return f"asmh-{self.id}-{environment.lower()}"
 
     def _labels(self, environment: str) -> tuple[str, ...]:
-        return ("--label", f"{LABEL}={self.id}", "--label", f"asmh.project={self.project_id}", "--label", f"asmh.environment={environment}")
+        return ("--label", f"{LABEL}={self.id}", "--label", f"asmh.project={self.project_id}", "--label", f"asmh.environment={environment}", *self._owner)
 
     def _tree(self, digest: str) -> Path:
         return self.root / "releases" / digest.removeprefix("sha256:") / "tree"

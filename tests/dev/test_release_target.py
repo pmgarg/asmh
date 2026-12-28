@@ -116,3 +116,48 @@ def test_a_crashed_product_comes_back_and_stored_data_outlives_a_release(target,
     assert json.loads(target.ask("STAGING", "rel_2", [{"path": "/count"}])["answers"][0]["text"]) == {"version": "2", "text": 3}
     with pytest.raises(ValidationError, match="production"):
         target.crash("PRODUCTION", "rel_2")
+
+
+HELD = '''
+import pathlib, sys, time
+from asmh.release.model import STAGING
+from asmh.release.targets import ContainerTarget
+for passing in (True, False):
+    t = ContainerTarget(pathlib.Path(sys.argv[1]) / str(passing), sys.argv[2], file=lambda d: b"", passing=passing)
+    with t._held(STAGING) as state:
+        t._door_up(STAGING)
+    t._volume(STAGING)
+print("up", flush=True)
+time.sleep(600)
+'''
+
+
+@W.needs_grader
+def test_the_place_of_a_check_ends_with_its_process_and_the_one_of_customers_does_not(tmp_path):
+    """FR-RL-06, FR-OP-06: a drill, a rehearsal or an attack whose process is killed leaves containers that say whose they were; the next
+    product session on the machine removes them. What serves customers has no such owner."""
+    import subprocess
+    import sys
+
+    from asmh.verify import leftovers
+
+    def docker(*a):
+        return subprocess.run(["docker", *a], capture_output=True, timeout=60)
+
+    def there(passing):
+        target = ContainerTarget(tmp_path / str(passing), project, file=lambda d: b"")
+        return sum(len(docker(*k, "--filter", f"label=asmh.target={target.id}").stdout.split()) for k in (("ps", "-aq"), ("network", "ls", "-q"), ("volume", "ls", "-q")))
+    project = W.PROJECT[:-5] + "KILLD"
+    p = subprocess.Popen([sys.executable, "-c", HELD, str(tmp_path), project], stdout=subprocess.PIPE, text=True)
+    try:
+        assert p.stdout.readline() == "up\n"
+        was = there(False)
+        leftovers.sweep(docker)
+        assert there(True) == was == 3                                          # their owner still runs
+        p.kill(), p.wait()
+        leftovers.sweep(docker)
+        assert (there(True), there(False)) == (0, was)
+    finally:
+        p.kill(), p.wait()
+        for passing in (True, False):
+            ContainerTarget(tmp_path / str(passing), project, file=lambda d: b"").remove()
