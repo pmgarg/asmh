@@ -949,7 +949,29 @@ def _probe_cxx_profile_check():
     return [n for n, kw in cases.items() if outcome(**kw) == "PASS"]
 
 
+def _probe_validate_before_freeze():
+    """Phase 5 S5.3.4: a paper contract that is empty, has no requirement review, or whose only unit is descoped without an
+    approval never freezes; each broken rule is named."""
+    from asmh.verify.scientific.rules import validate_before_freeze
+    review = {"requirement_review": True, "unit_checks": []}
+    cases = {
+        "empty contract": ({}, "NO_ACTIVE_UNITS"),
+        "no requirement review": ({"units": [{"unit_id": "u1"}]}, "REQUIREMENT_REVIEW_DISABLED"),
+        "only a descoped unit": ({"units": [{"unit_id": "u1", "status": "DESCOPED"}], "validation_plan": review},
+                                 "DESCOPE_WITHOUT_APPROVAL"),
+        "a check of an unknown unit": ({"units": [], "validation_plan": {**review, "unit_checks": [{"unit_id": "ghost"}]}},
+                                       "PLAN_CHECK_UNKNOWN_UNIT"),
+    }
+    out = []
+    for name, (contract, rule) in cases.items():
+        got = validate_before_freeze(contract)
+        if got["status"] != "FAIL" or rule not in {v["rule"] for v in got["violations"]}:
+            out.append((name, got))
+    return out
+
+
 PROBES = {
+    "verify.scientific.rules:validate_before_freeze": _probe_validate_before_freeze,
     "verify.cxx_profile:run_check": _probe_cxx_profile_check,
     "verify.performance_calibration:PerformanceCalibrations.judge": _probe_performance_calibration,
     "verify.http_timing:HttpTimingCalibrations.judge_answers": _probe_http_timing,

@@ -243,6 +243,12 @@ def _not_admitted() -> dict[str, tuple[str, str]]:
 CLAIM_CONTROLS.update({k: v for k, v in _not_admitted().items() if k not in CLAIM_CONTROLS})
 
 GRANTED_USES: dict[str, tuple[str, str]] = {
+    "asmh/discovery/report.py::effective": (
+        "AUTHORITY", "phase 3 S3.2.1 (FR-RQ-05): discovery outputs take effect only on a GRANTED, unexpired DISCOVERY approval of "
+        "the same project, decided by a human, whose binds_digest equals this exact report's digest"),
+    "asmh/discovery/validation_plan.py::promotion_refusal": (
+        "AUTHORITY", "phase 3 S3.3.2 (FR-RQ-14): every acceptance role needs a GRANTED, unexpired acceptance approval of the same "
+        "project, decided by a human with that role, whose binds_digest equals this exact increment's digest"),
     "asmh/evals/approval_review.py::settle": (
         "AUTHORITY", "phase 2 trial runner: fires T17 as the owner whose signed decision granted the task's ESCALATION; T17's "
         "own guard approval_current(ESCALATION) compares the grant's binds digest with the task's current binds"),

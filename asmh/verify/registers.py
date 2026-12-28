@@ -114,6 +114,7 @@ THRESHOLD_SITES = {
 
 # ------------------------------------------------------------------------------------------------ type 7: fail-open comparators
 COMPARATORS = {
+    "verify.scientific.rules:validate_before_freeze": "PASS",
     "verify.oracles:evaluate": "PASS",
     "verify.oracles:judged_verdict": "PASS",
     "verify.oracles:execution_score": "1.0",

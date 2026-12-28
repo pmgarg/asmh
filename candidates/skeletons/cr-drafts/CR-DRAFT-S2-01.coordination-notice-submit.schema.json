@@ -1,0 +1,116 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "https://schemas.asmh.local/v1/proposals/coordination-notice-submit.cr-draft-s2-01.schema.json",
+ "title": "Proposal body: coordination_notice.submit (CR draft S2-01)",
+ "description": "A worker submits a coordination notice. The control plane assigns notice_id, status OPEN, acks and routing; from_task is the submitting run's task, never taken from the body.",
+ "type": "object",
+ "additionalProperties": false,
+ "required": [
+  "kind",
+  "subject",
+  "body",
+  "needs_ack_from"
+ ],
+ "properties": {
+  "kind": {
+   "type": "string",
+   "enum": [
+    "BLOCKER",
+    "INTERFACE_CHANGE_REQUEST",
+    "DEPENDENCY_READY",
+    "CLARIFICATION",
+    "CANCELLATION",
+    "HANDOFF"
+   ]
+  },
+  "subject": {
+   "type": "object",
+   "additionalProperties": false,
+   "properties": {
+    "type": {
+     "type": "string",
+     "enum": [
+      "INTERFACE",
+      "TASK"
+     ]
+    },
+    "interface_id": {
+     "type": "string",
+     "minLength": 1
+    },
+    "interface_version": {
+     "type": "integer",
+     "minimum": 1
+    },
+    "task_id": {
+     "$ref": "../common.schema.json#/$defs/id"
+    }
+   },
+   "required": [
+    "type"
+   ],
+   "allOf": [
+    {
+     "if": {
+      "properties": {
+       "type": {
+        "const": "INTERFACE"
+       }
+      }
+     },
+     "then": {
+      "required": [
+       "interface_id",
+       "interface_version"
+      ],
+      "not": {
+       "required": [
+        "task_id"
+       ]
+      }
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "type": {
+        "const": "TASK"
+       }
+      }
+     },
+     "then": {
+      "required": [
+       "task_id"
+      ],
+      "not": {
+       "anyOf": [
+        {
+         "required": [
+          "interface_id"
+         ]
+        },
+        {
+         "required": [
+          "interface_version"
+         ]
+        }
+       ]
+      }
+     }
+    }
+   ]
+  },
+  "body": {
+   "type": "string",
+   "minLength": 1,
+   "maxLength": 4000
+  },
+  "needs_ack_from": {
+   "type": "array",
+   "items": {
+    "$ref": "../common.schema.json#/$defs/id"
+   },
+   "uniqueItems": true
+  }
+ }
+}
