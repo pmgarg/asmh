@@ -116,7 +116,7 @@ _EVIDENCE_AUDIT += ("constraint_evaluation", "constraint_check_request", "impact
                     "performance_calibration", "performance_measurement", "http_timing_calibration")     # decision 9: the bound and the candidate it was used for
 _SPEC += ("spike_report", "research_report", "research_evidence", "research_source")
 _EVIDENCE_AUDIT += ("signed_approval",)            # what a person signed about a constraint: shown to the verification controller's service
-_EVIDENCE_AUDIT += ("signed_design_review",)       # a person's signed approval of one design (CR-0077): the same
+_EVIDENCE_AUDIT += ("signed_design_review",)       # a person's signed approval of a design, with its packet (CR-0077)
 # V-TA-02 (CR-0081): a further run that waited for an open approval request (asmh.policy.approvals.wait_for)
 _EVIDENCE_AUDIT += ("approval_waiter",)
 # V-VB-03: the limits an owner stated for a failed task before granting its escalation (asmh.sched.lapsed)
