@@ -411,8 +411,15 @@ def test_the_task_of_a_maintenance_item_plans_its_repairs_and_nothing_else(phase
 
 
 def test_a_step_of_a_retirement_plans_nothing(phase6_data):
+    """AT-FR-OP-05: no run is leased for it, and a run that had one all the same could add nothing."""
     step = {"id": ITEM["maintenance_item"], "kind": "RETIREMENT_STEP", "source": "project:p"}
-    w6 = IncidentWorld(InMemoryStateStore(), basis=ITEM, maintenance_item=step)
+    w6 = IncidentWorld(InMemoryStateStore(), basis=ITEM)
+    own = w6.new("task", "PENDING", kind="OPERATIONS", role="planner", workspace="ro", depends_on=[], authorization_basis=ITEM,
+                 requirement_refs=[{"id": w6.req, "version": 2}], maintenance_item=step)
+    w6.sched.tick()
+    assert w6.state(own) != "LEASED" and not w6.proj("task", own).data.get("lease_token")
+    w6.eng.record_data("task", w6.planner, {"maintenance_item": step}, expected_version=w6.proj("task", w6.planner).version, project_id=w6.prj,
+                       actor={"id": "asmh-control-plane", "kind": "service"}, note="test: the leased task is a step of the retirement")
     with pytest.raises(PolicyDenied, match="only the OPERATIONS task of an incident or of a maintenance item"):
         w6.submit([w6.repair()])
 
