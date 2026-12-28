@@ -29,7 +29,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import AsmhError, Outage, ValidationError, record_digest
+from asmh.core.api import AsmhError, NotFound, Outage, PolicyDenied, ValidationError, record_digest
 from asmh.core.api import bounded
 from asmh.security.api import folder_tree
 from asmh.verify import allowed_skips as SK
@@ -213,13 +213,18 @@ class NativeSession:
             return "UNVERIFIABLE", "NOT_RUN", f"{REPORT} holds no test: nothing ran", facts
         allowed = {e["body"]["test"]: e for e in self.native.get("allowed_skips") or ()}
         names, out, lapsed = [], [], {}
-        now = SK.basis(self.tool.mandatory(self.native.get("mandatory")), self.tool.protected_tests()) if by["SKIPPED"] else None
+        now, unknown = None, None
+        if by["SKIPPED"]:
+            try:
+                now = SK.basis(self.tool.mandatory(self.native.get("mandatory")), self.tool.protected_tests())
+            except (NotFound, PolicyDenied, ValidationError) as e:          # no authenticated current records: nothing says what an allowance would rest on
+                unknown = f"the approved mandatory requirements in force are not established: {e}"[:400]
         if allowed:                                          # CR-0080
             names, trust = [f"{c[0]}::{c[1]}" for c in cases], self.tool.skip_trust()
             scope = SK.scope_run(self.native["build_command"], self.native)
             skips = {n for n, c in zip(names, cases) if c[2] == "SKIPPED"}
             for t, e in sorted(allowed.items()):
-                why = None if t not in skips else f"the report names it {n} times, and an allowance is for one test" if (n := names.count(t)) > 1 else \
+                why = None if t not in skips else f"the report names it {n} times, and an allowance is for one test" if (n := names.count(t)) > 1 else unknown or \
                     SK.refusal(e, trust=trust, scope=scope, files=self.fc.files, root=Path(self.fc.root), now=now)
                 if why is not None:
                     lapsed[t] = why
@@ -231,8 +236,9 @@ class NativeSession:
         if lapsed:
             facts["allowance_refused"] = lapsed
         if facts["skipped"]:
-            facts["allowance_for"] = now                     # what a person who allows a skip has to read and sign for (reviewer_cli allow-skip --basis)
-            note = "".join(f"; the signed allowance for {t} does not count: {why}" for t, why in lapsed.items())
+            if now is not None:
+                facts["allowance_for"] = now                 # what a person who allows a skip has to read and sign for (reviewer_cli allow-skip --basis)
+            note = "".join(f"; the signed allowance for {t} does not count: {why}" for t, why in lapsed.items()) or (f"; {unknown}" if unknown else "")
             return "UNVERIFIABLE", "NOT_RUN", (skipped_reason(facts["skipped"], len(cases)) + note)[:900], facts
         if gone := sorted(t for t in allowed if t not in names):
             return "UNVERIFIABLE", "NOT_RUN", f"allowed_skips names tests the suite does not have: {gone[:10]}"[:500], facts

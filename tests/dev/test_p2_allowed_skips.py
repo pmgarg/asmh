@@ -80,7 +80,8 @@ def suite(tmp_path, people, cases, *skips, trust=True, mandatory=None, tests=(),
     rep = tmp_path / "junit.xml"
     s = NativeSession.__new__(NativeSession)
     s.native, s.timeout_s, s._check = {**native_plan(product(*skips), 2, says(mandatory)), **(handed or {})}, 9, lambda: None
-    s.fc, s.tool = SimpleNamespace(root=tmp_path, files=files), SimpleNamespace(skip_trust=lambda: people.trust if trust else None, protected_tests=lambda: tests, mandatory=lambda planned: planned if signed is None else says(signed))
+    s.fc, s.tool = SimpleNamespace(root=tmp_path, files=files), SimpleNamespace(skip_trust=lambda: people.trust if trust else None, protected_tests=lambda: tests,
+                                                                                     mandatory=signed if callable(signed) else lambda planned: planned if signed is None else says(signed))
 
     def run(_cmd, **_k):
         rep.write_text("<testsuite>" + "".join(CASE.format(*c) for c in cases) + "</testsuite>")
@@ -162,6 +163,12 @@ def test_an_allowance_ends_when_the_mandatory_requirements_or_the_tests_that_tra
     skip = allow(people, **{**bound, "mandatory": {}})                                  # what the plan hands over leaves REQ-3 out: the signed records decide
     got, _cls, why, facts = suite(tmp_path, people, [RAN, GPU], skip, **{**bound, "mandatory": {}}, signed=ON_GPU)
     assert got == "UNVERIFIABLE" and "have changed since it was signed" in why and set(facts["allowance_for"]["requirements"]) == {"REQ-3"}
+
+    def nothing_signed(_planned):
+        raise PolicyDenied("no signed requirement review is registered")
+    for skips in ([skip], []):
+        got, _cls, why, facts = suite(tmp_path, people, [RAN, GPU], *skips, **bound, signed=nothing_signed)
+        assert got == "UNVERIFIABLE" and "are not established: no signed requirement review" in why and not {"excluded", "allowance_for"} & set(facts), why
     with pytest.raises(PolicyDenied, match="REQ-5 names the test"):
         allow(people, mandatory={"REQ-5": "Shown by gpu::render."})
 

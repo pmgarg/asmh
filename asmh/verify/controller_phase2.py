@@ -240,12 +240,21 @@ def approved_design(session: Any, plan: Mapping, trust: Any) -> tuple[dict | Non
     return (None, f"a person approved design {newer['digest']} later than the one that was handed over") if newer else (got, "")
 
 
+def signed_mandatory(session: Any) -> dict[str, dict]:
+    """The approved mandatory requirements in force, from the signed reviews this service has checked itself; what the plan of a job says of them
+    counts for nothing (CR-0080 clause 2). It refuses while no signed review is registered."""
+    from asmh.verify.allowed_skips import said
+    from asmh.verify.controller_approved import approved
+    got = approved(session)
+    return {r: said(got.requirements[r]) for r in sorted(got.mandatory)}
+
+
 def toolchain(session: Any, job: Any, deployed: Mapping) -> NativeToolchain | None:
     """The C++ toolchain sandbox with the calibrations of one job; None before the phase that has it."""
     if phase_of(deployed) < NATIVE_PHASE:
         return None
     return NativeToolchain(place_archive=handed(job, "source_archive"), runs_on=session.service.product_engine, calibrations=timed(session, deployed)[0],
-                           skip_trust=lambda: signers(session),
+                           skip_trust=lambda: signers(session), mandatory=lambda _planned: signed_mandatory(session),
                            protected_tests=lambda: session.store.inventory(CONTROLLER, purpose="the tests a signed skip is bound to (CR-0080)"))
 
 
