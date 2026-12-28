@@ -128,6 +128,8 @@ class RequirementsService:
         # phase 2: a check of each criterion this plane deploys (asmh.req.linter.status_only_problem, set by the
         # composition): a criterion no protected test can verify is the author's to fix, before the design is compiled
         self.criterion_check: Callable[[Mapping[str, Any]], str | None] | None = None
+        # phase 3 (S3.2.1): the full discovery checks (asmh.discovery.api.review_report, set by the composition)
+        self.discovery_review: Callable[[Any, str, Mapping[str, Any]], dict[str, Any]] | None = None
         # RUN-05: the plane's ASK for one consultation of a task: `task_ask(task, consultation)` requests it bound to the
         # task's CURRENT binds, which is what A01 compares a grant with; `ask_state(task, approval)` is LIVE, ENDED or STALE.
         self.task_ask, self.ask_state = task_ask, ask_state
@@ -1912,9 +1914,15 @@ class RequirementsService:
             raise ValidationError(f"discovery report refused: {why}")
         sub = intake.discovery_submission(task=task, body=body, project_state=pj.state, brownfield=brownfield,
                                           accepted_request=intake.request_ref_of(rec))
+        full: dict[str, Any] = {}
+        if self.discovery_review is not None:
+            with self.engine.store.read() as u:
+                full = self.discovery_review(ReadView(u), task["project_id"], sub["report"])
         self._put("project", task["project_id"], {"discovery_report": sub["report"],
-                                                  "discovery_report_digest": sub["binds_digest"]},
+                                                  "discovery_report_digest": sub["binds_digest"],
+                                                  **({"discovery_summary": full["summary"]} if full else {})},
                   "discovery report submitted")
         return self.approvals.request("DISCOVERY", {"type": "project", "id": task["project_id"],
                                                     "field": "discovery_report"},
-                                      binds_digest=sub["binds_digest"], requested_by=task["id"])
+                                      binds_digest=sub["binds_digest"], requested_by=task["id"],
+                                      **({"must_acknowledge": full["must_acknowledge"]} if full else {}))
