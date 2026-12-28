@@ -115,14 +115,16 @@ def _reason_codes(path: Path) -> set[str]:
 def test_every_reason_code_the_merge_decision_can_meet_is_classified():
     """A new code must be classified on purpose (a missing one would silently WAIT)."""
     files = ["asmh/sched/integration/controller.py", "asmh/verify/integration.py", "asmh/verify/product_validation.py",
-             "asmh/verify/product_loop.py", "asmh/sched/phase2_gates.py"]
+             "asmh/verify/product_loop.py", "asmh/sched/phase2_gates.py", "asmh/release/merge_licences.py"]
     codes = set().union(*(_reason_codes(ROOT / f) for f in files)) - {"J03_CURRENT"}
     assert codes and codes <= set(REASON_KINDS), sorted(codes - set(REASON_KINDS))
-    assert {k for k, v in REASON_KINDS.items() if v == PLAN} == {
+    # what the repository host says (HOST_*) is held by test_p3_merge_path_host.py
+    assert {k for k, v in REASON_KINDS.items() if v == PLAN and not k.startswith("HOST_")} == {
         "OBLIGATIONS_FAIL", "J03_FAILED", "UNDECLARED_DEPENDENCIES", "DEPENDENCIES_NOT_ADMITTED",
         "CONSTRAINT_GRAPH_FAIL", "PV_SESSION_FAILED", "EVIDENCE_NOT_PASS",
         "QUALITY_TARGET_MISSED",                                   # S2.2.3 (phase 2): a measured target the candidate misses
-        "QUALITY_TREE_NOT_MEASURABLE", "CONSTRAINT_TREE_UNREADABLE"}       # phase 2: a tree only the builder can make readable
+        "QUALITY_TREE_NOT_MEASURABLE", "CONSTRAINT_TREE_UNREADABLE",       # phase 2: a tree only the builder can make readable
+        "LICENSED_CODE_COPIED"}                                    # S4.5.4 (phase 4): the candidate holds a copy of licensed code
 
 
 def test_a_reason_is_its_text_everywhere_but_keeps_its_code_in_process():

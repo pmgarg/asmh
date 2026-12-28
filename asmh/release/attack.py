@@ -28,7 +28,7 @@ DOM_XSS = 40026                                # needs a browser for every page;
 def attack(digest: str, file: bytes, runtime: Mapping[str, Any], *, project_id: str, image: str | None = None) -> Scan:
     out = Scan(tools={"zap": scanners.ZAP})
     with workdirs.held("release-attack") as work:
-        target = ContainerTarget(Path(work) / "target", project_id, file={digest: file}.__getitem__, **({"image": image} if image else {}))
+        target = ContainerTarget(Path(work) / "target", project_id, file={digest: file}.__getitem__, passing=True, **({"image": image} if image else {}))
         try:
             release_id = new_id("rel")
             target.apply(STAGING, Revision("attack", release_id, (digest,), 100))

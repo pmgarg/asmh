@@ -314,6 +314,7 @@ KNOWLEDGE = "KNOWLEDGE"                      # phase 3 (S3.3.1): a person verifi
 VALIDATION = "VALIDATION"                    # phase 3 (S3.3.2): the owner's reading of a declared outcome measure after the release
 RESEARCH_ROUTE = "RESEARCH_ROUTE"            # phase 5 (S5.3.6, FR-SM-14): one deep research goes to an expert, or back to the automated route
 DATASET = "DATASET"                          # phase 4 (S4.5.3, FR-OP-08): what one data set of the product holds and derives from
+PROJECT_TRUST = "PROJECT_TRUST"              # phase 4 (FR-RL-04): who builds the project's releases, from where and how
 NVERSION = "NVERSION"                        # phase 5 (FR-TG-11, LLD C03.8): several versions of a critical part may be built, at several times the cost
 PROJECT_END = "PROJECT_END"                  # phase 6 (S6.1.5, FR-OP-05): the plane asks the owner whether a project in operation ends
 # SEC-04: operations of the whole plane (its operations project records them), each about one project
@@ -327,7 +328,8 @@ OWNER_OPERATIONS: Mapping[str, tuple[str, ...]] = {EVIDENCE_REVOCATION: ("revoke
                                                    QA_REPLACEMENT: ("approve",), PROTECTED_TEST: ("accept", "retire"),
                                                    RISK_ASSESSMENT: ("record", "accept"), KNOWLEDGE: ("promote", "retire"),
                                                    VALIDATION: ("reading",), RESEARCH_ROUTE: ("expert", "automated"),
-                                                   DATASET: ("declare",), NVERSION: ("approve", "withdraw"), PROJECT_END: ("ask",), **PLANE_OPERATIONS}
+                                                   DATASET: ("declare",), PROJECT_TRUST: ("record",),
+                                                   NVERSION: ("approve", "withdraw"), PROJECT_END: ("ask",), **PLANE_OPERATIONS}
 
 
 # SEC-09: a fact the owner attests about the deployment, checked whenever it is composed; no operation a running plane performs

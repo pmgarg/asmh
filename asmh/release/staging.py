@@ -20,13 +20,12 @@ machine and is removed with the rehearsal environment."""
 from __future__ import annotations
 
 import json
-import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
-from asmh.core.api import AsmhError, ValidationError, bytes_digest, canonical_json, new_id, record_digest
+from asmh.core.api import AsmhError, ValidationError, bytes_digest, canonical_json, new_id, record_digest, workdirs
 from asmh.release import bundle, data_checks, health, operations, router, stored_data, targets
 from asmh.release.deploy_verifier import DATA_CHECKS, LEVEL5_CHECKS, LEVEL5_SUITE, level5_records
 from asmh.release.health import HEALTHY, UNKNOWN, HealthRule, HealthWatch
@@ -123,8 +122,8 @@ class StagingController:
                    stated: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
         files = {m["artifacts"][0]["digest"]: file, **({previous[0]["artifacts"][0]["digest"]: previous[1]} if previous else {})}
         runtime = json.loads(_member(file, bundle.RUNTIME))
-        with tempfile.TemporaryDirectory(prefix="asmh-rehearsal-") as d:
-            place = ContainerTarget(Path(d) / "target", m["project_id"], file=files.__getitem__, image=self.target.image)
+        with workdirs.held("release-rehearsal") as d:
+            place = ContainerTarget(Path(d) / "target", m["project_id"], file=files.__getitem__, image=self.target.image, passing=True)
             try:
                 return self._rehearsed(place, m, previous[0] if previous else None, runtime, found, stated)
             finally:

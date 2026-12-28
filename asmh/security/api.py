@@ -124,11 +124,12 @@ __all__ += ["CONTAINER_ISOLATION_CLASS", "FIRECRACKER_SHA256", "ISOLATION_CLASS"
             "isolation_problems", "killed_by_the_plane"]
 from asmh.security.dep_controller import (FOREIGN_MANIFESTS, DependencyController, DependencyOutcome,  # noqa: F401,E402
                                          PypiRegistry, _is_accepted as is_accepted_file, _stated_licence as stated_licence, foreign_manifest)
-from asmh.security.dep_install import admitted_wheels  # noqa: F401,E402
+from asmh.security.dep_install import admitted_wheels, wheel_metadata  # noqa: F401,E402
+from asmh.security.source_archives import archive_files  # noqa: F401,E402
 from asmh.security.source_archives import (GITHUB, VIEW_RECORD, GithubArchives, SourceArchiveController,  # noqa: F401,E402
                                            folder_tree)
 
-__all__ += ["DependencyController", "DependencyOutcome", "FOREIGN_MANIFESTS", "PypiRegistry", "admitted_wheels", "foreign_manifest", "is_accepted_file", "stated_licence"]
+__all__ += ["DependencyController", "DependencyOutcome", "FOREIGN_MANIFESTS", "PypiRegistry", "admitted_wheels", "archive_files", "foreign_manifest", "is_accepted_file", "stated_licence", "wheel_metadata"]
 from asmh.security.signer_deploy import SignerDeployment  # noqa: F401,E402
 
 __all__ += ["SignerDeployment"]

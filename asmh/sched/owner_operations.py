@@ -68,6 +68,11 @@ DATASET / ``declare``, target ``{dataset, reason}`` (S4.5.3, FR-OP-08): what one
 statement anew. ``dataset`` is the JSON of asmh.release.api.DatasetBook.declare: name, table (null: a derived set), made_by, derived_from,
 fields, source_commit. It waits while the project has no release path.
 
+PROJECT_TRUST / ``record``, target ``{signed, reason}`` (FR-RL-04, trust policy `per_project_values`): the owner's statement of who builds the
+project's releases, from which repository and by which workflow, or its next version. ``signed`` is the JSON of ``{record, signed_by,
+signature}`` as asmh.release.trust keeps it: the statement carries the owner's signature itself, because every deployment verifies it
+again, long after this file has expired. It is the signer's own, and it waits while the project has no release path.
+
 NVERSION / ``approve``, target ``{candidates, reason}`` (FR-TG-11, LLD C03.8): the critical parts of this project may be built in up to so
 many versions (2 to 5), at as many times the cost. ``withdraw``, target ``{reason}``. `nversion_approved` reads it, and verifies the
 signature again each time.
@@ -75,7 +80,7 @@ signature again each time.
 PROJECT_END / ``ask``, target ``{reason}`` (S6.1.5, FR-OP-05): the owner wants a project in operation to end. The file ends nothing: the
 plane then asks, in so many words and with the legal holds listed, and only the yes to that question (an approval like every other) ends it.
 
-Of two files about one research, one data set or the versions of one project, the one signed later holds, also when the earlier one
+Of two files about one research, one data set, one project's trust statement or its versions, the one signed later holds, also when the earlier one
 arrives after it.
 
 PROJECT_KEY_CONTROL (``revoke``, ``reinstate``, ``shred``; target ``{reason}``) and LEGAL_HOLD (``place``, ``release``;
@@ -150,6 +155,7 @@ class OwnerOperations:
             ("RESEARCH_ROUTE", "expert"): lambda pid, target, grant: self._route(pid, target, grant, withdraw=False),
             ("RESEARCH_ROUTE", "automated"): lambda pid, target, grant: self._route(pid, target, grant, withdraw=True),
             ("DATASET", "declare"): self._declare_dataset,
+            ("PROJECT_TRUST", "record"): self._record_trust,
             ("NVERSION", "approve"): self._approve_versions,
             ("NVERSION", "withdraw"): self._withdraw_versions,
             ("PROJECT_END", "ask"): self._ask_end}
@@ -475,6 +481,33 @@ class OwnerOperations:
         if book is None:
             raise Unavailable("the project has no release path on this plane yet: nothing keeps its data sets")
         return {"dataset": d["name"], "record": book.declare(project_id, actor=self._owner(project_id, grant), **d), "signed_at": grant["granted_at"]}
+
+    def _record_trust(self, project_id: str, target: dict, grant: dict) -> dict:
+        from asmh.release.api import verified_trust
+        _exactly(target, "signed", "reason")
+        try:
+            signed = json.loads(target["signed"], parse_constant=_no_constant, object_pairs_hook=_no_name_twice)
+        except (ValueError, RecursionError) as e:
+            raise ValidationError(f"not a signed trust statement: {e}") from None
+        if not isinstance(signed, dict) or set(signed) != {"record", "signed_by", "signature"} or not isinstance(signed["signed_by"], dict) \
+                or set(signed["signed_by"]) != {"identity", "key_id"}:
+            raise ValidationError("not a signed trust statement: it names exactly record, signed_by (identity, key_id) and signature")
+        owner = self._owner(project_id, grant)
+        if signed["signed_by"]["identity"] != owner["id"]:
+            raise PolicyDenied("the trust statement is signed by another person than this file")
+        self._not_overtaken(project_id, "PROJECT_TRUST", "trust_of", project_id, grant)
+        path = self.cp.release_paths.get(project_id)
+        if path is None:
+            raise Unavailable("the project has no release path on this plane yet: no trust policy to hold the statement against")
+        with self.cp.store.read() as u:
+            now = u.projections.get("record:project_trust", project_id)
+        held = 0 if now is None else now.version
+        again = now is not None and {k: thaw(now.data).get(k) for k in signed} == signed   # a crash before this operation's own record
+        verified_trust(signed, project_id, held if again else held + 1, owner=self.trust_of(), policy=path.verifier.policy)
+        if not again:
+            self.cp.engine.put_record("project_trust", project_id, signed, project_id=project_id, actor=owner, expected_version=held,
+                                      idempotency_key=f"project-trust:{grant['authorization']}")
+        return {"trust_of": project_id, "version": signed["record"]["version"], "signed_at": grant["granted_at"]}
 
     def _approve_versions(self, project_id: str, target: dict, grant: dict) -> dict:
         _exactly(target, "candidates", "reason")
