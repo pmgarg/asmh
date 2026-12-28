@@ -337,6 +337,8 @@ __all__ += ["end_restored", "kept_tests"]
 from asmh.verify.controller_orders import SHRED_DAYS  # noqa: E402
 
 __all__ += ["SHRED_DAYS"]
-# phase 4: what a release takes from the admitted dependencies (S4.2.1), and what a merge tree may import (R31 P17-c)
-from asmh.verify.product_deps import DEPS_DIR, PRODUCT_DEPS_ROOT, declared_closures, with_dependencies  # noqa: F401,E402
+
+# the release path (asmh.release): what a candidate declares, and how its start command finds it at a deployment target
+from asmh.verify.product_deps import DEPS_DIR, PRODUCT_DEPS_ROOT, declared_closures, with_dependencies  # noqa: E402
+
 __all__ += ["DEPS_DIR", "PRODUCT_DEPS_ROOT", "declared_closures", "with_dependencies"]

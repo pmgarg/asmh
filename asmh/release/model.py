@@ -6,7 +6,7 @@ merges and dependency versions it contains, its place in the order of the projec
 step is bound to (L03 freezes it, the intents carry it, the target is asked for it)."""
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from typing import Any, Mapping
 
 from asmh.core.api import NotFound, record_digest, thaw
@@ -47,7 +47,23 @@ class BuildResult:
     invocation_id: str                         # one build; the SBOM of an artifact names the same one
     source_commit: str
     source_tree: str
+    source_digest: str                         # the frozen candidate's digest, which evidence of the levels 1 to 4 is bound to
     artifacts: tuple[BuiltArtifact, ...]
+
+
+def tree_digest(tree: str) -> str:
+    """The digest that evidence about a whole merged tree is bound to (asmh.sched.phase2_gates)."""
+    return record_digest({"git_tree": tree})
+
+
+def manifest_of(release_id: str, name: str, composition: Composition, built: BuildResult, runtime: Mapping[str, Any]) -> dict[str, Any]:
+    """The content of ``record:release_manifest``. `runtime`: {"version", "digest"} of the registered runtime manifest it was built with."""
+    return {"release_id": release_id, "project_id": composition.project_id, "name": name, "sequence": composition.sequence,
+            "branch": composition.branch, "source_commit": built.source_commit, "source_tree": built.source_tree, "source_digest": built.source_digest,
+            "merges": list(composition.merges), "dependencies": dict(composition.dependency_lock),
+            "requirement_versions": [dict(r) for r in composition.requirement_versions],
+            "changes_data": composition.changes_data is not False, "invocation_id": built.invocation_id, "runtime_manifest": dict(runtime),
+            "artifacts": [asdict(a) for a in built.artifacts]}
 
 
 def manifest_record(view: Any, release_id: str) -> dict[str, Any]:
