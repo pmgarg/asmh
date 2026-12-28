@@ -74,7 +74,7 @@ class ReleaseJudge:
         def step(name: str, holds: Callable[[], str | None]) -> None:
             at[0] = "SUP-1" if order.index(name) < order.index("sbom.record") else "SUP-2"
             if why := holds():
-                raise _Failed("UNVERIFIABLE" if name == "vulnerabilities.fresh" else "FAIL", f"{name}: {why}")
+                raise _Failed("UNVERIFIABLE" if name in ("vulnerabilities.fresh", "vulnerabilities.rated") else "FAIL", f"{name}: {why}")
 
         def judged(look: Callable[[], None]) -> None:
             try:

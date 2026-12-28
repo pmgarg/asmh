@@ -15,7 +15,7 @@ SBOM = "https://cyclonedx.org/bom"
 VULNERABILITIES = "https://cosign.sigstore.dev/attestation/vuln/v1"
 STATEMENT = "https://in-toto.io/Statement/v1"
 INVOCATION = "asmh:build_invocation_id"        # the property of the SBOM that names the build it comes from
-BLOCKING = frozenset({"HIGH", "CRITICAL"})
+BLOCKING, LESSER = frozenset({"HIGH", "CRITICAL"}), frozenset({"MEDIUM", "LOW"})             # any other word is a severity nobody established
 
 
 def statement(name: str, digest: str, kind: str, predicate: Mapping[str, Any]) -> bytes:
