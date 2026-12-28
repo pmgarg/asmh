@@ -33,7 +33,7 @@ RULES = (
     "- `reflections`, `executions` and `replans` only grow. A subtask that has run stays as it is.\n"
     "- Every other change of the plan is an operation (ADD, PRUNE, REWIRE, MODIFY) of a new `replans` entry that cites one of the triggers that hold.\n"
     "- For every DECISIVE claim run a VERIFY_CLAIM subtask that names the claim in `evidence_ids` (hand in the claim first) and looks, on other pages, for what "
-    "contradicts it. Record what you find under `contradicting`.\n"
+    "contradicts it. Record what you find under `contradicting`. No subtask depends on a VERIFY_CLAIM one.\n"
     "- `research_evidence.add` in a later run: hand in what is new or changed. Claims that were checked stay, with their sources. A source id keeps its page.\n"
     "- An experiment measures every option by the same metrics.")
 

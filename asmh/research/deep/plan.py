@@ -17,13 +17,17 @@ RAN = ("RUNNING", "SUCCEEDED", "FAILED")
 
 
 def structure_problems(plan: Mapping) -> list[str]:
-    """What a phase 5 plan has beyond `plan_check`: its scope, an explicit window, and the synthesis at the last stage."""
+    """What a phase 5 plan has beyond `plan_check`: its scope, an explicit window, the synthesis at the last stage, and no step that can never run."""
     E, scope, subs = [], plan.get("scope"), plan["subtasks"]
     if not scope or not scope.get("source_classes") or not str(scope.get("time_window") or "").strip():
         E.append("C09.2: `scope` with its source_classes and an explicit time_window is needed: actions and pages are checked against it")
     deepest = max(s["depth"] for s in subs)
     E += [f"C09.2: {s['id']} is the SYNTHESIS and must be at the greatest depth {deepest} (rule 3)" for s in subs
           if s["type"] == "SYNTHESIS" and s["depth"] != deepest]
+    against = {s["id"] for s in subs if s["type"] == "VERIFY_CLAIM" and s["status"] != "PRUNED"}
+    E += [f"C09.14: {s['id']} depends on {', '.join(d)}, a VERIFY_CLAIM: a search that finds nothing against a claim leaves no evidence of its own, so {s['id']} "
+          "could never run (SR-09). Let it depend on the subtasks whose claims it uses" for s in subs
+          if s["status"] != "PRUNED" and (d := sorted(against & set(s.get("depends_on") or ())))]
     return E
 
 

@@ -20,8 +20,9 @@ _CLAIM = re.compile(r"\bCLM-\d{1,9}\b")
 def draft_problems(adr: Mapping, *, plan: tuple[str, int], ledger: tuple[str, int], claims: Mapping[str, int], draft: bool = True) -> list[str]:
     """What only the author can mend: told in the run that drafts it. `plan`, `ledger`: (artifact id, current version) of the research it cites;
     `claims`: claim id -> the ledger version since which it says what it says now. A new draft cites the current versions."""
-    E = []
     refs = {str(r.get("id")): int(r.get("version") or 0) for r in adr.get("evidence_refs") or ()}
+    named = {(str(r.get("id")), r.get("version")) for r in adr.get("evidence_refs") or ()}
+    E = [f"C09.11: `evidence_refs` names {i} in more than one version: say which one the decision rests on" for i in refs if sum(i == n for n, _ in named) > 1]
     for what, (rid, version) in (("research plan", plan), ("claim ledger", ledger)):
         if rid not in refs or not 1 <= refs[rid] <= version or draft and refs[rid] != version:
             E.append(f"C09.11: `evidence_refs` must name the {what} {rid} at its current version {version}"
@@ -44,31 +45,32 @@ def draft_problems(adr: Mapping, *, plan: tuple[str, int], ledger: tuple[str, in
     return E
 
 
-def decision_problems(adr: Mapping, *, level: int, outcome: str, open_work: str | None, report: bool | None, expert: str | None,
-                      reproduction: Mapping[str, Any] | None) -> list[str]:
-    """What must hold when the ADR is accepted, and at every look at it afterwards. `report`: the audit of the last report passed (None: there is no
-    report). `expert`: the GRANTED REVIEW of this plan with what it found. `reproduction`: {contract, frozen, problems} (None: nothing says so)."""
-    E, limits = [], [x for x in adr.get("unresolved_limitations") or () if str(x).strip()]
+def waits_for(*, level: int, open_work: str | None, expert: str | None, reproduction: Mapping[str, Any] | None) -> list[str]:
+    """What the decision still waits for from others: the ADR itself is not wrong for it, so nobody refuses it. `expert`: the GRANTED REVIEW of this
+    plan with what it found. `reproduction`: {contract, frozen, problems} (None: nothing says so)."""
     if open_work:
         return [f"FR-RS-03: the research this ADR cites still works: {open_work}"]
+    E = []
+    if level >= 3 and expert is None:
+        E.append("FR-RS-03: a level 3 decision needs a GRANTED REVIEW by an expert of this research plan and what it found")
+    if level >= 3 and reproduction is None:
+        E.append("FR-RS-03: no reproduction of the paper is on record for this research: a level 3 decision needs a frozen paper contract and a result "
+                 "within its approved tolerances")
+    elif level >= 3 and (not reproduction.get("contract") or reproduction.get("frozen") is not True):
+        E.append("C09.12: the paper contract of this research is not frozen")
+    return E
+
+
+def decision_problems(adr: Mapping, *, level: int, outcome: str, report: bool | None, reproduction: Mapping[str, Any] | None) -> list[str]:
+    """What is wrong with the decision now that its research has ended. `report`: the audit of the last report passed (None: there is no report)."""
+    E, limits = [], [x for x in adr.get("unresolved_limitations") or () if str(x).strip()]
     if outcome == "SOURCE_UNAVAILABLE":
         E.append("C09.10: a source the research needs cannot be read: nothing can be decided on it")
     if outcome != "SUFFICIENT" and not limits and not (level == 3 and outcome == "EXPERT_REVIEW_REQUIRED"):
         E.append(f"C09.11: the research ended {outcome}: `unresolved_limitations` must say what stays open")
     if report is False or report is None and outcome == "SUFFICIENT":
         E.append("SR-13: the last research report has not passed its audit: a material statement of it matches no supported claim")
-    if level < 3:
-        return E
-    if expert is None:
-        E.append("FR-RS-03: a level 3 decision needs a GRANTED REVIEW by an expert of this research plan and what it found")
-    if reproduction is None:
-        E.append("FR-RS-03: no reproduction of the paper is on record for this research: a level 3 decision needs a frozen paper contract and a result "
-                 "within its approved tolerances")
-    else:
-        if not reproduction.get("contract") or reproduction.get("frozen") is not True:
-            E.append("C09.12: the paper contract of this research is not frozen")
-        E += [f"FR-RS-03: {p}" for p in reproduction.get("problems") or ()]
-    return E
+    return E + [f"FR-RS-03: {p}" for p in (reproduction or {}).get("problems") or () if level >= 3]
 
 
-__all__ = ["decision_problems", "draft_problems"]
+__all__ = ["decision_problems", "draft_problems", "waits_for"]

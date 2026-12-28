@@ -1022,26 +1022,40 @@ class ResearchController:
         """S5.1.3 (FR-RS-03, FR-RS-10): what an ADR lacks that cites level 2 or 3 research, beside SR-04. `draft`: only what its author can mend,
         asked in the run that hands it in; otherwise also what must hold when it is accepted and at every later look (on the guard's view and
         with its approvals: `on_view`). An ADR that cites no such research has nothing to answer here."""
-        E, refs = [], {str(x.get("id")) for x in adr.get("evidence_refs") or ()}
-        for p in self._list(CONTROL, project_id) if self.automated else ():
-            c, tid = p.data, str(p.data.get("task_id"))
-            plan, led = self._get(RESEARCH_PLAN, c.get("plan_id")), self._get(CLAIM_LEDGER, c.get("ledger_id"))
-            if plan is None or not refs & {plan.entity_id, *([led.entity_id] if led is not None else [])}:
-                continue
+        E = []
+        for tid, plan, led in self._cited_research(project_id, adr):
             if led is None:
                 E.append(f"C09.11: the research plan {plan.entity_id} has no claim ledger: there is no evidence to cite")
                 continue
+            c = self.control(project_id, tid)
             since = (c.get("deep") or {}).get("said") or {}
             E += decisions.draft_problems(adr, plan=(plan.entity_id, plan.version), ledger=(led.entity_id, led.version), draft=draft,
                                           claims={x["id"]: int(since.get(x["id"], led.version)) for x in led.data["ledger"].get("claims") or ()})
-            if draft:
-                continue
-            level, reps = self.level(project_id, tid) or 0, c.get("reports")
-            E += decisions.decision_problems(
-                adr, level=level, outcome=self.outcome(project_id, tid), open_work=self.open_work(project_id, tid),
-                report=self.audit_pass(project_id, tid) if reps else None, expert=self.expert_review(project_id, tid),
-                reproduction=self.reproduction(self._view, project_id, tid) if level >= 3 else None)
+            if not draft and self.open_work(project_id, tid) is None:
+                level = self.level(project_id, tid) or 0
+                E += decisions.decision_problems(
+                    adr, level=level, outcome=self.outcome(project_id, tid), report=self.audit_pass(project_id, tid) if c.get("reports") else None,
+                    reproduction=self.reproduction(self._view, project_id, tid) if level >= 3 else None)
+        return E + ([] if draft else self.adr_waits(project_id, adr))
+
+    def adr_waits(self, project_id: str, adr: Mapping) -> list[str]:
+        """The part of `adr_problems` that others still cure: the research that works, an expert's REVIEW, the reproduction of the paper. The ADR is
+        not accepted meanwhile, and nobody refuses it for that."""
+        E = []
+        for tid, _plan, _led in self._cited_research(project_id, adr):
+            level = self.level(project_id, tid) or 0
+            E += decisions.waits_for(level=level, open_work=self.open_work(project_id, tid), expert=self.expert_review(project_id, tid),
+                                     reproduction=self.reproduction(self._view, project_id, tid) if level >= 3 else None)
         return E
+
+    def _cited_research(self, project_id: str, adr: Mapping) -> list[tuple[str, Any, Any]]:
+        """(research task, plan record, ledger record or None) of every research with a plan whose plan or ledger this ADR names; none before phase 5."""
+        refs, out = {str(x.get("id")) for x in adr.get("evidence_refs") or ()}, []
+        for p in self._list(CONTROL, project_id) if self.automated else ():
+            plan, led = self._get(RESEARCH_PLAN, p.data.get("plan_id")), self._get(CLAIM_LEDGER, p.data.get("ledger_id"))
+            if plan is not None and refs & {plan.entity_id, *([led.entity_id] if led is not None else [])}:
+                out.append((str(p.data.get("task_id")), plan, led))
+        return out
 
     def choose_expert_route(self, *, project_id: str, task_id: str, principal: Mapping, why: str, idempotency_key: str, withdraw: bool = False) -> None:
         """S5.3.6 (FR-SM-14): a person sends a level 2 or 3 research to an expert although the automated route is there. No further round is run;

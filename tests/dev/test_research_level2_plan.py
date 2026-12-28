@@ -34,10 +34,11 @@ def add(p, sid, trigger=None, **kw):
     (lambda p: p["subtasks"][1]["depends_on"].append("ST-4"), "at the same depth|cycle"),
     (lambda p: p["subtasks"][-1].update(type="READ"), "exactly one SYNTHESIS"),
     (lambda p: p["subtasks"].append(dict(p["subtasks"][1], id="ST-9", depth=3, depends_on=["ST-2"])), "SYNTHESIS and must be at the greatest depth"),
+    (lambda p: p["subtasks"][-1]["depends_on"].append("ST-4"), "ST-3 depends on ST-4, a VERIFY_CLAIM"),
     (lambda p: p["subtasks"][0].update(addresses=["nothing known"]), "must name the unknowns"),
     (lambda p: replan(p, "SECTION_UNCOVERED", ("ADD", "ST-1")), "the first version has no `replans`"),
     (lambda p: p.update(level=1), "K5"),
-], ids=["no scope", "no classes", "blank window", "relative window", "same depth", "no synthesis", "work after synthesis", "addresses nothing", "replan", "level"])
+], ids=["no scope", "no classes", "blank window", "relative window", "same depth", "no synthesis", "work after synthesis", "waits for a counter-search", "addresses nothing", "replan", "level"])
 def test_at_fr_rs_05_a_plan_that_breaks_a_structural_rule_is_refused(edit, why):
     """AT-FR-RS-05."""
     w = World(phase=5)
@@ -64,7 +65,7 @@ def test_at_fr_rs_05_after_a_failure_the_research_goes_on_with_another_subtask()
     next(s for s in p["subtasks"] if s["id"] == "ST-4")["depth"] = 1
     replan(p, "TASK_FAILED_OR_OFF_TOPIC", ("ADD", "ST-5"), ("REWIRE", "ST-4"), ("PRUNE", "ST-2"), ("REWIRE", "ST-3"))
     p = w.set(p, None, **{"ST-2": "PRUNED"})
-    next(s for s in p["subtasks"] if s["id"] == "ST-3")["depends_on"] = ["ST-4"]
+    next(s for s in p["subtasks"] if s["id"] == "ST-3")["depends_on"] = ["ST-5"]
     w.commit(p)
     p = w.start(p, "ST-5")
     w.fetch()

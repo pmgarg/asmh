@@ -60,8 +60,9 @@ def test_at_fr_rs_03_a_level_2_decision_compares_options_with_evidence():
     (lambda a: a["options"][0].update(cons=["harder to run (CLM-10)"]), "a con of option 'postgres' names no claim"),
     (lambda a: a["options"][1].update(cons=[]), "neither a pro nor a con"),
     (lambda a: a["evidence_refs"].pop(0), "must name the research plan"), (lambda a: a["evidence_refs"].pop(1), "must name the claim ledger"),
+    (lambda a: a["evidence_refs"].insert(0, dict(a["evidence_refs"][1], version=1)), "in more than one version"),
     (lambda a: a["evidence_refs"][1].update(version=99), "must name the claim ledger"), (lambda a: a["evidence_refs"][0].update(version=0), "must name the research plan"),
-], ids=["no claim", "unknown claim", "pro without", "another claim's number", "nothing said", "no plan", "no ledger", "future version", "no version"])
+], ids=["no claim", "unknown claim", "pro without", "another claim's number", "nothing said", "no plan", "no ledger", "two versions", "future version", "no version"])
 def test_at_fr_rs_03_a_decision_without_its_evidence_is_refused_in_the_run_and_later(edit, why):
     """AT-FR-RS-03."""
     w = done()
@@ -89,7 +90,8 @@ def test_at_fr_rs_03_a_decision_waits_for_the_end_of_the_research_and_the_audit_
     w = done()
     a = adr(w)
     w.put("task", w.task, "RUNNING", {})
-    assert "still works" in w.ctl.adr_problems(w.prj, a)[0] and w.ctl.adr_problems(w.prj, a, draft=True) == []
+    assert "still works" in w.ctl.adr_problems(w.prj, a)[0] and w.ctl.adr_waits(w.prj, a) == w.ctl.adr_problems(w.prj, a)
+    assert w.ctl.adr_problems(w.prj, a, draft=True) == []
     w.end()
     w.report(recommendation="Use SQLite")
     w.check(statements=w.GOOD_STATEMENTS)
@@ -129,6 +131,7 @@ def test_at_fr_rs_03_a_level_3_decision_carries_its_reproduction_and_the_review_
     w.ctl.reproduction = lambda _view, _pid, _tid: REPRODUCED
     assert w.ctl.outcome(w.prj, w.task) == "EXPERT_REVIEW_REQUIRED"
     assert ["GRANTED REVIEW by an expert" in e for e in w.ctl.adr_problems(w.prj, adr(w))] == [True] and not w.ctl.resolution(w.prj, w.task)[0]
+    assert w.ctl.adr_waits(w.prj, adr(w)) == w.ctl.adr_problems(w.prj, adr(w))               # the expert's to cure: nobody refuses the ADR for it
     review(w)
     assert w.ctl.adr_problems(w.prj, adr(w)) == [] and w.ctl.resolution(w.prj, w.task) == (True, "")
 
@@ -142,6 +145,7 @@ def test_at_fr_rs_03_a_level_3_decision_without_a_reproduction_within_its_tolera
     w.ctl.reproduction = lambda _view, _pid, _tid: got
     review(w)
     assert any(why in e for e in w.ctl.adr_problems(w.prj, adr(w)))
+    assert bool(w.ctl.adr_waits(w.prj, adr(w))) == ("table 2" not in why)                    # a result out of tolerance is no wait: it is refused
 
 
 def test_at_fr_rs_03_the_experts_yes_covers_only_what_was_shown():
