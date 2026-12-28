@@ -73,7 +73,7 @@ CLOCKS: dict[str, dict[str, int]] = {
         # the date of a package registry's answer, and whether a file is still being copied
         "asmh/security/dep_controller.py:PypiRegistry.__init__": 1, "asmh/evals/review_files.py:settling": 1,
         # S4.1.1: when the build, the SBOM and the scan of a release ran, on the machine that ran them
-        "asmh/release/build_service.py:_now": 1,
+        "asmh/release/build_service.py:_now": 1, "asmh/release/source_proof.py:_now": 1, "asmh/release/deploy_service.py:DeployDesk.__init__": 1,
         # the probes of a sandbox hold a real run's endpoints to real time
         "tools/role_sandbox.py:ProbeProxy.__init__": 1, "tools/role_sandbox.py:ProbeProxy._alt_tokens": 2, "tools/role_sandbox.py:RunApiProbe.__init__": 1,
         "tools/repository_host_check.py:Check.__init__": 1, "tools/repository_host_check.py:connect": 2,
@@ -99,7 +99,6 @@ CLOCKS: dict[str, dict[str, int]] = {
         "asmh/evals/run_archive.py:owner_authority": 1, "asmh/evals/trial_resume.py:reconciliation_body": 1, "tools/reviewer_cli.py:owner_operation": 1,
     },
     STAMP: {
-        "asmh/release/staging_access.py:lay_down": 1,               # when the copy of production's data was taken, for the signed text
         "asmh/evals/approval_review.py:_now": 1,
         "asmh/core/data_admission.py:_ts": 1, "asmh/core/interfaces/ids.py:new_id": 1, "asmh/evals/arm_runner.py:_now": 1, "asmh/evals/decision_acks.py:_ts": 1,
         "asmh/evals/qa_review.py:_now": 1, "asmh/evals/review_files.py:_stamp": 1, "asmh/evals/reviewers.py:_now": 1, "asmh/evals/run_archive.py:_rekey_inventory": 1,

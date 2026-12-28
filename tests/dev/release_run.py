@@ -6,11 +6,13 @@ on the running product unless a test asks for it (`attacked`), what the plane fe
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 from asmh.core.api import InMemoryStateStore, TransitionEngine, k2, new_id, projection, record_digest
 from asmh.core.intents import Reconciler, SideEffectExecutor, intent_guards
@@ -29,7 +31,11 @@ from asmh.release.pipeline import ReleasePipeline
 from asmh.release.staging import VERIFIER, StagingChecks, StagingController, level5_suites, staging_environment
 from asmh.release.targets import ContainerTarget, release_adapters
 from asmh.release.trust import signed_body
+from asmh.release.api import DeployDoor
+from asmh.release.deploy_service import DeployDesk
+from asmh.sched.release_gates import ReleaseGates
 from asmh.sched.release_machine import ReleaseMachine
+from asmh.sched.release_path import ReleasePath
 from asmh.sched.release_tree import serving_release
 from asmh.security.api import INTEGRATION_CONTROLLER, SourceProvenanceLog
 from asmh.thread.api import CurrentVersions, EvidenceProducer, EvidenceStore, evidence_status
@@ -66,7 +72,8 @@ def stamp(at: datetime | None = None) -> str:
 
 
 class Run:
-    def __init__(self, at: Path, zones: W.Zones, *, attacked: bool = False):
+    def __init__(self, at: Path, zones: W.Zones, *, attacked: bool = False, deployer: Path | None = None):
+        """`deployer`: a short folder for the deployer's socket. Then the release machine deploys through the deployer's service (CR-0137), with the real order."""
         self.zones, self.product = zones, zones.product
         self.owner_key = at / "owner"
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "", "-f", str(self.owner_key)], check=True)
@@ -80,6 +87,11 @@ class Run:
         self.evidence = EvidenceStore(at / "evidence.sqlite", zones.records, project_id=W.PROJECT)
         self.producer = EvidenceProducer(zones.signer.client(VERIFIER))
         self.target = ContainerTarget(at / "target", W.PROJECT, file=zones.service.file)
+        self.way: Any = self.target
+        if deployer is not None:
+            self.desk = DeployDesk(self.target, deployer / "s", plane_uid=os.geteuid(), records=zones.records)
+            self.way = DeployDoor(W.PROJECT, {"socket": str(deployer / "s"), "uid": os.geteuid()}, file=zones.service.file,
+                                  provenance=lambda digest: ReleasePath._provenance(self._plane(), digest), order=lambda e, r: ReleasePath._order(self._plane(), e, r))
         self.gate_evidence: dict[tuple[str, str], str] = {}
         owner = ReviewerTrust(ReviewerRegister([entry]))
         self.store = InMemoryStateStore()
@@ -103,10 +115,10 @@ class Run:
             guards={**{n: (lambda ctx: True) for n in names - set(self.machine.guards())}, **intents, **self.machine.guards(),
                     "intent_authorization_current": self.machine.claim, "approval_current": lambda ctx: self._approved(ctx, ctx.arg)})
         self.engine.state_recorders.update(self.machine.recorders())
-        self.watch = HealthWatch(self.engine, self.target, rule=RULE)
-        controller = StagingController(self.target, producer=self.producer, policy_bundle=BUNDLE, clock=stamp,
+        self.watch = HealthWatch(self.engine, self.way, rule=RULE)
+        controller = StagingController(self.target, producer=self.producer, policy_bundle=BUNDLE, clock=stamp, admitted=lambda: "test data for this test",
                                        design=lambda: W.design("build.sh", "install.sh"))
-        self.adapters = release_adapters(self.engine, self.target, self.verifier, self.watch)
+        self.adapters = release_adapters(self.engine, self.way, self.verifier, self.watch)
         self.gates = GateService(self.engine, core_catalogue(), W.PROJECT, inputs=self._inputs, evidence=StoreEvidence(self.evidence, evidence_status),
                                  current_binds=lambda view, subject: None, clock=lambda: self.now())
         judge = ReleaseJudge(producer=self.producer, owner=owner, records=zones.records, policy=W.TRUST, dependency_policy=DEPENDENCIES,
@@ -231,6 +243,11 @@ class Run:
                 self.gate_evidence[rid, g] = self._stand_in(m, g, "X-1")
             out[g] = SimpleNamespace(gate=g, state="PASS", evidence_ids=(self.gate_evidence[rid, g],), applicability=SimpleNamespace(applies=True))
         return out
+
+    def _plane(self) -> Any:
+        """What the release path of a control plane has at hand when it writes the order of a deployment."""
+        return SimpleNamespace(cp=SimpleNamespace(store=self.store), project_id=W.PROJECT, gates=SimpleNamespace(_manifest=ReleaseGates._manifest), store=self.evidence,
+                               envelope=self.zones.store.get)
 
     def _stand_in(self, m, gate, item):
         return self.evidence.append_evidence(self.producer.produce({

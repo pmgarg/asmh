@@ -14,10 +14,10 @@ from typing import Any, Mapping
 
 from asmh.core.api import NotFound, ValidationError, canonical_json, record_digest, workdirs
 from asmh.verify import controller_release_gates as R
-from asmh.verify.controller_release_data import approved_design, signed_build
+from asmh.verify.controller_release_data import admission, approved_design, signed_build
 from asmh.verify.controller_release_staging import newest
 
-DRILLS = {"manifest": Mapping, "file": bytes, "provenance": Mapping, "declaration": Mapping}
+DRILLS = {"admission": Mapping, "manifest": Mapping, "file": bytes, "provenance": Mapping, "declaration": Mapping}
 ROW, SUITE = "RELEASE_DRILLS", "asmh-operations-drills"
 WORDS = "the operations declaration {} as the owner approved it there"
 
@@ -38,7 +38,7 @@ def drills(session: Any, job: Any, a: Any) -> Any:
     from asmh.ops.api import Drills
     from asmh.release.api import DrillCopy, opened
     from asmh.verify.controller_gates import Found
-    b, m = a.about, R._manifest(session, a)
+    b, m, under = a.about, R._manifest(session, a), admission(session, a)            # a drill stores the examples of the project's own journeys
     signed_build(session.service, session.project, m, b["file"], b["provenance"])
     text, digest = declaration(b["declaration"])
     if not isinstance(m.get("release_id"), str):
@@ -69,7 +69,7 @@ def drills(session: Any, job: Any, a: Any) -> Any:
         said = json.dumps({**json.loads(r["result"]["details"]), "taken": whose, "copy": r["environment_digest"]}, sort_keys=True)
         extra[r["obligation_id"]] = {"subject": {"source_commit": a.commit, "artifact_digests": [file]}, "level": 5, "execution_profile": "staging", "obligation_id": r["obligation_id"],
                                      "test_suite": {"tier": 2, "suite_id": SUITE, "digest": digest}, "result": {**r["result"], "details": said, "logs_digest": record_digest(log)}}
-    return Found({"suite_id": SUITE, "digest": digest}, items, f"file {file}, drills {record_digest(log)}, {whose}", {"drills": seen}, extra)
+    return Found({"suite_id": SUITE, "digest": digest}, items, f"file {file}, drills {record_digest(log)}, with data that is {under}, {whose}", {"drills": seen}, extra)
 
 
 def watched(session: Any, a: Any, m: Mapping[str, Any]) -> tuple[str, str]:

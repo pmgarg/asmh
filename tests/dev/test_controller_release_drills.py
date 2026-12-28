@@ -24,6 +24,7 @@ from tests.dev import release_world as W
 from tests.dev import signed_approvals as SA
 from tests.dev import test_drill_copy as D
 from tests.dev.later_phase_data import use_phase1_data_profile_for_later_phases
+from tests.dev.release_files import data_statement
 from tests.dev.test_controller_release_gates import REQ, zone  # noqa: F401 (fixture)
 from tests.dev.test_controller_service import PRJ
 
@@ -82,7 +83,7 @@ def shop(built, zone):  # noqa: F811
 
     def drill(name="good", text=None, **over):
         m, f, p = built.made[name]
-        return ask("RELEASE_DRILLS", name, {"manifest": m, "file": f, "provenance": p, "declaration": text or declared(), **over})
+        return ask("RELEASE_DRILLS", name, {"admission": data_statement(PRJ), "manifest": m, "file": f, "provenance": p, "declaration": text or declared(), **over})
 
     def watched(name="good", text=None, alerted=(), **operations):
         m = built.made[name][0]

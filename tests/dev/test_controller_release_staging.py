@@ -9,19 +9,25 @@ another file, revoked; a session of before the look, a failed one, one without a
 from __future__ import annotations
 
 import json
+import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from asmh.core.api import PolicyDenied, ValidationError, new_id, record_digest
-from asmh.release.api import Revision, gate_suites, level5_suites
+from asmh.release import deploy_order
+from asmh.release.api import BuildRecords, Revision, gate_suites, intent_params, level5_suites
 from asmh.release.operations import asked_for, sitemap_path
 from asmh.release.staging_access import CALLS, StagingDesk
+from asmh.release.targets import CANARY_PERCENT
 from asmh.security import zones
+from asmh.security.api import LiveKeyRegister
 from asmh.verify.controller_gates import GATES
 from asmh.verify.controller_orders import REVOCATION
 from tests.dev import release_world as W
 from tests.dev import zone_services as Z
+from tests.dev.release_files import data_statement
 from tests.dev.test_controller_release_data import RUNTIME, built, staged  # noqa: F401 (fixtures)
 from tests.dev.test_controller_release_gates import zone  # noqa: F401 (fixture)
 from tests.dev.test_controller_service import PRJ
@@ -44,7 +50,7 @@ def seen(staged):  # noqa: F811
 
     def look(name="good", **over):
         m, f, p = staged.built.made[name]
-        return ask("RELEASE_STAGING", name, {"manifest": m, "file": f, "provenance": p, **over})
+        return ask("RELEASE_STAGING", name, {"admission": data_statement(PRJ), "manifest": m, "file": f, "provenance": p, **over})
 
     def session(name="good", verdict="PASS", **over):
         m = staged.built.made[name][0]
@@ -90,7 +96,37 @@ def test_the_service_sees_and_signs_an_honest_release_on_staging(seen):
         assert r["test_suite"]["digest"] == gate_suites()["asmh-release-gates/" + i]
     signed = {e["evidence"] for e in s.zone.controller.entries(PRJ) if e["kind"] == "EVIDENCE"}
     assert {r["id"] for r in seen.records.values()} <= signed
-    assert s.sales("PRODUCTION", "rel_first") == 3 and [r.release_id for r in s.target.running("STAGING")] == ["rel_good"]
+    assert s.sales() == 3 and [r.release_id for r in s.target.running("STAGING")] == ["rel_good"]
+
+
+@W.needs_build
+def test_the_deployer_reads_what_the_service_really_signs(seen, monkeypatch):
+    """CR-0137: the order that the control plane makes of the service's own records passes the deployer's check for production, over the release that serves there;
+    and not when one of them fails. SUP-1 and SUP-2 are left out here: they are signed before staging (test_controller_release_gates.py)."""
+    s = seen.staged
+    s.up("good")
+    s.ask("good")
+    seen.look()
+    seen.session()
+    assert seen.product() == "PASS"
+    m, _f, provenance = s.built.made["good"]
+    m = {**m, "sequence": 2, "composition": "as the plane keeps it"}
+    def keys():                                                               # an installation has one signer and one register; here the build service has its own signer
+        docs = [json.loads(Path(f).read_text()) for f in (s.built.world.register, json.loads(zones.DEPLOYMENT.read_text())["signer"]["register"])]
+        return [k for doc in docs for k in (doc["keys"] if isinstance(doc, dict) else doc)]
+    records, key, digest = BuildRecords(W.TRUST, LiveKeyRegister(keys), require_project_keys=True), new_id("int"), m["artifacts"][0]["digest"]
+    built = {d["uri"].partition("+")[0]: d["digest"] for d in records.statement(provenance, PRJ)["predicate"]["buildDefinition"]["resolvedDependencies"]}["git"]
+    intent = {"kind": "DEPLOY_CANARY", "target": f"production/{PRJ}", "params": {**intent_params(m), "authorisation": 1}, "project_id": PRJ, "idempotency_key": key, "executed_at": time.time()}
+    plain = deploy_order.needed
+    monkeypatch.setattr(deploy_order, "needed", lambda e, about: tuple(n for n in plain(e, about) if not n.startswith("SUP-")))
+
+    def said():
+        order = json.loads(json.dumps(deploy_order.order_of(intent, "EXECUTING", m, "PRODUCTION", s.zone.kept)))
+        return deploy_order.refusal(order, project_id=PRJ, environment="PRODUCTION", key=key, release_id="rel_good", digest=digest, percent=CANARY_PERCENT, shares=(CANARY_PERCENT,),
+                                    source=built, state=s.target._state("PRODUCTION"), records=records, now=time.time()), len(order["evidence"])
+    assert said() == (None, len(plain("PRODUCTION", m)) - 2)
+    seen.session(verdict="FAIL")
+    assert seen.product() == "FAIL" and said()[0] == "the verification service signed APV-3 as FAIL"
 
 
 @W.needs_build

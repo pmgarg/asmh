@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import base64
 import io
+import itertools
 import json
 import os
 import pwd
@@ -32,7 +33,9 @@ from asmh.security.api import CallClient, LiveKeyRegister, ServiceSession
 from asmh.security.signer_deploy import SignerSessions
 from asmh.verify.api import commit_pack
 from tests.dev import release_world as W
+from tests.dev import source_words
 from tests.dev import zone_services as Z
+from tests.dev.owner_signing import owner_key
 
 OTHER = "prj_01J00000000000000000000002"
 
@@ -60,9 +63,15 @@ def zone(tmp_path_factory):
         d = json.loads(register.read_text())
         return d["keys"] if isinstance(d, dict) else d
     records, store = BuildRecords(W.TRUST, LiveKeyRegister(keys), require_project_keys=True), W.ArtifactStore(at / "artifacts")
+    versions = itertools.count(1)
+
+    def service(commit=None, **kw):
+        """`commit`: the owner signs it as the source baseline, each one under the next version of the trust record."""
+        got = zoned_build(W.PROJECT, deployment=lambda: zones.deployment(path), store=store, records=records, repository=product.host, install=product.install, **kw)
+        got.proof = None if commit is None else lambda said=source_words.baseline(commit, next(versions)): said
+        return got
     yield SimpleNamespace(root=root, path=path, doc=lambda: zones.deployment(path), signer=signer, desk=desk, product=product, records=records, store=store,
-                          service=lambda **kw: zoned_build(W.PROJECT, deployment=lambda: zones.deployment(path), store=store, records=records,
-                                                           repository=product.host, install=product.install, **kw))
+                          service=service)
     desk.close()
     signer.close()
     shutil.rmtree(root)
@@ -71,8 +80,8 @@ def zone(tmp_path_factory):
 @W.needs_build
 def test_a_release_is_built_and_signed_for_a_session_and_no_key_lies_in_a_file(zone):
     """AT-FR-RL-02. The records verify with the keys that the signer publishes; the signer counts each signature as the builder's."""
-    service = zone.service()
     commit = zone.product.commit("1")
+    service = zone.service(commit)
     got = service.build(zone.product.composition(commit), W.MANIFEST)
     (a,) = got.artifacts
     assert got.source_commit == commit and service.file(a.digest)
@@ -121,7 +130,7 @@ END
 tar -czf "$ASMH_BUILD_OUT/dist/shop.tar.gz" -C "$ASMH_BUILD_OUT/dist" found.json
 """
     commit = zone.product.commit("spy", files={"build.sh": script})
-    service = zone.service()
+    service = zone.service(commit)
     (a,) = service.build(zone.product.composition(commit), W.MANIFEST).artifacts
     with tarfile.open(fileobj=io.BytesIO(service.file(a.digest))) as release:
         built = release.extractfile(next(m for m in release if m.name.endswith("shop.tar.gz"))).read()
@@ -175,6 +184,35 @@ def test_a_session_builds_for_its_own_project_and_while_it_is_open(zone):
             ServiceSession("builder", {"project": W.PROJECT}, doc=zone.doc())
     finally:
         zone.desk.desk.uids = was
+
+
+def test_a_commit_that_is_only_named_is_not_built_and_nothing_is_signed(zone):
+    """FR-RL-02, NFR-SE-09: the control plane's word that a commit is the head of the release branch gives no release. How a merge is shown: test_source_proof.py."""
+    accepted = zone.product.commit("accepted")
+    unmerged = zone.product.commit("unmerged")
+
+    def signed():
+        s = ServiceSession("signer", {"build": W.PROJECT}, doc=zone.doc())
+        try:
+            return sum(n for by in s.status()["signed"].values() for n in by.values())
+        finally:
+            s.close()
+    before = signed()
+    stranger = source_words.baseline(unmerged, 99, key=owner_key("stranger"))
+    for proof, why in ((None, "was only named"), ({}, "was only named"), (source_words.baseline(accepted, 99), "not the baseline that the owner authorised"),
+                       (stranger, "register|signer|key"), (source_words.baseline(unmerged, 99, source_repository=W.SOURCE_URI + "-fork"), "another repository"),
+                       (source_words.baseline(unmerged, 99, project=OTHER), "is for")):
+        service = zone.service()
+        service.proof = lambda said=proof: said if said is not None else {}
+        with pytest.raises(PolicyDenied, match=why):
+            service.build(zone.product.composition(unmerged), W.MANIFEST)
+    with pytest.raises(PolicyDenied, match="cannot see whether"):                          # a service that was composed without the check
+        held, zone.desk.builder.source = zone.desk.builder.source, None
+        try:
+            zone.service(unmerged).build(zone.product.composition(unmerged), W.MANIFEST)
+        finally:
+            zone.desk.builder.source = held
+    assert signed() == before
 
 
 def test_what_is_built_is_the_commit_that_was_named(zone, tmp_path):

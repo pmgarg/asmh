@@ -6,7 +6,8 @@
 
 The control plane says WHAT is released: project, commit, registered runtime manifest. Everything the signed records claim is established
 here: the commit is the head of the release branch in the host repository this service reads itself (under its own user it cannot read that repository:
-the commit is handed over, its id says what is in it, and that it is the head of the branch is the control plane's word); the dependencies are the bytes whose
+the commit is handed over, its id says what is in it, and the signed words of the owner and of the verification controller must show that it is the
+authorised baseline or the newest settled merge, asmh.release.source_proof); the dependencies are the bytes whose
 sha256 that commit lists; the build runs in a container without network, credentials or a way to this process; the digests are taken from the
 bytes that were written. No call signs a record or a digest that the caller sends.
 
@@ -36,9 +37,11 @@ from typing import Any, Callable, Mapping, Sequence
 
 from asmh.core.api import Conflict, PolicyDenied, Unavailable, ValidationError, bounded, bytes_digest, canonical_json, documents, record_digest, workdirs
 from asmh.release import bundle, licensing, scanners
-from asmh.release.statements import BUILD_IDENTITY, INVOCATION, PROVENANCE, SBOM, VULNERABILITIES, statement
+from asmh.release.source_proof import SourceProof
+from asmh.thread.api import register_file
+from asmh.release.statements import BUILD_IDENTITY, INVOCATION, PROVENANCE, SBOM, VULNERABILITIES, BuildRecords, statement
 from asmh.security.api import CallServer, Credential, RemoteSigner, ServiceSession, SessionDesk, SignerCa, code_facts, deployment, own_state, place_wheels
-from asmh.security.api import IN_TOTO_PAYLOAD_TYPE
+from asmh.security.api import IN_TOTO_PAYLOAD_TYPE, TRUST_FILE, LiveKeyRegister, register_now, verified_trust_policy
 from asmh.verify.api import ProductSandbox, declared_closures, freeze
 
 CLIENT = "asmh-control-plane"
@@ -71,6 +74,14 @@ def _head(repository: Path, branch: str) -> str | None:
     return r.stdout.strip() or None
 
 
+def _tree(repository: Path, commit: str) -> str:
+    r = subprocess.run(["git", "-C", str(repository), "rev-parse", "--verify", "-q", f"{commit}^{{tree}}"], capture_output=True, text=True, timeout=60,
+                       env={"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "HOME": "/nonexistent"})
+    if r.returncode:
+        raise ValidationError(f"{commit} names no commit with a tree")
+    return r.stdout.strip()
+
+
 def _unpacked_commits(pack: str, commit: str, branch: str, to: Path) -> str:
     """A pack that was handed over, as a bare repository with git's own settings in which `branch` is `commit`."""
     env = {"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "HOME": "/nonexistent"}
@@ -96,10 +107,10 @@ def _name(purl: str) -> tuple[str, str]:
 
 
 class Builder:
-    """What the service does, for the projects of its configuration."""
+    """What the service does, for the projects of its configuration. `source` (SourceProof): asked before anything is built from a commit that was handed over."""
 
-    def __init__(self, config: Mapping[str, Any], signer: Any, *, engine: Any = None):
-        self.config, self.signer, self.engine = config, signer, engine
+    def __init__(self, config: Mapping[str, Any], signer: Any, *, engine: Any = None, source: Any = None):
+        self.config, self.signer, self.engine, self.source = config, signer, engine, source
         self.state = Path(config["state"])
         (self.state / "sboms").mkdir(parents=True, exist_ok=True)
         self._slots = threading.BoundedSemaphore(BUILDS_AT_ONCE)
@@ -128,16 +139,20 @@ class Builder:
 
     # ------------------------------------------------------------------------------------------------ build
     def build(self, *, project_id: str, commit: str, runtime_manifest: Mapping[str, Any], wheels: Mapping[str, str], pack: str | None = None,
-              copied: Sequence[Mapping[str, Any]] = ()) -> dict[str, Any]:
+              copied: Sequence[Mapping[str, Any]] = (), proof: Mapping[str, Any] | None = None) -> dict[str, Any]:
         """`wheels`: admission id -> the wheels as a tar, base64. `pack`: the commit and all it stands on (git's pack, base64), where and only where
-        the configuration names no repository of the project. `copied`: the licensed code in the source that the control plane knows of
-        (asmh.release.merge_licences), for the NOTICE; what the release itself shows is found here. Returns the release file and its three signed records."""
+        the configuration names no repository of the project; `proof` with it: what shows that it is merged (asmh.release.source_proof). `copied`: the
+        licensed code in the source that the control plane knows of (asmh.release.merge_licences), for the NOTICE; what the release itself shows is
+        found here. Returns the release file and its three signed records."""
         entry = self._project(project_id)
         if ("repository" in entry) is (pack is not None):
             raise ValidationError("this build service reads the repository itself" if pack is not None else "this build service cannot read the repository: the commit is handed over")
         with self._slots, workdirs.held("build") as work:
             if pack is not None:
                 entry = {**entry, "repository": _unpacked_commits(pack, commit, entry["branch"], Path(work) / "commits")}
+                if self.source is None:
+                    raise PolicyDenied("this build service cannot see whether a commit that is handed over was merged, so it builds none of them")
+                self.source.shown(project_id, repository=entry["source"], branch=entry["branch"], commit=commit, tree=_tree(Path(entry["repository"]), commit), proof=proof)
             return self._build(project_id, entry, commit, dict(runtime_manifest), wheels, Path(work), [licensing.Copy.of(c) for c in copied])
 
     def _build(self, project_id: str, entry: Mapping[str, Any], commit: str, runtime: dict[str, Any], wheels: Mapping[str, str],
@@ -341,6 +356,14 @@ class SessionSigner:
                 session.close()
 
 
+def source_proof(doc: Callable[[], Mapping[str, Any]], state: Path) -> SourceProof:
+    """By root's file as it is now: the owners, whom a revocation on this computer reaches at once, and the keys that the signer publishes."""
+    from asmh.evals.api import ReviewerRegister, ReviewerTrust
+    policy = verified_trust_policy(documents.read(TRUST_FILE, "the trust policy"))
+    records = BuildRecords(policy, LiveKeyRegister(register_file(Path(doc()["signer"]["register"]))), require_project_keys=True)
+    return SourceProof(state, owner=lambda: ReviewerTrust(ReviewerRegister(register_now(doc(), "controller"))), policy=policy, records=records)
+
+
 class BuilderDesk:
     """The build service under its own user, for sessions of the control plane's user: {"project": P}. A session's certificate works while the session is
     open and for its project alone. `deployment()`: root's file as it is now, whose `builder` part is the configuration of :class:`Builder`."""
@@ -352,7 +375,8 @@ class BuilderDesk:
         turns: dict[str, threading.Lock] = {p: threading.Lock() for p in mine["projects"]}
         if any("repository" in e for e in mine["projects"].values()):
             raise ValidationError("the builder's own user reads no repository of the control plane: the commit is handed over")
-        self.builder = builder or Builder({**mine, "state": str(state / "builder")}, lambda p: SessionSigner(deployment, p, turns[p]), engine=engine)
+        self.builder = builder or Builder({**mine, "state": str(state / "builder")}, lambda p: SessionSigner(deployment, p, turns[p]), engine=engine,
+                                          source=source_proof(deployment, state / "sources.json"))
         self.ca, self._live, self._lock = SignerCa(state / "ca", clients=[CLIENT]), {}, threading.Lock()
         self.server = CallServer(self.ca, self._call, name="build-service")
         self._projects, self._code = frozenset(mine["projects"]), code_facts()

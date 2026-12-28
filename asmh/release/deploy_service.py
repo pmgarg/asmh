@@ -6,13 +6,13 @@ the health watch and the end of the project.
 
     python -m asmh.release.deploy_service --config FILE        {"project_id", "root", "socket", "plane_uid", "register", "image"?}
 
-What the deployer checks itself: a file runs here only with the build service's signature over exactly this file, made with this project's key
-(`DeployDesk.handed_over`). No call says what a check of a release came to, starts a container of the caller's choice, or gives out what customers stored.
+What the deployer checks itself: a file is taken only with the build service's signature over exactly this file, made with this project's key
+(`DeployDesk.handed_over`), and that is no permission to deploy it: it runs only on the release intent that is executed now, with the signed evidence of the
+verification service that this environment needs (asmh.release.deploy_order). No call says what a check of a release came to, starts a container of the caller's choice, or gives out what customers stored.
 
 Trusted, and who can write it: who calls and who answers is the kernel's word about the other end of the socket, against the uid in the configuration of either
-side (root writes both). The build service's public keys are the signer's published register (the signer writes it). WHETHER and WHEN a signed release goes to
-staging or to production is the control plane's word: its deployment verifier and its approvals are not asked again here. Whoever takes over the control
-plane can therefore deploy a release that the build service signed, but none that it did not sign."""
+side (root writes both). The public keys of the build service and the verification service are the signer's published register (the signer writes it). That a person
+approved a release is the control plane's word: whoever takes it over can deploy a release that passed all its checks, but no other."""
 from __future__ import annotations
 
 import argparse
@@ -22,18 +22,20 @@ import os
 import re
 import signal
 import threading
+import time
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 from asmh.core.api import NotFound, PolicyDenied, Unavailable, ValidationError, bounded, bytes_digest, documents
-from asmh.release import bundle
+from asmh.release import bundle, deploy_order
 from asmh.release import staging_access as SA
 from asmh.release.statements import PROVENANCE, BuildRecords, subject_digests
-from asmh.release.targets import ContainerTarget, DeployFailed, Revision
+from asmh.release.targets import CANARY_PERCENT, FULL_STAGES, ContainerTarget, DeployFailed, Revision, replace_file
 from asmh.security.api import TRUST_FILE, LiveKeyRegister, verified_trust_policy
 from asmh.thread.api import register_file
 
 PIECE = 2 << 20                                # of a release file, in one call: a line of the desk has at most 4 MiB
+SHARES = {"DEPLOY_STAGING": (100,), "DEPLOY_CANARY": (CANARY_PERCENT,), "DEPLOY_FULL": FULL_STAGES}
 INBOX = "inbox"                                # under the target's folder, so that the end of the project ends it too
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}\Z")
 
@@ -42,8 +44,8 @@ DIGEST = re.compile(r"sha256:[0-9a-f]{64}\Z")
 class DeployDesk(SA.StagingDesk):
     """`records`: BuildRecords over the signer's published keys; `plane_uid`: the only user that is answered."""
 
-    def __init__(self, target: ContainerTarget, path: str | os.PathLike, *, plane_uid: int, records: BuildRecords):
-        self.records, self._taking = records, threading.Lock()
+    def __init__(self, target: ContainerTarget, path: str | os.PathLike, *, plane_uid: int, records: BuildRecords, clock: Callable[[], float] = time.time):
+        self.records, self.clock, self._taking = records, clock, threading.Lock()
         self.inbox = target.root / INBOX
         target.file = self._file
         super().__init__(target, path, controller_uid=plane_uid)
@@ -95,16 +97,29 @@ class DeployDesk(SA.StagingDesk):
         st = self.records.statement(provenance, self.target.project_id)
         if st["predicateType"] != PROVENANCE or subject_digests(st) != [digest]:
             raise PolicyDenied(f"the build service's statement is not the provenance of {digest}")
+        try:
+            built = {str(d["uri"]).partition("+")[0]: d["digest"] for d in st["predicate"]["buildDefinition"]["resolvedDependencies"]}["git"]
+            source = {k: str(built[k]) for k in ("gitCommit", "gitTree")}
+        except (KeyError, TypeError, AttributeError):
+            raise PolicyDenied("the build service's statement does not say from which commit and tree the file was built") from None
         with self._taking:
             if not part.is_file() or "sha256:" + bounded.sha256(part).hexdigest() != digest:
                 part.unlink(missing_ok=True)
                 raise ValidationError(f"the bytes that were handed over are not {digest}")
+            replace_file(file.with_suffix(".source"), source)
             os.replace(part, file)
 
-    def apply(self, environment: str, key: str, release_id: str, digest: str, percent: int) -> dict[str, Any]:
+    def apply(self, environment: str, key: str, release_id: str, digest: str, percent: int, order: dict[str, Any]) -> dict[str, Any]:
         if not 0 < percent <= 100:
             raise ValidationError("a revision has 1 to 100 percent")
         self._file(digest)                                       # only what was handed over with its signature, also where its folder is still here
+        source = documents.read(self._at(digest).with_suffix(".source"), "from what this release file was built", refuse=Unavailable)
+        intent = order.get("intent")
+        why = deploy_order.refusal(order, project_id=self.target.project_id, environment=environment, key=key, release_id=release_id, digest=digest, percent=percent,
+                                   shares=SHARES.get(str(intent.get("kind")) if isinstance(intent, dict) else "", ()), source=source,
+                                   state=self.target._state(environment), records=self.records, now=self.clock())
+        if why is not None:
+            raise PolicyDenied(f"the deployer refuses {release_id} for {environment}: {why}")
         try:
             return {"done": self.target.apply(environment, Revision(key, release_id, (digest,), percent))}
         except DeployFailed as e:
@@ -125,7 +140,7 @@ CALLS: dict[str, tuple[dict[str, type], Callable[..., Any]]] = {
     "has": ({"digest": str}, lambda d, digest: d._at(digest).is_file()),
     "piece": ({"digest": str, "at": int, "data": str}, DeployDesk.piece),
     "handed_over": ({"digest": str, "provenance": dict}, DeployDesk.handed_over),
-    "apply": ({"environment": str, "key": str, "release_id": str, "digest": str, "percent": int}, DeployDesk.apply),
+    "apply": ({"environment": str, "key": str, "release_id": str, "digest": str, "percent": int, "order": dict}, DeployDesk.apply),
     "clear": ({"environment": str, "key": str}, lambda d, environment, key: d.target.clear(environment, key)),
     "fail": ({"environment": str, "key": str, "reason": str}, lambda d, environment, key, reason: d.target.fail(environment, key, reason)),
     "outcome": ({"environment": str, "key": str}, lambda d, environment, key: d.target.outcome(environment, key)),
@@ -136,9 +151,6 @@ CALLS: dict[str, tuple[dict[str, type], Callable[..., Any]]] = {
     "runtime": ({"digest": str}, lambda d, digest: d.target.runtime(digest) if DIGEST.match(digest) else _no_digest()),
     "address": ({"environment": str}, lambda d, environment: d.target.address(environment)),
     "identity": ({}, lambda d: d.target.identity()),
-    # the copy of production's data for the checks of one release: made, described and removed here, and never handed to the control plane
-    "lay_down": ({"digest": str}, lambda d, digest: SA.lay_down(d.target, digest)),
-    "take_away": ({}, lambda d: SA.take_away(d.target)),
     # the end of the project
     "left": ({"environment": str}, lambda d, environment: d.target.left(environment)),
     "data_left": ({}, lambda d: d.target.data_left()),
@@ -154,10 +166,11 @@ def _no_digest() -> None:
 # ------------------------------------------------------------------------------------------------ the control plane's side
 class DeployDoor:
     """`entry`: {"socket", "uid"} of the project in the deployment file. `file(digest)` and `provenance(digest)`: the bytes of a release file and the build
-    service's signed statement about it, from the plane's stores."""
+    service's signed statement about it, from the plane's stores; `order(environment, revision)`: what orders this deployment (deploy_order.order_of)."""
 
-    def __init__(self, project_id: str, entry: Mapping[str, Any], *, file: Callable[[str], bytes], provenance: Callable[[str], Mapping[str, Any]]):
-        self.project_id, self.file, self.provenance = project_id, file, provenance
+    def __init__(self, project_id: str, entry: Mapping[str, Any], *, file: Callable[[str], bytes], provenance: Callable[[str], Mapping[str, Any]],
+                 order: Callable[[str, Revision], Mapping[str, Any]]):
+        self.project_id, self.file, self.provenance, self.order = project_id, file, provenance, order
         self._way = SA.StagingDoor(entry)
 
     def _ask(self, call: str, **args: Any) -> Any:
@@ -177,7 +190,8 @@ class DeployDoor:
         if len(revision.digests) != 1:
             raise ValidationError("a revision runs exactly one release file")
         self._brought(revision.digests[0])
-        said = self._ask("apply", environment=environment, key=revision.key, release_id=revision.release_id, digest=revision.digests[0], percent=revision.percent)
+        said = self._ask("apply", environment=environment, key=revision.key, release_id=revision.release_id, digest=revision.digests[0], percent=revision.percent,
+                         order=dict(self.order(environment, revision)))
         if isinstance(said, dict) and isinstance(said.get("failed"), str):
             raise DeployFailed(said["failed"])
         if not isinstance(said, dict) or not isinstance(said.get("done"), dict):
@@ -213,12 +227,6 @@ class DeployDoor:
 
     def identity(self) -> dict[str, str]:
         return self._ask("identity")
-
-    def lay_down(self, release_file: str) -> dict[str, Any]:
-        return self._ask("lay_down", digest=release_file)
-
-    def take_away(self) -> None:
-        self._ask("take_away")
 
     def left(self, environment: str) -> list[str]:
         return self._ask("left", environment=environment)

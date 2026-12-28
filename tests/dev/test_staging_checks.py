@@ -8,11 +8,12 @@ from types import SimpleNamespace
 import pytest
 
 from asmh.core.api import ValidationError
+from asmh.release import rehearsal_data, stored_data
 from asmh.release.deploy_verifier import DATA_CHECKS, LEVEL5_CHECKS
 from asmh.release.staging import StagingController
 from asmh.release.targets import ContainerTarget, Revision
 from tests.dev import release_world as W
-from tests.dev.release_files import release_file
+from tests.dev.release_files import SELLS, release_file
 
 BUNDLE = {"version": "1", "digest": "sha256:" + "7" * 64}
 
@@ -33,7 +34,7 @@ class Echo:
 def staged(tmp_path):
     kept, n = {}, iter(range(100))
     target = ContainerTarget(tmp_path / "target", W.PROJECT, file=kept.__getitem__)
-    controller = StagingController(target, producer=Echo(), policy_bundle=BUNDLE, clock=lambda: "2026-12-28T10:00:00.000Z")
+    controller = StagingController(target, producer=Echo(), policy_bundle=BUNDLE, clock=lambda: "2026-12-28T10:00:00.000Z", admitted=lambda: "test data for this test")
 
     def release(version, *, deploy="STAGING", **how):
         digest, data = release_file(tmp_path / f"f{next(n)}", version, **how)
@@ -86,21 +87,21 @@ def test_a_release_that_answers_wrongly_or_is_not_the_deployed_one_gets_no_pass(
 
 
 @W.needs_grader
-def test_a_data_change_needs_migration_backup_and_reconciliation_on_a_copy_of_the_data(staged):
-    """AT-FR-RL-07. The honest release adds a column; the other one loses a row while it migrates: its reconciliation fails, and production
-    keeps every row, because all of it ran on a copy."""
+def test_a_data_change_needs_migration_backup_and_reconciliation(staged):
+    """AT-FR-RL-07. The honest release adds a column; the other one loses a row while it migrates: its reconciliation fails. Production's
+    own records are neither read nor touched: it has one, of 4242."""
     target, controller, release = staged
     first = release("1", deploy="PRODUCTION", stores=True)
-    target.ask("PRODUCTION", "rel_1", [{"path": "/add"}] * 3)
+    target.ask("PRODUCTION", "rel_1", [{"path": "/add/4242"}])
     good = release("2", stores=True, migrate='ALTER TABLE sale ADD COLUMN note TEXT')
     got = controller.run(*good, previous=first, stated=stated())
     assert outcomes(got) == dict.fromkeys((*LEVEL5_CHECKS, *DATA_CHECKS), "PASS")
     assert said(got, "reconciliation")["measured"]["tables"]["sale"]["rows_before"] == 3
-    assert "copy of the stored data of production" in said(got, "migration")["said"]
+    assert "3 records of test data, stored by rel_1; test data for this test" in said(got, "migration")["said"] and "4242" not in json.dumps(got)
     bad = release("3", stores=True, migrate='DELETE FROM sale WHERE id = 2')
     got = outcomes(controller.run(*bad, previous=first, stated=stated()))
     assert (got["reconciliation"], got["rollback_rehearsal"], got["migration"]) == ("FAIL", "FAIL", "PASS")
-    assert json.loads(target.ask("PRODUCTION", "rel_1", [{"path": "/count"}])["answers"][0]["text"])["text"] == 3
+    assert stored_data.rows(target.export("PRODUCTION", SELLS), image=target.image) == {"sale": 1}
 
 
 @W.needs_grader
@@ -157,9 +158,20 @@ def test_a_manifest_without_a_store_is_never_said_to_be_a_product_that_keeps_not
     checks.design = lambda: None
     place.ask = lambda *_: {"answers": [{"code": 404}]}
     with pytest.raises(NotSeen, match="no approved design"):                     # CR-0133: the manifest alone is no passing backup check
-        checks._restored(place, "rel_1", {})
-    said = [checks._reconciled(None, None, {})[0]]
-    assert all("the manifest declares" in x and "decided by the backup check and by the restore drill" in x and "stores nothing" not in x for x in said)
+        checks._restored(place, "rel_1", {}, lambda: 0)
+    said = checks._reconciled(None, None, {})[0]
+    assert "the manifest declares" in said and "decided by the backup check and by the restore drill" in said and "stores nothing" not in said
     store = {"environment": {"store": {"kind": "sqlite", "path": "/tmp/product/data/shop.db"}}}
-    said = [checks._restored(place, "rel_1", store)[0], checks._reconciled(None, None, store)[0]]
-    assert all("nothing in /tmp/product/data/shop.db yet" in x for x in said)
+    assert "nothing in /tmp/product/data/shop.db yet" in checks._reconciled(None, None, store)[0]
+    with pytest.raises(ValidationError, match="nothing was stored, so no backup was looked at"):
+        checks._restored(place, "rel_1", store, lambda: 0)
+
+
+@W.needs_grader
+def test_without_a_signed_data_statement_nothing_is_rehearsed(staged):
+    """CR-0137: no statement of the owner that admits the data, no rehearsal; what needs none is still seen."""
+    _target, controller, release = staged
+    m, file = release("1")
+    controller.admitted = rehearsal_data.nobody
+    assert outcomes(controller.run({**m, "changes_data": True}, file, stated=stated())) == {
+        "smoke": "PASS", "recovery": "PASS", "rollback_rehearsal": "UNVERIFIABLE", **dict.fromkeys(DATA_CHECKS, "UNVERIFIABLE")}

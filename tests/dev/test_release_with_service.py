@@ -17,21 +17,25 @@ from types import SimpleNamespace
 
 import pytest
 
-from asmh.core.api import ReadView
+from asmh.core.api import PolicyDenied, ReadView
 from asmh.ops.resilience import INTAKE, RECOVERY, RESTORE
-from asmh.release.api import DATA_CHECKS, LEVEL5_CHECKS, DeployDesk, DeployDoor, StagingDesk
+from asmh.release.api import DATA_CHECKS, LEVEL5_CHECKS, DeployDesk, DeployDoor, StagingDesk, rehearsal_admitted
 from asmh.release.statements import BUILD_IDENTITY, BuildRecords
 from asmh.sched.release_path import GATE_WAIT, NO_STAGING_WAIT, compose
 from asmh.sched.release_tree import manifest_of
 from asmh.security.api import LiveKeyRegister, latest_statement, merge_chain
 from asmh.security.signer_deploy import LocalZone
+from asmh.verify import controller_reviews as reviews
 from asmh.verify.qa_signers import REGISTER_FORMAT
 from tests.dev import path_world
 from tests.dev import release_world as W
 from tests.dev import signed_approvals as SA
 from tests.dev import test_integration_flow as IF
 from tests.dev import trust_v4
+from tests.dev.k5_fixtures import synthetic_owner_key
+from tests.dev.later_phase_data import use_phase1_data_profile_for_later_phases
 from tests.dev.path_world import PathWorld
+from tests.dev.release_files import data_statement
 from tests.dev.test_controller_service import PRJ
 from tests.dev.test_ir_protected_composition import _a_person_signs, _both, _close, _owner_signs_tier_1, services  # noqa: F401 (fixture)
 from tests.dev.test_p2_lane_b_composed import needs_grader
@@ -82,7 +86,7 @@ class ServiceWorld(PathWorld):
     def releases(self):
         """As a deployment composes it whose root file names the deployer: the release path gets the way to it in the place of the target."""
         def composed(cp, pid, *, target, **parts):
-            self.deployer = DeployDesk(target, self.running.path.parent / "dd.sock", plane_uid=os.geteuid(), records=self.records)
+            self.deployer = DeployDesk(target, self.running.path.parent / "dd.sock", plane_uid=os.geteuid(), records=self.records, clock=self.clock.ts)        # the plane of this world is ahead of the wall clock
             return compose(cp, pid, target={"socket": str(self.deployer.path), "uid": os.geteuid()}, **parts)
         with pytest.MonkeyPatch.context() as m:
             m.setattr(path_world, "compose", composed)
@@ -116,6 +120,28 @@ def world(tmp_path, monkeypatch, trust_4, services, phase4_registry, phase6_data
     w.close()
 
 
+def _knows_who_admitted_the_data(services, statement, register):  # noqa: F811
+    """In an installation the setup and the plane read one governance register. Here the plane's owner has a key of its own: the one that signed is put into root's file."""
+    doc = json.loads(services.path.read_text())
+    (signer,) = [e for e in register if e["key_id"] == statement["body"]["attested_by"]["key_id"]]
+    for whose in ("owners", "reviewers"):
+        if signer["key_id"] not in {e["key_id"] for e in doc["controller"][whose]}:
+            doc["controller"][whose].append(dict(signer))
+    services.path.write_text(json.dumps(doc))
+    return rehearsal_admitted(statement, reviews.trust(services.controller), project_id=PRJ)
+
+
+@needs_grader
+def test_the_service_takes_the_data_statement_of_the_planes_owner(services, monkeypatch):  # noqa: F811
+    """The statement and the register as the plane of the long test makes them (k5_fixtures.admit_synthetic), at the services of the long test."""
+    use_phase1_data_profile_for_later_phases(monkeypatch)
+    (entry, credential), other = synthetic_owner_key(IF.OWNER["id"]), synthetic_owner_key("olivia-owner")[0]          # that person has another key in root's file
+    signed = data_statement(PRJ, key=(entry, credential, None))
+    with pytest.raises(PolicyDenied, match="not registered"):
+        rehearsal_admitted(signed, reviews.trust(services.controller), project_id=PRJ)
+    assert "SYNTHETIC_FIXTURE" in _knows_who_admitted_the_data(services, signed, [other, entry])
+
+
 def _every_merge_is_signed(w, services, commit):  # noqa: F811
     """CR-0131: the chain that the release went out on is this service's own, from the owner's baseline to the released commit, one for each merge of the log."""
     with w.p.store.read() as u:
@@ -131,7 +157,15 @@ def _every_merge_is_signed(w, services, commit):  # noqa: F811
 
 @needs_grader
 def test_a_release_goes_to_production_on_nothing_but_what_the_service_signed(world, services, monkeypatch):  # noqa: F811
-    w = world
+    w, refused, asked = world, [], DeployDoor.apply
+
+    def told(door, environment, revision):                       # the plane's own record of a failed intent names only the kind of error
+        try:
+            return asked(door, environment, revision)
+        except Exception as e:
+            refused.append(f"{type(e).__name__}: {e}")
+            raise
+    monkeypatch.setattr(DeployDoor, "apply", told)
     w.product(monkeypatch)
     assert w.record.outcome == "DONE", (w.record.blockers, w.record.errors[-5:])
     w.releases()
@@ -161,6 +195,7 @@ def test_a_release_goes_to_production_on_nothing_but_what_the_service_signed(wor
         doc = json.loads(services.path.read_text())
         doc["controller"]["staging"] = {PRJ: {"socket": str(desk.path), "uid": os.geteuid()}}
         services.path.write_text(json.dumps(doc))
+        _knows_who_admitted_the_data(services, w.path._statement(), w.p.cp.reviewer_trust.register.entries)           # refused here and not minutes later
 
         def state():
             assert (now := w.newest()).entity_id == rel.entity_id
@@ -170,7 +205,7 @@ def test_a_release_goes_to_production_on_nothing_but_what_the_service_signed(wor
         said = w.until(lambda: state() in ("DEPLOYED", "ROLLED_BACK", "FAILED"), turns=30)
         items = signed_items()
         outcomes = {i: items[i][-1]["result"] for i in due if i in items}
-        assert {i: r["outcome"] for i, r in outcomes.items()} == dict.fromkeys(due, "PASS"), (outcomes, state(), said[-1])
+        assert {i: r["outcome"] for i, r in outcomes.items()} == dict.fromkeys(due, "PASS"), (outcomes, state(), said[-1], refused)
         assert isinstance(w.path.target, DeployDoor) and state() == "DEPLOYED" and not waits(), said[-1]
         _every_merge_is_signed(w, services, rel.data["source_commit"])
         assert [(r.release_id, r.percent) for r in w.target.running("PRODUCTION")] == [(rel.entity_id, 100)]

@@ -8,7 +8,7 @@ NOT shown where this computer has no Docker without root rights: that the contro
 that these two and the controller cannot use each other's is not, because they then share the computer's own.
 
 Probed by the control plane's user: the builder's certificate at the signer, the folders, keys, files and configuration of both accounts, their processes and their
-engine, a release file that nobody signed, a request for the customers' data. By the builder's: deploying and signing as somebody else. By the deployer's: signing."""
+engine, a release file that nobody signed, a commit that nobody accepted, a request for the customers' data. By the builder's: deploying and signing as somebody else. By the deployer's: signing."""
 from __future__ import annotations
 
 import base64
@@ -23,7 +23,9 @@ import pytest
 from asmh.release import scanners
 from tests.dev import release_world as W
 from tests.dev import signed_approvals as SA
+from tests.dev import source_words
 from tests.dev import test_zones_users as U
+from tests.dev.release_files import data_statement
 from tests.dev.test_controller_release_data import RUNTIME, SALES
 from tests.dev.test_controller_service import PRJ
 from tests.dev.test_staging_access_users import ALL, ASKS, REQ
@@ -38,7 +40,7 @@ PLANE = """
 from pathlib import Path
 from asmh.release.api import BuildRecords, DeployDoor, Revision, zoned_build
 from asmh.security.api import LiveKeyRegister
-from tests.dev import release_world as W
+from tests.dev import deploy_orders, release_world as W
 from tests.dev.release_files import STORING
 from asmh.core.api import new_id
 W.PROJECT = PRJ
@@ -47,11 +49,17 @@ def keys():
     d = json.loads(Path(doc["signer"]["register"]).read_text())
     return d["keys"] if isinstance(d, dict) else d
 records, store = BuildRecords(W.TRUST, LiveKeyRegister(keys), require_project_keys=True), W.ArtifactStore(at / "artifacts")
-def builds(repository, install=None):
-    return zoned_build(PRJ, deployment=lambda: doc, store=store, records=records, repository=repository, install=install)
-def door(made):
-    refs = {m["artifacts"][0]["digest"]: p for m, p in made.values()}
-    return DeployDoor(PRJ, doc["deployer"]["projects"][PRJ], file=store.get, provenance=lambda d: refs[d])
+def builds(repository, install=None, proof=None):
+    made = zoned_build(PRJ, deployment=lambda: doc, store=store, records=records, repository=repository, install=install)
+    made.proof = proof and (lambda: proof)
+    return made
+def door(made, proofs):
+    # `proofs`: {"release environment": the signed evidence that is handed over}
+    refs, of = {m["artifacts"][0]["digest"]: p for m, p in made.values()}, {m["artifacts"][0]["digest"]: m for m, _p in made.values()}
+    def order(environment, revision):
+        said = deploy_orders.order(of[revision.digests[0]], environment, revision, None, records={})
+        return {**said, "evidence": proofs[revision.release_id.removeprefix("rel_") + " " + environment]}
+    return DeployDoor(PRJ, doc["deployer"]["projects"][PRJ], file=store.get, provenance=lambda d: refs[d], order=order)
 def rev(made, name, percent=100):
     return Revision(new_id("int"), "rel_" + name, (made[name][0]["artifacts"][0]["digest"],), percent)
 """
@@ -124,54 +132,98 @@ def world(host):  # noqa: F811
 
 @pytest.fixture(scope="module")
 def made(world):
-    """Two releases of a storing shop, built and signed by the builder's program on the control plane's word."""
-    return world.plane("""
-product, made = W.Product(at), {}
-service = builds(product.host, product.install)
-for n, (name, migrate) in enumerate((("first", "SELECT 1"), ("good", "ALTER TABLE sale ADD COLUMN note TEXT")), 1):
-    commit = product.commit(name, files={"shop/server.py": STORING.format(version=name, migrate=migrate)})
-    got = service.build(product.composition(commit, n), RUNTIME)
+    """Two releases of a storing shop, built and signed by the builder's program. The signer is a program of its own and holds version 3 of the trust policy, so
+    each commit is a source baseline that the owner signs (outside the control plane); a third commit is one that nobody accepted."""
+    commits = world.plane("""
+import pickle
+product, commits = W.Product(at), {}
+for name, migrate in (("first", "SELECT 1"), ("good", "ALTER TABLE sale ADD COLUMN note TEXT"), ("unmerged", "SELECT 1")):
+    commits[name] = product.commit(name, files={"shop/server.py": STORING.format(version=name, migrate=migrate)})
+Path(at / "product.pickle").write_bytes(pickle.dumps(product))
+print(json.dumps(commits))
+""")
+    said = {name: source_words.baseline(commits[name], n, project=PRJ) for n, name in enumerate(("first", "good"), 1)}
+    return world.plane(f"commits, said = json.loads({json.dumps([commits, said])!r})\n" + """
+import pickle
+from asmh.core.api import PolicyDenied
+product, made = pickle.loads(Path(at / "product.pickle").read_bytes()), {}
+def refused(name, proof, why):
+    try:
+        builds(product.host, product.install, proof).build(product.composition(commits[name], 3), RUNTIME)
+    except PolicyDenied as e:
+        assert why in str(e), e
+    else:
+        raise AssertionError("built " + name)
+refused("unmerged", None, "was only named")
+for n, name in enumerate(("first", "good"), 1):
+    commit = commits[name]
+    refused("unmerged", said[name], "not the baseline that the owner authorised")
+    changed = json.loads(json.dumps(said[name]))
+    changed["trust"]["record"]["source_baseline"] = commits["unmerged"]
+    refused("unmerged", changed, "signature invalid")
+    got = builds(product.host, product.install, said[name]).build(product.composition(commit, n), RUNTIME)
     a = got.artifacts[0]
     made[name] = ({"release_id": "rel_" + name, "project_id": PRJ, "source_commit": commit, "source_tree": got.source_tree, "changes_data": True,
                    "artifacts": [{"name": a.name, "digest": a.digest}]}, json.loads(store.get(a.provenance_ref)))
+refused("first", said["first"], "version 2 of the owner")
 print(json.dumps(made))
 """)
 
 
+@pytest.fixture(scope="module")
+def proofs(world, made):
+    """The evidence that each deployment needs, signed by the program that signs for the verification service, as that service's user. STAND-IN: nothing was
+    checked for it (tests/dev/deploy_orders.py); that the service signs it only after its checks is test_release_with_service.py."""
+    return _says(world.python(CONTROLLER, f"top, PRJ = {str(world.top)!r}, {PRJ!r}\nmade = json.loads({json.dumps(made)!r})\n" + """
+from asmh.security import zones
+from asmh.security.api import Credential, RemoteSigner, ServiceSession
+from asmh.thread.api import EvidenceProducer
+from tests.dev.deploy_orders import proofs
+session = ServiceSession("signer", {"project": PRJ, "lifecycle": []}, doc=zones.deployment(top + "/zones.json"))
+a, who = session.answer, "asmh-verification-controller"
+c = a["clients"][who]
+sign, first, good = EvidenceProducer(RemoteSigner(tuple(a["address"]), credential=Credential(a["ca_pem"], c["cert"], c["key"]), server_name=a["server_name"], identity=who, project_id=PRJ)), made["first"][0], made["good"][0]
+out = {name: [sign.produce(r) for r in proofs(m, where, before).values()] for name, m, where, before in (
+    ("first PRODUCTION", first, "PRODUCTION", None), ("good STAGING", good, "STAGING", None), ("good PRODUCTION", good, "PRODUCTION", first["artifacts"][0]["digest"]))}
+session.close()
+print(json.dumps(out))
+"""))
+
+
 @W.needs_build
-def test_five_users_take_a_release_from_its_commit_to_staging_and_the_service_signs_what_it_saw(world, made):
-    got = world.plane(f"made = json.loads({json.dumps(made)!r})\n" + world.asks.replace("def handed(name):\n    m, provenance = MADE[name]\n    return", (
+def test_five_users_take_a_release_from_its_commit_to_staging_and_the_service_signs_what_it_saw(world, made, proofs):
+    got = world.plane(f"made, proofs, ADMITTED = json.loads({json.dumps([made, proofs, data_statement(PRJ)])!r})\n" + world.asks.replace("def handed(name):\n    m, provenance = MADE[name]\n    return", (
         "def handed(name):\n    m, provenance = made[name]\n    return")).replace('open(PUB + "/" + m["artifacts"][0]["digest"][7:], "rb").read()', 'store.get(m["artifacts"][0]["digest"])')
         .replace("m = MADE[name][0]", "m = made[name][0]") + """
-target = door(made)
+target = door(made, proofs)
 target.apply("PRODUCTION", rev(made, "first"))
 target.ask("PRODUCTION", "rel_first", [{"path": "/add"}] * 3)
-target.lay_down(made["good"][0]["artifacts"][0]["digest"])
 target.apply("STAGING", rev(made, "good"))
 got = ask("good")
-target.take_away()
 target.apply("PRODUCTION", rev(made, "good"))
-print(json.dumps({**got, "sold": json.loads(target.ask("PRODUCTION", "rel_good", [{"path": "/count"}])["answers"][0]["text"])["text"],
+print(json.dumps({**got, "answer": sorted(target.ask("PRODUCTION", "rel_good", [{"path": "/count"}])["answers"][0]),
                   "running": [[r.release_id, r.percent] for r in target.running("PRODUCTION")]}))
 """)
     assert got["outcomes"] == dict.fromkeys(ALL, "PASS") and got["by"] == ["asmh-verification-controller"], got
-    assert got["sold"] == 3 and got["running"] == [["rel_good", 100]]
+    assert got["answer"] == ["code", "ms"] and got["running"] == [["rel_good", 100]]
 
 
 @W.needs_build
-def test_the_control_planes_user_neither_signs_as_the_builder_nor_touches_what_is_deployed(world, made):
-    got = world.plane(f"made, pids = json.loads({json.dumps(made)!r}), {world.pids!r}\n" + ATTEMPTS + """
+def test_the_control_planes_user_neither_signs_as_the_builder_nor_touches_what_is_deployed(world, made, proofs):
+    got = world.plane(f"(made, proofs), pids = json.loads({json.dumps([made, proofs])!r}), {world.pids!r}\n" + ATTEMPTS + """
 import signal, socket, subprocess
 from asmh.core.api import bytes_digest
 from asmh.security.api import ServiceSession
 b, d = doc["builder"]["state"], doc["deployer"]["state"]
 data = b"nobody built this"
-forged = DeployDoor(PRJ, doc["deployer"]["projects"][PRJ], file=lambda _d: data, provenance=lambda _d: made["good"][1])
-way = door(made)
+forged = DeployDoor(PRJ, doc["deployer"]["projects"][PRJ], file=lambda _d: data, provenance=lambda _d: made["good"][1], order=lambda *_a: {})
+way, alone = door(made, proofs), door(made, {"good STAGING": [], "good PRODUCTION": proofs["good STAGING"]})
 attempt("sign as the builder", lambda: ServiceSession("signer", {"build": PRJ}, doc=doc))
 attempt("deploy what nobody signed", lambda: forged.apply("PRODUCTION", Revision("int_x", "rel_x", (bytes_digest(data),), 100)))
+attempt("deploy on the builder's signature alone", lambda: alone.apply("STAGING", rev(made, "good")))
+attempt("deploy to production what passed for staging", lambda: alone.apply("PRODUCTION", rev(made, "good")))
 attempt("ask for the customers' data", lambda: way._ask("export", environment="PRODUCTION"))
-attempt("ask the staging helper", lambda: DeployDoor(PRJ, doc["controller"]["staging"][PRJ], file=None, provenance=None).running("STAGING"))
+attempt("ask the staging helper", lambda: DeployDoor(PRJ, doc["controller"]["staging"][PRJ], file=None, provenance=None, order=None).running("STAGING"))
 for who, at_ in (("builder", b), ("deployer", d)):
     attempt("list " + who, lambda: os.listdir(at_))
     attempt("move " + who, lambda: os.rename(at_, at_ + "-old"))
@@ -187,6 +239,8 @@ tried["still"] = [r.release_id for r in way.running("PRODUCTION")]
 print(json.dumps(tried))
 """)
     assert got.pop("still") and got.pop("sign as the builder").startswith("PolicyDenied") and got.pop("deploy what nobody signed").startswith("PolicyDenied")
+    assert "a build signature alone orders no deployment" in got.pop("deploy on the builder's signature alone")
+    assert "signed APV-3 of this file is missing" in got.pop("deploy to production what passed for staging")
     assert got.pop("ask for the customers' data").startswith("ValidationError") and got.pop("ask the staging helper").startswith(f"PolicyDenied: user {RUNNER} asks nothing")
     assert len(got) == 14 and all(v.startswith("PermissionError") for v in got.values()), got
 
@@ -196,7 +250,7 @@ def test_the_builder_deploys_nothing_and_the_deployer_signs_nothing(world, made)
     top = world.top
     code = (f"top, PRJ = {str(top)!r}, {PRJ!r}\nfrom asmh.security import zones\nfrom asmh.security.api import ServiceSession\nfrom asmh.release.api import DeployDoor\n"
             "doc = zones.deployment(top + '/zones.json')\n" + ATTEMPTS + """
-attempt("deploy", lambda: DeployDoor(PRJ, doc["deployer"]["projects"][PRJ], file=None, provenance=None).running("PRODUCTION"))
+attempt("deploy", lambda: DeployDoor(PRJ, doc["deployer"]["projects"][PRJ], file=None, provenance=None, order=None).running("PRODUCTION"))
 attempt("build", lambda: ServiceSession("signer", {"build": PRJ}, doc=doc).close())
 attempt("evidence", lambda: ServiceSession("signer", {"project": PRJ, "lifecycle": []}, doc=doc).close())
 attempt("deletions", lambda: ServiceSession("signer", {"project": PRJ, "lifecycle": [PRJ]}, doc=doc).close())

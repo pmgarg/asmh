@@ -2,13 +2,17 @@
 from __future__ import annotations
 
 import json
+import shutil
+import tempfile
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from asmh.core.api import PreconditionFailed, ReadView, bytes_digest, canonical_json, new_id
+from asmh.core.api import PolicyDenied, PreconditionFailed, ReadView, bytes_digest, canonical_json, new_id
 from asmh.release.facts import ReleaseFacts
+from asmh.release.api import Revision
 from asmh.release.model import manifest_record
 from asmh.release.statements import BUILD_IDENTITY, VULNERABILITIES, statement
 from asmh.security.api import IN_TOTO_PAYLOAD_TYPE
@@ -37,6 +41,17 @@ def run(tmp_path, zones):
     r = Run(tmp_path, zones)
     yield r
     r.target.remove()
+
+
+@pytest.fixture
+def deployed(tmp_path, zones):
+    """The same behind the deployer's service."""
+    at = Path(tempfile.mkdtemp(prefix="dp-"))
+    r = Run(tmp_path, zones, deployer=at)
+    yield r
+    r.desk.close()
+    r.target.remove()
+    shutil.rmtree(at)
 
 
 INCIDENT = new_id("inc")
@@ -86,6 +101,26 @@ def test_a_release_reaches_production_and_a_refused_promotion_takes_the_next_one
     for _ in range(2):
         facts.rollback(three, incident_id=INCIDENT, reason="it answers wrongly")
         assert run.go(three) == "ROLLED_BACK" and production(run) == [(one, 100)]
+
+
+@W.needs_build
+def test_the_deployer_accepts_what_the_release_machine_orders_and_no_more(deployed):
+    """CR-0137 (PROPOSED). The intents of the real release machine, with all they carry, pass the deployer's own check through staging, canary and the whole of
+    production, and on the way back; an intent that was carried out before orders nothing."""
+    run = deployed
+    one = run.merged("1")
+    assert run.go(one) == "DEPLOYED" and production(run) == [(one, 100)]
+    two = run.merged("2")
+    until(run, two, "CANARY")
+    run.work()
+    assert production(run) == [(one, 95), (two, 5)]
+    run.tree_problems = ["a flagged package"]
+    assert run.go(two) == "ROLLED_BACK" and run.intents(two)[-1] == ("ROLLBACK", "CONFIRMED") and production(run) == [(one, 100)]
+    with run.store.read() as u:
+        done = next(i.entity_id for i in ReadView(u).projections("side_effect_intent") if i.data["origin"] == f"release:{one}" and i.data["kind"] == "DEPLOY_FULL")
+        digest = manifest_record(ReadView(u), one)["artifacts"][0]["digest"]
+    with pytest.raises(PolicyDenied, match="runs now is of another"):                # an intent that was carried out orders nothing more
+        run.way.apply("PRODUCTION", Revision(done, one, (digest,), 100))
 
 
 @W.needs_build

@@ -5,11 +5,13 @@ It signs one level 5 record each of rollback_rehearsal, migration, backup_restor
 A release that is said to change no stored data gets the first alone; its rehearsal fails when the tables do change.
 
 What the service establishes itself: the file and that of the release before it are the signed builds of this project, of the commits and trees that their
-manifests name (the build service's signature; asmh.verify.controller_release.records_of); that staging runs exactly this file, before and after; what the
+manifests name (the build service's signature; asmh.verify.controller_release.records_of); that the project's data is admitted: by the owner's signed data
+statement, checked with the register of persons that root gave this service, for this project, the phase and the data profile of this code (`admission`;
+CR-0029, CR-0135); without it nothing runs and nothing is signed; that staging runs exactly this file, before and after; what the
 releases do to the data, in an environment of its own; that a deletion test passed at this commit, by its own evidence.
 
-What it takes from others, and the signed text says so. Of the deployment: that the copy it laid down is production's, of when, and which release serves. The
-control plane names the release that serves as well, and the two must agree. Of the control plane: what persons stated of each data set.
+What it takes from the control plane, and the signed text says so: which release serves production, and what persons stated of each data set. The deployer
+knows what serves, and lets no release go there whose way back was rehearsed over another one (asmh.release.deploy_order). No stored data of production comes here.
 
 A question that staging does not answer is signed as UNVERIFIABLE. A caller that names another file, commit or project gets nothing signed."""
 from __future__ import annotations
@@ -21,7 +23,7 @@ from asmh.core.api import PolicyDenied, Unavailable, ValidationError, bytes_dige
 from asmh.thread.api import EvidenceRejected
 from asmh.verify import controller_release_gates as R
 
-DATA = {"manifest": Mapping, "file": bytes, "provenance": Mapping, "previous": Mapping, "datasets": (list, tuple), "evidence": (list, tuple)}
+DATA = {"admission": Mapping, "manifest": Mapping, "file": bytes, "provenance": Mapping, "previous": Mapping, "datasets": (list, tuple), "evidence": (list, tuple)}
 PREVIOUS = {"manifest", "file", "provenance"}
 WORST = ("FAIL", "UNVERIFIABLE", "PASS")
 
@@ -42,6 +44,13 @@ def signed_build(service: Any, project: str, m: Mapping[str, Any], file: bytes, 
         raise ValidationError("a release is named by its manifest with one file, and by the signed provenance of that file") from None
     if st.get("predicateType") != PROVENANCE or signed != named or bytes_digest(file) != named[1]:
         raise PolicyDenied("the build service signed another project, commit, tree or file than the manifest names")
+
+
+def admission(session: Any, a: Any) -> str:
+    """The owner's data statement under which the products of this project may store test data here, in words; refused without one that holds now."""
+    from asmh.release.api import rehearsal_admitted
+    from asmh.verify.controller_reviews import trust
+    return rehearsal_admitted(a.about["admission"], trust(session.service), project_id=session.project)
 
 
 def approved_design(a: Any) -> dict[str, Any] | None:
@@ -72,7 +81,7 @@ class _Closed:
 def data(session: Any, job: Any, a: Any) -> Any:
     from asmh.release.api import DataRehearsal, StagingDoor, data_inputs, gate_suites, level5_suites
     from asmh.verify.controller_gates import Found
-    b, m = a.about, R._manifest(session, a)
+    b, m, under = a.about, R._manifest(session, a), admission(session, a)
     signed_build(session.service, session.project, m, b["file"], b["provenance"])
     if type(m.get("changes_data")) is not bool or not isinstance(m.get("release_id"), str):
         raise ValidationError("the manifest says which release it is and whether it changes stored data")
@@ -84,10 +93,10 @@ def data(session: Any, job: Any, a: Any) -> Any:
     way = session.service.staging.get(session.project)
     door: Any = _Closed() if way is None else StagingDoor(way)
     design = approved_design(a)
-    checks, whence, copied = DataRehearsal(door, records=_OwnEvidence(session, a), design=lambda: design).rehearse(
+    checks = DataRehearsal(door, records=_OwnEvidence(session, a), admitted=lambda: under, design=lambda: design).rehearse(
         m, b["file"], (old["manifest"], old["file"]) if old else None, {"datasets": list(b["datasets"]), "evidence": list(b["evidence"])})
 
-    inputs = data_inputs(m, old["manifest"]["artifacts"][0]["digest"] if old else None, b["datasets"], b["evidence"], copied)
+    inputs = data_inputs(m, old["manifest"]["artifacts"][0]["digest"] if old else None, b["datasets"], b["evidence"], b["admission"])
     digest, level5, gates = m["artifacts"][0]["digest"], level5_suites(), gate_suites()
     items: dict[str, dict[str, Any]] = {}
     extra: dict[str, dict[str, Any]] = {}
@@ -106,9 +115,9 @@ def data(session: Any, job: Any, a: Any) -> Any:
         extra["DAT-1"] = {"subject": {"source_commit": a.commit, "artifact_digests": sorted([digest, record_digest({"git_tree": a.tree})]), "gate_item": about},
                           "test_suite": {"tier": 2, "suite_id": suite, "digest": gates[suite]}}
     return Found({"suite_id": "release-data", "digest": record_digest({i: x["test_suite"]["digest"] for i, x in extra.items()})}, items,
-                 f"{inputs} file {digest}, by the deployment: {whence}; by the control plane: {len(b['datasets'])} data sets as persons stated them, "
-                 f"{'the release before it, which the deployment names too' if old else 'that no release serves yet'}",
-                 {"inputs": inputs, "copy": copied, "items": {i: x["details"] for i, x in items.items()}}, extra)
+                 f"{inputs} file {digest}, over test data that is {under}; by the control plane: {len(b['datasets'])} data sets as persons stated them, "
+                 f"{'which release serves' if old else 'that no release serves yet'}",
+                 {"inputs": inputs, "items": {i: x["details"] for i, x in items.items()}}, extra)
 
 
-__all__ = ["DATA", "approved_design", "data", "signed_build"]
+__all__ = ["DATA", "admission", "approved_design", "data", "signed_build"]

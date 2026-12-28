@@ -44,6 +44,7 @@ import json
 import os
 import pwd
 import re
+import secrets
 import shutil
 import stat
 import subprocess
@@ -90,7 +91,30 @@ InaccessiblePaths=-/home -/root
 {extra}
 """
 SERVES = "Restart=on-failure\nRestartSec=5\nIPAddressDeny=any\nIPAddressAllow=localhost"
-# the one program that reaches the network: a vulnerability report rests on a database of the last 24 hours (trust policy v3)
+# A vulnerability report rests on a database of the last 24 hours (trust policy v3). What fetches it may speak with one address, asmh/release/database_route.py, and
+# only that program reaches the network, for the hosts of its list. Its user has no name and no file; root's word lets the one in to the other (CR-0130)
+ROUTE_UNIT = """[Unit]
+Description=ASMH way of the vulnerability database to its registries (CR-0130)
+
+[Service]
+DynamicUser=yes
+ExecStart={python} -I -B -m asmh.release.database_route
+LoadCredential={credential}:{word}
+Restart=on-failure
+RestartSec=5
+LimitCORE=0
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+UMask=0077
+InaccessiblePaths=-/srv/asmh
+"""
 DATABASE_TIMER = """[Unit]
 Description=ASMH vulnerability database of the build service, every six hours
 
@@ -173,7 +197,8 @@ LOCAL = "IPAddressDeny=any\nIPAddressAllow=localhost"
 EXTRA = {"signer": f"{ALONE}\n{LOCAL}", "broker": ALONE,
          # /run/user holds its Docker's socket, so not ProtectHome. What it writes a container's user must read; the state directory above
          # it is closed. TMPDIR: its Docker must see the same files, and PrivateTmp is this unit's alone
-         "controller": f"UMask=0022\nInaccessiblePaths=-/home -/root\nEnvironment=TMPDIR={{state}}/tmp\n{LOCAL}\n{{devices}}"}
+         # 127.0.0.1 and not all of 127.0.0.0/8: the doors of staging and production have 127.0.0.2 (asmh/release/targets.py ADDRESS, CR-0137)
+         "controller": f"UMask=0022\nInaccessiblePaths=-/home -/root\nEnvironment=TMPDIR={{state}}/tmp\nIPAddressDeny=any\nIPAddressAllow=127.0.0.1 ::1\n{{devices}}"}
 DEVICES = {False: "PrivateDevices=yes",
            True: "DevicePolicy=closed\nDeviceAllow=/dev/kvm rw\nSupplementaryGroups=kvm\n"
                  "Environment=ASMH_PRODUCT_VM_ROOTFS={state}/vm/product-vm-rootfs.ext4\n"
@@ -378,7 +403,11 @@ def release_accounts(a: argparse.Namespace, do: Steps) -> None:
     account_unit("asmh-builder", "build service, which builds, scans and signs releases (CR-0130)", "builder", doc, do,
                  module=f"asmh.release.build_service --deployment {ETC / 'zones.json'}", extra=SERVES)
     account_unit(DATABASE, "vulnerability database of the build service (CR-0130)", "builder", doc, do, module="asmh.release.scanners database",
-                 extra=f"Type=oneshot\nEnvironment=ASMH_VULN_DB={state / 'vulnerabilities'}")
+                 extra=f"Type=oneshot\nEnvironment=ASMH_VULN_DB={state / 'vulnerabilities'} ASMH_REGISTRY_ROUTE={ROUTE_AT[0]}:{ROUTE_AT[1]}\n"
+                       f"LoadCredential={ROUTE_WORD}:{ETC / ROUTE_WORD}\nIPAddressDeny=any\nIPAddressAllow={ROUTE_AT[0]}\n\n[Unit]\nRequires={ROUTE}.service\nAfter={ROUTE}.service")
+    do.write(UNITS / f"{ROUTE}.service", ROUTE_UNIT.format(python=doc["python"], credential=ROUTE_WORD, word=ETC / ROUTE_WORD))
+    if not do.dry:
+        store_file(ETC / ROUTE_WORD, secrets.token_urlsafe(48).encode(), pwd.getpwuid(os.geteuid()))
     do.write(UNITS / f"{DATABASE}.timer", DATABASE_TIMER)
     way, deploys = dict(doc["controller"].get("staging") or {}), dict(doc["deployer"].get("projects") or {})
     for project in a.project:
@@ -398,17 +427,19 @@ def release_accounts(a: argparse.Namespace, do: Steps) -> None:
     do.run(*as_controller(doc["controller"]["state"]), f"ASMH_TOOL_CACHE={BASE / 'bin'}", doc["python"], "-I", "-B", "-m", "asmh.release.scanners", "image")
     if not known:
         do.run("systemctl", "restart", f"{SERVICES['signer']}.service")     # it reads at its start who the builder's user is
+    do.run("systemctl", "restart", f"{ROUTE}.service")
     do.run("systemctl", "start", f"{DATABASE}.service")
     do.run("systemctl", "enable", "--now", f"{DATABASE}.timer")
     do.run("systemctl", "restart", *programs(doc))
 
 
 DATABASE = "asmh-builder-database"
+ROUTE, ROUTE_WORD, ROUTE_AT = "asmh-registry-route", "registry-route", ("127.0.0.3", 18473)       # as asmh/release/database_route.py has them
 
 
 def programs(doc: dict) -> list[str]:
     """The units of the two accounts that this deployment has."""
-    return [*(["asmh-builder.service"] if (doc.get("builder") or {}).get("socket") else []),
+    return [*(["asmh-builder.service", f"{ROUTE}.service"] if (doc.get("builder") or {}).get("socket") else []),
             *(f"asmh-{kind}-{p}.service" for kind, of in (("staging", doc["controller"].get("staging")), ("deploy", (doc.get("deployer") or {}).get("projects"))) for p in of or {})]
 
 
