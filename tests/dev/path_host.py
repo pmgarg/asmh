@@ -42,7 +42,6 @@ class CodeHost:
         p.eng.create("project", p.prj, project_id=p.prj, actor=TRIAL_RUNNER, idempotency_key="c", data=IF.k5_project(**{
             "project_id": p.prj, "request_accepted": False, "owner": "olivia", "risk_class": "LOW", "owners": [dict(IF.OWNER)], **IF.TRIAL_START,
             "budget": IF.PROJECT_BUDGET, "evaluation": {"protocol_digest": protocol_digest(proto), "trial_id": "t1", "arm": "F", "slice": "SLICE-1"}}))
-        IF.admit_synthetic(p.cp, p.prj, by=IF.OWNER)
         self.tracker = IssueTrackerAdapter(TrackerConfig(tracker="github", project_key=REPO, harness_login=BOT), self.client, engine=p.eng, project_id=p.prj)
         p.cp.compose_issue_tracker(p.prj, self.tracker)
         self.gh.issue(ISSUE, TITLE + ".", BODY)
@@ -50,6 +49,7 @@ class CodeHost:
         if len(taken) != 1:
             raise AssertionError(f"the marked issue became {len(taken)} requests")
         self.accept(p, taken[0])
+        IF.admit_synthetic(p.cp, p.prj, by=IF.OWNER)                 # the owner's admission names the accepted request; no run starts before it
         data = thaw(p.proj("record:project_request", taken[0]).data)
         self.requests[p.prj], IF.REQUEST_TEXT[p.prj] = (taken[0], data), data["text"]
         p.req.record_stakeholder_map(p.prj, IF.stakeholder_map(), recorded_by=IF.OWNER, use="DEVELOPMENT", idempotency_key=f"map-{p.prj}")

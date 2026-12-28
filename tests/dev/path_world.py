@@ -10,6 +10,10 @@ from __future__ import annotations
 import copy
 import json
 import subprocess
+import threading
+import urllib.error
+import urllib.request
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Mapping
@@ -21,6 +25,7 @@ from asmh.release.build import BuildService
 from asmh.release.build_service import BuildZone, workflow
 from asmh.release.health import HealthRule
 from asmh.release.statements import BUILD_IDENTITY, BuildRecords
+from asmh.release.model import PRODUCTION
 from asmh.release.targets import ContainerTarget
 from asmh.release.trust import signed_body
 from asmh.sched.release_path import compose
@@ -156,13 +161,72 @@ def build(p: Any, t: Any) -> list:
     return write(p, t, {**TPC.FIRST, **SECURITY} if part == "first" else TPC.GOOD[part], f"build {part}")
 
 
-SCRIPT = {**IF.TRIAL_SCRIPT, "DISCOVERY": discovery, "ELICITATION": elicitation, "DESIGN": design, "PLANNING": TPC._planning, "IMPLEMENTATION": build}
+def operations(p: Any, t: Any) -> list:
+    """The OPERATIONS task of an incident plans one repair of the product, which names the incident (CR-0110)."""
+    refs = thaw(p.tasks("DESIGN")[0].data["requirement_refs"])
+    item = dict(IF.build_item(refs[0]["id"], IF.BUDGET), kind="REPAIR", client_ref="repair", objective="o1", requirement_refs=refs,
+                acceptance_criteria_refs=sorted(p.criteria()), completion_check="the product answers its health question",
+                repairs_incident=thaw(t.data["authorization_basis"])["incident_id"])
+    signals = {"importance": 0.9, "severity": 0.9, "dependency_criticality": 0.5, "repair_cost": 0.3, "regression_history": 0.0, "budget_fit": 1,
+               "expected_gain": 0.9, "evidence_uncertainty": 0.1}
+    return [("task_graph.update", "task", {
+        "objectives": ["o1"], "add_tasks": [item], "remove_task_ids": [],
+        "planning_cycle": {"candidates": [{"objective": "o1", "class": "REPAIR", "capability": "CAP-1", "signals": signals}]}})]
+
+
+def repair(p: Any, t: Any) -> list:
+    return write(p, t, {"NOTES.md": f"{t.entity_id}: the service answers its health question again.\n"}, "repair")
+
+
+LARGE = 1_000_000
+BAD_SERVER = TPC.SERVER.replace('n = add(int(q["a"][0]), int(q["b"][0]))', f"""n = add(int(q["a"][0]), int(q["b"][0]))
+                if n > {LARGE}:
+                    return self._send(500, {{"error": "too large for the new table"}})""")
+
+
+def bad_repair(p: Any, t: Any) -> list:
+    """A change that no check in staging sees: the service now fails for sums over a million, which only customers ask for."""
+    return write(p, t, {"server.py": BAD_SERVER}, "a new table of sums")
+
+
+class Customers:
+    """SIMULATED: customers who ask the product for a large sum, at production's own door, all the time."""
+
+    def __init__(self, door: str):
+        self.url, self.seen, self._stop = f"http://127.0.0.1:{door}/add?a={2 * LARGE}&b=3", Counter(), threading.Event()
+        self.threads = [threading.Thread(target=self._ask, daemon=True) for _ in range(4)]
+        for t in self.threads:
+            t.start()
+
+    def _ask(self) -> None:
+        while not self._stop.wait(0.01):
+            try:
+                with urllib.request.urlopen(self.url, timeout=5) as r:
+                    self.seen[r.status] += 1
+            except urllib.error.HTTPError as e:
+                self.seen[e.code] += 1
+            except OSError as e:
+                self.seen[type(e).__name__] += 1
+
+    def gone(self) -> Counter:
+        self._stop.set()
+        for t in self.threads:
+            t.join(10)
+        return self.seen
+
+
+SCRIPT = {**IF.TRIAL_SCRIPT, "DISCOVERY": discovery, "ELICITATION": elicitation, "DESIGN": design, "PLANNING": TPC._planning, "IMPLEMENTATION": build,
+          "OPERATIONS": operations, "REPAIR": repair}
 
 
 def bound(manifest: dict[str, Any]) -> dict[str, Any]:
     """The phase 2 trial's runtime manifest, which also says at which address its operation is: the attack and the drills ask for it."""
     manifest["interfaces"]["api"] = [{"name": "add", "kind": "calculate", "http": {"method": "GET", "path": "/add?a=2&b=3"}}]
     return manifest
+
+
+# the questions to the owner that this path expects; any other one stays open and is told
+ANSWERED = ("operating targets of the product", "serves, is healthy and passes the release decision. Is incident")
 
 
 class PathWorld:
@@ -279,7 +343,7 @@ class PathWorld:
             kind, subject = a["kind"], a.get("subject") or {}
             if kind == "REVIEW" and subject.get("type") == "judged_review":
                 IF.TrialSourceReviewer(self.p, self.operator).decide(a)
-            elif kind in ("STAGING_DEPLOY", "RELEASE") or (kind == "ESCALATION" and "operating targets of the product" in str(a.get("scope"))):
+            elif kind in ("STAGING_DEPLOY", "RELEASE") or (kind == "ESCALATION" and any(q in str(a.get("scope")) for q in ANSWERED)):
                 self.p.cp.approvals.grant(a["id"], dict(OWNER), a["binds_digest"])
             else:
                 continue
@@ -295,13 +359,29 @@ class PathWorld:
         out.append(self.p.cp.operations.operations_look(self.pid))
         return out + self.people()
 
+    def round(self) -> list[Any]:
+        """The conductor's round (agents, verification, merges, jobs), then the turn of the release path."""
+        self.p.conductor.round(self.record)
+        return self.turn()
+
     def until(self, reached: Any, *, turns: int = 40) -> list[Any]:
         said: list[Any] = []
         for _ in range(turns):
-            said.append(self.turn())
+            said.append(self.round())
             if reached():
                 break
         return said
+
+    def door(self) -> str:
+        """The port production's door has for customers."""
+        got = subprocess.run(["docker", "port", self.target._door(PRODUCTION), "8080/tcp"], capture_output=True, text=True, check=True).stdout
+        return got.strip().rsplit(":", 1)[1]
+
+    def break_production(self) -> str:
+        """The fault: the container that serves production is stopped from outside, and nothing starts it again."""
+        name = self.target._state(PRODUCTION)["active"][0]["container"]
+        subprocess.run(["docker", "stop", "-t", "1", name], capture_output=True, check=True)
+        return str(name)
 
     def newest(self) -> Any:
         from asmh.core.api import ReadView
