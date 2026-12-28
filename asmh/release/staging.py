@@ -29,7 +29,7 @@ from asmh.core.api import AsmhError, ValidationError, bytes_digest, canonical_js
 from asmh.release import bundle, data_checks, health, operations, router, stored_data, targets
 from asmh.release.deploy_verifier import DATA_CHECKS, LEVEL5_CHECKS, LEVEL5_SUITE, level5_records
 from asmh.release.health import HEALTHY, UNKNOWN, HealthRule, HealthWatch
-from asmh.release.model import PRODUCTION, STAGING, manifest_record
+from asmh.release.model import PRODUCTION, STAGING, manifest_record, signer
 from asmh.release.targets import CANARY_PERCENT, FULL_STAGES, ContainerTarget, Revision
 
 SMOKE, RECOVERY, ROLLBACK_REHEARSAL = LEVEL5_CHECKS
@@ -75,10 +75,11 @@ class StagingController:
             stated: Mapping[str, Any] | None = None) -> list[dict[str, Any]]:
         """Runs every due check and signs one level 5 record of each, whatever its outcome. `stated`: {"datasets": what persons state,
         "evidence": the signed envelopes of the deletion tests they name}."""
+        sign = signer(self.producer).produce                    # before anything is tried
         self._about(manifest, file)
         if previous is not None:
             self._about(*previous)
-        return [self.producer.produce(self._record(manifest, c)) for c in self.checks(manifest, file, previous, stated)]
+        return [sign(self._record(manifest, c)) for c in self.checks(manifest, file, previous, stated)]
 
     def checks(self, manifest: Mapping[str, Any], file: bytes, previous: tuple[Mapping[str, Any], bytes] | None = None,
                stated: Mapping[str, Any] | None = None) -> list[Checked]:

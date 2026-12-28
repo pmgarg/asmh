@@ -736,9 +736,11 @@ class ControllerService:
     controller; `executor`: where candidates and protected tests run, never the caller's."""
 
     def __init__(self, entry: Mapping[str, Any], *, uid: int, open_signer: Callable[[str], Any], executor: Any, lockfile: Path = DEFAULT_LOCKFILE,
-                 host: str = "127.0.0.1", serve: bool = True, now: Callable[[], Mapping[str, Any]] | None = None):
+                 key_register: Path | str | None = None, host: str = "127.0.0.1", serve: bool = True, now: Callable[[], Mapping[str, Any]] | None = None):
         """`now`: the deployment file as it is now, so that a key or a reservation which the owner revokes counts no more at once; None: `entry` as it was.
-        `serve` False: only what lies in `entry["state"]` is opened, nobody is answered (asmh/verify/controller_backup.py)."""
+        `serve` False: only what lies in `entry["state"]` is opened, nobody is answered (asmh/verify/controller_backup.py).
+        `key_register`: the signer's published keys, by which a release file is known (asmh/verify/controller_release.py)."""
+        self.key_register = None if key_register is None else Path(key_register)
         self.state = S.own_state(entry["state"])
         for d in ("stores", "kms", "ca", "work", "ledger", "log", "acceptance", "qa"):
             (self.state / d).mkdir(mode=0o700, exist_ok=True)
@@ -985,7 +987,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not mine.get("seal_key_file"):
         raise PolicyDenied("OWNER: the deployment names no controller.seal_key_file, the key on the custody volume (tools/setup_zones.md)")
     executor = verification_executor(artefacts=mine.get("artefacts"), rootfs=mine.get("rootfs"), require_microvm=mine.get("artefacts") is not None)
-    service = ControllerService(mine, uid=doc["runner_uid"], executor=executor, now=lambda: S.deployment(a.deployment),
+    service = ControllerService(mine, uid=doc["runner_uid"], executor=executor, now=lambda: S.deployment(a.deployment), key_register=doc["signer"]["register"],
                                 open_signer=lambda project: S.ServiceSession("signer", {"project": project, "lifecycle": []}, doc=doc))
     stop = threading.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
