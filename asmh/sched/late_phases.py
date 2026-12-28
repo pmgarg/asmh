@@ -38,6 +38,7 @@ class LatePhases:
                                             profiles_of=cp._profiles)
         self.knowledge = KnowledgeService(cp.engine, clock=cp.clock.iso, evidence_of=self._evidence_of, revoked=self._revoked,
                                           adr_accepted=self._adr)
+        self.retirement: Any = None                             # asmh.ops RetirementRound (S6.1.5), where the plane's data protection is composed
         cp.requirements.discovery_review = review_report
 
     # ---------------------------------------------------------------------------------------------- what the plane knows
@@ -109,6 +110,7 @@ class LatePhases:
         jobs.register("increment_acceptance", every, lambda: len(self.validation.ask(project_id)))
         if self.phase >= 6:                                     # composed with the release path, which may come after the jobs
             jobs.register("operations_look", every, lambda: self.cp.operations and self.cp.operations.operations_look(project_id))
+            jobs.register("retirement", every, lambda: self.retirement and self.retirement.turn(project_id))
 
     def acceptance_check(self, view: Any, project_id: str, release_id: str | None = None) -> tuple[str, str]:
         """The gate check `product_validation.accepted` (profile PVP-1)."""

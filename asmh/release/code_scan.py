@@ -28,7 +28,7 @@ SCRIPT = frozenset({".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx"
 DATA = frozenset({".md", ".rst", ".txt", ".json", ".jsonl", ".yaml", ".yml", ".toml", ".cfg", ".ini", ".conf", ".csv", ".tsv", ".css", ".sql", ".lock", ".xml",
                   ".png", ".jpg", ".jpeg", ".gif", ".ico", ".webp", ".avif", ".woff", ".woff2", ".ttf", ".otf", ".pdf", ".map", ".typed", ".pem", ".crt"})
 NO_SUFFIX = frozenset({"license", "licence", "notice", "copying", "authors", "readme", "changelog", "version", "makefile", "dockerfile", ".gitignore",
-                       ".gitattributes", ".dockerignore", ".editorconfig", "metadata", "wheel", "record", "installer"})
+                       ".gitattributes", ".dockerignore", ".editorconfig", "codeowners", "metadata", "wheel", "record", "installer"})
 # rule: what it finds. Only rules that name a way in or a broken protection; the rest of a rule set is reported and does not block
 BLOCKING: Mapping[str, str] = {
     **{f"S{n}": w for n, w in {

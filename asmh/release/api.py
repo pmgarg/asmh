@@ -3,7 +3,7 @@ from asmh.release.build import BUILD_IDENTITY, BuildService
 from asmh.release.build_service import BuildZone
 from asmh.release.bundle import opened
 from asmh.release.data_checks import DatasetBook, dataset_version, datasets, deletion_tested, privacy_refusal
-from asmh.release.deploy_verifier import (DATA_CHECKS, LEVEL5_CHECKS, DeploymentVerifier, VerifyDecision, level5_records, manifest_refusal,
+from asmh.release.deploy_verifier import (DATA_CHECKS, LEVEL5_CHECKS, DeploymentVerifier, VerifyDecision, deciding, level5_records, manifest_refusal,
                                           signed_checks)
 from asmh.release.drill_copy import DrillCopy
 from asmh.release.facts import ReleaseFacts
@@ -25,7 +25,7 @@ __all__ = ["BUILD_IDENTITY", "BuildRecords", "BuildResult", "BuildService", "Bui
            "ContainerTarget", "DATA_CHECKS", "DatasetBook", "DeployFailed", "DeployTarget", "DeploymentVerifier", "DrillCopy", "HEALTH", "HealthReading",
            "HealthRule", "HealthWatch", "LEVEL5_CHECKS", "MANIFEST", "PRODUCTION", "ProjectEnd", "ReleaseFacts", "ReleaseGateEvidence", "ReleaseJudge",
            "ReleasePipeline", "Revision", "STAGING", "StagingChecks", "StagingController", "VerifyDecision", "confirmed_intent", "dataset_version",
-           "datasets", "deletion_tested", "deployed_to_staging", "end_refusal", "gate_suites", "intent_params", "level5_records", "level5_suites",
+           "datasets", "deciding", "deletion_tested", "deployed_to_staging", "end_refusal", "gate_suites", "intent_params", "level5_records", "level5_suites",
            "licence_refusal", "manifest_digest", "manifest_of", "manifest_record", "manifest_refusal", "merge_licences", "notice", "obligations", "opened",
            "privacy_refusal", "project_trust", "release_adapters", "release_guards", "release_params_digest", "signed_body", "signed_checks",
            "staging_environment", "tree_digest", "verbatim_refusal", "verified_trust"]

@@ -1099,6 +1099,10 @@ class ProtectedStore:
         return int(self.retention.get((project, data_class),
                                       self.retention.get(("*", data_class), DEFAULT_RETENTION_DAYS[data_class])))
 
+    def active(self, project_id: str, data_class: str) -> list[str]:
+        """The records of one class that a project still has here (S6.1.5: what its end leaves)."""
+        return [i for (i,) in self._c.execute("SELECT id FROM rec WHERE project=? AND class=? AND status='ACTIVE' ORDER BY id", (project_id, data_class))]
+
     @staticmethod
     def _aad(record: str, project: str, data_class: str) -> bytes:
         return canonical_json({"record": record, "project": project, "class": data_class})

@@ -137,6 +137,8 @@ def increment_excluded(view, project_id: str, task_id: str, candidate: str) -> b
     """Cold review N2-16: an explicit exclusion of `task_id`'s verified `candidate` from the project's increment, recorded
     by the control plane for a human owner (ControlPlane.exclude_from_increment). An exclusion of another candidate of
     the task, of another project, or not made by a human does not count."""
+    if task_id in not_selected(view, project_id):                  # S5.3.1: it lost its group's selection
+        return True
     for r in view.projections(f"record:{EXCLUSION_RECORD}"):
         d = r.data
         by = d.get("by") or {}
@@ -226,7 +228,7 @@ class ProjectLifecycle:
         # exactly its verified candidate, or an owner's recorded exclusion of that candidate from the increment
         merged = {m.data.get("task") for m in requests if m.data.get("status") == "MERGED"
                   and built.get(m.data.get("task")) and m.data.get("requested_commit") == built[m.data.get("task")]}
-        excluded = {t for t, cand in built.items() if cand and increment_excluded(ctx.view, pid, t, cand)} | not_selected(ctx.view, pid)
+        excluded = {t for t, cand in built.items() if cand and increment_excluded(ctx.view, pid, t, cand)}
         missing = sorted(set(built) - merged - excluded)
         if missing:
             why = {t: sorted(f"{m.entity_id}:{m.data.get('status')}" for m in requests if m.data.get("task") == t)
