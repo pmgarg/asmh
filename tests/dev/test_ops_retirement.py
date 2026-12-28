@@ -113,7 +113,6 @@ class Retiring(World):
             else:
                 self.fire(by)
             self.task = self.retirement_task()
-            self.set("task", self.task, "SUCCEEDED")
 
     def ask_end(self):
         return self.ops.ask_end(self.prj, "no users", holds=["class:SPEC"], binds=self.read(lambda v: project_binds(v, self.prj)))
@@ -223,14 +222,15 @@ def test_a_class_deleted_in_an_earlier_round_still_needs_its_proof(w):
 
 
 # ------------------------------------------------------------------------------------------------ when it may begin
-def test_nothing_is_taken_away_from_a_project_that_is_not_retiring_or_whose_task_has_not_started():
+def test_nothing_is_taken_away_from_a_project_that_is_not_retiring_or_has_no_retirement_task():
     w = Retiring(start=False)
     with pytest.raises(PreconditionFailed, match="is DESIGN, not RETIRING"):
         w.round()
     w.fire("P17")
     w.task = w.retirement_task()
+    w.set("task", w.task, "CANCELLED")
     r = w.round()
-    assert not r.complete and "has not started" in r.waits[0] and w.t.did == []
+    assert not r.complete and "no retirement task" in r.waits[0] and w.t.did == []
     w.refused("no signed statement")
 
 
@@ -243,7 +243,6 @@ def test_a_yes_to_another_question_about_the_project_ends_nothing():
     with pytest.raises(PreconditionFailed, match="has not agreed"):
         w.ops.begin_retirement(w.prj)
     w.fire("P16")                                                                   # the machine alone lets it through
-    w.set("task", w.retirement_task(), "SUCCEEDED")
     w.end_others()
     r = w.round()
     assert "in so many words" in r.waits[0] and w.t.did == []  # AT-FR-OP-05: NEGATIVE another-yes-of-the-owner-ends-no-project

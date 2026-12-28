@@ -330,10 +330,12 @@ class IncidentBook:
         """The approval with which the owner answered this question with a yes."""
         return self.waits.owner_decision(project_id, key)[1] if self.waits.owner_granted(project_id, key) else None
 
-    def answer(self, project_id: str, key: str) -> str | None:
-        """The state of the owner's decision of this question, None while there is none."""
+    def answer(self, project_id: str, key: str) -> bool | None:
+        """The owner's yes or no to this question, None while there is neither."""
+        if self.said_yes(project_id, key) is not None:
+            return True
         got = self.waits.owner_decision(project_id, key)
-        return got[0] if got is not None else None
+        return False if got is not None and got[0] == "DENIED" else None
 
     def ask(self, project_id: str, key: str, question: str, **details: Any) -> str | None:
         """Ask the owner; a question that is open or answered is not asked again (WaitBounds would start a new one after a

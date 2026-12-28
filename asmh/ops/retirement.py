@@ -30,6 +30,7 @@ from datetime import datetime
 from typing import Any, Callable, Iterable, Mapping, Protocol, Sequence
 
 from asmh.core.api import Command, NotFound, PreconditionFailed, ReadView, canonical_json, record_digest, thaw
+from asmh.ops.incidents import INCIDENT
 from asmh.ops.look import FRESH_S
 from asmh.ops.maintenance import ITEM
 from asmh.ops.records import ACTOR, CLASS, ENDED, Records, bounded, derived, grant_in_force, iso, live, when
@@ -93,10 +94,12 @@ class Retirement:
 
     @staticmethod
     def task(view: Any, project_id: str) -> Any:
-        """The project's retirement task, made by the control plane, in which the steps run (reference kernel, B12)."""
+        """The project's retirement task, made by the control plane, to which the steps belong (reference kernel, B12). No agent runs a
+        MAINTENANCE task, so it need not be RUNNING; one that was cancelled or failed carries nothing."""
         mine = [t for t in view.projections("task") if t.data.get("project_id") == project_id and t.data.get("kind") == "OPERATIONS"
                 and (t.data.get("maintenance_item") or {}).get("kind") == "RETIREMENT_STEP"
-                and (t.data.get("created_by") or {}).get("kind") == "service" and t.state in ("RUNNING", "SUCCEEDED")]
+                and (t.data.get("created_by") or {}).get("kind") == "service" 
+                and t.state not in ("CANCELLED", "FAILED_TERMINAL", "INVALIDATED")]
         return max(mine, key=lambda t: t.entity_id, default=None)
 
     def _retiring(self, view: Any, project_id: str) -> None:
@@ -230,16 +233,18 @@ class Retirement:
         return out
 
     def _items(self, project_id: str) -> None:
-        for kind, states, over in ((ITEM, ("DONE",), "DONE"), ("incident", ("CLOSED",), "CLOSED")):
-            for p in self.r.read(lambda v, k=kind: Records.of(v, k, project_id)):
-                def end(v: Any, cur: Any, k: str = kind, s: tuple[str, ...] = states, o: str = over) -> Any:
-                    at = iso(self.clock.dt())
-                    if k == ITEM:
-                        rec = cur["record"]
-                        return None if rec["state"] in s else {
-                            **cur, "retired_at": at, "record": {**rec, "state": o, "version": rec["version"] + 1}}
-                    return None if cur["state"] in s else {**cur, "state": o, "retired_at": at}
-                self.r.revise_record(kind, p.entity_id, project_id, "retired", end)
+        at = iso(self.clock.dt())
+
+        def item(_v: Any, cur: Any) -> Any:
+            rec = cur["record"]
+            return None if rec["state"] == "DONE" else {**cur, "retired_at": at, "record": {**rec, "state": "DONE", "version": rec["version"] + 1}}
+
+        def incident(_v: Any, cur: Any) -> Any:
+            return None if cur["state"] == "CLOSED" else {**cur, "state": "CLOSED", "retired_at": at}
+        for p in self.r.read(lambda v: Records.of(v, ITEM, project_id)):
+            self.r.revise_record(ITEM, p.entity_id, project_id, "retired", item)
+        for p in self.r.read(lambda v: Records.of(v, INCIDENT, project_id)):
+            self.r.revise_record(INCIDENT, p.entity_id, project_id, "retired", incident)
 
     # ------------------------------------------------------------------------------------------------------------ one round
     def round(self, project_id: str, target: RetirementTarget) -> RetirementReport:
@@ -247,7 +252,7 @@ class Retirement:
         self.r.read(lambda v: self._retiring(v, project_id))
         task = self.r.read(lambda v: self.task(v, project_id))
         if task is None:
-            return RetirementReport(False, (), ("the project's retirement task has not started",))
+            return RetirementReport(False, (), ("the project has no retirement task",))
         if why := self._may_end(project_id):
             return RetirementReport(False, (), (why,))
         self._keep(project_id)
@@ -319,7 +324,7 @@ class Retirement:
             return f"no signed statement of the retirement ({(rec.data.get('waits') if rec is not None else None) or 'it has not begun'})"
         task = self.task(view, project_id)
         if task is None or task.entity_id not in task_ids:
-            return "the retirement task is not one of the project's running or succeeded tasks"
+            return "the retirement task is not one of the project's tasks"
         archive = thaw(rec.data["archive"])
         if record_digest({k: v for k, v in says.items() if k != "seen_at"}) != record_digest(
                 self._says(project_id, task.entity_id, archive, rec.data["data_deleted"])):
