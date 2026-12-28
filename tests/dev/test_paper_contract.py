@@ -239,3 +239,15 @@ def test_nothing_runs_below_phase_5():
     for call in (w.submit, w.freeze, lambda: w.contracts.prepare(w.digest)):
         with pytest.raises(Unavailable, match="phase 5"):
             call()
+
+
+def test_the_steps_after_the_freeze_refuse_what_came_too_late():
+    w = World()
+    broken = changed(w.contract(), ["validation_plan", "replay_command"], " ")
+    with pytest.raises(ValidationError, match="REPLAY_COMMAND_MISSING"):
+        PC.plan_packages(broken, created_at="2026-12-28T00:00:00.000Z")
+    d = w.frozen()
+    with pytest.raises(Conflict, match="rubric"):
+        w.contracts.register_rubric(project_id=w.prj, contract_id=w.cid, leaves=d["rubric"], principal=EXPERT, idempotency_key="late")
+    with pytest.raises(ValidationError, match="say why"):
+        w.contracts.withdraw(project_id=w.prj, contract_id=w.cid, principal=OWNER, reason=" ", idempotency_key="w")

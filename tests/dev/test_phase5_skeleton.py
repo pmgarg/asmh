@@ -10,10 +10,11 @@ from tests.dev.skeleton_support import check_not_wired, check_phase_disabled, ch
 PHASE5 = ["asmh.sched.parallel.workers", "asmh.sched.parallel.integration", "asmh.sched.parallel.coordination",
           "asmh.sched.nversion", "asmh.router.escalation", "asmh.research.deep.plan", "asmh.research.deep.frontier",
           "asmh.research.deep.rubrics", "asmh.research.deep.claims", "asmh.research.deep.discovery",
-          "asmh.research.deep.adr", "asmh.research.paper.generate",
-          "asmh.research.paper.repair", "asmh.context.optional_strategies", "asmh.verify.scientific.replay", "asmh.evals.research_slice"]
-# built, no skeleton any more: S5.3.5 (test_scientific_numeric.py), S5.4.2 and the freeze of S5.3.4 (test_paper_contract.py)
-BUILT = {"S5.3.5", "S5.4.2"}
+          "asmh.research.deep.adr",
+          "asmh.context.optional_strategies", "asmh.evals.research_slice"]
+# built, no skeleton any more: S5.3.5 (test_scientific_numeric.py), S5.4.2 (test_paper_contract.py), S5.2.3 and S5.3.4 (test_paper_repair.py),
+# S5.2.4 (test_scientific_replay.py)
+BUILT = {"S5.3.5", "S5.4.2", "S5.2.3", "S5.2.4", "S5.3.4"}
 PACKAGES = ["asmh.sched.parallel", "asmh.research.deep"]
 HELPERS = [f"asmh.{p}._skeleton" for p in ("sched", "router", "research", "context", "verify", "evals")]
 

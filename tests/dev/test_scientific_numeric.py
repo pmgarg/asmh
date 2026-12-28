@@ -112,3 +112,8 @@ def test_refuses_below_phase_5(frozen):
     for call in (lambda: N.compare(1.0, metric="sqrt2", contract=frozen), lambda: N.derive_reproduction({}, contract=frozen)):
         with pytest.raises(Unavailable, match="S5.3.5"):
             call()
+
+
+def test_no_run_is_no_comparison():
+    with pytest.raises(ValidationError, match="no run"):
+        N.comparison("m", {"paper_value": 1.0}, [])
