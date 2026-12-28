@@ -52,8 +52,8 @@ def built(tmp_path_factory):
     entry = ssh_register_entry((at / "owner.pub").read_text().strip(), "owner-1", "OWNER_APPROVER", now="2026-12-01T00:00:00Z")
     made = {}
 
-    def make(version, migrate="SELECT 1", runtime=RUNTIME, name="shop.db"):
-        server = STORING.replace("shop.db", name).format(version=version, migrate=migrate)
+    def make(version, migrate="SELECT 1", runtime=RUNTIME, name="shop.db", before=""):
+        server = STORING.replace("shop.db", name).format(version=version, migrate=migrate).replace("class H(", before + "class H(")
         commit = world.product.commit(version, files={"shop/server.py": server})
         got = world.service.build(world.product.composition(commit, len(made) + 1), runtime)
         (a,) = got.artifacts
@@ -64,6 +64,7 @@ def built(tmp_path_factory):
         make("good", "ALTER TABLE sale ADD COLUMN note TEXT")
         make("loses", "DELETE FROM sale WHERE id = 2")
         make("moved", runtime=MOVED, name="new.db")
+        make("tells", before='for r in db().execute("SELECT amount FROM sale"): raise SystemExit("cannot read the customer " + "Olive" * r[0])\n')
         yield SimpleNamespace(world=world, made=made, run=SimpleNamespace(owner_entry=entry))
     finally:
         patch.undo()
@@ -155,6 +156,14 @@ def test_a_migration_that_loses_records_is_signed_as_a_failure(staged):
 
 
 @W.needs_build
+def test_what_a_product_writes_about_the_customers_is_not_signed(staged):
+    """It starts on the empty staging and dies on the copy, with a customer's record on its lips. The failure is signed, the words are not."""
+    staged.up("tells")
+    assert staged.ask("tells")["rollback_rehearsal"] == "FAIL" and "PASS" not in staged.ask("tells").values()
+    assert "does not answer /ready (what it wrote itself is left out" in staged.said("rollback_rehearsal") and "Olive" not in json.dumps(list(staged.records.values()))
+
+
+@W.needs_build
 def test_a_release_that_keeps_its_data_in_another_file_fails(staged):
     """It starts, answers and is healthy, but the customers' records would lie in a file that it never opens."""
     staged.up("moved")
@@ -212,6 +221,22 @@ def test_no_request_reaches_production_or_deploys_anything(staged):
         with pytest.raises(PolicyDenied, match="to staging and to nothing else"):
             call()
     assert staged.target.running("PRODUCTION") == before and staged.target.restarts("PRODUCTION", rid) == 0 and staged.sales("PRODUCTION", rid) == 3
+
+
+@W.needs_build
+def test_nothing_of_the_controller_goes_over_the_way(staged, monkeypatch, tmp_path):
+    """Every byte that the deployer hears during the checks of an honest release: two questions without an argument. No protected test, no credential,
+    no key, no data set and no evidence. The staging of another project, to which the service has a way as well, hears nothing."""
+    heard, answer, other = [], StagingDesk._answer, "prj_01J00000000000000000000099"
+    monkeypatch.setattr(StagingDesk, "_answer", lambda self, line: heard.append((self.target.project_id, line)) or answer(self, line))
+    beside = StagingDesk(ContainerTarget(tmp_path / "beside", other, file={}.__getitem__), staged.way["socket"] + "2", controller_uid=os.geteuid())
+    try:
+        Z.installed(zones.DEPLOYMENT, staging={other: {**staged.way, "socket": staged.way["socket"] + "2"}, PRJ: staged.way})
+        staged.up("good")
+        assert staged.ask("good") == every("PASS")
+    finally:
+        beside.close()
+    assert {(who, json.dumps(json.loads(line))) for who, line in heard} == {(PRJ, '{"call": "running"}'), (PRJ, '{"call": "handed"}')}
 
 
 @W.needs_build

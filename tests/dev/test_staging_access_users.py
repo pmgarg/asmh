@@ -243,3 +243,23 @@ print(json.dumps({**tried, "seen": [[r.release_id, r.percent] for r in door.runn
     engine = got.pop("the deployer's engine")
     assert engine.startswith("PermissionError") if world.limits else engine == "WORKED"          # WORKED: the shared engine of this computer, NOT the separation
     assert len(got) == 7 and all(v.startswith("Unavailable" if "production by" in k else "PermissionError") for k, v in got.items()), got
+
+
+def test_the_deployers_user_reads_nothing_of_the_controller_or_the_signer(world):
+    """No protected test, no credential and no signing key lies where the account that runs the products can read it, and neither service answers it as somebody else."""
+    got = world.deploys(f"top, pids = {str(world.top)!r}, {({k: world.pids[k] for k in ('controller', 'signer')})!r}\n" + ATTEMPTS + """
+import os
+from asmh.security import zones
+from asmh.security.api import ServiceSession
+doc = json.load(open(top + "/zones.json"))
+for d in ("data/controller", "custody/controller", "custody/signer", "custody/broker"):
+    attempt(d, lambda: os.listdir(top + "/" + d))
+attempt("the controller's key", lambda: open(top + "/custody/controller/seal.key", "rb").read())
+for who, pid in pids.items():
+    attempt("memory of " + who, lambda: open(f"/proc/{pid}/mem", "rb"))
+attempt("a session with the signer", lambda: ServiceSession("signer", {"project": PRJ, "lifecycle": []}, doc=doc))
+attempt("a session with the controller", lambda: ServiceSession("controller", {"project": PRJ, "harness_version": "0.1.0"}, doc=doc))
+print(json.dumps(tried))
+""")
+    refused = {k: v for k, v in got.items() if v.startswith(("PermissionError", "PolicyDenied"))}
+    assert len(got) == 9 and refused == got, got
