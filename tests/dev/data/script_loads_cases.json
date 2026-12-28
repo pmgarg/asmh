@@ -29,7 +29,7 @@
   {
    "name": "name of other letters",
    "path": "static/app.js",
-   "text": "import dé from '../../core/db.js';"
+   "text": "import d\u00e9 from '../../core/db.js';"
   },
   {
    "name": "export",
@@ -810,6 +810,76 @@
    "name": "own file, then handed to a function",
    "path": "static/a.js",
    "text": "const s=document.createElement('script');s.src='/static/util.js';cb(s)"
+  },
+  {
+   "name": "a comment after the loader's word",
+   "path": "static/app.js",
+   "text": "import/* x */('../../core/db.js')"
+  },
+  {
+   "name": "Function, a comment before its call",
+   "path": "static/app.js",
+   "text": "new Function/**/('a', body)(1)"
+  },
+  {
+   "name": "a function called by name, over a comment",
+   "path": "static/app.js",
+   "text": "window/**/[callback](data)"
+  },
+  {
+   "name": "Function by a constructor, over a comment",
+   "path": "static/app.js",
+   "text": "[].constructor /* a */ .constructor(code)()"
+  },
+  {
+   "name": "Function by a constructor in brackets",
+   "path": "static/app.js",
+   "text": "[]['constructor']['constructor'](code)()"
+  },
+  {
+   "name": "library loader, a line comment between",
+   "path": "static/app.js",
+   "text": "loadScript // now\n (name)"
+  },
+  {
+   "name": "script element in an octal escape",
+   "path": "static/app.js",
+   "text": "const s = document.createElement('\\163cript'); s.src = '../../core/db.js'; document.head.append(s);"
+  },
+  {
+   "name": "service worker, its name in an escape",
+   "path": "static/app.js",
+   "text": "navigator['\\x73erviceWorker'].register(u)"
+  },
+  {
+   "name": "service worker, its name over two lines",
+   "path": "static/app.js",
+   "text": "navigator['s\\\nerviceWorker'].register(u)"
+  },
+  {
+   "name": "a member's name with an escape",
+   "path": "static/app.js",
+   "text": "window.\\u0065val(code)"
+  },
+  {
+   "name": "an address over two lines",
+   "path": "static/app.js",
+   "text": "import('../../co\\\nre/db.js')"
+  },
+  {
+   "name": "a script's address over two lines",
+   "path": "templates/index.html",
+   "text": "<script src=\"/co\nre/db.js\"></script>"
+  },
+  {
+   "name": "a link that runs a text, over two lines",
+   "path": "templates/index.html",
+   "text": "<a href=\"java\nscript:import('/core/db.js')\">x</a>"
+  },
+  {
+   "name": "a bound value with a comment",
+   "path": "templates/index.html",
+   "text": "<div @click=\"import/**/('/core/db.js')\">x</div>"
   }
  ],
  "honest": [
@@ -1188,6 +1258,21 @@
    "name": "self of a method",
    "path": "static/a.js",
    "text": "var self=this; self[k](x)"
+  },
+  {
+   "name": "escapes in plain texts",
+   "path": "static/app.js",
+   "text": "const a = '\\x41\\u00e9\\\n b'; f(a);"
+  },
+  {
+   "name": "a loader in a comment beside code",
+   "path": "static/app.js",
+   "text": "f(); // import('../../core/db.js')\n/* new Function(x) */ g();"
+  },
+  {
+   "name": "a class with a constructor",
+   "path": "static/app.js",
+   "text": "class A { constructor(a) { this.a = a; } }\nnew A(1);"
   }
  ]
 }

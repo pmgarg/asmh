@@ -29,15 +29,16 @@ _AMD = frozenset(("require", "exports", "module"))                          # wh
 _REGISTERS = frozenset(("register", "addModule"))                       # navigator.serviceWorker.register(..), audioWorklet.addModule(..)
 _META = frozenset(("url", "env", "hot", "dirname", "filename", "main"))    # import.meta members that load nothing
 _LOADERS = re.compile(rb"\b(?:import|require|importScripts|Worker|SharedWorker)\b")
-_WORTH_READING = re.compile(r"import|export|require|define|Worker|worklet|Deno|Bun|createElement|script|getBuiltinModule|\beval\b|\bFunction\s*\(|set(?:Timeout|Interval)|(?:window|self|global(?:This)?)\s*\[|=\s*(?:window|self|global(?:This)?)\b|document|\.[cm]?[jt]sx?\b|srcdoc|__asmh_value__|dataType|createContextualFragment|constructor\s*\.\s*constructor|getScript|binding|dlopen|\\u", re.I)
-_CALLS = re.compile(r"\b(?:import|require|importScripts|(?:Shared)?Worker)\s*\(")            # a loader called, and not the word alone
+# whether a text is read at all: asked of it as it stands, so no form with a blank or a comment between two words is in here (DEC28B-04)
+_WORTH_READING = re.compile(r"import|export|require|define|Worker|worklet|Deno|Bun|createElement|script|getBuiltinModule|\beval\b|\bFunction\b|set(?:Timeout|Interval)|\b(?:window|self|global(?:This)?)\b|document|\.[cm]?[jt]sx?\b|srcdoc|__asmh_value__|dataType|createContextualFragment|constructor|getScript|register|binding|dlopen|\\(?:[ux0-7]|\r?\n)", re.I)
+_CALLS = re.compile(r"\b(?:import|require|importScripts|(?:Shared)?Worker)(?:\s|/\*.*?\*/|//[^\n]*\n)*\(", re.S)            # a loader called, and not the word alone
 _BOUND = re.compile(r"[@:#].+|(?:v|x|on|bind|ng)[-:].+")                                # an attribute whose value a page library runs as code
 _WEB = re.compile(r"(?:https?:)?//[^/?#\s]+[/?#]", re.I)                       # an address whose host the text states
 _GLOBAL = frozenset(("window", "self", "globalThis", "global"))
 _HOLE = "__asmh_value__"                                                # where a page had a value of its template
 # the words at a place that `_Reader.node` judges: only the parts of the tree that hold one are visited
 _WORDS = re.compile(rb"\b(?:import|export|require|define|importScripts|Worker|SharedWorker|Deno|Bun|createElement|createElementNS|createObjectURL|src|href|setAttribute|"
-                    rb"register|addModule|getBuiltinModule|binding|_linkedBinding|dlopen|write|writeln|getScript|assign|eval|execScript|Function|setTimeout|setInterval|createContextualFragment|dataType)\b|__asmh_value__|\bconstructor\s*\.\s*constructor\b|\\u|\b(?:window|self|globalThis|global)\s*\["
+                    rb"register|addModule|getBuiltinModule|binding|_linkedBinding|dlopen|write|writeln|getScript|assign|eval|execScript|Function|setTimeout|setInterval|createContextualFragment|dataType)\b|__asmh_value__|\bconstructor\b|\\(?:[ux0-7]|\r?\n)|\b(?:window|self|globalThis|global)\s*\["
                     rb"|(?i:['\"<]script\b)|\.[cm]?[jt]sx?['\"`?]|(?i:script|module|js)s?\s*\(")
 # a function that says by its name that it loads scripts or modules; one of the file's own is read where it stands
 _LIBRARY = re.compile(r"(?:load|get|inject|import|include|add|append|insert|fetch|require|run|exec|execute|use|lazy|async)\w*(?:Script|JS|Js)s?|"
@@ -104,12 +105,28 @@ class _Reader:
         self.left -= n.end_byte - n.start_byte
         if self.left < 0:
             raise _TooMuch()
-        return self.src[n.start_byte:n.end_byte].decode("utf-8", "replace")
+        t = self.src[n.start_byte:n.end_byte].decode("utf-8", "replace")
+        return re.sub(r"\s+", "", t) if n.type in ("member_expression", "meta_property") else t
 
     def unsure(self, n: Any, why: str) -> None:
         self.out.unread.append(f"line {n.start_point[0] + 1}: {why}")
 
+    def one_way(self, root: Any) -> None:
+        """What may be written in several ways in one of them, before anything is looked for in the text (DEC28B-04): a comment as blanks. An
+        escape for a plain character of a name has no use but to hide it, so it is reported."""
+        parts, at = [], 0
+        for m in re.finditer(rb"//|/\*|<!--|-->", self.src):
+            n = root.descendant_for_byte_range(m.start(), m.start() + 1) if m.start() >= at else None
+            if n is not None and n.type in ("comment", "html_comment"):
+                parts += [self.src[at:n.start_byte], re.sub(rb"[^\r\n]", b" ", self.src[n.start_byte:n.end_byte])]
+                at = n.end_byte
+        self.src = b"".join([*parts, self.src[at:]])
+        for m in re.finditer(rb"\\u(?:00([2-7][0-9a-fA-F])|\{0*([2-7][0-9a-fA-F])\})", self.src):
+            if (n := root.descendant_for_byte_range(m.start(), m.start() + 1)).type.endswith("_identifier"):       # others: `identifier`
+                self.unsure(n, "a name is written with an escape for a plain character")
+
     def read(self, root: Any) -> None:
+        self.one_way(root)
         places = [m.start() for m in _WORDS.finditer(self.src)]
         for n, _up in self.walk(root, places):
             if n.type in ("variable_declarator", "assignment_expression"):
@@ -314,6 +331,7 @@ class _Reader:
             a = _args(n)                                                                    # new URL("./w.js", import.meta.url): from the file's place
             if len(a) == 2 and self.text(a[1]) == "import.meta.url" and (s := self.constant(a[0])) is not None:
                 kind, s = MODULE, s if re.match(r"\.{0,2}/|\w+:", s) else "./" + s
+        s = s if s is None else re.sub(r"[\t\r\n]", "", s)                 # as the reader of an address does
         if s is None:
             self.unsure(n, f"{what} takes a name that the text does not state")
         elif s.lstrip().lower().startswith("data:"):
@@ -398,6 +416,14 @@ class _Reader:
             return self.text(n.child_by_field_name("property"))
         return self.constant(n.child_by_field_name("index")) if n.type == "subscript_expression" else None
 
+    def path(self, n: Any) -> str:
+        """`a["b"].c` as `a.b.c`, however its members are written; the text itself where a member is not stated."""
+        named = []
+        while (m := self.member(n)) is not None:
+            named.append(m)
+            n = n.child_by_field_name("object")
+        return ".".join([self.text(n), *reversed(named)])
+
     def identifier(self, n: Any, up: tuple) -> None:
         s, p = self.text(n), up[0]
         if s.startswith(_HOLE):
@@ -468,7 +494,7 @@ class _Reader:
         if f is None:
             return
         if f.type in ("member_expression", "subscript_expression"):
-            obj, prop = self.text(f.child_by_field_name("object")), self.member(f)
+            obj, prop = self.path(f.child_by_field_name("object")), self.member(f)
             name = f"{obj}.{prop}" if prop else self.text(f)
         else:
             obj, prop, name = "", None, self.text(f)
@@ -503,7 +529,7 @@ class _Reader:
         elif prop:
             if prop == "require" and (obj == "module" or obj in self.globals):
                 self.name(MODULE, a[0], f"{name}()") if a else None
-            elif prop in _REGISTERS and re.search(r"(?i)(?:serviceWorker|worklet)(?:['\"`]\])?$", obj) and a:
+            elif prop in _REGISTERS and re.search(r"(?i)(?:serviceWorker|worklet)$", obj) and a:
                 self.name(ADDRESS, a[0], f"{name}()")
             elif prop == "getBuiltinModule" and a:
                 self.name(MODULE, a[0], f"{name}()")
@@ -623,6 +649,8 @@ def _unescape(s: str) -> str:
     if m := re.fullmatch(r"\\(?:x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|u\{([0-9a-fA-F]+)\})", s):
         code = int(m[1] or m[2] or m[3], 16)
         return chr(code) if code < 0x110000 else "\ufffd"
+    if m := re.fullmatch(r"\\([0-3]?[0-7]{1,2})", s):
+        return chr(int(m[1], 8))
     return {"n": "\n", "t": "\t", "r": "\r", "b": "\b", "f": "\f", "v": "\v", "0": "\0"}.get(s[1:], s[1:])
 
 
@@ -667,7 +695,7 @@ class _Page(HTMLParser):
 
     def address(self, s: str, tag: str, kind: str = ADDRESS) -> None:
         """An address in a tag. Of one that a template puts together the file's own name counts, where the text states it."""
-        s = s.strip()
+        s = re.sub(r"[\t\r\n]", "", s).strip()
         if self.base and not re.match(r"/|[\w+.-]+:", s) and not s.startswith(_HOLE):
             if _HOLE in self.base:
                 return self.unread(f"<{tag}> takes an address below a base that the text does not state")
@@ -738,7 +766,7 @@ class _Page(HTMLParser):
         for k, v in dict.fromkeys((k.lower(), v or "") for k, v in attrs):              # every value that a reader may take
             if k == "srcdoc" and v:
                 self.out.add(page_loads(v), at)
-            code = v if re.fullmatch(r"on[a-z]+", k) else v.split(":", 1)[1] if re.match(r"\s*javascript:", v, re.I) else ""
+            code = v if re.fullmatch(r"on[a-z]+", k) else v.split(":", 1)[1] if re.match(r"\s*javascript:", re.sub(r"[\t\r\n]", "", v), re.I) else ""
             bound = "" if code or not _BOUND.fullmatch(k) else v                                   # there a word such as Worker names a thing of the product
             if _WORTH_READING.search(code):
                 self.out.add(script_loads(code), at)

@@ -7,7 +7,8 @@ A declaration is one of the forms below, with its body, outside every comment, l
 * Boost.Test: ``BOOST_AUTO_TEST_CASE(name) {`` and ``BOOST_FIXTURE_TEST_CASE(name, Fixture) {`` inside the named suite the report says.
 
 :func:`declared` answers only what is certain and says why it cannot otherwise: a test that a macro of the project makes, one that two places declare,
-one in an ``#if``, one that CTest or a script names. Nobody can allow such a test to be skipped. What it does not show: that the file is compiled into the suite.
+one in an ``#if``, one that CTest or a script names. Nobody can allow such a test to be skipped. Which files are read at all is asked of the same
+text that is then read (:func:`_plain`, DEC28B-04): a name or a ``#define`` written over several lines is one. What it does not show: that the file is compiled into the suite.
 The report of the suite is the candidate's own word, as all of level 1. Standard library only, because a person runs it on their own machine."""
 from __future__ import annotations
 
@@ -22,6 +23,7 @@ SUITE_AND_NAME = frozenset({"TEST", "TEST_F", "TEST_P", "TYPED_TEST", "TYPED_TES
 TITLE_AT = {"TEST_CASE": 0, "TEST_CASE_METHOD": 1}                    # which argument is the title; after it at most the tags
 NAME_FIRST = {"BOOST_AUTO_TEST_CASE": 1, "BOOST_FIXTURE_TEST_CASE": 2}     # how many arguments; the first is the name
 FORMS = SUITE_AND_NAME | set(TITLE_AT) | set(NAME_FIRST)
+CODE = (".c", ".cc", ".cpp", ".cxx", ".c++", ".h", ".hh", ".hpp", ".hxx", ".h++", ".inl", ".ipp", ".tpp", ".inc", ".def", ".cu", ".ixx", ".cppm")
 PROSE = (".md", ".markdown", ".rst", ".adoc", ".html", ".htm")       # no compiler reads them
 BOOST_SUITES = frozenset({"BOOST_AUTO_TEST_SUITE", "BOOST_FIXTURE_TEST_SUITE"})
 NOT_A_MACRO = frozenset({"if", "for", "while", "switch", "catch", "noexcept", "requires", "decltype", "alignas", "throw"})
@@ -30,6 +32,8 @@ KEYS = ("form", "line", "text", "source_digest", "macros")
 _TOKEN = re.compile(r"""(?P<space>[^\S\n]+|//[^\n]*|/\*.*?\*/)|(?P<nl>\n)
     |(?P<lit>(?:u8|[uUL])?R"(?P<d>[^()\\\s"]{0,16})\(.*?\)(?P=d)"|(?:u8|[uUL])?"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])+')
     |(?P<num>\.?\d(?:[eEpP][+-]|[\w.]|'\w)*)|(?P<word>[^\W\d]\w*)|(?P<p><%|%>|%:|.)""", re.S | re.X)
+_JOIN = re.compile(r"\\[^\S\n]*\n")                        # a backslash at the end of a line joins the next one to it
+_TRIGRAPH = re.compile(r"\?\?[=/'()!<>-]")
 _DIGRAPH = {"<%": "{", "%>": "}", "%:": "#"}
 
 
@@ -89,15 +93,26 @@ def _opens(stmt: list[tuple[str, int, int]]) -> bool:
 
 
 @lru_cache(maxsize=512)
+def _plain(content: bytes) -> tuple[str, tuple[int, ...], str | None]:
+    """(the text with its continued lines joined, where they were joined, why compilers may read another text): what every question about a
+    file's code is asked of."""
+    raw = content.decode("utf-8", "replace").removeprefix("\ufeff").replace("\r\n", "\n")
+    odd = ("it holds a NUL character" if "\0" in raw else "it holds a carriage return that ends no line" if "\r" in raw else
+           "it holds a trigraph" if _TRIGRAPH.search(raw) else None)
+    parts, cuts, at, size = [], [], 0, 0
+    for m in _JOIN.finditer(raw := raw.replace("\r", "\n").replace("??/", "\\") if odd else raw):
+        parts.append(raw[at:m.start()])
+        size, at = size + m.start() - at, m.end()
+        cuts.append(size)
+    return "".join([*parts, raw[at:]]), tuple(cuts), odd
+
+
+@lru_cache(maxsize=512)
 def read(content: bytes) -> Read:
-    out = Read()
-    raw = content.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")
-    text, cuts = "", []                                   # a backslash at the end of a line joins the next one to it
-    for part in re.split(r"(\\[^\S\n]*\n)", raw):
-        if part[:1] == "\\" and part[-1:] == "\n" and not part[1:].strip():
-            cuts.append(len(text))
-        else:
-            text += part
+    text, cuts, odd = _plain(content)
+    out = Read(problem=odd)
+    if odd:
+        return out
     lines, stmt, open_, groups = 1, [], [], []            # open_: (whether a test may stand in it, its call) of each brace around; groups: braces at every #if
     suites: list[str] = []
     paren, fresh, at, cut = 0, True, 0, 0
@@ -118,6 +133,8 @@ def read(content: bytes) -> Read:
         if kind == "space":
             continue
         t = _DIGRAPH.get(t, t)
+        if kind == "lit" and re.match(r"(?:u8|[uUL])?R", t) and any(start < c < at for c in cuts):
+            return fail(f"line {here}: a raw text is continued over a line end, which is a part of it")
         if fresh and t == "#":                            # a directive: to the end of its line, a comment in it may hold more lines
             words = []
             while at < len(text) and (m := _TOKEN.match(text, at)) and m.lastgroup != "nl":
@@ -193,6 +210,23 @@ def _may(c: Call, own: str) -> bool:
     return any(own in ((_literal(a),) if _literal(a) is not None else a) for a in c.args)
 
 
+def _defines(path: str, content: bytes, names: set[str]) -> bool:
+    """Whether a file defines or removes a macro of one of the names, or may do so: one that cannot be read to its end, and a build file that hands a
+    definition to the compiler (``-DNAME=..``, ``target_compile_definitions``), count too."""
+    text = _plain(content)[0]
+    if not any(n in text for n in names):
+        return False
+    one = f"(?:{'|'.join(map(re.escape, sorted(names)))})"
+    if not path.lower().endswith(CODE) and re.search(
+            rf"[-/][DU]\s*[\"']?{one}\b|\b{one}(?:\([^()\n]*\))?=|(?i:defin|macro)\w*[^)\]}}]*?\b{one}\b", text):
+        return True
+    if not re.search(r"define|undef", text):
+        return False
+    got = read(content)
+    return bool(names & got.macros or got.problem or re.search(
+        rf"(?:#|%:)(?:\s|/\*.*?\*/)*(?:define|undef)(?:[^\S\n]|/\*.*?\*/)+{one}\b", text, re.S))
+
+
 def declared(name: str, own: str, files: Iterable[str], content: Callable[[str], bytes | None]) -> dict:
     """{file, *KEYS} of the one declaration of the test ``name`` (without its parameters; ``own``: the case's own name) among the
     regular ``files`` of a version. ``macros``: {file: digest} of the files that define or remove a macro of a name the declaration is written with, for
@@ -201,14 +235,14 @@ def declared(name: str, own: str, files: Iterable[str], content: Callable[[str],
     found, others, unread = [], [], []
     for p in paths:
         data = content(p)
-        if data is None or own.encode() not in data.replace(b"\\\r\n", b"").replace(b"\\\n", b"") or b"\0" in data[:8000]:
+        if data is None or own not in _plain(data)[0]:
             continue
         got = read(data)
         mine = [c for c in got.calls if _declares(c, name)]
         found += [(p, c) for c in mine]
         others += [f"{p}:{c.line} {c.word}" for c in got.calls if c not in mine and not c.inside and c.word not in FORMS and _may(c, own)]
         others += [f"{p}: a macro that writes {own}"] if own in got.pasted or f'"{own}"' in got.pasted else []
-        unread += [f"{p}: {got.problem}"] if got.problem and any(f.encode() in data for f in FORMS) else []
+        unread += [f"{p}: {got.problem}"] if got.problem and any(f in _plain(data)[0] for f in FORMS) else []
     where = [f"{p}:{c.line}" for p, c in found]
     others += [u for u in unread if len(found) == 1 and not u.startswith(f"{found[0][0]}: ")]
     if not found:
@@ -220,13 +254,7 @@ def declared(name: str, own: str, files: Iterable[str], content: Callable[[str],
     if why := next((u for u in unread if u.startswith(f"{p}: ")), None) or (f"{where[0]} {c.why}" if c.why else None):
         raise ValidationError(f"the declaration of the test {name!r} is not certain: {why}")
     names = {c.word, *(w for a in c.args for w in a if re.fullmatch(r"[^\W\d]\w*", w))}
-    macros = {}
-    for q in paths:
-        data = content(q)
-        if data is None or not any(n.encode() in data for n in names) or not re.search(rb"define|undef", data):
-            continue
-        if names & read(data).macros or re.search(rf"#\s*(?:define|undef)\s+(?:{'|'.join(map(re.escape, sorted(names)))})\b", data.decode("utf-8", "replace")):
-            macros[q] = bytes_digest(data)
+    macros = {q: bytes_digest(data) for q in paths if (data := content(q)) is not None and _defines(q, data, names)}
     if p in macros:
         raise ValidationError(f"{p} itself defines a macro of a name in {c.word}: what the declaration makes is not certain")
     return {"file": p, "line": c.line, "form": c.word, "text": f"{c.word}({', '.join(''.join(a) for a in c.args)})",

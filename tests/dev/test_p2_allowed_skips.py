@@ -232,6 +232,33 @@ def test_the_declaration_the_person_saw_is_the_one_that_counts(tmp_path, people)
     assert "not the version of the test" in SK.refusal(skip, trust=people.trust, scope=SK.scope_of(product()), files=[FILE], root=link, now=SK.basis({}, ()))
 
 
+DEFINITIONS = {"on one line": "#define {0} {1}\n", "over several lines": "#\\\nde\\\nfine {0} \\\n  {1}\n", "a blank after the backslash": "#define \\ \n {0} {1}\n",
+               "with Windows line ends": "#def\\\r\nine {0} {1}\r\n", "after a byte order mark": "\ufeff#define {0} {1}\n", "with comments between": "/* a\n*/ # /**/ define/* b */{0} {1}\n",
+               "as a digraph": "%:define {0} {1}\n", "in a file that has no end": "#define {0} {1}\nvoid open() {{\n", "in a file with a trigraph": "// what??/\n\n#define {0} {1}\n",
+               "in a file with a NUL": "// \0\n#define {0} {1}\n"}
+
+
+@pytest.mark.parametrize("path, text", [*(("src/render.h", t) for t in DEFINITIONS.values()), ("CMakeLists.txt", "target_compile_definitions(t PRIVATE\n  {0}={1})\n"),
+                                        ("Makefile", "CXXFLAGS += -D{0}={1}\n"), ("Makefile", "CXXFLAGS += \\\n -D \\\n{0}={1}\n"), ("config.h.in", "#cmakedefine {0} {1}\n")],
+                         ids=[*DEFINITIONS, "by CMake", "by a flag", "by a flag over several lines", "by a template"])
+@pytest.mark.parametrize("macro", ["TEST(a, b)", "TEST", "render"])
+def test_a_macro_of_the_declaration_is_bound_however_it_is_written(tmp_path, people, path, text, macro):
+    """DEC28B-04: the filter before the reader looked for the name and for "define" in the bytes, so a definition over several lines was in no signed
+    declaration, and a change of it after the signature ended no allowance. The person signs its file; the run reads it again."""
+    before, after = (text.format(macro, v).encode() for v in ("void f()", "void other()"))
+    skip, plain = allow(people, more={path: before}), allow(people)
+    assert skip["body"]["declaration"]["macros"] == {path: SK.bytes_digest(before)} and not plain["body"]["declaration"]["macros"]
+    for signed, now, holds in ((skip, before, True), (skip, after, False), (skip, b"", False), (plain, before, False)):          # as signed, changed, gone, new
+        got, _cls, why, facts = suite(Path(tempfile.mkdtemp(dir=tmp_path)), people, [RAN, GPU], signed, more={path: now})
+        assert (got == "PASS") is holds and (holds or "not the declaration it was given for" in facts["allowance_refused"]["gpu::render"]), why
+
+
+def test_a_file_that_only_uses_the_words_binds_nothing(people):
+    """What is signed holds only what can change the test: else every change of a build file would end every allowance."""
+    more = {"CMakeLists.txt": b"add_executable(tests tests/gpu.cpp)\nset_property(TEST tests PROPERTY LABELS gpu)\n", "src/a.cpp": b"#define DRAW(a) \\\n a.render()\nint render = 1;\n"}
+    assert not allow(people, more=more)["body"]["declaration"]["macros"]
+
+
 @pytest.mark.parametrize("name", ["draws[1.5]", "draws[a/b]", "draws[1.5][x::y]", "draws/3", "draws [2.0]"])
 def test_a_case_with_parameters_is_allowed_by_its_own_name(tmp_path, people, name):
     """The values of a parameter are no part of the name the file writes, and a requirement that names the case names each of its values."""

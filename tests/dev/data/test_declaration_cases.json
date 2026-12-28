@@ -90,6 +90,15 @@
    "line": 9,
    "text": "TEST(gpu, render)",
    "source": "TEST(gpu, render) { GTEST_SKIP(); }"
+  },
+  "a definition of another name over several lines": {
+   "test": "gpu::render",
+   "files": {
+    "tests/gpu.cpp": "#define DRAW(a) \\\n    a.draw(); \\\n    a.flush()\nTEST(gpu, render) { GTEST_SKIP(); }\n"
+   },
+   "line": 4,
+   "text": "TEST(gpu, render)",
+   "source": "TEST(gpu, render) { GTEST_SKIP(); }"
   }
  },
  "not_declared": {
@@ -260,6 +269,70 @@
     "CMakeLists.txt": "add_test(NAME gpu::render COMMAND t render)\n"
    },
    "says": "no file declares the test"
+  },
+  "declared again with its name over two lines, a blank after the backslash": {
+   "files": {
+    "tests/gpu.cpp": "TEST(gpu, render) { GTEST_SKIP(); }\n",
+    "tests/b.cpp": "TEST(gpu, ren\\ \nder) {}\n"
+   },
+   "says": "more than one place may declare the test"
+  },
+  "declared again with the form over two lines": {
+   "files": {
+    "tests/gpu.cpp": "TEST(gpu, render) { GTEST_SKIP(); }\n",
+    "tests/b.cpp": "TE\\\nST(gpu, render) {}\n"
+   },
+   "says": "more than one place may declare the test"
+  },
+  "the file defines the macro over several lines": {
+   "files": {
+    "tests/gpu.cpp": "#\\\ndef\\\nine TE\\\nST(a, b) void a##b()\nTEST(gpu, render) { GTEST_SKIP(); }\n"
+   },
+   "says": "itself defines a macro"
+  },
+  "the file defines the macro after a byte order mark": {
+   "files": {
+    "tests/gpu.cpp": "\ufeff#define render blur\nTEST(gpu, render) { GTEST_SKIP(); }\n"
+   },
+   "says": "itself defines a macro"
+  },
+  "a comment between the words of the definition": {
+   "files": {
+    "tests/gpu.cpp": "# /* a\n*/ define /* b */ render blur\nTEST(gpu, render) { GTEST_SKIP(); }\n"
+   },
+   "says": "itself defines a macro"
+  },
+  "the file holds a trigraph": {
+   "files": {
+    "tests/gpu.cpp": "??=define render blur\nTEST(gpu, render) { GTEST_SKIP(); }\n"
+   },
+   "says": "not certain"
+  },
+  "another file declares it over a trigraph": {
+   "files": {
+    "tests/gpu.cpp": "TEST(gpu, render) { GTEST_SKIP(); }\n",
+    "tests/b.cpp": "TEST(gpu, ren??/\nder) {}\n"
+   },
+   "says": "more than one place may declare the test"
+  },
+  "another file declares it behind a NUL": {
+   "files": {
+    "tests/gpu.cpp": "TEST(gpu, render) { GTEST_SKIP(); }\n",
+    "tests/b.cpp": "\u0000\nTEST(gpu, render) {}\n"
+   },
+   "says": "more than one place may declare the test"
+  },
+  "a carriage return ends a comment for one compiler only": {
+   "files": {
+    "tests/gpu.cpp": "// a\rTEST(gpu, render) {}\nTEST(gpu, render) { GTEST_SKIP(); }\n"
+   },
+   "says": "not certain"
+  },
+  "a raw text goes on over a joined line": {
+   "files": {
+    "tests/gpu.cpp": "auto s = R\"( )\\\n\" + 1; )\";\nTEST(gpu, render) { GTEST_SKIP(); }\n"
+   },
+   "says": "not certain"
   }
  }
 }
