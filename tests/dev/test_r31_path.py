@@ -33,7 +33,6 @@ def offer(p: Any, t: Any) -> list:
 class Story:
     def __init__(self, w: PathWorld):
         self.w, self.path, self.saw = w, Path36(w), {}
-        self.tree, self.machine = w.p.cp.release_machine.tree, w.p.cp.release_machine
 
     def read(self, look: Any) -> Any:
         with self.w.p.store.read() as u:
@@ -59,8 +58,10 @@ class Story:
 
     # ------------------------------------------------------------------------------------------------ the four attacks
     def tell(self) -> dict[str, Any]:
-        w, saw, tree = self.w, self.saw, self.tree
+        w, saw = self.w, self.saw
         w.product()
+        self.machine = w.p.cp.release_machine
+        self.tree = tree = self.machine.tree
         assert w.record.outcome == "DONE", w.record.blockers
         w.releases()
         w.declared()
