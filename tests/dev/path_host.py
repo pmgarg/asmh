@@ -41,7 +41,8 @@ class CodeHost:
         from asmh.evals.api import protocol_digest
         p.eng.create("project", p.prj, project_id=p.prj, actor=TRIAL_RUNNER, idempotency_key="c", data=IF.k5_project(**{
             "project_id": p.prj, "request_accepted": False, "owner": "olivia", "risk_class": "LOW", "owners": [dict(IF.OWNER)], **IF.TRIAL_START,
-            "budget": IF.PROJECT_BUDGET, "evaluation": {"protocol_digest": protocol_digest(proto), "trial_id": "t1", "arm": "F", "slice": "SLICE-1"}}))
+            "budget": runtime.PROJECT_BUDGET if runtime else IF.PROJECT_BUDGET, **({"planning_budget": runtime.TASK_BUDGET} if runtime else {}),
+            "evaluation": {"protocol_digest": protocol_digest(proto), "trial_id": "t1", "arm": "F", "slice": "SLICE-1"}}))
         self.tracker = IssueTrackerAdapter(TrackerConfig(tracker="github", project_key=REPO, harness_login=BOT), self.client, engine=p.eng, project_id=p.prj)
         p.cp.compose_issue_tracker(p.prj, self.tracker)
         self.gh.issue(ISSUE, TITLE + ".", BODY)
