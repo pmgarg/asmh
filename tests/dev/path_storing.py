@@ -138,10 +138,13 @@ def _design(p: Any, _t: Any) -> list:
     def by(word: str) -> list[str]:
         return sorted(c for c, when in asked.items() if word in when)
     return [("design_compilation.submit", "artifact", {"compilation": P2.submission(p, [
-        P2.api("IF-ADD", "GET /add", by("/add")), P2.api("IF-HEALTH", "GET /health", by("/health")),
-        P2.api("IF-KEEP", "POST /sums", by("POST /sums"), state_effects=["a sum is kept"], idempotent=False),
+        P2.api("IF-ADD", "GET /add", by("/add"), errors=[{"code": "400", "condition": "a or b is no number"}]),
+        P2.api("IF-HEALTH", "GET /health", by("/health")),
+        P2.api("IF-KEEP", "POST /sums", by("POST /sums"), state_effects=["a sum is kept"], idempotent=False,
+               errors=[{"code": "400", "condition": "a, b or note is missing"}]),
         P2.api("IF-SUMS", "GET /sums", by("GET /sums")),
-        P2.cli("IF-BUILD", "build.sh", by("build.sh is")), P2.cli("IF-INSTALL", "install.sh", by("install.sh ARTIFACT"))])})]
+        *({**i, "signature": {**i["signature"], "exit_codes": [0]}} for i in (                      # no criterion names another end (CR-0111)
+            P2.cli("IF-BUILD", "build.sh", by("build.sh is")), P2.cli("IF-INSTALL", "install.sh", by("install.sh ARTIFACT"))))])})]
 
 
 def _build(p: Any, t: Any) -> list:
