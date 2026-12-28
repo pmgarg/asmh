@@ -12,6 +12,7 @@ import pytest
 
 from asmh.release import attack as A
 from asmh.release import bundle, code_scan
+from asmh.release import operations as O
 from asmh.release import scanners as S
 from tests.dev import release_world as W
 from tests.dev.release_files import release_file
@@ -144,7 +145,7 @@ def test_a_product_that_does_not_start_or_a_report_that_is_not_there_is_no_pass(
 
 
 def test_every_declared_page_and_operation_is_asked_for():
-    ports = {"pages": {"/": [], "/sales": []}, "page_views": {"about": "/about"}, "api": [
+    ports = {"pages": {"/": [], "/sales": []}, "page_routes": {"about": "/about"}, "api": [
         {"name": "add", "method": "post", "path": "/api/sales"}, {"name": "list", "path": "/api/sales"}, {"name": "inner"}], "cli": [], "devices": []}
     journeys = [{"id": "j", "criteria": [], "steps": [{"do": "api", "op": "add", "body": {"amount": 7}}]}]
     assert A.asked_for({"interfaces": ports, "journeys": journeys}) == [
@@ -154,6 +155,9 @@ def test_every_declared_page_and_operation_is_asked_for():
     served = {"pages": ["/more", {"no": "page"}], "api": [{"name": "add", "http": {"method": "POST", "path": "/n"}}, {"name": "get", "path": "/other"}, 3]}
     assert A.asked_for(bound, served) == [{"method": "GET", "path": "/"}, {"method": "GET", "path": "/more"}, {"method": "GET", "path": "/n/1"},
                                           {"method": "POST", "path": "/n"}]
+    named = {"interfaces": {"pages": {"start": [], "sales": [], "lost": []}, "page_routes": {"sales": "/s"}, "page_views": {"sales": "sale"}}}
+    assert O.pages(named, {"routes": {"start": "/begin", "sales": "/other"}, "pages": ["more", 7]}) == (["/", "/begin", "/s"], ["lost", "more"])
+    assert O.pages(named, {"routes": 3, "pages": {"x": 1}}) == (["/", "/s"], ["lost", "start"])
     assert A.asked_for(bound, {"pages": 4, "api": {"a": 1}}) == [{"method": "GET", "path": "/"}, {"method": "GET", "path": "/n/1"}]
     assert json.loads(json.dumps(A._plan("http://h:1", [{"method": "GET", "path": "/a b"}])))["jobs"][0]["requests"][0]["url"] == "http://h:1/a%20b"
 

@@ -34,6 +34,11 @@ GATE = {"SUP-1": "SUPPLY_CHAIN", "SUP-2": "SUPPLY_CHAIN", "SEC-1": "SECURITY", "
 RESTS_ON = {"OPS-1": LEVEL5_CHECKS[:1], "OPS-2": LEVEL5_CHECKS[1:], "DAT-1": DATA_CHECKS}
 
 
+def pause_s(tried: int) -> int:
+    """How long after the n-th try that established nothing the next expensive look may begin: 1, 2, 4 minutes and so on, at most an hour."""
+    return min(60 << min(tried - 1, 6), 3600)
+
+
 def gate_suites() -> dict[str, str]:
     """{suite id: digest} of these judgements as this code makes them, for the versions in force (CurrentVersions.suites)."""
     code = record_digest({Path(str(m)).name: bytes_digest(Path(str(m)).read_bytes()) for m in (
@@ -169,7 +174,9 @@ class ReleaseGateEvidence:
     (DependencyController.current of each admission that the commit lists). `current(view, release id)`: the versions in force."""
 
     def __init__(self, engine: Any, *, judge: Any, envelope: Callable[[str], Mapping[str, Any]], file: Callable[[str], bytes], evidence: Callable[[str], Any],
-                 admitted: Callable[[Mapping[str, Any]], Iterable[tuple[str, str, str]]], current: Callable[[Any, str], Any]):
+                 admitted: Callable[[Mapping[str, Any]], Iterable[tuple[str, str, str]]], current: Callable[[Any, str], Any],
+                 clock: Callable[[], datetime] | None = None):
+        self.clock = clock or judge.clock
         self.engine, self.judge, self.envelope, self.file, self.evidence = engine, judge, envelope, file, evidence
         self.admitted, self.current = admitted, current
 
@@ -209,13 +216,18 @@ class ReleaseGateEvidence:
 
     def _held(self, m: Mapping[str, Any], current: Any, items: Iterable[str], inputs: str, open_too: bool = False) -> bool:
         """Whether every item was judged on exactly this already, by the versions of now, with an answer. `open_too`: an open one that says what
-        about the release has no answer stands as well; the same look would end the same."""
+        about the release has no answer stands as well; the same look would end the same. One that could not be established is asked again after a pause."""
         store = self.evidence(m["project_id"])
         revoked = store.revoked_ids()
-        return all(any(r["id"] not in revoked and r["result"]["details"].startswith(inputs) and (
-                           r["result"]["outcome"] != "UNVERIFIABLE" or open_too and LATER not in r["result"]["details"])
-                       and not deploy_verifier.stale_reasons(r, current)
-                       for r in store.by_subject({"scope": "GATE_ITEM", "subject": {"gate_item": {"gate": GATE[i], "item": i}}})) for i in items)
+
+        def held(item: str) -> bool:
+            mine = [r for r in store.by_subject({"scope": "GATE_ITEM", "subject": {"gate_item": {"gate": GATE[item], "item": item}}})
+                    if r["id"] not in revoked and r["result"]["details"].startswith(inputs) and not deploy_verifier.stale_reasons(r, current)]
+            if any(r["result"]["outcome"] != "UNVERIFIABLE" or open_too and LATER not in r["result"]["details"] for r in mine):
+                return True
+            tried = [r["created_at"] for r in mine if LATER in r["result"]["details"]]
+            return open_too and bool(tried) and 0 <= (self.clock() - datetime.fromisoformat(max(tried))).total_seconds() < pause_s(len(tried))
+        return all([held(i) for i in items])
 
     def _keep(self, m: Mapping[str, Any], envelopes: Iterable[Mapping[str, Any]]) -> None:
         store = self.evidence(m["project_id"])
