@@ -605,7 +605,8 @@ def test_the_committed_map_uses_named_assertions_and_nothing_is_done_without_a_v
     # recomposition on the real container path) and FR-TG-02 PROVES on the composed scheduler (lane L2a: every
     # eligible task leased, each single violated guard never leased, mutation T03 disabled -> failures); builder
     # verdicts only, each with named positive and negative assertions (checked above), so 31.
-    assert len(proves) == 31, proves
+    # External review of 2026-12-28 (FR-12-3): FR-POL-11 back to PARTIAL until a signed base bundle holds the autonomy rows, so 30.
+    assert len(proves) == 30 and "FR-POL-11" not in proves, proves
     for rid in ("FR-TG-02", "FR-VR-09"):
         a = rows[rid]["acceptance_tests"][0]
         assert a["builder_verdict"] == "PROVES" and a["independent_verdict"] is None, rid

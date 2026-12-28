@@ -233,6 +233,9 @@ class Tests:
     def criterion_subset(self, principal, criterion, *, purpose):
         return {}
 
+    def usable_tests(self, principal, obligation_id, *, purpose):
+        return [{"handle": h, "criterion": "R1.1"} for h in self.bodies]
+
     def record_of(self, principal, h, *, purpose):
         return {"obligation_id": "O1", "criterion": "R1.1", "mode": "BLACK_BOX", "body": {"language": "python", "entry": "t"}}
 
