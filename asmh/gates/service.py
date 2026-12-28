@@ -124,6 +124,8 @@ class GateService:
     # gate-item overlays (owner decision 6): controller check name -> fn(ReadView, project id, now) -> (PASS|FAIL,
     # detail), computed from committed records. A check item whose check is not composed here has no result (PENDING).
     checks: Mapping[str, Callable[[ReadView, str, datetime], "tuple[str, str]"]] = field(default_factory=dict)
+    # controller checks about the gate's own subject: (view, project id, now, subject id), e.g. whether THIS release was accepted
+    subject_checks: Mapping[str, Callable[[ReadView, str, datetime, str], "tuple[str, str]"]] = field(default_factory=dict)
     closed_by_plane: frozenset[str] = frozenset()          # DEC28-06: what the plane's configuration closes to waivers
 
     def _catalogue(self) -> GateCatalogue:
@@ -178,8 +180,9 @@ class GateService:
             view = ReadView(u)
             for it in cat.items_of(gate):
                 fn = self.checks.get(it.check) if it.check is not None else None
-                if fn is not None:
-                    result, detail = fn(view, self.project_id, now)
+                about = self.subject_checks.get(it.check) if it.check is not None else None
+                if fn is not None or about is not None:
+                    result, detail = about(view, self.project_id, now, subject_id) if about is not None else fn(view, self.project_id, now)
                     checks.append(CheckResult(it.id, result, detail))
         # AT-FR-SM-12 / RX3-09 (K2 G07 effect, NT-G06h): a gate made STALE by a new version of something it binds never
         # re-PASSes on the evidence it rested on then; only evidence recorded after the staleness can decide it again

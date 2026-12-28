@@ -1,0 +1,224 @@
+"""The release path of a project on the running control plane (phase 4, C15): the parts of asmh.release put together with the plane's gates,
+evidence, approvals and executor, and the turn that takes the project from VERIFICATION to OPERATIONS and every release from its composition
+to its end.
+
+`compose` is called once per project by the deployment, with what only it has: the session with the build service, the running environments,
+the trust policy, the owner's register and the signing session of the verification controller. A project without it has no release path: P12 is
+not proposed, no adapter deploys for it, and every guard of a release refuses by name.
+
+A turn (`work`) proposes; the guards decide. It composes a new release only for a tree nobody tried yet: one that was rolled back or refused goes
+back to the project's work first (K2 P14), and the same tree does not come again."""
+from __future__ import annotations
+
+import json
+from datetime import datetime
+from typing import Any, Callable, Mapping
+
+from asmh.core.api import AsmhError, Command, Conflict, OutcomeUnknown, PreconditionFailed, ReadView, ValidationError, record_digest, thaw
+from asmh.release.api import (CONTROLLER, DeploymentVerifier, HealthRule, HealthWatch, ReleaseFacts, ReleasePipeline, StagingChecks,
+                              StagingController, deployed_to_staging, level5_records, level5_suites, release_adapters, release_guards,
+                              staging_environment)
+from asmh.sched.release_gates import ReleaseGates
+from asmh.sched.release_tree import releases, sequence_of, serving_release
+from asmh.verify.api import product_guards
+
+DEPLOYS = ("DEPLOY_STAGING", "DEPLOY_CANARY", "DEPLOY_FULL", "ROLLBACK")
+ENDED_BADLY = ("ROLLED_BACK", "FAILED")
+LIVE = ("DRAFT", "CANDIDATE", "PRE_STAGING_CHECKS", "STAGING_AUTHORIZED", "DEPLOYING_STAGING", "STAGING_VERIFYING", "STAGING_VERIFIED",
+        "READY_FOR_PRODUCTION_APPROVAL", "PRODUCTION_APPROVED", "CANARY", "PROMOTING", "ROLLING_BACK")
+APPROVAL_S = 7 * 86400
+
+
+class Deployer:
+    """The plane's target adapter of one deploy kind: hands an intent to the target of its own project; without one nothing was done, which the
+    executor and the reconciler treat as an unknown outcome."""
+
+    def __init__(self, kind: str, paths: Mapping[str, "ReleasePath"]):
+        self.kind, self.paths = kind, paths
+
+    def _of(self, intent: Mapping[str, Any]) -> Any:
+        path = self.paths.get(str(intent.get("project_id")))
+        return None if path is None else path.adapters.get(self.kind)
+
+    def perform(self, intent: Mapping[str, Any], *, idempotency_key: str) -> Mapping[str, Any]:
+        if (a := self._of(intent)) is None:
+            raise OutcomeUnknown(f"no deployment target is composed for project {intent.get('project_id')}")
+        return a.perform(intent, idempotency_key=idempotency_key)
+
+    def observe(self, intent: Mapping[str, Any]) -> tuple[str, Mapping[str, Any]]:
+        if (a := self._of(intent)) is None:
+            return "INDETERMINATE", {"reason": "no deployment target is composed for the project"}
+        return a.observe(intent)
+
+
+class ReleasePath:
+    """`build`: asmh.release BuildService; `records`: BuildRecords; `envelope(ref)`: the bytes of a stored signed statement; `trust`: the trust
+    policy; `owner`: asmh.evals ReviewerTrust; `target`: a DeployTarget; `producer`: the verification controller's signing session; `runtime(project
+    id)`: (version, content) of the runtime manifest in force."""
+
+    def __init__(self, cp: Any, project_id: str, *, build: Any, records: Any, envelope: Callable[[str], bytes], trust: Mapping[str, Any], owner: Any,
+                 target: Any, producer: Any, runtime: Callable[[str], tuple[int, Mapping[str, Any]]], rule: HealthRule = HealthRule()):
+        self.cp, self.project_id, self.target, self.runtime = cp, project_id, target, runtime
+        self.why: str | None = None
+        clock: Callable[[], datetime] = cp.clock.dt
+        gates = self.gates = ReleaseGates(cp, file=build.file, more=self._more, targets=lambda pid: {
+            f"{e}/{pid}" for e in ("staging", "production")} if pid == project_id else ())
+        ports = gates._ports(project_id)
+        store, machine = ports["publisher"].store, cp.release_machine
+        self.verifier = DeploymentVerifier(policy=trust, owner=owner, records=records, envelope=lambda ref: json.loads(envelope(ref)),
+                                           gates=self._gates, evidence=self._evidence, current=gates.current, staging_allowed=self._staging_allowed,
+                                           clock=clock)
+        self.watch = HealthWatch(cp.engine, target, rule=rule, clock=clock)
+        pv = cp.products.get(project_id)
+        if pv is None:
+            raise PreconditionFailed("no product validation is composed for the project: its releases could never pass")
+        pv.deployed = deployed_to_staging(cp.engine)
+        controller = StagingController(target, producer=producer, policy_bundle=ports["publisher"].bundle_in_force(), clock=cp.clock.iso, rule=rule)
+        self.adapters = release_adapters(cp.engine, target, self.verifier, self.watch)
+        self.pipeline = ReleasePipeline(
+            cp.engine, build=build, runtime_manifest=lambda c: runtime(c.project_id), verifier=self.verifier, watch=self.watch,
+            staging=StagingChecks(cp.engine, controller=controller.run, file=build.file, evidence=self._evidence, serving=serving_release),
+            validate_staging=lambda rid: gates.validate(rid, "STAGING"), evidence=self._evidence, current=gates.current,
+            evaluate_gates=self._evaluate, clock=clock)
+        self.facts = ReleaseFacts(cp.engine, records=records, envelope=envelope, watch=self.watch, pipeline=self.pipeline, rescan=build.rescan,
+                                  clock=clock, **self._looks())
+        cp.compose_release(guards={
+            **release_guards(verifier=self.verifier, evidence_of=self._evidence, current_of=gates.current, rule=rule, clock=clock),
+            **product_guards(lambda pid: cp.products[pid].service(pid), self._product_inputs)}, verifier=self.verifier)
+        machine.level5 = self._level5
+        self.store = store
+
+    @staticmethod
+    def _looks() -> dict[str, Any]:
+        from asmh.ops.api import Finding, HealthLook, Scan
+        return {"look_type": HealthLook, "scan_type": Scan, "finding_type": Finding}
+
+    # ------------------------------------------------------------------------------------------------ what the parts ask
+    def _evidence(self, project_id: str) -> Any:
+        return self.gates._ports(project_id)["publisher"].store
+
+    def _more(self, view: Any, _man: Mapping[str, Any]) -> tuple[Mapping[str, str], Mapping[str, str]]:
+        suites = level5_suites()
+        return suites, dict.fromkeys(suites, staging_environment(self.target))
+
+    def _gates(self, _view: Any, release_id: str) -> dict[str, Any]:
+        svc = self.cp.phase2.gates._service(self.project_id)
+        return {g: svc.evaluate(release_id, g) for g in svc.catalogue.gates}
+
+    def _evaluate(self, release_id: str) -> None:
+        bad = self.gates.evaluate(release_id)
+        self.why = "; ".join(bad) or None
+
+    def _staging_allowed(self, view: Any, release_id: str) -> bool:
+        return self.cp.release_machine.policy_allows_staging(view, view.projection("release", release_id))[0]
+
+    def _product_inputs(self, view: Any, release_id: str) -> tuple[str, Any, Mapping[str, Any]]:
+        man, pv = self.gates._manifest(view, release_id), self.cp.products[self.project_id]
+        return man["artifacts"][0]["digest"], pv.requirements(self.project_id), pv.environment(self.project_id)
+
+    def _level5(self, view: Any, release_id: str) -> list[str]:
+        """The staging evidence a RELEASE approval has to bind (the deployment verifier asks for it)."""
+        return sorted(level5_records(self.store, self.gates.current(view, release_id), self.gates._manifest(view, release_id))[1])
+
+    def release_due(self, view: Any, release_id: str) -> bool:
+        """Whether the release waits for the verification of the whole product at its commit (its L02 request is served then)."""
+        rel = view.projection("release", release_id)
+        if rel is None or rel.state != "PRE_STAGING_CHECKS":
+            return False
+        man = self.gates._manifest(view, release_id)
+        return self.gates._verified(view, self.project_id, man)["FUNCTIONALITY", "FUN-1"].outcome is None
+
+    # ------------------------------------------------------------------------------------------------ a turn
+    def work(self) -> list[dict[str, Any]]:
+        out = [{"action": "PROJECT", "transition": t} for t in self._project()]
+        with self.cp.store.read() as u:
+            view = ReadView(u)
+            live = [r.entity_id for r in releases(view, self.project_id) if r.state in LIVE]
+        if not live and (rid := self._compose(out)) is not None:
+            live = [rid]
+        self.cp.release_machine.tree.check_constraints(self.project_id)
+        for rid in live:
+            state = self.pipeline.run(rid)
+            if state == "PRE_STAGING_CHECKS":
+                self._ask_staging(rid)
+            out.append({"action": "RELEASE", "release": rid, "state": state, "waiting": self.pipeline.waiting(rid)})
+        return out + [{"action": "PROJECT", "transition": t} for t in self._project()]
+
+    def _compose(self, out: list[dict[str, Any]]) -> str | None:
+        """A release of what is merged and was never tried, while the project is releasing or operating."""
+        with self.cp.store.read() as u:
+            view = ReadView(u)
+            state = view.projection("project", self.project_id).state
+            newest = self.newest(view)
+            tried = {r.data.get("source_commit") for r in releases(view, self.project_id)}
+        if state not in ("RELEASE", "OPERATIONS"):
+            return None
+        try:
+            c = self.cp.release_machine.tree.compose(self.project_id)
+            if c.source_commit in tried:
+                return None                                     # it serves already, or it was tried and refused
+            rid = self.pipeline.create(c, name=f"release {c.sequence}")
+        except AsmhError as e:
+            out.append({"action": "NO_RELEASE", "reason": f"{e.detail} {e.extensions.get('failed') or ''}"[:900], "after": newest and newest.entity_id})
+            return None
+        out.append({"action": "COMPOSED", "release": rid, "commit": c.source_commit})
+        return rid
+
+    def newest(self, view: Any) -> Any:
+        return max(releases(view, self.project_id), key=lambda r: sequence_of(view, r.entity_id) or 0, default=None)
+
+    def _project(self) -> list[str]:
+        """P12 (not again for a tree whose release already ended badly), P13, P14: about the newest release, never an old one."""
+        fired = []
+        with self.cp.store.read() as u:
+            view = ReadView(u)
+            p, newest = view.projection("project", self.project_id), self.newest(view)
+            row = self.cp.release_machine.tree._merged(view, self.project_id)
+        head = row[-1]["commit"] if row else None
+        ended = newest is not None and newest.state in ENDED_BADLY and newest.data.get("source_commit") == head
+        tid = {"VERIFICATION": None if ended else "P12",
+               "RELEASE": None if newest is None or newest.data.get("source_commit") != head else "P13" if newest.state == "DEPLOYED" else "P14" if ended else None
+               }.get(p.state)
+        if tid is None:
+            return fired
+        cmd = Command("project", self.project_id, tid, p.version, dict(CONTROLLER), f"{tid}:{self.project_id}:{p.version}", self.project_id)
+        if not self.cp.engine.check(cmd):
+            try:
+                self.cp.engine.transition(cmd)
+                fired.append(tid)
+            except (Conflict, PreconditionFailed):
+                pass                                            # it changed meanwhile: the next turn looks again
+        return fired
+
+    def _ask_staging(self, release_id: str) -> None:
+        """One STAGING_DEPLOY question to the owner about exactly these files and this evidence, once the gates before staging pass and K6 does
+        not already allow the deploy."""
+        machine = self.cp.release_machine
+        with self.cp.store.read() as u:
+            view = ReadView(u)
+            rel = view.projection("release", release_id)
+            if machine.gate_problems(rel, "PRE_STAGING") or machine.policy_allows_staging(view, rel)[0]:
+                return
+            binds = machine.binds(view, release_id)
+            digest = record_digest(binds)
+            asked = [a for a in view.projections("approval") if a.data.get("kind") == "STAGING_DEPLOY" and (a.data.get("subject") or {}).get("id") == release_id
+                     and a.state in ("REQUESTED", "GRANTED") and a.data.get("binds_digest") == self.cp.approval_guards.current_digest(view, ("release", release_id))]
+        if not asked:
+            self.cp.approvals.request(project_id=self.project_id, kind="STAGING_DEPLOY", scope={"action": "approve.STAGING_DEPLOY", "target": f"release/{release_id}"},
+                                      binds=binds, subject=("release", release_id), requested_by=dict(CONTROLLER), required_role="owner",
+                                      expires_in_s=APPROVAL_S, idempotency_key=f"staging-deploy:{release_id}:{digest}")
+
+
+def compose(cp: Any, project_id: str, **parts: Any) -> ReleasePath:
+    """The project's release path, once; from enabled phase 4."""
+    if cp.engine.enabled_phase < 4:
+        raise PreconditionFailed("the release path is phase 4 work and this plane does not enable it")
+    if cp.release_paths:
+        raise Conflict("this control plane has its release path already")       # the guards of the path are the plane's: one project per plane for now
+    if project_id not in cp._integration:
+        raise ValidationError(f"project {project_id} has no integration controller: nothing says what was merged")
+    cp.release_paths[project_id] = path = ReleasePath(cp, project_id, **parts)
+    return path
+
+
+__all__ = ["DEPLOYS", "Deployer", "ReleasePath", "compose"]

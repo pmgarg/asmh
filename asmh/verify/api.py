@@ -338,6 +338,12 @@ from asmh.verify.controller_orders import SHRED_DAYS  # noqa: E402
 
 __all__ += ["SHRED_DAYS"]
 
+# the release path (asmh.release): what a candidate declares, and how its start command finds it at a deployment target
+from asmh.verify.product_deps import DEPS_DIR, PRODUCT_DEPS_ROOT, InstalledDependencies, declared_closures, with_dependencies  # noqa: E402
+from asmh.verify.product_runtime import HARDENING, INSTALL_ROOT, PRODUCT_USER  # noqa: E402
+
+__all__ += ["DEPS_DIR", "HARDENING", "INSTALL_ROOT", "InstalledDependencies", "PRODUCT_DEPS_ROOT", "PRODUCT_USER", "declared_closures",
+            "with_dependencies"]
 # phase 5 (S5.2.4, S5.3.4, S5.3.5, S5.4.2): contract freeze rules, repairs, scientific replay; every service refuses below runtime phase 5
 from asmh.verify import scientific  # noqa: E402
 
@@ -345,3 +351,10 @@ __all__ += ["scientific"]
 # phase 4: what a release takes from the admitted dependencies (S4.2.1), and what a merge tree may import (R31 P17-c)
 from asmh.verify.product_deps import DEPS_DIR, PRODUCT_DEPS_ROOT, declared_closures, with_dependencies  # noqa: F401,E402
 __all__ += ["DEPS_DIR", "PRODUCT_DEPS_ROOT", "declared_closures", "with_dependencies"]
+# phase 4 (asmh.sched.release_gates): the evidence of a release, and its product sessions on the release file
+from asmh.verify.oracles import judged_verdict  # noqa: E402
+from asmh.verify.product_validation import ReleaseUnderTest, product_guards  # noqa: E402
+from asmh.verify.service import semantic_check  # noqa: E402
+from asmh.verify.system import release_run  # noqa: E402
+
+__all__ += ["ReleaseUnderTest", "judged_verdict", "product_guards", "release_run", "semantic_check"]

@@ -22,8 +22,11 @@ from asmh.api.cli import COMMANDS  # noqa: F401
 from asmh.api.compose import build_api  # noqa: F401
 from asmh.api.telemetry import (CONTROL_SPANS, OVERHEAD_LIMIT, REQUIRED, RUNTIME_SPANS, Collector,  # noqa: F401
                                 Redactor, Span, completeness, overhead, root_span_id, trace_id_for)
+# S3.1.1, S3.1.2: the repository host and the issue tracker, targets of MERGE and TICKET intents
+from asmh.api.github_rest import AppTokens, RestClient, read_key  # noqa: F401
+from asmh.api.integrations import HostConfig, IssueTrackerAdapter, RepositoryHostAdapter, TrackerConfig  # noqa: F401
 
-__all__ = ["RunUsageRecorder", "USAGE_RECORD", "ledger_model_spend", "reconcile_run", "usage_records_of", "build_api", "ACCOUNTS", "POSITIONS", "RECONCILE_TOLERANCE", "TOKEN_KEYS", "Reconciliation", "call_cost_usd",
+__all__ = ["AppTokens", "HostConfig", "IssueTrackerAdapter", "RepositoryHostAdapter", "RestClient", "TrackerConfig", "read_key", "RunUsageRecorder", "USAGE_RECORD", "ledger_model_spend", "reconcile_run", "usage_records_of", "build_api", "ACCOUNTS", "POSITIONS", "RECONCILE_TOLERANCE", "TOKEN_KEYS", "Reconciliation", "call_cost_usd",
            "cost_report", "input_breakdown", "pareto_frontier", "reconcile", "usage_record", "ApiApp", "ArtifactType",
            "IdempotencyCache", "Request", "Response", "Unauthenticated", "human_operations", "operation_key",
            "phase_refusal", "make_server", "serve_in_thread", "COMMANDS", "CONTROL_SPANS", "OVERHEAD_LIMIT",

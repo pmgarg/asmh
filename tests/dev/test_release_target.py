@@ -1,0 +1,118 @@
+"""S4.2.1, the target: AT-FR-RL-06, what a deployment does to real containers. Every request goes through the door as a user's would."""
+from __future__ import annotations
+
+import json
+import urllib.error
+import urllib.request
+from collections import Counter
+
+import pytest
+
+from asmh.core.api import ValidationError
+from asmh.release import bundle
+from asmh.release.targets import ContainerTarget, DeployFailed, Revision
+from tests.dev import release_world as W
+from tests.dev.release_files import release_file
+
+
+@pytest.fixture(scope="module")
+def files(tmp_path_factory):
+    at = tmp_path_factory.mktemp("files")
+    return {v: release_file(at / v, v) for v in ("1", "2", "3", "broken", "dead")}
+
+
+@pytest.fixture
+def target(tmp_path, files):
+    kept = {d: data for d, data in files.values()}
+    t = ContainerTarget(tmp_path / "target", W.PROJECT, file=kept.__getitem__)
+    yield t
+    t.remove()
+
+
+def get(target, environment, path="/"):
+    try:
+        with urllib.request.urlopen(target.address(environment) + path.lstrip("/"), timeout=10) as r:
+            return r.status, json.loads(r.read())["version"]
+    except urllib.error.HTTPError as e:
+        return e.code, None
+
+
+def rev(files, version, key, percent=100):
+    return Revision(key, f"rel_{version}", (files[version][0],), percent)
+
+
+@W.needs_grader
+def test_a_canary_gets_its_share_then_everything_and_a_rollback_brings_the_old_release_back(target, files):
+    """AT-FR-RL-06. 5 of 100 real requests reach the canary; staging is a place of its own; a key that is done changes nothing."""
+    target.apply("STAGING", rev(files, "2", "int_s"))
+    target.apply("PRODUCTION", rev(files, "1", "int_1"))
+    assert (get(target, "STAGING"), get(target, "PRODUCTION")) == ((200, "2"), (200, "1"))
+    target.apply("PRODUCTION", rev(files, "2", "int_canary", 5))
+    assert Counter(get(target, "PRODUCTION")[1] for _ in range(100)) == {"1": 95, "2": 5}
+    assert {(r.release_id, r.digests, r.percent) for r in target.running("PRODUCTION")} == {
+        ("rel_1", (files["1"][0],), 95), ("rel_2", (files["2"][0],), 5)}
+    counted = target.traffic("PRODUCTION")["counts"]
+    assert (counted["int_1"]["asked"], counted["int_canary"]["asked"], counted["int_canary"]["failed"]) == (96, 5, 0)
+    target.apply("PRODUCTION", rev(files, "2", "int_full", 25))
+    target.apply("PRODUCTION", rev(files, "2", "int_full", 100))
+    assert [(r.key, r.percent) for r in target.running("PRODUCTION")] == [("int_full", 100)] and get(target, "PRODUCTION") == (200, "2")
+    assert target.apply("PRODUCTION", rev(files, "2", "int_canary", 5))["replayed"] and len(target.running("PRODUCTION")) == 1
+    target.apply("PRODUCTION", rev(files, "1", "int_back"))
+    assert get(target, "PRODUCTION") == (200, "1") and [r.release_id for r in target.running("PRODUCTION")] == ["rel_1"]
+    assert get(target, "STAGING") == (200, "2")
+    target.clear("STAGING", "int_clear")
+    assert target.running("STAGING") == () and get(target, "STAGING")[0] == 503
+
+
+@W.needs_grader
+def test_a_release_that_does_not_start_gets_no_traffic_and_its_key_is_spent(target, files):
+    """AT-FR-RL-06. The release that serves goes on; the failure is the target's own record, which the reconciler reads."""
+    target.apply("PRODUCTION", rev(files, "1", "int_1"))
+    with pytest.raises(DeployFailed, match="does not answer /ready.*no such module"):
+        target.apply("PRODUCTION", rev(files, "dead", "int_dead", 5))
+    assert target.outcome("PRODUCTION", "int_dead")["state"] == "FAILED" and get(target, "PRODUCTION") == (200, "1")
+    with pytest.raises(DeployFailed, match="failed here"):
+        target.apply("PRODUCTION", rev(files, "dead", "int_dead", 5))
+    assert [(r.release_id, r.percent) for r in target.running("PRODUCTION")] == [("rel_1", 100)]
+    target.apply("PRODUCTION", rev(files, "broken", "int_canary", 5))
+    assert Counter(get(target, "PRODUCTION")[0] for _ in range(100)) == {200: 95, 500: 5}
+    target.fail("PRODUCTION", "int_canary", "unhealthy")
+    assert {get(target, "PRODUCTION") for _ in range(30)} == {(200, "1")} and target.outcome("PRODUCTION", "int_canary")["state"] == "FAILED"
+
+
+@W.needs_grader
+def test_what_runs_is_measured_and_a_wrong_or_changed_file_is_not_deployed(target, files, tmp_path):
+    """AT-FR-RL-06, FR-RL-04. The digest comes from the bytes the container has mounted, not from what the target wrote down."""
+    digest, data = files["1"]
+    target.file = lambda d: data + b"x"
+    with pytest.raises(ValidationError, match="not the bytes"):
+        target.apply("STAGING", rev(files, "1", "int_x"))
+    target.file = lambda d: data
+    target.apply("STAGING", rev(files, "1", "int_1"))
+    assert target.running("STAGING")[0].digests == (digest,)
+    (target._tree(digest) / bundle.SOURCE / "shop" / "server.py").write_text("print('other')\n")
+    assert target.running("STAGING")[0].digests not in ((digest,), ())
+    target._docker("stop", "-t", "0", target._state("STAGING")["active"][0]["container"])
+    assert target.running("STAGING")[0].digests == ()
+    target.apply("STAGING", rev(files, "1", "int_2"))                       # the folder is written again from the file
+    assert target.running("STAGING")[0].digests == (digest,) and get(target, "STAGING") == (200, "1")
+
+
+@W.needs_grader
+def test_a_crashed_product_comes_back_and_stored_data_outlives_a_release(target, files, tmp_path):
+    """AT-FR-RL-06, recovery. The engine starts the product again; a new release finds the data the old one stored."""
+    one, two = release_file(tmp_path / "a", "1", stores=True), release_file(tmp_path / "b", "2", stores=True)
+    target.file = dict([one, two]).__getitem__
+    target.apply("STAGING", Revision("int_1", "rel_1", (one[0],), 100))
+    assert [get(target, "STAGING", "/add")[0] for _ in range(3)] == [200] * 3
+    target.crash("STAGING", "rel_1")
+    answer = None
+    for _ in range(100):
+        answer = target.ask("STAGING", "rel_1", [{"path": "/count", "timeout": 1}])["answers"][0]
+        if answer["code"] == 200:
+            break
+    assert json.loads(answer["text"])["text"] == 3
+    target.apply("STAGING", Revision("int_2", "rel_2", (two[0],), 100))
+    assert json.loads(target.ask("STAGING", "rel_2", [{"path": "/count"}])["answers"][0]["text"]) == {"version": "2", "text": 3}
+    with pytest.raises(ValidationError, match="production"):
+        target.crash("PRODUCTION", "rel_2")

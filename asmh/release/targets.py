@@ -1,11 +1,48 @@
-"""S4.2.1: the deployment targets behind the DEPLOY_*, ROLLBACK and PUBLISH intents (K2 section 9; external-operations.yaml)."""
+"""S4.2.1: the deployment targets behind the DEPLOY_* and ROLLBACK intents (K2 section 9; external-operations.yaml; FR-RL-06).
+
+`ContainerTarget` is a LOCAL environment: a staging and a production side of one project on this machine's Docker engine. What it does is
+real (containers that outlive the control plane, a door that splits the traffic by percent, the product's own answers); it is not a hosted
+production and nothing here calls it one.
+
+* A revision runs one release file. Its key is the id of the intent that made it: a key that is done changes nothing when it comes again.
+* The door changes over only once the new revision answers its readiness question, so a revision that does not start gets no traffic.
+* Which file a revision runs is measured, not remembered: `running` packs the folder its container has mounted again and gives that digest.
+  The folder is mounted read-only; what the install script wrote into the container's own disk is not measured.
+* Stored data (`environment.store` of the runtime manifest) lies in one volume per environment, which every release of it uses. A rollback
+  changes the program and never the data."""
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Any, Mapping, Protocol
+import fcntl
+import hashlib
+import json
+import os
+import shlex
+import shutil
+import subprocess
+import tempfile
+import time
+from contextlib import contextmanager
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Any, Callable, Iterator, Mapping, Protocol, Sequence
 
-from asmh.release._refuse import not_built
-from asmh.release.deploy_verifier import DeploymentVerifier
+from asmh.core.api import AsmhError, ReadView, Unavailable, ValidationError, workdirs
+from asmh.release import bundle, router
+from asmh.release import stored_data
+from asmh.release.model import ENVIRONMENTS, PRODUCTION, STAGE_OF_INTENT, manifest_record
+from asmh.verify.api import (DEPS_DIR, HARDENING, INSTALL_ROOT, PRODUCT_DEPS_ROOT, PRODUCT_USER, RUNNER_IMAGE, InstalledDependencies,
+                             with_dependencies)
+
+LABEL = "asmh.target"
+FULL_STAGES = (25, 100)                        # LLD C15 step 7; the canary before them has CANARY_PERCENT
+CANARY_PERCENT = 5
+INSTALL_LIMIT_S = 600
+BACKUPS = 3                                    # of the production store, one before each change of what runs there
+_ENV = {k: os.environ[k] for k in ("PATH", "HOME", "DOCKER_HOST") if k in os.environ}
+
+
+class DeployFailed(AsmhError):
+    """The target was reached and this revision does not run there: recorded under its key."""
 
 
 @dataclass(frozen=True)
@@ -17,14 +54,417 @@ class Revision:
 
 
 class DeployTarget(Protocol):
-    """One place with a staging and a production environment. `apply` with a key it has already done changes nothing."""
+    """One place with a staging and a production environment. A key that is done changes nothing."""
 
     def apply(self, environment: str, revision: Revision) -> Mapping[str, Any]: ...
-    def restore(self, environment: str, key: str, release_id: str | None) -> Mapping[str, Any]: ...
+    def clear(self, environment: str, key: str) -> Mapping[str, Any]: ...          # nothing serves here any more
+    def fail(self, environment: str, key: str, reason: str) -> None: ...            # its traffic goes back; the key is spent
+    def outcome(self, environment: str, key: str) -> Mapping[str, Any] | None: ...
     def running(self, environment: str) -> tuple[Revision, ...]: ...
-    def ask(self, environment: str, key: str, request: Mapping[str, Any]) -> Mapping[str, Any]: ...
+    def ask(self, environment: str, release_id: str, requests: Sequence[Mapping[str, Any]]) -> Mapping[str, Any]: ...
 
 
-def release_adapters(engine: Any, target: DeployTarget, verifier: DeploymentVerifier) -> dict[str, Any]:
-    """{intent kind: TargetAdapter} for the executor and the reconciler: DEPLOY_STAGING, DEPLOY_CANARY, DEPLOY_FULL, ROLLBACK, PUBLISH."""
-    not_built("S4.2.1", "deployment targets")
+class ContainerTarget:
+    """`file(digest)`: the bytes of a release file from the plane's store. `ports`: {environment: the port on 127.0.0.1 its door has}; none
+    given: a free one, kept as long as the door exists."""
+
+    def __init__(self, root: Path, project_id: str, *, file: Callable[[str], bytes], image: str = RUNNER_IMAGE, ports: Mapping[str, int] | None = None):
+        self.root, self.project_id, self.file, self.image, self.ports = Path(root), project_id, file, image, dict(ports or {})
+        self.root.mkdir(parents=True, exist_ok=True)
+        self.id = hashlib.sha256(f"{self.root.resolve()}\0{project_id}".encode()).hexdigest()[:12]
+
+    # -------------------------------------------------------------------------------------------------- what changes it
+    def apply(self, environment: str, revision: Revision) -> dict[str, Any]:
+        """This release at this share; the rest stays with the release that serves. Alone at the target it gets everything."""
+        with self._held(environment) as state:
+            done = state["keys"].get(revision.key, {})
+            if done.get("state") == "FAILED":
+                raise DeployFailed(f"{revision.key} failed here: {done['reason']}")
+            mine = next((r for r in state["active"] if r["key"] == revision.key), None)
+            if done.get("state") == "DONE" and (mine is None or mine["percent"] >= revision.percent):
+                return {"revision": revision.key, "replayed": True}
+            if len(revision.digests) != 1:
+                raise ValidationError("a revision runs exactly one release file")
+            state["keys"][revision.key] = {"state": "BEGUN", "release_id": revision.release_id}
+            self._save(environment, state)
+            same = [r for r in state["active"] if (r["release_id"], r["digest"]) == (revision.release_id, revision.digests[0])]
+            try:
+                entry = same[0] if same and self._inspect(same[0]["container"]).get("Running") else self._start(environment, revision, state)
+                self._ready(environment, entry)
+            except DeployFailed as e:
+                self._discard([c for c in [self._name(environment, revision.key)] if all(r["container"] != c for r in state["active"])])
+                state["keys"][revision.key].update(state="FAILED", reason=str(e)[:600])
+                self._save(environment, state)
+                raise
+            others = [r for r in state["active"] if r["container"] != entry["container"]]
+            left, kept = 100 - (revision.percent if others else 100), []
+            for r in others:
+                share = min(left, r["percent"]) if r is not others[-1] else left
+                left -= share
+                kept += [{**r, "percent": share}] if share else []
+            self._change_over(environment, state, [*kept, {**entry, "key": revision.key, "percent": revision.percent if others else 100}])
+            state["keys"][revision.key]["state"] = "DONE"
+            self._save(environment, state)
+            return {"revision": revision.key, "release_id": revision.release_id, "percent": state["active"][-1]["percent"], "digest": revision.digests[0]}
+
+    def clear(self, environment: str, key: str) -> dict[str, Any]:
+        with self._held(environment) as state:
+            if state["keys"].get(key, {}).get("state") != "DONE":
+                self._change_over(environment, state, [])
+                state["keys"][key] = {"state": "DONE", "release_id": None}
+                self._save(environment, state)
+            return {"revision": key, "release_id": None}
+
+    def fail(self, environment: str, key: str, reason: str) -> None:
+        with self._held(environment) as state:
+            stay = [r for r in state["active"] if r["key"] != key]
+            if stay and len(stay) != len(state["active"]):
+                stay[0] = {**stay[0], "percent": 100 - sum(r["percent"] for r in stay[1:])}
+                self._change_over(environment, state, stay)
+            state["keys"].setdefault(key, {}).update(state="FAILED", reason=reason[:600])
+            self._save(environment, state)
+
+    def _change_over(self, environment: str, state: dict[str, Any], active: list[dict[str, Any]]) -> None:
+        """The door first, then the containers nobody is sent to any more, once they had time to answer what they had."""
+        gone = [r["container"] for r in state["active"] if all(r["container"] != a["container"] for a in active)]
+        self._route(environment, active)
+        state["active"] = active
+        self._save(environment, state)
+        if gone:
+            time.sleep(1.0)
+            for c in gone:
+                self._docker("stop", "-t", "10", c)
+            self._discard(gone)
+
+    # -------------------------------------------------------------------------------------------------- what it says
+    def outcome(self, environment: str, key: str) -> dict[str, Any] | None:
+        return self._state(environment)["keys"].get(key)
+
+    def running(self, environment: str) -> tuple[Revision, ...]:
+        """What the door sends traffic to and what runs there, both asked now. A revision whose container is down has no digest."""
+        state = self._state(environment)
+        if not state["active"]:
+            return ()
+        shares = {r["key"]: r["percent"] for r in self.traffic(environment)["revisions"] or ()}
+        out = []
+        for r in state["active"]:
+            seen = self._inspect(r["container"])
+            tree = self._tree(r["digest"])
+            up = seen.get("Running") and seen.get("sources") and seen["sources"] <= {str(tree / d) for d in (bundle.SOURCE, bundle.ARTIFACT, bundle.DEPENDENCIES)}
+            out.append(Revision(r["key"], r["release_id"], (_measured(tree),) if up else (), shares.get(r["key"], 0)))
+        return tuple(out)
+
+    def traffic(self, environment: str) -> dict[str, Any]:
+        """The door's own word: the routes it uses, and what the real requests to each revision came to since it started."""
+        return json.loads(self._ok("exec", self._door(environment), "python", "-I", "/router/router.py", "state"))
+
+    def ask(self, environment: str, release_id: str, requests: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+        """Puts these requests to the revision of this release, whatever its share: {"revision", "percent", "answers"}."""
+        entry = next((r for r in self._state(environment)["active"] if r["release_id"] == release_id), None)
+        if entry is None:
+            return {"revision": None, "percent": 0, "answers": []}
+        return {"revision": entry["key"], "percent": entry["percent"], "answers": self._asked(environment, entry, requests)}
+
+    def runtime(self, release_file: str) -> dict[str, Any]:
+        """The runtime manifest inside a release file that was deployed here."""
+        return json.loads((self._tree(release_file) / bundle.RUNTIME).read_text("utf-8"))
+
+    def address(self, environment: str) -> str:
+        """Where a browser on this machine finds the environment."""
+        port = self._ok("port", self._door(environment), str(router.DOOR)).splitlines()[0].rpartition(":")[2]
+        return f"http://127.0.0.1:{port}/"
+
+    def crash(self, environment: str, release_id: str) -> None:
+        """Kills the product's processes as a fault would (recovery check, STAGING only); the engine starts the container again."""
+        if environment == PRODUCTION:
+            raise ValidationError("nothing is crashed in production")
+        entry = next(r for r in self._state(environment)["active"] if r["release_id"] == release_id)
+        self._docker("exec", "--user", PRODUCT_USER, entry["container"], "sh", "-c", "kill -9 -1")
+
+    def restarts(self, environment: str, release_id: str) -> int:
+        entry = next(r for r in self._state(environment)["active"] if r["release_id"] == release_id)
+        return int(self._inspect(entry["container"]).get("RestartCount", 0))
+
+    def export(self, environment: str, runtime: Mapping[str, Any]) -> bytes | None:
+        """A consistent copy of what the product stored here; None: nothing yet, or a product that stores nothing."""
+        store = stored_data.store_of(runtime)
+        return None if store is None else stored_data.exported(self._volume(environment), os.path.basename(store), image=self.image)
+
+    def load(self, environment: str, runtime: Mapping[str, Any], data: bytes) -> None:
+        """Gives an environment in which nothing runs yet this stored data."""
+        store = stored_data.store_of(runtime)
+        if store is None or self._state(environment)["active"]:
+            raise ValidationError("stored data is only put where the product stores some and nothing runs")
+        stored_data.loaded(self._volume(environment), os.path.basename(store), data, image=self.image)
+
+    def identity(self) -> dict[str, str]:
+        """What evidence of a check here binds as its environment."""
+        return {"target": "containers on one machine", "image": self._ok("image", "inspect", "--format", "{{.Id}}", self.image).strip(),
+                "engine": self._ok("version", "--format", "{{.Server.Version}}").strip()}
+
+    def remove(self) -> None:
+        """Ends both environments with their data: for a test, and for the retirement of the project."""
+        for kind, listing, end in (("container", ("ps", "-aq"), ("rm", "-f")), ("volume", ("volume", "ls", "-q"), ("volume", "rm", "-f")),
+                                   ("network", ("network", "ls", "-q"), ("network", "rm"))):
+            for name in self._ok(*listing, "--filter", f"label={LABEL}={self.id}").split():
+                self._ok(*end, name)
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    # -------------------------------------------------------------------------------------------------- containers
+    def _start(self, environment: str, revision: Revision, state: Mapping[str, Any]) -> dict[str, Any]:
+        digest, name = revision.digests[0], self._name(environment, revision.key)
+        tree = self._tree(digest)
+        if not tree.is_dir() or _measured(tree) != digest:
+            shutil.rmtree(tree.parent, ignore_errors=True)
+            tree.parent.mkdir(parents=True)
+            with tempfile.TemporaryDirectory(dir=tree.parent) as part:
+                bundle.opened(self.file(digest), digest, Path(part) / "tree")
+                os.rename(Path(part) / "tree", tree)
+        about, runtime = (json.loads((tree / n).read_text("utf-8")) for n in (bundle.ABOUT, bundle.RUNTIME))
+        ready = runtime.get("readiness") or {}
+        if ready.get("transport") == "TCP":
+            raise DeployFailed("the door of this target speaks HTTP and the product a protocol of its own")
+        self._door_up(environment)
+        deps = sorted((d.name for d in (tree / bundle.DEPENDENCIES).iterdir()), key=int) if (tree / bundle.DEPENDENCIES).is_dir() else []
+        command = with_dependencies([str(x) for x in (runtime.get("startup") or {}).get("command") or []],
+                                    InstalledDependencies(tree / bundle.DEPENDENCIES, tuple(deps), ()), root=PRODUCT_DEPS_ROOT)
+        mounts = ["-v", f"{tree / bundle.SOURCE}:/src:ro", "-v", f"{tree / bundle.ARTIFACT}:/artifact:ro"]
+        mounts += ["-v", f"{tree / bundle.DEPENDENCIES}:{PRODUCT_DEPS_ROOT}/{DEPS_DIR}:ro"] if deps else []
+        store = stored_data.store_of(runtime)
+        if store:
+            mounts += ["-v", f"{self._volume(environment)}:{stored_data.DATA}"]
+            self._back_up(environment, revision.key, os.path.basename(store))
+        env = {"PYTHONDONTWRITEBYTECODE": "1", **{str(k): str(v) for k, v in ((runtime.get("startup") or {}).get("env") or {}).items()}}
+        self._discard([name])
+        self._ok("run", "-d", "--init", "--name", name, "--restart", "unless-stopped", "--network", self._net(environment), *self._labels(environment),
+                 "--label", f"asmh.release={revision.release_id}", "--label", f"asmh.revision={revision.key}", "--label", f"asmh.digest={digest}",
+                 *HARDENING, *mounts, *(x for k, v in env.items() for x in ("-e", f"{k}={v}")), self.image, "sh", "-c",
+                 _start_script(runtime, about["artifact"]["name"], command, store))
+        return {"release_id": revision.release_id, "digest": digest, "container": name, "port": int(ready.get("port", 8080)),
+                "ready_path": ready.get("ready_path", "/ready"), "timeout_s": float(ready.get("timeout_s", 20))}
+
+    def _ready(self, environment: str, entry: Mapping[str, Any]) -> None:
+        begun, up = time.monotonic(), None
+        while True:
+            if self._asked(environment, entry, [{"path": entry["ready_path"], "timeout": 2}])[0]["code"] == 200:
+                return
+            seen = self._inspect(entry["container"])
+            if up is None and self._docker("exec", entry["container"], "test", "-e", "/tmp/.installed").returncode == 0:
+                up = time.monotonic()
+            if not seen.get("Running") or seen["RestartCount"] or time.monotonic() - (up or begun) > (entry["timeout_s"] if up else INSTALL_LIMIT_S + 30):
+                tail = self._docker("logs", "--tail", "20", entry["container"])
+                raise DeployFailed(f"the product does not answer {entry['ready_path']}: {(tail.stdout + tail.stderr).decode(errors='replace')[-400:]}")
+            time.sleep(0.2)
+
+    def _asked(self, environment: str, entry: Mapping[str, Any], requests: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+        put = [{**r, "host": entry["container"], "port": entry["port"]} for r in requests]
+        return json.loads(self._ok("exec", self._door(environment), "python", "-I", "/router/router.py", "ask", json.dumps(put),
+                                   timeout=60 + sum(int(r.get("timeout", 5)) for r in requests)))
+
+    def _inspect(self, container: str) -> dict[str, Any]:
+        r = self._docker("inspect", container)
+        if r.returncode:
+            if b"o such" not in r.stderr:                        # "No such object": it is gone, which is an answer
+                raise Unavailable(f"the container engine does not answer: {r.stderr.decode(errors='replace')[-300:]}")
+            return {}
+        d = json.loads(r.stdout)[0]
+        return {"Running": d["State"]["Running"] and not d["State"]["Restarting"], "RestartCount": d["RestartCount"],
+                "sources": {m["Source"] for m in d["Mounts"] if m["Type"] == "bind"}}
+
+    def _door_up(self, environment: str) -> None:
+        door, net = self._door(environment), self._net(environment)
+        if self._inspect(door).get("Running"):
+            return
+        self._discard([door])
+        if self._docker("network", "inspect", net).returncode:
+            self._ok("network", "create", "--internal", *self._labels(environment), net)       # a product reaches nothing outside
+        code, routes = self._at(environment) / "router", self._at(environment) / "route"
+        code.mkdir(exist_ok=True)
+        shutil.copyfile(router.__file__, code / "router.py")
+        (code / "router.py").chmod(0o644)
+        self._ok("create", "--name", door, "--restart", "unless-stopped", *self._labels(environment), "-p", f"127.0.0.1:{self.ports.get(environment, '')}:{router.DOOR}",
+                 *HARDENING, "-v", f"{code}:/router:ro", "-v", f"{routes}:/route:ro", self.image, "python", "-I", "/router/router.py", "serve")
+        self._ok("network", "connect", net, door)
+        self._ok("start", door)
+        until = time.monotonic() + 20
+        while self._docker("exec", door, "python", "-I", "/router/router.py", "state").returncode:
+            if time.monotonic() > until:
+                raise Unavailable("the door of the environment did not start")
+            time.sleep(0.1)
+
+    def _back_up(self, environment: str, key: str, store: str) -> None:
+        """Before anything else gets at the stored data of production. A rollback never uses it: that is a person's decision."""
+        if environment != PRODUCTION or not (data := stored_data.exported(self._volume(environment), store, image=self.image)):
+            return
+        at = self._at(environment) / "backups"
+        at.mkdir(mode=0o700, exist_ok=True)
+        (at / f"{time.time_ns()}-{key}.sqlite").write_bytes(data)
+        for old in sorted(at.iterdir())[:-BACKUPS]:
+            old.unlink()
+
+    def _volume(self, environment: str) -> str:
+        name = f"asmh-{self.id}-{environment.lower()}-data"
+        if self._docker("volume", "inspect", name).returncode:
+            self._ok("volume", "create", *self._labels(environment), name)
+        self._ok("run", "--rm", "--network", "none", "--cap-drop", "ALL", "--cap-add", "CHOWN", "--user", "0", "-v", f"{name}:{stored_data.DATA}", self.image,
+                 "chown", PRODUCT_USER, stored_data.DATA)
+        return name
+
+    # -------------------------------------------------------------------------------------------------- names, state, engine
+    def _name(self, environment: str, key: str) -> str:
+        return f"asmh-{self.id}-{environment.lower()}-{hashlib.sha256(key.encode()).hexdigest()[:12]}"
+
+    def _door(self, environment: str) -> str:
+        return f"asmh-{self.id}-{environment.lower()}-door"
+
+    def _net(self, environment: str) -> str:
+        return f"asmh-{self.id}-{environment.lower()}"
+
+    def _labels(self, environment: str) -> tuple[str, ...]:
+        return ("--label", f"{LABEL}={self.id}", "--label", f"asmh.project={self.project_id}", "--label", f"asmh.environment={environment}")
+
+    def _tree(self, digest: str) -> Path:
+        return self.root / "releases" / digest.removeprefix("sha256:") / "tree"
+
+    def _at(self, environment: str) -> Path:
+        if environment not in ENVIRONMENTS:
+            raise ValidationError(f"no environment {environment!r}")
+        return self.root / environment.lower()
+
+    @contextmanager
+    def _held(self, environment: str) -> Iterator[dict[str, Any]]:
+        """One change of an environment at a time, across processes."""
+        at = self._at(environment)
+        (at / "route").mkdir(parents=True, exist_ok=True)
+        with open(at / "lock", "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            yield self._state(environment)
+
+    def _state(self, environment: str) -> dict[str, Any]:
+        file = self._at(environment) / "state.json"
+        return json.loads(file.read_text("utf-8")) if file.exists() else {"active": [], "keys": {}}
+
+    def _save(self, environment: str, state: Mapping[str, Any]) -> None:
+        _replace(self._at(environment) / "state.json", state)
+
+    def _route(self, environment: str, active: Sequence[Mapping[str, Any]]) -> None:
+        _replace(self._at(environment) / "route" / "route.json",
+                 {"revisions": [{"key": r["key"], "host": r["container"], "port": r["port"], "percent": r["percent"]} for r in active]})
+
+    def _discard(self, containers: Sequence[str]) -> None:
+        for c in containers:
+            if self._inspect(c):
+                self._ok("rm", "-f", c)
+
+    def _docker(self, *args: str, timeout: float = 120) -> subprocess.CompletedProcess:
+        try:
+            return subprocess.run(["docker", *args], capture_output=True, env=_ENV, timeout=timeout)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            raise Unavailable(f"the container engine did not answer docker {args[0]}: {type(e).__name__}") from None
+
+    def _ok(self, *args: str, timeout: float = 120) -> str:
+        r = self._docker(*args, timeout=timeout)
+        if r.returncode:
+            raise Unavailable(f"docker {args[0]} failed: {r.stderr.decode(errors='replace')[-400:]}")
+        return r.stdout.decode(errors="replace")
+
+
+def _replace(file: Path, content: Mapping[str, Any]) -> None:
+    part = file.with_name(f".{file.name}.part")
+    with open(part, "w", encoding="utf-8") as f:
+        json.dump(content, f)
+        f.flush()
+        os.fsync(f.fileno())
+    part.chmod(0o644)
+    os.replace(part, file)
+
+
+def _measured(tree: Path) -> str:
+    with workdirs.held("release-digest") as work:
+        try:
+            return bundle.pack(tree, Path(work) / "again.tar")
+        except (OSError, ValidationError):
+            return "sha256:" + "0" * 64                          # changed so far that it is no release file any more
+
+
+def _start_script(runtime: Mapping[str, Any], artifact: str, command: Sequence[str], store: str | None) -> str:
+    """Installs once, puts the stored data where the volume is, and becomes the product. A container the engine starts again only does the
+    last step: its disk is kept."""
+    script = (runtime.get("install") or {}).get("script")
+    if not isinstance(script, str) or not command:
+        raise DeployFailed("the runtime manifest names no install script or no startup command")
+    q = shlex.quote
+    keep = "" if not store else (
+        f'mkdir -p {q(os.path.dirname(store))}; at={stored_data.DATA}/{q(os.path.basename(store))}; '
+        f'if [ -e {q(store)} ] && [ ! -e "$at" ]; then mv {q(store)} "$at"; fi; rm -f {q(store)}; ln -s "$at" {q(store)}; ')
+    return (f"set -e; if [ ! -e /tmp/.installed ]; then timeout -s KILL {INSTALL_LIMIT_S} sh /src/{q(script)} /artifact/{q(artifact)} {INSTALL_ROOT}; "
+            f"{keep}touch /tmp/.installed; fi; cd {INSTALL_ROOT}; exec {shlex.join(command)}")
+
+
+# ---------------------------------------------------------------------------------------------------- the adapters
+class ReleaseAdapter:
+    """perform and observe of one intent kind (asmh.core.intents.TargetAdapter). The verifier is asked again here, right before the target
+    is touched, and what is deployed is the file it named (FR-RL-03): what the intent says is only compared with it."""
+
+    def __init__(self, kind: str, engine: Any, target: DeployTarget, verifier: Any, health: Any):
+        self.kind, self.engine, self.target, self.verifier, self.health = kind, engine, target, verifier, health
+
+    def perform(self, intent: Mapping[str, Any], *, idempotency_key: str) -> dict[str, Any]:
+        params, environment, key = intent["params"], self._environment(intent), intent["idempotency_key"]
+        if self.kind == "ROLLBACK":
+            return dict(self.target.clear(environment, key) if params["restores"] is None else
+                        self.target.apply(environment, self._revision(key, params["restores"], 100)))
+        with self.engine.store.read() as u:
+            why = self.verifier.claim_refusal(ReadView(u), {**intent, "kind": self.kind})
+        if why is not None:
+            raise DeployFailed(f"the deployment verifier refuses: {why}")
+        wanted = self._revision(key, params["release_id"], 100)
+        if self.kind != "DEPLOY_FULL":
+            return dict(self.target.apply(environment, replace(wanted, percent=CANARY_PERCENT if self.kind == "DEPLOY_CANARY" else 100)))
+        for percent in FULL_STAGES:
+            done = self.target.apply(environment, replace(wanted, percent=percent))
+            if percent < 100:
+                seen = self.health.read(params["release_id"], environment)
+                if seen.verdict == "FAILED":
+                    self.target.fail(environment, key, f"at {percent} percent: {seen.reason}")
+                    raise DeployFailed(f"unhealthy at {percent} percent: {seen.reason}")
+                if seen.verdict != "HEALTHY":
+                    raise Unavailable(f"the health at {percent} percent could not be read: {seen.reason}")
+        return dict(done)
+
+    def observe(self, intent: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
+        """external-operations.yaml: asked of the target, never of what `perform` said."""
+        params, environment, key = intent["params"], self._environment(intent), intent["idempotency_key"]
+        done = self.target.outcome(environment, key) or {}
+        now = self.target.running(environment)
+        detail = {"running": [vars(r) | {"digests": list(r.digests)} for r in now], "outcome": dict(done)}
+        if done.get("state") == "FAILED":
+            return "DIFFERENT", detail
+        if self.kind == "ROLLBACK" and params["restores"] is None:
+            return ("PRESENT" if not now else "ABSENT"), detail
+        mine = next((r for r in now if r.key == key), None)
+        if mine is None or done.get("state") != "DONE" or self.kind == "DEPLOY_FULL" and mine.percent < 100:
+            return "ABSENT", detail                             # not or not wholly done: the same key goes on where it stopped
+        wanted = self._revision(key, params["restores"] if self.kind == "ROLLBACK" else params["release_id"], 100)
+        same = (mine.release_id, mine.digests) == (wanted.release_id, wanted.digests)
+        alone = self.kind in ("DEPLOY_CANARY",) or len(now) == 1
+        return ("PRESENT" if same and alone else "DIFFERENT"), detail
+
+    def _environment(self, intent: Mapping[str, Any]) -> str:
+        if self.kind in STAGE_OF_INTENT:
+            return STAGE_OF_INTENT[self.kind]
+        side = str(intent["target"]).partition("/")[0].upper()   # a rollback is of the environment its release was in
+        if side not in ENVIRONMENTS:
+            raise ValidationError(f"the target {intent['target']!r} names no environment")
+        return side
+
+    def _revision(self, key: str, release_id: str, percent: int) -> Revision:
+        with self.engine.store.read() as u:
+            m = manifest_record(ReadView(u), release_id)
+        return Revision(key, release_id, tuple(a["digest"] for a in m["artifacts"]), percent)
+
+
+def release_adapters(engine: Any, target: DeployTarget, verifier: Any, health: Any) -> dict[str, ReleaseAdapter]:
+    """{intent kind: TargetAdapter} for the executor and the reconciler. PUBLISH has none: nothing is published to a registry here, and the
+    executor treats a kind without an adapter as an unknown outcome."""
+    return {k: ReleaseAdapter(k, engine, target, verifier, health) for k in ("DEPLOY_STAGING", "DEPLOY_CANARY", "DEPLOY_FULL", "ROLLBACK")}

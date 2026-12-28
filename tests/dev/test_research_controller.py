@@ -62,12 +62,13 @@ def test_uncalibrated_check_waits_for_human_and_only_qa_decides():
 def test_seeded_contradiction_gives_contested_and_not_sufficient():
     w = World(phase=5)
     w.commit(w.std_plan())
+    p = w.start(w.std_plan(), "ST-1")
     w.fetch()
     con = w.passage("SRC-1", "The Serializable isolation level provides the strictest transaction isolation.")
     w.add_evidence(w.ledger([w.pg_claim(subtasks=["ST-1", "ST-2"], contradicting=[con])], [w.pg_source()]))
     w.check(judge=ScriptedJudge(entail={("Serializable isolation prevents lost updates", "strictest"): "CONTRADICTS"}))
     assert w.claims()["CLM-1"]["status"] == "CONTESTED"
-    p = w.set(w.std_plan(), ["ST-1"], **{"ST-1": "SUCCEEDED"})
+    p = w.set(p, None, **{"ST-1": "SUCCEEDED"})
     w.commit(p)
     with pytest.raises(ValidationError, match="ST-2 ran although dependency ST-1 has no committed accepted evidence"):
         w.commit(w.set(p, ["ST-2"], **{"ST-2": "RUNNING"}))
@@ -336,13 +337,11 @@ def test_failed_research_blocks_until_risk_acceptance_bound_to_plan():
     w = World(phase=5)
     p = w.std_plan()
     w.commit(p)
-    p = w.set(p, ["ST-1"], **{"ST-1": "FAILED"})
+    p = w.set(w.start(p, "ST-1"), None, **{"ST-1": "FAILED"})
     w.commit(p)
     with pytest.raises(ValidationError, match="ST-2 ran although dependency ST-1 is FAILED"):
         w.commit(w.set(p, ["ST-2"], **{"ST-2": "RUNNING"}))
-    pruned = w.set(p, None, **{"ST-2": "PRUNED", "ST-3": "PRUNED"})
-    pruned["replans"] = [{"iteration": 1, "trigger": "TASK_FAILED_OR_OFF_TOPIC", "ops": [{"op": "PRUNE", "subtask": "ST-2"}, {"op": "PRUNE", "subtask": "ST-3"}],
-                          "rationale": "literature search failed"}]
+    pruned = w.prune(p, "ST-2", "ST-3", "ST-4")
     rec = w.commit(pruned)
     assert w.ctl.outcome(w.prj, w.task) == "INCONCLUSIVE"
     w.end()
@@ -353,7 +352,7 @@ def test_failed_research_blocks_until_risk_acceptance_bound_to_plan():
     w.approvals.grant("RISK_ACCEPTANCE", rec.entity_id, R.plan_record_digest(rec.data))
     assert w.ctl.resolution(w.prj, w.task) == (True, "")
     edited = copy.deepcopy(pruned)
-    edited["question"] = "Which storage engine, really?"
+    edited["iteration"] = 2
     w.commit(edited)                                                              # a new digest: the approval no longer binds
     assert not w.ctl.resolution(w.prj, w.task)[0]
 
@@ -529,6 +528,7 @@ def test_a_report_that_is_silent_about_disagreeing_evidence_fails_its_audit(cite
     agent's, the label is the independent checker's reading of the report."""
     w = World(phase=5)
     w.commit(w.std_plan())
+    w.start(w.std_plan(), "ST-1")
     w.fetch()
     other = "Serializable isolation needs no retries"
     con = w.passage("SRC-1", "The Serializable isolation level provides the strictest transaction isolation.")

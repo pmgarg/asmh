@@ -310,7 +310,7 @@ def planner_committers(engine: Any, leases: Any, capabilities: Any = None, *,
 
 
 def design_committers(engine: Any, clock: Callable[[], datetime], *, research_composed: bool = False,
-                      compiler: Any = None) -> dict[str, Committer]:
+                      compiler: Any = None, research: Callable[..., list[str]] | None = None) -> dict[str, Committer]:
     """DESIGN and RESEARCH artifacts of A's design stage (S1.16.1): every record is stored with the proposing run as
     its author and decides nothing by itself. A research plan resolves only with a GRANTED REVIEW bound to its
     digest, an ADR is accepted only by accept_adr (SR-04), and a design record makes the design compiler capability
@@ -354,7 +354,7 @@ def design_committers(engine: Any, clock: Callable[[], datetime], *, research_co
                "data_class": "SPEC", "created_at": iso(), "created_by": agent_of(ctx), "status": "PROPOSED"}
         with engine.store.read() as u:                      # findings the author alone can fix, told in-run
             from asmh.core.api import ReadView, ValidationError
-            errs = DS.adr_submission_problems(ReadView(u), ctx.run.project_id, adr, now=clock())
+            errs = DS.adr_submission_problems(ReadView(u), ctx.run.project_id, adr, now=clock(), **({} if research is None else {"research": research}))
         if errs:
             raise ValidationError("; ".join(errs))
         rec = DS.submit_adr(engine, adr, project_id=ctx.run.project_id, actor=agent_of(ctx),

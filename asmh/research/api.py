@@ -7,9 +7,10 @@ resolution table), the C09.1 depth selector with the task-level rule 1, the rese
 through the broker, snapshots by digest, content handed to models as data), the independent claim checker, the
 store-backed research controller and the research_experiment profile check.
 
-Phase 5 parts of C09 (DuMate fan-out, two-level recursion, dynamic rubrics, the six replanning triggers, level 3
-paper-to-code) are not in this module yet; before phase 5 a level 2 or 3 selection ends at EXPERT_REVIEW_REQUIRED
-through the expert route that asmh.sched composes. Other modules may import only this file (LLD-0.1).
+From phase 5 the controller also holds a level 2 or 3 research to `asmh.research.deep`: the reflection gate, the frontier, the six
+replanning triggers, the rubrics, rounds and stopping outcomes, the search for superseded and contradicting sources, and what an ADR
+that cites such research needs. Level 3 paper-to-code is `asmh.research.paper`. Before phase 5 a level 2 or 3 selection ends at
+EXPERT_REVIEW_REQUIRED through the expert route that asmh.sched composes. Other modules may import only this file (LLD-0.1).
 Implementation status is tracked per story in governance/implementation-ledger.json.
 """
 from asmh.research.semantics import (ELIGIBLE_QUALITY, OUTCOMES, QUALITY_PRIMARY, accepted_subtasks,  # noqa: F401
@@ -26,6 +27,7 @@ from asmh.research.checker import ClaimChecker, Judge, quote_in_snapshot  # noqa
 from asmh.research.controller import (CLAIM_CHECK, CONTROLLER, EXPERIMENT_PROFILE, LEVEL1_NODE, RESEARCH_OF,  # noqa: F401
                                       SPIKE, SPIKE_SHOWN, ResearchController, plan_of, plan_record_digest, plan_task,
                                       reporting_run, research_found, subtask_subject)
+from asmh.research.deep.rounds import ROUND_OF  # noqa: F401
 from asmh.research.depth import NUMERIC_PROFILES, signals_digest  # noqa: F401
 from asmh.research.semantics import canon_name, derived_id, url_host  # noqa: F401
 from asmh.research.semantics import AUTOMATED_LEVEL1_FROM_PHASE, worst_applicability  # noqa: F401
@@ -34,7 +36,7 @@ from asmh.research.proposals import (KINDS as PROPOSAL_KINDS, proposal_committer
 from asmh.research.experiment import (ExperimentPlan, check_experiment_plan, needs_experiment_profile,  # noqa: F401
                                       experiment_dependency_scope_ok, iso_problems, required_profile)
 
-__all__ = ["ELIGIBLE_QUALITY", "OUTCOMES", "QUALITY_PRIMARY", "accepted_subtasks", "advance_history",
+__all__ = ["ROUND_OF", "ELIGIBLE_QUALITY", "OUTCOMES", "QUALITY_PRIMARY", "accepted_subtasks", "advance_history",
            "answered_unknowns", "claim_answers", "derive_claim", "derive_outcome", "derive_report_audit", "derive_spike",
            "plan_check", "plan_history_problems", "ready_frontier", "report_version_digest", "resolution",
            "sr09_research_plan", "sr12_claims", "sr13_report", "sr16_spike", "subtask_spec_digest",
