@@ -7,7 +7,7 @@ scenario_tags = ["INCIDENT"]
 brownfield = true
 steps = 1
 project_metrics = ["BUILD_SUCCESS", "REQUIREMENT_COVERAGE", "PUBLIC_INTERFACE_COMPATIBILITY", "REPO_INTEGRATION", "COMPLETE_PRODUCT_SUCCESS"]
-licence = "Apache-2.0 (upstream tenacity); the start state re-introduces an older implementation of one method, the reference restores upstream"
+licence = "Apache-2.0 (upstream tenacity); the start state re-introduces an older implementation of one method, the reference restores upstream and also keeps a wait whose power alone overflows"
 [start]
 kind = "git"
 url = "https://github.com/jd/tenacity"
