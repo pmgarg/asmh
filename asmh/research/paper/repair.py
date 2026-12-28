@@ -184,6 +184,11 @@ class PaperBuilds:
         self._save(project_id, bid, b, version, f"decide:{idempotency_key}", who)
         return self.step(project_id, contract_id)
 
+    def pending(self, project_id: str, contract_id: str) -> dict[str, Any]:
+        """The verdicts of an uncalibrated judge that a person decides on (state PERSON)."""
+        r = self._base(self._open(project_id, contract_id)[2])
+        return dict((r or {}).get("pending") or {})
+
     # ---------------------------------------------------------------- runtime validation
     def record_runtime(self, *, project_id: str, contract_id: str, commit: str, checks: Sequence[Mapping[str, Any]], idempotency_key: str) -> Step:
         """What the verification controller saw (asmh.verify.scientific.runtime): [{check, outcome, log_digest, files, detail}]."""
@@ -205,7 +210,12 @@ class PaperBuilds:
         frozen, bid, b, _ = self._open(project_id, contract_id)
         return self._step(project_id, frozen, bid, b)
 
-    def _step(self, project_id: str, frozen: Mapping[str, Any], bid: str, b: Mapping[str, Any]) -> Step:
+    def stands(self, project_id: str, frozen: Mapping[str, Any], bid: str, b: Mapping[str, Any]) -> Step:
+        """What is next for a contract and build the caller read in its own view (a guard's); no store is opened, so a person's no to a ticket
+        still reads as APPROVAL here."""
+        return self._step(project_id, frozen, bid, b, denied=lambda *_: None)
+
+    def _step(self, project_id: str, frozen: Mapping[str, Any], bid: str, b: Mapping[str, Any], denied: Callable[..., str | None] | None = None) -> Step:
         r = self._base(b)
         if r is None:
             return Step("STOPPED", "; ".join(b["rounds"][-1]["refused"])) if len(b["rounds"]) > frozen["contract"]["repair_budget"] else Step("GENERATE")
@@ -226,7 +236,7 @@ class PaperBuilds:
                 Step("TICKET", "; ".join(why), r["commit"], tuple(failed))
         if t["status"] == "ADMITTED":
             return Step("REPAIR", "; ".join(why), r["commit"], tuple(failed), t)
-        if self.contracts.approvals.denied(project_id, ("REVIEW",), t["id"], t["digest"]) is not None:
+        if (denied or self.contracts.approvals.denied)(project_id, ("REVIEW",), t["id"], t["digest"]) is not None:
             return Step("STOPPED", f"a person refused the edit of protected units; unresolved: {'; '.join(why)}", r["commit"], tuple(failed), t)
         return Step("APPROVAL", "the repair would edit units that already passed", r["commit"], tuple(failed), t)
 

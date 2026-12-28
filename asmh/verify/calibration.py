@@ -20,7 +20,7 @@ import sys
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
-from asmh.core.api import Unavailable, ValidationError, bytes_digest, canonical_json, new_id
+from asmh.core.api import Unavailable, ValidationError, bytes_digest, canonical_json, documents, new_id
 from asmh.verify.judges import CALIBRATED_JUDGE_FROM_PHASE, COUNT_KEYS, POLICY, JudgeRegistry, judge_identity, min_n_for_bound
 
 LABELS = {"PASS": "POSITIVE", "FAIL": "NEGATIVE"}
@@ -182,7 +182,7 @@ def sheet(family: str, question: str, examples: Mapping[str, Mapping[str, Any]],
 
 def main(argv: Sequence[str]) -> int:
     if len(argv) == 3 and argv[0] == "sheet":
-        family, question, examples = load_examples(json.loads(Path(argv[1]).read_text(encoding="utf-8")))
+        family, question, examples = load_examples(documents.read(argv[1], "the example file"))
         Path(argv[2]).mkdir(parents=True, exist_ok=True)
         for person in (1, 2):
             to = Path(argv[2], f"{family}-person-{person}.html")
@@ -190,10 +190,11 @@ def main(argv: Sequence[str]) -> int:
             print(to)
         return 0
     if len(argv) == 4 and argv[0] == "check":
-        family, _, examples = load_examples(json.loads(Path(argv[1]).read_text(encoding="utf-8")))
-        files = [json.loads(Path(p).read_text(encoding="utf-8")) for p in argv[2:]]
-        if any(f.get("family") != family for f in files):
-            raise ValidationError(f"the answers are not about {family}")
+        family, _, examples = load_examples(documents.read(argv[1], "the example file"))
+        files = [documents.read(p, "the answers in") for p in argv[2:]]
+        for p, f in zip(argv[2:], files):
+            if f.get("family") != family or not isinstance(f.get("answers"), Mapping):
+                raise ValidationError(f"{p} is not about {family}, or holds no answers")
         got = agreement(examples, *(f["answers"] for f in files))
         print(json.dumps({"agreed": len(got["agreed"]), "disputed": len(got["disputed"]), "not answered by both": len(got["missing"]),
                           "kappa of the two people": got["kappa"], "still needed": got["still_needed"]}, indent=1))

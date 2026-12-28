@@ -929,6 +929,15 @@ def _(tmp, mp):
     return f, lambda: database(tmp)
 
 
+@row("answers of the people who label examples", "verify/calibration:main")
+def _(tmp, mp):
+    from asmh.verify import calibration as C
+    content = {"Text": "an example"}
+    examples = put(tmp / "examples.json", {"family": "f", "question": "q?", "examples": [{"content": content}]})
+    one, two = (put(tmp / f"{n}.json", {"family": "f", "answers": {C.example_digest(content): "PASS"}}) for n in ("one", "two"))
+    return two, lambda: C.main(["check", str(examples), str(one), str(two)])
+
+
 PACKAGED = "a file of the package itself, shipped with the code and covered by its identity (tests/dev/test_execution_identity*.py)"
 CLI = "a command a person runs on a file they name: the error is on their screen and nothing decides on it unattended"
 CANDIDATE = "the candidate's own text, never a protected file: what cannot be read is a finding against the candidate"
@@ -936,6 +945,9 @@ SCREEN = "for the owner's listing only; what counts is read by a function with a
 DEVELOPMENT_SET = "a set of the repository, compared with the digests of its list: every case is loaded by CI (tests/dev/test_p2_design_eval.py, test_p2_domain_projects.py)"
 LOCK = "None is refused by every caller (no lock, no identity): tests/dev/test_cp23_trusted_manifest.py"
 ELSEWHERE = {
+    "release/attack:_attacked": "what the scanner wrote in the same call; `documents` refuses one that does not read, so the attack ends without a result",
+    "evals/research_slice:rehearsal_files": "the made-up products of the free rehearsal, public files of the repository; nothing counts on them, and one "
+                                            "that is damaged stops the rehearsal (tests/dev/test_paper_slice.py)",
     "evals/key_recovery:_records": "the answer of a process this one has just started, over a pipe",
     "security/signer_deploy:new_keys_sign": "a copy of the register in a folder of the try-out; the reader names the file",
     "evals/key_recovery:older_backups_destroyed": "a file that does not read proves no deletion, so the proofs wait; `recovery_problems` (its rows) names the file",
