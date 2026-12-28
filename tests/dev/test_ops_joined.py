@@ -14,6 +14,7 @@ import pytest
 
 from asmh.core.api import Command, ReadView, new_id, projection, thaw
 from asmh.ops import api as ops
+from asmh.ops.resilience import RECOVERY, RESTORE
 from asmh.policy.approvals import ApprovalService
 from asmh.release.api import CONTROLLER, DrillCopy
 from asmh.release.facts import ReleaseFacts
@@ -27,6 +28,7 @@ from tests.dev.k5_fixtures import k5_entity, k5_project
 from tests.dev.later_phase_data import use_phase1_data_profile_for_later_phases
 from tests.dev.ops_world import OWNER, SVC
 from tests.dev.release_run import BUNDLE, Run
+from tests.dev.test_drill_copy import copies  # noqa: F401 - a fixture
 
 
 @pytest.fixture(autouse=True)
@@ -235,3 +237,11 @@ def test_a_release_goes_to_production_only_after_the_real_drills_on_its_isolated
         assert run.go(one) == "DEPLOYED" and run.production() == [(one, 100)], run.pipeline.waiting(one)
     finally:
         run.target.remove()
+
+
+@W.needs_grader
+def test_the_real_copy_of_a_product_without_data_passes_with_its_recovery_time(copies):
+    """AT-FR-OP-06 for a product that stores nothing (CR-0133, proposed), on the real isolated copy."""
+    outcome, details = D.drilled(copies(source=D.STATELESS.replace("{keeps}", "pass"), **D.NO_STORE), {})
+    assert outcome[RESTORE] == outcome[RECOVERY] == "PASS", details
+    assert '"stored": "NOTHING"' in details[RESTORE] and '"rto_s"' in details[RECOVERY] and "rpo_s" not in details[RECOVERY]

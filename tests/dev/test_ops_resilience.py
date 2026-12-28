@@ -35,11 +35,11 @@ def _later_phase_machines_use_phase1_data(monkeypatch):
 class Copy:
     """STAND-IN for the isolated copy of the product: keeps markers, a backup and a clock that moves when it recovers."""
 
-    def __init__(self, w, *, restore_s=30, keeps=True, without=REFUSES, mends=True, loses=True, cuts=True, there=True,
+    def __init__(self, w, *, restore_s=30, keeps=True, without=REFUSES, mends=True, loses=True, cuts=True, there=True, stores=True,
                  text="Report to security@example.test"):
         self.text = text
         self.w, self.restore_s, self.keeps, self.without, self.mends, self.loses = w, restore_s, keeps, without, mends, loses
-        self.stopped, self.cuts, self.there = 0, cuts, there
+        self.stopped, self.cuts, self.there, self.has = 0, cuts, there, stores
 
     def start(self, release_id):
         self.data, self.saved, self.up, self.off = set(), set(), True, None
@@ -47,7 +47,11 @@ class Copy:
     def ask(self):
         return (self.without if self.off else WORKS) if self.up else DEAD
 
+    def stores(self):
+        return self.has
+
     def write(self, marker):
+        assert self.has
         self.data.add(marker)
         self.w.clock.advance(seconds=10)
 
@@ -55,9 +59,11 @@ class Copy:
         return set(self.data)
 
     def backup(self):
+        assert self.has
         self.saved = set(self.data) if self.keeps else set()
 
     def lose(self, everything):
+        assert self.has or everything
         if self.loses:
             self.data, self.up = set(), False
 
@@ -347,6 +353,26 @@ def test_a_dependency_that_was_not_shown_to_be_cut_proves_nothing(w, target, see
     out = _drill(w, w.rid, Copy(w, without=WORKS, **target))
     assert out[ob][0] == "FAIL" and seen in w.evidence.records[ob][-1]["result"]["details"]
     assert any("db" in x for x in _why(w, w.rid))  # AT-FR-OP-06: NEGATIVE a-fault-that-was-never-injected-is-no-drill
+
+
+def test_a_product_that_stores_nothing_loses_only_its_place(w):
+    """CR-0133 (proposed). The recovery time is measured; there is no data, so no loss of it is claimed."""
+    out = _drill(w, w.rid, Copy(w, stores=False))
+    said = {ob: w.evidence.records[ob][-1]["result"]["details"] for ob in (RESTORE, RECOVERY)}
+    assert out[RESTORE][0] == out[RECOVERY][0] == "PASS" and all('"stored": "NOTHING"' in x and "rpo_s" not in x for x in said.values())
+    assert '"rto_s": 30' in said[RECOVERY] and _why(w, w.rid) == []
+    # NEGATIVE: that drill says nothing about a later release, which may store something
+    other = _candidate(w, 2)
+    _drill(w, other)
+    for ob in (RESTORE, RECOVERY):
+        w.evidence.records[ob].pop()
+    assert len([x for x in _why(w, other) if "a release that stored nothing" in x]) == 2  # AT-FR-OP-06: NEGATIVE a-drill-without-data-does-not-count-for-another-release
+
+
+@pytest.mark.parametrize("target", [{"loses": False}, {"restore_s": 700}, {"stores": None}])
+def test_without_data_the_place_must_still_go_and_come_back_in_time(w, target):
+    out = _drill(w, w.rid, Copy(w, **{"stores": False, **target}))
+    assert out[RECOVERY][0] in ("FAIL", "ERROR") and any("disaster recovery" in x for x in _why(w, w.rid))
 
 
 def test_a_drill_that_breaks_off_is_recorded_as_one(w):
