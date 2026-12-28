@@ -71,25 +71,40 @@ class Setup:
     pause_s: float = 10.0
 
 
+@dataclass
+class Connection:
+    """The App as GitHub knows it, and the client that speaks for its installation on one repository."""
+    app: RestClient
+    login: str
+    installation: Mapping[str, Any]
+    tokens: AppTokens
+    client: RestClient
+
+
+def connect(s: Setup) -> Connection:
+    # before the installation is known only the App itself can speak: AppTokens' own signature
+    app = RestClient(s.api, AppTokens(s.api, app_id=s.app_id, installation_id="0", repository=s.repository, key_file=s.key, clock=time.time)._jwt)
+    me = app.get("/app")
+    if me.status != 200:
+        raise ValidationError(f"GitHub does not know this App with this key: {me.message}")
+    at = app.get(f"/repos/{s.repository}/installation")
+    if at.status != 200:
+        raise ValidationError(f"the App is not installed on {s.repository}: {at.message}")
+    tokens = AppTokens(s.api, app_id=s.app_id, installation_id=str(at.body["id"]), repository=s.repository, key_file=s.key, clock=time.time)
+    return Connection(app, f"{me.body['slug']}[bot]", at.body, tokens, RestClient(s.api, tokens))
+
+
 class Check:
+    message = "Connection check: a test that every file has an owner\n"
+    then = "Then run the step `merge`"
+
     def __init__(self, s: Setup, say: Callable[[str], None] = print) -> None:
         self.s, self.say = s, say
         s.state.mkdir(mode=0o700, parents=True, exist_ok=True)
         if s.state.stat().st_mode & 0o077:
             raise ValidationError(f"{s.state} is open to other users: chmod 700")
-        # before the installation is known only the App itself can speak: AppTokens' own signature
-        self.app = RestClient(s.api, AppTokens(s.api, app_id=s.app_id, installation_id="0", repository=s.repository, key_file=s.key,
-                                               clock=time.time)._jwt)
-        me = self.app.get("/app")
-        if me.status != 200:
-            raise ValidationError(f"GitHub does not know this App with this key: {me.message}")
-        self.login = f"{me.body['slug']}[bot]"
-        at = self.app.get(f"/repos/{s.repository}/installation")
-        if at.status != 200:
-            raise ValidationError(f"the App is not installed on {s.repository}: {at.message}")
-        self.installation: Mapping[str, Any] = at.body
-        tokens = AppTokens(s.api, app_id=s.app_id, installation_id=str(at.body["id"]), repository=s.repository, key_file=s.key, clock=time.time)
-        self.client = RestClient(s.api, tokens)
+        c = connect(s)
+        self.app, self.login, self.installation, self.client, tokens = c.app, c.login, c.installation, c.client, c.tokens
         self.store = SqliteStateStore(s.state / "state.db")
         engine = TransitionEngine(self.store, guards={}, effects={})
         ids = s.state / "ids"
@@ -150,11 +165,14 @@ class Check:
                 return subprocess.run(["git", "-C", str(m.repo), *a], env=env, input=text, capture_output=True, text=True, check=True,
                                       timeout=60).stdout.strip()
             git("read-tree", main)
-            git("update-index", "--add", "--cacheinfo", f"100644,{git('hash-object', '-w', '--stdin', text=TEXT)},{FILE}")
+            self._change(git)
             tree = git("write-tree")
         if tree == m.tree_of(main):
-            raise ValidationError(f"{FILE} is on main already: the connection check was done before")
-        return main, m.commit_tree(tree, [main], "Connection check: a test that every file has an owner\n")
+            raise ValidationError("main has this change already: it was done before")
+        return main, m.commit_tree(tree, [main], self.message)
+
+    def _change(self, git: Callable[..., str]) -> None:
+        git("update-index", "--add", "--cacheinfo", f"100644,{git('hash-object', '-w', '--stdin', text=TEXT)},{FILE}")
 
     def _done(self) -> str | None:
         return self.host._record(self.task)[0].get("merge_commit")
@@ -178,13 +196,18 @@ class Check:
                 self.say(f"NOT RIGHT: {r.code}: {r}")
             return False
         self.say(f"the required check {self.s.check} passed; only the code owner's approval is missing")
-        got = self.client.request("PUT", f"/repos/{self.s.repository}/pulls/{rec['number']}/merge", {
+        if not self._refused_without_approval(rec["number"], c):
+            return False
+        self.say(f"now approve it: {rec['url']}/files , Review changes, Approve. Do not press Merge. {self.then}")
+        return True
+
+    def _refused_without_approval(self, number: int, c: str) -> bool:
+        got = self.client.request("PUT", f"/repos/{self.s.repository}/pulls/{number}/merge", {
             "sha": c, "merge_method": "merge", "commit_title": "Merged without an approval", "commit_message": "The branch protection did not hold."})
         if got.status == 200:
             self.say("NOT RIGHT: GitHub merged it without an approval: the branch protection does not hold")
             return False
         self.say(f"a merge without approval was tried, and GitHub refused it ({got.message})")
-        self.say(f"now approve it: {rec['url']}/files , Review changes, Approve. Do not press Merge. Then run the step `merge`")
         return True
 
     def _codes(self, c: str, main: str) -> set[str]:
