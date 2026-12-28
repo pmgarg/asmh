@@ -202,10 +202,11 @@ class ReleaseMachine:
         rel = ctx.view.projection("release", rid) if rid else None
         if rel is None or kind not in (*STAGE_OF, "ROLLBACK"):
             return False, f"{kind} was not asked for by a release"
-        return (True, "") if kind == "ROLLBACK" else self._approved(ctx, rel, "STAGING_DEPLOY" if STAGE_OF[kind] == STAGING else "RELEASE")
+        return self._rollback_current(ctx.view, rel, d) if kind == "ROLLBACK" else self._approved(ctx, rel, "STAGING_DEPLOY" if STAGE_OF[kind] == STAGING else "RELEASE")
 
     def claim(self, ctx: GuardContext) -> tuple[bool, str]:
-        """C13.30: the executor asks again before it deploys (I01, `intent_authorization_current`). A rollback is always authorised."""
+        """C13.30: the executor asks again before it deploys (I01, `intent_authorization_current`). A rollback needs no person, but its target is
+        judged again."""
         d = thaw(ctx.entity.data)
         if str(d.get("origin") or "").startswith("project:"):              # CR-0134: what serves of a retiring project is taken down
             why = end_refusal(ctx.view, d)
@@ -215,7 +216,7 @@ class ReleaseMachine:
         if rel is None:
             return False, f"{kind} was not asked for by a release"
         if kind == "ROLLBACK":
-            return True, ""
+            return self._rollback_current(ctx.view, rel, d)
         if kind not in STAGE_OF:
             return False, f"{kind}: nothing decides it"
         on_release = replace(ctx, machine="release", entity=rel)
@@ -226,6 +227,42 @@ class ReleaseMachine:
         out += self.requirement_problems(ctx.view, rid) + self.tree.problems(ctx.view, rid, STAGE_OF[kind])
         said = "no deployment verifier is composed" if self.verifier is None else self.verifier.claim_refusal(ctx.view, d)
         return _all(out + ([said] if said else []))
+
+    def _rollback_current(self, view: Any, rel: Any, intent: Mapping[str, Any]) -> tuple[bool, str]:
+        """CR-0112 point 5: the automatic rollback, and nothing wider. A release that never served everybody is only taken away: what serves goes
+        on serving. A release that serves is replaced by an earlier one, and that one must pass the release decision at this moment too. A
+        refusal aborts the intent, and the release fails with an incident of the highest severity (L15)."""
+        to = (intent.get("params") or {}).get("restores")
+        serving = serving_release(view, str(rel.data.get("project_id")))
+        if serving != rel.entity_id:
+            return to == serving, f"the rollback names {to}, and {serving} serves"
+        now = self.rollback_target(view, rel.entity_id)
+        return to is not None and to == now, f"{to} does not pass the release decision any more: nothing is restored, the incident is escalated"
+
+    def permission(self, view: Any, _cmd: Any, cur: Any, _data: Any) -> dict[str, Any]:
+        """CR-0112 point 4, in the write of I01 itself, so before the executor calls anybody: what permits exactly these parameters. A policy ASK
+        is no permission. Without one of the four grounds the claim is refused."""
+        d = thaw(cur.data)
+        kind = d.get("kind")
+        if kind not in (*STAGE_OF, "ROLLBACK"):
+            return {}
+        engine = self.cp.policy_engine
+        active = None if engine is None else engine.registry.active()
+        if active is None or record_digest(d["params"]) != d["params_digest"]:
+            raise PreconditionFailed(f"{kind}: no policy is in force, or the parameters are not the recorded ones")
+        out = {"params_digest": d["params_digest"], "policy_bundle_digest": active[0].ref()["digest"]}
+        rid = str(d.get("origin") or "").partition("release:")[2]
+        if kind == "ROLLBACK":
+            return {"permission": {**out, "ground": "AUTOMATIC_ROLLBACK" if rid else "PROJECT_END", "restores": d["params"].get("restores")}}
+        rel = view.projection("release", rid) if rid else None
+        if rel is None:
+            raise PreconditionFailed(f"{kind} was not asked for by a release")
+        ap = self.cp.approval_guards.grant_of(view, "STAGING_DEPLOY" if STAGE_OF[kind] == STAGING else "RELEASE", ("release", rid))
+        if ap is not None:
+            return {"permission": {**out, "ground": "APPROVAL", "approval_id": ap.entity_id, "binds_digest": ap.data["binds_digest"]}}
+        if STAGE_OF[kind] == STAGING and self.policy_allows_staging(view, rel)[0]:
+            return {"permission": {**out, "ground": "POLICY_ALLOW"}}
+        raise PreconditionFailed(f"{kind}: the policy asks, and no approval of exactly this release answers")
 
     # --------------------------------------------------------------------------------------------------- effects
     def effects(self) -> dict[str, Callable[[EffectContext], None]]:
@@ -253,7 +290,7 @@ class ReleaseMachine:
         create_intent(ctx, kind, target, self.params(ctx.view, rel, kind), origin=f"release:{ctx.entity_id}")
 
     def recorders(self) -> dict[str, Callable[..., Mapping[str, Any]]]:
-        """What L13 and L14 leave on the release, in their own write: who serves from now on."""
+        """What a transition leaves in its own write: L13 and L14 on the release who serves from now on, I01 on the intent what permits it."""
         def step(view: Any, cur: Any) -> int:
             return max((n for n, _ in serving_steps(view, str(cur.data.get("project_id")))), default=0) + 1
 
@@ -264,7 +301,7 @@ class ReleaseMachine:
             if serving_release(view, str(cur.data.get("project_id"))) != cur.entity_id:
                 return {}                                        # it never served: whoever served still does
             return {"restored": {"step": step(view, cur), "release_id": data.get("rollback_to")}}
-        return {"L13": rolled_back, "L14": deployed}
+        return {"L13": rolled_back, "L14": deployed, "I01": self.permission}
 
     # --------------------------------------------------------------------------------------------------- rollback
     def rollback_target(self, view: Any, release_id: str) -> str | None:

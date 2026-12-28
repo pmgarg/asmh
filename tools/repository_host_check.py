@@ -1,16 +1,18 @@
 """The connection of the harness's GitHub App to the test repository, tried on the real host by the owner (S3.1.1, S3.1.2; FR-IN-01, FR-IN-02).
 
-Runs on the computer that holds the App's key. Four steps, each safe to repeat:
+Runs on the computer that holds the App's key. Five steps, each safe to repeat:
 
   check     reads only: the App, its permissions, where it is installed, the branch protection, the code owners
   propose   pushes a branch with one test file, opens its pull request as the App, waits for the required check, and shows that the
             host refuses a merge that nobody approved
   merge     merges it once the code owner has approved it on GitHub, never before
   issue N   takes issue N in as a request and says so in a comment
+  intake    reads only: which commits of main could start a new product, and the question that the owner would get (CR-0151). It asks nobody
 
 What it shows: the adapter works with the real host, and the host's rules hold. What it does not show: AT-FR-IN-01 and AT-FR-IN-02 ask for the
 harness's own changes, built and verified on the plane. Here no plane, policy engine or verification takes part: the person who starts a step
-decides it, and the pull request says that it is a connection check.
+decides it, and the pull request says that it is a connection check. Each write is recorded as an intent before it is made and has a confirmed
+outcome before the step goes on, by the harness's own executor and reconciler (CR-0120).
 
 The key is read by path, at each use, and is never copied, printed or sent. The state (a copy of the repository, a small database) is in --state.
 """
@@ -32,8 +34,12 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from asmh.api.api import AppTokens, HostConfig, IssueTrackerAdapter, RepositoryHostAdapter, RestClient, TrackerConfig  # noqa: E402
-from asmh.core.api import AsmhError, SqliteStateStore, ValidationError, new_id, record_digest  # noqa: E402
+from asmh.core.api import AsmhError, SqliteStateStore, Unavailable, ValidationError, new_id, submit_intent  # noqa: E402
+from asmh.core.intents import IntentOwner, Reconciler, SideEffectExecutor, intent_guards  # noqa: E402
+from asmh.core.outbox import OutboxDispatcher  # noqa: E402
 from asmh.core.transitions import TransitionEngine  # noqa: E402
+from asmh.sched.code_host import Tickets  # noqa: E402
+from asmh.sched.integration import intake  # noqa: E402
 from asmh.sched.integration.githost import SourceTrack, init_bare  # noqa: E402
 
 API = "https://api.github.com"
@@ -49,6 +55,15 @@ def test_everything_has_an_owner():
     rules = [x.split() for x in Path(".github/CODEOWNERS").read_text().splitlines() if x.strip() and not x.startswith("#")]
     assert any(r[0] == "*" and len(r) > 1 and r[1].startswith("@") for r in rules)
 '''
+
+
+class ReadsOnly(RestClient):
+    """The step `intake` changes nothing on GitHub: its client sends no request but GET (the App's token itself comes from AppTokens)."""
+
+    def request(self, method: str, path: str, body: Any = None, **kw: Any) -> Any:
+        if method != "GET":
+            raise ValidationError(f"the step intake only reads: {method} {path} is refused")
+        return super().request(method, path, body, **kw)
 
 
 class ConnectionCheck(RepositoryHostAdapter):
@@ -106,7 +121,9 @@ class Check:
         c = connect(s)
         self.app, self.login, self.installation, self.client, tokens = c.app, c.login, c.installation, c.client, c.tokens
         self.store = SqliteStateStore(s.state / "state.db")
-        engine = TransitionEngine(self.store, guards={}, effects={})
+        engine = self.engine = TransitionEngine(
+            self.store, effects={"intent.create": IntentOwner().effect, "escalation.create": lambda _ctx: None},      # who it would ask reads the output
+            guards={**intent_guards(), "policy_allow_current": lambda _ctx: True, "intent_authorization_current": lambda _ctx: True})   # module doc
         ids = s.state / "ids"
         if not ids.exists():
             ids.write_text(f"{new_id('prj')} {new_id('tsk')}\n")
@@ -121,6 +138,28 @@ class Check:
             authorise=lambda *_a: None)                     # the person who started this step decided it (module doc)
         self.tracker = IssueTrackerAdapter(TrackerConfig(tracker="github", project_key=s.repository, harness_login=self.login), self.client,
                                            engine=engine, project_id=self.project)
+        targets = {"MERGE": self.host, "TICKET": Tickets({self.project: self.tracker}, {self.project: self.host})}
+        self.dispatcher, self.reconciler = OutboxDispatcher(self.store), Reconciler(engine, targets)
+        self.dispatcher.register("intent.execute", SideEffectExecutor.owner, SideEffectExecutor(engine, targets).handle)
+        self.dispatcher.register("reconciler.enqueue", Reconciler.owner, self.reconciler.handle)
+
+    def _written(self) -> None:
+        """The recorded writes are made, and those whose outcome is open are looked for."""
+        self.dispatcher.drain()
+        self.reconciler.reconcile_pending()
+
+    def _delivered(self, commit: str) -> Mapping[str, Any]:
+        end, rounds = time.monotonic() + self.s.wait_s, 0
+        while True:
+            try:
+                return self.host.deliver(self.task, commit, requirement_ids=["FR-IN-01"], evidence_ids=["connection-check"])
+            except Unavailable:
+                rounds += 1
+                if rounds > 3:                                     # three writes at most; more rounds wait for an open outcome
+                    if time.monotonic() > end:
+                        raise
+                    time.sleep(self.s.pause_s)
+                self._written()
 
     def close(self) -> None:
         self.store.close()
@@ -149,6 +188,33 @@ class Check:
             self.say(f"NOT RIGHT: {b}")
         self.say("check: " + ("all as wanted" if not bad else f"{len(bad)} to correct"))
         return not bad
+
+    def intake(self) -> bool:
+        """The checks of a new product's start, on the real repository. True: main could start one now."""
+        self.host.client = ReadsOnly(self.s.api, self.client._token)
+        self.host.adopt()
+        got = self.host.refresh()
+        if got["action"] == "REWRITTEN":
+            raise ValidationError(got["reason"])
+        m = self.host.mirror
+        head, fit = m.head("main"), []
+        for c in m._git("rev-list", "--first-parent", "-n", "50", head).stdout.split():
+            ok = intake.host_rules(m, c) is not None
+            fit += [c] if ok else []
+            self.say(f"{'could start' if ok else 'REFUSED    '} {c}{' (main now)' if c == head else ''}" + (
+                "" if ok else f": holds {len(m.entries(c))} file(s), more or other ones than a code host's own"))
+        self.say(f"protection of main: {'; '.join(self.host.branch_protection('main')['problems']) or 'complete'}")
+        if not fit:
+            self.say(f"intake: no commit of main can start a new product; {intake.OTHERWISE}")
+            return False
+        facts, against = intake.facts_of(self.host, m, fit[0], "main")
+        self.say(f"the question about {fit[0][:12]}, which nobody is asked now:\n  {intake.question(facts) if facts else 'none'}")
+        if facts:
+            self.say(f"what a yes would bind: {intake.key_of(facts)}")
+        for x in against:
+            self.say(f"NOT NOW: {x}")
+        self.say("intake: " + ("the owner would be asked this question" if not against else "nothing would start"))
+        return not against
 
     def _candidate(self) -> tuple[str, str]:
         """(main, the commit on top of it that adds the test file): the same commit each time while main stays."""
@@ -182,7 +248,7 @@ class Check:
             self.say(f"merged already as {done}")
             return True
         main, c = self._candidate()
-        rec = self.host.deliver(self.task, c, requirement_ids=["FR-IN-01"], evidence_ids=["connection-check"])
+        rec = self._delivered(c)
         self.say(f"pull request opened by {self.login}: {rec['url']}")
         end = time.monotonic() + self.s.wait_s
         while (codes := self._codes(c, main)) and codes & {"HOST_CHECK_WAITING", "HOST_UNREACHABLE"} and time.monotonic() < end:
@@ -221,36 +287,40 @@ class Check:
         if not rec.get("number"):
             raise ValidationError("there is no pull request yet: run the step `propose` first")
         m = self.host.mirror
-        main, c = m.head("main"), rec["commit"]             # not refreshed: a merge whose answer was lost is found from the main it was made on
-        key = f"connection-check-{self.task}"
-        intent = {"kind": "MERGE", "project_id": self.project, "idempotency_key": key, "params": {
-            "task": self.task, "commit": c, "target_branch": "main", "target_revision": main, "tree": m.merge_tree(main, c).tree,
-            "merge_request": self.task, "evidence": ["connection-check"]}}
-        seen, said = self.host.observe(intent)
-        if seen != "PRESENT":
+        self._written()                                     # a merge whose answer was lost is found, never made again
+        if not (done := self._done()) and not self._merging():
+            main, c = m.head("main"), rec["commit"]
             if why := self.host.review(self.task, c, main, fresh=True):
                 for r in why:
                     self.say(f"not merged: {r}")
                 return False
-            said = self.host.perform(intent, idempotency_key=key)
-        self.say(f"merged by {self.login} after the approval: https://github.com/{self.s.repository}/commit/{said['merge_commit']}")
+            submit_intent(self.engine, "MERGE", "main", {
+                "task": self.task, "commit": c, "target_branch": "main", "target_revision": main, "tree": m.merge_tree(main, c).tree,
+                "merge_request": self.task, "evidence": ["connection-check"]}, project_id=self.project, actor={"id": "connection-check", "kind": "service"},
+                origin=f"connection-check:{self.task}", idempotency_key=new_id("evt"))
+            self._written()
+            done = self._done()
+        if not done:
+            self.say(f"the outcome of the merge is not confirmed ({self._merging()}): run the step `merge` again in two minutes")
+            return False
+        self.say(f"merged by {self.login} after the approval: https://github.com/{self.s.repository}/commit/{done}")
         return True
+
+    def _merging(self) -> str | None:
+        """The state of the merge intent that is not settled, if there is one."""
+        with self.store.read() as u:
+            return next((p.state for p in u.projections.list("side_effect_intent") if p.data["kind"] == "MERGE"
+                         and p.state in ("INTENDED", "EXECUTING", "UNKNOWN", "MISMATCH")), None)
 
     def issue(self, number: str) -> bool:
         got = self.tracker.import_issue(number)
         self.say(f"issue {got['number']} is request {got['request']} ({got['status']}): nobody accepted it, so nothing starts")
-        for f in self.tracker.facts():
-            if f["request"] != got["request"]:
-                continue
-            key = "connection-check-" + record_digest(f).split(":")[1][:24]
-            intent = {"kind": "TICKET", "project_id": self.project, "idempotency_key": key, "params": {"repository": self.s.repository, **f}}
-            if self.tracker.observe(intent)[0] == "ABSENT":
-                self.tracker.perform(intent, idempotency_key=key)
-            seen = self.tracker.observe(intent)[0]
-            self.say(f"comment on the issue: {seen}")
-            if seen != "PRESENT":
-                return False
-        return True
+        while any(x["action"] == "TICKET" for x in self.tracker.report()):
+            self._written()
+        with self.store.read() as u:
+            states = [p.state for p in u.projections.list("side_effect_intent") if p.data["origin"] == f"issue-request:{got['request']}"]
+        self.say(f"comment on the issue: {', '.join(states)}")
+        return bool(states) and set(states) == {"CONFIRMED"}
 
 
 def public_roots() -> None:
@@ -261,7 +331,7 @@ def public_roots() -> None:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("step", choices=["check", "propose", "merge", "issue"])
+    ap.add_argument("step", choices=["check", "propose", "merge", "issue", "intake"])
     ap.add_argument("number", nargs="?", help="the issue's number, for the step issue")
     ap.add_argument("--repository", default="pmgarg/asmh-demo-product")
     ap.add_argument("--app-id", required=True)

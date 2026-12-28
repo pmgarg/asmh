@@ -452,7 +452,7 @@ class IntegrationWorker:
             ctl._put(cur, "refused")
             return self._refused(ctl, project_id, mr_id, cur, why)
         except Unavailable as e:                         # an outage of the host too: it is not one of the plane's own tooling
-            return {"action": "WAITING", "reason": f"the repository host did not take the pull request: {e.detail}"}
+            return {"action": "WAITING", "reason": f"the pull request is not on the repository host as it has to be yet: {e.detail}"}
         except Conflict as e:                            # the release branch moved on, or somebody else moved the task's branch
             return {"action": "WAITING", "reason": f"the pull request does not fit the repository host's branches: {e}"}
         return None

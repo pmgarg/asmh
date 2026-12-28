@@ -4,6 +4,7 @@ rules, the design, the files and the runs: the control plane (asmh/sched/phase2_
 from __future__ import annotations
 
 import ast
+import re
 import subprocess
 import time
 from pathlib import Path
@@ -276,18 +277,48 @@ def quality_result(targets: Sequence[Mapping[str, Any]], measured: Mapping[str, 
     return verdict, q["rows"], "; ".join(f"{r['target']} {r['verdict']}" for r in q["rows"]) or "; ".join(q["failures"])
 
 
-def observed_interfaces(design: Mapping[str, Any], passed: Iterable[str]) -> tuple[dict[str, list[str]], list[str]]:
-    """CR-0111 (proposed): (the test obligations about each interface that realises a criterion, the interfaces that are not shown to be implemented)
-    where the code shows no signature. Shown is one whose every obligation is among `passed`, and that has, for each criterion it realises, an
-    obligation about this interface and this criterion: a passing test of something else shows nothing."""
-    obligations, passed = design.get("test_obligations") or (), set(passed)
-    scope = [i for i in design.get("interfaces") or () if i.get("realises")]
+# CR-0111 point 5: what a person or another program meets at the edge of the product, and for which no function of the code has "the" signature
+SEEN_FROM_OUTSIDE = frozenset({"API_OPERATION", "CLI_COMMAND", "UI_VIEW"})
+
+
+def stated_errors(interface: Mapping[str, Any]) -> list[str]:
+    """The error behaviour an approved interface states: its error codes, and for a command every exit status that is no success."""
+    codes = [str(e.get("code")) for e in (interface.get("semantics") or {}).get("errors") or ()]
+    if interface.get("kind") == "CLI_COMMAND":
+        codes += [f"exit {c}" for c in (interface.get("signature") or {}).get("exit_codes") or () if str(c) != "0"]
+    return sorted(set(codes))
+
+
+def _expects(obligation: Mapping[str, Any], code: str) -> bool:
+    """The obligation says that this error is what must be seen: in `expected.errors`, or word for word in what an assertion expects."""
+    contract = obligation.get("contract") or {}
+    said = [str(x) for x in (contract.get("expected") or {}).get("errors") or ()] + [
+        str(x.get("expected")) for x in contract.get("assertions") or () if x.get("operator") != "NOT_EQUALS"]
+    status = re.fullmatch(r"exit (\d+)", code)
+    word = rf"\bexit(?:s|ed)?(?: with)?(?: status| code)? {status[1]}(?![\w.])" if status else rf"(?<![\w.]){re.escape(code)}(?![\w.])"
+    return any(re.search(word, x) for x in said)
+
+
+def observed_interfaces(design: Mapping[str, Any], passed: Iterable[str], unmatched: Iterable[str]) -> tuple[dict[str, list[str]], list[str]]:
+    """CR-0111: (the test obligations about each interface that tests decide, why some interface is not shown to be implemented). `unmatched`: the
+    interfaces for which the trace found no comparable signature; the others are shown by their signature. Tests decide only an interface that is
+    seen from outside. For a function whose signature could not be read they decide nothing. Shown is one whose every obligation is among `passed`,
+    and that has an obligation about itself for each criterion it realises and for each error it states."""
+    obligations, passed, unmatched = design.get("test_obligations") or (), set(passed), set(unmatched)
+    scope = [i for i in design.get("interfaces") or () if i.get("realises") and i["id"] in unmatched]
     about = {i["id"]: [o for o in obligations if i["id"] in (o.get("interfaces") or ())] for i in scope}
-    lacking = sorted(i["id"] for i in scope if not {o["id"] for o in about[i["id"]]} <= passed
-                     or not set(i["realises"]) <= {c for o in about[i["id"]] for c in o.get("criteria") or ()})
-    return {i: sorted(o["id"] for o in rows) for i, rows in about.items()}, lacking
+    lacking = [f"{x}: no interface of the design that realises a criterion" for x in unmatched - set(about)]
+    for i in scope:
+        mine, name = about[i["id"]], i["id"]
+        if i.get("kind") not in SEEN_FROM_OUTSIDE:
+            lacking.append(f"{name}: its source signature could not be compared, and tests do not replace that")
+            continue
+        lacking += [f"{name}: {o['id']} did not pass" for o in mine if o["id"] not in passed]
+        lacking += [f"{name}: no test of {c}" for c in sorted(set(i["realises"]) - {c for o in mine for c in o.get("criteria") or ()})]
+        lacking += [f"{name}: no test of its error {c}" for c in stated_errors(i) if not any(_expects(o, c) for o in mine)]
+    return {i: sorted(o["id"] for o in rows) for i, rows in about.items()}, sorted(lacking)
 
 
 __all__ = ["ARCH_SUITE", "QUALITY_SUITE", "TRACE_SUITE", "architecture_items", "architecture_results", "architecture_suite", "check_result", "compile_adr_checks",
-           "measure_targets", "observed_interfaces", "quality_result", "quality_suite", "quality_targets", "rule_specs", "sandbox_commands", "static_metrics", "target_scope", "tree_counts",
+           "measure_targets", "observed_interfaces", "quality_result", "quality_suite", "quality_targets", "rule_specs", "sandbox_commands", "stated_errors", "static_metrics", "target_scope", "tree_counts",
            "tree_digest", "tree_measures", "tree_sizes"]

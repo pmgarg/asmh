@@ -230,7 +230,7 @@ def _profile(session: Any, a: Any) -> tuple[str, str] | None:
 
 def _merged(session: Any, a: Any, lines: list, own: list) -> dict[str, tuple[str, str]]:
     """What this service found of exactly this tree when it was merged, under the requirements and the design that are approved now; the worst that it
-    found by the newest rules decides. ARC-2 is open where the code shows no signature: then every obligation about the interface was seen to pass (CR-0111)."""
+    found by the newest rules decides. ARC-2 is open where the code shows no signature: for an interface seen from outside its tests decide (CR-0111)."""
     from asmh.verify.controller_orders import REVOCATION
     revoked = {e["evidence"] for e in lines if e["kind"] == REVOCATION}
     void = {(e["run"], e["key"].partition("#")[0]) for e in lines if e["kind"] == "EVIDENCE" and e["evidence"] in revoked}
@@ -242,10 +242,10 @@ def _merged(session: Any, a: Any, lines: list, own: list) -> dict[str, tuple[str
         worst = max(same, key=lambda e: WORSE.get(e["outcomes"][item], 1), default=None)
         out[item] = (OPEN, f"this service has not evaluated {item} of the tree {a.tree[:12]} under what is approved now") if worst is None else (
             worst["outcomes"][item], f"{item} of this tree is {worst['outcomes'][item]} in {worst['run']}")
-    if out["ARC-2"][0] == OPEN and "is UNVERIFIABLE in" in out["ARC-2"][1]:
-        about, lacking = observed_interfaces(a.what.design, {rec.get("obligation_id") for rec, _line in own})
-        if about and not lacking:
-            out["ARC-2"] = ("PASS", f"{len(about)} interfaces without a signature in one symbol: every obligation about each passed at this commit")
+        if item == "ARC-2" and worst is not None and worst["outcomes"][item] == "UNVERIFIABLE" and worst.get("unmatched"):
+            about, lacking = observed_interfaces(a.what.design, {rec.get("obligation_id") for rec, _line in own}, worst["unmatched"])
+            out[item] = (OPEN, "; ".join(lacking)[:900]) if lacking else (
+                "PASS", f"decided by their tests, each passed at this commit: {', '.join(sorted(about))}; every other interface by its signature")
     return out
 
 

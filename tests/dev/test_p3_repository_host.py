@@ -23,6 +23,19 @@ from tests.dev.test_integration_controller import A, IN_TXN, PREDICATES, PRJ, Re
 OWNERS = {".github/CODEOWNERS": "* @olivia\n/docs/ @acme/writers\n"}
 
 
+class Current:
+    """The adapter the harness has now (a test puts another one in its place)."""
+
+    def __init__(self, h):
+        self.h = h
+
+    def perform(self, intent, *, idempotency_key):
+        return self.h.adapter.perform(intent, idempotency_key=idempotency_key)
+
+    def observe(self, intent):
+        return self.h.adapter.observe(intent)
+
+
 class Host:
     """One project: the controller's mirror, the host with the same history, the adapter and the executor."""
 
@@ -37,6 +50,7 @@ class Host:
         self.source = SourceTrack.for_host(self.repo.host, self.engine, project_id=PRJ, repo=REPO, protected={"main"},
                                            clock=lambda: "2026-12-28T10:00:00Z")
         self.adapter = self.make()
+        self.adapter.adopt()                                # as the plane does when it composes the host
         self.task = new_id("tsk")
         self.start()
 
@@ -50,16 +64,31 @@ class Host:
     def start(self):
         """A plane started on this store: its dispatcher, executor and reconciler."""
         self.d = OutboxDispatcher(self.store, clock=lambda: 1e12)
-        self.rec = Reconciler(self.engine, {"MERGE": self.adapter}, clock=lambda: self.now)
-        self.d.register("intent.execute", "C02.side_effect_executor",
-                        SideEffectExecutor(self.engine, {"MERGE": self.adapter}, clock=lambda: self.now).handle)
+        targets = {"MERGE": Current(self), "TICKET": Current(self)}
+        self.rec = Reconciler(self.engine, targets, clock=lambda: self.now)
+        self.d.register("intent.execute", "C02.side_effect_executor", SideEffectExecutor(self.engine, targets, clock=lambda: self.now).handle)
         self.d.register("reconciler.enqueue", "C02.reconciler", self.rec.handle)
 
     def candidate(self, files=A, branch="work"):
         return self.repo.commit(branch, files)
 
-    def deliver(self, commit, **kw):
+    def ask(self, commit, **kw):
+        """One round of the integration worker: it records at most one write and never makes it."""
         return self.adapter.deliver(self.task, commit, **{"requirement_ids": ["req_1"], "evidence_ids": ["evd_1", "evd_2"], **kw})
+
+    def deliver(self, commit, **kw):
+        """Rounds of the worker with the plane's executor and reconciler between them, until the pull request is as it has to be."""
+        for _ in range(4):
+            try:
+                return self.ask(commit, **kw)
+            except Unavailable as e:
+                last = e
+                self.d.drain()
+        raise last
+
+    def writes(self):
+        """[operation, state] of every write of this task besides the merge."""
+        return [(b["operation"], s) for _i, s, b in self.adapter._writes(self.task)]
 
     def ready(self, files=A):
         c = self.candidate(files)
@@ -278,8 +307,9 @@ def test_somebody_elses_commit_on_the_task_branch_is_never_overwritten(h):
 
 def test_a_pull_request_opened_under_another_name_is_refused(h):
     h.adapter = h.make(config={"harness_login": "somebody"})
-    with pytest.raises(PolicyDenied, match="not as the harness's own account"):
+    with pytest.raises(Unavailable, match="the owner resolves it"):
         h.deliver(h.candidate())
+    assert h.writes() == [("push", "CONFIRMED"), ("pull_request.open", "MISMATCH")] and len(h.gh.pulls) == 1
 
 
 def test_a_person_closed_the_pull_request_and_the_next_candidate_gets_a_new_one(h):
@@ -295,11 +325,20 @@ def test_a_person_closed_the_pull_request_and_the_next_candidate_gets_a_new_one(
 @pytest.mark.parametrize("lost", [("POST", "/pulls$"), ("GET", "/pulls$")])
 def test_a_lost_answer_while_opening_gives_one_pull_request(h, lost):
     c = h.candidate()
+    with pytest.raises(Unavailable, match="push"):
+        h.ask(c)
+    h.d.drain()
+    with pytest.raises(Unavailable, match="pull_request.open"):
+        h.ask(c)
     h.gh.lose.append(lost)
-    with pytest.raises(Outage):
-        h.deliver(c)
     h.adapter = h.make()                                    # a restart: nothing is known but the records
-    assert h.deliver(c)["number"] in h.gh.pulls and len(h.gh.pulls) == 1
+    h.start()
+    h.d.drain()
+    for _ in range(3):                                      # the listing before the opening was lost: nothing was opened, which is seen twice
+        h.now += 61
+        h.rec.reconcile_pending()
+    assert not h.gh.lose and h.deliver(c)["number"] in h.gh.pulls and len(h.gh.pulls) == 1
+    assert [s for o, s in h.writes() if o != "push"] == (["CONFIRMED"] if lost[0] == "POST" else ["ABORTED", "CONFIRMED"])
 
 
 def test_a_stop_between_push_and_record_goes_on_with_the_pushed_branch(h, monkeypatch):
@@ -315,7 +354,7 @@ def test_a_stop_between_push_and_record_goes_on_with_the_pushed_branch(h, monkey
         h.deliver(c)
     monkeypatch.undo()
     assert h.gh.head(f"asmh/{h.task}") == c
-    assert h.deliver(c)["commit"] == c and h.record()["pushing"] is None
+    assert h.deliver(c)["commit"] == c and h.record()["writing"] is None and h.writes()[0] == ("push", "CONFIRMED")
 
 
 def test_a_merge_whose_answer_was_lost_is_found_by_its_trailer_and_never_repeated(h):

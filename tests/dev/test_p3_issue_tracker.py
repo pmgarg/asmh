@@ -9,6 +9,7 @@ from asmh.api.integrations import HostConfig, IssueTrackerAdapter, RepositoryHos
 from asmh.core.api import Conflict, InMemoryStateStore, NotFound, PolicyDenied, Unavailable, ValidationError, new_id, thaw
 from asmh.core.intents import IntentOwner, Reconciler, SideEffectExecutor, intent_guards, submit_intent
 from asmh.core.outbox import OutboxDispatcher
+from asmh.sched.code_host import Tickets
 from asmh.sched.integration.githost import SourceTrack
 from tests.dev.fake_github import BOT, REPO, FakeGitHub
 from tests.dev.test_api_cli import Env, new_project
@@ -39,7 +40,7 @@ class Tracker:
 
     def authorised(self, ctx):
         d = thaw(ctx.entity.data)
-        return self.t.authorised(d) if d["kind"] == "TICKET" else True
+        return self.t.authorised(d) if d["kind"] == "TICKET" and d["params"]["operation"] == "issue.comment" else True
 
     def make(self, **kw):
         return IssueTrackerAdapter(TrackerConfig(**{**dict(tracker="github", project_key=REPO, harness_login=BOT), **kw}), self.client,
@@ -103,9 +104,14 @@ def test_at_fr_in_02_an_issue_becomes_a_request_and_is_linked_to_its_task_pull_r
         HostConfig(host="github", repository=REPO, release_branch="main", required_checks={"tests": "FUNCTIONALITY"},
                    ci_runner_identities=["app:github-actions"], harness_login=BOT, git_url=str(t.gh.repo)), t.client, mirror=t.repo.host,
         source=source, engine=t.eng, project_id=t.pid, poll_s=0, trusted_runners=lambda: ["app:github-actions"], authorise=lambda *a: None)
-    t.start(MERGE=host)
+    host.adopt()
+    t.start(MERGE=host, TICKET=Tickets({t.pid: t.t}, {t.pid: host}))
     task, c = new_id("tsk"), t.repo.commit("work", A)
-    n = host.deliver(task, c, requirement_ids=["req_1"], evidence_ids=["evd_1"])["number"]
+    for _ in range(3):
+        try:
+            n = host.deliver(task, c, requirement_ids=["req_1"], evidence_ids=["evd_1"])["number"]
+        except Unavailable:
+            t.d.drain()
     assert "#7" in t.gh.pulls[n]["body"]
     assert t.round() == [("TICKET", "PULL_REQUEST_OPENED")]
     t.gh.check(c)

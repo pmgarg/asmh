@@ -466,6 +466,12 @@ PLAN_PHASE5_RULE = ("\nFrom this phase the plan check also refuses a plan unless
                     "`replans` entry that says which trigger it answers.")
 
 
+# CR-0111 (FR-GT-01, ARC-2): from phase 4 on a release is refused while an error that the approved design states has no test
+DESIGN_PHASE4_RULE = ("\nFrom this phase a release needs a passed test of every error an interface states. In `semantics.errors` and in "
+                      "`signature.exit_codes` state exactly the errors and exit statuses that a criterion of that interface names, and 0 for success. If a "
+                      "caller needs another one, a criterion for it is missing: ask for it, do not only write the code down.")
+
+
 _DELIVERABLES: dict[str, str | Callable[[Callable[..., str]], str]] = {
     "DISCOVERY": "Study the accepted request (and, for an existing product, the workspace). Deliver exactly one "
                  "`discovery_report.submit` proposal: the report states the problem, stakeholders, users, journeys, "
@@ -1088,6 +1094,7 @@ def objective_text(task: Mapping[str, Any], proposal_kinds: Sequence[str], *, ph
              f"Completion check: {task.get('completion_check') or '(none recorded)'}", "",
              "What to deliver: " + PHASE2_DELIVERABLES.get(key, deliverables(phase).get(str(kind), "Meet the objective."))
              + (DISCOVERY_PHASE3_RULE if kind == "DISCOVERY" and phase >= 3 else "")
+             + (DESIGN_PHASE4_RULE if kind == "DESIGN" and phase >= 4 else "")
              + (PLAN_PHASE5_RULE if key == "RESEARCH/LEVEL2" and phase >= 5 else "")]
     if proposal_kinds:
         lines += ["", PROPOSE + "Kinds you may propose: " + ", ".join(proposal_kinds) + "."]

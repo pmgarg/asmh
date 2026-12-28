@@ -12,6 +12,7 @@ from asmh.release.facts import ReleaseFacts
 from asmh.release.model import manifest_record
 from asmh.release.statements import BUILD_IDENTITY, VULNERABILITIES, statement
 from asmh.security.api import IN_TOTO_PAYLOAD_TYPE
+from asmh.sched import release_machine as M
 from tests.dev import release_world as W
 from tests.dev.later_phase_data import use_phase1_data_profile_for_later_phases
 from tests.dev.release_run import Run, stamp
@@ -149,6 +150,50 @@ def test_a_lost_answer_is_settled_by_looking_and_a_new_finding_ends_the_release(
         return run.zones.store.put(canonical_json(envelope), data_class="EVIDENCE_AUDIT")
     monkeypatch.setattr(run.zones.service, "rescan", rescan)
     assert run.pipeline.step(rid) == "FAILED" and production(run) == []
+
+
+def permissions(run, rid):
+    """{kind: (state, what permitted it)} of the release's intents."""
+    with run.store.read() as u:
+        found = [p for p in ReadView(u).projections("side_effect_intent") if p.data["origin"] == f"release:{rid}"]
+    return {p.data["kind"]: (p.state, p.data.get("permission"), p.data["params_digest"]) for p in found}
+
+
+@W.needs_build
+def test_each_deployment_records_what_permits_it_and_a_rollback_to_a_refused_release_does_not_happen(run, monkeypatch):
+    """AT-FR-RL-06, AT-FR-OP-01, CR-0112 points 4 and 5. The permission is written by the claim, before the target is called, for exactly these
+    parameters. A deployed release fails, and the one before it is refused between the decision to go back and the rollback itself."""
+    one, seen, real = run.merged("1"), [], run.adapters["DEPLOY_FULL"].perform
+    monkeypatch.setattr(run.adapters["DEPLOY_FULL"], "perform", lambda i, **k: seen.append(permissions(run, i["origin"][8:])["DEPLOY_FULL"]) or real(i, **k))
+    assert run.go(one) == "DEPLOYED"
+    with run.store.read() as u:
+        ids = {p.data["kind"]: p.entity_id for p in ReadView(u).projections("approval")}
+    for kind, asked in {"DEPLOY_STAGING": "STAGING_DEPLOY", "DEPLOY_CANARY": "RELEASE", "DEPLOY_FULL": "RELEASE"}.items():
+        _state, got, params = permissions(run, one)[kind]
+        assert (got["ground"], got["approval_id"], got["params_digest"], got["policy_bundle_digest"]) == ("APPROVAL", ids[asked], params, "sha256:" + "7" * 64)
+    assert seen[0][0] == "EXECUTING" and seen[0][1]["ground"] == "APPROVAL"
+    two = run.merged("2")
+    assert run.go(two) == "DEPLOYED"
+    run.operations.incidents.append(SimpleNamespace(release_id=two, required_action="ROLLBACK"))
+    ReleaseFacts(run.engine, records=run.zones.records, envelope=run.zones.store.get, watch=run.watch, pipeline=run.pipeline,
+                 rescan=run.zones.service.rescan).rollback(two, incident_id=INCIDENT, reason="it answers wrongly")
+    run.tree_problems = ["a flagged package"]
+    assert run.go(two) == "FAILED" and production(run) == [(two, 100)]
+    assert permissions(run, two)["ROLLBACK"][:2] == ("ABORTED", None)
+
+
+@W.needs_build
+@pytest.mark.parametrize("change", ["no approval any more", "other parameters"])
+def test_a_deployment_without_its_permission_is_never_carried_out(run, monkeypatch, change):
+    """AT-FR-RL-06: the guards alone are not enough; the claim itself refuses when it finds nothing to write down."""
+    rid = run.merged("1")
+    until(run, rid, "DEPLOYING_STAGING")
+    if change == "other parameters":
+        monkeypatch.setattr(M, "record_digest", lambda _x: "sha256:" + "0" * 64)
+    else:
+        monkeypatch.setattr(run.machine.cp.approval_guards, "grant_of", lambda *_a: None)
+    run.work()
+    assert permissions(run, rid)["DEPLOY_STAGING"][:2] == ("ABORTED", None) and not run.target.running("STAGING")
 
 
 def until(run, rid, state):

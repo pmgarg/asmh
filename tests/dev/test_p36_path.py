@@ -84,6 +84,9 @@ class Path36:
         assert merged and {m.data["task"] for m in merged} == {t for t, p in pulls.items() if p.get("merge_commit")}
         for p in (pulls[m.data["task"]] for m in merged):
             assert self.w.host.merged_by_review(p["number"]), p
+            made = [(i.data["params"]["operation"], i.state) for i in self.all("side_effect_intent") if i.data["params"].get("task") == p["task"]
+                    and i.data["params"].get("operation") in ("push", "pull_request.open", "pull_request.update")]      # CR-0120: none without its intent
+            assert {o for o, _s in made} >= {"push", "pull_request.open"} and {s for _o, s in made} == {"CONFIRMED"}, made
         assert self.w.host.main() == W.git(self.w.p.product_repo, "rev-parse", "main")
         return sorted(p["number"] for p in pulls.values())
 
