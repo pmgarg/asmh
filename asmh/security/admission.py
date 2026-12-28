@@ -126,10 +126,21 @@ def licence_outcome(expr: str | None, profile: Mapping[str, Any], doc: Mapping[s
     return got
 
 
+def licence_terms(expr: str, profile: Mapping[str, Any], doc: Mapping[str, Any]) -> frozenset[str]:
+    """The licences this expression binds the user to, on the path `licence_outcome` took (of an OR the best alternative); none for an
+    expression that cannot be parsed."""
+    return _path(expr, profile, doc)[1]
+
+
 def _evaluated(expr: str, profile: Mapping[str, Any], doc: Mapping[str, Any]) -> str:
+    return _path(expr, profile, doc)[0]
+
+
+def _path(expr: str, profile: Mapping[str, Any], doc: Mapping[str, Any]) -> tuple[str, frozenset[str]]:
+    unknown = ("UNKNOWN", frozenset[str]())
     toks = _SPDX_TOKEN.findall(expr)
     if "".join(toks) != re.sub(r"\s+", "", expr):
-        return "UNKNOWN"
+        return unknown
     pos = 0
     exc = doc["licences"]["exceptions"]
 
@@ -141,7 +152,10 @@ def _evaluated(expr: str, profile: Mapping[str, Any], doc: Mapping[str, Any]) ->
         pos += 1
         return toks[pos - 1]
 
-    def primary() -> str:
+    def worse(a, b):
+        return min((a, b), key=lambda x: RANK[x[0]])[0], a[1] | b[1]
+
+    def primary() -> tuple[str, frozenset[str]]:
         t = take() if peek() is not None else None
         if t is None or t in ("AND", "OR", "WITH", ")"):
             raise ValueError("syntax")
@@ -150,38 +164,33 @@ def _evaluated(expr: str, profile: Mapping[str, Any], doc: Mapping[str, Any]) ->
             if take() != ")":
                 raise ValueError("syntax")
             return v
-        base = _term(t, profile, doc)
+        base = _term(t, profile, doc), frozenset({t})
         if peek() == "WITH":
             take()
             e = take()
             if e in exc["permission_adding"]:
                 return base                               # adds permission only; never upgrades the base
-            if e in exc["restricting"]:
-                r = _term(e, profile, doc)
-                return min((base, r), key=lambda x: RANK[x])
-            return min((base, "UNKNOWN"), key=lambda x: RANK[x])
+            return worse(base, (_term(e, profile, doc) if e in exc["restricting"] else "UNKNOWN", frozenset({e})))
         return base
 
-    def conj() -> str:
+    def conj() -> tuple[str, frozenset[str]]:
         v = primary()
         while peek() == "AND":
             take()
-            v = min((v, primary()), key=lambda x: RANK[x])
+            v = worse(v, primary())
         return v
 
-    def disj() -> str:
+    def disj() -> tuple[str, frozenset[str]]:
         v = conj()
         while peek() == "OR":
             take()
-            v = max((v, conj()), key=lambda x: RANK[x])
+            v = max((v, conj()), key=lambda x: RANK[x[0]])
         return v
     try:
         v = disj()
-        if pos != len(toks):
-            return "UNKNOWN"
-        return v
+        return v if pos == len(toks) else unknown
     except (ValueError, IndexError):
-        return "UNKNOWN"
+        return unknown
 
 
 # ---- admission --------------------------------------------------------------------------------------------
