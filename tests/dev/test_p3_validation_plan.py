@@ -300,6 +300,10 @@ def test_every_check_of_the_approved_plan_is_a_verification_obligation_of_the_te
     mine = {o.kind: o for o in world.plan_of_tests().plan.obligations if o.gate_item == "PVP-1"}
     assert set(mine) == {"USABILITY", "ACCESSIBILITY"} and {o.ref for o in mine.values()} == set(world.obligations().values())
     assert "finds and approves a claim" in mine["USABILITY"].exit_criteria[0] and STANDARD in mine["ACCESSIBILITY"].exit_criteria[0]
+    from asmh.verify.test_plan import derive_test_plan, plan_current
+    ob = {"id": "one", "kind": "USABILITY", "what": "easy", "journey_id": "J1"}
+    plan = derive_test_plan("p", [], [], None, [ob])                             # another obligation makes the test plan out of date
+    assert plan_current(plan, [], [], None, [ob]) and not plan_current(plan, [], [], None, [ob, {**ob, "id": "two"}])
     world.profiles = []                                                          # nothing else to plan from: these are enough for a plan
     assert {o.kind for o in world.plan_of_tests().plan.obligations} == set(mine)
 
