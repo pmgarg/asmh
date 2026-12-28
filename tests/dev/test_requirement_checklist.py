@@ -73,9 +73,11 @@ def test_an_at_named_only_in_a_file_header_or_comment_maps_no_function():
     funcs = M.test_functions(ROOT)
     header_file = "tests/dev/test_identity_tools.py::"
     assert not [n for n, f in funcs.items() if n.startswith(header_file) and at in f["ats"]]
-    # checkpoint 30 (L2b) added a composed test that names the AT in its own function: only that one references it
+    # checkpoint 30 (L2b) added a composed test that names the AT in its own function, the independent review of 28 December 2026
+    # (question 3) a second one: only these two reference it
     assert {n for n, f in funcs.items() if at in f["ats"]} == {
-        "tests/dev/test_cp30_at_l2b.py::test_at_nfr_se_02_cross_project_access_fails_for_the_planes_identities_and_stores"}
+        "tests/dev/test_cp30_at_l2b.py::test_at_nfr_se_02_cross_project_access_fails_for_the_planes_identities_and_stores",
+        "tests/dev/test_cp30_at_l2b.py::test_at_nfr_se_02_a_run_never_gets_the_working_folder_of_another_project"}
     row = {r["requirement"]: r for r in M.load(M.MAP)["rows"]}["NFR-SE-02"]
     nodes = row["acceptance_tests"][0]["nodes"]
     header_nodes = [n for n in nodes if n["id"].startswith(header_file)]
