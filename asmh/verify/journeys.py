@@ -182,6 +182,28 @@ def check_writes(manifest, ops: Mapping) -> set:
     return out - {"read", "pure"}
 
 
+def _accepted(o: Any) -> dict:
+    """The answer of a write that the product took, {}: it did not, or nobody can say."""
+    r = Explorer._sent(o) if isinstance(o, dict) else {}
+    return r if 200 <= (r.get("code") or 0) < 300 else {}
+
+
+def watched(act: Callable[[dict], dict], manifest, model: "ShadowModel", sent: list) -> Callable[[dict], dict]:
+    """``act`` for QA's checks: the model looks before a record is changed and hears of every write that was accepted. ``sent`` gets each
+    action with its answer."""
+    named = operation_named(manifest, model.ops)
+
+    def f(a: dict) -> dict:
+        op = named(a) if a.get("op") in ("api", "click") else None
+        model.look(act, op)
+        o = act(a)
+        sent.append((dict(a), o))
+        if r := _accepted(o):
+            model.note(op, a.get("body"), r)
+        return o
+    return f
+
+
 def merged_operations(approved, reported) -> dict:
     """The operations by name: the APPROVED manifest's, plus those only the running product's sitemap reports (VER-01). The
     sitemap is the candidate's own answer: it may ADD an operation to verify, never redefine an approved one."""
@@ -218,6 +240,8 @@ class ShadowModel:
         self.taken: dict[str, set] = {}                         # operation -> the values (values_key) the product took on a record known here
         # what each view showed: some views show only some records (V-RE-02), where the approved operations declare it (V-XD-01)
         self.shown = ShownSoFar(approved=self.ops.values() if approved is None else approved)
+        self.checks_made: set = set()              # (entity, record) that QA's checks made, and that they changed
+        self.checks_changed: set = set()
 
     def views_of(self, ent):
         out = []
@@ -271,6 +295,43 @@ class ShadowModel:
         self.failed_reads, self.twice = kept
         return out
 
+    def look(self, do, name) -> None:
+        """Before the operation ``name`` changes a record: what the lists and pages of its entity show now. A view that shows only some
+        records leaves the changed one out afterwards; only a view that was seen to show it before is known to do so on purpose."""
+        op = self.ops.get(name)
+        if effect_of(op) not in ("merge", "upsert"):
+            return
+        ent, kept = op.get("entity"), (set(self.failed_reads), list(self.twice), self.no_store, set(self.unverified))
+        for v in self.views_of(ent):
+            if self.ops[v].get("kind") == "list":
+                self.failed_reads = set()
+                got = self.read_view(do, v, ent)
+                if not self.failed_reads:
+                    self.shown.show(ent, v, got)
+        for p in self.pages:
+            o = do({"op": "page", "page": p})
+            if isinstance(o, dict) and self.page_entity(p, o.get("controls")) == ent:
+                self.shown.show(ent, f"page:{p}", [i for k, x in o.items() if k not in PAGE_PROTOCOL_KEYS and isinstance(x, (list, dict))
+                                                   for i in x if isinstance(i, str)])
+        self.failed_reads, self.twice, self.no_store, self.unverified = kept
+
+    def note(self, name, body, resp) -> None:
+        """An accepted write of one of QA's checks. The expected state itself is taken over at their end (:meth:`adopt`, :meth:`hear`)."""
+        op, body = self.ops.get(name), body if isinstance(body, dict) else {}
+        eff, ent, rid = effect_of(op), (op or {}).get("entity"), resp.get("id") or body.get("id")
+        if eff not in ("create", "merge", "upsert", "delete") or rid is None:
+            return
+        known = rid in self.state.get(ent, {}) or (ent, rid) in self.checks_made
+        if eff == "delete":
+            self.checks_made.discard((ent, rid))
+            self.checks_changed.discard((ent, rid))
+        elif known and eff != "create":
+            self.shown.change(ent, rid, body, name)
+            self.checks_changed.add((ent, rid))
+        elif not known and eff != "merge":
+            self.shown.make(ent, rid)
+            self.checks_made.add((ent, rid))
+
     def adopt(self, before: Mapping, after: Mapping, writes: set) -> None:
         """V-F1-5: what the product's records became between two snapshots while QA's checks wrote (``writes``: their effects) belongs to
         the expected state. Only that: a record that was lost or wrong before the checks is in neither snapshot and stays a fault, and a
@@ -284,17 +345,27 @@ class ShadowModel:
                     st[rid].update({f: copy.deepcopy(x) for f, x in new[rid].items() if f not in old[rid] or old[rid][f] != x})
             if writes & {"delete", None}:
                 for rid in old.keys() - new.keys():
-                    st.pop(rid, None)
+                    if (ent, rid) not in self.checks_changed:      # a changed one may be left out on purpose, and a lost one is a fault
+                        st.pop(rid, None)
 
-    def hear(self, manifest, sent) -> None:
+    def hear(self, manifest, sent, do) -> None:
         """The checks' accepted writes (``sent``: action and answer) by a known operation, in their order, as :meth:`apply` takes a journey's: a
-        record that a declared change took out of a list is not lost (V-XD-01), also one that a check made itself. What a check wrote in
-        another way is in :meth:`adopt` alone."""
-        named = operation_named(manifest, self.ops)
+        record that a check made itself and closed is in no list now, and still belongs to the expected state. What a check wrote in another
+        way is in :meth:`adopt` alone: where that may have deleted a record, only one that the store still holds is added."""
+        named, unknown = operation_named(manifest, self.ops), False
         for a, o in sent:
-            r = Explorer._sent(o) if isinstance(o, dict) else {}
-            if 200 <= (r.get("code") or 0) < 300 and (self.ops.get(named(a)) or {}).get("entity"):
-                self.apply(named(a), a.get("body"), r)
+            if not (r := _accepted(o)) or a.get("op") not in ("api", "click"):
+                continue
+            op = self.ops.get(named(a))
+            if (op or {}).get("entity"):
+                self.apply(named(a), a.get("body"), r, told=True)
+            unknown |= effect_of(op) is None and (a["op"] == "click" or a.get("name") is not None
+                                                  or str(a.get("method") or "GET").upper() not in ("GET", "HEAD", "OPTIONS"))
+        for ent in {e for e, _rid in self.checks_made} if unknown else ():
+            kept, held = (set(self.failed_reads), self.no_store), self.read_view(do, "db", ent)
+            self.failed_reads, self.no_store = kept
+            for rid in [r for e, r in self.checks_made if e == ent and r not in held]:
+                self.state.get(ent, {}).pop(rid, None)
 
     def baseline(self, do):
         for ent in self.entities():
@@ -305,7 +376,8 @@ class ShadowModel:
             for v in self.state[ent].values():
                 v.pop("id", None)
 
-    def apply(self, name, body, resp):
+    def apply(self, name, body, resp, told=False):
+        """``told``: the views heard of this write when it was made (:meth:`note`)."""
         op = self.ops.get(name)
         eff = effect_of(op)
         if eff in (None, "read", "pure"):
@@ -324,12 +396,14 @@ class ShadowModel:
             if not (resp or {}).get("id") and eff == "create":
                 return "NO_ID"
             st[rid] = dict(b)
-            self.shown.make(ent, rid)
+            if not told:
+                self.shown.make(ent, rid)
         elif eff in ("merge", "upsert"):
             if rid in st:
                 st[rid].update(b)
                 self.taken.setdefault(name, set()).add(values_key(body))
-                self.shown.change(ent, rid, body, name)
+                if not told:
+                    self.shown.change(ent, rid, body, name)
         elif eff == "delete":
             st.pop(rid, None)
         self.dirty_since_restart.add(ent)
@@ -431,6 +505,8 @@ def run_journeys(act: Callable[[dict], dict], manifest: Mapping, model: ShadowMo
         trace, ok, why, obs_j, unv = [], True, "", [], False
         for st in j.get("steps", []):
             d = st["do"]
+            if model is not None and d in ("ui", "api"):
+                model.look(act, st.get("op") if d == "api" else ctl_op.get(st.get("control")))
             if d == "ui":
                 o = act({"op": "click", "control": st["control"], "body": st.get("body")})
                 trace.append(("click", st["control"], o.get("status")))
@@ -1103,14 +1179,10 @@ def validate(manifest: Mapping, act: Callable[[dict], dict], judge=None, lifecyc
         writes = check_writes(manifest, model.ops) if model is not None else set()
         before = model.snapshot(act) if writes else {}
         sent: list[tuple[dict, Any]] = []
-
-        def heard(a):
-            sent.append((dict(a), act(a)))
-            return sent[-1][1]
-        obs["checks"] = OR.run_checks(heard if writes else act, manifest, judge)
+        obs["checks"] = OR.run_checks(watched(act, manifest, model, sent) if writes else act, manifest, judge)
         if writes:
             model.adopt(before, model.snapshot(act), writes)
-            model.hear(manifest, sent)
+            model.hear(manifest, sent, act)
         if ph.get("HEALTH") == "PASS":
             act({"op": "restart"})
         ex = Explorer(act, {"pages": sorted(manifest["interfaces"].get("pages", {})), "api": manifest["interfaces"].get("api", []),
