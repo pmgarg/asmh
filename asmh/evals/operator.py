@@ -202,6 +202,7 @@ class EvaluationOperator:
         self.phase = 2 if PHASE2_TIER_CHECK in named else 1          # the phase the approved rule was written for
         self.log: list[OperatorDecision] = []
         self._acted: set[tuple[str, str]] = set()
+        self.left_to_sign: set[str] = set()          # the reviews of tests that its rule leaves to a person, who signs (CR-0093)
 
     def decide(self, approval: Mapping[str, Any]) -> HumanDecision | None:
         try:
@@ -247,6 +248,7 @@ class EvaluationOperator:
         if compiled and set(failed) == {TIER_CHECK}:
             # rule version 6 grants tier 2 only and nothing is wrong with this test: a person decides it. A DENY here
             # orders a paid rework of a good test, again and again, until its bound escalates to the owner
+            self.left_to_sign.add(a["id"])
             return self._leave(a, f"{failed[TIER_CHECK]}: the test of a design compiler's tier 1 obligation is a person's")
         d = OperatorDecision(a["id"], kind, "DENY" if failed else "GRANT", checks, self.digest,
                              "; ".join(f"{k}: {v}" for k, v in failed.items()))

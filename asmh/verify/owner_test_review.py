@@ -13,7 +13,7 @@ PROTECTED_TEST / ``retire``, the same target, takes a test out of the suite that
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Collection, Mapping
 
 from asmh.core.api import PolicyDenied, PreconditionFailed, ReadView, ValidationError, evaluation_of, thaw
 from asmh.policy.api import PROTECTED_TEST
@@ -46,17 +46,19 @@ class OwnerTestReviews:
     approvals: Any                                       # B's ApprovalService
     waits: Any                                           # the plane's WaitBounds, which keep the ask of a question
     store_of: Callable[[str], Any]                       # project id -> its protected test store or None
+    left_to_sign: Callable[[], Collection[str]] = tuple  # the TEST_REVIEW requests that the evaluation operator's rule leaves to a person
 
     def _asks(self, view: Any, project_id: str) -> dict[str, tuple[str, str]]:
         """{test: (its open request or "", its words)}: questions that the owner is asked about a test, those they said yes to, the reviews of the
-        regression scenarios and, where no evaluation operator reviews, those of the other tests."""
+        regression scenarios, those that the evaluation operator's rule leaves to a person (the tests of the design compiler's tier 1
+        obligations) and, where no operator reviews, those of the other tests."""
         from asmh.verify.test_jobs import ACCEPTED, REVIEW_SUBJECT, REWORK_RECORD, rework_wait_key
         out: dict[str, tuple[str, str]] = {}
-        project, scenarios = view.projection("project", project_id), scenario_reviews(view, project_id)
-        for a in view.projections("approval") if project is not None and (scenarios or evaluation_of(project.data) is None) else ():
+        project, persons = view.projection("project", project_id), {*scenario_reviews(view, project_id), *self.left_to_sign()}
+        for a in view.projections("approval") if project is not None and (persons or evaluation_of(project.data) is None) else ():
             s = a.data.get("subject") or {}
             if a.state == "REQUESTED" and a.data.get("project_id") == project_id and (a.data.get("kind"), s.get("type")) == ("TEST_REVIEW", REVIEW_SUBJECT) \
-                    and (a.entity_id in scenarios or evaluation_of(project.data) is None):
+                    and (a.entity_id in persons or evaluation_of(project.data) is None):
                 out[str(s["id"])] = (a.entity_id, "is this test right for its criterion?")
         for p in view.projections(f"record:{REWORK_RECORD}"):
             d = thaw(p.data)

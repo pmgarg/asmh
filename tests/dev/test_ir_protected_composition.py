@@ -593,9 +593,9 @@ def _owner_signs_tier_1(monkeypatch, F, folder):
         if a.get("kind") != "TEST_REVIEW" or not cp.protected_store_of(project).review_facts(
                 CONTROLLER, subject["id"], purpose="scripted trial test review")["obligation_id"].startswith("TO-U-"):
             return plain(self, a)
+        assert self.op.decide(a) is None                                  # the operator's rule leaves it to a person
         row = next((t for t in cp.test_reviews.needs(project) if t["test"] == subject["id"]), None)
-        if row is None:
-            return None
+        assert row is not None, "the owner is not asked to sign a test that only a person may accept"
         if cp.owner_operations is None:
             cp.owner_operations = OwnerOperations(cp, folder, trust_of=owner_register, clock=lambda: datetime.now(timezone.utc))
         inbox, now = cp.owner_operations.dir / project, datetime.now(timezone.utc)
