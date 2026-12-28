@@ -51,12 +51,13 @@ from typing import Any, Callable, Mapping
 
 from asmh.arch.api import current_design_record
 from asmh.core.api import AsmhError, Conflict, Outage, PolicyDenied, ReadView, Unavailable, ValidationError, new_id, thaw
+from asmh.req.api import tree_entries
+from asmh.sched.integration import intake
 from asmh.sched.integration.controller import (DEPENDENCY_MANIFESTS, DEPS_FILE, INTEGRATION_CONTROLLER,
                                                HOST_HUMAN_WAITS, WAIT, IntegrationController, MergeNotReady, MergeSuperseded, MergeChecks,
                                                is_dependency_manifest, refusal_kind)
 from asmh.sched.nversion import Selector
 from asmh.sched.parallel.integration import with_beside
-from asmh.sched.phase2_gates import tree_sizes
 from asmh.sched.waits import integration_incident_wait_key
 from asmh.verify.api import CONTROLLER as VERIFY_CONTROLLER
 from asmh.verify.api import MONITOR_AUDIT as MONITOR
@@ -64,6 +65,7 @@ from asmh.verify.api import (RUNTIME_INTERFACE_KINDS, ExecutorUnavailable, Produ
                              verify_merge_tree)
 from asmh.verify.api import Reason, j03_undecided, measured_by, monitor_open
 from asmh.verify.api import design_compilation as _compilation
+from asmh.verify.api import gate_checks
 
 log = logging.getLogger("asmh.sched.integration.worker")
 
@@ -344,6 +346,8 @@ class IntegrationWorker:
             from asmh.verify.api import recover_attempts
             recover_attempts(ctl.engine, project_id, kind="merge_request", clock=self.clock)
         out: list[dict] = self._host_refreshed(project_id)
+        if ctl.engine is not None:
+            out += intake.ask(ctl.engine, self.waits, ctl.host, project_id)                          # CR-0151
         outage: BaseException | None = None
         # FR-02-1: a merge whose baseline is not written comes first, and while it is not, nothing else is merged: the next merge's
         # baseline would be older than this one, and work would start from a tree without it
@@ -541,7 +545,7 @@ class IntegrationWorker:
         """The N-version selection with this controller's readers; a commit that is not in the host yet has no measurement."""
         def measure(commit: str) -> dict | None:
             try:
-                return tree_sizes(ctl.host, commit) or None
+                return gate_checks.tree_sizes(tree_entries(ctl.host.repo, commit)) or None
             except ValidationError:
                 return None
         return Selector(ctl.engine, clock=self.clock, evidence=ctl.checks.evidence, obligations=ctl.checks.obligations, measure=measure,

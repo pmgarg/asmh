@@ -29,7 +29,7 @@ from asmh.sched import phase2_compat, phase2_product
 from asmh.sched.integration.controller import IntegrationController
 from asmh.sched.turns import sandbox_worker
 from asmh.sched.integration.worker import IntegrationWorker, merge_checks
-from asmh.verify.api import (NATIVE_PHASE, Deployed, EnvironmentChange, EnvironmentCurrency, EvidencePublisher, HumanJudgedReview, NativeToolchain,
+from asmh.verify.api import (CONTROLLER, NATIVE_PHASE, Deployed, EnvironmentChange, EnvironmentCurrency, EvidencePublisher, HumanJudgedReview, NativeToolchain,
                              PerformanceCalibrations, ProductValidation, product_evidence_stores, RemoteCommandRunner, RemoteProduct, RemotePublisher, RemoteToolchain,
                              RemoteVerifier, SystemVerification, VerifierEnvironment, VerifierService, build_jobs, cxx_profile, discovery_toolchains,
                              product_qualification, recorders, system_evidence, system_jobs, test_plan, verification_config, verification_versions)
@@ -205,9 +205,11 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any = None, workdi
     # a product session runs where the verifier does: with the microVM executor in a microVM of its own, and never elsewhere
     runs_on = PlaneEngine(executor, lambda: [
         *PRODUCT_SESSION_IMAGES, *sorted({s.image for s in (services_of(project_id) or {}).values()})]) if service is None else None
+    skip_trust = lambda: getattr(cp, "reviewer_trust", None)                                                     # noqa: E731 (CR-0080)
+    traced = lambda: store.inventory(CONTROLLER, purpose="the tests a signed skip is bound to (CR-0080)")        # noqa: E731
     native = None
     if phase >= NATIVE_PHASE:
-        native = NativeToolchain(place_archive=place, runs_on=runs_on) if service is None else RemoteToolchain(service)
+        native = NativeToolchain(place_archive=place, runs_on=runs_on, skip_trust=skip_trust, protected_tests=traced) if service is None else RemoteToolchain(service)
     calibrations = None
 
     def qualified() -> bool:
@@ -218,7 +220,7 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any = None, workdi
         calibrations = PerformanceCalibrations(cp.engine, project_id, qa_signers, lambda: native.identity()["native_image_id"],
                                                qualified_of=qualified)
         if service is None:
-            native = NativeToolchain(place_archive=place, runs_on=runs_on, calibrations=calibrations)
+            native = NativeToolchain(place_archive=place, runs_on=runs_on, skip_trust=skip_trust, protected_tests=traced, calibrations=calibrations)
         calibrations.http = HttpTimingCalibrations(cp.engine, project_id, qa_signers, lambda: executor_digest(executor), qualified_of=qualified)
         cp.calibration_ports[project_id] = calibrations
     timing = None if calibrations is None else calibrations.port
@@ -244,7 +246,7 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any = None, workdi
     publisher = EvidencePublisher(evidence_producer, evidence_store_of(project_id), project_id, cp.clock.iso,
                                   bundle_of, harness_version) if service is None else \
         RemotePublisher(service, evidence_store_of(project_id), project_id, cp.clock.iso, bundle_of, harness_version,
-                        repo=getattr(host, "repo", None))
+                        repo=getattr(host, "repo", None), phase=deployed, tasks_of=lambda pid: _tasks_in_force(cp, pid))
     vc = controller if controller is not None else cp.verification(verifier, publisher)
     if getattr(vc, "checkpoint", None) is None and getattr(cp, "checkpoints", None) is not None:
         vc.checkpoint = cp.checkpoints.write          # S1.3.1: VERIFICATION checkpoints of verifying tasks
@@ -368,7 +370,7 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any = None, workdi
         from asmh.security.api import candidate_outside_code
         from asmh.sched.phase2_constraints import merge_port
         graph_of = merge_port(phase2.constraints, pv.prohibition_review)
-        merge_ports = {"quality_targets_of": phase2.gates.unmet, "outside_code_of": candidate_outside_code, **dict(merge_ports or {})}
+        merge_ports = {"quality_targets_of": phase2.gates.refusals, "outside_code_of": candidate_outside_code, **dict(merge_ports or {})}
     if cp.engine.enabled_phase >= 4:                         # S4.5.4: licensed code is found before it is merged
         from asmh.release.api import merge_licences
         merge_ports = {"licences": merge_licences(cp, project_id, host=host, target=next(iter(protected_branches))), **dict(merge_ports or {})}
@@ -382,7 +384,7 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any = None, workdi
                                 # run 39 (CR-0017): prohibitions are decided by the human judged source review
                                 **({"constraint_graph_of": graph_of} | dict(merge_ports or {})))
     ctl = cp.integration_controller(host, plane.checks, project_id=project_id)
-    plane.integration = ctl
+    plane.integration, ctl.waits = ctl, getattr(cp, "waits", None)
     if phase2 is not None:
         phase2.attach(project_id, host=host, executor=executor, publisher=publisher, environment=env, controller=ctl,
                       product_of=product_of, branch=next(iter(protected_branches)))

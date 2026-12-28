@@ -82,6 +82,7 @@ NOT_A_START = {
     ("asmh/security/secrets.py", ""): "the default place of the key file",
     ("asmh/security/secrets.py", "file_secret"): "reads the key for the gateway that its caller composed",
     ("tests/dev/cp21_arms_world.py", ""): "a scripted provider in this process",
+    ("tests/dev/test_p2_allowed_skips.py", "test_no_other_key_and_no_builder_allows_a_skip"): "the name of a key's holder, which is refused; it runs nothing",
     ("tests/dev/cp21_trial_drive_drill.py", "plane"): "a scripted provider in this process",
     ("tests/dev/kvm_rm_research_slice.py", "baseline_controls"): "the baseline arm's route, composed by the start of the slice after its checks",
     ("tests/dev/cp21_arms_world.py", "World.__init__"): "a scripted provider in this process",

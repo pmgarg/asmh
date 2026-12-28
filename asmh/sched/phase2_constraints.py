@@ -11,7 +11,8 @@
    the evidence of exactly that tree (diff against the target revision it was built on, the tree's files, the
    candidate's commit message, the tool calls of the task's runs from the event log, asmh.deps.json), runs the rule
    checkers, takes MANUAL / LLM_JUDGE results only from a QA human's REVIEW of that constraint for that tree, and stores
-   the K5 constraint evaluation with signed CONSTRAINTS evidence.
+   the K5 constraint evaluation with signed CONSTRAINTS evidence. With the verification controller's service nothing on this plane signs: the
+   service evaluates again itself (asmh/verify/controller_constraints.py) and signs only when it finds the same.
 4. `graph_of(task, tree)` is the merge decision's port (read-only: it also runs inside the I01 recheck): None when no
    accepted constraint applies or the stored evaluation of exactly this constraint set and tree PASSes; "FAIL" when a
    check failed; "UNREADABLE: ..." when a check lacks content the tree only points at, or the task's tool calls do not show
@@ -23,20 +24,15 @@ constraint set is never read for this one (its id is derived from all four), and
 """
 from __future__ import annotations
 
-import json
-import os
-import subprocess
-from pathlib import Path
 from typing import Any, Mapping
 
 from asmh.core.api import AsmhError, PolicyDenied, ReadView, ValidationError, new_id, record_digest, thaw
-from asmh.repo.api import git_text
-from asmh.req.api import (NOT_READ, NOT_SHOWN, CheckEvidence, ConstraintRegister, constraint_evaluation_record, diff_evidence,
-                          trajectory_events)
+from asmh.policy.api import signed_approvals
+from asmh.req.api import (CheckEvidence, ConstraintRegister, checked_evidence, constraint_evaluation_record,
+                          constraint_statement, constraint_verdict, outside_tree as outside, trajectory_events, tree_entries, tree_texts)
 from asmh.sched.phase2_reviews import review, standing
 
 VERIFIER = {"id": "asmh-verification-controller", "kind": "service"}
-UNREADABLE = "UNREADABLE"             # graph_of: what the checks lack is not in the tree, which only its builder can change
 EVALUATION_RECORD = "constraint_evaluation"
 CHECK_REQUEST = "constraint_check_request"
 SUBJECT, CHECK_SUBJECT = "constraint", "constraint_check"
@@ -47,63 +43,6 @@ ROLES = {"owner": ("OWNER",), "reviewer": ("ARCHITECT", "QA")}
 def derived(prefix: str, *parts: Any) -> str:
     d = bytes.fromhex(record_digest(["phase2", *parts])[7:])
     return new_id(prefix, ms=int.from_bytes(d[:6], "big") % (2 ** 48), rand=d[6:16])
-
-
-MAX_LINKED = 20_000                    # entries reached through links of one tree; past it no link counts as read
-
-
-def tree_texts(root: Any) -> dict[str, str]:
-    """{path: text} of an exported tree (bytes that are not UTF-8 are replaced, in a name escaped as git's listing gives it). A symbolic link is what the running product finds there:
-    the text of the file it leads to, or every file below the folder it leads to, under the link's own path. A link that leads nowhere, out of
-    the tree or to nothing that can be read is not in the result (:func:`outside` names it)."""
-    root = Path(root)
-    base, out, linked, steps = root.resolve(), {}, {}, 0
-
-    def below(d: Path, at: str, seen: tuple[Path, ...], into: dict[str, str]) -> None:
-        nonlocal steps
-        for p in sorted(d.iterdir()):
-            name = f"{at}{p.name}"
-            steps += into is linked
-            if into is linked and steps > MAX_LINKED:                            # the tree's own files are always read
-                return
-            if p.is_symlink():
-                try:
-                    to = p.resolve(strict=True)
-                except (OSError, RuntimeError):                                  # it leads nowhere, or in a circle
-                    continue
-                if not to.is_relative_to(base):
-                    continue
-                if to.is_dir():
-                    if to not in seen:                                           # a folder within itself is read once
-                        below(to, name + "/", (*seen, to), linked)
-                elif to.is_file():
-                    linked[name] = to.read_text(encoding="utf-8", errors="replace")
-            elif p.is_dir():
-                below(p, name + "/", seen, into)
-            elif p.is_file():
-                into[name] = p.read_text(encoding="utf-8", errors="replace")
-    below(root, "", (), out)
-    return dict(sorted((git_text(os.fsencode(f)), t) for f, t in (out if steps > MAX_LINKED else {**linked, **out}).items()))
-
-
-def tree_entries(host: Any, tree: str) -> list[list[str]]:
-    """[mode, type, object, size, path] of every entry of a tree."""
-    return [[*r.split("\t", 1)[0].split(), r.split("\t", 1)[1]] for r in host._git("ls-tree", "-r", "-l", "-z", tree).stdout.split("\0") if r]
-
-
-def outside(host: Any, tree: str, files: Mapping[str, str]) -> list[str]:
-    """What the tree only points at, so that no count of it covers the product: submodules, symbolic links that lead to nothing in the tree
-    (``files`` holds what the others lead to, under the link's path) and Git LFS pointers."""
-    held = {p[:i] for p in files for i in (*(n for n, c in enumerate(p) if c == "/"), len(p))}
-    return [r[4] for r in tree_entries(host, tree) if r[1] == "commit" or r[0] == "120000" and r[4] not in held] + sorted(
-        p for p, t in files.items() if t.startswith("version https://git-lfs.github.com/spec/"))
-
-
-def commit_message(repo: Any, commit: str) -> str | None:
-    r = subprocess.run(["git", "-C", str(repo), "log", "-1", "--format=%B", commit], capture_output=True,
-                       text=True, encoding="utf-8", errors="backslashreplace",
-                       timeout=60)
-    return r.stdout if r.returncode == 0 else None
 
 
 def trajectory_evidence(events: Any, run_ids: Any) -> tuple[list[dict], list[dict]]:
@@ -136,7 +75,8 @@ class ConstraintControl:
         self.register = ConstraintRegister(cp.engine, roles=self._roles, current=self._version,
                                            task_state=self._task_state)
         self.held: Any = None                      # (project, what an evaluation states) -> its signed evidence is stored (asmh.sched.phase2)
-        self.signs: Any = None                     # project -> whether this plane signs evidence of its own
+        self.service: Any = None                   # project -> what has the verification controller's service sign an evaluation; None: this plane signs
+        self.refused: dict[str, str] = {}          # evaluation -> why the service did not sign it when it was last asked
 
     # ------------------------------------------------------------------------------------------- register ports
     def _roles(self, principal: str) -> set[str]:
@@ -160,7 +100,10 @@ class ConstraintControl:
         versions = thaw(p.data).get("versions") if p is not None else None
         if not versions:
             return None
-        c = versions[max(versions, key=int)]["constraint"]
+        return self._constraint_binds(versions[max(versions, key=int)]["constraint"])
+
+    @staticmethod
+    def _constraint_binds(c: Mapping[str, Any]) -> dict:
         return {"artifact_digests": [record_digest({"constraint": c})]}
 
     def check_binds(self, view: Any, rid: str) -> dict | None:
@@ -243,19 +186,15 @@ class ConstraintControl:
         with self.cp.store.read() as u:
             data = thaw(u.projections.get(f"record:{EVALUATION_RECORD}", self._evaluation_id(pid, task_id, tree, cons)).data)
         if self.held is None or not self.held(pid, **self._statement(data, cons)):
+            why = self.refused.get(self._evaluation_id(pid, task_id, tree, cons))
             return f"UNSIGNED: the evaluation of tree {tree} has no signed CONSTRAINTS evidence" + (
-                " yet" if self.signs is None or self.signs(pid) else ", and the verification controller's service signs only what it ran itself: this "
-                "version merges no task with an accepted constraint there")
+                " yet" if why is None else f": the verification controller's service does not sign it: {why}")
         return got
 
-    def _statement(self, data: Mapping[str, Any], cons: list[dict]) -> dict[str, Any]:
-        """What the signed evidence of a stored evaluation says: the same at every call, so a repeat signs nothing twice."""
+    @staticmethod
+    def _statement(data: Mapping[str, Any], cons: list[dict]) -> dict[str, Any]:
         rec = data["evaluation"]
-        undecided = any(r["verdict"] == "UNVERIFIABLE" for r in rec["results"]) and self._verdict(rec, cons) != "FAIL"
-        return {"scope": "CONSTRAINTS", "commit": rec["candidate"]["source_commit"], "tree": data["tree"],
-                "outcome": "PASS" if rec["strict_all_mandatory"] == "PASS" else "UNVERIFIABLE" if undecided else "FAIL",
-                "suite": {"suite_id": "asmh-constraints", "digest": rec["constraint_set_digest"]},
-                "details": json.dumps([{k: r[k] for k in ("constraint", "verdict", "evidence")} for r in rec["results"]], sort_keys=True)}
+        return constraint_statement(rec, cons, commit=rec["candidate"]["source_commit"], tree=data["tree"])
 
     def graph_of(self, task_id: str, tree: str) -> str | None:
         with self.cp.store.read() as u:
@@ -275,23 +214,7 @@ class ConstraintControl:
         if (d.get("project_id"), d.get("task"), d.get("tree")) != (pid, task_id, tree) \
                 or d.get("digest") != record_digest(ev) or d.get("set_digest") != self._set_digest(cons):
             return f"UNKNOWN: the stored evaluation of tree {tree} does not match what it names"
-        return self._verdict(ev, cons)
-
-    @staticmethod
-    def _verdict(ev: Mapping[str, Any], cons: list[dict]) -> str | None:
-        if ev.get("strict_all_mandatory") == "PASS":
-            return None
-        mandatory = {f"{c['id']}@{c['version']}" for c in cons if str(c.get("priority")).strip().upper() != "PREFERRED"}
-        bad = {v: [f"{r['constraint']['id']}@{r['constraint']['version']}" for r in ev.get("results") or []
-                   if r["verdict"] == v and f"{r['constraint']['id']}@{r['constraint']['version']}" in mandatory]
-               for v in ("FAIL", "UNVERIFIABLE")}
-        if not bad["FAIL"] and (gone := sorted({e for r in ev.get("results") or [] for e in r["evidence"] if r["verdict"] == "UNVERIFIABLE"
-                                                and e.startswith((NOT_READ, NOT_SHOWN)) and f"{r['constraint']['id']}@{r['constraint']['version']}" in mandatory})):
-            how = [text for start, text in ((NOT_READ, "put the content into the repository or remove the path"),
-                                            (NOT_SHOWN, "run a required command by itself, as a tool call of its own"))
-                   if any(e.startswith(start) for e in gone)]
-            return f"{UNREADABLE}: {gone[:10]}: {'; '.join(how)}"
-        return "FAIL" if bad["FAIL"] else f"UNVERIFIABLE: {bad['UNVERIFIABLE'] or ev.get('conflicts')}"
+        return constraint_verdict(ev, cons)
 
     def _manual(self, project_id: str, c: Mapping[str, Any], tree: str, mr: Any) -> dict | None:
         """A MANUAL / LLM_JUDGE constraint of this tree: the QA human's REVIEW, bound to this constraint version, tree and commit
@@ -314,26 +237,28 @@ class ConstraintControl:
             "verdict": "PASS" if state == "GRANTED" else "FAIL", "evidence": [f"REVIEW {state} of {rid}"]}, actor=who)
         return {"verdict": out["verdict"], "ref": f"check by {who['id']}"}
 
-    def evidence(self, project_id: str, mr: Any, host: Any, files: Mapping[str, str], on: str | None = None) -> CheckEvidence:
-        """`on`: another tree that holds the change (a release's): its files are read there; what the task itself changed, ran and wrote in
-        its commit stays what it was."""
-        tree, base = mr.integration.record["tree"], mr.integration.record["target_revision"]
+    def _facts(self, project_id: str, mr: Any) -> dict[str, Any]:
+        """Which runs' tool calls count, and up to where in the log, and what the tree was merged into: an evaluation keeps them, so that it can be
+        made again exactly (the verification controller's service signs only what it finds itself)."""
         with self.cp.store.read() as u:
             view = ReadView(u)
             runs = [r.entity_id for r in view.projections("execution_run") if r.data.get("task_id") == mr.task]
-            commands, network = trajectory_evidence(view.project_event_envelopes(0, project_id=project_id), runs)
-        deps = None
-        if "asmh.deps.json" in files:
-            try:
-                doc = json.loads(files["asmh.deps.json"])
-                deps = {str(e["name"]): str(e["version"]) for e in doc["dependencies"]}
-            except (ValueError, KeyError, TypeError):
-                deps = None                                                     # unreadable: not collected
-        return CheckEvidence(changed=diff_evidence(str(host.repo), base, tree), files=files, commands=commands,
-                             network=network, commit_message=commit_message(host.repo, mr.requested_commit), unread=outside(host, on or tree, files),
-                             dependencies=deps, source={"DIFF": f"{base}..{tree}", "SOURCE": on or tree,
-                                                        "TRAJECTORY": f"runs {runs}", "COMMIT_MESSAGE": mr.requested_commit,
-                                                        **({"dependencies": "asmh.deps.json"} if deps is not None else {})})
+            last = max((thaw(getattr(e, "envelope", e))["seq"] for e in view.project_event_envelopes(0, project_id=project_id)), default=0)
+        return {"runs": runs, "until": last, "target": mr.integration.record["target_revision"]}
+
+    def _calls(self, project_id: str, facts: Mapping[str, Any]) -> tuple[list[dict], list[dict]]:
+        with self.cp.store.read() as u:
+            commands, network = trajectory_evidence(ReadView(u).project_event_envelopes(0, project_id=project_id), facts["runs"])
+        return tuple([c for c in calls if c["seq"] <= facts["until"]] for calls in (commands, network))
+
+    def evidence(self, project_id: str, mr: Any, host: Any, files: Mapping[str, str], facts: Mapping[str, Any] | None = None,
+                 on: str | None = None) -> CheckEvidence:
+        """`on`: another tree that holds the change (a release's): its files are read there; what the task itself changed, ran and wrote in
+        its commit stays what it was."""
+        facts = facts or self._facts(project_id, mr)
+        commands, network = self._calls(project_id, facts)
+        return checked_evidence(host.repo, target=facts["target"], tree=mr.integration.record["tree"], commit=mr.requested_commit, files=files,
+                                commands=commands, network=network, runs=facts["runs"], on=on)
 
     def check(self, project_id: str, mr: Any, host: Any, files: Mapping[str, str], publish: Any = None,
               tree: str | None = None) -> dict | None:
@@ -349,12 +274,13 @@ class ConstraintControl:
         if self.graph_of(mr.task, tree) in (None, "FAIL"):
             with self.cp.store.read() as u:
                 stored = thaw(u.projections.get(f"record:{EVALUATION_RECORD}", rid).data)
-            self._complete(stored, cons, publish)
+            self._complete(stored, cons, publish, mr, host)
             return None
         recorded = {f"{c['id']}@{c['version']}": r for c in cons
                     if not c.get("relation") and c["check_kind"] in ("MANUAL", "LLM_JUDGE")
                     and (r := self._manual(project_id, c, tree, mr)) is not None}
-        ev = self.evidence(project_id, mr, host, files, tree)
+        facts = self._facts(project_id, mr)
+        ev = self.evidence(project_id, mr, host, files, facts, on=tree)
         with self.cp.store.read() as u:
             prior = u.projections.get(f"record:{EVALUATION_RECORD}", rid)
             run = u.projections.get("task", mr.task).data.get("current_run_id")
@@ -364,17 +290,17 @@ class ConstraintControl:
         rows = [{k: r[k] for k in ("constraint", "verdict", "evidence")} for r in rec["results"]]
         if prior is not None and [{k: r[k] for k in ("constraint", "verdict", "evidence")}
                                   for r in thaw(prior.data)["evaluation"]["results"]] == rows:
-            self._complete(thaw(prior.data), cons, publish)
+            self._complete(thaw(prior.data), cons, publish, mr, host)
             return {"action": "CONSTRAINTS", "merge_request": mr.id, "result": rec["strict_all_mandatory"], "unchanged": True}
         data = {"project_id": project_id, "task": mr.task, "tree": tree, "merge_request": mr.id,
-                "set_digest": self._set_digest(cons), "evaluation": rec, "digest": record_digest(rec)}
+                "set_digest": self._set_digest(cons), "evaluation": rec, "digest": record_digest(rec), "facts": facts}
         self.cp.engine.put_record(EVALUATION_RECORD, rid, data, project_id=project_id, actor=VERIFIER,
                                   idempotency_key=f"constraints:{rid}:{rec['version']}",
                                   expected_version=prior.version if prior else 0)
-        self._complete(data, cons, publish)
+        self._complete(data, cons, publish, mr, host)
         return {"action": "CONSTRAINTS", "merge_request": mr.id, "result": rec["strict_all_mandatory"]}
 
-    def _complete(self, data: Mapping[str, Any], cons: list[dict], publish: Any) -> None:
+    def _complete(self, data: Mapping[str, Any], cons: list[dict], publish: Any, mr: Any, host: Any) -> None:
         project_id, tree = data["project_id"], data["tree"]
         for r in data["evaluation"]["results"]:
             key = f"{r['constraint']['id']}@{r['constraint']['version']}"
@@ -382,8 +308,46 @@ class ConstraintControl:
             if not c.get("relation") and c["check_kind"] == "RULE" and r["verdict"] in ("PASS", "FAIL") \
                     and self.register.check_for(project_id, key, tree) is None:
                 self.register.record_check(project_id, key, tree, r, actor=VERIFIER)
-        if publish is not None:
-            publish(project_id, **self._statement(data, cons))
+        if publish is None:
+            return
+        said, sign = self._statement(data, cons), self.service and self.service(project_id)
+        if sign is None or said["outcome"] == "UNVERIFIABLE":
+            publish(project_id, **said)                                          # an undecided one is asked about again; nobody signs it but this plane
+        elif not self.held(project_id, **said):
+            self._ask_service(data, cons, said, mr, host, sign)
+
+    def _ask_service(self, data: Mapping[str, Any], cons: list[dict], said: Mapping[str, Any], mr: Any, host: Any, sign: Any) -> None:
+        """The service evaluates again, from the owner's and the QA person's own signatures and its own copy of the commits, and signs what it finds."""
+        project_id, tree, facts = data["project_id"], data["tree"], data.get("facts") or self._facts(data["project_id"], mr)
+        rid = self._evaluation_id(project_id, mr.task, tree, cons)
+        try:
+            with self.cp.store.read() as u:
+                kept = signed_approvals(ReadView(u), project_id)
+            accepted = [self._signature(kept, SUBJECT, c["id"], self._constraint_binds(c), f"the owner's acceptance of constraint {c['id']}@{c['version']}")
+                        for c in (r["constraint"] for r in self.register.accepted(project_id))]
+            checks = []
+            for c in cons:
+                key = f"{c['id']}@{c['version']}"
+                if not c.get("relation") and c["check_kind"] in ("MANUAL", "LLM_JUDGE") and self.register.check_for(project_id, key, tree) is not None:
+                    want = derived("art", CHECK_REQUEST, project_id, key, tree)
+                    with self.cp.store.read() as u:
+                        binds = self.check_binds(ReadView(u), want)
+                    checks.append(self._signature(kept, CHECK_SUBJECT, want, binds, f"the check of constraint {key}"))
+            commands, network = self._calls(project_id, facts)
+            sign(repo=host.repo, commit=said["commit"], target=facts["target"], tree=tree, task=mr.task, accepted=accepted, checks=checks,
+                 evaluated=[f"{c['id']}@{c['version']}" for c in cons], calls={"runs": facts["runs"], "commands": commands, "network": network},
+                 said={k: said[k] for k in ("outcome", "suite", "details")})
+            self.refused.pop(rid, None)
+        except (PolicyDenied, ValidationError) as e:
+            self.refused[rid] = e.detail[:1500]
+
+    @staticmethod
+    def _signature(kept: list[dict], kind: str, sid: str, binds: Mapping[str, Any] | None, what: str) -> dict[str, Any]:
+        found = next((k for k in kept if k["packet"]["approval"]["subject"] == {"type": kind, "id": sid} and binds is not None
+                      and k["packet"]["approval"]["binds"] == binds), None)
+        if found is None:
+            raise PolicyDenied(f"OWNER: {what} was given without a signature (tools/reviewer_cli.py approval-review), and only a signed one counts there")
+        return {"packet": found["packet"], "signed": found["signed"]}
 
 
 def merge_port(control: ConstraintControl, prohibition: Any) -> Any:

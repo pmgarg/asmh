@@ -954,7 +954,9 @@ def _pi_carry(p, agents) -> dict:
 
 
 def _drive(producer, verifier, policy_trust, signed_base, tmp_path, monkeypatch, pi_image, acceptance=None,
-           program="tests/dev/kvm_real_model_trial.py"):  # noqa: F811
+           program="tests/dev/kvm_real_model_trial.py", plane_kw=None):  # noqa: F811
+    """`plane_kw`: what a driver of a later phase composes its plane with (F.trial's own parameter), e.g. {"deployed_phase": 5, "enabled_phase": 5};
+    None: today's run."""
     # checkpoint 22 FEVALS-05 (owner 2026-12-18): a first generation AND every continuation (<base>-resume-<N>) of the
     # paid trial runs only after a fresh passing $0 replay of the current checks of this commit in this dispatch
     # (tools/replay_checks.py records it; asmh.evals.replay_gate), before the trial is opened or anything is spent
@@ -994,7 +996,7 @@ def _drive(producer, verifier, policy_trust, signed_base, tmp_path, monkeypatch,
                                            protocol=protocol)
 
     def plane(allowance: float, trial_budget: float, gateways: list) -> dict:
-        return {"pi": True, "microvm": {"artefacts": artefacts, "rootfs": rootfs},
+        return {"pi": True, "microvm": {"artefacts": artefacts, "rootfs": rootfs}, **({"plane_kw": dict(plane_kw)} if plane_kw else {}),
                 "real_model": _real_model(allowance, ledger_run, key_file, gateways, limits_budget=trial_budget, protocol=protocol)}
     report = drive_trial(ledger_run=ledger_run, budget=budget, state=run_state(ledger_run),
                          report_path=Path(os.environ.get("ASMH_KVM_REPORT", tmp_path / "real-model-trial.json")),

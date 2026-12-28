@@ -19,8 +19,14 @@ WRONG = ["AGPL-3.0-only", "agpl-3.0-only", "AGPL-3.0", "AGPL-3.0+", "AGPLv3", "A
          "GNU Affero General Public License v3.0 or any later version", "GNU Affero General Public License v3 or later (AGPLv3+)", AGPL, AGPL + " or later (AGPLv3+)",
          "MIT and AGPL-3.0", "MIT AND AGPL-3.0", "AGPL-3.0-only WITH Some-Own-exception", "AGPL-3.0 OR SSPL-1.0", "AGPLv3 or SSPL", "AGPL-1.0-only", "LicenseRef-AGPL-ours",
          "https://www.gnu.org/licenses/agpl-3.0.html", "SSPL", "sspl-1.0", "Server Side Public License v1", "BUSL-1.1", "busl-1.1", "BSL 1.1",
-         "Business Source License 1.1", "Commons Clause", "Apache-2.0 with Commons Clause", "commons-clause"]
-QUESTION = ["", "UNKNOWN LICENCE", "see LICENSE", "MIT or AGPL-3.0", "AGPLv3 / commercial", "AGPL-3.0 or a commercial licence", "GPL-3.0", "GPLv3", "GNU GPL v3 or later", "LGPL-3.0+",
+         "Business Source License 1.1", "Commons Clause", "Apache-2.0 with Commons Clause", "commons-clause",
+         # CR-0079 clause 4 (DEC28): another word beside it is no permitted alternative, so nobody can approve it
+         "AGPLv3 / commercial", "AGPL-3.0 or a commercial licence", "AGPLv3 or see LICENSE", "AGPL-3.0 or LicenseRef-ours", "LicenseRef-ours OR AGPL-3.0-only", "GPLv3 or AGPLv3",
+         "AGPLv3 or something like MIT", "MIT, AGPLv3", "MIT; AGPLv3", "MIT (AGPLv3)", "AGPLv3 and also (MIT or Apache-2.0)", "AGPLv3 for servers, MIT or Apache-2.0 for clients",
+         "portions under AGPLv3; MIT / Apache-2.0", "not MIT or AGPLv3", "MIT for examples or AGPLv3", "AGPLv3 plus MIT / Apache-2.0", "AGPLv3 parts / MIT", "MIT/AGPLv3 (both apply)",
+         "MIT or AGPLv3, both apply", "MITX or AGPLv3", "BSD or AGPLv3", "https://example.org/mit/agpl"]
+QUESTION = ["", "UNKNOWN LICENCE", "see LICENSE", "MIT or AGPL-3.0", "MIT or AGPLv3", "AGPLv3 / MIT", "MIT License or GNU AGPLv3 or later", "Apache-2.0 | SSPL", "GNU Affero General Public License v3 or MIT License",
+            "AGPLv3 or MIT or commercial", "GPL-3.0", "GPLv3", "GNU GPL v3 or later", "LGPL-3.0+",
             "BSL-1.0", "Boost Software License 1.0", "MIT License", "mit", "License :: OSI Approved :: MIT License", "LicenseRef-ours", "GPL-3.0-only", "Business licence"]
 PERMITTED = ["MIT", "Apache-2.0", "BSD-3-Clause", "MIT OR AGPL-3.0", "AGPL-3.0-only OR MIT", "(MIT AND BSD-3-Clause) OR SSPL"]
 
@@ -41,7 +47,7 @@ def test_only_the_profile_decides_what_is_prohibited():
 
 @pytest.mark.parametrize("info, outcome", [
     ({"license": AGPL_TEXT}, "PROHIBITED"), ({"license": GPL_TEXT}, "UNKNOWN"), ({"license": "MIT\n\nPermission is hereby granted"}, "UNKNOWN"),
-    ({"classifiers": ["Programming Language :: Python", "License :: OSI Approved", AGPL]}, "PROHIBITED"), ({"classifiers": [AGPL, "License :: OSI Approved :: MIT License"]}, "UNKNOWN"),
+    ({"classifiers": ["Programming Language :: Python", "License :: OSI Approved", AGPL]}, "PROHIBITED"), ({"classifiers": [AGPL, "License :: OSI Approved :: MIT License"]}, "PROHIBITED"), ({"license": "MIT or AGPLv3", "classifiers": [AGPL]}, "UNKNOWN"),
     ({"license": "see LICENSE", "classifiers": [AGPL]}, "PROHIBITED"), ({"license": "MIT", "classifiers": [AGPL]}, "PROHIBITED"),
     ({"license": "MIT", "classifiers": ["License :: OSI Approved :: MIT License"]}, "PERMITTED"), ({"license": "MIT", "classifiers": None}, "PERMITTED"),
     ({"license_expression": "MIT", "license": AGPL_TEXT, "classifiers": [AGPL]}, "PERMITTED"), ({"license_expression": "AGPL-3.0 " * 40}, "PROHIBITED"),

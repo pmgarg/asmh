@@ -200,9 +200,7 @@ def _trial(store, evidence, registry, world, tmp_path, monkeypatch, owner, round
     monkeypatch.setattr(IF, "TRIAL_PRODUCT", {**T.PRODUCT, "native": NATIVE})
     out = IF.trial(store, evidence=evidence, rounds=rounds, work=tmp_path / "w", merges=True, policy_registry=registry,
                    script=T._script(IMPLEMENTATION=T._builder(lambda p, t: FILES)),
-                   extra_workers=lambda p: {"owner": lambda pid: owner(p, planes[0].dependencies),
-                                             # the harness lists its own workers; this one is the production plane's
-                                             "dependencies": lambda pid: [a["action"] for a in planes[0].workers()["dependencies"](pid)]})
+                   extra_workers=lambda p: {"owner": lambda pid: owner(p, planes[0].dependencies)})
     return *out, planes[0]
 
 

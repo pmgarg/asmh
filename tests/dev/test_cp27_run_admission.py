@@ -38,6 +38,7 @@ import pytest
 from asmh.core.api import (Conflict, PolicyDenied, SqliteStateStore, ValidationError, new_id, record_digest, thaw)
 from asmh.core.eventlog import event_hash
 from asmh.policy.api import PLATFORM_DENIAL_LIMIT, platform_cause
+from tests.dev.policy_fixtures import signed_answer
 from tests.dev.k1_support import BUNDLE_DIGEST, POLICY_BUNDLE
 from tests.dev.test_cp26_pol08_suspension import (ALLOWED, DENIED, WORK, ask, backup, denials, settle,
                                                   suspensions)
@@ -652,7 +653,8 @@ def test_cp27_fr_pol_05_a_granted_ask_is_not_suspended(tmp_path, ask_registry):
     with w.p.store.read() as u:
         (apr,) = [a for a in u.projections.list("approval") if a.data.get("kind") == "ASK"]
     rec = w.p.cp.approvals.record(apr.entity_id)
-    w.p.cp.approvals.grant(apr.entity_id, {"id": "sam-sec", "kind": "human"}, rec["binds_digest"])
+    w.p.cp.approvals.grant(apr.entity_id, {"id": "sam-sec", "kind": "human"}, rec["binds_digest"],
+                               decision=signed_answer(apr.entity_id, "sam-sec"))
     r = answered(w, SHELL)
     assert r.body["decision"] == "ALLOW", r.body
     _wait(w, 3700)

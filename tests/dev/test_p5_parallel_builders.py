@@ -80,7 +80,8 @@ def put(p, task, state, **data):
 
 
 # ------------------------------------------------------------------------------------------------ the honest case and the old rule
-def test_two_builders_that_are_apart_work_at_the_same_time():                          # AT-FR-TG-04, AT-FR-TG-09 (honest case)
+def test_two_builders_that_are_apart_work_at_the_same_time():
+    """AT-FR-TG-04, AT-FR-TG-09 (honest case)."""
     p = world()
     a, b = build(p, p.c[1]), build(p, p.c[2])
     p.tick()
@@ -109,7 +110,8 @@ SHARED = {"worktree": "projects/x", "network": "none", "database": "db-1"}
     (lambda v, t: {**SHARED, "worktree": t.entity_id}, "share the database"),
     (container_isolation(NS(adapter=NS(network="bridge"))), "its ports are not its own"),
     (container_isolation(NS()), "no isolated worktree")])
-def test_a_second_builder_is_refused_without_isolation(isolation, says):                              # AT-FR-TG-04
+def test_a_second_builder_is_refused_without_isolation(isolation, says):
+    """AT-FR-TG-04."""
     p = world(isolation=isolation)
     a, b = build(p, p.c[1]), build(p, p.c[2])
     p.tick()
@@ -117,7 +119,8 @@ def test_a_second_builder_is_refused_without_isolation(isolation, says):        
     assert says in why(p, ({a, b} - {only}).pop(), only)
 
 
-def test_the_first_build_task_works_alone_until_it_is_merged():                                      # AT-FR-TG-04, CR-0019
+def test_the_first_build_task_works_alone_until_it_is_merged():
+    """AT-FR-TG-04, CR-0019."""
     p = world(merged=False)
     a, b = build(p, p.c[1]), build(p, p.c[2])
     p.tick()
@@ -131,7 +134,8 @@ def test_the_first_build_task_works_alone_until_it_is_merged():                 
     assert at_work(p, a, b) == sorted([a, b])
 
 
-def test_a_second_builder_is_refused_without_a_stable_contract():                                    # AT-FR-TG-04
+def test_a_second_builder_is_refused_without_a_stable_contract():
+    """AT-FR-TG-04."""
     p = world()
     a, b = build(p, p.c[1]), build(p, p.c[2])
     assert why(p, b, a) == ""
@@ -141,20 +145,23 @@ def test_a_second_builder_is_refused_without_a_stable_contract():               
     assert "cannot be trusted" in why(p, b, a)                          # the same words, written by somebody else
 
 
-def test_a_design_that_is_being_changed_is_no_stable_contract():                                     # AT-FR-TG-04
+def test_a_design_that_is_being_changed_is_no_stable_contract():
+    """AT-FR-TG-04."""
     p = world()
     a, b = build(p, p.c[1]), build(p, p.c[2])
     commit(p, submission(p, [page([p.c[0]]), adder([p.c[1]], op="POST /costs"), report([p.c[2]])], domain="GENERIC"))
     assert why(p, b, a) != ""
 
 
-def test_a_task_whose_callee_is_not_built_yet_works_alone():                                         # AT-FR-TG-04
+def test_a_task_whose_callee_is_not_built_yet_works_alone():
+    """AT-FR-TG-04."""
     p = world()
     a, c = build(p, p.c[0]), build(p, p.c[2])                           # the page needs what adding an expense produces
     assert f"{a} needs interfaces ['IF-ADD'], which are not implemented" in why(p, a, c)
 
 
-def test_a_task_without_its_own_tests_works_alone(monkeypatch):                                       # AT-FR-TG-04
+def test_a_task_without_its_own_tests_works_alone(monkeypatch):
+    """AT-FR-TG-04."""
     p = world()
     a, b = build(p, p.c[1]), build(p, p.c[2])
     from asmh.sched.parallel import workers
@@ -179,7 +186,8 @@ def located(iid, location):
     (located("IF-REPORT", "../src/report"), "names no file for ['IF-REPORT']"),
     (located("IF-REPORT", "api:/report"), "names no file for ['IF-REPORT']"),
     (located("IF-REPORT", "?:0"), "names no file for ['IF-REPORT']")])
-def test_overlapping_tasks_are_never_at_work_together(change, says):                                  # AT-FR-TG-09
+def test_overlapping_tasks_are_never_at_work_together(change, says):
+    """AT-FR-TG-09."""
     p = world(change=change)
     a, b = build(p, p.c[1]), build(p, p.c[2])
     p.tick()
@@ -187,7 +195,8 @@ def test_overlapping_tasks_are_never_at_work_together(change, says):            
     assert says in why(p, ({a, b} - {only}).pop(), only)
 
 
-def test_the_producer_and_the_consumer_of_an_event_are_not_at_work_together():                        # AT-FR-TG-09
+def test_the_producer_and_the_consumer_of_an_event_are_not_at_work_together():
+    """AT-FR-TG-09."""
     p = world()
     a, b = build(p, p.c[0]), build(p, p.c[1])
     p.tick()
@@ -198,7 +207,8 @@ def test_the_producer_and_the_consumer_of_an_event_are_not_at_work_together():  
 @pytest.mark.parametrize("state, status, held", [("VERIFYING", None, True), ("SUCCEEDED", "AWAITING_VERIFICATION", True),
                                                  ("SUCCEEDED", "AUTHORISED", True), ("SUCCEEDED", "MERGED", False),
                                                  ("SUCCEEDED", "REFUSED", False), ("FAILED_RETRYABLE", None, False)])
-def test_work_that_is_not_in_the_product_yet_holds_only_what_it_collides_with(state, status, held):   # AT-FR-TG-09
+def test_work_that_is_not_in_the_product_yet_holds_only_what_it_collides_with(state, status, held):
+    """AT-FR-TG-09."""
     p = world()
     a, near, far = build(p, p.c[1]), build(p, p.c[1]), build(p, p.c[2])
     put(p, a, state)
@@ -208,7 +218,8 @@ def test_work_that_is_not_in_the_product_yet_holds_only_what_it_collides_with(st
     assert bool(why(p, near)) is held and why(p, far) == ""
 
 
-def test_no_more_builders_than_allowed_are_at_work():                                                 # AT-FR-TG-04 (LLD C03.7 cap)
+def test_no_more_builders_than_allowed_are_at_work():
+    """AT-FR-TG-04 (LLD C03.7 cap)."""
     p = world()
     a, b, c = build(p, p.c[1]), build(p, p.c[2]), build(p, p.c[2])
     assert "2 of at most 2 builders" in why(p, c, a, b)
@@ -230,7 +241,8 @@ def T(*crit, **kw):
     return {"acceptance_criteria_refs": [f"C{c}" for c in crit], **kw}
 
 
-def test_a_dependency_cycle_is_one_unit_even_when_its_ends_do_not_touch():                            # AT-FR-TG-09
+def test_a_dependency_cycle_is_one_unit_even_when_its_ends_do_not_touch():
+    """AT-FR-TG-09."""
     ring = comp(edges=[(0, 1), (1, 2), (2, 3)], flows=[(0, 3)])                    # 3 consumes what 0 produces: 0>1>2>3>0
     assert PI.cycles(PI.interface_graph(ring))["IF-0"] == {"IF-0", "IF-1", "IF-2", "IF-3"}
     assert any("dependency cycle" in x for x in PI.conflicts(ring, T(0), T(2)))
@@ -239,7 +251,8 @@ def test_a_dependency_cycle_is_one_unit_even_when_its_ends_do_not_touch():      
     assert PI.conflicts(comp(edges=[(0, 4), (1, 4)]), T(0), T(1)) == []             # a callee both only read is no conflict
 
 
-def test_migrations_and_startup_settings_are_shared_resources():                                      # AT-FR-TG-09
+def test_migrations_and_startup_settings_are_shared_resources():
+    """AT-FR-TG-09."""
     assert "stored data" in PI.conflicts(comp(kinds={0: "DATA_ENTITY", 1: "DATA_ENTITY"}), T(0), T(1))[0]
     assert PI.conflicts(comp(kinds={0: "DATA_ENTITY"}), T(0), T(1)) == []
     port = [{"name": "PORT", "criteria": ["C0", "C1"]}]
@@ -250,7 +263,8 @@ def test_a_task_the_design_does_not_know_is_apart_from_nothing():
     assert PI.conflicts(comp(), T(0), T(9)) and PI.conflicts(comp(), T(0), T(1, interface_refs=["IF-GONE"]))
 
 
-def test_the_plan_takes_the_critical_path_first_and_no_conflict():                                    # AT-FR-TG-09
+def test_the_plan_takes_the_critical_path_first_and_no_conflict():
+    """AT-FR-TG-09."""
     tasks = {"a": T(0), "b": T(0), "c": T(1), "d": T(2)}
     assert plan_parallel(tasks, comp(), critical={"b": 3, "d": 2}) == ["b", "d"]
     assert plan_parallel(tasks, comp(), critical={"b": 3, "a": 2}, max_workers=3) == ["b", "c", "d"]

@@ -25,6 +25,7 @@ import time
 from typing import Any
 
 from asmh.core.api import new_id, record_digest, thaw
+from tests.dev.policy_fixtures import signed_answer
 from tests.dev.test_cp26_pol08_suspension import ALLOWED, DENIED, settle
 from tests.dev.test_cp27_run_admission import Run, _endpoints, _plane, ask_registry  # noqa: F401
 from tests.dev.test_cp28_cr0033_platform_denials import SHELL, platform_deny
@@ -181,7 +182,7 @@ def test_cp29_ask_closed_by_a_denied_approval_as_the_third_denial_is_answered_ex
     assert_answer_is_the_log(w.p, a, w.run, "k-ask-request-0001")
     with w.p.store.read() as u:
         (apr,) = [x for x in u.projections.list("approval") if x.data.get("kind") == "ASK"]
-    w.p.cp.approvals.deny(apr.entity_id, {"id": "sam-sec", "kind": "human"})
+    w.p.cp.approvals.deny(apr.entity_id, {"id": "sam-sec", "kind": "human"}, decision=signed_answer(apr.entity_id, "sam-sec", "DENY"))
     with w.p.cp.mutations:
         r = send(w.p, w.b2, w.run, w.bearer, SHELL, "k-closed-request-0001")
         assert r.body["decision"] == "DENY" and "ask_approval_denied_or_expired" in r.body["reasons"], r.body
@@ -216,7 +217,8 @@ def test_cp29_a_granted_ask_allow_is_answered_exactly_as_logged(tmp_path, ask_re
     with w.p.store.read() as u:
         (apr,) = [x for x in u.projections.list("approval") if x.data.get("kind") == "ASK"]
     rec = w.p.cp.approvals.record(apr.entity_id)
-    w.p.cp.approvals.grant(apr.entity_id, {"id": "sam-sec", "kind": "human"}, rec["binds_digest"])
+    w.p.cp.approvals.grant(apr.entity_id, {"id": "sam-sec", "kind": "human"}, rec["binds_digest"],
+                               decision=signed_answer(apr.entity_id, "sam-sec"))
     r = send(w.p, w.b2, w.run, w.bearer, SHELL, "k-granted-request-0001")
     assert r.body["decision"] == "ALLOW" and "ask_approval_granted" in r.body["reasons"], r.body
     assert_answer_is_the_log(w.p, r, w.run, "k-granted-request-0001")  # CP27-03: POSITIVE granted-ask-allow-response-equals-log

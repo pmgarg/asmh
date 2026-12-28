@@ -43,7 +43,7 @@ from asmh.verify.mutation import MAX_MUTANTS, Mutant, MutationResult, generate_m
 from asmh.verify.validation import (SEEDING_METHODS, SuiteCandidate, VerifierValidation, derive_verifier_validation,
                                     tally)
 
-from asmh.verify import cxx_profile, isolation, test_plan, threat_model
+from asmh.verify import cxx_profile, gate_checks, isolation, test_plan, threat_model, trace_facts
 from asmh.verify.rubrics import (EvidenceFact, HeldEvidence, JudgeJob, RubricScorer, ScoreRecord, rubric_digest,
                                  rubric_problems)
 
@@ -70,12 +70,12 @@ __all__ = ["ObligationDerivation", "VerificationOutcome", "build_obligation_set"
            "judge_identity", "policy_threshold", "registers", "policy", "MAX_MUTANTS", "Mutant", "MutationResult",
            "generate_mutants", "mutation_outcome", "SEEDING_METHODS", "SuiteCandidate", "VerifierValidation",
            "derive_verifier_validation", "tally", "isolation", "EvidenceFact", "HeldEvidence", "JudgeJob", "RubricScorer",
-           "ScoreRecord", "rubric_digest", "rubric_problems", "threat_model", "test_plan", "cxx_profile"]
+           "ScoreRecord", "rubric_digest", "rubric_problems", "threat_model", "test_plan", "cxx_profile", "gate_checks", "trace_facts"]
 
-from asmh.verify.signed_evidence import (EvidencePublisher, StoreHeldEvidence,  # noqa: E402
+from asmh.verify.signed_evidence import (EvidencePublisher, StoreHeldEvidence, tree_subject,  # noqa: E402
                                          criterion_requirement)
 
-__all__ += ["EvidencePublisher", "StoreHeldEvidence", "criterion_requirement"]
+__all__ += ["EvidencePublisher", "StoreHeldEvidence", "criterion_requirement", "tree_subject"]
 
 from asmh.verify.flow import ENQUEUE_EFFECT, REVIEW_FAMILIES, ReviewJobService, VerificationController  # noqa: E402
 from asmh.verify.service import VerificationStopped, drop_protected_copies  # noqa: E402,F401
@@ -139,11 +139,11 @@ from asmh.verify.test_jobs import _compilation as design_compilation  # noqa: E4
 __all__ += ["MONITOR_AUDIT", "design_compilation", "monitor_open"]
 # signed human QA pre-attestation (checkpoint 12 review D1-D4; batch 28)
 from asmh.verify.qa_signers import (PROJECT_FORMAT, VERDICT_FORMAT, QaSignerRegister, attestation_body,  # noqa: E402
-                                    parse_public_key, persons_problem, project_attestation_body, register_entry, replacement_approval_body,
+                                    parse_public_key, person_of, persons_problem, project_attestation_body, register_entry, replacement_approval_body,
                                     sign_attestation, template_digest, template_digests,
                                     verdict_body, verify_attestation)
 
-__all__ += ["PROJECT_FORMAT", "VERDICT_FORMAT", "QaSignerRegister", "attestation_body", "parse_public_key", "persons_problem",
+__all__ += ["PROJECT_FORMAT", "VERDICT_FORMAT", "QaSignerRegister", "attestation_body", "parse_public_key", "person_of", "persons_problem",
             "project_attestation_body", "register_entry", "replacement_approval_body", "template_digest", "sign_attestation", "template_digests", "verdict_body", "verify_attestation"]
 # owner point 8: QA use of the active manifest; CR-0091: a replacement waits for an independent person
 from asmh.verify.manifest import (REPLACEMENT_REQUEST_FORMAT, ReplacementApprovalNeeded, manifest_attestation, withheld,  # noqa: E402
@@ -279,12 +279,12 @@ __all__ += ["CLAIM_CHECK_ORDER", "ClaimCheckJobService"]
 # phase 2 product validation (S2.8.1, S2.8.3, S2.7.4), composed by asmh.sched.phase2_product
 from asmh.verify.phase2_product import PHASE as PHASE2_PRODUCT, Phase2Product, native_adapter  # noqa: E402
 from asmh.verify.product_validation import SESSION_RECORD, TICKET_RECORD  # noqa: E402
-from asmh.verify.regression_scenarios import (REVIEW_ROLES, SCENARIO_RECORD, RegressionSuite, committed_writes, route_work_item,  # noqa: E402
-                                               scenario_reviews)
+from asmh.verify.regression_scenarios import (DECIDABLE_FINDINGS, MAX_OBSERVATIONS, NOT_A_DEFECT, REVIEW_ROLES, SCENARIO_RECORD, RegressionSuite,  # noqa: E402
+                                               committed_writes, observations, route_work_item, scenario_reviews, seen)
 from asmh.verify.service import CONTROLLER as VERIFICATION_CONTROLLER  # noqa: E402
 from asmh.verify.test_jobs import request_test_review  # noqa: E402
 
-__all__ += ["scenario_reviews", "test_signature_of", "PHASE2_PRODUCT", "Phase2Product", "native_adapter", "SESSION_RECORD", "TICKET_RECORD", "SCENARIO_RECORD",
+__all__ += ["scenario_reviews", "test_signature_of", "DECIDABLE_FINDINGS", "MAX_OBSERVATIONS", "observations", "seen", "NOT_A_DEFECT", "PHASE2_PRODUCT", "Phase2Product", "native_adapter", "SESSION_RECORD", "TICKET_RECORD", "SCENARIO_RECORD",
             "REVIEW_ROLES", "RegressionSuite", "committed_writes", "route_work_item", "VERIFICATION_CONTROLLER", "request_test_review"]
 
 # phase 2 (S2.7.4, K06): the ABI_API analyzer and its seeded qualification, composed by asmh.sched.phase2_compat

@@ -29,6 +29,7 @@ from typing import Any, Callable, Iterable, Mapping
 from asmh.arch.api import current_design_record
 from asmh.core.api import RUNTIME_PHASE, PolicyDenied, ReadView, Unavailable, new_id, thaw
 from asmh.verify import obligations as OBL
+from asmh.verify.allowed_skips import mandatory_requirements
 from asmh.verify.behaviour import expectations, with_machine
 from asmh.verify.capabilities import unrouted_obligations
 from asmh.verify.native_verify import native_plan
@@ -308,6 +309,7 @@ def build_jobs(engine: Any, *, repo_of: Callable[[Mapping], Any], product_of: Ca
             open_reviews = awaited_reviews_open(view, d)
             security = security_trigger(view, d["project_id"], d.get("acceptance_criteria_refs"), comp,
                                         [str(r.get("id") if isinstance(r, Mapping) else r) for r in d.get("interface_refs") or ()])
+            mandatory = mandatory_requirements(view, d["project_id"])
             # CP22-05: every expected obligation still has a route under the CURRENT approved criteria (the same
             # texts P07, submit and the TEST_REVIEW analysis route with)
             if comp is not None and expected:
@@ -384,7 +386,7 @@ def build_jobs(engine: Any, *, repo_of: Callable[[Mapping], Any], product_of: Ca
             configuration=tuple(dict(c) for c in comp.get("configuration") or ()),      # CR-0020 declared settings
             service_port_setting=product.get("port_setting"),                        # run 38 (trusted product config)
             obligation_criteria=tuple((o, tuple(cs)) for o, cs in sorted(ob_crit.items())),
-            native=native_plan(product, phase),                                      # S2.7.4 (None: a Python product)
+            native=native_plan(product, phase, mandatory),                           # S2.7.4 (None: a Python product)
             obligations=tuple(sorted(mine | regression)),
             security_relevant=security[0], security_reason=security[1],             # level 3 (VER-06)
             project_id=pid,                                                         # level 4 review binding

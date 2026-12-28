@@ -17,7 +17,7 @@ from asmh.policy.shell_text import parse as parse_shell  # noqa: F401
 from asmh.policy.pdp import OpaServer, PdpError  # noqa: F401
 from asmh.policy.pep import (ASK_SUBJECT, DEFAULT_REJECTION_LIMIT, ApprovalRequired, Deferred,  # noqa: F401
                              PolicyEnforcementPoint, RejectionLimitReached, ask_binds, policy_scope_binds)
-from asmh.policy.approvals import (APPROVER_ROLES, WAIVER_AUTHORITIES, ApprovalGuards, ApprovalService,  # noqa: F401
+from asmh.policy.approvals import (APPROVER_ROLES, SIGNED_ONLY, WAIVER_AUTHORITIES, ApprovalGuards, ApprovalService,  # noqa: F401
                                    Directory, binds_digest, canonical_binds, dispatch_by_machine, find_grant,
                                    escalation_in_transaction, gate_items, k5_view, make_effects, non_waivable,
                                    operator_overlay as approval_operator_overlay)
@@ -35,7 +35,7 @@ __all__ = ["REQUIRED_PACKAGES", "BundleRefused", "EngineBundleHighWater", "Loade
            "check_bundle_signature", "PolicyEngine", "PLATFORM_DENIAL_LIMIT", "platform_cause", "redact", "worst_of", "deny_floor", "parse_shell", "Confinement",
            "OpaServer", "PdpError", "ApprovalRequired", "Deferred", "PolicyEnforcementPoint", "BASE_BUNDLE",
            "ASK_SUBJECT", "DEFAULT_REJECTION_LIMIT", "RejectionLimitReached", "ask_binds", "policy_scope_binds", "APPROVER_ROLES",
-           "WAIVER_AUTHORITIES", "ApprovalGuards", "ApprovalService", "Directory", "binds_digest", "canonical_binds",
+           "WAIVER_AUTHORITIES", "SIGNED_ONLY", "ApprovalGuards", "ApprovalService", "Directory", "binds_digest", "canonical_binds",
            "dispatch_by_machine", "find_grant", "k5_view", "approval_operator_overlay", "gate_items", "make_effects", "non_waivable", "ApiAuthorizer", "Authorized",
            "Forbidden", "HumanToken", "Operation", "known_roles", "RunToken", "openapi", "operations", "K4_OVERLAYS", "api_request_schema_files",
            "enforced_openapi", "AutonomyMatrix",
@@ -45,9 +45,9 @@ from asmh.policy.risk import (HIGH_RESIDUAL_CHECK, RISK_SUBJECT, ConfigurationBa
 
 __all__ += ["ConfigurationBaselines", "HIGH_RESIDUAL_CHECK", "RISK_SUBJECT", "RiskRegister", "risk_binds", "SupplierRegister", "high_residual_check",
             "select_architecture"]
-from asmh.policy.approvals import asker, compose_binds, merge_binds  # noqa: F401,E402
+from asmh.policy.approvals import asker, compose_binds, merge_binds, signed_approvals  # noqa: F401,E402
 
-__all__ += ["compose_binds", "merge_binds", "escalation_in_transaction"]
+__all__ += ["compose_binds", "merge_binds", "signed_approvals", "escalation_in_transaction"]
 from asmh.policy.approvals import (EVAL_OPERATOR_ACTOR, EVAL_OPERATOR_GRANTS, EVAL_OPERATOR_ID,  # noqa: F401,E402
                                    EVAL_OPERATOR_KIND, EVAL_OPERATOR_REVIEW_RECORDS)
 

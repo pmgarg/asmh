@@ -70,7 +70,8 @@ def look(p, trial, task_id):
 @needs_grader
 @pytest.mark.parametrize("store", ["memory"], indirect=True)
 def test_two_builders_in_two_containers_beside_each_other_are_both_merged(phase6_data, store, evidence, base_registry, tmp_path, monkeypatch, pi_image):  # noqa: F811
-    together, seen, asked = threading.Barrier(2), {}, set()                                                         # AT-FR-TG-04, AT-FR-TG-09
+    """AT-FR-TG-04, AT-FR-TG-09."""
+    together, seen, asked = threading.Barrier(2), {}, set()
 
     class Runtime(IF.PiRuntime):
         def bind(self, p, *a, **kw):

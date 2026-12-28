@@ -35,13 +35,16 @@ SIGNED_AS = {"owner-question": "owner-operation", "defect-ticket": "owner-operat
              "task-budget": "owner-operation", "protected-test": "owner-operation"}          # the command of the CLI that signs it, where its name differs
 # approvals that have a channel of their own
 OWN_CHANNEL = {("REVIEW", "judged_review"): "source-review", ("REVIEW", "requirement_review"): "requirement-review"}
-# who may be asked by an approval: a role with a key, or one nobody holds a key for (named at once: P2C-05)
-NO_KEY = {"security_approver"}
 # persistent waits, by the file that raises them: does an APPROVE or DENY of the packet answer it, or a statement (Statements.questions)?
 WAITS = {"asmh/req/service.py": 3, "asmh/verify/env_currency.py": 1, "asmh/sched/composition.py": 7, "asmh/sched/convergence.py": 1, "asmh/sched/design_stage.py": 4,
-         "asmh/sched/integration/worker.py": 1, "asmh/sched/phase2_adaptation.py": 1, "asmh/sched/phase2_architecture.py": 1,
+         "asmh/sched/integration/worker.py": 1, "asmh/sched/phase2_adaptation.py": 1, "asmh/sched/phase2_architecture.py": 1, "asmh/sched/phase2_gates.py": 1,
          "asmh/sched/phase2_constraints.py": 1, "asmh/sched/phase2_package.py": 2, "asmh/sched/phase2_product.py": 1,
-         "asmh/sched/phase2_statements.py": 1, "asmh/sched/phase2_trace.py": 1, "asmh/sched/phase2_trajectory.py": 1, "asmh/verify/test_jobs.py": 1}
+         "asmh/sched/phase2_statements.py": 1, "asmh/sched/phase2_trace.py": 1, "asmh/sched/phase2_trajectory.py": 1, "asmh/verify/test_jobs.py": 1,
+         # from phase 3 on, each a question that an APPROVE or DENY answers and that holds nothing (hold=False)
+         "asmh/ops/incidents.py": 1, "asmh/sched/nversion.py": 1, "asmh/sched/release_path.py": 1, "asmh/sched/integration/intake.py": 1}
+# the kind of an approval, not of a need: the paper stage has a function of the same name as one the conductor reads (open_questions), and what it
+# returns is asked as approvals, which the round answers with approval-review
+OF_APPROVALS = {"REVIEW"}
 STATED = {"asmh/sched/phase2_statements.py", "asmh/sched/phase2_trajectory.py"}
 
 
@@ -98,8 +101,8 @@ def needs_of_the_conductor() -> set:
 def test_every_kind_of_question_has_an_answer_route_or_a_stated_end():
     """A new kind of question fails here until somebody says how the person answers it in the round."""
     kinds, roles, waits = scan()
-    assert kinds == set(NEEDS)
-    assert roles - set(AR.SIGNERS) <= NO_KEY, roles
+    assert kinds - OF_APPROVALS == set(NEEDS)
+    assert roles <= set(AR.SIGNERS), roles                                  # every role that may be asked has a key role (P2C-05, CR-0079)
     assert waits == WAITS
     assert set(OWN_CHANNEL) == AR.ELSEWHERE
     source, cli = (ROOT / "tools/owner_round.py").read_text(), (ROOT / "tools/reviewer_cli.py").read_text()

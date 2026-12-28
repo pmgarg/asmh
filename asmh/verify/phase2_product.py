@@ -25,12 +25,13 @@ from typing import Any, Callable, Iterable, Mapping
 
 from asmh.core.api import AsmhError, NotFound, ValidationError, canonical_json
 from asmh.verify.cli_runtime import CXX_IMAGE, cli_runner
-from asmh.verify.explorer_job import (ADAPTIVE_ACTIONS_PER_SURFACE, ADAPTIVE_MAX_ACTIONS, PROFILE, ExplorationJob,
+from asmh.verify.explorer_job import (ADAPTIVE_ACTIONS_PER_SURFACE, ADAPTIVE_MAX_ACTIONS, PROFILE, ExplorationJob, every_observation,
                                       job_inputs)
 from asmh.verify.native_explorer import (DEFAULT_BUDGET, PROFILE as NATIVE_PROFILE, REPEATS, NativeExploration,
                                          native_inputs, with_design)
 from asmh.verify.protected_store import CONTROLLER
-from asmh.verify.regression_scenarios import RegressionSuite, replay, replay_native
+from asmh.verify.regression_scenarios import (DECIDABLE_FINDINGS, RegressionSuite, observations, replay, replay_native, seen,
+                                             with_observations)
 from asmh.verify.testhost_runtime import testhost_runner
 
 PHASE = 2                       # the phase whose deployment activates this module
@@ -62,11 +63,17 @@ class Phase2Product:
     protected_store_of: Callable[[str], Any] = lambda _pid: None
     explore_budget: int | None = None           # total actions of the web job (None: the job's own per-surface allowance and cap)
     native_budget: int = DEFAULT_BUDGET
+    versions_of: Callable[[str], Mapping | None] = lambda _pid: None       # the design and requirement versions in force (CR-0077)
+    design_review_of: Callable[[str], Mapping | None] = lambda _pid: None  # the signed approval of the design in force, with its packet
 
     # ------------------------------------------------------------------ composition
     def withdrawn(self, project_id: str) -> list[str]:
         """The regression scenarios a person withdrew (CR-0068)."""
         return sorted(i for i, e in self.suite(project_id).entries.items() if e.status == "WITHDRAWN")
+
+    def no_defects(self, project_id: str) -> dict[str, list[str]]:
+        """CR-0077: the findings a person called no defect for the design and requirement versions in force."""
+        return self.suite(project_id).no_defects(self.versions_of(project_id))
 
     def withdrawal_hint(self, project_id: str, tests: Iterable[str]) -> str:
         """What a person can do about the REJECTED ones of ``tests``, whose check a build no longer offers (CR-0068)."""
@@ -76,19 +83,22 @@ class Phase2Product:
             ". The review of such a test was a rejection; when what it acts on is gone for good, a person ends it: "
             f"`asmh regressions withdraw {project_id} {sid} --body '{{\"reason\": \"...\"}}'` (QA, reviewer or owner)")
 
-    def identity(self, manifest: Mapping | None, withdrawn: Iterable[str] = ()) -> dict:
+    def identity(self, manifest: Mapping | None, withdrawn: Iterable[str] = (), no_defects: Iterable[str] = ()) -> dict:
         """What this phase adds to the product-validation environment identity: a session made without the job, with another
-        budget, in another native toolchain image or before a regression test was withdrawn is not current."""
-        return session_identity(manifest, {"explore_budget": self.explore_budget, "native_budget": self.native_budget, "withdrawn": withdrawn})
+        budget, in another native toolchain image, before a regression test was withdrawn or under another set of findings a person
+        called no defect is not current."""
+        return session_identity(manifest, {"explore_budget": self.explore_budget, "native_budget": self.native_budget, "withdrawn": withdrawn,
+                                           "no_defects": {"all": list(no_defects)}})
 
     def suite(self, project_id: str) -> RegressionSuite:
         return RegressionSuite(project_id, self.clock, human_roles=self.human_roles, engine=self.engine)
 
     def plan(self, project_id: str, open_tests: Iterable[str]) -> dict:
         """What one session explores and replays, as data: the verification controller's service runs it from this alone."""
-        wanted, suite = set(open_tests), self.suite(project_id).entries
-        return {"explore_budget": self.explore_budget, "native_budget": self.native_budget,
-                "withdrawn": sorted(i for i, e in suite.items() if e.status == "WITHDRAWN"),
+        wanted, suite, said = set(open_tests), self.suite(project_id).entries, self.no_defects(project_id)
+        return {"explore_budget": self.explore_budget, "native_budget": self.native_budget, "design_review": self.design_review_of(project_id),
+                "withdrawn": sorted(i for i, e in suite.items() if e.status == "WITHDRAWN"), "no_defects": said,
+                "decisions": {sid: p for sid in deciders(said) if (p := suite[sid].review.get("proof"))},
                 "replays": [{"id": sid, "scenario": e.scenario, "handle": e.handle, "admitted": e.status == "ADMITTED"}
                             for sid, e in sorted(suite.items()) if e.scenario.get("form") != "SESSION_CHECK"
                             and (e.status == "ADMITTED" or e.status not in ("REJECTED", "WITHDRAWN") and sid in wanted)]}
@@ -126,7 +136,13 @@ def session_identity(manifest: Mapping | None, plan: Mapping) -> dict:
     native = native_adapter(manifest) if manifest is not None else None
     return {"exploration": EXPLORATION_FORMAT, "explore_budget": plan.get("explore_budget"), "native_budget": plan.get("native_budget"),
             "adapter": native, "native_image": CXX_IMAGE if native else None,
-            **({"withdrawn": sorted(gone)} if (gone := plan.get("withdrawn")) else {})}
+            **({"withdrawn": sorted(gone)} if (gone := plan.get("withdrawn")) else {}),
+            **({"no_defects": said} if (said := deciders(plan.get("no_defects"))) else {})}
+
+
+def deciders(no_defects: Mapping[str, Iterable[str]] | None) -> list[str]:
+    """The scenarios whose decision covers something in ``no_defects`` ({what was observed: scenarios})."""
+    return sorted({sid for sids in (no_defects or {}).values() for sid in sids})
 
 
 def native_runner(manifest: Mapping, *, judge: Any = None, extend: Any = None, engine: Any = None, names: Any = None) -> Callable | None:
@@ -184,6 +200,16 @@ class Phase2Session:
                 ex["findings"].append({"class": r["class"], "where": r["where"], "mandatory": True, "source": "regression",
                                        "scenario": r["scenario"], "reproduction": [{"action": dict(s)} for s in r["reproduction"]]})
                 ex["completed"] = True
+        if self.plan.get("not_counted"):
+            ex["job"]["decisions_not_counted"] = dict(self.plan["not_counted"])
+        decided = self.plan.get("no_defects") or {}
+        for f in ex["findings"]:                                # CR-0077
+            if f["class"] not in DECIDABLE_FINDINGS or f.get("source") == "regression" or not f.get("reproduction"):
+                continue
+            with_observations(f, () if native else every_observation(f["class"], f.get("where"), job.recorder.entries, job.surfaces, job.recorder.times))
+            by = [decided.get(seen(f["class"], f.get("where"), o)) for o in observations(f["reproduction"])]
+            if all(by):                                         # it stays in the record with who decided what, and decides nothing
+                f.update(mandatory=False, no_defect=by[0][0])
 
     def replays(self, act: Callable[[dict], dict], manifest: Mapping) -> dict:
         out: dict[str, dict] = {}
@@ -213,6 +239,9 @@ def session_verdict(obs: Mapping, v: Mapping) -> dict:
     if (obs.get("phases") or {}).get("START") == "PASS":
         if ((obs.get("exploration") or {}).get("job") or {}).get("format") != EXPLORATION_FORMAT:
             why.append("exploratory validation job: NOT_RUN (phase 2, FR-VR-34)")
+        ex = obs.get("exploration") or {}
+        if ex.get("incomplete") and ex.get("findings") and not any(f.get("mandatory", True) for f in ex["findings"]):
+            why.append(UNFINISHED[1])                                                        # no finding left that decides instead
         bad = sorted(f"{sid}: {r['problem']}" for sid, r in (obs.get("replays") or {}).items() if r.get("problem"))
         if bad:
             why.append(f"regression replay: NOT_RUN for {bad[:5]}")
@@ -224,6 +253,9 @@ def session_verdict(obs: Mapping, v: Mapping) -> dict:
     if refused := obs.get("phase2_refused"):
         v = {**v, "verdict": "UNVERIFIABLE" if v["verdict"] == "PASS" else v["verdict"], "only_replays_missing": False,
              "reasons": [*v["reasons"], f"phase 2 validation: NOT_RUN ({refused})"]}
+    if v["verdict"] == "FAIL" and (gone := ((obs.get("exploration") or {}).get("job") or {}).get("decisions_not_counted")):
+        v = {**v, "reasons": [*v["reasons"], *(f"the decision that {sid} is no defect did not count at the verification service ({why}): the finding "
+                                               "is asked again, and a decision signed then counts" for sid, why in sorted(gone.items()))]}
     return dict(v)
 
 

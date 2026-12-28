@@ -128,11 +128,13 @@ A build that breaks off for want of the network leaves nothing half used: run th
 The command also shows the owners whose signature opens a broker session, read from the protected governance branch: check that it is your
 name and key. The broker makes a paid call only for a reservation for which you signed the evaluation protocol, so no other program of your
 user can spend with it. Beside them it writes the QA signers of the same branch, `/etc/asmh/qa-signers.json`: the controller runs a product
-only under a manifest that one of them signed. After a change of your key or of a QA key, fetch and install again.
+only under a manifest that one of them signed. After a change of your key, of a reviewer's or of a QA
+key, fetch and install again; **a revocation too: until then the revoked key still counts there.**
 
-It also shows the independent verifiers of that branch and the commit that it installs, and gives both to the verification controller. The
-controller signs evidence only for a trial whose evaluation protocol you signed for exactly this commit, and counts a person's review of a
-protected test or of the source only with that person's own signature, which it checks against these keys. The broker too takes your protocol for this commit only, and for the one
+It also shows the independent verifiers of that branch and the commit that it installs, and gives both to the verification controller.
+A signed allowance to leave one named test of a library's own suite out, and a decision that a finding is no defect, count there only with your key
+or one of theirs. The controller signs evidence only for a trial whose evaluation protocol you signed for exactly this commit, and counts a
+person's review of a protected test or of the source only with that person's own signature, which it checks against these keys. The broker too takes your protocol for this commit only, and for the one
 project that belongs to the reservation; your command shows it when you sign. So check out the commit that your
 protocol names before you install, and install again whenever either changes. A setup from before December 28 names neither: the controller then
 refuses every protected trial and asks for this command.
@@ -324,3 +326,5 @@ rights and keeps a container's limits, and then, as the runner's user, what a pr
   `calls.jsonl` with what the provider's bill says: `{"RESERVATION": {"limit": 5.0, "spent": {"by hand": 1.25}, "held": {}}}`.
 * **A signing key you no longer trust:** `cd / && sudo -u asmh-signer /opt/asmh-zones/venv/bin/python -I -B -m asmh.security.signer_deploy revoke-key
   --state /srv/asmh/custody/asmh-signer --project P --identity I --version N --reason TEXT` (in one line; `asmh/security/signer_deploy.py`).
+  A key of a person (owner, reviewer, QA) is revoked in the registers of the governance branch; then fetch and run `install` again as in section 2,
+  because the controller reads root's copies in `/etc/asmh`.

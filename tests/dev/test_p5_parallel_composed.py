@@ -153,6 +153,7 @@ def _merge_tests(p, starts, part):
 @needs_grader
 @pytest.mark.parametrize("store", ["memory"], indirect=True)
 def test_two_builders_beside_each_other_are_both_merged(store, evidence, base_registry, tmp_path, monkeypatch):  # noqa: F811
+    """AT-FR-TG-04, AT-FR-TG-09 (honest case)."""
     p, rec, agents, starts = run(monkeypatch, store, evidence, base_registry, tmp_path, GOOD)
     assert _merges(p) == {"first": "MERGED", "health": "MERGED", "port": "MERGED"}, (rec.outcome, rec.errors[-3:])
     _beside(p, starts)
@@ -165,6 +166,7 @@ def test_two_builders_beside_each_other_are_both_merged(store, evidence, base_re
 @needs_grader
 @pytest.mark.parametrize("store", ["memory"], indirect=True)
 def test_two_branches_that_pass_alone_and_fail_together_are_not_merged(store, evidence, base_registry, tmp_path, monkeypatch):  # noqa: F811
+    """AT-FR-TG-09."""
     p, rec, agents, starts = run(monkeypatch, store, evidence, base_registry, tmp_path, BAD)
     _beside(p, starts)
     ids = {part: tid for part, tid, *_ in starts}

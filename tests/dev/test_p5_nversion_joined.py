@@ -13,7 +13,8 @@ from tests.dev import test_integration_flow as IF
 from tests.dev.test_p5_nversion import Facts, opened
 
 
-def test_the_losing_candidate_counts_as_no_build_and_is_not_missing():                                # AT-FR-TG-11
+def test_the_losing_candidate_counts_as_no_build_and_is_not_missing():
+    """AT-FR-TG-11."""
     p = opened()
     f = Facts(p)
     lost, won = f.done(1, 400), f.done(2, 310)

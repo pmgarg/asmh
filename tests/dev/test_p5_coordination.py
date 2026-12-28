@@ -42,7 +42,8 @@ class Pair:
 ADD = {"type": "INTERFACE", "interface_id": "IF-ADD"}
 
 
-def test_worker_b_is_stopped_and_planned_again_when_the_interface_change_a_asked_for_is_accepted():                # AT-FR-TG-14
+def test_worker_b_is_stopped_and_planned_again_when_the_interface_change_a_asked_for_is_accepted():
+    """AT-FR-TG-14."""
     w = Pair()
     p = w.p
     n = w.send(w.a, "INTERFACE_CHANGE_REQUEST", ADD, ack=[w.b])
@@ -67,7 +68,8 @@ def test_worker_b_is_stopped_and_planned_again_when_the_interface_change_a_asked
         w.send(w.b, "CLARIFICATION", ADD, key="late")                            # B's old lease says nothing any more
 
 
-def test_a_request_the_design_owner_does_not_follow_ends_refused_and_nobody_is_stopped():                          # AT-FR-TG-14
+def test_a_request_the_design_owner_does_not_follow_ends_refused_and_nobody_is_stopped():
+    """AT-FR-TG-14."""
     w = Pair()
     n = w.send(w.a, "INTERFACE_CHANGE_REQUEST", ADD)
     (d,) = w.designs()

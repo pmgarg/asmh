@@ -567,7 +567,7 @@ def test_the_jobs_judge_a_state_test_with_the_transitions_of_its_machine():
 def test_every_reader_of_a_commit_message_reads_one_that_is_no_utf_8(tmp_path):
     from asmh.context import warmstart
     from asmh.core import checkpoints
-    from asmh.sched.phase2_constraints import commit_message
+    from asmh.req.api import commit_message
     from asmh.verify import service
     d = tmp_path / "latin"
     make_repo(d, {"a.txt": "one\n"})

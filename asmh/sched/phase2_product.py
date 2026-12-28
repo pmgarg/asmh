@@ -30,13 +30,16 @@ from functools import partial
 from typing import Any, Callable, Mapping
 
 from asmh.core.api import RUNTIME_PHASE, AsmhError, ReadView, Unavailable, ValidationError, new_id, thaw
+from asmh.arch.api import current_design_record, design_record_digest
 from asmh.sched import phase2_adaptation as AD
 from asmh.sched.design_stage import MAX_REWORK
 from asmh.sched.project import is_control_plane_task, open_planning_task
-from asmh.verify.api import (PHASE2_PRODUCT, SESSION_RECORD, TICKET_RECORD, VERIFICATION_CONTROLLER,
-                             Phase2Product, committed_writes, request_test_review, route_work_item, test_signature_of)
+from asmh.verify.api import (DECIDABLE_FINDINGS, MAX_OBSERVATIONS, NOT_A_DEFECT, PHASE2_PRODUCT, SESSION_RECORD, TICKET_RECORD, VERIFICATION_CONTROLLER,
+                             Phase2Product, committed_writes, observations, request_test_review, route_work_item, seen,
+                             test_signature_of, threat_model)
 
 ROUTE_RECORD = "defect_route"
+DESIGN_REVIEW = "signed_design_review"            # a person's signed approval of one design, with its packet (CR-0077)
 TICKET_REASON = "DEFECT_TICKET"
 ROUTE_TASKS = {"IMPLEMENTATION_REPAIR": "PLANNING", "ARCHITECTURE_REDESIGN": "DESIGN", "RESEARCH": "RESEARCH",
                "REQUIREMENT_CLARIFICATION": "ELICITATION", "OBLIGATION_REPAIR": None}
@@ -55,7 +58,30 @@ def compose(cp: Any) -> Phase2Product | None:
     if product_phase(cp) < PHASE2_PRODUCT:
         return None
     return Phase2Product(cp.engine, cp.clock.iso, human_roles=cp.directory.human_roles,
-                         protected_store_of=lambda pid: cp.protected_store_of(pid) if cp.protected_store_of else None)
+                         protected_store_of=lambda pid: cp.protected_store_of(pid) if cp.protected_store_of else None,
+                         versions_of=partial(versions_in_force, cp), design_review_of=partial(signed_design_review, cp))
+
+
+def versions_in_force(cp: Any, project_id: str) -> dict | None:
+    """The versions a decision about a finding holds for (CR-0077): the design's with its digest, those of the requirements it was compiled from, and the digest of
+    the requirements that the QA person's signature on the manifest names too, by which the verification service checks it (V-WDD-02)."""
+    comp = cp._compilation(project_id)
+    if not comp:
+        return None
+    with cp.store.read() as u:
+        said, design = threat_model.requirements_digest(ReadView(u), project_id), current_design_record(ReadView(u), project_id)
+    return {"design": comp["version"], "design_digest": design_record_digest(design.data), "requirements": [dict(r) for r in comp["requirement_versions"]], "requirements_digest": said}
+
+
+def signed_design_review(cp: Any, project_id: str) -> dict | None:
+    """The signed approval of the design in force, for the verification service, which checks it itself (None: nobody signed one)."""
+    with cp.store.read() as u:
+        view = ReadView(u)
+        design = current_design_record(view, project_id)
+        digest = design_record_digest(design.data) if design is not None else None
+        kept = next((p for p in view.projections(f"record:{DESIGN_REVIEW}") if p.data.get("project_id") == project_id
+                     and p.data["design"] == design.entity_id and p.data["digest"] == digest), None) if digest else None
+        return thaw(kept.data["proof"]) if kept is not None else None
 
 
 def register_jobs(cp: Any, project_id: str, jobs: Any) -> None:
@@ -91,10 +117,17 @@ class ProductDefects:
 
     # ------------------------------------------------------------------ the human review of a scenario
     def review(self, scenario_id: str, principal: Mapping, *, decision: str, reason: str, criterion: str | None = None,
-               obligation_id: str | None = None) -> dict:
+               obligation_id: str | None = None, basis: str | None = None, signed: str | None = None, proof: Mapping | None = None) -> dict:
         """A human's decision on a PROPOSED scenario. ACCEPT names the criterion of an APPROVED requirement (its version in force
         is read here, never taken from the caller) and an obligation of the current design that covers it."""
-        requirement = None
+        requirement, no_defect = None, {}
+        if decision == NOT_A_DEFECT:
+            if why := self.not_dismissible(scenario_id):
+                raise ValidationError(f"CR-0077: {why}")
+            if basis not in {b["ref"] for b in self.bases()}:
+                raise ValidationError(f"CR-0077: {basis!r} is no criterion of an approved requirement and no interface of the design in force")
+            no_defect = {"versions": self.phase2.versions_of(self.pid), "basis": basis, "observed": self.observed(scenario_id),
+                         "covers": [o["seen"] for o in self.covers(scenario_id)], "signed": signed, "proof": proof}
         if decision == "ACCEPT":
             if criterion not in set(self.cp._approved_criteria(self.pid)):
                 raise ValidationError(f"criterion {criterion!r} is not in an APPROVED requirement of this project")
@@ -105,7 +138,46 @@ class ProductDefects:
             p = self._view(lambda v: v.projection("requirement", rid))
             requirement = {"id": rid, "version": p.data.get("version", p.version)}
         return self.phase2.suite(self.pid).review(scenario_id, principal, decision=decision, reason=reason, criterion=criterion,
-                                                  obligation_id=obligation_id, requirement=requirement)
+                                                  obligation_id=obligation_id, requirement=requirement, **no_defect)
+
+    # what a person needs to call a finding no defect (CR-0077), all of it read from the committed records
+    def bases(self) -> list[dict]:
+        """What can make the observed behaviour right: a criterion of an APPROVED requirement or an interface of the design in force."""
+        design = self.cp._compilation(self.pid) or {}
+        return [{"ref": c, "kind": "criterion"} for c in sorted(self.cp._approved_criteria(self.pid))] + [
+            {"ref": str(i["id"]), "kind": "interface"} for i in design.get("interfaces") or ()]
+
+    def observed(self, scenario_id: str) -> dict:
+        """The candidates and the sessions (with the digest of their signed evidence) that showed the finding."""
+        records = {d["record"]["session"]: d["record"] for _rid, _v, d in self._view(lambda v: self._committed(v, SESSION_RECORD))}
+        ids = [o["session"] for t in self._of(scenario_id) for o in t["record"]["occurrences"] if o["session"] in records]
+        return {"sessions": [{"session": s, "evidence": records[s]["evidence_digest"], "candidate": records[s]["binding"]["artifact"]} for s in dict.fromkeys(ids)]}
+
+    def covers(self, scenario_id: str) -> list[dict]:
+        """Every observation of the finding on record, each once: what a person is shown, and all that their decision covers (CR-0077)."""
+        out: dict[str, dict] = {}
+        for t in self._of(scenario_id):
+            r = t["record"]
+            for o in (o for repro in (r["reproduction"], *(x.get("reproduction") for x in r["occurrences"])) for o in observations(repro)):
+                if o:
+                    out.setdefault(d := seen(r["class"], r.get("where"), o), {"seen": d, "class": r["class"], "where": r.get("where"), "steps": o})
+        return list(out.values())
+
+    def not_dismissible(self, scenario_id: str) -> str:
+        """Why this finding cannot be called no defect now ('' = it can): while the session that showed it last also failed something mandatory
+        (a start, a journey, a check, a comparison), that is repaired first, so no genuine defect is explained away beside it."""
+        sessions = self.observed(scenario_id)["sessions"]
+        if not sessions:
+            return "no recorded session shows this finding"
+        if not 0 < (n := len(self.covers(scenario_id))) <= MAX_OBSERVATIONS:
+            return f"it was observed in {n} different ways, and a person decides about 1 to {MAX_OBSERVATIONS}: the product is repaired"
+        last = sessions[-1]["session"]
+        bad = sorted({f"{t['record']['class']} {t['record'].get('where')}" for t in self.tickets().values() if t["record"].get("mandatory", True)
+                      and t["record"]["class"] not in DECIDABLE_FINDINGS and any(o["session"] == last for o in t["record"]["occurrences"])})
+        return f"the same session also failed what is mandatory, which is repaired first: {'; '.join(bad[:5])}" if bad else ""
+
+    def _of(self, scenario_id: str) -> list[dict]:
+        return [t for t in self.tickets().values() if t["record"].get("regression_test") == scenario_id]
 
     def withdraw(self, scenario_id: str, principal: Mapping, *, reason: str) -> dict:
         """CR-0068. Whether the defect is closed is read from the committed tickets and sessions, never taken from the caller: a person
@@ -176,9 +248,18 @@ class ProductDefects:
         return ""
 
     def _triage(self, tickets: Mapping[str, dict]) -> list[dict]:
-        """A SPEC_GAP review is recorded on its K5 ticket (P09 §2.3) once."""
+        """A SPEC_GAP review is recorded on its K5 ticket (P09 §2.3) once, and NOT_A_DEFECT closes it (CR-0077): found again after the
+        versions changed, it is a new defect with a question of its own."""
         suite, out = self.phase2.suite(self.pid), []
         for tid, t in tickets.items():
+            said = getattr(suite.entries.get(t["record"]["regression_test"]), "review", None) or {}
+            if said.get("decision") == NOT_A_DEFECT and t["status"] == "OPEN":
+                rec = {**t["record"], "closed_by_human": dict(said["by"]), "close_reason": f"{NOT_A_DEFECT}: {said['reason']}"}
+                self.cp.engine.put_record(TICKET_RECORD, t["rid"], {"ticket_id": tid, "record": rec, "status": "CLOSED", "order": t["order"]},
+                                          project_id=self.pid, actor=dict(VERIFICATION_CONTROLLER),
+                                          idempotency_key=f"dt-no-defect:{tid}:{t['version']}", expected_version=t["version"])
+                out.append({"action": NOT_A_DEFECT, "ticket": tid})
+                continue
             tri = suite.triage(t["record"]["regression_test"])
             if tri is None or t["record"].get("triage") == tri:
                 continue
