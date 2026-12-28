@@ -29,7 +29,7 @@ from asmh.sched import phase2_compat, phase2_product
 from asmh.sched.integration.controller import IntegrationController
 from asmh.sched.turns import sandbox_worker
 from asmh.sched.integration.worker import IntegrationWorker, merge_checks
-from asmh.verify.api import (NATIVE_PHASE, Deployed, EnvironmentChange, EnvironmentCurrency, EvidencePublisher, HumanJudgedReview, NativeToolchain,
+from asmh.verify.api import (CONTROLLER, NATIVE_PHASE, Deployed, EnvironmentChange, EnvironmentCurrency, EvidencePublisher, HumanJudgedReview, NativeToolchain,
                              PerformanceCalibrations, ProductValidation, product_evidence_stores, RemoteCommandRunner, RemoteProduct, RemotePublisher, RemoteToolchain,
                              RemoteVerifier, SystemVerification, VerifierEnvironment, VerifierService, build_jobs, cxx_profile, discovery_toolchains,
                              product_qualification, recorders, system_evidence, system_jobs, test_plan, verification_config, verification_versions)
@@ -201,9 +201,10 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any = None, workdi
     runs_on = PlaneEngine(executor, lambda: [
         *PRODUCT_SESSION_IMAGES, *sorted({s.image for s in (services_of(project_id) or {}).values()})]) if service is None else None
     skip_trust = lambda: getattr(cp, "reviewer_trust", None)                                                     # noqa: E731 (CR-0080)
+    traced = lambda: store.inventory(CONTROLLER, purpose="the tests a signed skip is bound to (CR-0080)")        # noqa: E731
     native = None
     if phase >= NATIVE_PHASE:
-        native = NativeToolchain(place_archive=place, runs_on=runs_on, skip_trust=skip_trust) if service is None else RemoteToolchain(service)
+        native = NativeToolchain(place_archive=place, runs_on=runs_on, skip_trust=skip_trust, protected_tests=traced) if service is None else RemoteToolchain(service)
     calibrations = None
 
     def qualified() -> bool:
@@ -214,7 +215,7 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any = None, workdi
         calibrations = PerformanceCalibrations(cp.engine, project_id, qa_signers, lambda: native.identity()["native_image_id"],
                                                qualified_of=qualified)
         if service is None:
-            native = NativeToolchain(place_archive=place, runs_on=runs_on, skip_trust=skip_trust, calibrations=calibrations)
+            native = NativeToolchain(place_archive=place, runs_on=runs_on, skip_trust=skip_trust, protected_tests=traced, calibrations=calibrations)
         calibrations.http = HttpTimingCalibrations(cp.engine, project_id, qa_signers, lambda: executor_digest(executor), qualified_of=qualified)
         cp.calibration_ports[project_id] = calibrations
     timing = None if calibrations is None else calibrations.port

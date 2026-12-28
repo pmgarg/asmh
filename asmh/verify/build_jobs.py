@@ -28,7 +28,7 @@ from typing import Any, Callable, Iterable, Mapping
 
 from asmh.arch.api import current_design_record
 from asmh.core.api import RUNTIME_PHASE, PolicyDenied, ReadView, Unavailable, new_id, thaw
-from asmh.verify.allowed_skips import mandatory_texts
+from asmh.verify.allowed_skips import mandatory_requirements
 from asmh.verify.behaviour import expectations, with_machine
 from asmh.verify.capabilities import unrouted_obligations
 from asmh.verify.native_verify import native_plan
@@ -321,7 +321,7 @@ def build_jobs(engine: Any, *, repo_of: Callable[[Mapping], Any], product_of: Ca
             open_reviews = awaited_reviews_open(view, d)
             security = security_trigger(view, d["project_id"], d.get("acceptance_criteria_refs"), comp,
                                         [str(r.get("id") if isinstance(r, Mapping) else r) for r in d.get("interface_refs") or ()])
-            mandatory = mandatory_texts(view, d["project_id"])
+            mandatory = mandatory_requirements(view, d["project_id"])
             # CP22-05: every expected obligation still has a route under the CURRENT approved criteria (the same
             # texts P07, submit and the TEST_REVIEW analysis route with)
             if comp is not None and expected:

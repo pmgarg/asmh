@@ -182,7 +182,7 @@ COMPARATORS = {
 
 # Functions the scan finds that return a positive literal but decide nothing on their own (reason given).
 NOT_DECISIONS = {
-    "verify.allowed_skips:mandatory_texts": "selects the APPROVED mandatory requirements a skip is compared with (verify.allowed_skips:refusal); it "
+    "verify.allowed_skips:mandatory_requirements": "selects the APPROVED mandatory requirements a skip is compared with (verify.allowed_skips:refusal); it "
                                             "decides nothing",
     "verify.reference_run:reference_runs": "whether a test sees a bound; one input of verify.test_analysis:vacuity_verdict, which decides. A "
                                            "run without a result leaves OPEN, a question, never SEES (tests/dev/test_reference_run.py)",

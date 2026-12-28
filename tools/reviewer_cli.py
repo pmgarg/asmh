@@ -139,7 +139,7 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
         archive root, the runner's current inventory and witness bytes and the listed archives; valid 24 h at most and
         once. The runner verifies it against the governance ref's reviewer register
 
-  reviewer_cli.py allow-skip --product PRODUCT.json --test SUITE::NAME --file PATH [--repo DIR] --reason TEXT --why-not-mandatory TEXT --days N
+  reviewer_cli.py allow-skip --product PRODUCT.json --basis BASIS.json --test SUITE::NAME --file PATH [--repo DIR] --reason TEXT --why-not-mandatory TEXT --days N
                              --credential-file PATH --out FILE
         CR-0080: OWNER_APPROVER or INDEPENDENT_VERIFIER. Allow one named, nonmandatory test of a library's own suite to skip itself, for this version
         of its file and this product configuration, at most 90 days (asmh.verify.allowed_skips). The skip never counts as passed.
@@ -1177,7 +1177,7 @@ def _main(argv, confirm) -> int:
     p.add_argument("--days", type=int, required=True)
     p = sub.add_parser("allow-skip")
     p.add_argument("--credential-file")
-    for a in ("--product", "--test", "--file", "--reason", "--why-not-mandatory", "--out"):
+    for a in ("--product", "--basis", "--test", "--file", "--reason", "--why-not-mandatory", "--out"):
         p.add_argument(a, required=True)
     p.add_argument("--repo", default=".", help="your checkout of the library, where you read --file")
     p.add_argument("--days", type=int, required=True)
@@ -1435,10 +1435,11 @@ def _main(argv, confirm) -> int:
         elif args.cmd == "allow-skip":
             from asmh.verify import allowed_skips as SK
             cred = load_credential(_cred_path(args))
-            body = SK.allowance(json.loads(Path(args.product).read_text(encoding="utf-8")), test=args.test, file=args.file,
+            basis = json.loads(Path(args.basis).read_text(encoding="utf-8"))      # `allowance_for` of the run that reported the skipped test
+            body = SK.allowance(json.loads(Path(args.product).read_text(encoding="utf-8")), for_basis=basis, test=args.test, file=args.file,
                                 content=(Path(args.repo) / args.file).read_bytes(), reason=args.reason, why_not_mandatory=args.why_not_mandatory,
                                 days=args.days, credential=cred)
-            _write_new(args.out, SK.sign(body, cred, confirm))
+            _write_new(args.out, SK.sign(body, cred, lambda text: confirm(SK.shown(basis) + "\n" + text)))
             print(f"signed allowance written to {args.out}: add it to native.allowed_skips of the product configuration")
         elif args.cmd in ("heldout-approve", "heldout-revoke", "heldout-result"):
             from asmh.evals import heldout_approval as HA

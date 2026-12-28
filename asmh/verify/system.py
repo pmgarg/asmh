@@ -131,11 +131,11 @@ def system_jobs(engine: Any, *, repo_of: Callable[[str], Any], product_of: Calla
         scope = system_scope(comp, criteria, phase=engine.deployed_phase)
         # CP22-05: every expected obligation still has a route under the CURRENT approved criteria
         from asmh.verify.capabilities import unrouted_obligations
-        from asmh.verify.allowed_skips import mandatory_texts
+        from asmh.verify.allowed_skips import mandatory_requirements
         from asmh.verify.native_verify import native_plan
         from asmh.verify.product_loop import criteria_texts
         with engine.store.read() as u:
-            texts, mandatory = criteria_texts(ReadView(u), pid), mandatory_texts(ReadView(u), pid)
+            texts, mandatory = criteria_texts(ReadView(u), pid), mandatory_requirements(ReadView(u), pid)
         unrouted = unrouted_obligations(comp, [e["id"] for e in scope["expected"]], criteria_texts=texts, phase=phase, timing=timing)
         plan = VerificationPlan(
             task_id=request["request_id"], task_kind="SYSTEM", risk_class=(prj.data.get("risk_class") if prj else None) or "MEDIUM",

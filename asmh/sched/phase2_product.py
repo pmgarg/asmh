@@ -30,6 +30,7 @@ from functools import partial
 from typing import Any, Callable, Mapping
 
 from asmh.core.api import RUNTIME_PHASE, AsmhError, ReadView, Unavailable, ValidationError, new_id, thaw
+from asmh.arch.api import current_design_record, design_record_digest
 from asmh.sched import phase2_adaptation as AD
 from asmh.sched.design_stage import MAX_REWORK
 from asmh.sched.project import is_control_plane_task, open_planning_task
@@ -38,6 +39,7 @@ from asmh.verify.api import (DECIDABLE_FINDINGS, MAX_OBSERVATIONS, NOT_A_DEFECT,
                              threat_model)
 
 ROUTE_RECORD = "defect_route"
+DESIGN_REVIEW = "signed_design_review"            # a person's signed approval of one design, with its packet (CR-0077)
 TICKET_REASON = "DEFECT_TICKET"
 ROUTE_TASKS = {"IMPLEMENTATION_REPAIR": "PLANNING", "ARCHITECTURE_REDESIGN": "DESIGN", "RESEARCH": "RESEARCH",
                "REQUIREMENT_CLARIFICATION": "ELICITATION", "OBLIGATION_REPAIR": None}
@@ -57,18 +59,29 @@ def compose(cp: Any) -> Phase2Product | None:
         return None
     return Phase2Product(cp.engine, cp.clock.iso, human_roles=cp.directory.human_roles,
                          protected_store_of=lambda pid: cp.protected_store_of(pid) if cp.protected_store_of else None,
-                         versions_of=partial(versions_in_force, cp))
+                         versions_of=partial(versions_in_force, cp), design_review_of=partial(signed_design_review, cp))
 
 
 def versions_in_force(cp: Any, project_id: str) -> dict | None:
-    """The versions a decision about a finding holds for (CR-0077): the design's, those of the requirements it was compiled from, and the digest of
+    """The versions a decision about a finding holds for (CR-0077): the design's with its digest, those of the requirements it was compiled from, and the digest of
     the requirements that the QA person's signature on the manifest names too, by which the verification service checks it (V-WDD-02)."""
     comp = cp._compilation(project_id)
     if not comp:
         return None
     with cp.store.read() as u:
-        said = threat_model.requirements_digest(ReadView(u), project_id)
-    return {"design": comp["version"], "requirements": [dict(r) for r in comp["requirement_versions"]], "requirements_digest": said}
+        said, design = threat_model.requirements_digest(ReadView(u), project_id), current_design_record(ReadView(u), project_id)
+    return {"design": comp["version"], "design_digest": design_record_digest(design.data), "requirements": [dict(r) for r in comp["requirement_versions"]], "requirements_digest": said}
+
+
+def signed_design_review(cp: Any, project_id: str) -> dict | None:
+    """The signed approval of the design in force, for the verification service, which checks it itself (None: nobody signed one)."""
+    with cp.store.read() as u:
+        view = ReadView(u)
+        design = current_design_record(view, project_id)
+        digest = design_record_digest(design.data) if design is not None else None
+        kept = next((p for p in view.projections(f"record:{DESIGN_REVIEW}") if p.data.get("project_id") == project_id
+                     and p.data["design"] == design.entity_id and p.data["digest"] == digest), None) if digest else None
+        return thaw(kept.data["proof"]) if kept is not None else None
 
 
 def register_jobs(cp: Any, project_id: str, jobs: Any) -> None:

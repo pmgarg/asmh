@@ -64,6 +64,7 @@ class Phase2Product:
     explore_budget: int | None = None           # total actions of the web job (None: the job's own per-surface allowance and cap)
     native_budget: int = DEFAULT_BUDGET
     versions_of: Callable[[str], Mapping | None] = lambda _pid: None       # the design and requirement versions in force (CR-0077)
+    design_review_of: Callable[[str], Mapping | None] = lambda _pid: None  # the signed approval of the design in force, with its packet
 
     # ------------------------------------------------------------------ composition
     def withdrawn(self, project_id: str) -> list[str]:
@@ -95,7 +96,7 @@ class Phase2Product:
     def plan(self, project_id: str, open_tests: Iterable[str]) -> dict:
         """What one session explores and replays, as data: the verification controller's service runs it from this alone."""
         wanted, suite, said = set(open_tests), self.suite(project_id).entries, self.no_defects(project_id)
-        return {"explore_budget": self.explore_budget, "native_budget": self.native_budget,
+        return {"explore_budget": self.explore_budget, "native_budget": self.native_budget, "design_review": self.design_review_of(project_id),
                 "withdrawn": sorted(i for i, e in suite.items() if e.status == "WITHDRAWN"), "no_defects": said,
                 "decisions": {sid: p for sid in deciders(said) if (p := suite[sid].review.get("proof"))},
                 "replays": [{"id": sid, "scenario": e.scenario, "handle": e.handle, "admitted": e.status == "ADMITTED"}

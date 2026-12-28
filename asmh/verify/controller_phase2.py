@@ -38,6 +38,7 @@ from asmh.verify.own_coverage import COLLECTOR_DIGEST
 from asmh.verify.performance_calibration import PerformanceCalibrations
 from asmh.verify.qa_signers import QaSignerRegister
 from asmh.verify.phase2_product import deciders
+from asmh.verify.protected_store import CONTROLLER
 from asmh.verify.regression_scenarios import DECIDABLE_FINDINGS, OWNERS_FINDINGS, seen
 from asmh.verify.repository_commands import ExecutorCommandRunner
 from asmh.verify.service import ExecutorUnavailable, freeze
@@ -194,13 +195,15 @@ def signers(session: Any) -> Any:
 def decisions(session: Any, plan: Mapping, requirements_digest: str | None) -> Mapping:
     """``plan`` with the decisions that a finding is no defect which count here (CR-0077): signed by somebody in this service's own register, in the role
     the finding asks for, for the observations that were signed and for the requirements of ``requirements_digest``: those the QA person signed the
-    manifest of this session for (asmh.verify.controller_product.signed_use). The others are named and count for nothing. What the service cannot
-    check is the version of the design: that it is still the one of the decision is the control plane's word."""
-    claimed = dict(plan.get("no_defects") or {})
+    manifest of this session for (asmh.verify.controller_product.signed_use), and for the design of :func:`approved_design`, by its digest. The others
+    are named and count for nothing."""
+    claimed, trust = dict(plan.get("no_defects") or {}), signers(session)
+    design, no_design = approved_design(session, plan, trust)
+    plan = {**{k: v for k, v in plan.items() if k != "design_review"}, **({"approved_design": design} if design else {})}
     if not claimed:
         return plan
     from asmh.evals.api import OWNER_APPROVER, no_defect_decision
-    trust, shown, refused = signers(session), {}, {}
+    shown, refused = {}, {}
     for sid in deciders(claimed):
         try:
             if trust is None:
@@ -211,6 +214,10 @@ def decisions(session: Any, plan: Mapping, requirements_digest: str | None) -> M
                     raise PolicyDenied(f"a {role} key does not decide on {o['class']}")
             if not requirements_digest or said["for_versions"].get("requirements_digest") != requirements_digest:
                 raise PolicyDenied("it was decided for other requirements than the manifest of this session is signed for")
+            if design is None:
+                raise PolicyDenied(f"the design in force cannot be verified: {no_design}")
+            if said["for_versions"].get("design_digest") != design["digest"]:
+                raise PolicyDenied("it was decided for another design than the one that a person approved last")
             for o in said["covers"]:
                 shown.setdefault(seen(o["class"], o["where"], o["steps"]), []).append(sid)
         except (AsmhError, KeyError, TypeError, ValueError, AttributeError) as e:
@@ -221,12 +228,31 @@ def decisions(session: Any, plan: Mapping, requirements_digest: str | None) -> M
     return {**plan, "no_defects": {o: sids for o, sids in counts.items() if sids}, **({"not_counted": refused} if refused else {})}
 
 
+def approved_design(session: Any, plan: Mapping, trust: Any) -> tuple[dict | None, str]:
+    """({id, digest, reviewed_at, obligations}, "") of the design in force, or (None, why): the one in the approval that a person signed, under this
+    service's own register, its digest computed from the design they were shown. Every session that was given one is in this service's ledger, so a
+    design whose approval is older than that of another one it was ever shown is not in force, whatever the control plane says (CR-0077)."""
+    from asmh.evals.api import design_decision
+    if trust is None:
+        return None, "this service has no reviewer register"
+    try:
+        got = design_decision(plan.get("design_review"), trust, project_id=session.project)
+    except (AsmhError, KeyError, TypeError, ValueError, AttributeError) as e:
+        if isinstance(e, Unavailable):
+            raise
+        return None, f"{type(e).__name__}: {e}"[:300]
+    newer = next((d for e in session.service.entries(session.project) if e["kind"] == "PRODUCT" and (d := e.get("design"))
+                  and d["digest"] != got["digest"] and d["reviewed_at"] >= got["reviewed_at"]), None)
+    return (None, f"a person approved design {newer['digest']} later than the one that was handed over") if newer else (got, "")
+
+
 def toolchain(session: Any, job: Any, deployed: Mapping) -> NativeToolchain | None:
     """The C++ toolchain sandbox with the calibrations of one job; None before the phase that has it."""
     if phase_of(deployed) < NATIVE_PHASE:
         return None
     return NativeToolchain(place_archive=handed(job, "source_archive"), runs_on=session.service.product_engine, calibrations=timed(session, deployed)[0],
-                           skip_trust=lambda: signers(session))
+                           skip_trust=lambda: signers(session),
+                           protected_tests=lambda: session.store.inventory(CONTROLLER, purpose="the tests a signed skip is bound to (CR-0080)"))
 
 
 def verifier(session: Any, job: Any, deployed: Mapping) -> dict[str, Any]:

@@ -23,8 +23,10 @@ import json
 from typing import Any, Mapping
 
 from asmh.core.api import AsmhError, ReadView, ValidationError, record_digest, thaw
+from asmh.arch.api import design_record_digest
+from asmh.evals.api import designs_shown
 from asmh.sched.phase2_constraints import derived
-from asmh.sched.phase2_product import ProductDefects
+from asmh.sched.phase2_product import DESIGN_REVIEW, ProductDefects
 from asmh.sched.phase2_reviews import SERVICE, review
 from asmh.sched.phase2_trajectory import ENVIRONMENTS, RECORD, WRITERS
 from asmh.sched.waits import WAIT_SUBJECT
@@ -217,6 +219,18 @@ class Statements:
             self.cp.reopen_wait(pid, question["content"]["key"], actor=by)
         else:
             raise ValidationError(f"no such question: {question['kind']}")
+
+    def design_reviewed(self, pid: str, proof: Mapping[str, Any]) -> None:
+        """Keep the signed approval of a design with its packet (CR-0077): the verification service reads from it, and from nothing the plane says,
+        which design a person approved."""
+        (rid, data), = designs_shown(proof["packet"]).items()
+        key = derived("art", DESIGN_REVIEW, pid, design_record_digest(data))
+        with self.cp.store.read() as u:
+            old = u.projections.get(f"record:{DESIGN_REVIEW}", key)
+        body = {"project_id": pid, "design": rid, "digest": design_record_digest(data), "proof": thaw(dict(proof))}
+        if old is None or thaw(old.data) != body:
+            self.cp.engine.put_record(DESIGN_REVIEW, key, body, project_id=pid, actor=dict(SERVICE), idempotency_key=f"design-review:{record_digest(body)}",
+                                      expected_version=0 if old is None else old.version)
 
     def _ask_scenarios(self, pid: str) -> list[dict]:
         ids = self.proposed(pid)

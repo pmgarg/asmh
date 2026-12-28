@@ -109,6 +109,7 @@ def run(session: Any, job: Any, *, repository: str, commit: str, record: Mapping
         "kind": "PRODUCT", "session": session.id, "run": number, "candidate": candidate.commit, "tree": candidate.tree,
         "manifest": record_of(record["manifest"]), "qa": use, "environment": env, "verdict": verdict.get("verdict"), "counts": not (packaged or replay),
         "journeys": {str(j.get("id")): j.get("verdict") for j in obs.get("journeys") or []}, "result": bytes_digest(wire.encode(got)),
+        **({"design": design} if (design := (phase2 or {}).get("approved_design")) else {}),
         **({"no_defects": said} if (said := deciders((phase2 or {}).get("no_defects"))) else {}),
         **({"decisions_not_counted": gone} if (gone := (phase2 or {}).get("not_counted")) else {}),
         **({"took": job.took} if job.took else {})})
@@ -144,6 +145,8 @@ def publish_journey(session: Any, *, record: Mapping, signed: Mapping | None, re
         ran = _newest(entries, str(tree), record_of(manifest))
         if ran is None or ran["verdict"] != "PASS" or any(ran["journeys"].get(j) != "PASS" for j in journeys):
             problems.append(f"this service ran no passing product session of the {what} {str(tree)[:12]} under this manifest")
+        elif ran.get("no_defects") and obligation_id not in ran["design"]["obligations"]:
+            problems.append(f"the {what} passed with a decision about design {ran['design']['digest']}, which has no obligation {obligation_id}")
         elif ran["environment"] != environment_digest:
             problems.append(f"the {what} was validated in another environment")
         else:

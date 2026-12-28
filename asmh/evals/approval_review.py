@@ -34,11 +34,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
+from asmh.arch.api import DESIGN_RECORD, design_record_digest
 from asmh.core.api import AsmhError, PolicyDenied, PreconditionFailed, ValidationError, documents, key_counts, record_digest, screen, thaw
 from asmh.evals.open_requests import needless, put_otherwise
 from asmh.evals.review_files import move_aside, placed, refuse_aside, settling, write_json_atomic
 from asmh.evals.reviewers import INDEPENDENT_VERIFIER, OWNER_APPROVER, SECURITY_APPROVER, LoadedCredential, ReviewerTrust
 from asmh.evals.source_review import RunnerSourceReviewer, SourceReviewPort
+from asmh.policy.api import binds_digest
 from asmh.security.api import VIEW_RECORD
 
 PACKET_FORMAT, DECISION_FORMAT = "asmh-approval-review-packet/1", "asmh-approval-review/1"
@@ -231,6 +233,32 @@ def no_defect_decision(proof: Any, trust: ReviewerTrust, *, project_id: str, sce
             "NOT_A_DEFECT", "REGRESSION_SCENARIO", project_id, scenario, scenario):
         raise PolicyDenied("the signed decision is about something else")
     return dict(packet["content"]["no_defect"]), str(body["reviewer"]["role"])
+
+
+def design_decision(proof: Any, trust: ReviewerTrust, *, project_id: str) -> dict:
+    """{id, digest, reviewed_at, obligations} of the design that a person approved with their signature (CR-0077), checked from the packet and
+    signature alone: the digest is computed from the design they were shown. Raises when it is no such approval of this project."""
+    if not isinstance(proof, Mapping) or not isinstance(proof.get("packet"), Mapping):
+        raise ValidationError("there is no signed review of the design in force")
+    packet = thaw(dict(proof["packet"]))
+    body = verify_decision(proof.get("decision"), packet, trust)
+    shown = designs_shown(packet)
+    if (body["verdict"], packet["approval"].get("kind"), body["project_id"], len(shown)) != ("APPROVE", "REVIEW", project_id, 1):
+        raise PolicyDenied("the signed review approves no design of this project")
+    (rid, data), = shown.items()
+    digest = design_record_digest(data)
+    if data.get("project_id") != project_id or packet["binds_digest"] != binds_digest({"artifact_digests": [digest]}):
+        raise PolicyDenied("the signed review is of another content than the design in its packet")
+    return {"id": rid, "digest": digest, "reviewed_at": str(body["reviewed_at"]),
+            "obligations": sorted(str(o["id"]) for o in (data.get("content") or {}).get("test_obligations") or ())}
+
+
+def designs_shown(packet: Mapping[str, Any]) -> dict[str, Mapping]:
+    """{id: design record} of the design a REVIEW packet is about."""
+    a = packet.get("approval") or {}
+    rid = str((a.get("subject") or {}).get("id"))
+    data = (packet.get("content") or {}).get(f"{DESIGN_RECORD}/{rid}")
+    return {rid: data} if a.get("kind") == "REVIEW" and isinstance(data, Mapping) else {}
 
 
 def _body_for_the_person(store: Any, handle: str, purpose: str, asked: Iterable[str]) -> dict[str, str]:
@@ -462,11 +490,13 @@ class RunnerApprovalReviewer:
                 out.append(f"{q['kind']} {q['id']} answered: {self.decided[-1]['verdict']} by {self.decided[-1]['reviewer']}")
         return out
 
-    def _apply(self, a: Mapping[str, Any], body: Mapping[str, Any], _proof: Mapping[str, Any]) -> None:
+    def _apply(self, a: Mapping[str, Any], body: Mapping[str, Any], proof: Mapping[str, Any]) -> None:
         who = {"kind": "human", "id": str(body["reviewer"]["identity"])}
         item = {"decision": record_digest(dict(body)), "item": a["id"], "verdict": body["verdict"], "signer": who["id"],
                 "format": DECISION_FORMAT, "packet": body["packet_digest"]}
         if body["verdict"] == "APPROVE":
+            if (st := self._statements()) is not None and designs_shown(proof["packet"]):
+                st.design_reviewed(str(a["project_id"]), proof)          # before the grant: no design is in force without what the service checks
             self.p.cp.approvals.grant(a["id"], who, str(a["binds_digest"]), decision=item,
                                       acknowledged_assumptions=body["acknowledged_assumptions"])
         else:
@@ -533,4 +563,4 @@ class RunnerApprovalReviewer:
 
 
 __all__ = ["ApprovalReviewPort", "BODY_AT", "DECISION_FORMAT", "PACKET_FORMAT", "RunnerApprovalReviewer", "confirmation_phrase", "no_defect_decision",
-           "content_of", "decision_body", "nobody_signs", "packet_digest", "sign_decision", "signer_roles", "verdicts_of", "verify_decision"]
+           "content_of", "decision_body", "design_decision", "designs_shown", "nobody_signs", "packet_digest", "sign_decision", "signer_roles", "verdicts_of", "verify_decision"]

@@ -22,6 +22,7 @@ import reviewer_cli as CLI  # noqa: E402
 
 TODAY = datetime.now(timezone.utc).date()
 CASE = '<testcase classname="{0}" name="{1}">{2}</testcase>'
+ON_GPU = {"REQ-3": "The library can render a page on a gpu."}
 SKIP, FAIL = "<skipped/>", "<failure/>"
 FILE, SOURCE = "tests/gpu.cpp", b"TEST(gpu, render) { GTEST_SKIP(); }\n"
 RAN = ("math", "add", "")
@@ -48,21 +49,30 @@ def typed(text):
     return text.rsplit("Type exactly: ", 1)[1].strip()
 
 
-def allow(people, who="prateek-owner", test="gpu::render", ago=1, days=30, of=None, content=SOURCE, **kw):
+def says(texts):
+    return {r: {"version": 1, "says": t} for r, t in (texts or {}).items()}
+
+
+def traced(handle="pt_1", stale=False, **kw):
+    return {"handle": handle, "requirement": {"id": "REQ-3", "version": 1}, "criterion": "REQ-3.AC1", "obligation_id": "OBL-1", "file_digest": "sha256:" + "a" * 64,
+            "stale": stale, "mode": "NATIVE", **kw}
+
+
+def allow(people, who="prateek-owner", test="gpu::render", ago=1, days=30, of=None, content=SOURCE, mandatory=None, tests=(), **kw):
     c = people.creds[who]
-    body = SK.allowance(of or product(), test=test, file=FILE, content=content, reason="needs a graphics card", days=days, credential=c,
+    body = SK.allowance(of or product(), test=test, file=FILE, content=content, for_basis=SK.basis(says(mandatory), tests), reason="needs a graphics card", days=days, credential=c,
                         why_not_mandatory="no requirement speaks of rendering", today=TODAY - timedelta(days=ago))
     return SK.sign({**body, **kw}, c, typed)
 
 
-def suite(tmp_path, people, cases, *skips, trust=True, mandatory=None, source=SOURCE, handed=None):
+def suite(tmp_path, people, cases, *skips, trust=True, mandatory=None, tests=(), source=SOURCE, handed=None):
     """The verdict of the real level 1 rule on a suite that reports ``cases``."""
     (tmp_path / "tests").mkdir(exist_ok=True)
     (tmp_path / FILE).write_bytes(source)
     rep = tmp_path / "junit.xml"
     s = NativeSession.__new__(NativeSession)
-    s.native, s.timeout_s, s._check = {**native_plan(product(*skips), 2, mandatory), **(handed or {})}, 9, lambda: None
-    s.fc, s.tool = SimpleNamespace(root=tmp_path, files=[FILE]), SimpleNamespace(skip_trust=lambda: people.trust if trust else None)
+    s.native, s.timeout_s, s._check = {**native_plan(product(*skips), 2, says(mandatory)), **(handed or {})}, 9, lambda: None
+    s.fc, s.tool = SimpleNamespace(root=tmp_path, files=[FILE]), SimpleNamespace(skip_trust=lambda: people.trust if trust else None, protected_tests=lambda: tests)
 
     def run(_cmd, **_k):
         rep.write_text("<testsuite>" + "".join(CASE.format(*c) for c in cases) + "</testsuite>")
@@ -115,12 +125,34 @@ def test_who_signed_what_version_scope_and_time_decide(tmp_path, people):
             *((allow(people), {"mandatory": {"REQ-3": t}}, "mandatory requirement REQ-3") for t in (
                 "gpu.render must pass", "covered by GPU::Render", "see gpu/render", "GpuRender runs", "a page appears (gpu render)", "all of tests/gpu.cpp", "GPU.CPP passes",
                 "gpurender passes", "the render test passes", "Test render passes")),
-            (allow(people), {"mandatory": {"REQ-3": "The library can render a page on a gpu."}}, None)):
+            (allow(people, mandatory=ON_GPU), {"mandatory": ON_GPU}, None)):
         got, _cls, why, facts = suite(tmp_path, people, [RAN, GPU], skip, **kw)
         if says is None:
             assert got == "PASS", why
         else:
             assert got == "UNVERIFIABLE" and "excluded" not in facts and says in why and says in facts["allowance_refused"]["gpu::render"], why
+
+
+def test_an_allowance_ends_when_the_mandatory_requirements_or_the_tests_that_trace_to_them_change(tmp_path, people):
+    """CR-0080 as the external review of 28 December asks: before, a new or changed mandatory requirement or protected test left it in force."""
+    bound = {"mandatory": ON_GPU, "tests": [traced()]}
+    skip = allow(people, **bound)
+
+    def now(**kw):
+        got, _cls, why, facts = suite(tmp_path, people, [RAN, GPU], skip, **{**bound, **kw})
+        if got != "PASS":
+            assert facts["allowance_for"] == SK.basis(says({**bound, **kw}["mandatory"]), {**bound, **kw}["tests"])       # what the person reads who decides again
+        return got, why
+    assert now()[0] == "PASS" and now(tests=[traced(), traced("pt_0", stale=True)])[0] == "PASS"
+    for kw in ({"mandatory": {}}, {"mandatory": {**ON_GPU, "REQ-4": "It is fast."}}, {"mandatory": {"REQ-3": ON_GPU["REQ-3"] + " Always."}},
+               {"tests": []}, {"tests": [traced(), traced("pt_2")]}, {"tests": [traced(file_digest="sha256:" + "b" * 64)]},
+               {"tests": [traced(obligation_id="OBL-2")]}, {"tests": [traced(criterion="REQ-3.AC2")]}, {"tests": [traced(stale=True)]}):
+        got, why = now(**kw)
+        assert got == "UNVERIFIABLE" and "have changed since it was signed" in why, (kw, why)
+    got, why = now(tests=[traced(requirement={"id": "REQ-3", "version": 2})])          # the verifier's own store against what it was handed
+    assert got == "UNVERIFIABLE" and "is not at the version 2 that the protected test pt_1" in why
+    with pytest.raises(PolicyDenied, match="REQ-5 names the test"):
+        allow(people, mandatory={"REQ-5": "Shown by gpu::render."})
 
 
 def test_the_bound_file_is_the_one_that_defines_the_test(tmp_path, people):
@@ -165,7 +197,7 @@ def test_no_other_key_and_no_builder_allows_a_skip(people):
         SK.sign(allow(people)["body"], c, lambda _t: "yes")
 
 
-@pytest.mark.parametrize("bad", [{"expires": str(TODAY + timedelta(days=90))}, {"expires": "soon"}, {"reason": " "}, {"file": "../x.cpp"}, {"by": "me"},
+@pytest.mark.parametrize("bad", [{"expires": str(TODAY + timedelta(days=90))}, {"expires": "soon"}, {"reason": " "}, {"file": "../x.cpp"}, {"by": "me"}, {"basis": "all"},
                                  {"why_not_mandatory": ""}])
 def test_a_configuration_with_a_record_that_lacks_something_is_refused(people, bad):
     good = allow(people)
@@ -185,11 +217,13 @@ def test_the_approver_signs_on_their_own_machine(tmp_path, people, monkeypatch):
     (tmp_path / "tests").mkdir()
     (tmp_path / FILE).write_bytes(SOURCE)
     (tmp_path / "product.json").write_text(json.dumps(product()))
-    out = tmp_path / "allow.json"
-    assert CLI.main(["allow-skip", "--product", str(tmp_path / "product.json"), "--repo", str(tmp_path), "--file", FILE, "--test", "gpu::render", "--reason",
+    (tmp_path / "basis.json").write_text(json.dumps(SK.basis(says(ON_GPU), [traced()])))
+    out, asked = tmp_path / "allow.json", []
+    assert CLI.main(["allow-skip", "--product", str(tmp_path / "product.json"), "--basis", str(tmp_path / "basis.json"), "--repo", str(tmp_path), "--file", FILE, "--test", "gpu::render", "--reason",
                      "needs a graphics card", "--why-not-mandatory", "no requirement speaks of it", "--days", "30", "--credential-file",
-                     str(people.dir / "prateek-owner.json"), "--out", str(out)], confirm=typed) == 0
-    assert suite(tmp_path, people, [RAN, GPU], json.loads(out.read_text()))[0] == "PASS"
+                     str(people.dir / "prateek-owner.json"), "--out", str(out)], confirm=lambda t: asked.append(t) or typed(t)) == 0
+    assert "REQ-3 version 1: The library can render" in asked[0] and "pt_1 for REQ-3.AC1" in asked[0]               # they read what they sign for
+    assert suite(tmp_path, people, [RAN, GPU], json.loads(out.read_text()), mandatory=ON_GPU, tests=[traced()])[0] == "PASS"
 
 
 def test_the_archives_of_the_suite_are_part_of_the_scope():

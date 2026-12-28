@@ -280,12 +280,28 @@ def test_a_product_session_is_bound_to_what_it_explores(zone, product, monkeypat
     assert row["environment"] == digest({**env, "phase2": session_identity(product.record["manifest"], claimed)})
     # V-WDD-02: a decision counts for the requirements the manifest of the session is signed for, and for no others
     where = {"class": "CONTROL_NO_EFFECT", "where": "save", "steps": [{"op": "ui"}]}
-    signed = {"covers": [where], "for_versions": {"requirements_digest": product.record["requirements_digest"]}}
+    design = {"id": "art_1", "digest": "sha256:" + "d" * 64, "reviewed_at": "2026-12-28T01:00:00Z", "obligations": ["OBL-other"]}
+    signed = {"covers": [where], "for_versions": {"requirements_digest": product.record["requirements_digest"], "design_digest": design["digest"]}}
+    monkeypatch.setattr("asmh.evals.api.design_decision", lambda proof, *_a, **_k: dict(design))
     monkeypatch.setattr(C2, "signers", lambda session: object())
     monkeypatch.setattr("asmh.evals.api.no_defect_decision", lambda *_a, **_k: (signed, "OWNER_APPROVER"))
     claimed = {**PLAN, "no_defects": {C2.seen("CONTROL_NO_EFFECT", "save", [{"op": "ui"}]): ["RT-1"]}, "decisions": {"RT-1": {}}}
     run(product.alone, claimed)
     assert seen[-1][0].plan["no_defects"] == claimed["no_defects"]
+    # CR-0077: the ledger names the approved design each session was checked against; evidence for an obligation of another design is refused
+    run(product.merge, claimed)
+    assert [e.get("design") for e in zone.controller.entries(PRJ) if e["kind"] == "PRODUCT"][-2:] == [design, design]
+    env = digest({**env, "phase2": session_identity(product.record["manifest"], claimed)})
+    with pytest.raises(PolicyDenied, match="which has no obligation"):
+        product.publish(environment_digest=env)
+    design["obligations"].append("TO-1")
+    for c in (product.merge, product.alone):
+        run(c, claimed)
+    assert product.kept.get(product.publish(environment_digest=env))["result"]["outcome"] == "PASS"
+    design.update(digest="sha256:" + "c" * 64, reviewed_at="2026-12-28T00:59:59Z")                  # an earlier design, handed over again
+    run(product.alone, claimed)
+    assert seen[-1][0].plan["no_defects"] == {} and "later than the one that was handed over" in seen[-1][0].plan["not_counted"]["RT-1"]
+    design.update(digest="sha256:" + "d" * 64, reviewed_at="2026-12-28T01:00:00Z")
     signed["for_versions"] = {"requirements_digest": "sha256:" + "0" * 64}
     run(product.alone, claimed)
     assert seen[-1][0].plan["no_defects"] == {} and "for other requirements" in seen[-1][0].plan["not_counted"]["RT-1"]
@@ -352,26 +368,33 @@ def test_an_allowance_counts_only_under_the_services_own_reviewer_register(zone,
     from asmh.evals.api import ReviewerRegister
     from asmh.evals.reviewers import INDEPENDENT_VERIFIER, _provision_ssh, load_credential
     from asmh.verify import allowed_skips as SK
-    session = SimpleNamespace(service=zone.controller, project=PRJ, id="s1")
+    rows = [{"handle": "pt_1", "requirement": {"id": "REQ-1", "version": 1}, "criterion": "REQ-1.AC1", "obligation_id": "OBL-1", "file_digest": "sha256:" + "a" * 64, "stale": False}]
+    session = SimpleNamespace(service=zone.controller, project=PRJ, id="s1", store=SimpleNamespace(inventory=lambda _who, purpose: rows))
     tool = C2.toolchain(session, SimpleNamespace(ask=None), {"phase": 2})
+
+    def tool_basis():                                                                # the tests are read from the service's own store
+        return SK.basis({}, tool.protected_tests())
     assert zone.controller.reviewers is None and tool.skip_trust() is None            # a deployment without the register: no allowance counts
     keys = tmp_path / "keys"
     keys.mkdir(mode=0o700)
     entry = _provision_ssh(keys / "ivy.json", "ivy", INDEPENDENT_VERIFIER, now=None, passphrase="")
     (tmp_path / "t.cpp").write_bytes(b'TEST(gpu, render) {}\n')
     product = {"build_command": ["sh", "b.sh"], "native": {"artifact": "l.tgz", "install_script": "i.sh", "test_command": ["sh", "t.sh"]}}
-    body = SK.allowance(product, test="gpu::render", file="t.cpp", content=(tmp_path / "t.cpp").read_bytes(), reason="needs a graphics card",
+    body = SK.allowance(product, test="gpu::render", file="t.cpp", content=(tmp_path / "t.cpp").read_bytes(), for_basis=tool_basis(), reason="needs a graphics card",
                         why_not_mandatory="no requirement speaks of it", days=9, credential=load_credential(keys / "ivy.json"), today=date.today())
     record = SK.sign(body, load_credential(keys / "ivy.json"), lambda text: text.rsplit("Type exactly: ", 1)[1].strip())
 
     def refused():
-        return SK.refusal(record, trust=tool.skip_trust(), scope=SK.scope_of(product), files=["t.cpp"], root=tmp_path, mandatory={})
+        return SK.refusal(record, trust=tool.skip_trust(), scope=SK.scope_of(product), files=["t.cpp"], root=tmp_path, now=tool_basis())
     register = zone.controller.reviewers = tmp_path / "reviewers.json"
     try:
         register.write_text(json.dumps(ReviewerRegister([]).dump()))
         assert "is not registered" in refused()
         register.write_text(json.dumps(ReviewerRegister([entry]).dump()))
         assert refused() is None
+        rows.append({**rows[0], "handle": "pt_2"})
+        assert "have changed since" in refused()
+        rows.pop()
         register.write_text(json.dumps(ReviewerRegister([entry]).revoke(entry["key_id"], "lost").dump()))      # read anew each time
         assert "is revoked" in refused()
         for unreadable in ("{", None):

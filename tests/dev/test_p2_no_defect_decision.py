@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from asmh.arch.api import current_design_record, design_record_digest
 from asmh.core.api import PolicyDenied, ReadView, Unavailable, ValidationError, new_id
 from asmh.evals.reviewers import ReviewerRegister
 from asmh.sched import phase2_product as PP
@@ -330,17 +331,42 @@ def test_no_statement_without_a_signature_calls_a_finding_no_defect(plane):
 
 
 # ------------------------------------------------------------------------ the verification service checks each decision itself (clause 7)
+def sign(r, packet, verdict, statement=None, at=None):
+    """The owner's signed answer to a packet, laid where the run reads it."""
+    from asmh.evals import approval_review as AR
+    from asmh.evals.reviewers import load_credential
+    from tests.dev import test_cp23_trial_requirement_review as RR
+    cred = load_credential(r.cred)
+    body = AR.decision_body(packet, verdict, identity=cred.identity, role=cred.role, key_id=cred.key_id, statement=statement, reviewed_at=at)
+    said = AR.sign_decision(body, cred, RR._confirm)
+    (r.reviews / "approvals" / packet["approval_id"] / "decision.json").write_text(json.dumps(said))
+    return said
+
+
+def sign_design(p, r, at="2026-12-28T01:00:00Z"):
+    """The owner approves the design in force in the signing round, as the design stage asks for it."""
+    with p.store.read() as u:
+        d = current_design_record(ReadView(u), p.prj)
+    a = p.cp.approvals.request(project_id=p.prj, kind="REVIEW", scope={"action": "approve.REVIEW", "target": f"artifact/{d.entity_id}"},
+                               binds={"artifact_digests": [design_record_digest(d.data)]}, subject=("artifact", d.entity_id), requested_by={"id": "asmh-control-plane", "kind": "service"},
+                               required_role="reviewer", authors=["system-designer"], idempotency_key=f"signed-review:{at}:{d.version}")
+    r.turn()
+    aid = a
+    sign(r, json.loads((r.reviews / "approvals" / aid / "packet.json").read_text()), "APPROVE", at=at)
+    r.turn()
+    assert p.state("approval", aid) == "GRANTED", r.port.refused
+    return design_record_digest(d.data)
+
+
 @pytest.fixture(params=["first question"])
 def signed_no_defect(tmp_path, request):
     """A finding of the exploration that the owner decided in the signing round, and what the plane hands a verification service about it."""
     from asmh.core.api import InMemoryStateStore
-    from asmh.evals import approval_review as AR
-    from asmh.evals.reviewers import load_credential
-    from tests.dev import test_cp23_trial_requirement_review as RR
     from tests.dev import test_p2_internal_review_round_routes as R
     p = R.TD.world(InMemoryStateStore())
-    p.cp.directory.principals.setdefault(R.OWNER, {"kind": "human", "roles": ["owner", "reviewer"]})
+    p.cp.directory.principals[R.OWNER] = {"kind": "human", "roles": ["owner", "reviewer"]}
     r = R.Round(p, tmp_path)
+    design = sign_design(p, r)
     _judge(_svc(p, {V1: ()}), V1)
     PP.ProductDefects(p.cp, p.prj).step()
     if request.param == "asked again":                              # a test was accepted for it, and what that named left the design (V-P2-02)
@@ -351,22 +377,21 @@ def signed_no_defect(tmp_path, request):
     r.turn()
     packets = [json.loads(f.read_text()) for f in sorted((r.reviews / "approvals").glob("*/packet.json"))]
     packet = next(k for k in packets if (k["content"].get("no_defect") or {}).get("possible"))
-    asked, sid, cred = packet["approval_id"], packet["content"]["id"], load_credential(r.cred)
+    asked, sid = packet["approval_id"], packet["content"]["id"]
     assert asked == sid + ("-again-1" if request.param == "asked again" else "")
-    body = AR.decision_body(packet, "NOT_A_DEFECT", identity=cred.identity, role=cred.role, key_id=cred.key_id,
-                            statement={"reason": "it is disabled until the form is complete", "basis": packet["content"]["no_defect"]["bases"][0]["ref"]})
-    (r.reviews / "approvals" / asked / "decision.json").write_text(json.dumps(AR.sign_decision(body, cred, RR._confirm)))
+    sign(r, packet, "NOT_A_DEFECT", {"reason": "it is disabled until the form is complete", "basis": packet["content"]["no_defect"]["bases"][0]["ref"]})
     r.turn()
     assert PP.ProductDefects(p.cp, p.prj).phase2.suite(p.prj).entries[sid].review["decision"] == "NOT_A_DEFECT"
     plan = json.loads(json.dumps(PP.ProductDefects(p.cp, p.prj).phase2.plan(p.prj, ())))
-    return SimpleNamespace(p=p, r=r, sid=sid, plan=plan, packet=packet, tmp=tmp_path)
+    return SimpleNamespace(p=p, r=r, sid=sid, plan=plan, packet=packet, tmp=tmp_path, design=design)
 
 
 def _service(w, entries):
     """The service's side: its own copy of the reviewer register."""
     f = w.tmp / "service-reviewers.json"
     f.write_text(json.dumps(ReviewerRegister(entries).dump()))
-    return SimpleNamespace(service=SimpleNamespace(reviewers=f), project=w.p.prj)
+    w.ledger = []
+    return SimpleNamespace(service=SimpleNamespace(reviewers=f, entries=lambda _pid: w.ledger), project=w.p.prj)
 
 
 def _decisions(w, s, plan):
@@ -411,6 +436,49 @@ def test_the_service_counts_only_what_it_checked_itself(signed_no_defect):
     assert "for other requirements" in C2.decisions(s, w.plan, "sha256:" + "0" * 64)["not_counted"][w.sid]      # V-WDD-02: they changed since
     s.service.reviewers = None
     assert "no reviewer register" in refused(service=s)
+
+
+def test_the_service_checks_itself_which_design_is_in_force(signed_no_defect):
+    """DEC28 on CR-0077: before, that the version of the design was still the one of the decision was the control plane's word."""
+    w = signed_no_defect
+    s = _service(w, list(w.r.port.trust.register.entries))
+    good = _decisions(w, s, w.plan)
+    assert good["approved_design"]["digest"] == w.design == w.packet["content"]["no_defect"]["for_versions"]["design_digest"]
+    assert good["approved_design"]["obligations"] and "design_review" not in good
+
+    def refused(change=None, ledger=()):
+        plan, w.ledger = copy.deepcopy(w.plan), list(ledger)
+        if change is not None:
+            change(plan["design_review"])
+        got = _decisions(w, s, plan)
+        assert got["no_defects"] == {} and list(got["not_counted"]) == [w.sid], got
+        return got["not_counted"][w.sid]
+    key = next(k for k in w.plan["design_review"]["packet"]["content"] if k.startswith("record:design_compilation/"))
+    data = lambda d: d["packet"]["content"][key]  # noqa: E731
+    assert "answers another packet" in refused(lambda d: data(d)["content"].update({"version": 99}))         # another design than the person was shown
+    assert "answers another packet" in refused(lambda d: d["packet"].update({"content": {}}))
+    assert "another packet" in refused(lambda d: d["packet"].update({"binds_digest": "sha256:" + "0" * 64}))
+    refused(lambda d: d["decision"].update({"signature": "x"}))
+    refused(lambda d: d["decision"]["body"].update({"verdict": "DENY"}))
+    w.ledger = []
+    none = _decisions(w, s, {**w.plan, "design_review": None})
+    assert none["no_defects"] == {} and "no signed review of the design in force" in none["not_counted"][w.sid] and "approved_design" not in none
+
+    def seen(digest, at):
+        return {"kind": "PRODUCT", "design": {"id": "art_x", "digest": digest, "reviewed_at": at, "obligations": []}}
+    assert "later than the one that was handed over" in refused(ledger=[seen("sha256:" + "d" * 64, "2026-12-28T02:00:00Z")])      # an older design again
+    w.ledger = [seen("sha256:" + "d" * 64, "2026-12-28T00:00:00Z"), seen(w.design, "2026-12-28T01:00:00Z")]
+    assert _decisions(w, s, w.plan)["no_defects"] == w.plan["no_defects"]
+
+
+def test_a_decision_about_an_earlier_design_does_not_count_for_the_one_approved_now(signed_no_defect, monkeypatch):
+    """The plane hands over the approval of the new design with the decision about the old one, whatever its own versions say."""
+    from asmh.evals import api as EA
+    w = signed_no_defect
+    s = _service(w, list(w.r.port.trust.register.entries))
+    real = EA.design_decision
+    monkeypatch.setattr(EA, "design_decision", lambda *a, **k: {**real(*a, **k), "digest": "sha256:" + "e" * 64})
+    assert "decided for another design" in _decisions(w, s, w.plan)["not_counted"][w.sid]
 
 
 def test_the_service_takes_no_other_finding_under_a_signed_decision(signed_no_defect):
