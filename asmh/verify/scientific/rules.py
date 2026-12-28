@@ -5,13 +5,20 @@ Phase 5 stories S5.3.4, S5.3.5, S5.4.2 (LLD C13.17, C13.18; FR-RS-12, FR-VR-24, 
 reference kernel (design/baseline/tools/asmh_ref/semantic.py: numeric_pass, validate_before_freeze,
 sr03_paper_contract, contract_targets, derive_replay, sr06_replay, derive_reverify, sr20_repair); differential and
 case tests in tests/dev/test_phase5_rules.py. Pure functions over controller-held records: they decide nothing by
-themselves and are reached at runtime only through the gated operations of numeric.py, which refuse below runtime
-phase 5 (asmh/core/enablement.py). Every derived value is computed here; values an agent writes into a record are
+themselves and are reached at runtime only through the services of this package and of asmh.research.paper, which refuse below
+runtime phase 5 (asmh/core/enablement.py). Every derived value is computed here; values an agent writes into a record are
 compared against it, never trusted.
+
+Stricter than the reference in three places, each where the reference accepts what the contract text (C13.17) does not:
+* two metric targets of one name are refused at the freeze (the second would silently replace the first, with its tolerance);
+* the seeds of a stochastic metric come from the comparison or, as the K5 record keeps them, from `replay.seeds`; a record that names
+  no seeds has run none (the reference counts the values as if each had its own seed);
+* the median of an even number of runs is their median, not the upper of the two middle values.
 """
 from __future__ import annotations
 
 import math
+import statistics
 from typing import Any, Iterable, Mapping, Sequence
 
 ALLOWED_LICENCES = ("MIT", "Apache-2.0", "BSD-3-Clause", "BSD-2-Clause")
@@ -62,6 +69,9 @@ def validate_before_freeze(pc: Mapping[str, Any], allowed_licences: Iterable[str
         v.append({"unit_id": unit, "rule": rule})
 
     units = list(pc.get("units", []))
+    names = [_target_name(u, t) for u, t in _metric_targets(pc)]
+    for x in _dups(names):
+        bad(x, "DUPLICATE_METRIC_TARGET")
     packages = list(pc.get("work_packages", []))
     evidence = list(pc.get("reference_evidence", []))
     plan = pc.get("validation_plan", {}) or {}
@@ -189,24 +199,36 @@ def sr03_paper_contract(pc: Mapping[str, Any]) -> list[str]:
 
 # ---------------------------------------------------------------------------------------------- SR-06 reproduction verdict
 
+def _metric_targets(contract: Mapping[str, Any] | None) -> list[tuple[Mapping[str, Any], Mapping[str, Any]]]:
+    """(unit, target) of every METRIC target of the active units."""
+    return [(u, t) for u in (contract or {}).get("units", []) if u.get("status") != "DESCOPED"
+            for t in u.get("verification_targets", []) if t.get("kind") == "METRIC"]
+
+
+def _target_name(unit: Mapping[str, Any], target: Mapping[str, Any]) -> str:
+    return str(target.get("metric") or target.get("name") or unit["unit_id"])
+
+
 def contract_targets(contract: Mapping[str, Any] | None) -> dict[str, dict]:
     """METRIC targets of a paper contract: {metric: {paper_value, mode, abs_tol, rel_tol, stochastic}}."""
     targets: dict[str, dict] = {}
-    for u in (contract or {}).get("units", []):
-        if u.get("status") == "DESCOPED":
-            continue
-        for t in u.get("verification_targets", []):
-            if t.get("kind") != "METRIC":
-                continue
-            tol = t.get("tolerance") or {}
-            targets[t.get("metric") or t.get("name") or u["unit_id"]] = {
-                "paper_value": t.get("paper_value", t.get("value")), "mode": tol.get("mode", "ABS_OR_REL"),
-                "abs_tol": tol.get("abs", tol.get("abs_tol", 0)), "rel_tol": tol.get("rel", tol.get("rel_tol", 0)),
-                "stochastic": u.get("stochastic")}
+    for u, t in _metric_targets(contract):
+        tol = t.get("tolerance") or {}
+        targets[_target_name(u, t)] = {
+            "paper_value": t.get("paper_value", t.get("value")), "mode": tol.get("mode", "ABS_OR_REL"),
+            "abs_tol": tol.get("abs", tol.get("abs_tol", 0)), "rel_tol": tol.get("rel", tol.get("rel_tol", 0)),
+            "source": tol.get("source"), "stochastic": u.get("stochastic")}
     return targets
 
 
-def _comparison_pass(c: Mapping[str, Any], tg: Mapping[str, Any]) -> bool:
+def aggregate(values: Sequence[float], how: str) -> float | None:
+    """The contract's aggregation over the runs; None: no run, or a value that is no finite number."""
+    if not values or not all(finite(v) for v in values):
+        return None
+    return float(statistics.median(values) if how == "MEDIAN" else sum(values) / len(values))
+
+
+def _comparison_pass(c: Mapping[str, Any], tg: Mapping[str, Any], replay_seeds: Sequence[Any] = ()) -> bool:
     st = c.get("stochastic")
     val = c["reproduced_value"]
     ok_proto = True
@@ -214,10 +236,10 @@ def _comparison_pass(c: Mapping[str, Any], tg: Mapping[str, Any]) -> bool:
     vals: list = []
     if proto:
         vals = list((st or {}).get("values", []))
+        seeds = list((st or {}).get("seeds", replay_seeds))
         need = proto.get("seeds_min", proto.get("runs_min", 3))
-        ok_proto = len(vals) >= need and len(set((st or {}).get("seeds", range(len(vals))))) >= need
-        agg = proto.get("aggregation", "MEDIAN")
-        val = (sorted(vals)[len(vals) // 2] if agg == "MEDIAN" else sum(vals) / len(vals)) if vals else None
+        ok_proto = len(vals) >= need and len(seeds) == len(vals) and len(set(seeds)) >= need
+        val = aggregate(vals, proto.get("aggregation", "MEDIAN"))
     if val is None:
         return False
     if proto and proto.get("test", "NONE") != "NONE" and len(vals) >= 2:
@@ -245,7 +267,7 @@ def derive_replay(rec: Mapping[str, Any], contract: Mapping[str, Any] | None = N
     for c in rec.get("numeric_comparisons", []):
         tg = targets.get(c["metric"])
         seen.add(c["metric"])
-        numeric.append(False if tg is None else _comparison_pass(c, tg))
+        numeric.append(False if tg is None else _comparison_pass(c, tg, (rec.get("replay") or {}).get("seeds") or ()))
     leaves = rec.get("rubric", [])
     total_w = sum(leaf["weight"] for leaf in leaves) or 1
     stage = {}

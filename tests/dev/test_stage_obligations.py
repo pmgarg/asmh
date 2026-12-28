@@ -35,6 +35,9 @@ def _task(key, pid="prj_01ARZ3NDEKTSV4RRFFQ69G5FAV"):
     if key == "OPERATIONS/INCIDENT":                       # phase 6 (R31 INC-b): keyed by the basis the control plane wrote
         return {"kind": kind, "role": role, "project_id": pid,
                 "authorization_basis": {"kind": "INCIDENT", "incident_id": "inc_01M9MRT67F3AF3YG7ZXSA47NTW"}}
+    if key == "OPERATIONS/MAINTENANCE":                    # phase 6 (FR-OP-04)
+        return {"kind": kind, "role": role, "project_id": pid,
+                "authorization_basis": {"kind": "MAINTENANCE", "maintenance_item": "art_01M9MRT67F3AF3YG7ZXSA47NTW"}}
     return {"kind": kind, "role": role, "project_id": pid, **({"assurance_type": at} if at else {})}
 
 
@@ -95,7 +98,7 @@ def test_a_kind_without_a_row_is_refused_at_completion_and_at_submission(task):
 def test_each_deliverable_is_a_contract_kind_offered_to_that_task_and_its_checks_exist(key):
     ob = STAGE_OBLIGATIONS[key]
     t = _task(key)
-    offered = proposal_kinds_for(t["role"], t["kind"], phase=6 if key == "OPERATIONS/INCIDENT" else 2)
+    offered = proposal_kinds_for(t["role"], t["kind"], phase=6 if key.startswith("OPERATIONS/") else 2)
     for d in ob.deliverables:
         assert d in CONTRACT and d in offered, (key, d)
         ats = CONTRACT[d].get("assurance_types")
@@ -112,7 +115,7 @@ def test_each_deliverable_is_a_contract_kind_offered_to_that_task_and_its_checks
 def test_the_instruction_is_generated_from_the_row_and_names_only_offered_contract_kinds(key):
     ob = STAGE_OBLIGATIONS[key]
     t = _task(key)
-    offered = proposal_kinds_for(t["role"], t["kind"], phase=6 if key == "OPERATIONS/INCIDENT" else 2)
+    offered = proposal_kinds_for(t["role"], t["kind"], phase=6 if key.startswith("OPERATIONS/") else 2)
     text = objective_text(t, offered)
     assert all(line in text for line in instruction_lines(t))
     assert ob.completion in text and ob.independent_decision in text
@@ -229,3 +232,7 @@ def test_stage_key_and_rows_for_verification_jobs():
     assert stage_key({"kind": "VERIFICATION_JOB", "assurance_type": "TEST_AUTHORING"}) == \
         "VERIFICATION_JOB/TEST_AUTHORING"
     assert STAGE_OBLIGATIONS["OPERATIONS"].enabled is False
+    item = _task("OPERATIONS/MAINTENANCE")
+    assert stage_key(item) == "OPERATIONS/MAINTENANCE"
+    # a step of a project's retirement (asmh.sched.project) and a task without a basis run no agent
+    assert stage_key({**item, "maintenance_item": {"kind": "RETIREMENT_STEP"}}) == stage_key({"kind": "OPERATIONS"}) == "OPERATIONS"

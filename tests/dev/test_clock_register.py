@@ -43,8 +43,14 @@ CLOCKS: dict[str, dict[str, int]] = {
         "asmh/security/restore.py:BackupSchedule.__init__": 1, "asmh/security/run_effects.py:RunCredentials.__init__": 1,
         "asmh/security/signer.py:SigningService.__init__": 1, "asmh/verify/env_currency.py:EnvironmentCurrency.__init__": 1,
         "asmh/verify/test_interface.py:TestInterfaceGateway": 1,
+        "asmh/release/deploy_verifier.py:DeploymentVerifier.__init__": 1,
+        "asmh/release/facts.py:ReleaseFacts.__init__": 1,
+        "asmh/release/guards.py:release_guards": 1,
+        "asmh/release/health.py:HealthWatch.__init__": 1,
+        "asmh/release/pipeline.py:ReleasePipeline.__init__": 1,
     },
     MACHINE: {
+        "asmh/release/targets.py:ContainerTarget._back_up": 1,
         # phase 2: what a person signed with their key (time calibrations, research decisions); the age of a source archive's commit
         "asmh/verify/performance_calibration.py:machine_now": 1, "tools/calibrate_http_timing.py:measure": 1, "tools/calibrate_performance.py:measure": 1,
         "asmh/sched/research_decisions.py:_now": 1, "asmh/security/source_archives.py:GithubArchives.__init__": 1,
@@ -65,6 +71,8 @@ CLOCKS: dict[str, dict[str, int]] = {
         "asmh/verify/controller_service.py:now_iso": 1, "asmh/verify/controller_service.py:ControllerService.__init__": 1,
         # the date of a package registry's answer, and whether a file is still being copied
         "asmh/security/dep_controller.py:PypiRegistry.__init__": 1, "asmh/evals/review_files.py:settling": 1,
+        # S4.1.1: when the build, the SBOM and the scan of a release ran, on the machine that ran them
+        "asmh/release/build_service.py:_now": 1,
         # the probes of a sandbox hold a real run's endpoints to real time
         "tools/role_sandbox.py:ProbeProxy.__init__": 1, "tools/role_sandbox.py:ProbeProxy._alt_tokens": 2, "tools/role_sandbox.py:RunApiProbe.__init__": 1,
         "tools/role_sandbox.py:_probe_run_endpoints": 1, "tools/role_sandbox.py:_throwaway_tls": 1,

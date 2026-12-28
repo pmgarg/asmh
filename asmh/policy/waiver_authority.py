@@ -306,6 +306,8 @@ QA_REPLACEMENT = "QA_REPLACEMENT"            # CR-0091: a QA manifest that repla
 RISK_ASSESSMENT = "RISK_ASSESSMENT"          # CR-0089: the project's risks were assessed; a risk is accepted (FR-POL-13)
 PROTECTED_TEST = "PROTECTED_TEST"            # CR-0093: a person's yes to one protected test, for the verification controller's service
 REQUIREMENT_CHANGE = "REQUIREMENT_CHANGE"    # CR-0083: the next version of an approved requirement (Q04, P06; FR-SM-07)
+KNOWLEDGE = "KNOWLEDGE"                      # phase 3 (S3.3.1): a person verifies or retires one entry of the project's knowledge
+VALIDATION = "VALIDATION"                    # phase 3 (S3.3.2): the owner's reading of a declared outcome measure after the release
 # SEC-04: operations of the whole plane (its operations project records them), each about one project
 PLANE_OPERATIONS: Mapping[str, tuple[str, ...]] = {PROJECT_KEY_CONTROL: ("revoke", "reinstate", "shred"),
                                                    LEGAL_HOLD: ("place", "release")}
@@ -315,7 +317,8 @@ OWNER_OPERATIONS: Mapping[str, tuple[str, ...]] = {EVIDENCE_REVOCATION: ("revoke
                                                    INCREMENT_EXCLUSION: ("exclude",), TASK_BUDGET: ("raise",),
                                                    REQUIREMENT_CHANGE: ("propose", "withdraw"),
                                                    QA_REPLACEMENT: ("approve",), PROTECTED_TEST: ("accept",),
-                                                   RISK_ASSESSMENT: ("record", "accept"), **PLANE_OPERATIONS}
+                                                   RISK_ASSESSMENT: ("record", "accept"), KNOWLEDGE: ("promote", "retire"),
+                                                   VALIDATION: ("reading",), **PLANE_OPERATIONS}
 
 
 # SEC-09: a fact the owner attests about the deployment, checked whenever it is composed; no operation a running plane performs

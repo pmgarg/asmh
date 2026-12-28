@@ -7,7 +7,8 @@ satisfiable or refuses the work. A fallback is never a silent pass (draft.3, rev
 * MANUAL_DESIGN_RECORD (design_compiler, before phase 2): P07 passes only when a GRANTED REVIEW approval binds the
   digest of the CURRENT manual design-compilation record; any change to the record makes the approval stop counting.
 * EXPERT_REVIEW_ROUTE (research_level2, before phase 5): a level 2 or 3 RESEARCH task may become READY only on the
-  expert-review route (a human expert writes the ADR; P05 resolves only with a GRANTED REVIEW approval).
+  expert-review route (a human expert writes the ADR; P05 resolves only with a GRANTED REVIEW approval). From phase 5 on
+  the route is no fallback any more but stays an option a person may choose (S5.3.6, `OPTIONS`), on the same terms.
 * HUMAN_REVIEW (calibrated_judge, before phase 4): judge jobs run, but `judge_calibrated()` is False, so SR-07
   yields HUMAN_REVIEW and a QA reviewer or the owner decides (K4 :human-decision, roles reviewer/owner).
 * STRUCTURAL_ONLY (independent_trace_discovery, before phase 2) and SINGLE_VERSION (nversion, before phase 5):
@@ -29,6 +30,7 @@ from asmh.core.api import GuardContext, RUNTIME_PHASE, record_digest, thaw
 
 FALLBACKS = ("MANUAL_DESIGN_RECORD", "EXPERT_REVIEW_ROUTE", "HUMAN_REVIEW", "STRUCTURAL_ONLY", "SINGLE_VERSION",
              "NONE_NEEDED")
+OPTIONS = {"research_level2": "EXPERT_REVIEW_ROUTE"}      # what a person may still choose once the capability is deployed (S5.3.6)
 DESIGN_RECORD = "record:design_compilation"
 
 
@@ -110,7 +112,7 @@ class CapabilityRegister:
 
     def status(self) -> list[dict[str, Any]]:
         return [{"capability": c.name, "available": self.available(c.name), "available_from_phase":
-                 c.available_from_phase, "fallback": None if self.available(c.name) else c.fallback, "story": c.story}
+                 c.available_from_phase, "fallback": None if self.available(c.name) else c.fallback, "option": OPTIONS.get(c.name) if self.available(c.name) else None, "story": c.story}
                 for c in self.caps.values()]
 
     # ---------------------------------------------------------------------------------------------- the guard

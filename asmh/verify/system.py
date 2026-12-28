@@ -190,6 +190,9 @@ class SystemVerification:
     # target on the integrated candidate (GateControl.system_targets). None = not composed: a target that was routed to the
     # QUALITY gate then leaves the run UNVERIFIABLE (fail closed)
     quality_of: Callable[..., tuple] | None = None
+    # phase 4: (view, release id) -> whether the release needs this verification of its commit now (asmh.sched.release_path). A project that
+    # operates is not sent through VERIFICATION for a repair, so its L02 request asks for the run. None = not composed: no such request is served
+    release_due: Callable[[Any, str], bool] | None = None
     _live: set = field(default_factory=set, init=False, repr=False)
 
     def _records(self, view: Any, project_id: str) -> list[dict]:
@@ -197,16 +200,23 @@ class SystemVerification:
                 if p.data.get("project_id") == project_id]
 
     def pending(self, project_id: str) -> list[dict]:
-        """Open system requests: subject is the project, the project is still in VERIFICATION, no record serves it."""
+        """Open system requests that no record serves: of the project, while it is in VERIFICATION, and (phase 4) of a release that waits
+        for the verification of its commit, while that commit is the integrated one."""
         with self.engine.store.read() as u:
             view = ReadView(u)
             prj = view.projection("project", project_id)
-            if prj is None or prj.state != "VERIFICATION":
+            if prj is None or prj.state != "VERIFICATION" and self.release_due is None:
                 return []
+
+            def due(subject: Mapping) -> bool:
+                if subject.get("machine") == "project":
+                    return prj.state == "VERIFICATION"
+                rel = view.projection("release", str(subject.get("id"))) if subject.get("machine") == "release" else None
+                return (rel is not None and self.release_due is not None and rel.data.get("project_id") == project_id
+                        and rel.data.get("source_commit") == integrated_candidate(view, project_id) and self.release_due(view, rel.entity_id) is True)
             served = {r["request_id"] for r in self._records(view, project_id)}
             out = [{"request_id": r.entity_id, **thaw(r.data)} for r in view.projections(f"record:{REQUEST_RECORD}")
-                   if r.data.get("project_id") == project_id and (r.data.get("subject") or {}).get("machine") == "project"
-                   and r.entity_id not in served]
+                   if r.data.get("project_id") == project_id and r.entity_id not in served and due(r.data.get("subject") or {})]
         return sorted(out, key=lambda x: (x["enqueued_at"], x["request_id"]))
 
     def verify(self, project_id: str, request_id: str, *, candidate: str, repo: Any, plan: VerificationPlan,
@@ -436,6 +446,13 @@ def _latest(view: Any, project_id: str) -> dict | None:
     return max(recs, key=lambda d: (d["verified_at"], d["id"]), default=None)
 
 
+def release_run(view: Any, project_id: str, commit: str) -> dict | None:
+    """The latest verification of the whole product at exactly this commit, or None (FUN-1, RGR-1 and SEC-2 of a release)."""
+    recs = [thaw(p.data) | {"id": p.entity_id} for p in view.projections(f"record:{SYSTEM_RECORD}")
+            if p.data.get("project_id") == project_id and p.data.get("by") == CONTROLLER["id"] and p.data.get("candidate") == commit]
+    return max(recs, key=lambda d: (d["verified_at"], d["id"]), default=None)
+
+
 def latest_system_request(view: Any, project_id: str) -> str | None:
     """The project's latest project-subject verification request (P10 ``verification.enqueue(system)``): by enqueue time,
     then id, as ``system_failure`` orders them. None: the project was never sent to system verification."""
@@ -492,8 +509,9 @@ def system_evidence(*, evidence_store_of: Callable[[str], Any], protected_store_
     A record whose criteria do not cover every in-scope criterion now, or that is not PASS itself, adds its outcome.
     Run 37: the CLI-only criteria records (suite PRODUCT_SUITE_ID) are current only with ``product_suite_of``
     (ProductValidation.product_suite) composed; without it they read STALE (fail closed)."""
-    def outcomes(view: Any, project_id: str) -> list[str]:
-        rec = _latest(view, project_id)
+    def outcomes(view: Any, project_id: str, commit: str | None = None) -> list[str]:
+        """``commit`` (phase 4, a release): about the latest verification of exactly this commit, whatever was merged or asked since."""
+        rec = _latest(view, project_id) if commit is None else release_run(view, project_id, commit)
         store = evidence_store_of(project_id)
         if rec is None or store is None:
             return []
@@ -501,7 +519,7 @@ def system_evidence(*, evidence_store_of: Callable[[str], Any], protected_store_
         out = [] if rec["outcome"] == "PASS" else [rec["outcome"]]
         # cp22 Fverify-01: the record must verify the CURRENT integrated candidate for the CURRENT system request (as
         # system_failure binds P11), never only its own candidate: a newer baseline or request makes it not current
-        out += not_current_system_record(view, project_id, rec)
+        out += not_current_system_record(view, project_id, rec) if commit is None else []
         if set(crit) - set(rec["criteria"]):
             out.append("SCOPE_CHANGED")
         cur = system_versions(view, project_id, rec, protected_store_of(project_id), policy_digest_of(project_id),

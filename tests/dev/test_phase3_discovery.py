@@ -1,4 +1,4 @@
-"""Phase 3 groundwork, NOT acceptance evidence (phase 3 is not authorised; S3.2.1 and S3.3.2 stay NOT_STARTED).
+"""The pure rules of S3.2.1 and S3.3.2; on the composed plane they are tested by test_p3_discovery.py and test_p3_validation_plan.py.
 
 S3.2.1 full discovery checks (FR-RQ-05, AT-FR-RQ-05): outputs stay PROPOSED until a human's GRANTED DISCOVERY approval
 binds the exact report digest; reports are schema-valid; C07.2 structure rules; C07.4 conflicts and approval summary;
@@ -16,6 +16,7 @@ import pytest
 from asmh.core.interfaces import ValidationError, new_id, record_digest
 from asmh.discovery import report as D
 from asmh.discovery import validation_plan as V
+from asmh.policy.api import binds_digest
 
 PRJ = new_id("prj")
 SHA = "sha256:" + "a" * 64
@@ -29,7 +30,8 @@ def report():
         "created_at": "2026-12-15T00:00:00.000Z", "produced_by": {"principal": AGENT, "task_id": new_id("tsk")},
         "request_ref": {"artifact_id": new_id("art"), "digest": SHA},
         "problem_statement": "Managers approve expense claims by e-mail and lose track.",
-        "stakeholders": [{"id": "S1", "role": "finance manager", "interest": "fast approvals", "influence": "HIGH"},
+        "stakeholders": [{"id": "S1", "role": "finance manager", "interest": "fast approvals", "influence": "HIGH",
+                          "contact_ref": "prateek"},
                          {"id": "S2", "role": "employee", "interest": "get reimbursed"}],
         "users": [{"persona": "employee", "goals": ["submit a claim"], "pains": ["no status"]},
                   {"persona": "manager", "goals": ["approve quickly"], "pains": ["e-mail overload"]}],
@@ -57,7 +59,7 @@ NOW = "2026-12-15T12:00:00.000Z"
 def approval(digests, *, kind="DISCOVERY", state="GRANTED", approver=HUMAN, project=PRJ, role=None,
              expires="2026-12-22T00:00:00.000Z"):
     a = {"kind": kind, "state": state, "project_id": project, "approver": approver,
-         "binds_digest": digests[0], "expires_at": expires}
+         "binds_digest": binds_digest({"artifact_digests": digests}), "expires_at": expires}
     if role:
         a["required_role"] = role
     return a
@@ -175,25 +177,37 @@ def test_obligations_cover_every_journey():
     assert sorted(o["journey_id"] for o in obs) == ["J1", "J2"] and all(o["kind"] == "ACCESSIBILITY" for o in obs)
 
 
+def accepted(p, **over):
+    return approval([INC, p.report_digest], **{"kind": V.ACCEPTANCE_APPROVAL_KIND, **over})
+
+
 def test_no_promotion_without_recorded_stakeholder_acceptance_of_this_increment():
     p = plan()
-    ok = approval([INC], kind=V.ACCEPTANCE_APPROVAL_KIND, role="finance manager")
-    assert V.promotion_refusal(p, INC, [ok], A11Y_PASS, now=NOW) is None
-    assert "no recorded stakeholder acceptance" in V.promotion_refusal(p, INC, [], A11Y_PASS, now=NOW)
-    for bad in (approval([SHA], kind=V.ACCEPTANCE_APPROVAL_KIND, role="finance manager"),      # other increment
-                approval([INC], kind=V.ACCEPTANCE_APPROVAL_KIND, role="employee"),             # other role
-                approval([INC], kind=V.ACCEPTANCE_APPROVAL_KIND, role="finance manager", state="STALE"),
-                approval([INC], kind=V.ACCEPTANCE_APPROVAL_KIND, role="finance manager", approver=AGENT),
-                approval([INC], kind="SPEC", role="finance manager"),
-                approval([INC], kind=V.ACCEPTANCE_APPROVAL_KIND, role="finance manager",
-                         expires="2026-12-01T00:00:00.000Z")):
+    assert V.promotion_refusal(p, INC, [accepted(p)], A11Y_PASS, now=NOW) is None
+    assert "no recorded acceptance by prateek (finance manager)" in V.promotion_refusal(p, INC, [], A11Y_PASS, now=NOW)
+    for bad in (approval([SHA, p.report_digest], kind=V.ACCEPTANCE_APPROVAL_KIND),                # other increment
+                approval([INC, SHA], kind=V.ACCEPTANCE_APPROVAL_KIND),                            # other plan
+                approval([INC], kind=V.ACCEPTANCE_APPROVAL_KIND),
+                accepted(p, approver={"id": "olivia", "kind": "human"}),                          # another person
+                accepted(p, approver={"id": "prateek", "kind": "service"}), accepted(p, approver=AGENT),
+                accepted(p, state="STALE"), accepted(p, state="REQUESTED"), accepted(p, kind="SPEC"),
+                accepted(p, project=new_id("prj")), accepted(p, expires="2026-12-01T00:00:00.000Z")):
         assert V.promotion_refusal(p, INC, [bad], A11Y_PASS, now=NOW), bad
-    assert V.promotion_refusal(p, "latest", [ok], A11Y_PASS, now=NOW)
+    assert V.promotion_refusal(p, "latest", [accepted(p)], A11Y_PASS, now=NOW)
+
+
+@pytest.mark.parametrize("change", [lambda s: s[0].pop("contact_ref"), lambda s: s[0].update(contact_ref=""),
+                                    lambda s: s.append({**s[0], "id": "S9", "contact_ref": "olivia"})])
+def test_an_acceptance_role_is_one_named_person(change):
+    r = report()
+    change(r["stakeholders"])
+    with pytest.raises(ValidationError, match="exactly one stakeholder with a contact_ref"):
+        V.parse_plan(r, PLAN, profile=V.WEB_SAAS_PROFILE)
 
 
 def test_an_accessibility_failure_or_missing_result_blocks_promotion():
     p = plan()
-    ok = approval([INC], kind=V.ACCEPTANCE_APPROVAL_KIND, role="finance manager")
+    ok = accepted(p)
     failed = {**A11Y_PASS, f"{V.WEB_SAAS_ACCESSIBILITY}:J2": "FAIL"}
     assert "is FAIL" in V.promotion_refusal(p, INC, [ok], failed, now=NOW)
     assert "NOT_RUN" in V.promotion_refusal(p, INC, [ok], {f"{V.WEB_SAAS_ACCESSIBILITY}:J1": "PASS"}, now=NOW)
@@ -202,7 +216,8 @@ def test_an_accessibility_failure_or_missing_result_blocks_promotion():
 def test_each_outcome_measure_has_a_reading_or_an_open_item():
     p = plan()
     rel = "2026-12-01T00:00:00.000Z"
-    assert V.open_items(p, released_at=rel, now="2026-12-20T00:00:00.000Z", readings={}) == []   # window open
-    items = V.open_items(p, released_at=rel, now="2026-12-31T00:00:00.000Z", readings={})
-    assert [i["measure_id"] for i in items] == ["O1"] and items[0]["owner"] == "finance manager"
-    assert V.open_items(p, released_at=rel, now="2026-12-31T00:00:00.000Z", readings={"O1": "1.5 days"}) == []
+    for now, overdue in (("2026-12-20T00:00:00.000Z", False), ("2026-12-31T00:00:00.000Z", True)):
+        (item,) = V.open_items(p, released_at=rel, now=now, readings={})
+        assert (item["measure_id"], item["owner"], item["overdue"]) == ("O1", "finance manager", overdue)
+        assert V.open_items(p, released_at=rel, now=now, readings={"O1": "1.5 days"}) == []
+    assert V.open_items(p, released_at=rel, now="2026-11-30T00:00:00.000Z", readings={}) == []

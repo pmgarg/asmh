@@ -1,0 +1,19 @@
+{
+  "cr": "CR-0121",
+  "status": "PROPOSED 2026-12-28; not approved",
+  "decision": "none yet",
+  "contract": "C14 core gate catalogue (gates.yaml, K5 artifacts/gate-catalogue.schema.json)",
+  "base": "asmh/gates/contracts/gates.yaml",
+  "base_version": "1.0.0-draft.2",
+  "base_sha256": "1c9802e5698c89bc9d90bf641eda0bb6275eedd8d18990dcc135fcca47b7f4ef",
+  "add_items": [
+    {
+      "gate": "OPERATIONS",
+      "id": "PVP-1",
+      "text": "Every acceptance role of the approved product validation plan accepted exactly this increment, and every accessibility check the plan declares is PASS (FR-RQ-14)",
+      "mandatory": true,
+      "waivable": false,
+      "check": "product_validation.accepted"
+    }
+  ]
+}

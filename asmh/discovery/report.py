@@ -1,5 +1,5 @@
-"""C07 product discovery, full component checks (S3.2.1; FR-RQ-05; LLD C07.1 to C07.4, C06.5). PHASE 3 GROUNDWORK,
-NOT WIRED.
+"""C07 product discovery, full component checks (S3.2.1; FR-RQ-05; LLD C07.1 to C07.4, C06.5). Called at submission by
+`asmh.discovery.intake.review_report`.
 
 Phase 1 delivers the minimal discovery path (workstream C: `asmh.req` intake `discovery_problems` /
 `discovery_submission`, ReqService.submit_discovery: K5 validity, persona/journey/seed references, the brownfield
@@ -30,11 +30,13 @@ from enum import Enum
 from typing import Any, Iterable, Mapping, Sequence
 
 from asmh.core.interfaces import ValidationError, record_digest
-from asmh.schemas.registry import k5
+from asmh.policy.api import binds_digest
+from asmh.schemas import overlays
 
 STORY = "S3.2.1"
 REPORT_SCHEMA = "artifacts/discovery-report.schema.json"          # K5 DiscoveryReport (TYPED_RECORD)
 SUBMIT_SCHEMA = "proposals/discovery-report-submit.schema.json"   # proposal discovery_report.submit
+PLAN_FIELD = "product_validation_plan"
 APPROVAL_KIND = "DISCOVERY"                                        # K2 approval kind required at P02
 
 # C07.2 steps, in order. Step 11 is the only write, and it is a proposal (never a direct state write).
@@ -62,11 +64,24 @@ STAKEHOLDER_CLASSES = ("end user", "administrator", "support", "security", "oper
 _RISK_ORDER = {"HIGH": 0, "MEDIUM": 1, "LOW": 2}
 
 
+def schema_issues(base: str, report: Mapping[str, Any], document: Mapping[str, Any]) -> list[str]:
+    """What the schema refuses in `document` (the report, or the proposal carrying it). A report that declares a product validation
+    plan is read against the CR-0121 overlay once that is approved and deployed; until then the frozen schema refuses the field."""
+    schemas = overlays.k5_with_overlays()
+    planned = base.replace(".schema.json", ".cr-0121.schema.json")
+    return [str(i) for i in schemas.issues(planned if PLAN_FIELD in report and planned in schemas.keys() else base, document)]
+
+
 def _valid(report: Mapping[str, Any]) -> dict[str, Any]:
-    issues = k5().issues(REPORT_SCHEMA, report)
+    issues = schema_issues(REPORT_SCHEMA, report, report)
     if issues:
-        raise ValidationError(f"discovery report invalid: {[str(i) for i in issues[:3]]}")
+        raise ValidationError(f"discovery report invalid: {issues[:3]}")
     return dict(report)
+
+
+def _same(text: str) -> str:
+    """Scope items are the author's words: another case or spacing is the same item."""
+    return " ".join(text.split()).casefold()
 
 
 def _dups(values: Iterable[str]) -> list[str]:
@@ -84,8 +99,9 @@ def full_problems(report: Mapping[str, Any]) -> list[str]:
                        ("assumption", [a["id"] for a in r["assumptions"]])):
         probs += [f"duplicate {what} id {d!r}" for d in _dups(vals)]
     scope = r["scope"]
-    probs += [f"MVP item {m!r} is not in scope.in" for m in scope["mvp"] if m not in scope["in"]]
-    probs += [f"scope item {x!r} is both in and out of scope" for x in sorted(set(scope["in"]) & set(scope["out"]))]
+    inside, outside = {_same(x) for x in scope["in"]}, {_same(x) for x in scope["out"]}
+    probs += [f"MVP item {m!r} is not in scope.in" for m in scope["mvp"] if _same(m) not in inside]
+    probs += [f"scope item {x!r} is both in and out of scope" for x in sorted(scope["in"]) if _same(x) in outside]
     seeds = r.get("requirement_seeds") or []
     if seeds:
         seeded_j = {j for s in seeds for j in s["journey_ids"]}
@@ -124,10 +140,9 @@ def conflicts(report: Mapping[str, Any]) -> list[dict[str, Any]]:
         if {"CONFIRMED", "REJECTED"} <= sts:
             out.append({"kind": "ASSUMPTION", "detail": f"assumption {stmt!r} is both CONFIRMED and REJECTED"})
     scope = r["scope"]
-    for x in sorted(set(scope["in"]) & set(scope["out"])):
-        out.append({"kind": "SCOPE", "detail": f"{x!r} is both in and out of scope"})
-    for x in sorted(set(scope["mvp"]) & set(scope["out"])):
-        out.append({"kind": "SCOPE", "detail": f"MVP item {x!r} is out of scope"})
+    outside = {_same(x) for x in scope["out"]}
+    out += [{"kind": "SCOPE", "detail": f"{x!r} is both in and out of scope"} for x in sorted(scope["in"]) if _same(x) in outside]
+    out += [{"kind": "SCOPE", "detail": f"MVP item {x!r} is out of scope"} for x in sorted(scope["mvp"]) if _same(x) in outside]
     if r["feasibility"]["technical"] == Feasibility.INFEASIBLE.value and scope["mvp"]:
         out.append({"kind": "FEASIBILITY", "detail": "feasibility is INFEASIBLE but the MVP is not empty"})
     return out
@@ -156,10 +171,9 @@ def _ts(x: Any) -> datetime | None:
 def effective(report: Mapping[str, Any], approvals: Iterable[Mapping[str, Any]], *, project_id: str,
               now: str) -> bool:
     """FR-RQ-05 / AT-FR-RQ-05: True only if a GRANTED, unexpired DISCOVERY approval of this project, decided by a
-    human, has binds_digest equal to this exact report's digest (the phase 1 convention: C's submit_discovery requests
-    the approval with binds_digest = record_digest(report); B's approval_current compares the same way). Fail closed
-    on everything else, including an unparseable time."""
-    digest, t = record_digest(_valid(report)), _ts(now)
+    human, binds exactly this report: binds = {"artifact_digests": [record_digest(report)]}, as submit_discovery requests it.
+    Fail closed on everything else, including an unparseable time."""
+    digest, t = binds_digest({"artifact_digests": [record_digest(_valid(report))]}), _ts(now)
     if t is None:
         raise ValidationError(f"now {now!r} is not RFC 3339 UTC")
     for a in approvals:

@@ -37,8 +37,11 @@ from asmh.core.api import (RUNTIME_PHASE, Conflict, NotFound, PolicyDenied, Read
                            record_digest, thaw)
 from asmh.research import semantics as S
 from asmh.research import quantities as Q
-from asmh.research.broker import FETCH_RECORD, SourceCatalog, derive_source, fetch_log, snapshot_text
+from asmh.research.broker import (FETCH_RECORD, FetchedSource, SourceCatalog, as_model_input, derive_source, fetch_log,
+                                  snapshot_text)
 from asmh.research.checker import APPLICABILITY, ENTAILMENTS, RELEVANCE, passage_problem
+from asmh.research.deep import adr as decisions, control as L2, discovery, frontier, ledger as rounds_ledger, plan as deep_plan, rounds, rubrics
+from asmh.research.semantics import url_host
 from asmh.schemas.registry import k5
 
 RESEARCH_PLAN = "research_plan"
@@ -56,6 +59,7 @@ JOB_ORDERER = {"id": "asmh-verification-controller", "kind": "service"}        #
 JOB_BINDING = "claim_check_order"         # job task data: {task_id, ledger_id, ledger_digest, report_id, report_digest}
 LIVE_JOB_RUN = frozenset({"RUNNING", "SUSPENDED", "RESUMING"})
 QA_ROLES = frozenset({"qa", "owner"})
+EXPERT_ROUTE_ROLES = frozenset({"owner", "architect", "expert"})        # as for the depth (C09.1)
 EXPERIMENT_PROFILE = "research_experiment"
 RESEARCH_OF = "research_of"               # task data of an experiment task: the research task whose plan it runs
 LEVEL1_NODE = "LEVEL-1"                   # the task's own question, for level 1 research (no plan)
@@ -119,7 +123,8 @@ class ResearchController:
                  spike_rel_tol_max: float = S.SPIKE_REL_TOL_MAX, phase: int = RUNTIME_PHASE,
                  selected_level: Callable[[Any, str, str], int | None] | None = None,
                  report_body: Callable[[str, str], bytes | None] | None = None,
-                 experiment_open: Callable[[str, str, Any], str | None] = lambda _pid, _task_id, _view: None):
+                 experiment_open: Callable[[str, str, Any], str | None] = lambda _pid, _task_id, _view: None, rounds_open: bool = False,
+                 reproduction: Callable[[Any, str, str], Mapping[str, Any] | None] = lambda _view, _pid, _task_id: None):
         self.engine, self.approvals = engine, approvals
         # project id -> its curated catalog, read at use (one catalog for every project when given as such)
         self.catalog_of = catalog if callable(catalog) else (lambda _pid: catalog)
@@ -135,6 +140,10 @@ class ResearchController:
         self.report_body = report_body
         # (project_id, research task id, view or None) -> why an experiment of it can still end with something new (asmh.sched.experiments)
         self.experiment_open = experiment_open
+        # the scheduler opens the rounds that `next_round` gives: only then does anything wait for one
+        self.rounds_open = rounds_open
+        # (view or None, project_id, research task id) -> {contract, frozen, problems} of a level 3 reproduction (asmh.research.paper); None: there is none
+        self.reproduction = reproduction
 
     # ================================================================== store helpers
     _view: Any = None                         # a ReadView when bound by on_view (guards read the transaction's view)
@@ -197,10 +206,12 @@ class ResearchController:
 
     def root(self, task_id: str) -> str:
         """The research task whose plan, ledger and spikes this task works on: itself, or for a task the control plane
-        opened to run the SPIKE nodes of a plan in the research_experiment profile, the task of that plan (written on
+        opened to run the SPIKE nodes of a plan in the research_experiment profile, the task of that plan, and for a round
+        that goes on with a research (deep.rounds) the task it goes on with (written on
         the task at its creation; a planner's proposal has no such field)."""
         t = self._task(task_id)
-        return str((t.data.get(RESEARCH_OF) if t is not None else None) or task_id)
+        d = t.data if t is not None else {}
+        return str(d.get(RESEARCH_OF) or d.get(rounds.ROUND_OF) or task_id)
 
     def _selected(self, project_id: str, task_id: str) -> int | None:
         if self.selected_level is None:
@@ -282,6 +293,13 @@ class ResearchController:
         ledger, der = self.ledger(c["ledger_id"])
         spike_sts = self._replayed_spike_subtasks(c, nodes)
         E += S.sr09_research_plan(plan, ledger, accepted=S.accepted_subtasks(plan, ledger, spike_sts))
+        if self.automated and not any(e.startswith("plan_check") for e in E):       # S5.3.2, S5.2.1, S5.2.2: judged against the version before
+            prior = self.plan(task_id)
+            found, c["deep"] = L2.judge_update(
+                prior, plan, c.get("deep") or {}, ledger=ledger, reads=self._reads(project_id, task_id),
+                accepted=S.accepted_subtasks(prior or plan, ledger, spike_sts), failed_spikes=self._failed_spike_subtasks(c),
+                requirement_changed=self._requirements_changed(task_id))
+            E += found
         if E:
             raise ValidationError("research plan refused: " + "; ".join(E), issues=E)
         rec = self._put(RESEARCH_PLAN, plan_id, {"plan": plan, "submitted_by": dict(actor)}, project_id, actor,
@@ -290,6 +308,51 @@ class ResearchController:
                  run_ids=sorted(set(c["run_ids"]) | {run_id}))
         self._put_control(project_id, task_id, c, f"plan:{idempotency_key}")
         return rec
+
+    @property
+    def automated(self) -> bool:
+        """The research_level2 capability is deployed (phase 5): the rules of the automated level 2 and 3 apply."""
+        return self.phase >= S.AUTOMATED_LEVEL2_FROM_PHASE
+
+    def _reads(self, project_id: str, task_id: str) -> list[str]:
+        """Every address this research fetched, in the order of the broker's log (experiments fetch nothing)."""
+        return [str(r.data.get("url")) for r in self._list(FETCH_RECORD, project_id)
+                if r.data.get("task_id") == task_id and r.data.get("outcome") == "FETCHED"]
+
+    def _failed_spike_subtasks(self, c: Mapping) -> set[str]:
+        return {r.data["report"].get("subtask_id") for sid in c.get("spikes") or () if (r := self._get(SPIKE, sid)) is not None
+                and r.data.get("status") == "REPLAY_FAILED"}
+
+    def _requirements_changed(self, task_id: str) -> list[str]:
+        """The requirements of the task that have a newer APPROVED version than the one it was created for."""
+        t, out = self._task(task_id), []
+        for x in (t.data.get("requirement_refs") if t is not None else None) or ():
+            if not isinstance(x, Mapping):
+                continue
+            if self._view is not None:
+                r = self._view.projection("requirement", str(x.get("id")))
+            else:
+                with self.engine.store.read() as u:
+                    r = u.projections.get("requirement", str(x.get("id")))
+            if r is not None and r.state == "APPROVED" and int(r.data.get("version", r.version)) > int(x.get("version") or 0):
+                out.append(r.entity_id)
+        return out
+
+    def admit_fetch(self, *, project_id: str, task_id: str, url: str) -> None:
+        """C09.4, C09.6: from phase 5 a level 2 or 3 research reads a page only for a subtask that is committed as RUNNING, within its scope and
+        its rounds. Asked before the broker is; level 1 has no plan and nothing to ask."""
+        if not self.automated or (self.plan(task_id) is None and (self.level(project_id, task_id) or 0) < 2):
+            return
+        host = url_host(url)
+        why = frontier.fetch_refusal(self.plan(task_id), quality=getattr(self._entry_of(project_id, url), "quality", None), host=host, attempts=sum(
+            r.data.get("task_id") == task_id for r in self._list(FETCH_RECORD, project_id)))
+        if why:
+            raise PolicyDenied(f"C09.4: {why}", issues=[host or "no host"])
+
+    def _entry_of(self, project_id: str, url: str) -> Any:
+        """The catalogue's entry of an address' host, or None."""
+        host = url_host(url)
+        return next((e for e in self.catalog_of(project_id).entries if host and any(host == d or host.endswith("." + d) for d in e.domains)), None)
 
     def _waiver_ok(self, project_id: str, plan_id: str, x: Mapping) -> bool:
         w = x.get("waiver") or {}
@@ -328,8 +391,12 @@ class ResearchController:
             for p in (*(cl.get("supporting") or ()), *(cl.get("contradicting") or ())):
                 p["quote_digest"] = bytes_digest(str(p.get("quote") or "").encode("utf-8"))
         c = self.control(project_id, task_id)
-        prior, _ = self.ledger(c["ledger_id"])
-        E = S.ledger_shape_problems(led) + S.dropped_contradictions(prior, led)
+        prior, prior_der = self.ledger(c["ledger_id"])
+        several = self.automated and c["plan_id"] is not None         # several runs hand in evidence for one plan: what is settled stays
+        listed = {s["source_id"] for s in led.get("sources") or ()}
+        known = [s for s in (prior or {}).get("sources") or () if s["source_id"] not in listed] if several else []
+        E = S.ledger_shape_problems({**led, "sources": [*(led.get("sources") or ()), *known]})
+        E += [] if several else S.dropped_contradictions(prior, led)
         if E:
             raise ValidationError("claim ledger refused: " + "; ".join(E), issues=E)
         log = {r["url"]: r for r in fetch_log(self.engine, project_id, task_id, run_id)}
@@ -354,11 +421,20 @@ class ResearchController:
                     p["retrieved_at"] = r["at"]
             if c["plan_id"] is None:                 # level 1: every claim is judged against the task's own question
                 cl["subtask_ids"] = [LEVEL1_NODE]
+        if several:
+            led, derivations = rounds_ledger.merge(prior, prior_der, led, derivations)
+            if E := S.dropped_contradictions(prior, led):
+                raise ValidationError("claim ledger refused: " + "; ".join(E), issues=E)
         self._validate("claim-ledger", led)
         lid = c["ledger_id"] or new_id("art")
         rec = self._put(CLAIM_LEDGER, lid, {"ledger": led, "derivations": derivations, "task_id": task_id},
                         project_id, actor, idempotency_key)
         c.update(ledger_id=lid, run_ids=sorted(set(c["run_ids"]) | {run_id}))
+        if several:                                   # since which version of the ledger a claim says what it says (an ADR cites a version)
+            was = {x["id"]: discovery.statement_digest(x) for x in (prior or {}).get("claims") or ()}
+            old = (c.get("deep") or {}).get("said") or {}
+            c["deep"] = {**L2.empty(), **(c.get("deep") or {}), "said": {
+                x["id"]: old[x["id"]] if x["id"] in old and was.get(x["id"]) == discovery.statement_digest(x) else rec.version for x in led["claims"]}}
         if stopping_reason:
             c["stopping_reason"] = str(stopping_reason)
         self._put_control(project_id, task_id, c, f"ledger:{idempotency_key}")
@@ -510,7 +586,7 @@ class ResearchController:
             dg = (der.get(v["source_id"]) or {}).get("snapshot_digest")
             if v["source_id"] not in texts:
                 texts[v["source_id"]] = snapshot_text(self._view if self._view is not None else self.engine, dg) if dg else None
-            why = passage_problem(c, p, v["side"], der, texts[v["source_id"]], v.get("entailment"))
+            why = passage_problem(c, p, v["side"], der, texts[v["source_id"]], v.get("entailment"), discovery.located if self.automated else None)
             w = dict(v)
             if why is not None or v.get("valid_quote") is not True:
                 w.update(valid_quote=False, entailment="ABSTAIN")
@@ -561,7 +637,7 @@ class ResearchController:
                 self._put(CLAIM_CHECK, chk.entity_id, {**d, "status": "REJECTED", "rationale": str(e)[:500]}, project_id, CONTROLLER,
                           f"apply:{chk.entity_id}:refused")
             done.append(chk.entity_id)
-        return done
+        return done + self.record_stopping(project_id)
 
     def _checked_ledger(self, chk: Mapping, method: str) -> tuple[Any, dict, dict]:
         """(the ledger's record, the ledger with the check's verdicts applied, its derivations); nothing is written."""
@@ -719,6 +795,10 @@ class ResearchController:
         if not node or node.get("type") != "SPIKE":
             raise ValidationError(f"SR-16: spike report names {rep.get('subtask_id')!r}, which is not a SPIKE subtask "
                                   "of this task's committed plan (audit H07)")
+        if self.automated:
+            E = [] if self._accepted_action(c, node) else [f"C09.4: {node['id']} has no ACCEPTED reflection outcome for what it asks now"]
+            if E := E + frontier.comparable_problems(rep):
+                raise ValidationError("SR-16: " + "; ".join(E), issues=E)
         for sid in c["spikes"]:
             r = self._get(SPIKE, sid)
             if r is not None and r.data["report"].get("subtask_id") == rep["subtask_id"] and r.data.get("status") != "REPLAY_FAILED":
@@ -743,6 +823,10 @@ class ResearchController:
         c["spikes"] = list(c["spikes"]) + [sid]
         self._put_control(project_id, task_id, c, f"spike:{idempotency_key}")
         return rec
+
+    @staticmethod
+    def _accepted_action(c: Mapping, node: Mapping) -> bool:
+        return ((c.get("deep") or {}).get("accepted") or {}).get(node["id"]) == frontier.action_key(node)
 
     def _asks_now(self, project_id: str, task_id: str) -> bool:
         """This research task still asks its question: the rule that ends its experiments too (asmh.sched.experiments)."""
@@ -798,13 +882,13 @@ class ResearchController:
         nodes = {x["id"]: x for x in plan.get("subtasks") or []}
         led, _ = self.ledger(c["ledger_id"])
         ready = S.ready_frontier(plan, S.accepted_subtasks(plan, led, self._replayed_spike_subtasks(c, nodes)))
-        return [i for i in ready if nodes[i].get("type") in ("SPIKE", "REPRODUCTION")]
+        return [i for i in ready if nodes[i].get("type") in ("SPIKE", "REPRODUCTION") and (
+            not self.automated or self._accepted_action(c, nodes[i]) and not L2.cycles_spent(plan, c.get("deep") or {}))]
 
     def _ended(self, project_id: str, task_id: str) -> bool:
         """The task ended and no claim check of its current ledger can still change the outcome (a ledger no job has
         checked yet waits for one: the controller orders it)."""
-        t = self._task(task_id)
-        if t is None or t.state not in ENDED:
+        if self.at_work(project_id, task_id):
             return False
         c = self.control(project_id, task_id)
         rec = self._get(CLAIM_LEDGER, c["ledger_id"])
@@ -819,11 +903,28 @@ class ResearchController:
                 and j.data[JOB_BINDING].get("ledger_digest") == dg]
         return bool(jobs) and all(j.state in ENDED for j in jobs)
 
-    def open_work(self, project_id: str, task_id: str) -> str | None:
-        """V-TCC-02: why this research can still find something, so that nobody decides about its outcome yet; None: it has ended."""
+    def at_work(self, project_id: str, task_id: str) -> str | None:
+        """Why this research still hands in evidence: it, or a round that goes on with it, has not ended."""
         t = self._task(task_id)
         if t is None or t.state not in ENDED:
             return f"research task {task_id} has not ended ({'gone' if t is None else t.state})"
+        return next((f"round {r.entity_id} of research task {task_id} has not ended ({r.state})" for r in self._rounds(project_id, task_id)
+                     if r.state not in ENDED), None)
+
+    def _rounds(self, project_id: str, task_id: str) -> list:
+        return sorted((t for t in self._tasks(project_id) if t.data.get(rounds.ROUND_OF) == task_id), key=lambda t: int(t.data.get("research_round") or 0)) \
+            if self.automated else []
+
+    def open_work(self, project_id: str, task_id: str) -> str | None:
+        """V-TCC-02: why this research can still find something, so that nobody decides about its outcome yet; None: it has ended."""
+        if why := self._busy(project_id, task_id):
+            return why
+        n = self.next_round(project_id, task_id) if self.rounds_open else None
+        return None if n is None else f"research task {task_id} goes on with round {n['research_round']} ({n['research_purpose']})"
+
+    def _busy(self, project_id: str, task_id: str) -> str | None:
+        if why := self.at_work(project_id, task_id):
+            return why
         if not self._ended(project_id, task_id):
             return f"the independent check of the claims of research task {task_id} is open"
         rep = self._latest_report_for_check(project_id, task_id)
@@ -859,6 +960,14 @@ class ResearchController:
         gone = any(x.get("materiality") == "DECISIVE" and x.get("status") == "SOURCE_UNAVAILABLE" for x in claims) or (
             not claims and self.plan(task_id) is None and (self.level(project_id, task_id) or 0) < 2
             and "FETCHED" not in log and any(o.startswith("UNAVAILABLE") for o in log))
+        if self.automated and (plan := self.plan(task_id)) is not None:
+            spent = spent or L2.cycles_spent(plan, c.get("deep") or {})
+            read = set(self._reads(project_id, task_id))
+            failed = {str(r.data.get("url")) for r in self._list(FETCH_RECORD, project_id) if r.data.get("task_id") == task_id
+                      and str(r.data.get("outcome")).startswith("UNAVAILABLE")} - read
+            urls = {s["source_id"]: (s.get("identity") or {}).get("url") for s in (led or {}).get("sources") or ()}
+            gone = gone or any(x.get("materiality") == "DECISIVE" and x.get("status") == "UNSUPPORTED"
+                               and any(urls.get(p["source_id"]) in failed for p in x.get("supporting") or ()) for x in claims)
         return spent, bool(c["flags"].get("source_unavailable")) or gone
 
     def outcome(self, project_id: str, task_id: str) -> str:
@@ -878,10 +987,191 @@ class ResearchController:
         else:
             if self.phase < S.AUTOMATED_LEVEL2_FROM_PHASE:
                 return "EXPERT_REVIEW_REQUIRED"
+            if (c.get("deep") or {}).get("expert"):                 # S5.3.6: a person sent it to an expert
+                return "EXPERT_REVIEW_REQUIRED"
             led, _ = self.ledger(c["ledger_id"])
             out = S.derive_outcome(dict(plan, level=lvl), led, self.audit_pass(project_id, task_id), budget_exhausted=spent,
                                    required_unknowns=c["history"]["unknowns"])
+            if out == "SUFFICIENT" and self._must_still(project_id, task_id, c, plan, led):
+                out = "BUDGET_EXHAUSTED" if spent else "IN_PROGRESS"
         return "INCONCLUSIVE" if out == "IN_PROGRESS" and self._ended(project_id, task_id) else out
+
+    # ------------------------------------------------------------------ level 2 and 3 from phase 5 (S5.2.1, S5.2.2, S5.4.4)
+    def next_round(self, project_id: str, task_id: str) -> dict[str, Any] | None:
+        """The task data of the next round of this research (C09.3), once everything of the last one is checked; None: there is none.
+        {research_round_of, research_round, research_purpose, research_subtasks, research_state}."""
+        plan, root = self.plan(task_id), self._task(task_id)
+        if not self.automated or plan is None or root is None or (self.level(project_id, task_id) or 0) < 2 or self._busy(project_id, task_id):
+            return None
+        c, before = self.control(project_id, task_id), self._rounds(project_id, task_id)
+        spent, gone = self._observed(project_id, task_id, c)
+        if spent or gone or (c.get("deep") or {}).get("expert") or any(t.state != "SUCCEEDED" for t in (root, *before[-1:])):
+            return None
+        led, _ = self.ledger(c["ledger_id"])
+        now = self._round_state(project_id, task_id, c, plan, led)
+        if len(before) >= frontier.limit(plan, "t_max", frontier.T_MAX) or before and before[-1].data.get("research_state") == now:
+            return None
+        nodes = {x["id"]: x for x in plan["subtasks"]}
+        ready = S.ready_frontier(plan, S.accepted_subtasks(plan, led, self._replayed_spike_subtasks(c, nodes)))
+        what = rounds.purpose(plan, led, c.get("deep") or {}, ready=ready, unanswered=self._unanswered(c, plan, led),
+                              must=self._must_still(project_id, task_id, c, plan, led), audited=self.audit_pass(project_id, task_id))
+        return what and {rounds.ROUND_OF: task_id, "research_round": len(before) + 1, "research_purpose": what[0], "research_subtasks": what[1],
+                         "research_state": now}
+
+    def adr_problems(self, project_id: str, adr: Mapping, *, draft: bool = False) -> list[str]:
+        """S5.1.3 (FR-RS-03, FR-RS-10): what an ADR lacks that cites level 2 or 3 research, beside SR-04. `draft`: only what its author can mend,
+        asked in the run that hands it in; otherwise also what must hold when it is accepted and at every later look (on the guard's view and
+        with its approvals: `on_view`). An ADR that cites no such research has nothing to answer here."""
+        E = []
+        for tid, plan, led in self._cited_research(project_id, adr):
+            if led is None:
+                E.append(f"C09.11: the research plan {plan.entity_id} has no claim ledger: there is no evidence to cite")
+                continue
+            c = self.control(project_id, tid)
+            since = (c.get("deep") or {}).get("said") or {}
+            E += decisions.draft_problems(adr, plan=(plan.entity_id, plan.version), ledger=(led.entity_id, led.version), draft=draft,
+                                          claims={x["id"]: int(since.get(x["id"], led.version)) for x in led.data["ledger"].get("claims") or ()})
+            if not draft and self.open_work(project_id, tid) is None:
+                level = self.level(project_id, tid) or 0
+                E += decisions.decision_problems(
+                    adr, level=level, outcome=self.outcome(project_id, tid), report=self.audit_pass(project_id, tid) if c.get("reports") else None,
+                    reproduction=self.reproduction(self._view, project_id, tid) if level >= 3 else None)
+        return E + ([] if draft else self.adr_waits(project_id, adr))
+
+    def adr_waits(self, project_id: str, adr: Mapping) -> list[str]:
+        """The part of `adr_problems` that others still cure: the research that works, an expert's REVIEW, the reproduction of the paper. The ADR is
+        not accepted meanwhile, and nobody refuses it for that."""
+        E = []
+        for tid, _plan, _led in self._cited_research(project_id, adr):
+            level = self.level(project_id, tid) or 0
+            E += decisions.waits_for(level=level, open_work=self.open_work(project_id, tid), expert=self.expert_review(project_id, tid),
+                                     reproduction=self.reproduction(self._view, project_id, tid) if level >= 3 else None)
+        return E
+
+    def _cited_research(self, project_id: str, adr: Mapping) -> list[tuple[str, Any, Any]]:
+        """(research task, plan record, ledger record or None) of every research with a plan whose plan or ledger this ADR names; none before phase 5."""
+        refs, out = {str(x.get("id")) for x in adr.get("evidence_refs") or ()}, []
+        for p in self._list(CONTROL, project_id) if self.automated else ():
+            plan, led = self._get(RESEARCH_PLAN, p.data.get("plan_id")), self._get(CLAIM_LEDGER, p.data.get("ledger_id"))
+            if plan is not None and refs & {plan.entity_id, *([led.entity_id] if led is not None else [])}:
+                out.append((str(p.data.get("task_id")), plan, led))
+        return out
+
+    def choose_expert_route(self, *, project_id: str, task_id: str, principal: Mapping, why: str, idempotency_key: str, withdraw: bool = False) -> None:
+        """S5.3.6 (FR-SM-14): a person sends a level 2 or 3 research to an expert although the automated route is there. No further round is run;
+        when the work at hand has ended its outcome is EXPERT_REVIEW_REQUIRED, whatever the evidence says, and only a GRANTED REVIEW of
+        exactly that research resolves it. `withdraw` gives it back to the automated route."""
+        if not isinstance(principal, Mapping) or principal.get("kind") != "human" or not set(self.human_roles(str(principal.get("id")))) & EXPERT_ROUTE_ROLES:
+            raise PolicyDenied(f"FR-SM-14: only a person with one of the roles {', '.join(sorted(EXPERT_ROUTE_ROLES))} chooses the route of a research")
+        if not self.automated:
+            raise PolicyDenied("FR-SM-14: before phase 5 every level 2 or 3 research is on the expert route: there is nothing to choose")
+        t = self._task(task_id)
+        if t is None or t.data.get("project_id") != project_id or t.data.get("kind") != "RESEARCH" or self.root(task_id) != task_id:
+            raise NotFound(f"no research task {task_id} in this project")
+        if (self.level(project_id, task_id) or 0) < 2:
+            raise ValidationError(f"FR-SM-14: research task {task_id} is not of level 2 or 3; raise its depth first (C09.1)")
+        if not str(why).strip():
+            raise ValidationError("FR-SM-14: the reason for the choice is recorded with it")
+        c = self.control(project_id, task_id)
+        c["deep"] = {**L2.empty(), **(c.get("deep") or {}), "expert": None if withdraw else {"by": str(principal["id"]), "why": str(why)[:2000]}}
+        self._put_control(project_id, task_id, c, f"route:{idempotency_key}")
+
+    def expert_route(self, project_id: str, task_id: str) -> bool:
+        """This level 2 or 3 research goes to an expert: always before phase 5, afterwards where a person chose it."""
+        return (self.level(project_id, task_id) or 0) >= 2 and (
+            not self.automated or bool((self.control(project_id, task_id).get("deep") or {}).get("expert")))
+
+    def expert_review(self, project_id: str, task_id: str) -> str | None:
+        """The GRANTED REVIEW of this research as it is now (its plan and what it found), or None."""
+        rec = self.resolution_subject(project_id, task_id)
+        return None if rec is None or self.approvals is None else self.approvals.granted(project_id, ("REVIEW",), rec.entity_id, plan_record_digest(rec.data))
+
+    def _round_state(self, project_id: str, task_id: str, c: Mapping, plan: Mapping, led: Mapping | None) -> str:
+        reps = [r for r in self._list(REPORT, project_id) if r.data.get("task_id") == task_id]
+        return rounds.state(plan, led, {i: str(r.data.get("status")) for i in c.get("spikes") or () if (r := self._get(SPIKE, i)) is not None},
+                            thaw({k: (reps[-1].data.get("audit") or {}).get(k) for k in ("status", "unsupported")}) if reps else None)
+
+    @staticmethod
+    def _unanswered(c: Mapping, plan: Mapping, led: Mapping | None) -> list[str]:
+        nodes = {s["id"]: s for s in plan["subtasks"]}
+        answered = {u for x in (led or {}).get("claims") or () if x.get("status") == "SUPPORTED" and x.get("materiality") == "DECISIVE"
+                    for i in x.get("subtask_ids") or () if i in nodes and nodes[i]["status"] == "SUCCEEDED" for u in S.answered_unknowns(x, nodes[i])}
+        return [u for u in c["history"]["unknowns"] if u not in answered]
+
+    def brief(self, project_id: str, task: Mapping[str, Any]) -> list[tuple[str, str]]:
+        """(ref, text) for the context of a run of level 2 or 3 research: the rules it is held to, where the research stands, and what the pages
+        read so far point to (inside the envelope for data). Empty for every other task, and before phase 5."""
+        if not self.automated or task.get("kind") != "RESEARCH" or task.get(RESEARCH_OF):
+            return []
+        tid = str(task.get(rounds.ROUND_OF) or task.get("id"))
+        if (self.level(project_id, tid) or 0) < 2:
+            return []
+        c, plan = self.control(project_id, tid), self.plan(tid)
+        led, _ = self.ledger(c["ledger_id"])
+        nodes = {s["id"]: s for s in (plan or {}).get("subtasks") or ()}
+        holds = {} if plan is None else deep_plan.triggers(plan, plan, led, requirement_changed=self._requirements_changed(tid), off_topic=L2.off_topic(
+            plan, led, S.accepted_subtasks(plan, led, self._replayed_spike_subtasks(c, nodes)), self._failed_spike_subtasks(c)))
+        out = [("research-rules", rounds.text(
+            plan, what=task.get("research_purpose"), subtasks=list(task.get("research_subtasks") or ()), holds=holds, deep=c.get("deep") or {},
+            unanswered=[] if plan is None else self._unanswered(c, plan, led), must=[] if plan is None else self._must_still(project_id, tid, c, plan, led)))]
+        if data := self.leads(project_id, tid):
+            dg = bytes_digest(data.encode("utf-8"))
+            out.append(("research-leads", as_model_input(FetchedSource(dg, "", "", dg, "", "text/plain", data))))
+        return out
+
+    def leads(self, project_id: str, task_id: str) -> str:
+        """What the pages read so far point to (S5.4.4): superseded sources, pages a search read and nobody named, notices, citations both ways."""
+        c = self.control(project_id, task_id)
+        led, der = self.ledger(c["ledger_id"])
+        pages = {}
+        for r in self._list(FETCH_RECORD, project_id):
+            if r.data.get("task_id") == task_id and r.data.get("outcome") == "FETCHED":
+                pages[str(r.data["url"])] = snapshot_text(self._view if self._view is not None else self.engine, r.data["digest"]) or ""
+        sources = (led or {}).get("sources") or ()
+        return rounds.leads(sources, superseded=self.superseded(project_id, task_id), said={u: n for u, t in pages.items() if (n := discovery.notices(t))},
+                            cited=discovery.traverse(sources, pages, lambda u: self._entry_of(project_id, u) is not None),
+                            unfiled=discovery.unfiled(led, (c.get("deep") or {}).get("searches") or {}))
+
+    def superseded(self, project_id: str, task_id: str) -> dict[str, str]:
+        """source id -> why the controller holds it for SUPERSEDED (C09.13)."""
+        led, _ = self.ledger(self.control(project_id, task_id)["ledger_id"])
+        return discovery.superseded((led or {}).get("sources") or (), self._reads(project_id, task_id), lambda u: self._entry_of(project_id, u))
+
+    def _must_still(self, project_id: str, task_id: str, c: Mapping, plan: Mapping, led: Mapping | None) -> list[str]:
+        """What FR-RS-16 still needs before the decisive claims are enough."""
+        lone = discovery.unsearched(plan, led, (c.get("deep") or {}).get("searches") or {})
+        old = discovery.outdated(led, self.superseded(project_id, task_id))
+        return ([f"nobody has searched for what contradicts {', '.join(lone)}"] if lone else []) + \
+               ([f"{', '.join(old)} rest only on superseded sources"] if old else [])
+
+    def stopping(self, project_id: str, task_id: str) -> dict[str, str] | None:
+        """{outcome, reason} of a level 2 or 3 research that has ended (C09.10); None: it has not, or it has no plan."""
+        c, plan = self.control(project_id, task_id), self.plan(task_id)
+        if not self.automated or plan is None or self.open_work(project_id, task_id):
+            return None
+        out, deep, (led, _) = self.outcome(project_id, task_id), c.get("deep") or {}, self.ledger(c["ledger_id"])
+        by = f"it has had its {deep.get('cycles')} cycles (t_max)" if L2.cycles_spent(plan, deep) else \
+            "replans in a row brought no new supported claim" if L2.replans_spent(plan, led, deep) else ""
+        return {"outcome": out, "reason": rubrics.reason(
+            out, unanswered=self._unanswered(c, plan, led), level=self.level(project_id, task_id) or 2,
+            contested=[x["id"] for x in (led or {}).get("claims") or () if x.get("status") == "CONTESTED" and x.get("materiality") == "DECISIVE"],
+            must=[*self._must_still(project_id, task_id, c, plan, led), *(f"open gap {i['id']} ({i.get('gap_type')})" for i in plan.get("ephemeral_rubric") or ()
+                                                                         if i.get("gap_type") != "NONE")], audited=self.audit_pass(project_id, task_id),
+            stopped_by=by, asked_by=str((deep.get("expert") or {}).get("by") or ""))}
+
+    def record_stopping(self, project_id: str) -> list[str]:
+        """The stopping outcome and its reason on record, for every research of the project that has ended (asked at every step)."""
+        done = []
+        for p in self._list(CONTROL, project_id) if self.automated else ():
+            tid = str(p.data.get("task_id"))
+            now = self.stopping(project_id, tid) if p.data.get("plan_id") else None
+            c = self.control(project_id, tid)
+            if now is None or (c.get("deep") or {}).get("stopped") == now:
+                continue
+            c["deep"] = {**L2.empty(), **(c.get("deep") or {}), "stopped": now}
+            self._put_control(project_id, tid, c, f"stopped:{tid}:{p.version}")
+            done.append(f"research {tid} ended {now['outcome']}")
+        return done
 
     def resolution_subject(self, project_id: str, task_id: str):
         """The record an approval about this research binds: its plan (level 2 or 3), its ResearchEvidence (level 1),

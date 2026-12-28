@@ -139,9 +139,9 @@ def test_p05_failed_research_needs_risk_acceptance_on_the_current_digest():
     w = Plane(phase=5)
     p = w.std_plan()
     w.commit(p)
-    p = w.set(p, ["ST-1"], **{"ST-1": "FAILED"})
+    p = w.set(w.start(p, "ST-1"), None, **{"ST-1": "FAILED"})
     w.commit(p)
-    pruned = w.set(p, None, **{"ST-2": "PRUNED", "ST-3": "PRUNED"})
+    pruned = w.prune(p, "ST-2", "ST-3", "ST-4")
     rec = w.commit(pruned)
     w.end()
     guard = R.research_resolved(w.ctl, ViewApprovals)
@@ -154,7 +154,7 @@ def test_p05_failed_research_needs_risk_acceptance_on_the_current_digest():
     with w.store.read() as u:
         assert guard(w.guard_ctx(u)) == (True, "")
         assert dep(ReadView(u), w.prj, w.task) == (True, "")
-    w.commit(dict(pruned, question="changed after approval"))
+    w.commit(dict(pruned, iteration=2))
     with w.store.read() as u:
         assert not guard(w.guard_ctx(u))[0]
 

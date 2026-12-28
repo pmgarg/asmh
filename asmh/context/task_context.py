@@ -537,6 +537,11 @@ PHASE2_DELIVERABLES: dict[str, str] = {
                            "requirement versions and acceptance criteria the incident breaks, and its completion check is what shows the "
                            "fault gone. Its objectives come from `planning_cycle.candidates` in the same proposal. You may add no other "
                            "work and change no other task. Do not write code.\n",
+    "OPERATIONS/MAINTENANCE": "Plan the work that ends this task's maintenance item. Deliver exactly one `task_graph.update`: every added "
+                              "task has kind REPAIR and role builder, without `repairs_incident`, names the approved requirement versions "
+                              "and acceptance criteria that must still hold after the change, and its completion check is what shows the "
+                              "item ended. Its objectives come from `planning_cycle.candidates` in the same proposal. You may add no other "
+                              "work and change no other task. Do not write code.\n",
     "RESEARCH/LEVEL1": "Answer the objective from primary documentation and code, read with `fetch_source` in this run (a "
                        "source not fetched in this run supports nothing). Deliver exactly one "
                        "`research_evidence.add`: `level` 1, the question, and a short claim ledger. Each claim is one checkable "

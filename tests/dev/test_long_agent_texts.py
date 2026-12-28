@@ -9,12 +9,17 @@ from contextlib import contextmanager
 import pytest
 
 from asmh.adapters.pi.runtime import claims_of
+from asmh.api import code_owners
+from asmh.api.integrations import shown_text
 from asmh.arch import compiler, design_content, design_facts, design_formula, semantic
 from asmh.context.loop import change_of, meaning, shell_write
 from asmh.context.status_numbers import common_numbers
+from asmh.discovery import report as discovery_report
+from asmh.knowledge import catalogue
 from asmh.policy.api import Confinement, deny_floor
 from asmh.req import constraints, coverage, linter, security
 from asmh.research import quantities
+from asmh.research.deep import discovery, frontier, rubrics
 from asmh.sched import proposals
 from asmh.sched.schema_compat import compare
 from asmh.security import pep508
@@ -66,6 +71,12 @@ PATTERNS = {
     "write an ignore": lambda x: _seen("FILE_WRITE", "pytest.ini", "addopts --ignore=" + x),
     "status numbers": lambda x: common_numbers("404 (" + x),
     "requirements.txt": lambda x: foreign_manifest("requirements.txt", lambda p: x.encode()),
+    # a page of the web and a research plan (phase 5)
+    "page blocks": lambda x: discovery.blocks(x), "page notices": lambda x: discovery.notices(x), "page citations": lambda x: discovery.citations(x),
+    "page address": lambda x: discovery.document("https://a.example/" + x, "/docs/{v}/"),
+    "page section": lambda x: discovery.located(x, {"kind": "SECTION", "value": "1 " + x[:300]}),
+    "research query": lambda x: frontier.precheck({"id": "ST-1", "queries": [x]}, {"scope": {"time_window": "2020 to 2026 " + x}}),
+    "rubric guidance": lambda x: rubrics.rubric_problems(None, {"persistent_rubric": [{"id": "R1", "kind": "PERSISTENT", "guidance": x}], "subtasks": []}),
 }
 READERS = {
     "command": lambda x: _floor("shell", command=x), "path": lambda x: _floor("write_file", path=x, content="a"),
@@ -81,6 +92,10 @@ READERS = {
     "design operation": lambda x: (design_content.serves(x, "GET /a"), semantic.canon_route(x), trace_signature.canonical_route(x)),
     "design signature": lambda x: semantic.normalise_signature({"operation": x, "command": x, "symbol": x}, "HTTP_API"),
     "design words": lambda x: (design_content.says_nothing(x), compiler._REFUSED.search(x), compiler._BAD_STATUS.search(x), compiler._GOOD_STATUS.search(x)),
+    # written by anybody on the repository host, or by the discovery agent (phase 3)
+    "issue text": lambda x: shown_text(x), "code owners": lambda x: _refused(code_owners.parse, x),
+    "code owner pattern": lambda x: _refused(lambda: code_owners.parse("/" + "".join(x.split()) + " @a").owners_of("a/" + x)),
+    "scope item": lambda x: discovery_report._same(x), "stack name": lambda x: _refused(catalogue._norm, x),
 }
 FACTS = [{"means": m} for m in design_facts.MEANINGS] + [{"status": 200}, {"value": 5, "unit": "seconds?"}, {"rule": [[600, 2], [500, 1]], "limit": 500},
                                                          {"computes": [[[1, 5], 3]]}, {"sequence": ["one", "two"]}, {"word": "id", "instead": "name"}]
