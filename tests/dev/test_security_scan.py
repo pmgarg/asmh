@@ -107,6 +107,14 @@ def test_a_name_nobody_defined_is_a_defect_and_an_unused_import_is_not(tmp_path)
     assert len(s.defects) == 1 and "F821" in s.defects[0] and s.findings == []
 
 
+@needs_analysers
+def test_every_rule_of_the_list_is_one_the_pinned_analyser_has():
+    """SEC-1 (AT-FR-RL-03): a rule that a new version drops, or a slip of the pen, would block nothing and nobody would see it."""
+    known = {r["code"]: next(iter(r["status"])) for r in S.asked("the rules", [S.scanner(S.RUFF)[0], "rule", "--all", "--output-format", "json"], shape=list)}
+    assert {r: known.get(r) for r in code_scan.BLOCKING if r.startswith("S") and r[1:].isdigit() and known.get(r) != "Stable"} == {}
+    assert all(any(k.startswith(d) for k in known if k) for d in code_scan.DEFECTS)
+
+
 def test_a_scanner_that_fails_is_no_clean_scan(tmp_path, monkeypatch):
     """AT-FR-RL-03: a missing or altered scanner, and one that gives no answer."""
     monkeypatch.setattr(S, "tool_cache", lambda: tmp_path)
