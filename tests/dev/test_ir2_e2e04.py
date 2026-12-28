@@ -77,14 +77,20 @@ def test_one_job_first_then_one_more_for_exactly_the_criterion_no_test_exercises
     assert w.ready() == {OB: True} and w.jobs().order_missing(w.p.prj) == [] and w.open_orders() == []
 
 
-def test_a_criterion_another_obligation_s_test_exercises_needs_no_further_test():
-    """Negative control of the cost: AC2 is exercised by TO-LIST's own test."""
+def test_another_obligation_s_test_of_a_shared_criterion_does_not_replace_its_own():
+    """DEC28B-01: AC2 is exercised by TO-LIST's own test, which shows nothing about TO-APPROVE: one further test is ordered for it."""
     w = Two(more=[("TO-LIST", ["RID.AC2"])])
     w.file(w.ac1)
-    (a,) = w.jobs().order_missing(w.p.prj)                              # only TO-LIST's own first job
-    assert [o["obligation_id"] for o in w.open_orders()] == ["TO-LIST"]
+    acts = w.jobs().order_missing(w.p.prj)
+    assert sorted((o["obligation_id"], *o["criteria"]) for o in w.open_orders()) == [(OB, w.ac2), ("TO-LIST", w.ac2)]
     w.file(w.ac2, oid="TO-LIST", criteria=[w.ac2])
-    w.end(a["task"])
+    w.p.cp.protected_store_of = lambda pid: w.pl.stores.get(pid)
+    both = [OB, "TO-LIST"]
+    assert w.p.cp._protected_readiness(w.p.prj, both) == {OB: False, "TO-LIST": True}
+    w.file(w.ac2)
+    for a in acts:
+        w.end(a["task"])
+    assert w.p.cp._protected_readiness(w.p.prj, both) == {OB: True, "TO-LIST": True}
     assert w.jobs().order_missing(w.p.prj) == []
 
 

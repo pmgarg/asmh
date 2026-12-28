@@ -682,20 +682,20 @@ class ProtectedTestStore:
                 out[e.record["obligation_id"]] = "AWAITING_RETIREMENT"
         return out
 
-    def criterion_status(self, principal: Mapping, *, purpose: str, obligation_ids: Iterable[str]) -> dict[str, str]:
-        """E2E-04: per criterion that a test of the named obligations is filed under (no bodies): READY (a usable test of
-        it) or AWAITING_TEST_REVIEW, as ``obligation_status`` says it of an obligation; a criterion no test exercises is
-        not in the answer. Controller only; logged like every other access."""
+    def criterion_status(self, principal: Mapping, *, purpose: str, obligation_ids: Iterable[str]) -> dict[str, dict[str, str]]:
+        """E2E-04, DEC28B-01: per named obligation, per criterion that a test OF THIS OBLIGATION is filed under (no bodies): READY (a
+        usable test of it) or AWAITING_TEST_REVIEW, as ``obligation_status`` says it of an obligation; a criterion no test of the
+        obligation exercises is not in its answer. Controller only; logged like every other access."""
         wanted = set(obligation_ids)
         self._gate(principal, "criterion_status", purpose, ",".join(sorted(wanted)) or "*", {"controller"})
-        out: dict[str, str] = {}
+        out: dict[str, dict[str, str]] = {o: {} for o in wanted}
         for h, e in self._tests.items():
-            if e.record.get("obligation_id") in wanted:
+            if (of := out.get(e.record.get("obligation_id"))) is not None:
                 if self.usable_for_pass(h):
-                    out[e.record["criterion"]] = "READY"
+                    of[e.record["criterion"]] = "READY"
                 elif e.critical and e.record["status"] == "PROPOSED" and e.reviewed_by is None and e.disputed is None \
                         and "retired" not in e.notes:
-                    out.setdefault(e.record["criterion"], "AWAITING_TEST_REVIEW")
+                    of.setdefault(e.record["criterion"], "AWAITING_TEST_REVIEW")
         return out
 
     def review_facts(self, principal: Mapping, handle: str, *, purpose: str) -> dict:

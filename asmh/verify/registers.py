@@ -208,6 +208,8 @@ NOT_DECISIONS = {
     "verify.testhost_tests:_fast_enough": "as above: a performance check never makes a test non-vacuous",
     "verify.native_verify:NativeSession._performance": "a level 3 mutant is not timed; verify.testhost_tests:judge decides (registered)",
     "sched.integration.worker:merge_checks.quality_targets": "returns refusal reasons only ('APPROVED' filters the requirements read)",
+    "verify.test_jobs:ProtectedTestJobs._uncovered": "names the further tests to order for an obligation that has its first one; the "
+                                                     "readiness decision is verify.test_jobs:suite_status over the store",
     "verify.test_jobs:ProtectedTestJobs._unexercised": "returns the criteria that still lack a usable test (what to order); the "
                                                        "readiness decision is verify.test_jobs:suite_status over the store",
     "verify.env_currency:EnvironmentChange._finish": "completes a re-pin the owner's GRANTED escalation already decided (SW3-10); recover_environment checks it",
