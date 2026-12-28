@@ -28,6 +28,7 @@ from asmh.thread.api import EvidenceProducer, TraceBaseline, TraceValidator, tra
 from asmh.verify import gate_checks as G
 from asmh.verify import controller_release_data as D
 from asmh.verify import controller_release_gates as R
+from asmh.verify import controller_release_staging as P
 from asmh.verify import trace_facts as T
 from asmh.verify.controller_approved import approved
 from asmh.verify.controller_constraints import git, merged_tree, person_decided
@@ -342,7 +343,7 @@ GATES = {
     "TRACE": Gate(trace, {"integrated": str, "design": Mapping, "mapping": (list, tuple), "evidence": (list, tuple), "stated": (list, tuple), "report": Mapping}),
     "RELEASE_PRODUCT": Gate(R.product, R.PRODUCT, of_task=False),
     "RELEASE_SUPPLY": Gate(R.supply, R.SUPPLY, of_task=False), "RELEASE_SECURITY": Gate(R.security, R.SECURITY, of_task=False),
-    "RELEASE_DATA": Gate(D.data, D.DATA, of_task=False)}                             # CR-0137, proposed
+    "RELEASE_DATA": Gate(D.data, D.DATA, of_task=False), "RELEASE_STAGING": Gate(P.staging, P.STAGING, of_task=False)}                             # CR-0137, proposed
 
 
 def gate_evidence(session: Any, job: Any, *, gate: str, repository: str, commit: str, tree: str, task: str, tasks: Mapping[str, Mapping[str, Any]] | None,

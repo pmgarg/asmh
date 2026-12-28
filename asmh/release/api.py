@@ -16,16 +16,17 @@ from asmh.release.model import (CONTROLLER, MANIFEST, PRODUCTION, STAGING, UNSIG
                                 manifest_digest, manifest_of, manifest_record, release_params_digest, signer, tree_digest)
 from asmh.release.pipeline import ReleasePipeline
 from asmh.release.project_end import Credential, ProjectEnd, end_refusal
-from asmh.release.staging import StagingChecks, StagingController, level5_suites, staging_environment
+from asmh.release.staging import Checked, ServiceStaging, StagingChecks, StagingController, level5_suites, staging_environment
 from asmh.release.staging_access import StagingDesk, StagingDoor, lay_down, take_away
 from asmh.release.staging_data import DataRehearsal, data_inputs
+from asmh.release.staging_look import StagingLook, runs_alone
 from asmh.release.statements import PROVENANCE, BuildRecords, subject_digests
 from asmh.release.targets import ContainerTarget, DeployFailed, DeployTarget, Revision, release_adapters
 from asmh.release.trust import problem as trust_problem
 from asmh.release.trust import project_trust, signed_body, verified_trust
 
 __all__ = ["UNSIGNED", "Unsigned", "signer", "BUILD_IDENTITY", "BuildRecords", "BuildResult", "BuildService", "BuildZone", "BuiltArtifact", "CONTROLLER", "CodeIndex", "Composition", "Credential",
-           "ContainerTarget", "DATA_CHECKS", "DataRehearsal", "data_inputs", "StagingDesk", "StagingDoor", "lay_down", "take_away", "DatasetBook", "DeployFailed", "DeployTarget", "DeploymentVerifier", "DrillCopy", "HEALTH", "HealthReading",
+           "ContainerTarget", "DATA_CHECKS", "DataRehearsal", "data_inputs", "StagingDesk", "StagingDoor", "StagingLook", "runs_alone", "ServiceStaging", "Checked", "lay_down", "take_away", "DatasetBook", "DeployFailed", "DeployTarget", "DeploymentVerifier", "DrillCopy", "HEALTH", "HealthReading",
            "HealthRule", "HealthWatch", "LEVEL5_CHECKS", "MANIFEST", "PRODUCTION", "PROVENANCE", "ProjectEnd", "ReleaseFacts", "ReleaseGateEvidence", "ReleaseJudge", "ServiceJudge",
            "ReleasePipeline", "Revision", "STAGING", "StagingChecks", "StagingController", "VerifyDecision", "confirmed_intent", "dataset_version",
            "datasets", "deciding", "deletion_tested", "deployed_to_staging", "end_refusal", "gate_suites", "intent_params", "level5_records", "level5_suites",

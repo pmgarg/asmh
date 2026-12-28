@@ -64,6 +64,10 @@ class VerificationService:
                         ask("poll", job=number, stop=True, answer=None)
                     raise
 
+    def staging_way(self) -> bool:
+        """Whether the owner configured this service a way to the staging environment of the project (CR-0137, proposed)."""
+        return self.ask("staging_way") is True
+
     def holdings(self) -> dict[str, Any]:
         """What the service keeps of the project: the items, the scopes whose key is there, which of them are undated, and the days that
         the deployment file names for them (controller_retention.holdings); no content."""

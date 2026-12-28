@@ -32,7 +32,7 @@ VERIFIED = (("FUNCTIONALITY", "FUN-1"), ("REGRESSION", "RGR-1"), ("SECURITY", "S
 MEASURED = (("ARCHITECTURE", "ARC-1"), ("ARCHITECTURE", "ARC-3"), ("QUALITY", "QLT-1"))
 RELEASE_CANDIDATE = "RELEASE_CANDIDATE"
 RISKY = ("HIGH", "CRITICAL")
-SERVICE_ITEMS = frozenset(i for _g, i in (*CARRIED, *VERIFIED)) | {"REQ-1", "FUN-2", "APV-1", "APV-2"}      # those of the row RELEASE_PRODUCT
+SERVICE_ITEMS = frozenset(i for _g, i in (*CARRIED, *VERIFIED)) | {"REQ-1", "FUN-2", "APV-1", "APV-2", "APV-3"}      # those of the row RELEASE_PRODUCT
 AGAIN_S = 600
 WORSE = {"PASS": 0, "UNVERIFIABLE": 1, "FAIL": 2}
 
@@ -355,7 +355,7 @@ class ReleaseGates:
                     suite, env, bundle) and not (by_service and held["result"]["outcome"] == "UNVERIFIABLE" and self._again(held)):
                 continue
             if by_service:
-                if item in SERVICE_ITEMS:                       # the others rest on staging, which the service cannot reach yet (CR-0137): their gates stay open
+                if item in SERVICE_ITEMS:                       # OPS-3 rests on the drills, which the service does not make yet: its gate stays open
                     asked[item] = suite["digest"]
                 continue
             out.append(pub.store.append_evidence(signer(pub.producer).produce({
