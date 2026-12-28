@@ -107,9 +107,9 @@ class World(Plane):
             "rollout": {"strategy": "CANARY", "stage_percent": percent, "state": state}, "verification_decision_id": "d",
             "intent_id": new_id("int")}, project_id=self.p.prj, actor=SVC, idempotency_key="d")
 
-    def check(self):
+    def check(self, *release):
         with self.p.store.read() as u:
-            return self.pv.check(ReadView(u), self.p.prj, self.p.clock.dt())
+            return self.pv.check(ReadView(u), self.p.prj, self.p.clock.dt(), *release)
 
     def answer(self, approval, who, yes=True):
         rec = self.p.approvals.record(approval)
@@ -143,6 +143,7 @@ def test_a_report_without_a_complete_plan_is_refused_at_intake(world, over, why)
         world.submit(r)
     assert "discovery_report" not in world.project()
     world.approved()
+    assert world.project()["discovery_summary"]["accepts_each_increment"] == [{"role": "finance manager", "person": "rita"}]
 
 
 def test_before_the_change_text_is_approved_no_report_can_declare_a_plan(tmp_path):
@@ -216,16 +217,21 @@ def test_another_build_needs_another_acceptance_and_a_no_stands(world):
     third = world.release("3")
     world.quality(third)
     result, why = world.check()
-    assert result == "FAIL" and third in why
+    assert result == "FAIL" and third in why                                     # the gate that names its release reads only that one
+    assert world.check(second)[0] == "PASS" and world.check(third)[0] == "FAIL" and world.check(new_id("rel"))[0] == "FAIL"
 
 
 def test_a_lapsed_question_or_grant_is_asked_again(world):
     world.approved()
-    world.quality(world.release())
+    rid = world.release()
+    world.quality(rid)
     (one,) = world.pv.ask(world.p.prj)
+    world.deployed(rid, environment="STAGING")                                   # shown when it is asked again
     world.p.clock.advance(days=8)
     (two,) = world.pv.ask(world.p.prj)
     assert two["approval"] != one["approval"]
+    asked = world.p.proj("approval", two["approval"]).data["subject"]["id"]
+    assert list(world.p.proj("record:" + discovery.SUBJECT, asked).data["staging"]) == ["local"]
     world.answer(two["approval"], "rita")
     assert world.check()[0] == "PASS"
     world.p.clock.advance(days=8)
