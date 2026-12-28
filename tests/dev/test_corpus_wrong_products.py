@@ -1,4 +1,4 @@
-"""FR-EV-09, FR-VR-02: the hidden tests of the corpus refuse a product that breaks a sentence of its instructions (DEC28-17, FR-19-3), and
+"""FR-EV-09: the hidden tests of the corpus refuse a product that breaks a sentence of its instructions (DEC28-17, FR-19-3), and
 the reference keeps every one of them (FR-19-4). Each wrong product is the reference with one fault; the tests named beside it must be the
 ones that fail. The controls are other right products: the hidden tests may not ask for more than the instructions say."""
 import os
