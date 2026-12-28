@@ -909,6 +909,14 @@ def _(tmp, mp):
     return f, lambda: t._state("STAGING")
 
 
+@row("note of a deletion that broke off", "release/project_end:ProjectEnd._noted", absent="nothing")
+def _(tmp, mp):
+    from asmh.release.project_end import NOTE, ProjectEnd
+    end = ProjectEnd.__new__(ProjectEnd)
+    end.state = tmp
+    return put(tmp / NOTE, {"places": ["volume x"]}), end._noted
+
+
 @row("SBOM that the build service kept", "release/build_service:Builder.rescan", names="c" * 64)
 def _(tmp, mp):
     from asmh.release.build_service import Builder
@@ -951,6 +959,7 @@ ELSEWHERE = {
     **dict.fromkeys(("release/bundle:opened", "release/targets:ContainerTarget._start", "release/targets:ContainerTarget.runtime"),
                     "out of a release file whose bytes were compared with their signed digest a moment before (test_build_service.py)"),
     "release/build_service:_own_name": CANDIDATE,
+    "release/attack:_attacked": "the report a container that this process started has just written; without one that reads there is no answer",
     "release/build_service:main": "the configuration that its starter wrote a moment before; without it the service does not start",
     "release/build_service:BuildZone.__init__": "the answer of a process this one has just started; written whole under another name first",
     "release/router:routes": "a program in the door's container: a route that does not read serves 503 (test_release_target.py)",

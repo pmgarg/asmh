@@ -18,7 +18,7 @@ from dataclasses import replace
 from typing import Any, Callable, Mapping
 
 from asmh.core.api import Conflict, EffectContext, GuardContext, PreconditionFailed, create_intent, record_digest, thaw
-from asmh.release.api import CONTROLLER, PRODUCTION, STAGING, confirmed_intent, intent_params, manifest_digest
+from asmh.release.api import CONTROLLER, PRODUCTION, STAGING, confirmed_intent, end_refusal, intent_params, manifest_digest
 from asmh.sched.release_tree import (IN_PRODUCTION, ReleaseTree, manifest_of, order_problem, releases, serving_release, serving_steps)
 
 STAGE_OF = {"DEPLOY_STAGING": STAGING, "DEPLOY_CANARY": PRODUCTION, "DEPLOY_FULL": PRODUCTION}
@@ -194,6 +194,9 @@ class ReleaseMachine:
     def covered(self, ctx: GuardContext) -> tuple[bool, str]:
         """What answers the policy's ASK about a deploy intent (CR-0112): the approval bound to this release as it is now. A rollback needs none."""
         d = thaw(ctx.entity.data)
+        if str(d.get("origin") or "").startswith("project:"):              # CR-0134: what serves of a retiring project is taken down
+            why = end_refusal(ctx.view, d)
+            return why is None, why or ""
         kind, rid = d["kind"], str(d.get("origin") or "").partition("release:")[2]
         rel = ctx.view.projection("release", rid) if rid else None
         if rel is None or kind not in (*STAGE_OF, "ROLLBACK"):
@@ -203,6 +206,9 @@ class ReleaseMachine:
     def claim(self, ctx: GuardContext) -> tuple[bool, str]:
         """C13.30: the executor asks again before it deploys (I01, `intent_authorization_current`). A rollback is always authorised."""
         d = thaw(ctx.entity.data)
+        if str(d.get("origin") or "").startswith("project:"):              # CR-0134: what serves of a retiring project is taken down
+            why = end_refusal(ctx.view, d)
+            return why is None, why or ""
         kind, rid = d["kind"], str(d.get("origin") or "").partition("release:")[2]
         rel = ctx.view.projection("release", rid) if rid else None
         if rel is None:

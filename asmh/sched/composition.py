@@ -76,6 +76,7 @@ from asmh.sched.nversion import NVersion
 from asmh.sched.parallel.api import ParallelWriters
 from asmh.sched.phase2_research import compose_research
 from asmh.sched.tree_imports import checked_imports
+from asmh.release.api import end_refusal
 from asmh.sched.release_path import DEPLOYS, Deployer
 from asmh.sched.release_machine import FROM_RELEASE, STAGE_OF, ReleaseMachine, ServingFacts
 from asmh.sched.research_decisions import requirement_tags
@@ -1059,7 +1060,7 @@ class ControlPlane:
                                          system_failure=system_failure,
                                          research_tags=lambda view, pid: requirement_tags(self, pid, view)).predicates()),
                  ("A", intent_guards(clock=self.clock.ts, approval_ok=self._approval_ok, directory=self.directory,
-                                     release_digest=self.release_machine.params_digest)),
+                                     release_digest=self.release_machine.params_digest, project_end=end_refusal)),
                  ("A", self.release_machine.guards()),
                  ("A", DesignStagePredicates(clock=self.clock.dt, phase=self.deployed_phase,
                                              compiler=lambda: self.design_compiler,
