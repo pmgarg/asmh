@@ -98,7 +98,8 @@ class CheckpointControlPlane(ControlPlane):
     """ControlPlane plus declared stand-ins, for tests only."""
 
     def __init__(self, store, directory, clock, *, standin_guards: Mapping[str, Callable] | None = None,
-                 standin_effects: Mapping[str, Callable] | None = None, **kw):
+                 standin_effects: Mapping[str, Callable] | None = None, enabled_phase: int | None = None, **kw):
+        self._phase = enabled_phase                     # a later phase's machines, for tests of phases 3 to 6 only
         self._standin_guards = dict(standin_guards or {})
         self._standin_effects = dict(standin_effects or {})
         self.protected_stores: dict[str, ProtectedTestStore] = {}
@@ -111,6 +112,9 @@ class CheckpointControlPlane(ControlPlane):
             self.protected_stores[project_id] = ProtectedTestStore(project_id, self.clock.iso,
                                                                    operator_allowed=self.operator_allowed)
         return self.protected_stores[project_id]
+
+    def _enabled_phase(self):
+        return super()._enabled_phase() if self._phase is None else self._phase
 
     def _standin_parts(self):
         return self._standin_guards, self._standin_effects
@@ -1213,9 +1217,9 @@ def test_no_packaged_module_can_add_stand_ins_to_the_composition():
                     (isinstance(b, ast.Name) and b.id == "ControlPlane")
                     or (isinstance(b, ast.Attribute) and b.attr == "ControlPlane") for b in node.bases):
                 offenders.append(f"{path.relative_to(root.parent)}:{node.lineno} subclasses ControlPlane")
-            if (isinstance(node, ast.FunctionDef) and node.name == "_standin_parts"
+            if (isinstance(node, ast.FunctionDef) and node.name in ("_standin_parts", "_enabled_phase")
                     and path.relative_to(root.parent).as_posix() != "asmh/sched/composition.py"):
-                offenders.append(f"{path.relative_to(root.parent)}:{node.lineno} defines _standin_parts")
+                offenders.append(f"{path.relative_to(root.parent)}:{node.lineno} defines {node.name}")
     assert offenders == []
 
 
@@ -2455,17 +2459,11 @@ NOT_YET_IMPLEMENTED = {
     # and records them with their K2 transition ids; waivers (G06/W01) stay unauthorised until C14 (D, 2026-12-13).
     **dict.fromkeys(("gate_not_applicable", "gate_input_blocked", "gate_evidence_incomplete", "gate_items_pass",
                      "gate_items_fail", "waivers_cover_failures"), "GATE_MACHINE_NOT_INSTANTIATED"),
-    # release machine (K2 L01-L17): runtime-disabled until phase 4 (asmh.core enablement, review 2026-12-12 item 5)
-    **dict.fromkeys(("abandon_authorised_or_refused", "build_provenance_present", "deploy_verify", "gates_pass",
-                     "health_ok", "incident_requires_rollback", "intent_confirmed", "product_evidence_current",
-                     "product_validation_pass", "release_admissible", "release_authorization_stale",
-                     "release_digests_unchanged", "release_requirements_current", "staging_authorization_current",
-                     "staging_evidence_current"), "RELEASE_PHASE_4"),
 }
 
 
 def test_every_k2_guard_predicate_is_implemented_or_listed_with_a_reason(store):
-    """Proves AT-FR-SM-12 (phase 1 part of CHK-15 on the code): every guard K2 names resolves to an owner's predicate, except the gate-machine and release-machine predicates listed in NOT_YET_IMPLEMENTED."""
+    """Proves AT-FR-SM-12 (phase 1 part of CHK-15 on the code): every guard K2 names resolves to an owner's predicate, except the gate-machine predicates listed in NOT_YET_IMPLEMENTED."""
     import yaml
     from asmh.adapters.api import ProbeLedger, RuntimeCatalogue, RuntimeGuards
     reg = yaml.safe_load((ROOT / "asmh/core/contracts/guard-predicates.yaml").read_text())["predicates"]
@@ -2480,7 +2478,7 @@ def test_every_k2_guard_predicate_is_implemented_or_listed_with_a_reason(store):
         f"implemented but still listed: {sorted(set(NOT_YET_IMPLEMENTED) - unowned)}; "
         f"unowned and unlisted: {sorted(unowned - set(NOT_YET_IMPLEMENTED))}")
     implemented = used - unowned
-    assert len(implemented) == 81 and {cp.owners[n] for n in implemented} <= {"A", "B", "C", "D", "A+B"}
+    assert len(implemented) == 96 and {cp.owners[n] for n in implemented} <= {"A", "B", "C", "D", "A+B"}
 
 
 def test_owner_actions_need_an_authenticated_owner_on_the_composed_plane(store):

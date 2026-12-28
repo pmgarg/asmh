@@ -311,7 +311,9 @@ class ConstraintControl:
             "verdict": "PASS" if state == "GRANTED" else "FAIL", "evidence": [f"REVIEW {state} of {rid}"]}, actor=who)
         return {"verdict": out["verdict"], "ref": f"check by {who['id']}"}
 
-    def evidence(self, project_id: str, mr: Any, host: Any, files: Mapping[str, str]) -> CheckEvidence:
+    def evidence(self, project_id: str, mr: Any, host: Any, files: Mapping[str, str], on: str | None = None) -> CheckEvidence:
+        """`on`: another tree that holds the change (a release's): its files are read there; what the task itself changed, ran and wrote in
+        its commit stays what it was."""
         tree, base = mr.integration.record["tree"], mr.integration.record["target_revision"]
         with self.cp.store.read() as u:
             view = ReadView(u)
@@ -325,17 +327,19 @@ class ConstraintControl:
             except (ValueError, KeyError, TypeError):
                 deps = None                                                     # unreadable: not collected
         return CheckEvidence(changed=diff_evidence(str(host.repo), base, tree), files=files, commands=commands,
-                             network=network, commit_message=commit_message(host.repo, mr.requested_commit), unread=outside(host, tree, files),
-                             dependencies=deps, source={"DIFF": f"{base}..{tree}", "SOURCE": tree,
+                             network=network, commit_message=commit_message(host.repo, mr.requested_commit), unread=outside(host, on or tree, files),
+                             dependencies=deps, source={"DIFF": f"{base}..{tree}", "SOURCE": on or tree,
                                                         "TRAJECTORY": f"runs {runs}", "COMMIT_MESSAGE": mr.requested_commit,
                                                         **({"dependencies": "asmh.deps.json"} if deps is not None else {})})
 
-    def check(self, project_id: str, mr: Any, host: Any, files: Mapping[str, str], publish: Any = None) -> dict | None:
-        """Evaluate the merge request's tested tree. A decided evaluation (every mandatory check PASS or one FAIL) is
-        final for its constraint set and tree; an undecided one is evaluated again each round. What follows a stored evaluation (the rule
+    def check(self, project_id: str, mr: Any, host: Any, files: Mapping[str, str], publish: Any = None,
+              tree: str | None = None) -> dict | None:
+        """Evaluate the merge request's tested tree, or `tree`, a later one that holds its change (`files`: that tree's;
+        R31 P13-c). A decided evaluation (every mandatory check PASS or one FAIL) is final
+        for its constraint set and tree; an undecided one is evaluated again each round. What follows a stored evaluation (the rule
         checks of the register, the signed evidence) is finished from what is stored at every call: a stop in between loses none of it."""
         cons = self.applicable(project_id, mr.task)
-        tree = mr.integration.record["tree"]
+        tree = tree or mr.integration.record["tree"]
         if not cons:
             return None
         rid = self._evaluation_id(project_id, mr.task, tree, cons)
@@ -347,7 +351,7 @@ class ConstraintControl:
         recorded = {f"{c['id']}@{c['version']}": r for c in cons
                     if not c.get("relation") and c["check_kind"] in ("MANUAL", "LLM_JUDGE")
                     and (r := self._manual(project_id, c, tree, mr)) is not None}
-        ev = self.evidence(project_id, mr, host, files)
+        ev = self.evidence(project_id, mr, host, files, tree)
         with self.cp.store.read() as u:
             prior = u.projections.get(f"record:{EVALUATION_RECORD}", rid)
             run = u.projections.get("task", mr.task).data.get("current_run_id")

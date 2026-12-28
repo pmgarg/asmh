@@ -28,8 +28,7 @@ from functools import lru_cache
 from importlib import resources
 from typing import Any, Mapping
 
-import yaml
-
+from asmh.core.api import RUNTIME_PHASE, proposal_kinds
 from asmh.core.interfaces import ValidationError, new_id
 from asmh.schemas import k5, validator_for
 
@@ -39,17 +38,15 @@ DIALECT = "https://json-schema.org/draft/2020-12/schema"
 TOOL_NAMES = ("propose",)
 
 
-@lru_cache(maxsize=1)
-def _contract() -> dict[str, Any]:
-    src = resources.files("asmh.core").joinpath("contracts", "proposal-kinds.yaml")
-    return yaml.safe_load(src.read_text(encoding="utf-8"))["kinds"]
+def _contract(phase: int = RUNTIME_PHASE) -> dict[str, Any]:
+    return proposal_kinds(phase)
 
 
-def kinds_for(role: str, task_kind: str, composed: Collection[str] | None = None) -> list[str]:
+def kinds_for(role: str, task_kind: str, composed: Collection[str] | None = None, *, phase: int = RUNTIME_PHASE) -> list[str]:
     """The proposal kinds a run of (role, task kind) may submit, in contract order. With `composed` (the kinds the
     plane's proposal pipeline has a committer for), only those: a kind nobody commits in this phase is refused at run
     time (fail closed), so it is never offered (real-model run 5: research_evidence.add)."""
-    return [k for k, v in _contract().items() if role in v.get("roles", ()) and task_kind in v.get("task_kinds", ())
+    return [k for k, v in _contract(phase).items() if role in v.get("roles", ()) and task_kind in v.get("task_kinds", ())
             and (composed is None or k in composed)]
 
 

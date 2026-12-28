@@ -34,4 +34,5 @@ __all__ = ["DEFAULT_CONTEXT_CONFIG", "PI_STRATEGIES", "context_config_identity",
            "RunLauncher", "RuntimeCatalogue", "RuntimeGuards", "Selection", "TRAJECTORY_RECORD", "TrajectoryRecorder",
            "trajectory_event", "IncrementWorkspaces", "workspace_mode", "registered_definition_digests"]
 
-from asmh.adapters.tools import registered_definition_digests  # noqa: E402
+from asmh.adapters.tools import _nb_code as notebook_code, language as edit_language, registered_definition_digests  # noqa: E402,F401
+__all__ += ["edit_language", "notebook_code"]

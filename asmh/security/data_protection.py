@@ -41,7 +41,7 @@ _SPEC = ("architecture_comparison", "architecture_assessment", "architecture_alt
          "requirement_review_settlement")   # CP23-04: the recorded-not-yet-settled row of a review decision
 # V-UB-01: what the model was shown, answered and did, sealed by day of writing (it ends with its period, project in use or not).
 _PROMPT_TRACE = ("run_context", "run_context_strategy", "run_result", "run_trajectory", "arm_session_history", "loop_warning")
-_PROJECT_MEMORY = ("memory_entry", "note")
+_PROJECT_MEMORY = ("memory_entry", "note", "knowledge_entry")
 _TEST_DATA = ()                 # the tests themselves are in the protected test store; a record that holds test data says so itself
 _EVIDENCE_AUDIT = (
     "content_expiry",      # SEC-01: the deletion of content at the end of its retention period (asmh.sched.content_expiry)
@@ -88,6 +88,8 @@ _EVIDENCE_AUDIT += ("run_admission_stop", "owner_decision_ack", "usage_settlemen
 # CR-0028: a reserved model call the usage producer could not record as a K5 usage record, and why (asmh.api.usage);
 # record:usage_settlement above stays classified for the stores the checkpoint 27 interim wrote it to
 _EVIDENCE_AUDIT += ("usage_gap",)
+# phase 3 (S3.1.1): the pull request of a task: numbers, commits and digests (asmh.api.integrations)
+_EVIDENCE_AUDIT += ("pull_request",)
 # checkpoint 30 (FR-RT-02, lane L3a): the scheduler's record of a task refused at runtime selection (no compliant
 # runtime for its required policies; asmh.sched.scheduler). Unclassified, it was refused on every protected plane, so the
 # rejection was never logged there (found by the Fcold-01 scan in the checkpoint 30 precheck CI)
