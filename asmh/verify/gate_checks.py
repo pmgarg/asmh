@@ -211,8 +211,13 @@ def tree_measures(files: Mapping[str, str], entries: Iterable[Sequence[str]], el
     if elsewhere:
         return {}, dict.fromkeys((*MEASURED, *SIZES), f"the tree only points at a part of the product: {list(elsewhere)[:10]}")
     counts, why = tree_counts(files)
+    return {**counts, **tree_sizes(entries)}, why
+
+
+def tree_sizes(entries: Iterable[Sequence[str]]) -> dict[str, int]:
+    """Count and bytes of the files of a tree, from Git's own object sizes (every file, whatever its language)."""
     sizes = [int(r[3]) for r in entries if r[1] == "blob"]
-    return {**counts, **({"files": len(sizes), "source size": sum(sizes), "largest file size": max(sizes)} if sizes else {})}, why
+    return {"files": len(sizes), "source size": sum(sizes), "largest file size": max(sizes)} if sizes else {}
 
 
 def measure_targets(targets: Sequence[Mapping[str, Any]], requirements: Mapping[str, Mapping[str, Any]], scopes: Mapping[str, Mapping[str, Any]],
@@ -273,4 +278,4 @@ def quality_result(targets: Sequence[Mapping[str, Any]], measured: Mapping[str, 
 
 __all__ = ["ARCH_SUITE", "QUALITY_SUITE", "TRACE_SUITE", "architecture_items", "architecture_results", "architecture_suite", "check_result", "compile_adr_checks",
            "measure_targets", "quality_result", "quality_suite", "quality_targets", "rule_specs", "sandbox_commands", "static_metrics", "target_scope", "tree_counts",
-           "tree_digest", "tree_measures"]
+           "tree_digest", "tree_measures", "tree_sizes"]
