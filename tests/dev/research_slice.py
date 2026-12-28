@@ -33,6 +33,7 @@ from asmh.core.api import TRIAL_RUNNER, PolicyDenied, SqliteStateStore, new_id, 
 from asmh.evals import slice_archive as SA
 from asmh.evals.arm_mechanisms import StandaloneAgent, arm_mechanism
 from asmh.evals.arm_runner import INFRASTRUCTURE_FAILURE, ArmRunner, GitCandidateStore, SharedControls, TaskSpec, TrialSpec
+from asmh.evals.protocol import require_separated_grader
 from asmh.policy.api import EngineBundleHighWater, PolicyBundleRegistry, PolicyEngine
 from asmh.research import api as R
 from asmh.security.api import unencrypted_paths
@@ -129,6 +130,8 @@ class Case:
     visible_files: tuple[str, ...]
     product_modules: tuple[str, ...]
     command_timeout_s: float = 120.0
+    # CR-0097 clause 2: the criteria whose result rests only on what the product says of itself, as somebody read them one by one. None: nobody did
+    own_report: tuple[str, ...] | None = None
 
 
 class _Grader:
@@ -136,14 +139,16 @@ class _Grader:
     grading = G.GRADING
 
     def __init__(self, base: Baseline):
-        self.base = base
+        self.base, self.own_report = base, base.case.own_report
 
     def __call__(self, task: str, commit: str | None, _suite: Mapping[str, Any]) -> dict[str, Any]:
         return {**self.base.case.grade(self.base.candidates, commit), "task": task}
 
 
+# read on 2026-12-28: six criteria compare the server's answers with the script's own expectations, "install" also after the installation; for "build"
+# the script itself looks for the file that the build must leave. None takes the product's word alone
 CASE = Case("research-slice", REQUEST, CRITERIA, SUITE_DIGEST, grade, _smoke_tree, ("{python}", "tests/test_smoke.py"), ("tests/test_smoke.py",),
-            ("server",))
+            ("server",), own_report=())
 
 
 # ------------------------------------------------------------------------------------------------ the baseline (arm A)
@@ -190,12 +195,16 @@ class Baseline:
             raise
 
     def problems(self, budget: float, archive_root: Path | None = None) -> list[str]:
-        """Why a baseline of `budget` on these controls would be refused. Asked before the full run spends anything: its isolation, its own
+        """Why a baseline of `budget` on these controls would be refused. Asked before the full run spends anything: its grader, its isolation, its own
         reservation in the authoritative ledger under the benchmark rules (the gateway asks again), what the owner owes a paid run, and
         `archive_root` on encrypted storage, because the archive holds what the protected stores keep sealed, opened."""
         if budget != self.budget:
             return [f"the baseline was set up for USD {self.budget}, not for USD {budget}"]
         out = self.controls.paid_route_problems()
+        try:
+            require_separated_grader(self.controls.grader)            # the arm asks it again: after the full run was paid for, it is too late
+        except PolicyDenied as e:
+            out.append(str(e))
         if not self.controls.paid():
             return out
         v = evaluate(self.controls.ledger, self.controls.ledger_run, budget, BENCHMARK)
