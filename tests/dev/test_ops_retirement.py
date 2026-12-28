@@ -617,7 +617,7 @@ def test_the_retirement_is_composed_once_and_for_its_own_project(tmp_path):
 def test_an_access_elsewhere_that_nobody_can_ask_about_counts_as_one_that_still_works(tmp_path):
     """AT-FR-OP-05: the project's repository host and issue tracker accept a token of it, whether or not the deployment named one. A host that is
     composed after the retirement is seen too; another project's is not."""
-    from asmh.core.api import InMemoryStateStore
+    from asmh.core.api import InMemoryStateStore, k2, projection
     from asmh.release.api import Credential
     from asmh.sched.release_path import compose_retirement
     works = [True]
@@ -633,6 +633,12 @@ def test_an_access_elsewhere_that_nobody_can_ask_about_counts_as_one_that_still_
     assert "issue tracker" in left and "no way to ask" in left
     works[0] = True
     assert len(end.credentials("prj_1")) == 2
+    # and the token of an agent's run, until that run has ended
+    with cp.engine.store.transaction() as u:
+        for pid, state in (("prj_1", "RUNNING"), ("prj_1", min(k2().machines["execution_run"].terminal)), ("prj_2", "RUNNING")):
+            u.projections.put(projection("execution_run", new_id("run"), state, 1, {"project_id": pid}))
+        (mine,) = [p.entity_id for p in u.projections.list("execution_run") if (p.state, p.data["project_id"]) == ("RUNNING", "prj_1")]
+    assert [x for x in end.credentials("prj_1") if "run" in x] == [f"token of run {mine}"]
 
 
 @pytest.mark.parametrize("change, verify, why", [
