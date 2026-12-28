@@ -11,9 +11,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import shutil
+from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
-from asmh.core.api import Command, NotFound, canonical_json
+from asmh.core.api import Command, NotFound, PolicyDenied, Unavailable, canonical_json, documents, new_id, open_to_owner
 from asmh.ops.records import ACTOR
 from asmh.ops.retirement import RetirementReport
 from asmh.security.api import IN_TOTO_PAYLOAD_TYPE, LIFECYCLE, scope_class
@@ -64,14 +67,59 @@ class PlaneDisposal:
         return self.dp.lifecycle.signer.sign(LIFECYCLE, statement, IN_TOTO_PAYLOAD_TYPE)
 
 
+class WorkFolders:
+    """Folders of the plane that hold something of a project as it is, outside the sealed stores, so that no destroyed key ends it: they are
+    deleted, and the lifecycle manager signs that. `folders(project_id)`: those that are there; `state`: a folder of the plane for the note of a
+    deletion that began, without which a crash after it would leave no proof."""
+
+    def __init__(self, data_class: str, place: str, folders: Callable[[str], Sequence[Path]], state: Path, data_protection: Any):
+        self.data_class, self.place, self.folders, self.state, self.dp = data_class, place, folders, Path(state), data_protection
+
+    def _note(self, project_id: str) -> Path:
+        return self.state / f"{self.place}-{project_id}.json"
+
+    def left(self, project_id: str) -> list[str]:
+        note = self._note(project_id)
+        return [f"{p.parent.name}/{p.name}" for p in self.folders(project_id)] + ([f"a deletion without its proof ({note.name})"] if note.exists() else [])
+
+    def delete(self, project_id: str) -> None:
+        if held := [h for h in (x["scope"] for x in self.dp.store.holds(project_id)) if h == f"class:{self.data_class}" or not h.startswith("class:")]:
+            raise PolicyDenied(f"the {self.place} are under legal hold ({', '.join(held)})")
+        note, found = self._note(project_id), self.folders(project_id)
+        before = documents.read(note, "the note of a deletion", refuse=Unavailable).get("folders") if note.exists() else []
+        if not isinstance(before, list) or not all(isinstance(x, str) for x in before):
+            raise Unavailable(f"the note of a deletion {note} names no folders")
+        names = sorted({*before, *(f"{p.parent.name}/{p.name}" for p in found)})
+        if not names:
+            return
+        self.state.mkdir(parents=True, exist_ok=True, mode=0o700)
+        part = note.with_suffix(".part")
+        part.write_bytes(canonical_json({"folders": names}))
+        os.replace(part, note)
+        for p in found:
+            try:
+                if p.is_symlink() or not p.is_dir():
+                    p.unlink()                                  # a link is taken away, never followed
+                else:
+                    open_to_owner(p)                            # a run may have closed a folder of its own
+                    shutil.rmtree(p)
+            except OSError as e:
+                raise Unavailable(f"{p.parent.name}/{p.name} could not be deleted: {type(e).__name__}") from e
+        if left := self.folders(project_id):
+            raise Unavailable(f"still there: {', '.join(p.name for p in left[:5])}")
+        proof = new_id("evd", ms=0, rand=hashlib.sha256(canonical_json([project_id, self.place, names])).digest()[:10])     # one, also of a second try
+        self.dp.store.place_proof(proof, project_id, self.data_class, self.place, REASON, {"folders": names}, self.dp.lifecycle.signer)
+        note.unlink()
+
+
 class PlaneRetirement(PlaneDisposal):
     """The whole `RetirementTarget` of a project: the plane's own stores, and `end`, what the release path does for it. What the product itself had
     stored is CUSTOMER_DATA: it outlives the infrastructure step and goes in the data step, with the holds and the proof of that class."""
 
     def __init__(self, end: Any, data_protection: Any, content: Any, active: Callable[[str, str], Sequence[str]],
-                 verify: Callable[[Mapping[str, Any]], bytes | None]):
+                 verify: Callable[[Mapping[str, Any]], bytes | None], folders: Sequence[WorkFolders] = ()):
         super().__init__(data_protection, content, active, verify)
-        self.end = end
+        self.end, self.folders = end, folders
 
     def export(self, project_id: str) -> Mapping[str, str]:
         return self.end.export(project_id)
@@ -92,12 +140,16 @@ class PlaneRetirement(PlaneDisposal):
         return self.end.resources(project_id)
 
     def left(self, project_id: str, data_class: str) -> list[str]:
-        return [*super().left(project_id, data_class), *(self.end.data_left(project_id) if data_class == PRODUCT_DATA else ())]
+        return [*super().left(project_id, data_class), *(self.end.data_left(project_id) if data_class == PRODUCT_DATA else ()),
+                *(x for f in self.folders if f.data_class == data_class for x in f.left(project_id))]
 
     def delete(self, project_id: str, data_class: str) -> None:
         super().delete(project_id, data_class)
         if data_class == PRODUCT_DATA:
             self.end.delete_data(project_id)
+        for f in self.folders:
+            if f.data_class == data_class:
+                f.delete(project_id)
 
 
 class RetirementRound:
@@ -106,13 +158,14 @@ class RetirementRound:
     the rest as `PlaneRetirement` takes it. K2 P18 looks at the signed statement again in its own transaction."""
 
     def __init__(self, operations: Any, end_of: Callable[[str], Any], data_protection: Any, content: Any,
-                 active: Callable[[str, str], Sequence[str]], verify: Callable[[Mapping[str, Any]], bytes | None]):
-        self.ops, self.end_of, self.verify = operations, end_of, verify
+                 active: Callable[[str, str], Sequence[str]], verify: Callable[[Mapping[str, Any]], bytes | None],
+                 folders: Sequence[WorkFolders] = ()):
+        self.ops, self.end_of, self.verify, self.folders = operations, end_of, verify, folders
         operations.retirement.verify = verify                    # what signs the statement of a round is what P18 believes
         self.dp, self.content, self.active = data_protection, content, active
 
     def target(self, project_id: str) -> PlaneRetirement:
-        return PlaneRetirement(self.end_of(project_id), self.dp, self.content, self.active, self.verify)
+        return PlaneRetirement(self.end_of(project_id), self.dp, self.content, self.active, self.verify, self.folders)
 
     def ask(self, project_id: str, reason: str, binds: Mapping[str, Any] | None) -> str:
         """Ask the owner to end the project, with its legal holds in the question; the approval asked for."""
@@ -136,4 +189,4 @@ class RetirementRound:
         return report
 
 
-__all__ = ["PlaneDisposal", "PlaneRetirement", "RetirementRound"]
+__all__ = ["PlaneDisposal", "PlaneRetirement", "RetirementRound", "WorkFolders"]
