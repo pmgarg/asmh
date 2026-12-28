@@ -1,0 +1,106 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/artifacts/source-provenance.cr-0131.schema.json",
+  "title": "Signed source provenance (CR-0131): a settled merge, or the newest one that was signed",
+  "oneOf": [{"$ref": "#/$defs/merge"}, {"$ref": "#/$defs/latest"}],
+  "$defs": {
+    "text": {"type": "string", "minLength": 1, "maxLength": 300},
+    "sha": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+    "digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "time": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|\\+00:00)$"},
+    "second": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$"},
+    "row": {
+      "type": "object", "additionalProperties": false, "required": ["id", "digest"],
+      "properties": {"id": {"$ref": "#/$defs/text"}, "digest": {"$ref": "#/$defs/digest"}}
+    },
+    "merge": {
+      "type": "object", "additionalProperties": false,
+      "required": ["format", "kind", "project_id", "branch", "sequence", "signed_at", "verified", "observed", "follows", "policy"],
+      "properties": {
+        "format": {"const": "asmh-source-provenance/1"},
+        "kind": {"const": "MERGE"},
+        "project_id": {"$ref": "#/$defs/text"},
+        "branch": {"$ref": "#/$defs/text"},
+        "sequence": {"type": "integer", "minimum": 1},
+        "signed_at": {"$ref": "#/$defs/second"},
+        "verified": {
+          "description": "What the verification controller established itself, from its own copy of the commits and its own signed records.",
+          "type": "object", "additionalProperties": false,
+          "required": ["commit", "tree", "parents", "old", "candidate", "evidence", "tree_runs"],
+          "properties": {
+            "commit": {"$ref": "#/$defs/sha"}, "tree": {"$ref": "#/$defs/sha"}, "old": {"$ref": "#/$defs/sha"}, "candidate": {"$ref": "#/$defs/sha"},
+            "parents": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"$ref": "#/$defs/sha"}},
+            "evidence": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/row"}},
+            "tree_runs": {
+              "type": "array", "minItems": 1,
+              "items": {
+                "type": "object", "additionalProperties": false, "required": ["run", "outcome"],
+                "properties": {"run": {"$ref": "#/$defs/text"}, "outcome": {"$ref": "#/$defs/text"}}
+              }
+            }
+          }
+        },
+        "observed": {
+          "description": "The integration controller's word, which the verification controller cannot check: the move of the protected branch, and in which repository.",
+          "type": "object", "additionalProperties": false,
+          "required": ["by", "repository", "moved", "merge_request", "intent", "at", "log_record"],
+          "properties": {
+            "by": {"const": "asmh-integration-controller"},
+            "repository": {"$ref": "#/$defs/text"},
+            "moved": {
+              "type": "object", "additionalProperties": false, "required": ["from", "to"],
+              "properties": {"from": {"$ref": "#/$defs/sha"}, "to": {"$ref": "#/$defs/sha"}}
+            },
+            "merge_request": {"$ref": "#/$defs/text"},
+            "intent": {
+              "type": "object", "additionalProperties": false, "required": ["id", "state"],
+              "properties": {"id": {"$ref": "#/$defs/text"}, "state": {"enum": ["CONFIRMED", "RECONCILED"]}}
+            },
+            "at": {"$ref": "#/$defs/time"},
+            "log_record": {"$ref": "#/$defs/row"}
+          }
+        },
+        "follows": {
+          "oneOf": [
+            {"type": "null"},
+            {
+              "type": "object", "additionalProperties": false, "required": ["commit", "digest"],
+              "properties": {"commit": {"$ref": "#/$defs/sha"}, "digest": {"$ref": "#/$defs/digest"}}
+            }
+          ]
+        },
+        "policy": {
+          "type": "object", "additionalProperties": false, "required": ["bundle", "trust_policy"],
+          "properties": {
+            "trust_policy": {"$ref": "#/$defs/digest"},
+            "bundle": {
+              "type": "object", "additionalProperties": false, "required": ["version", "digest"],
+              "properties": {"version": {"type": ["string", "integer"]}, "digest": {"$ref": "#/$defs/digest"}}
+            }
+          }
+        }
+      }
+    },
+    "latest": {
+      "type": "object", "additionalProperties": false,
+      "required": ["format", "kind", "project_id", "branch", "repository", "latest", "signed_at"],
+      "properties": {
+        "format": {"const": "asmh-source-provenance/1"},
+        "kind": {"const": "LATEST"},
+        "project_id": {"$ref": "#/$defs/text"},
+        "branch": {"$ref": "#/$defs/text"},
+        "repository": {"$ref": "#/$defs/text"},
+        "signed_at": {"$ref": "#/$defs/second"},
+        "latest": {
+          "oneOf": [
+            {"type": "null"},
+            {
+              "type": "object", "additionalProperties": false, "required": ["commit", "digest", "sequence"],
+              "properties": {"commit": {"$ref": "#/$defs/sha"}, "digest": {"$ref": "#/$defs/digest"}, "sequence": {"type": "integer", "minimum": 1}}
+            }
+          ]
+        }
+      }
+    }
+  }
+}
