@@ -76,6 +76,7 @@ class Shop:
         return sorted((self.w.target.root / PRODUCTION.lower() / "backups").iterdir())
 
     def every_record_is_there(self) -> None:
+        assert self.client.lost == []
         now = self.client.listed()
         assert {i: now.get(i) for i in self.client.told} == self.client.told
 
@@ -121,6 +122,8 @@ def test_a_release_that_changes_how_data_is_stored_goes_live_with_every_record(s
     assert {c: r["outcome"] for c, r in checks.items()} == dict.fromkeys((*LEVEL5_CHECKS, *DATA_CHECKS), "PASS"), checks
     assert "a copy of the stored data of production" in checks["migration"]["details"]
     assert '"kept"' in checks["reconciliation"]["details"] and '"missing":0' in checks["reconciliation"]["details"].replace(" ", "")
+    gates = {g["gate"]: g["state"] for g in shop.second().data["gates"]}
+    assert gates["DATA"] == "PASS" and set(gates.values()) <= {"PASS", "NOT_APPLICABLE"}, gates
     # live: nothing a customer was told is missing, and the old rows have the new form
     assert len(shop.client.told) > len(before)
     shop.every_record_is_there()

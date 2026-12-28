@@ -184,10 +184,11 @@ class StoringWorld(PathWorld):
 
 
 class Client:
-    """SIMULATED: a customer who keeps sums at production's own door. `told`: what the product confirmed, which it may never lose."""
+    """SIMULATED: a customer who keeps sums at production's own door. `told`: what the product confirmed, which it may never lose.
+    `lost`: what it confirmed under an id that it later gave to another record, which only a store that forgot the first one does."""
 
     def __init__(self, port: str):
-        self.port, self.told, self.codes, self._stop = int(port), {}, [], threading.Event()
+        self.port, self.told, self.lost, self.codes, self._stop = int(port), {}, [], [], threading.Event()
         self.thread: threading.Thread | None = None
 
     def _ask(self, method: str, path: str, body: Any = None) -> tuple[int, Any]:
@@ -203,6 +204,7 @@ class Client:
         code, said = self._ask("POST", "/sums", {"a": a, "b": b, "note": note})
         self.codes.append(code)
         if code == 201:
+            self.lost += [self.told[said["id"]]] if said["id"] in self.told else []
             self.told[said["id"]] = {"id": said["id"], "a": a, "b": b, "note": note}
         return code
 
