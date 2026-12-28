@@ -389,20 +389,20 @@ def test_an_install_keeps_the_owners_retention_periods(custody, monkeypatch):
     """Also the install for another commit, for which `installed()` refuses."""
     monkeypatch.setattr(S, "installed", lambda: pytest.fail("compares the commits"))
     doc = json.loads((custody.root / "zones.json").read_text())
-    S.keep_periods(doc)
+    S.keep_the_owners_words(doc)
     assert "retention_days" not in doc["controller"]
     (custody.root / "zones.json").write_text(json.dumps({**doc, "controller": {**doc["controller"], "retention_days": {"TEST_DATA": 730}}}))
-    S.keep_periods(doc)
+    S.keep_the_owners_words(doc)
     assert doc["controller"]["retention_days"] == {"TEST_DATA": 730}
     (custody.root / "zones.json").write_text(json.dumps({"signer": {}}))
-    S.keep_periods(fresh := document())
+    S.keep_the_owners_words(fresh := document())
     assert "retention_days" not in fresh["controller"]
     for broken in ("", "[]", "{"):
         (custody.root / "zones.json").write_text(broken)
-        with pytest.raises(S.Refused, match="retention periods in it are not known"):
-            S.keep_periods(document())
+        with pytest.raises(S.Refused, match="retention periods and the revocations in it are not known"):
+            S.keep_the_owners_words(document())
     (custody.root / "zones.json").unlink()
-    S.keep_periods(fresh := document())
+    S.keep_the_owners_words(fresh := document())
     assert "retention_days" not in fresh["controller"]
 
 

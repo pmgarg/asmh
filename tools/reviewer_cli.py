@@ -364,7 +364,8 @@ def protocol_review(cred, *, decision: str, decision_ref: str, protocol_path: st
     d = protocol_digest(proto)
     runs = "".join(f"\n  {e['reservation']}: at most USD {e['budget_usd']:g} for the whole trial; runs {e['execution']['program']} with model "
                    f"{e['execution']['model']} and {', '.join(f'{k} {v}' for k, v in e['execution']['settings'].items()) or 'no setting'}"
-                   f"\n    on candidate {e['candidate']['commit']} (tree {e['candidate']['tree']})\n"
+                   f"\n    for project {e['project_id']}, which follows from the reservation\n"
+                   f"    on candidate {e['candidate']['commit']} (tree {e['candidate']['tree']})\n"
                    f"    under policy {e['policy_digest']}" for e in marked(body.get("scope") or []))
     summary = (f"Protocol {quoted(proto.get('version'))} digest {d}\nDecision {decision} by {cred.identity}; "
                f"closes {closed or 'nothing'}; reference {quoted(decision_ref)}\n"

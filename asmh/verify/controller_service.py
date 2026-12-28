@@ -214,7 +214,7 @@ class ControllerSession:
     def __init__(self, service: "ControllerService", number: str, project: str, harness_version: str, protocol: Any = None):
         """`protocol`: the reservation and the owner's signed protocol review that this session evaluates under (controller_reviews.scope_of)."""
         self.service, self.id, self.project, self.harness_version = service, number, project, harness_version
-        self.scope = reviews.scope_of(service, protocol)
+        self.scope = reviews.scope_of(service, protocol, project)
         self.dir = workdirs.make("vsession", service.state / "work")
         self._lock = threading.Lock()
         self._jobs: dict[str, _Job] = {}

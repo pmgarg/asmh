@@ -18,6 +18,7 @@ from types import SimpleNamespace
 import pytest
 
 from asmh.core.api import AsmhError, PolicyDenied, Unavailable, new_id
+from asmh.evals.protocol import project_of
 from asmh.security import zones
 from asmh.security.toolchain import cache_dir
 from asmh.thread.api import EvidenceRejected
@@ -32,7 +33,7 @@ from tests.dev.test_cp20_trial_identity import runner_key_file  # noqa: F401 (au
 from tests.dev.test_cp33_paid_preflight import HOLDS, ProbeReached, _drive, _route, candidate, policy  # noqa: F401 (fixtures)
 from tests.dev.test_evidence import producer, record, signer, verifier  # noqa: F401 (fixtures)
 
-PRJ, OPS = new_id("prj"), new_id("prj")
+PRJ, OPS = project_of(Z.RESERVATION), new_id("prj")
 
 
 @pytest.fixture
@@ -254,7 +255,7 @@ def test_a_paid_trial_does_not_go_on_with_a_brokers_older_books(spent, booked, w
 def test_a_lost_generation_whose_session_the_books_do_not_know_stops_a_paid_trial(services, tmp_path):
     """V-RAA-01: a lost generation keeps no figure of its own, so with books from before it nobody knew what it had spent."""
     from tests.dev.test_zones import Provider
-    ask = dict(reservation="reservation:x", budget_usd=2.0, prices={Z.MODEL: Price(**Z.PRICE)}, protocol_review=Z.signed_for("reservation:x"),
+    ask = dict(reservation="reservation:x", project=project_of("reservation:x"), budget_usd=2.0, prices={Z.MODEL: Price(**Z.PRICE)}, protocol_review=Z.signed_for("reservation:x"),
                sessions=tmp_path / PC.SESSIONS)
     books = services.path.parent / "b/spend.json"
 
@@ -281,7 +282,7 @@ def test_a_killed_trial_does_not_get_back_what_it_spent_after_the_backup(service
     """V-OAA-01: the backup was made while the trial's paid session was open, so the books that come back know the session but not what it spent then."""
     from asmh.security.broker_zone import spent_by_hand
     from tests.dev.test_zones import Provider
-    ask = dict(reservation="reservation:x", budget_usd=2.0, prices={Z.MODEL: Price(**Z.PRICE)}, protocol_review=Z.signed_for("reservation:x"),
+    ask = dict(reservation="reservation:x", project=project_of("reservation:x"), budget_usd=2.0, prices={Z.MODEL: Price(**Z.PRICE)}, protocol_review=Z.signed_for("reservation:x"),
                sessions=tmp_path / PC.SESSIONS)
     state = services.path.parent / "b"
     service = Z.start_broker(services.path, Provider())
@@ -345,7 +346,7 @@ def test_a_broker_that_starts_again_and_a_late_answer_leave_the_books_agreeing(s
     from asmh.security import gateway as G
     from tests.dev.test_zones import Account, Provider, _answer, _body
     provider, prices = Provider(), {Z.MODEL: Price(**Z.PRICE)}
-    ask = dict(reservation="reservation:x", budget_usd=2.0, prices=prices, protocol_review=Z.signed_for("reservation:x"))
+    ask = dict(reservation="reservation:x", project=project_of("reservation:x"), budget_usd=2.0, prices=prices, protocol_review=Z.signed_for("reservation:x"))
     service = Z.start_broker(services.path, provider)
     b, booked = PC.Broker(**ask, sessions=tmp_path / PC.SESSIONS), {"calls": 0, "upper_usd": 0.0, "uncertain_usd": 0.0}
 
@@ -630,7 +631,7 @@ def test_no_answer_from_github_is_no_sandbox_proof():
 
 
 def test_the_separation_is_asked_with_the_services_and_the_accounts_own_keys(services, tmp_path, monkeypatch):
-    ask = dict(reservation="reservation:x", budget_usd=1.0, prices={Z.MODEL: Price(**Z.PRICE)}, protocol_review=Z.signed_for("reservation:x"))
+    ask = dict(reservation="reservation:x", project=project_of("reservation:x"), budget_usd=1.0, prices={Z.MODEL: Price(**Z.PRICE)}, protocol_review=Z.signed_for("reservation:x"))
     monkeypatch.setenv("ASMH_TOOL_CACHE", str(cache_dir()))
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     for name in ("ASMH_MODEL_KEY_FILE", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"):

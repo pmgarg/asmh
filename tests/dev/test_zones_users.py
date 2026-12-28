@@ -29,8 +29,9 @@ from types import SimpleNamespace
 import pytest
 
 from asmh.core.api import new_id
+from asmh.evals.protocol import project_of
 from asmh.verify.service import RUNNER_IMAGE
-from tests.dev.zone_services import COMMIT, MODEL, PRICE, owners, signed_for, under_protocol
+from tests.dev.zone_services import COMMIT, MODEL, PRICE, RESERVATION, owners, signed_for, under_protocol
 
 ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location("setup_zones", ROOT / "tools/setup_zones.py")
@@ -209,7 +210,7 @@ def host():
                               "commit": COMMIT},
                "broker": {"user": "t-broker", "state": f"{top}/custody/broker", "socket": f"{top}/run-b/s", "key_file": f"{top}/custody/broker/key",
                           "upstream_host": "api.anthropic.com", "max_run_usd": 5.0, "total_usd": 8.0, "prices": {MODEL: PRICE},
-                          "owners": owners()}}
+                          "owners": owners(), "commit": COMMIT}}
         _root("tee", top / "zones.json", input=json.dumps(doc))
         _root("chmod", "0644", top / "zones.json")
         _root("tee", top / "custody/broker/key", input="test-provider-key-0123456789")
@@ -284,7 +285,7 @@ def attempt(name, fn):
 @pytest.fixture(scope="module")
 def trial(host):
     """A trial that has verified and published, and is still open."""
-    prj = new_id("prj")
+    prj = project_of(RESERVATION)
     p = host.runner(f"PRJ = {prj!r}\n" + TRIAL + textwrap.dedent("""
         run = verify()
         ids = publish(run)
@@ -340,8 +341,9 @@ print(json.dumps(tried))
 
 
 def test_no_program_of_the_runners_user_signs_or_speaks_for_the_controller(host, trial):
-    other = new_id("prj")
-    got = _says(host.runner(f"PRJ, OTHER = {other!r}, {trial.project!r}\n" + TRIAL + ATTEMPTS + """
+    another = "reservation:zone-tests-2"
+    other = project_of(another)
+    got = _says(host.runner(f"PRJ, OTHER, SCOPE = {other!r}, {trial.project!r}, json.loads({json.dumps(under_protocol(another))!r})\n" + TRIAL + ATTEMPTS + """
 import socket, threading
 from asmh.core.api import record_digest
 attempt("signer session as the controller", lambda: zones.ServiceSession("signer", {"project": OTHER, "lifecycle": []}, doc=doc))
@@ -484,7 +486,7 @@ def test_the_service_opens_nothing_while_its_engine_keeps_no_limits(host):
 
 def test_the_brokers_look_says_it_speaks_with_the_provider(host):
     got = _says(host.runner(f"from asmh.security.broker_zone import open_broker\nfrom asmh.security.gateway import Price\n"
-                            f"s = open_broker(doc, reservation='reservation:look', budget_usd=1.0, look=True, protocol_review={signed_for('reservation:look')!r}, "
+                            f"s = open_broker(doc, reservation='reservation:look', project={project_of('reservation:look')!r}, budget_usd=1.0, look=True, protocol_review={signed_for('reservation:look')!r}, "
                             f"prices={{{MODEL!r}: Price(**{PRICE!r})}})\n"
                             "print(json.dumps([s.uid, s.answer['upstream']]))"))
     assert got == [BROKER, "api.anthropic.com:443"]

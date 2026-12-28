@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 
 from asmh.core.api import PolicyDenied, Unavailable, ValidationError, line_log, new_id
+from asmh.evals.protocol import project_of
 from asmh.security import gateway as G
 from asmh.security import zones
 from asmh.security.broker_zone import BrokerTransport, SpendBook, open_broker
@@ -223,7 +224,7 @@ def _body(max_tokens=1000, text="2 + 2?"):
 
 
 def _open(path, **kw):
-    return open_broker(zones.deployment(path), **{"reservation": RES, "budget_usd": 1.0, "prices": PRICES,
+    return open_broker(zones.deployment(path), **{"reservation": RES, "project": project_of(kw.get("reservation", RES)), "budget_usd": 1.0, "prices": PRICES,
                                               "protocol_review": Z.signed_for(kw.get("reservation", RES)), **kw})
 
 

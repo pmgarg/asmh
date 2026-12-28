@@ -74,6 +74,27 @@ def deployment(path: str | os.PathLike = DEPLOYMENT) -> dict[str, Any]:
     return doc
 
 
+def revocations(doc: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+    """What the owner revoked on this computer (`tools/setup_zones.py revoke`): {"keys": {key id: when and why}, "reservations": {...}}."""
+    said = doc.get("revocations", {"keys": {}, "reservations": {}})
+    if not isinstance(said, dict) or set(said) != {"keys", "reservations"} or not all(isinstance(v, dict) for v in said.values()):
+        raise ValidationError("OWNER: the revocations in the deployment file cannot be read, so no approval counts (tools/setup_zones.md, \"Revoke\")")
+    return said
+
+
+def register_now(doc: Mapping[str, Any], service: str, whose: str = "owners") -> list[dict[str, Any]]:
+    """The reviewer register as `service` counts it: the entries of the owner's last setup, a key that was revoked here since then as revoked."""
+    gone = revocations(doc)["keys"]
+    return [{**e, "status": "REVOKED"} if e.get("key_id") in gone else dict(e) for e in doc[service].get(whose) or ()]
+
+
+def open_revocations(doc: Mapping[str, Any]) -> list[str]:
+    """The keys revoked here that the installed copy of the reviewer register still names as in use: the register is not updated yet."""
+    gone = revocations(doc)["keys"]
+    return sorted({str(e["key_id"]) for s in ("broker", "controller") for whose in ("owners", "reviewers") for e in doc[s].get(whose) or ()
+                   if e.get("key_id") in gone and e.get("status") == "ACTIVE"})
+
+
 RESTORING = ".restoring"                 # in a service's directory while it is put back from a backup (asmh.evals.service_backup)
 
 

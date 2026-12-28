@@ -58,7 +58,7 @@ def deployment(root: Path, **broker: Any) -> Path:
         "controller": {"user": me, "state": str(root / "c"), "socket": str(root / "c.sock"), "artefacts": None, "rootfs": None,
                        "qa_signers": None, "seal_key_file": str(seal), "owners": owners(), "reviewers": owners(), "commit": COMMIT},
         "broker": {"user": me, "state": str(root / "b"), "socket": str(root / "b.sock"), "key_file": str(key),
-                   "upstream_host": "api.anthropic.com", "max_run_usd": 5.0, "total_usd": 8.0, "prices": {MODEL: PRICE}, "owners": owners(), **broker}}))
+                   "upstream_host": "api.anthropic.com", "max_run_usd": 5.0, "total_usd": 8.0, "prices": {MODEL: PRICE}, "owners": owners(), "commit": COMMIT, **broker}}))
     return path
 
 
@@ -78,7 +78,7 @@ def start_signer(path: Path) -> SignerSessions:
 
 
 def start_broker(path: Path, provider: Any) -> BrokerService:
-    return BrokerService(zones.deployment(path)["broker"], uid=os.geteuid(), transport=provider)
+    return BrokerService(zones.deployment(path)["broker"], uid=os.geteuid(), now=lambda: zones.deployment(path), transport=provider)
 
 
 def start_controller(path: Path, executor: Any = None) -> ControllerService:

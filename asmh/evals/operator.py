@@ -101,15 +101,17 @@ def approved_rule_problem(protocol: Mapping[str, Any], review: ProtocolReview | 
     return ""
 
 
-def signed_scope(record: Any, entries: Sequence[Mapping[str, Any]], *, reservation: str, commit: str) -> dict[str, Any]:
+def signed_scope(record: Any, entries: Sequence[Mapping[str, Any]], *, reservation: str, project: str,
+                 commit: str) -> dict[str, Any]:
     """What an owner signed for the runs of `reservation`, for a service that somebody else brings the signed `record`: the scope entry
     (candidate, policy digest, budget, execution) with the digest of the protocol and who signed. Refused unless a key of `entries` signed
-    the protocol packaged here, with this operator rule, for this reservation and for the candidate `commit`."""
+    the protocol packaged here, with this operator rule, for this reservation, for its `project` and for the candidate `commit`."""
     try:
         trust, protocol = ReviewerTrust(ReviewerRegister(list(entries))), load_protocol()
         review = verify_protocol_review(record, trust)
         mine = next((thaw(e) for e in review.scope if e["reservation"] == reservation), None)
-        problems = review_problems(review, protocol, {"reservation": reservation, "budget_usd": mine["budget_usd"] if mine else 1.0}, trust)
+        problems = review_problems(review, protocol, {"reservation": reservation, "project_id": project, "budget_usd": mine["budget_usd"] if mine else 1.0},
+                                   trust)
         if why := approved_rule_problem(protocol, review, load_rule()):
             problems.append(why)
         if mine is not None and mine["candidate"]["commit"] != commit:

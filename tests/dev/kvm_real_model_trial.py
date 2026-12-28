@@ -46,7 +46,7 @@ import signal
 import threading
 from dataclasses import replace
 
-from asmh.core.api import SqliteStateStore, new_id, thaw
+from asmh.core.api import SqliteStateStore, thaw
 from asmh.evals import trial_resume as TR
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -184,7 +184,7 @@ def _real_model(budget: float, ledger_run: str, key_file: Path | None, calls: li
     broker = None
     if key_file is None:
         from tests.dev.protected_composition import SESSIONS, Broker
-        broker = Broker(reservation=base_reservation(ledger_run), budget_usd=budget if limits_budget is None else limits_budget,
+        broker = Broker(reservation=base_reservation(ledger_run), project=trial_project(ledger_run, None), budget_usd=budget if limits_budget is None else limits_budget,
                         prices=route.gateway.prices, protocol_review=getattr(protocol, "record", None), sessions=run_state(ledger_run) / SESSIONS)
     return {"broker": broker, "transports": {route.name: broker.transport} if broker else {}, "route": route, "ledger": ledger,
             "ledger_run": ledger_run, "tap": tap, "process_budget": Budget(budget),
@@ -630,6 +630,17 @@ def base_reservation(ledger_run: str) -> str:
     """The trial's complete (base) reservation: generation N >= 1 is dispatched on `<base>-resume-<N>`
     (checkpoint 21 cold review P1-3; asmh.evals.trial_resume.continuation_of)."""
     return TR.continuation_of(ledger_run)[0]
+
+
+def trial_project(ledger_run: str, kept: str | None) -> str:
+    """The trial's one project (CR-0098, DEC28-18): the one that its reservation stands for, which the owner's signature names. `kept`: what the
+    trial's identity record says; a trial of another project does not go on."""
+    from asmh.core.api import PolicyDenied
+    from asmh.evals.protocol import project_of
+    project = project_of(base_reservation(ledger_run))
+    if kept not in (None, project):
+        raise PolicyDenied(f"{base_reservation(ledger_run)} is for project {project}, and the kept trial is of {kept}: begin a new trial under a new reservation")
+    return project
 
 
 def is_resume(ledger_run: str) -> bool:
@@ -1222,8 +1233,8 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
         if store is None:
             store = SqliteStateStore(state / "trial.db")
         from tests.dev import protected_composition as PC
+        project = trial_project(ledger_run, meta["project_id"])
         if acceptance is not None:
-            project = meta["project_id"] or new_id("prj")
             zone = PC.SignerZone(project=project, operations=PC.operations_project(), sessions=state / PC.SESSIONS, store=anchor.genesis_project)
             controller = PC.ControllerZone(project=project, signer=zone, reservation=base_reservation(ledger_run),
                                           protocol_review=getattr(protocol, "record", None), sessions=state / PC.SESSIONS)
@@ -1231,7 +1242,6 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
         else:
             from asmh.evals.deployment import DATA_PROTECTION_ENV
             if PC.zones_deployed() and os.environ.get(DATA_PROTECTION_ENV):          # for its wrapping keys only (owner choice A)
-                project = meta["project_id"] or new_id("prj")
                 zone = PC.SignerZone(project=project, operations=PC.operations_project(), sessions=state / PC.SESSIONS, store=anchor.genesis_project)
             report["evidence_signing"] = PC.signing_report(producer.signer.public_keys(), PC.TEST_KEYS)
         evidence = Evidence(producer, verifier, state / "evidence")
