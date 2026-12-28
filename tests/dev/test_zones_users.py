@@ -30,7 +30,7 @@ import pytest
 
 from asmh.core.api import new_id
 from asmh.verify.service import RUNNER_IMAGE
-from tests.dev.zone_services import MODEL, PRICE, owners, signed_for
+from tests.dev.zone_services import COMMIT, MODEL, PRICE, owners, signed_for
 
 ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location("setup_zones", ROOT / "tools/setup_zones.py")
@@ -204,7 +204,7 @@ def host():
         doc = {"format": "asmh-zones/1", "runner_uid": RUNNER, "code": str(ROOT), "python": sys.executable,
                "signer": {"user": "t-signer", "state": f"{top}/custody/signer", "socket": f"{top}/run-s/s", "register": f"{top}/run-s/register.json"},
                "controller": {"user": "t-controller", "state": str(h.state), "socket": f"{top}/run-c/s", "artefacts": None, "rootfs": None,
-                              "qa_signers": None, "reviewers": None, "seal_key_file": f"{top}/custody/controller/seal.key"},
+                              "qa_signers": None, "seal_key_file": f"{top}/custody/controller/seal.key", "owners": owners(), "commit": COMMIT},
                "broker": {"user": "t-broker", "state": f"{top}/custody/broker", "socket": f"{top}/run-b/s", "key_file": f"{top}/custody/broker/key",
                           "upstream_host": "api.anthropic.com", "max_run_usd": 5.0, "total_usd": 8.0, "prices": {MODEL: PRICE},
                           "owners": owners()}}
@@ -247,8 +247,9 @@ from asmh.thread.api import EvidenceStore
 from asmh.verify.api import CONTROLLER, RemotePublisher, RemoteVerifier
 from asmh.verify.env_currency import DEFAULT_LOCKFILE, environment_identity, verification_config
 from tests.dev import protected_composition as PC, test_verify_service as TVS
+from tests.dev.zone_services import BUNDLE, under_protocol
 z = PC.SignerZone(project=PRJ, operations=OPS)
-c = PC.ControllerZone(project=PRJ, signer=z, harness_version="0.1.0")
+c = PC.ControllerZone(project=PRJ, signer=z, harness_version="0.1.0", **under_protocol())
 store, mine = c.service.store(), Path(tempfile.mkdtemp(prefix="trial-"))
 if not store.inventory(CONTROLLER, purpose="look"):
     for crit, body, oid in ((TVS.C1, TVS.PROT1, "TO-ADD"), (TVS.C2, TVS.PROT2, "TO-MUL")):
@@ -256,7 +257,7 @@ if not store.inventory(CONTROLLER, purpose="look"):
                     obligation={"id": oid, "criteria": [crit], "contract": {"polarity": "POSITIVE"}})
 pinned = environment_identity(c.service.executor, DEFAULT_LOCKFILE, lambda: verification_config("0.1.0"))
 kept = EvidenceStore(mine / "evidence.sqlite", z.verifier, project_id=PRJ)
-publisher = RemotePublisher(c.service, kept, PRJ, lambda: "2026-12-27T00:00:00.000Z", {"version": "1.0.0", "digest": "sha256:" + "1" * 64}, "0.1.0")
+publisher = RemotePublisher(c.service, kept, PRJ, lambda: "2026-12-27T00:00:00.000Z", BUNDLE, "0.1.0")
 def verify(calc=TVS.GOOD):
     repo, sha = TVS.make_repo(mine / os.urandom(4).hex(), calc)
     return RemoteVerifier(c.service, store, lambda: pinned).verify(repo=repo, commit=sha, plan=TVS.plan(project_id=PRJ), builder=TVS.BUILDER,
@@ -349,7 +350,7 @@ def as_controller():
 attempt("the trial's own certificate for the controller's key", as_controller)
 attempt("a second session of an open project", lambda: PC.ControllerZone(project=OTHER, signer=z, harness_version="0.1.0"))
 made_up = dict(requirement_versions={}, suite={"suite_id": "asmh-protected", "digest": record_digest([])}, attempt_id=new_id("art"),
-               policy_bundle={"version": "1.0.0", "digest": "sha256:" + "1" * 64}, created_at="2026-12-27T00:00:00.000Z")
+               policy_bundle=BUNDLE, created_at="2026-12-27T00:00:00.000Z")
 attempt("publish a run nobody made", lambda: c.service.ask("publish", number="vrun_made_up", **made_up))
 attempt("a test's body", lambda: c.service.ask("store", method="read_body", args=[CONTROLLER, "x"], kwargs={"purpose": "p"}))
 # somebody else at a socket that says it is the controller's

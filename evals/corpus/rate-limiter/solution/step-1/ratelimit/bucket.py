@@ -13,7 +13,7 @@ class TokenBucket:
 
     def _refill(self):
         now = self._clock()
-        self._tokens = min(self.capacity, self._tokens + (now - self._last) * self.rate)
+        self._tokens = min(float(self.capacity), self._tokens + (now - self._last) * self.rate)
         self._last = now
 
     def _check(self, cost):

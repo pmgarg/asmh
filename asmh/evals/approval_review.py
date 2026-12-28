@@ -421,9 +421,10 @@ class RunnerApprovalReviewer:
                 self._packets.pop(f.parent.name, None)
 
     def _asked_tests(self, project_id: str) -> list[str]:
-        """The protected tests whose own review waits for a person now."""
+        """The protected tests whose own review waits for a person now, as a packet here or as the owner's operation (CR-0093)."""
+        reviews = getattr(self.p.cp, "test_reviews", None)
         return sorted({str(w["subject"]["id"]) for w in self.waiting() if (w["subject"] or {}).get("type") == "protected_test"
-                       and self._packets[w["approval"]]["project_id"] == project_id})
+                       and self._packets[w["approval"]]["project_id"] == project_id} | set(reviews.unread(project_id) if reviews is not None else ()))
 
     def _bodies_of_the_asked(self, project_id: str) -> None:
         """Of the tests that lie unsealed in the verification controller's service those stay that are still asked about: written again after

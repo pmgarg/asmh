@@ -152,15 +152,21 @@ def governed(file: str, source: Path = SOURCE) -> str:
 
 def owners(source: Path = SOURCE) -> list[dict]:
     """The owners whose signed protocol opens a broker session, and whose signed operations the controller follows: public keys only."""
-    found = [e for e in json.loads(governed(REGISTER, source))["entries"] if e.get("role") == "OWNER_APPROVER"]
+    found = [e for e in reviewers(source) if e["role"] == "OWNER_APPROVER"]
     if not [e for e in found if e.get("status") == "ACTIVE"]:
         raise Refused("the reviewer register of the governance branch names no owner with a key in use")
     return found
 
 
-def document(runner_uid: int, custody: Path, data: Path, *, total_usd: float, max_run_usd: float, owners: list[dict], microvm: bool = True,
-             wrapping: bool = False) -> dict:
-    """`wrapping`: the signer has the two wrapping keys of data protection."""
+def reviewers(source: Path = SOURCE) -> list[dict]:
+    """Whose signature under a review of the source the controller counts: the owners and the independent verifiers, public keys only."""
+    return [e for e in json.loads(governed(REGISTER, source))["entries"] if e.get("role") in ("OWNER_APPROVER", "INDEPENDENT_VERIFIER")]
+
+
+def document(runner_uid: int, custody: Path, data: Path, *, total_usd: float, max_run_usd: float, owners: list[dict], reviewers: list[dict],
+             commit: str, microvm: bool = True, wrapping: bool = False) -> dict:
+    """`wrapping`: the signer has the two wrapping keys of data protection. `commit`: what is installed; the controller takes an owner's
+    protocol for this candidate only."""
     s, b, c = custody / SERVICES["signer"], custody / SERVICES["broker"], data / CONTROLLER
     return {"format": "asmh-zones/1", "runner_uid": runner_uid, "code": str(SOURCE), "python": str(BASE / "venv/bin/python"),
             "signer": {"user": SERVICES["signer"], "state": str(s), "socket": str(RUN / "asmh-signer/sessions.sock"),
@@ -169,8 +175,8 @@ def document(runner_uid: int, custody: Path, data: Path, *, total_usd: float, ma
             # on the data volume: it holds images, candidates and evidence, and the custody volume is small
             "controller": {"user": CONTROLLER, "state": str(c), "socket": str(RUN / CONTROLLER / "sessions.sock"),
                            "artefacts": str(c / "vm") if microvm else None, "rootfs": str(c / "vm/rootfs.ext4") if microvm else None,
-                           "qa_signers": str(ETC / "qa-signers.json"), "reviewers": str(ETC / "reviewers.json"),
-                           "seal_key_file": str(custody / CONTROLLER / "seal.key"), "owners": owners},
+                           "qa_signers": str(ETC / "qa-signers.json"), "seal_key_file": str(custody / CONTROLLER / "seal.key"),
+                           "owners": owners, "reviewers": reviewers, "commit": commit},
             "broker": {"user": SERVICES["broker"], "state": str(b), "socket": str(RUN / "asmh-broker/sessions.sock"),
                        "key_file": str(b / "provider-key"), "upstream_host": "api.anthropic.com", "max_run_usd": max_run_usd,
                        "total_usd": total_usd, "prices": prices(), "owners": owners}}
@@ -305,16 +311,19 @@ def install(a: argparse.Namespace, do: Steps) -> None:
             home = ("--home-dir", data / CONTROLLER) if service == "controller" else ()
             do.run("useradd", "--system", "--user-group", "--no-create-home", *home, "--shell", "/usr/sbin/nologin", user)
     try:
-        signers, qa, reviewers = owners(), governed(QA_REGISTER), governed(REGISTER)
+        signers, reads, qa = owners(), reviewers(), governed(QA_REGISTER)
     except Refused as e:
         if not do.dry:
             raise
-        signers, qa, reviewers = [], "", ""
+        signers, reads, qa = [], [], ""
         print(f"[dry-run] {e}", flush=True)
     for e in signers:
         dry = "[dry-run] " if do.dry else ""
         print(f"{dry}owner whose signature opens a broker session: {e['identity']} {e['key_id']} {e['status']}", flush=True)
-    doc = document(runner, custody, data, total_usd=a.total_usd, max_run_usd=a.max_run_usd, owners=signers, microvm=microvm,
+    for e in reads:
+        if e["role"] != "OWNER_APPROVER":
+            print(f"{'[dry-run] ' if do.dry else ''}independent verifier whose signed source review counts: {e['identity']} {e['key_id']} {e['status']}", flush=True)
+    doc = document(runner, custody, data, total_usd=a.total_usd, max_run_usd=a.max_run_usd, owners=signers, reviewers=reads, commit=head(), microvm=microvm,
                    wrapping=signer_holds_the_keys(custody))
     keep_periods(doc)
     if not do.dry and pwd.getpwnam(CONTROLLER).pw_dir != doc["controller"]["state"]:
@@ -349,7 +358,6 @@ def install(a: argparse.Namespace, do: Steps) -> None:
     do.run("install", "-d", "-m", "0755", ETC)
     # whose signature on a QA manifest counts for the controller, which reads the file anew each time: root's, as the owners above are
     do.write(ETC / "qa-signers.json", qa)
-    do.write(ETC / "reviewers.json", reviewers)                       # an allowance to leave a named test out (CR-0080), a finding that is no defect (CR-0077)
     do.write(ETC / "zones.json", json.dumps(doc, indent=1) + "\n")
     if do.dry or (UNITS / f"{CONTROLLER}.service").exists():
         do.run("systemctl", "stop", f"{CONTROLLER}.service")         # its Docker starts anew and its images change

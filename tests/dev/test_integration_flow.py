@@ -3486,8 +3486,11 @@ class TrialSourceReviewer:
         with self.p.store.read() as u:
             rec = u.projections.get("record:judged_review", subj.get("id"))
         items = {i["item"]: "PASS" for i in (rec.data.get("checklist") or ())} if rec is not None else {}
+        from asmh.core.api import thaw
+        from tests.dev.owner_signing import signed_source_review
+        signed = signed_source_review(a["project_id"], subj["id"], thaw(rec.data), a["id"], items) if items else None
         HumanJudgedReview(self.p.eng, self.p.cp.approvals, human_roles=OPERATOR_DIRECTORY.human_roles).decide(
-            a["project_id"], subj["id"], dict(self.REVIEWER), items, notes="scripted trial source review")
+            a["project_id"], subj["id"], dict(self.REVIEWER), items, notes="scripted trial source review", signed=signed)
         return None                      # decided (granted or denied) by the review itself, not by the conductor
 
 

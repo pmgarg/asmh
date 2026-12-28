@@ -643,8 +643,9 @@ class RegressionSuite:
         self._change(e, handle=h, approval=request_review(h, rec), status="SUBMITTED")
         return h
 
-    def bind_review(self, store, scenario_id: str, approval: Mapping | None) -> str:
-        """The next state of a SUBMITTED scenario from its TEST_REVIEW approval as committed (None: not found, waits)."""
+    def bind_review(self, store, scenario_id: str, approval: Mapping | None, signature: Callable[[str], Mapping | None] | None = None) -> str:
+        """The next state of a SUBMITTED scenario from its TEST_REVIEW approval as committed (None: not found, waits). ``signature``: gives the
+        person's own signed yes to a test, without which the verification controller's service takes no review of a person (DEC28-01)."""
         e = self.entries.get(scenario_id)
         if e is None or e.status != "SUBMITTED":
             raise ValidationError("not a SUBMITTED regression scenario")
@@ -652,7 +653,8 @@ class RegressionSuite:
             return e.status
         if approval.get("state") == "GRANTED":
             if not store.usable_for_pass(e.handle):
-                store.record_review(CONTROLLER, e.handle, {k: v for k, v in approval.items() if k != "subject"})
+                signed = signature(e.handle) if signature is not None else None
+                store.record_review(CONTROLLER, e.handle, {k: v for k, v in approval.items() if k != "subject"}, **({"signed": signed} if signed else {}))
             self._change(e, status="ADMITTED")
         elif approval.get("state") == "DENIED":
             self._change(e, status="REJECTED")
@@ -694,6 +696,13 @@ def committed_writes(view: ReadView, record_type: str, rid: str, project_id: str
     if cur is None or not states or thaw(cur.data) != states[-1]["data"] or cur.version != states[-1].get("version", cur.version):
         raise Conflict(f"{etype} {rid} is not its last committed write (altered or older copy, refused)")
     return [s["data"] for s in states]
+
+
+def scenario_reviews(view: ReadView, project_id: str) -> dict[str, str]:
+    """{the TEST_REVIEW request: its protected test} of the regression scenarios that wait for this review: always a person's (module docstring),
+    also in an evaluation project, whose rule judges what a test author wrote."""
+    return {str(p.data["approval"]): str(p.data["handle"]) for p in view.projections(f"record:{SCENARIO_RECORD}")
+            if p.data.get("project_id") == project_id and p.data.get("status") == "SUBMITTED" and p.data.get("approval")}
 
 
 def _load_entry(view: ReadView, p, project_id: str) -> _Entry:

@@ -20,6 +20,7 @@ from asmh.arch import semantic as S
 from asmh.arch.profiles import PROFILES, check_profile_record, profile
 from asmh.core.api import ValidationError, new_id, record_digest
 from asmh.schemas.registry import k5
+from tests.dev.kernel_differences import left_out
 
 ROOT = Path(__file__).resolve().parents[2]
 DC = "artifacts/design-compilation.schema.json"
@@ -418,10 +419,10 @@ def test_sr08_differs_from_the_reference_only_where_none_is_declared_and_allowed
                     del sig[key]
                 i = {"id": "IF-X", "kind": kind, "signature": sig, "semantics": sem()}
                 mine, ref = S.sr08_interface(i), RS.sr08_interface(i)
-                if v in ([], {}) and (kind, key) in may or key == "tolerance" and v == 0 and v is not False:
+                if left_out("signature_key_that_is_none", v in ([], {}) and (kind, key) in may or key == "tolerance" and v == 0 and v is not False):
                     assert (mine, len(ref)) == ([], 1), (kind, key, v)
                     deviations.add((kind, key))
-                elif key == "tolerance" and (v is True or v in ("x", ["x"])):
+                elif left_out("signature_key_that_is_none", key == "tolerance" and (v is True or v in ("x", ["x"]))):
                     assert ref == [] and "0 or more and finite" in mine[0]
                 else:
                     assert [m.split(" (if there are none")[0] for m in mine] == ref, (kind, key, v)
@@ -460,7 +461,7 @@ def test_the_duplicate_guard_differs_from_the_reference_only_in_the_name_of_the_
         assert S.normalise_signature(deep, kind) == S.normalise_signature({**deep, "extra": {"name": "b"}}, kind)
         renamed = {**sig, **other.get(kind, {"name": "y"})}
         assert RS.normalise_signature(sig) == RS.normalise_signature(renamed)                   # the reference: always duplicates
-        assert (S.normalise_signature(sig, kind) != S.normalise_signature(renamed, kind)) == (kind in other)
+        assert (S.normalise_signature(sig, kind) != S.normalise_signature(renamed, kind)) == left_out("name_of_the_thing", kind in other)
     assert S.normalise_signature({"name": " Order.Shipped "}, "EVENT_MESSAGE") == S.normalise_signature({"name": "order.shipped"}, "EVENT_MESSAGE")
 
 
@@ -530,6 +531,7 @@ def test_joint_criterion_over_ui_and_api_at_end_to_end_is_complete():
     d = COV.derive_coverage(comp(), ["C1", "C2"])
     assert d["verdict"] == "COMPLETE" and d["criterion_responsibility_uncovered"] == []
     assert d == RS.derive_coverage(comp(level="E2E"), ["C1", "C2"]) == COV.derive_coverage(comp(level="E2E"), ["C1", "C2"])
+    assert left_out("end_to_end_level", d != RS.derive_coverage(comp(), ["C1", "C2"]))                 # the kernel knows the level as E2E only
     assert COV.derive_coverage(comp(tier=1), ["C1", "C2"])["verdict"] == "INCOMPLETE"
     assert COV.derive_coverage(comp(interfaces=["IF-A"]), ["C1", "C2"])["criterion_responsibility_uncovered"] == ["C1:IF-B"]
 

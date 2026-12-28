@@ -117,9 +117,15 @@ A build that breaks off for want of the network leaves nothing half used: run th
 The command also shows the owners whose signature opens a broker session, read from the protected governance branch: check that it is your
 name and key. The broker makes a paid call only for a reservation for which you signed the evaluation protocol, so no other program of your
 user can spend with it. Beside them it writes the QA signers of the same branch, `/etc/asmh/qa-signers.json`: the controller runs a product
-only under a manifest that one of them signed. `/etc/asmh/reviewers.json` is the reviewer register of that branch: a signed allowance to leave
-one named test of a library's own suite out, and a decision that a finding is no defect, count there only with a key of it. After a change of your
-key, of a reviewer's or of a QA key, fetch and install again; **a revocation too: until then the revoked key still counts there.**
+only under a manifest that one of them signed. After a change of your key, of a reviewer's or of a QA
+key, fetch and install again; **a revocation too: until then the revoked key still counts there.**
+
+It also shows the independent verifiers of that branch and the commit that it installs, and gives both to the verification controller.
+A signed allowance to leave one named test of a library's own suite out, and a decision that a finding is no defect, count there only with your key
+or one of theirs. The controller signs evidence only for a trial whose evaluation protocol you signed for exactly this commit, and counts a person's review of a
+protected test or of the source only with that person's own signature, which it checks against these keys. So check out the commit that your
+protocol names before you install, and install again whenever either changes. A setup from before December 28 names neither: the controller then
+refuses every protected trial and asks for this command.
 
 ## 3. The provider's key
 
@@ -209,6 +215,12 @@ rights and keeps a container's limits, and then, as the runner's user, what a pr
   `"retention_days": {"TEST_DATA": 730}` into the `controller` part of `/etc/asmh/zones.json` and start the services again; a later
   `install` keeps it. Until then the daily job leaves that content alone, the trial's own copies of the same day and class too. The longer of this
   period and the project's counts; what was ended before you wrote it stays ended.
+* **"No execution scope that an owner signed", "for another candidate" or "run the setup again":** the trial's protocol is not signed by you for the
+  commit that is installed. Sign it for this commit, or do "For another commit" below.
+* **A question about a protected test.** Your yes counts only when you sign it: `questions.json` in the project's folder for your operations has the
+  whole command under `tests`, for `tools/reviewer_cli.py owner-operation` (`PROTECTED_TEST`, `accept`). The request names the file with the test.
+* **"This project is closed, begin a new trial":** three different texts for a worker held text of a protected test. The controller checks
+  no further text and signs nothing more for that trial, because its tests may be known. Its sealed log names the items.
 * **After a reboot:** `sudo /opt/asmh-zones/src/tools/setup_data_protection.sh open --user "$USER"`, then
   `sudo python3 /opt/asmh-zones/src/tools/setup_zones.py start`. Before `close`: `setup_zones.py stop`.
 * **For another commit**, also when trials of two branches take turns on this computer: between the two trials, about ten minutes, most of

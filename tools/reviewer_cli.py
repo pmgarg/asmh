@@ -109,7 +109,8 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
         --withdraw accepts, signing without it refuses. --withdraw REQ_ID (OWNER_APPROVER only) takes a requirement out of the
         set for good instead (an invented feature, a duplicate): give it a FAIL on one of its own items, such as
         REQ_ID:necessary, and judge the SET items as the set will be without it. You also sign for each requirement whether it is
-        security-relevant (CR-0084): the packet proposes an answer from words and misses some, so read the NOs; --security corrects one
+        security-relevant (CR-0084): the packet proposes an answer from words and misses some, so a no counts only when you
+        give it with your own reason (asked on the terminal, or --security); no answer counts as yes
   reviewer_cli.py stakeholder-map --packet MAP-PACKET.json --out FILE --credential-file PATH
         Fruntime-01: OWNER_APPROVER only. Confirm the project's stakeholder map (every class CONSULTED, SIMULATED or
         NOT_APPLICABLE, C06.7) shown from the packet (<review dir>/<project>/stakeholder-map-packet.json); write it as
@@ -189,6 +190,10 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
   reviewer_cli.py owner-operation --capability TASK_BUDGET --operation raise --project prj_...
         --target task=tsk_... --target digest=sha256:... --target cost_usd=2.5 --target reason=TEXT --ref REF --credential-file PATH --out FILE
         a task stopped by its own budget goes on with a higher one (also tokens=, wall_seconds=; values: the run's list of pending items)
+  reviewer_cli.py owner-operation --capability PROTECTED_TEST --operation accept --project prj_...
+        --target test=HANDLE --target digest=sha256:... --target reason=TEXT --ref REF --credential-file PATH --out FILE
+        your yes to one protected test, or to the questions open about it; the verification controller counts a person's yes in this
+        form only (values and the whole command: "tests" in questions.json; read the test where the question says it lies)
   reviewer_cli.py owner-operation --capability QA_REPLACEMENT --operation approve --project prj_...
         --target signed=sha256:... --target reason=TEXT --ref REF --credential-file PATH --out FILE
         a signed QA manifest that changes or drops an earlier check waits for a person who did not write it (value: the run's list of
@@ -691,11 +696,26 @@ def _ask_requirement_item(item: str, packet: dict) -> dict:
     return {"verdict": verdict, "evidence": input("> ").strip()}
 
 
+def _ask_security(p: dict) -> dict | None:
+    """CR-0084 clause 4: the person's own answer where the rule found nothing. No terminal, an empty answer or no reason: no answer (yes)."""
+    if not sys.stdin.isatty():
+        return None
+    sys.stderr.write(f"  {p['requirement']}: {p['why']}\n  Is it security-relevant? (yes or no; empty counts as yes) ")
+    sys.stderr.flush()
+    said = input("> ").strip().lower()
+    if said not in ("yes", "no"):
+        return None
+    sys.stderr.write("  Your reason: ")
+    sys.stderr.flush()
+    why = input("> ").strip()
+    return {"relevant": said == "yes", "why": why} if why else None
+
+
 def requirement_review(cred, packet: dict, *, verdicts: list[str], notes: str, confirm,
-                       ask=_ask_requirement_item, withdraw=(), security=()) -> dict:
+                       ask=_ask_requirement_item, withdraw=(), security=(), ask_security=_ask_security) -> dict:
     """The person's signed REQUIREMENT_REVIEW of one packet (see asmh.req.signed_review). `withdraw`: requirements the owner
     takes out for good (RUN-09); each needs a FAIL verdict on one of its own items, the SET items are judged without it. `security`
-    (CR-0084): REQ_ID=yes|no:REASON, the person's corrections of the answers that the packet proposes."""
+    (CR-0084): REQ_ID=yes|no:REASON, the person's answers; a "no" exists only when the person gives it with a reason."""
     from asmh.req.api import review_decision_body, sign_review_decision
     given = {}
     for v in verdicts:
@@ -717,9 +737,13 @@ def requirement_review(cred, packet: dict, *, verdicts: list[str], notes: str, c
     if packet.get("security"):
         sys.stderr.write("\nIs each requirement security-relevant, or does it affect what crosses a trust boundary (what the server takes from outside)? Yes gives its tasks the hardest tests. You sign these answers:\n")
         for p in marked(packet["security"]):
-            x = {**p, **answers.get(p["requirement"], {})}
-            sys.stderr.write(f"  {'YES' if x['relevant'] else 'NO '} {p['requirement']}: {x['why']}{' (your answer)' if p['requirement'] in answers else ''}\n")
-        sys.stderr.write("Correct one with --security REQ_ID=yes:REASON or --security REQ_ID=no:REASON.\n")
+            rid, mine = p["requirement"], p["requirement"] in answers
+            if not mine and not p["relevant"] and (said := ask_security(p)):
+                answers[rid], mine = said, True
+            x = {**p, **answers.get(rid, {})}
+            sys.stderr.write(f"  {'YES' if x['relevant'] or not mine else 'NO '} {rid}: "
+                             + (f"{x['why']}{' (your answer)' if mine else ''}\n" if mine or x["relevant"] else "you gave no answer, which counts as yes\n"))
+        sys.stderr.write("A no needs your own reason. Give or correct an answer with --security REQ_ID=yes:REASON or --security REQ_ID=no:REASON.\n")
     for q in marked(packet.get("questions") or ()):         # what the request coverage check could not decide
         sys.stderr.write(f"\nPlease check part {q['part']} of the request, \"{q['text']}\": {q['question']}\n")
     for p in marked(packet.get("withdrawal_proposals") or ()):      # decision 14: shown before any verdict is asked for
@@ -1109,7 +1133,7 @@ def _main(argv, confirm) -> int:
     p.add_argument("--verdict", action="append", default=[])
     p.add_argument("--notes", default="", help=NOTES_HELP)
     p.add_argument("--withdraw", action="append", default=[], metavar="REQ_ID", help="take this requirement out for good")
-    p.add_argument("--security", action="append", default=[], metavar="REQ_ID=yes|no:REASON", help="correct the answer whether it is security-relevant")
+    p.add_argument("--security", action="append", default=[], metavar="REQ_ID=yes|no:REASON", help="your answer whether it is security-relevant; a no needs your reason")
     p = sub.add_parser("stakeholder-map")
     p.add_argument("--credential-file")
     p.add_argument("--packet", required=True)

@@ -374,7 +374,8 @@ def test_an_allowance_counts_only_under_the_services_own_reviewer_register(zone,
 
     def tool_basis():                                                                # the tests are read from the service's own store
         return SK.basis({}, tool.protected_tests())
-    assert zone.controller.reviewers is None and tool.skip_trust() is None            # a deployment without the register: no allowance counts
+    named, zone.controller.reviewers = zone.controller.reviewers, ()
+    assert tool.skip_trust() is None                                                  # a deployment that names nobody: no allowance counts
     keys = tmp_path / "keys"
     keys.mkdir(mode=0o700)
     entry = _provision_ssh(keys / "ivy.json", "ivy", INDEPENDENT_VERIFIER, now=None, passphrase="")
@@ -386,32 +387,28 @@ def test_an_allowance_counts_only_under_the_services_own_reviewer_register(zone,
 
     def refused():
         return SK.refusal(record, trust=tool.skip_trust(), scope=SK.scope_of(product), files=["t.cpp"], root=tmp_path, now=tool_basis())
-    register = zone.controller.reviewers = tmp_path / "reviewers.json"
     try:
-        register.write_text(json.dumps(ReviewerRegister([]).dump()))
+        zone.controller.reviewers = named
         assert "is not registered" in refused()
-        register.write_text(json.dumps(ReviewerRegister([entry]).dump()))
+        zone.controller.reviewers = (*named, entry)
         assert refused() is None
         rows.append({**rows[0], "handle": "pt_2"})
         assert "have changed since" in refused()
         rows.pop()
-        register.write_text(json.dumps(ReviewerRegister([entry]).revoke(entry["key_id"], "lost").dump()))      # read anew each time
+        zone.controller.reviewers = tuple(ReviewerRegister([entry]).revoke(entry["key_id"], "lost").dump()["entries"])
         assert "is revoked" in refused()
-        for unreadable in ("{", None):
-            register.unlink() if unreadable is None else register.write_text(unreadable)
-            with pytest.raises(Unavailable, match="reviewer register .* cannot be read"):                     # an outage, not "no register"
-                tool.skip_trust()
     finally:
-        zone.controller.reviewers = None
+        zone.controller.reviewers = named
 
 
-def test_the_service_starts_with_the_register_its_deployment_names(tmp_path):
+def test_the_service_starts_with_the_reviewers_its_deployment_names(tmp_path):
     from asmh.verify.controller_service import ControllerService
+    from tests.dev.zone_services import owners
     state = tmp_path / "state"
     state.mkdir(mode=0o700)
-    s = ControllerService({"state": str(state), "socket": str(tmp_path / "s.sock"), "reviewers": "/etc/asmh/reviewers.json"}, uid=1,
+    s = ControllerService({"state": str(state), "socket": str(tmp_path / "s.sock"), "reviewers": owners()}, uid=1,
                           open_signer=lambda _p: None, executor=SimpleNamespace(identity=dict))
     try:
-        assert str(s.reviewers) == "/etc/asmh/reviewers.json" and "asmh/evals/reviewers.py" in s._code          # what reads it is in the named code
+        assert list(s.reviewers) == owners() and "asmh/evals/reviewers.py" in s._code          # what reads it is in the named code
     finally:
         s.close()

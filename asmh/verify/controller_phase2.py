@@ -29,6 +29,7 @@ from asmh.security import api as S
 from asmh.verify.abi_analyzer import AbiAnalyzer, analyze_library_change
 from asmh.verify.abi_qualification import run_qualification as run_abi_qualification, tool_identity
 from asmh.verify.behaviour import OBSERVER_DIGEST
+from asmh.verify.controller_reviews import trust as reviewer_trust
 from asmh.verify.cxx_profile import profile_checks as run_profile_checks
 from asmh.verify.discovery_toolchains import discovery_toolchains
 from asmh.verify.http_timing import HttpTimingCalibrations, executor_digest
@@ -181,15 +182,8 @@ def timed(session: Any, handed_over: Mapping) -> tuple[Any, Any]:
 
 def signers(session: Any) -> Any:
     """Whose signature on an allowance to leave a test out (CR-0080) or on a decision that a finding is no defect (CR-0077) counts: this service's own
-    reviewer register, read anew each time."""
-    path = session.service.reviewers
-    if path is None:
-        return None
-    from asmh.evals.api import ReviewerRegister, ReviewerTrust
-    try:
-        return ReviewerTrust(ReviewerRegister.load(path))
-    except (OSError, ValueError, AsmhError) as e:
-        raise Unavailable(f"the reviewer register of the verification service cannot be read ({type(e).__name__})") from None
+    copy of the reviewer register, from root's deployment file (asmh.verify.controller_reviews); None where it names nobody."""
+    return reviewer_trust(session.service) if session.service.reviewers else None
 
 
 def decisions(session: Any, plan: Mapping, requirements_digest: str | None) -> Mapping:

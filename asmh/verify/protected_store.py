@@ -321,12 +321,14 @@ class ProtectedTestStore:
                             f"{other[0]}; every test of an obligation launches the same way (CR-0020)")
         return problems
 
-    def record_review(self, principal: Mapping, handle: str, approval: Mapping, *, purpose: str = "TEST_REVIEW"):
+    def record_review(self, principal: Mapping, handle: str, approval: Mapping, *, purpose: str = "TEST_REVIEW", signed: Any = None):
         """Bind a GRANTED TEST_REVIEW approval to a critical test (FR-VR-06). The store checks the approval's binding
         itself (as every other GRANTED reader does, S1.17.11 STR-08): the approval must bind the test's exact body
         digest and its requirement at the version in force now, with an intact binds_digest (asmh.gates
         binding_problems); a review of another body, of a superseded requirement version, or with no binding at all
-        is refused. A STALE test (new requirement version) therefore needs a review bound to the new version."""
+        is refused. A STALE test (new requirement version) therefore needs a review bound to the new version.
+        ``signed``: the person's own signature, which the verification controller's service demands before it calls this (asmh.verify.
+        controller_reviews); a store beside the approvals reads who decided from the approval itself."""
         self._gate(principal, "record_review", purpose, handle, {"controller"})
         e = self._entry(handle)
         if not e.critical:
@@ -552,6 +554,19 @@ class ProtectedTestStore:
                 for h, e in sorted(self._tests.items())
                 if e.record.get("obligation_id") == obligation_id and self.usable_for_pass(h)
                 and not is_scenario(e.record)]
+
+    def suite_parts(self, principal: Mapping, *, purpose: str) -> dict[str, dict[str, dict]]:
+        """{obligation: {handle: {criterion, body_digest, state, review}}} of every test of the store, no bodies. `state` USABLE: it decides the
+        obligation now; else why not (PROPOSED, STALE, RETIRED, DISPUTED), or SCENARIO: a product session runs it, never level 2. `review`: HUMAN, AUTOMATED_RULE, or NONE for a test that was admitted
+        as one of a requirement that is not critical. Controller only; logged."""
+        self._gate(principal, "suite_parts", purpose, "*", {"controller"})
+        out: dict[str, dict[str, dict]] = {}
+        for h, e in sorted(self._tests.items()):
+            state = "SCENARIO" if is_scenario(e.record) else "USABLE" if self.usable_for_pass(h) else "RETIRED" if "retired" in e.notes else self.status(h)
+            out.setdefault(str(e.record.get("obligation_id")), {})[h] = {
+                "criterion": e.record["criterion"], "body_digest": bytes_digest(e.body), "state": state,
+                "review": (self.semantic_review(h) or "NOT_REVIEWED") if e.critical else "NONE"}
+        return out
 
     def disputes(self, principal: Mapping, *, purpose: str) -> list[dict]:
         """Disputed tests (no bodies): handle, obligation, body digest, requirement, the dispute. Controller only."""

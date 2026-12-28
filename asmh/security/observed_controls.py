@@ -18,7 +18,7 @@ the committed, hash-chained records that the enforcing components wrote while th
   supersession is itself a problem (the control is not observed).
 * ``sandbox``: the run's ``record:run_isolation`` written by ``asmh-sandbox-manager`` (B's microVM runtime),
   ``EXITED``, pinned Firecracker and kernel, identity digest recomputing, no network device
-  (``agent_vm.isolation_problems``).
+  (``agent_vm.execution_isolation_problems``: EXITED, or killed by the plane with everything read-only unchanged).
 * ``secret_isolation``: the same authenticated record's ``vm.exposed_host_paths`` expose none of the deployment's
   secret locations (model key, broker store, signer KMS, ...) and the VM had no network device, so the only way out
   was the host-side sockets that hold the credentials. The secret inventory is required: none = not observed.
@@ -33,7 +33,7 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 from asmh.core.api import thaw
-from asmh.security.agent_vm import ACTOR, ISOLATION_RECORD, exposure_problems, isolation_problems
+from asmh.security.agent_vm import ACTOR, ISOLATION_RECORD, execution_isolation_problems, exposure_problems
 
 CONTROLS = ("policy_floor", "protected_tests", "sandbox", "secret_isolation")
 HIGH_WATER_TYPE = "record:policy_bundle_high_water"
@@ -160,7 +160,7 @@ def observed_controls(engine: Any, run_ids: Iterable[str], *, protected_roots: I
     out: dict[str, dict[str, Any]] = {}
     for r in runs:
         rec, writer_probs = iso[r]
-        sandbox_probs = writer_probs + isolation_problems(rec)
+        sandbox_probs = writer_probs + execution_isolation_problems(rec)
         exposed = ((rec or {}).get("vm") or {}).get("exposed_host_paths")
         if not isinstance(exposed, list) or not all(isinstance(x, str) for x in exposed):
             exposed, exposure_missing = [], ["the isolation record lists no exposed host paths"]

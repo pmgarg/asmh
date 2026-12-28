@@ -1096,7 +1096,7 @@ class VerifierService:
 
     def verify(self, *, repo: Path, commit: str, plan: VerificationPlan, builder: Mapping,
                candidate_run: str | None, verifying_run: str, impact_report: Mapping | None = None,
-               test_components: Mapping[str, str] | None = None, protected_handles: Iterable[str] = (),
+               test_components: Mapping[str, str] | None = None,
                stop: Callable[[], bool] | None = None, release_scope: bool = False,
                refused: str | None = None) -> VerificationRun:
         """``stop``: the controller's stop signal (review A02). It is checked before every isolated step; once set, the
@@ -1112,7 +1112,7 @@ class VerifierService:
             return replace(self, executor=_StoppableExecutor(self.executor, stop), native=native).verify(
                 repo=repo, commit=commit, plan=plan, builder=builder, candidate_run=candidate_run,
                 verifying_run=verifying_run, impact_report=impact_report, test_components=test_components,
-                protected_handles=protected_handles, release_scope=release_scope, refused=refused)
+                release_scope=release_scope, refused=refused)
         check_separation(CONTROLLER, builder=builder, candidate_run=candidate_run, verifying_run=verifying_run)
         if plan.native is not None and self.native is None:
             raise ExecutorUnavailable("a native product needs the C++ toolchain sandbox, which this verifier does not compose")
@@ -1127,7 +1127,7 @@ class VerifierService:
                     return replace(self, _session=session).verify(
                         repo=repo, commit=commit, plan=plan, builder=builder, candidate_run=candidate_run,
                         verifying_run=verifying_run, impact_report=impact_report, test_components=test_components,
-                        protected_handles=protected_handles, release_scope=release_scope)
+                        release_scope=release_scope)
         ident = self.identity_of() if self.identity_of is not None else self.executor.identity()
         if plan.native is not None:
             ident = {**ident, **self.native.identity()}           # the toolchain that built and ran this candidate
@@ -1136,7 +1136,7 @@ class VerifierService:
         try:
             run = self._verify_in(base, ident, repo=repo, commit=commit, plan=plan, builder=builder, candidate_run=candidate_run,
                                   verifying_run=verifying_run, impact_report=impact_report, test_components=test_components,
-                                  protected_handles=protected_handles, release_scope=release_scope, unread=refused)
+                                  release_scope=release_scope, unread=refused)
             kept = run.candidate.root                            # the run names its frozen candidate; nothing else is read after it
             return run
         finally:
@@ -1147,7 +1147,7 @@ class VerifierService:
 
     def _verify_in(self, base: Path, ident: Mapping, *, repo: Path, commit: str, plan: VerificationPlan, builder: Mapping,
                    candidate_run: str | None, verifying_run: str, impact_report: Mapping | None,
-                   test_components: Mapping[str, str] | None, protected_handles: Iterable[str],
+                   test_components: Mapping[str, str] | None,
                    release_scope: bool, unread: str | None) -> VerificationRun:
         refused = None
         try:
@@ -1213,12 +1213,13 @@ class VerifierService:
                 o, fcls, d = _suite_outcome(res, declared_tests(src))
                 results.append(CheckResult(1, t, o, fcls, d, executed=COVERAGE.read_record(res.executed) or None))
         if 2 in levels:
-            results += me._level2(fc, base, plan, build_ok, set(protected_handles))
+            results += me._level2(fc, base, plan, build_ok)
             for ob, crits in plan.target_obligations:
                 if not any(r.obligation_id == ob for r in results):
-                    results += [r for c in crits for r in me._level2_criterion(fc, base, plan, build_ok, set(protected_handles), c, only=ob)]
+                    whole = {t["criterion"] for t in self.store.usable_tests(CONTROLLER, ob, purpose=f"the whole suite of {ob} for a quality target")}
+                    results += [r for c in sorted({*crits, *whole}) for r in me._level2_criterion(fc, base, plan, build_ok, c, only=ob)]
         if 3 in levels:
-            results += me._level3(fc, base, plan, build_ok, set(protected_handles))
+            results += me._level3(fc, base, plan, build_ok)
         for lv in levels:
             if lv == 4:
                 results.append(me._level4(fc, plan) if refused is None else CheckResult(
@@ -1272,7 +1273,7 @@ class VerifierService:
         return plan.obligations is None or self.store.record_of(
             CONTROLLER, h, purpose=f"test selection of task {plan.task_id}").get("obligation_id") in plan.obligations
 
-    def _level3(self, fc, base, plan, build_ok, handles) -> list[CheckResult]:
+    def _level3(self, fc, base, plan, build_ok) -> list[CheckResult]:
         """Level 3: mutation testing of the tier 2 (protected) suite. Every in-process run holds ONE criterion's protected
         files (LLD C13.3/C13.5) in a fresh copy of the snapshot, with a fresh protected directory, fresh canaries and its
         report bound to the exact protected test ids. Aggregation: the unmutated candidate must pass every criterion's
@@ -1285,11 +1286,11 @@ class VerifierService:
                                 f"mutation score minimum {plan.min_mutation_score!r} is not a number in [0, 1]")]
         threshold = policy_threshold("verifier_min_mutation_score", plan.min_mutation_score, "higher")
         if plan.native is not None:
-            return self._level3_native(fc, plan, handles, threshold)
+            return self._level3_native(fc, plan, threshold)
         suites = []
         for crit in plan.criteria:
             files = self.store.criterion_subset(CONTROLLER, crit, purpose=f"level 3 mutation run of task {plan.task_id}")
-            files = {h: b for h, b in sorted(files.items()) if (not handles or h in handles) and self._in_plan(h, plan)}
+            files = {h: b for h, b in sorted(files.items()) if self._in_plan(h, plan)}
             if files:
                 suites.append((crit, files))
         # checkpoint 19 (S1.9.6): tier 2 obligations are verified black-box (controller-observed), so their protected
@@ -1299,7 +1300,7 @@ class VerifierService:
             for crit in plan.criteria:
                 bb = self.store.blackbox_subset(CONTROLLER, crit, purpose=f"level 3 mutation run of task {plan.task_id}")
                 for h, body in sorted(bb.items()):
-                    if (not handles or h in handles) and self._in_plan(h, plan):
+                    if self._in_plan(h, plan):
                         blackbox.append((crit, h, body, self.store.record_of(
                             CONTROLLER, h, purpose=f"level 3 mutation run of task {plan.task_id}")))
         if not suites and not blackbox:
@@ -1380,14 +1381,14 @@ class VerifierService:
             return "UNVERIFIABLE", "NOT_RUN", "no route runs a Python protected test against a native product"
         return session.protected(body)
 
-    def _level3_native(self, fc, plan, handles, threshold) -> list[CheckResult]:
+    def _level3_native(self, fc, plan, threshold) -> list[CheckResult]:
         """Level 3 of a native product: every test host test of the plan's criteria against rebuilt C++ mutants."""
         tests = {}
         for crit in plan.criteria:
             for h, body in self.store.blackbox_subset(CONTROLLER, crit,
                                                       purpose=f"level 3 mutation run of task {plan.task_id}").items():
                 rec = self.store.record_of(CONTROLLER, h, purpose=f"level 3 mutation run of task {plan.task_id}")
-                if (not handles or h in handles) and is_testhost(rec) and self._in_plan(h, plan):      # FR-07-2
+                if is_testhost(rec) and self._in_plan(h, plan):      # FR-07-2
                     tests[h] = body
         if not tests:
             return [CheckResult(3, "mutation", "UNVERIFIABLE", "NOT_RUN", "no protected suite to mutation-test")]
@@ -1410,20 +1411,22 @@ class VerifierService:
                             f"{r.detail} (killed {r.killed}, survived {r.survived}, unverifiable {r.unverifiable} of {r.mutants} "
                             f"built C++ mutants; {unbuilt} did not build; {len(tests)} test host tests)", facts=_mutation_facts(r, scope))]
 
-    def _level2(self, fc, base, plan, build_ok, handles) -> list[CheckResult]:
+    def _level2(self, fc, base, plan, build_ok) -> list[CheckResult]:
         """Level 2 per criterion. A protected test is filed under ONE criterion of its obligation; a criterion of the plan
         with no test run here that an expected obligation covers (``plan.obligation_criteria``) is judged by that
         obligation's tests on this candidate: their worst outcome, as a result named "<obligation>#<criterion>" without
         an obligation id, which is never signed (E2E-04: evidence is signed for the criterion a test exercised). Its
         tests are run here if their own criterion is not in the plan. A PASS counts only while a usable test of the
         criterion exists (another obligation's, run by that obligation's task); else the criterion, and with it the
-        obligation, is UNVERIFIABLE NOT_RUN. No such obligation, or none of its tests ran: the same, never PASS."""
+        obligation, is UNVERIFIABLE NOT_RUN. No such obligation, or none of its tests ran: the same, never PASS.
+        DEC28-02: whatever criteria the plan names, an obligation that gets a result here is decided by ALL its usable tests: those
+        filed under other criteria run too, so no plan has a part of an obligation's tests stand for all of them."""
         out: list[CheckResult] = []
         covers = {ob: tuple(cs) for ob, cs in plan.obligation_criteria}
         done: set[str] = set()
         missing: list[str] = []
         for crit in plan.criteria:
-            got = self._level2_criterion(fc, base, plan, build_ok, handles, crit)
+            got = self._level2_criterion(fc, base, plan, build_ok, crit)
             done.add(crit)
             if got:
                 out += got
@@ -1436,7 +1439,7 @@ class VerifierService:
                     for c in covers[ob]:
                         if c not in done:
                             done.add(c)
-                            out += self._level2_criterion(fc, base, plan, build_ok, handles, c, only=ob)
+                            out += self._level2_criterion(fc, base, plan, build_ok, c, only=ob)
             ran = [r for r in out if r.obligation_id in obs]
             if not ran:
                 out.append(CheckResult(2, crit, "UNVERIFIABLE", "NOT_RUN", "no current protected test for the "
@@ -1455,6 +1458,12 @@ class VerifierService:
                 out.append(CheckResult(2, f"{ob}#{crit}", worst.outcome, worst.failure_class,
                                        f"covered by obligation {ob} (protected test(s) {sorted(r.check for r in rs)})",
                                        None, crit))
+        for ob in sorted({r.obligation_id for r in out if r.obligation_id}):
+            ran = {r.check for r in out if r.obligation_id == ob}
+            left = {t["criterion"] for t in self.store.usable_tests(CONTROLLER, ob, purpose=f"the whole suite of {ob} for task {plan.task_id}")
+                    if t["handle"] not in ran}
+            for c in sorted(left):
+                out += self._level2_criterion(fc, base, plan, build_ok, c, only=ob)
         return out
 
     def _has_test(self, crit: str, plan: VerificationPlan) -> bool:
@@ -1542,12 +1551,12 @@ class VerifierService:
                      "candidate_log": res.candidate_log[-600:], "launch_settings": sorted(env)}
         return o, fcls, d, launch, env, dd, dobs, facts, seen
 
-    def _level2_criterion(self, fc, base, plan, build_ok, handles, crit, *, only: str | None = None) -> list[CheckResult]:
+    def _level2_criterion(self, fc, base, plan, build_ok, crit, *, only: str | None = None) -> list[CheckResult]:
         out: list[CheckResult] = []
         files = self.store.criterion_subset(CONTROLLER, crit, purpose=f"level 2 run of task {plan.task_id}")
         files.update(self.store.blackbox_subset(CONTROLLER, crit, purpose=f"level 2 black-box run of task "
                                                 f"{plan.task_id}"))
-        files = {h: b for h, b in files.items() if (not handles or h in handles) and self._in_plan(h, plan)}
+        files = {h: b for h, b in files.items() if self._in_plan(h, plan)}
         for h, body in sorted(files.items()):
             rec = self.store.record_of(CONTROLLER, h, purpose=f"level 2 run of task {plan.task_id}")
             if only is not None and rec.get("obligation_id") != only:

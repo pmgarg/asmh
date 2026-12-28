@@ -300,3 +300,74 @@ VAC = {"version": ANALYSIS_VERSION, "body_digest": "sha256:x"}
     (None, []), ({}, [])])
 def test_a_yes_answers_questions_and_never_a_failed_check(facts, want):
     assert sorted(O.open_test_questions(facts)) == want
+
+
+# ------------------------------------------------------------------------------------------------------ DEC28-01: the owner's signature
+class _Service:
+    """The store as the verification controller's service answers for it: it demands a person's own signature (asmh/verify/controller_reviews.py,
+    tests/dev/test_controller_authority.py); here only what it is given is kept."""
+
+    def __init__(self, store, handle):
+        self.store, self.handle, self.given = store, handle, []
+
+    def __getattr__(self, name):
+        return getattr(self.store, name)
+
+    def owner_questions(self, *, asked, keep):
+        return {h: f"/review/{h}" for h in asked}
+
+    def review_facts(self, principal, handle, *, purpose):
+        f = self.store.review_facts(principal, handle, purpose=purpose)
+        return f if handle != self.handle else {**f, "vacuity": {"version": ANALYSIS_VERSION, "status": "OK", "body_digest": f["body_digest"], "review": [Q]}}
+
+    def record_review(self, principal, handle, approval, *, signed=None):
+        self.given.append(signed)
+        self.store.record_review(principal, handle, approval)
+
+
+def test_the_owner_answers_with_a_signature_that_reaches_the_service(tmp_path):
+    import json
+    from datetime import timedelta
+
+    from asmh.sched.owner_operations import OwnerOperations
+    from asmh.core.api import PolicyDenied, new_id
+    from tests.dev.owner_signing import owner_register, signed_operation
+    w, h, _, ask = _asked(folder=tmp_path / "review")
+    cp, prj = w.p.cp, w.p.prj
+    remote = _Service(w.s, h)
+    cp.protected_store_of = lambda pid: remote
+    cp.directory.principals["olivia-owner"] = {"kind": "human", "roles": ["owner"]}
+    cp.owner_operations = OwnerOperations(cp, tmp_path / "ops", trust_of=owner_register)
+    inbox = tmp_path / "ops" / prj
+    inbox.mkdir(parents=True)
+    cp.owner_operations.step(prj)
+    (row,) = json.loads((inbox / "questions.json").read_text())["tests"]
+    assert row["test"] == h and row["approval"] == ask.entity_id and f"--target digest={row['digest']}" in row["sign"] and "--project " + prj in row["sign"]
+
+    opened = cp.owner_operations.cp.test_reviews.store_of
+
+    def refused(pid):
+        raise PolicyDenied(f"not to this process: {pid}")
+    cp.test_reviews.store_of = refused                                       # the daily job, which may not open the tests
+    (told,) = cp.test_reviews.needs(prj)
+    assert told["test"] == h and "the trial itself writes the command" in told["sign"] and cp.test_reviews.needs(new_id("prj")) == []
+    cp.test_reviews.store_of = opened
+
+    def answer(**target):
+        now = cp.clock.dt()
+        (inbox / "op.json").write_text(json.dumps(signed_operation({
+            "capability": "PROTECTED_TEST", "operation": "accept", "projects": [prj], "decision_ref": "CR-0093", "nonce": new_id("evt"),
+            "target": {"test": h, "digest": row["digest"], "reason": "I read it", **target}, "granted_at": now.isoformat(),
+            "expires_at": (now + timedelta(hours=1)).isoformat()})))
+        return cp.owner_operations.step(prj)[0]
+    assert "sign the digest " + row["digest"] in answer(digest="sha256:" + "0" * 64) and _asks(w.p, "REQUESTED")
+    assert "refused" in answer(test="t_other") and "refused" in answer(reason=" ")
+    assert "applied" in answer()
+    assert w.p.approvals.record(ask.entity_id)["approver"]["id"] == "olivia-owner"
+    assert not (inbox / "questions.json").exists() or "tests" not in json.loads((inbox / "questions.json").read_text())
+    assert [a["action"] for a in _step(w) if a["handle"] == h] == ["TEST_QUESTION_ACCEPTED"]
+    _step(w)
+    new = [r for r in _reviews(w) if w.p.approvals.record(r)["state"] == "REQUESTED"][-1]
+    w.p.approvals.grant(new, IF.REVIEWER, w.p.approvals.record(new)["binds_digest"])
+    _step(w)
+    assert remote.given[-1]["body"]["target"]["digest"] == row["digest"] and w.s.semantic_review(h)

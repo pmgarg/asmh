@@ -49,6 +49,10 @@ QA_REPLACEMENT / ``approve``, target ``{signed, reason}`` (CR-0091, FR-POL-06): 
 is registered only when another person than its author approved that. The register states who holds the owner's key (``person``).
 ``questions.json`` lists what waits (``replacements``).
 
+PROTECTED_TEST / ``accept``, target ``{test, digest, reason}`` (CR-0093, FR-VR-06): the owner's yes to one protected test, or to the questions
+that are open about it. The verification controller's service takes a person's answer about a test in this signed form only.
+``questions.json`` lists what waits, with the command (``tests``).
+
 RISK_ASSESSMENT / ``record``, target ``{assessment, reason}`` (CR-0089, FR-POL-13): the project's risks were assessed: ``assessment`` is
 the JSON of asmh.policy.risk.RiskRegister.assess (scope, requirements, outcome, owner, review_date, risks). ``accept``, target
 ``{risk, digest, reason}``: the risk's owner accepts what is left of one risk. ``questions.json`` says what is missing (``risks``); the
@@ -116,6 +120,7 @@ class OwnerOperations:
             ("REQUIREMENT_CHANGE", "propose"): self._change_requirement,
             ("REQUIREMENT_CHANGE", "withdraw"): self._withdraw_change,
             ("QA_REPLACEMENT", "approve"): self._approve_replacement,
+            ("PROTECTED_TEST", "accept"): self._accept_test,
             ("RISK_ASSESSMENT", "record"): self._assess_risks,
             ("RISK_ASSESSMENT", "accept"): self._accept_risk}
 
@@ -240,8 +245,8 @@ class OwnerOperations:
         rows = port.open_questions(project_id) if port is not None else []
         pv = (getattr(self.cp, "products", None) or {}).get(project_id)
         tickets = [{k: n[k] for k in ("ticket", "session", "class", "where", "replacement") if k in n} for n in pv.human_needs(project_id)] if pv is not None else []
-        raises = getattr(self.cp, "budget_raises", None)
-        asks = {"tickets": tickets, "replacements": pv.waiting_replacements(project_id) if pv is not None else [], "budgets": raises.needs(project_id) if raises is not None else [],
+        raises, reviews = getattr(self.cp, "budget_raises", None), getattr(self.cp, "test_reviews", None)
+        asks = {"tickets": tickets, "tests": reviews.needs(project_id) if reviews is not None else [], "replacements": pv.waiting_replacements(project_id) if pv is not None else [], "budgets": raises.needs(project_id) if raises is not None else [],
                 "charges": [{k: v for k, v in n.items() if k not in ("kind", "action")} for n in self.cp.charge_needs(project_id)],
                 "risks": self.cp.risk_register(project_id).needs(), "changes": pending_owner_changes(port, project_id) if port is not None else []}
         asks = {k: v for k, v in asks.items() if v}
@@ -346,6 +351,9 @@ class OwnerOperations:
             raise Unavailable("the project's product validation or the register of the owner's keys cannot be read")
         entry = trust.register.find(grant["decided_by"], "OWNER_APPROVER", grant["keyid"])
         return pv.approve_replacement(project_id, target, entry or {})
+
+    def _accept_test(self, project_id: str, target: dict, grant: dict) -> dict:
+        return self.cp.test_reviews.apply(project_id, target, self._owner(project_id, grant))
 
     def _raise_budget(self, project_id: str, target: dict, grant: dict) -> dict:
         return self.cp.budget_raises.apply(project_id, target, {"id": grant["decided_by"], "kind": "human"})

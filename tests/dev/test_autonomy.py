@@ -10,7 +10,7 @@ import yaml
 from asmh.policy.api import (PROFILES, BundleRefused, MatrixRefused, PolicyBundleRegistry, PolicyEngine, check_rows,
                              compile_into, load_matrix)
 from asmh.core.store import InMemoryStateStore
-from tests.dev.policy_fixtures import action_input, copy_base, set_meta, sign
+from tests.dev.policy_fixtures import ROOT, action_input, copy_base, set_meta, sign
 
 DESIGN = {"principal": "designer-1", "kind": "agent_role", "role": "planner", "run_id": "run_01J00000000000000000000000",
           "task_id": "tsk_01J00000000000000000000000", "task_kind": "DESIGN", "fencing_token": 1}
@@ -112,3 +112,13 @@ def test_a_signed_bundle_whose_data_loosens_is_refused_and_the_previous_stays_ac
     with pytest.raises(BundleRefused, match="tighten-only"):
         base_registry.load(b)
     assert base_registry.active()[0].digest == active.digest
+
+
+def test_the_requirement_map_says_partly_met_while_no_row_is_in_force():
+    """External review of 2026-12-28 (FR-12-3): the rows of the profile are in force only from a signed bundle that carries them. While the bundle a
+    plane starts with has none, FR-POL-11 is not reported as proven."""
+    in_force = json.loads((ROOT / "asmh/policy/bundles/base/data.json").read_text())["config"]["autonomy"]["rows"]
+    rows = json.loads((ROOT / "candidates/integration/phase1-requirement-map.json").read_text())["rows"]
+    (at,) = next(r for r in rows if r["requirement"] == "FR-POL-11")["acceptance_tests"]
+    wanted = load_matrix(PROFILES / "web-saas.autonomy.yaml").data()["rows"]
+    assert (at["builder_verdict"] == "PROVES") == (in_force == wanted) and (in_force or at["blocked_on"] == "OWNER")

@@ -54,6 +54,7 @@ QUESTION = "owner-question"             # an agent's blocking question (RUN-05):
 CHARGE = "unclear-charge"               # a model call whose cost is not known (CR-0074): accepted at its maximum with one signed owner operation
 ADMISSION = "data-admission"            # the data the project may use (CR-0029), before the run's first model call
 BUDGET = "task-budget"                  # a task its own budget stopped (CR-0082): goes on with the new amounts of one signed owner operation
+TEST_YES = "protected-test"             # a protected test, or a question about one (CR-0093): accepted with one signed owner operation
 TICKET = "defect-ticket"                # a defect that did not come back (VER-04): closed with one signed owner operation
 
 
@@ -149,6 +150,7 @@ def _questions(state: Path) -> dict[str, dict]:
         for kind, about, q in [(QUESTION, q["consultation"], q) for q in doc["questions"]] + [
                 (TICKET, f"{t['ticket']}/{t['session']}", t) for t in doc.get("tickets") or ()] + [
                 (CHARGE, str(c["usage_record"]), c) for c in doc.get("charges") or ()] + [
+                (TEST_YES, f"{t['test']}/{t['digest']}", t) for t in doc.get("tests") or () if t.get("digest")] + [
                 (BUDGET, f"{b['task']}/{b['digest']}", b) for b in doc.get("budgets") or ()]:
             answer = f.with_name(f"answer-{hashlib.sha256(about.encode()).hexdigest()[:12]}.json")
             if not answer.exists():
@@ -249,6 +251,10 @@ def collect(state: Path, reviews: Path, runner: str, out: Path, *, wait_s: float
                           f"computer before you sign: \"Protected tests that wait for your review\" in {GUIDE}. Its body_digest there has to be the one you sign"
                           for k, c in (item["packet"].get("content") or {}).items() if isinstance(c, dict) and c.get(BODY_AT)
                           for t in [str(k).partition("/")[2]]]
+            if p["kind"] == TEST_YES:
+                t = str(item["packet"]["test"])
+                notes.append(f"{name}: read {f'{t} (or question-{t}, whichever is listed there)' if TEST.fullmatch(t) else '(it has no proper name: do not sign)'} on "
+                             f"this computer before you sign: \"Protected tests that wait for your review\" in {GUIDE}")
             if p["kind"] == "source-review":
                 item["source_tar"] = base64.b64encode((p["dir"] / "source.tar").read_bytes()).decode()
             if p.get("job"):
@@ -444,6 +450,25 @@ def _charge_argv(c: dict, ask) -> list[str]:
             "--target", f"reason={a.partition(' ')[2].strip()}", "--ref", "the owner's signing round, unclear charge"]
 
 
+def _test_argv(t: dict, ask) -> list[str]:
+    """The owner operation that accepts one protected test, or answers the question about one. What it signs is made here from what is shown."""
+    from asmh.core.api import record_digest
+    of, handle = t["of"], str(t["test"])
+    if record_digest(of) != t["digest"] or of["test"] != handle or not TEST.fullmatch(handle):
+        raise ValidationError(f"the digest of protected test {quoted(handle)} is not that of what the run says about it: do not sign")
+    digests, asked = [str(d) for d in of["binds"]["artifact_digests"]], [str(q) for q in of["questions"]]
+    text = (f"\nA protected test waits for your yes. READ IT FIRST on the computer of the run (the collect step says how).\n"
+            f"  test: {handle}\n  its criterion: {quoted(t['criterion'])}\n  its body_digest, the same as there: {quoted(digests[0])}\n"
+            + "".join(f"  digest of how it is started, or of the files it expects: {quoted(d)}\n" for d in digests[1:])
+            + "".join(f"  question: {quoted(q)}\n" for q in asked or [t["question"]])
+            + "Your yes lets it judge the product. To leave it open press Ctrl-D.\n")
+    note = ""
+    while (a := ask(f"{note}{text}Type YES and what you checked, on the same line ")).partition(" ")[0].upper() != "YES" or not a.partition(" ")[2].strip():
+        note = _not_taken(a, ("YES",))
+    return ["owner-operation", "--capability", "PROTECTED_TEST", "--operation", "accept", "--project", t["project"], "--target", f"test={handle}",
+            "--target", f"digest={t['digest']}", "--target", f"reason={a.partition(' ')[2].strip()}", "--ref", "the owner's signing round, protected test"]
+
+
 def _environments(ask) -> list[dict]:
     """Where the project's production is, in words a person can type. The plane's own rules are checked here already: an answer it refuses
     comes back only in the next round, and the run waits meanwhile."""
@@ -548,6 +573,8 @@ def _sign_one(item: dict, cred: str, work: Path, ask, confirm, qa: dict | None =
         argv = _question_argv(item["packet"], ask)
     elif kind == TICKET:
         argv = _ticket_argv(item["packet"], ask)
+    elif kind == TEST_YES:
+        argv = _test_argv(item["packet"], ask)
     elif kind == CHARGE:
         argv = _charge_argv(item["packet"], ask)
     elif kind == BUDGET:

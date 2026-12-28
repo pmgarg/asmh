@@ -23,10 +23,20 @@ def owners() -> list[dict]:
     return [owner_key()[0]]
 
 
-def signed_for(*reservations: str, usd: float = 100.0, model: str = MODEL, **kw: Any) -> dict:
+RESERVATION, COMMIT = "reservation:zone-tests", "c" * 40            # what the stand-in deployment has installed, and the test owner signs for
+BUNDLE = {"version": "1.0.0", "digest": "sha256:" + "e" * 64}
+
+
+def signed_for(*reservations: str, usd: float = 100.0, model: str = MODEL, policy: str = BUNDLE["digest"], commit: str = COMMIT, **kw: Any) -> dict:
     """The test owner's signed review of the packaged evaluation protocol for these reservations; `usd`: above the broker's own limits."""
-    from tests.dev.test_owner_protocol import paid, protocol_record
-    return protocol_record(scope=[paid(r, usd, model=model) for r in reservations], **kw)
+    from tests.dev.test_owner_protocol import TREE, paid, protocol_record, scope_of
+    return protocol_record(scope=[scope_of(paid(r, usd, model=model), policy_digest=policy, candidate={"commit": commit, "tree": TREE})
+                                  for r in reservations], **kw)
+
+
+def under_protocol(reservation: str = RESERVATION, **kw: Any) -> dict:
+    """What :class:`tests.dev.protected_composition.ControllerZone` takes for a trial that the test owner signed for."""
+    return {"reservation": reservation, "protocol_review": signed_for(reservation, **kw)}
 
 
 def deployment(root: Path, **broker: Any) -> Path:
@@ -46,7 +56,7 @@ def deployment(root: Path, **broker: Any) -> Path:
         "format": zones.FORMAT, "runner_uid": os.geteuid(), "code": str(zones.SOURCE), "python": "/usr/bin/python3",
         "signer": {"user": me, "state": str(root / "s"), "socket": str(root / "s.sock"), "register": str(root / "register.json")},
         "controller": {"user": me, "state": str(root / "c"), "socket": str(root / "c.sock"), "artefacts": None, "rootfs": None,
-                       "qa_signers": None, "reviewers": None, "seal_key_file": str(seal), "owners": owners()},
+                       "qa_signers": None, "seal_key_file": str(seal), "owners": owners(), "reviewers": owners(), "commit": COMMIT},
         "broker": {"user": me, "state": str(root / "b"), "socket": str(root / "b.sock"), "key_file": str(key),
                    "upstream_host": "api.anthropic.com", "max_run_usd": 5.0, "total_usd": 8.0, "prices": {MODEL: PRICE}, "owners": owners(), **broker}}))
     return path

@@ -21,8 +21,9 @@ a container, it boots one fresh Firecracker microVM per run:
 * record: for every run (names made by `name_for(run_id)`), `IsolationRecorder` writes `record:run_isolation`
   (actor asmh-sandbox-manager). Version 1 is BOOTING, written before the VM starts, with every digest of what is
   booted. Version 2 is EXITED, written after the VM has ended, only if the rootfs and read-only drives still hash to
-  the recorded digests. Otherwise the record becomes TAMPERED and the run is refused. EXIT's result resolver requires
-  EXITED + MICROVM for every agent run.
+  the recorded digests. Otherwise the record becomes TAMPERED and the run is refused. A VM this runtime killed itself
+  is FAILED and names why (`destroyed`) and what the same check after its end found (`read_only_unchanged`). EXIT's
+  result resolver requires MICROVM of every agent run, EXITED or killed by the plane (`execution_isolation_problems`).
 
 `MicrovmSandboxBackend` is the C19 SandboxManager backend for runs launched on this runtime: `host_paths` names the
 adapter's directories, and `create` records `{kind: "microvm"}` so the adapter starts this runtime only on a
@@ -35,6 +36,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -284,6 +286,24 @@ def isolation_problems(rec: Mapping[str, Any] | None) -> list[str]:
     return out
 
 
+def killed_by_the_plane(rec: Mapping[str, Any] | None) -> bool:
+    """The run's VM was running when this runtime killed it (the trial was stopped, a cancel deadline passed, FR-RT-06), and
+    everything it could only read was unchanged after its end. A VM that ended by itself without an exit code, an altered one, a
+    boot that never ended or a harvest that failed is none of these."""
+    d = rec or {}
+    return (d.get("status") == "FAILED" and bool(d.get("destroyed")) and d.get("read_only_unchanged") is True
+            and d.get("firecracker_exit") == -signal.SIGKILL and d.get("exit_code") is None)
+
+
+def execution_isolation_problems(rec: Mapping[str, Any] | None) -> list[str]:
+    """Why it is not shown that what an agent run executed was executed in the pinned microVM. Whether a run ended in order and whether
+    it was isolated are two questions: the runtime's own kill is how a stop and a missed cancel deadline end a run, so a run it
+    killed answers for everything `isolation_problems` asks except the guest's own exit. Its result still never counts."""
+    if killed_by_the_plane(rec):
+        return isolation_problems({**dict(rec or {}), "status": "EXITED"})
+    return isolation_problems(rec)
+
+
 # ------------------------------------------------------------------------- builder exposure (re-review CP17-03)
 def exposed_host_paths(spec: RunSpec) -> list[str]:
     """Every host path an agent VM booted from `spec` can read or write: each mounted directory or file (copied into
@@ -373,6 +393,7 @@ class _Vm:
     exit_code: int | None = None
     output: str = ""
     error: str | None = None
+    destroyed: str | None = None      # why this runtime killed the VM while it ran (None: it ended by itself)
     not_kept: str | None = None       # why the workspace of a run that ended in order was left on its drive: the run's own doing
     relays: list[socket.socket] = field(default_factory=list)
     done: threading.Event = field(default_factory=threading.Event)
@@ -386,6 +407,12 @@ class _Vm:
     hosts: list[str] = field(default_factory=list)
     mem_mib: int = 0
     _cleaned: threading.Lock = field(default_factory=threading.Lock)
+
+    def kill(self, reason: str) -> None:
+        """End a running VM at once. Said before the kill, so that the harvest that follows it records it."""
+        if self.proc is not None and self.proc.poll() is None:
+            self.destroyed = reason
+            self.proc.kill()
 
     def cleanup(self) -> None:
         """Delete the run directory once (after the harvest); a failed VM's console is kept beside it."""
@@ -536,7 +563,7 @@ class MicrovmRuntime:
         if vm is None or vm.proc is None:
             return
         if not vm.done.wait(timeout=max(0, grace_s)):
-            vm.proc.kill()
+            vm.kill("stopped")
             vm.done.wait(timeout=60)
 
     def remove(self, name: str) -> None:
@@ -556,7 +583,7 @@ class MicrovmRuntime:
         vm.removed.set()
         if vm.proc is not None and vm.proc.poll() is None:
             if not vm.done.wait(timeout=max(0.0, self.remove_grace_s)):
-                vm.proc.kill()
+                vm.kill("removed")
         if vm.done.is_set():
             vm.cleanup()
 
@@ -581,7 +608,7 @@ class MicrovmRuntime:
         killed = False
         if proc is not None and proc.poll() is None:
             if reason in FORCED_DESTROY_REASONS or not vm.done.wait(timeout=max(0.0, self.remove_grace_s)):
-                proc.kill()
+                vm.kill(reason)
                 killed = True
         if not vm.done.wait(timeout=max(0.0, wait_s)) or (proc is not None and proc.returncode is None):
             raise Unavailable(f"microVM {name} not destroyed: its VMM (pid {getattr(proc, 'pid', None)}) is still "
@@ -805,7 +832,7 @@ class MicrovmRuntime:
                         except (MadeOfHoles, NoFolder) as e:
                             vm.not_kept = str(e)
             if vm.run_id is not None and self.recorder is not None:
-                self._final(vm, rec, "EXITED" if vm.error is None else ("TAMPERED" if changed else "FAILED"))
+                self._final(vm, rec, "EXITED" if vm.error is None else ("TAMPERED" if changed else "FAILED"), checked=not changed)
                 written = True
             if vm.not_kept is not None:                  # it ended in order, and whoever waits for its work gets an error, never the old files
                 vm.error = f"the run's workspace was not taken over: {vm.not_kept}"
@@ -823,9 +850,10 @@ class MicrovmRuntime:
             if vm.removed.is_set():
                 vm.cleanup()
 
-    def _final(self, vm: _Vm, rec: dict[str, Any], status: str) -> None:
+    def _final(self, vm: _Vm, rec: dict[str, Any], status: str, *, checked: bool = False) -> None:
         final = {**rec, "status": status, "exited_at": _now(), "exit_code": vm.exit_code,
                  "firecracker_exit": vm.proc.returncode if vm.proc is not None else None,
+                 **({"destroyed": vm.destroyed, "read_only_unchanged": checked} if vm.destroyed else {}),
                  **({"error": vm.error} if vm.error else {}), **({"workspace_not_kept": vm.not_kept} if vm.not_kept else {})}
         last: Exception | None = None
         for attempt in range(5):                      # a concurrent writer can move the version: re-read, retry

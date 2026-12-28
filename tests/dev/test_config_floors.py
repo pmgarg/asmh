@@ -125,6 +125,19 @@ def test_dev_fixture_policies_are_not_in_the_real_register(real_policy_register)
     assert "approved-policy register" in " ".join(e.value.extensions["issues"])
 
 
+@pytest.mark.parametrize("name, sees", [("kvm_real_x.py", "real"), ("kvm_rm_x.py", "real"), ("kvm_explorer_model_run.py", "real"), ("research_level1_run.py", "real"), ("test_x.py", "development")])
+def test_a_paid_run_never_sees_the_development_policies(tmp_path, name, sees):
+    """External review of 2026-12-28 (FR-17-9): a file the paid workflow may start (`tests/dev/kvm_real_*.py`, `kvm_rm_*.py`) took a development
+    policy for one the owner had approved."""
+    import subprocess
+    import sys
+    (tmp_path / name).write_text("def test_it():\n    from asmh.core import floors\n    from tests.dev.config_fixture import DEV_POLICIES\n"
+                                 f"    assert (floors.approved_policies() is DEV_POLICIES) == {sees == 'development'}\n")
+    r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "tests.dev.conftest", "-p", "no:cacheprovider", "--rootdir", str(tmp_path),
+                        str(tmp_path / name)], cwd=ROOT, capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0 and "1 passed" in r.stdout, r.stdout + r.stderr
+
+
 def _approved(entry):
     import json
     doc = json.loads((ROOT / entry["document_path"]).read_text())

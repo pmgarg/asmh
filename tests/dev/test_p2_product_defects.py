@@ -256,6 +256,61 @@ def test_a_stop_after_the_review_request_asks_no_second_time(sq, monkeypatch, an
         assert d.phase2.suite(p.prj).entries[sid].status == "ADMITTED"
 
 
+def test_a_persons_yes_to_a_scenario_reaches_the_service_with_their_signature(sq, monkeypatch, tmp_path):
+    """DEC28-01: in an evaluation project too, whose operator leaves this review to a person, the owner is asked to sign, and what they signed
+    goes to the verification controller's service, which takes no person's word without it."""
+    import functools
+    import json
+
+    from asmh.evals.open_requests import put_otherwise
+    from asmh.evals.protocol import protocol_digest
+    from asmh.evals.operator import EvaluationOperator, HumanDecision, RuleCheck
+    from tests.dev import test_p2_owner_round_questions as R
+    from tests.dev.owner_signing import owner_key, owner_register
+    proto, review = IF._eval_protocol()
+    monkeypatch.setattr(IF, "to_requirements", functools.partial(IF.to_requirements, evaluation={
+        "protocol_digest": protocol_digest(proto), "trial_id": "t1", "arm": "F"}))
+    p = world(sq)
+    service(p, {V1: ["DEAD_CONTROL:add-expense"]}).validate(TPV.Snap(V1), "INCREMENT", REQV, environment=ENV)
+    d = ProductDefects(p.cp, p.prj)
+    sid = sorted(d.phase2.suite(p.prj).entries)[0]
+    d.review(sid, RITA, decision="ACCEPT", reason="real", **binding(p))
+    store, given = p.protected_store(p.prj), []
+
+    class Service:
+        def __getattr__(self, name):
+            return getattr(store, name)
+
+        def owner_questions(self, *, asked, keep):
+            return {}
+
+        def record_review(self, principal, handle, approval, *, signed=None):
+            given.append(signed)
+            if signed is None:
+                raise PolicyDenied("a person's yes counts here with their own signature only")
+            store.record_review(principal, handle, approval)
+    remote = Service()
+    p.cp.protected_store_of = lambda pid: remote
+    d.step()
+    e = d.phase2.suite(p.prj).entries[sid]
+    ask = {**p.cp.approvals.record(e.approval), "id": e.approval}
+    op = EvaluationOperator(p.store, RuleCheck(proto, review), test_facts=lambda *a: pytest.fail("the rule judges no scenario"), record=p.eng.put_record)
+    assert not isinstance(op.decide(ask), HumanDecision) and [x.outcome for x in op.log] == ["LEFT_OPEN"]
+    p.cp.owner_operations = R.OwnerOperations(p.cp, tmp_path / "state/owner-operations", trust_of=lambda: owner_register(R.KEY[0], owner_key()[0]),
+                                              clock=lambda: R.datetime.now(R.timezone.utc))
+    p.cp.directory.principals[R.KEY[1].identity] = {"kind": "human", "roles": ["owner", "reviewer"]}
+    p.cp.owner_operations.step(p.prj)
+    (row,) = json.loads((tmp_path / "state/owner-operations" / p.prj / "questions.json").read_text())["tests"]
+    assert (row["test"], row["approval"]) == (e.handle, e.approval) and put_otherwise(p.cp, p.prj, ask)          # asked once, in the form that counts
+    assert row["read"].endswith(f"controller_reading {e.handle}") and p.cp.test_reviews.unread(p.prj) == [e.handle]
+    got, said, _signed, out = R._round(tmp_path, monkeypatch, "yes", "YES it finds the defect again")             # the owner's signing round
+    assert out["delivered"] == got["items"] == [f"protected-test/{p.prj}/{e.handle}/{row['digest']}"] and e.handle in str(got["notes"])
+    assert row["of"]["binds"]["artifact_digests"][0] in "".join(said) and "Not taken" in "".join(said)
+    assert "applied" in p.cp.owner_operations.step(p.prj)[0]
+    d.step()
+    assert given and given[-1]["body"]["target"]["test"] == e.handle and d.phase2.suite(p.prj).entries[sid].status == "ADMITTED"
+
+
 def test_one_scenario_the_store_refuses_keeps_no_other_and_no_route_waiting(sq, monkeypatch):
     p = world(sq)
     s = service(p, {V1: ["DEAD_CONTROL:add-expense", "DUPLICATE_EFFECT:create_expense"]})
