@@ -1,7 +1,8 @@
 """DEC28B-03 for phase 4, as one story: a product is built, verified and merged on the composed plane whose verification controller is a service of its own,
 and its first release goes through every gate before staging on evidence that this service found and signed. There it waits, by name, until the service has a
 way to staging. With that way (CR-0137, PROPOSED: this second half counts for no acceptance before the owner's yes) the service sees the release on staging and
-signs what it saw, makes the drills on a copy of its own, and the release goes to production.
+signs what it saw, makes the drills on a copy of its own, and the release goes to production. Every deployment goes through the deployer's program
+(asmh/release/deploy_service.py), so the release path holds no container of its own.
 
 Real: both services with their keys and ledgers (under this test's own user), the control plane, the build service, the scanners, the sandbox, the release
 path. STAND-INS, each named and none counted for an acceptance: those of tests/dev/path_world.py (scripted agents and people, the data profile of the later
@@ -17,13 +18,14 @@ import pytest
 
 from asmh.core.api import ReadView
 from asmh.ops.resilience import INTAKE, RECOVERY, RESTORE
-from asmh.release.api import DATA_CHECKS, LEVEL5_CHECKS, StagingDesk
+from asmh.release.api import DATA_CHECKS, LEVEL5_CHECKS, DeployDesk, DeployDoor, StagingDesk
 from asmh.release.statements import BUILD_IDENTITY, BuildRecords
-from asmh.sched.release_path import GATE_WAIT, NO_STAGING_WAIT
+from asmh.sched.release_path import GATE_WAIT, NO_STAGING_WAIT, compose
 from asmh.sched.release_tree import manifest_of
 from asmh.security.api import LiveKeyRegister
 from asmh.security.signer_deploy import LocalZone
 from asmh.verify.qa_signers import REGISTER_FORMAT
+from tests.dev import path_world
 from tests.dev import release_world as W
 from tests.dev import signed_approvals as SA
 from tests.dev import test_integration_flow as IF
@@ -75,7 +77,18 @@ class ServiceWorld(PathWorld):
         _a_person_signs(monkeypatch, IF, self.at / "approvals", self.answered)
         return super().product(verification_service=self.service_zone.service, requirement_review=SA.owner_signs(monkeypatch, self.at / "requirement-review"))
 
+    def releases(self):
+        """As a deployment composes it whose root file names the deployer: the release path gets the way to it in the place of the target."""
+        def composed(cp, pid, *, target, **parts):
+            self.deployer = DeployDesk(target, self.running.path.parent / "dd.sock", plane_uid=os.geteuid(), records=self.records)
+            return compose(cp, pid, target={"socket": str(self.deployer.path), "uid": os.geteuid()}, **parts)
+        with pytest.MonkeyPatch.context() as m:
+            m.setattr(path_world, "compose", composed)
+            return super().releases()
+
     def close(self):
+        if hasattr(self, "deployer"):
+            self.deployer.close()
         super().close()
         self.evidence.close()
         _close(self.zone, self.service_zone)
@@ -134,7 +147,7 @@ def test_a_release_goes_to_production_on_nothing_but_what_the_service_signed(wor
         items = signed_items()
         outcomes = {i: items[i][-1]["result"] for i in due if i in items}
         assert {i: r["outcome"] for i, r in outcomes.items()} == dict.fromkeys(due, "PASS"), (outcomes, state(), said[-1])
-        assert state() == "DEPLOYED" and not waits(), said[-1]
+        assert isinstance(w.path.target, DeployDoor) and state() == "DEPLOYED" and not waits(), said[-1]
         assert [(r.release_id, r.percent) for r in w.target.running("PRODUCTION")] == [(rel.entity_id, 100)]
         assert not list((w.target.root / "staging" / "backups").glob("of-production*"))                                 # the copy is gone after the checks
     finally:

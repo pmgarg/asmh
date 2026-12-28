@@ -3,6 +3,7 @@ from asmh.release.build import BUILD_IDENTITY, BuildService, zoned_build
 from asmh.release.build_service import BuilderDesk, BuildZone
 from asmh.release.bundle import opened
 from asmh.release.data_checks import DatasetBook, dataset_version, datasets, deletion_tested, privacy_refusal
+from asmh.release.deploy_service import DeployDesk, DeployDoor
 from asmh.release.deploy_verifier import (DATA_CHECKS, LEVEL5_CHECKS, DeploymentVerifier, VerifyDecision, deciding, level5_records, manifest_refusal,
                                           signed_checks)
 from asmh.release.drill_copy import DrillCopy
@@ -26,7 +27,7 @@ from asmh.release.trust import problem as trust_problem
 from asmh.release.trust import project_trust, signed_body, verified_trust
 
 __all__ = ["UNSIGNED", "Unsigned", "signer", "BUILD_IDENTITY", "BuildRecords", "BuildResult", "BuildService", "BuildZone", "BuilderDesk", "zoned_build", "BuiltArtifact", "CONTROLLER", "CodeIndex", "Composition", "Credential",
-           "ContainerTarget", "DATA_CHECKS", "DataRehearsal", "data_inputs", "StagingDesk", "StagingDoor", "StagingLook", "runs_alone", "ServiceStaging", "Checked", "lay_down", "take_away", "DatasetBook", "DeployFailed", "DeployTarget", "DeploymentVerifier", "DrillCopy", "HEALTH", "HealthReading",
+           "ContainerTarget", "DATA_CHECKS", "DataRehearsal", "data_inputs", "StagingDesk", "StagingDoor", "StagingLook", "runs_alone", "ServiceStaging", "Checked", "lay_down", "take_away", "DatasetBook", "DeployDesk", "DeployDoor", "DeployFailed", "DeployTarget", "DeploymentVerifier", "DrillCopy", "HEALTH", "HealthReading",
            "HealthRule", "HealthWatch", "LEVEL5_CHECKS", "MANIFEST", "PRODUCTION", "PROVENANCE", "ProjectEnd", "ReleaseFacts", "ReleaseGateEvidence", "ReleaseJudge", "ServiceJudge",
            "ReleasePipeline", "Revision", "STAGING", "StagingChecks", "StagingController", "VerifyDecision", "confirmed_intent", "dataset_version",
            "datasets", "deciding", "deletion_tested", "deployed_to_staging", "end_refusal", "gate_suites", "intent_params", "level5_records", "level5_suites",

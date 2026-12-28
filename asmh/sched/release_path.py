@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 from asmh.core.api import AsmhError, Command, Conflict, OutcomeUnknown, PolicyDenied, PreconditionFailed, ReadView, ValidationError, record_digest, thaw
-from asmh.release.api import (CONTROLLER, DatasetBook, DeploymentVerifier, DrillCopy, HealthRule, HealthWatch, ReleaseFacts, ReleaseGateEvidence, ReleaseJudge, ServiceJudge,
+from asmh.release.api import (CONTROLLER, DatasetBook, DeployDoor, DeploymentVerifier, DrillCopy, HealthRule, HealthWatch, ReleaseFacts, ReleaseGateEvidence, ReleaseJudge, ServiceJudge,
                               ReleasePipeline, ServiceStaging, StagingChecks, StagingController, deciding, deployed_to_staging, gate_suites, level5_records, level5_suites, release_adapters,
                               release_guards, staging_environment, lay_down, take_away, UNSIGNED, Unsigned)
 from asmh.sched.design_stage import compilation_of, current_design_record
@@ -63,12 +63,20 @@ REFUSED_TURNS = 3
 
 class ReleasePath:
     """`build`: asmh.release BuildService; `records`: BuildRecords; `envelope(ref)`: the bytes of a stored signed statement; `trust`: the trust
-    policy; `licences`: (approved dependency policy, the project's licence profile); `owner`: asmh.evals ReviewerTrust; `target`: a DeployTarget; `producer`: the verification controller's signing session; `runtime(project
+    policy; `licences`: (approved dependency policy, the project's licence profile); `owner`: asmh.evals ReviewerTrust; `target`: a DeployTarget, or
+    the project's entry {"socket", "uid"} of the deployer in the deployment file (CR-0137, proposed): then nothing of this process holds the containers; `producer`: the verification controller's signing session; `runtime(project
     id)`: (version, content) of the runtime manifest in force."""
 
     def __init__(self, cp: Any, project_id: str, *, build: Any, records: Any, envelope: Callable[[str], bytes], trust: Mapping[str, Any],
                  licences: tuple[Mapping[str, Any], str], owner: Any, target: Any, producer: Any, runtime: Callable[[str], tuple[int, Mapping[str, Any]]], rule: HealthRule = HealthRule()):
+        if isinstance(target, Mapping):
+            if cp.verification_service is None:
+                raise PreconditionFailed("under the deployer's own user nobody but the verification service sees staging, and this plane has none")
+            target = DeployDoor(project_id, target, file=build.file, provenance=lambda digest: self._provenance(digest))
         self.cp, self.project_id, self.target, self.runtime = cp, project_id, target, runtime
+        by_deployer = isinstance(target, DeployDoor)
+        self.lay_down = target.lay_down if by_deployer else lambda file: lay_down(target, file)
+        self.take_away = target.take_away if by_deployer else lambda: take_away(target)
         self.why: str | None = None
         self._failed: dict[str, tuple[tuple[str, ...], int]] = {}               # {release: (its failed gates before staging, for how many turns)}
         if cp.verification_service is not None:                 # then the controller is that service, and no session of this process is its own
@@ -98,7 +106,7 @@ class ReleasePath:
             lambda **what: cp.phase2.gates.gate_signer(project_id)(**what), profile=licences[1], clock=clock)
         judged = ReleaseGateEvidence(cp.engine, judge=self.judge, envelope=lambda ref: json.loads(envelope(ref)), file=build.file, evidence=self._evidence,
                                      admitted=self._admitted, current=gates.current)
-        self.adapters = release_adapters(cp.engine, target, self.verifier, self.watch, before_staging=(lambda file: lay_down(target, file)) if by_service else None)
+        self.adapters = release_adapters(cp.engine, target, self.verifier, self.watch, before_staging=self.lay_down if by_service else None)
         self.pipeline = ReleasePipeline(
             cp.engine, build=build, runtime_manifest=lambda c: runtime(c.project_id), verifier=self.verifier, watch=self.watch,
             staging=StagingChecks(cp.engine, controller=controller, file=build.file, evidence=self._evidence, serving=serving_release,
@@ -206,7 +214,7 @@ class ReleasePath:
             self._tell_gates(rid, state)
             out.append({"action": "RELEASE", "release": rid, "state": state, "waiting": self.pipeline.waiting(rid)})
         if self.cp.verification_service is not None and self._nobody_on_staging():
-            take_away(self.target)                              # the copy of production's data that lay beside staging for the checks
+            self.take_away()                                    # the copy of production's data that lay beside staging for the checks
         for key in self.cp.waits.escalated(self.project_id, GATE_WAIT):
             if not self._failed.get(key.removeprefix(GATE_WAIT)):               # it passed, or the release ended
                 self.cp.waits.settle(self.project_id, key)
@@ -215,6 +223,16 @@ class ReleasePath:
     def _manifest_of(self, release_id: str) -> Mapping[str, Any]:
         with self.cp.store.read() as u:
             return self.gates._manifest(ReadView(u), release_id)
+
+    def _provenance(self, digest: str) -> Mapping[str, Any]:
+        """The build service's signed statement about a release file of this project, for the deployer, which checks it itself."""
+        with self.cp.store.read() as u:
+            view = ReadView(u)
+            for r in releases(view, self.project_id):
+                for a in self.gates._manifest(view, r.entity_id)["artifacts"]:
+                    if a["digest"] == digest:
+                        return json.loads(self.envelope(a["provenance_ref"]))
+        raise ValidationError(f"no release of the project has the file {digest}")
 
     def _drill(self, release_id: str) -> dict[str, str]:
         """S6.2.2: the drills that the owner's operations declaration asks of a release, on an isolated copy, once it is on staging: OPS-3 and
