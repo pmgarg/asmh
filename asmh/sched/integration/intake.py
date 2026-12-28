@@ -29,6 +29,10 @@ BESIDE = frozenset({"README.md", "LICENSE", ".gitignore", "tests/test_code_owner
 MAX_FILES, MAX_BYTES = 20, 64_000            # a person reads them before the yes; one file, in bytes
 KIND = "GREENFIELD_HOST_RULES"
 BASELINE = "record:verified_baseline"
+# what the owner's yes confirms, in the question and in the digest that the yes binds (CR-0151 clause 3)
+CONFIRMS = ("the permitted files contain only repository administration, documentation, licensing and repository-protection checks, and no "
+            "implementation of the requested product or its acceptance-test solutions")
+OTHERWISE = "a repository containing such implementation follows the existing-product intake path"
 
 
 def key_of(facts: dict[str, Any]) -> str:
@@ -45,7 +49,7 @@ def host_rules(host: Any, commit: str) -> dict[str, str] | None:
     return files if all(len(x) <= MAX_BYTES for x in host.blobs(set(files.values())).values()) else None
 
 
-def _facts(adapter: Any, host: Any, commit: str, branch: str) -> tuple[dict[str, Any], list[str]]:
+def facts_of(adapter: Any, host: Any, commit: str, branch: str) -> tuple[dict[str, Any], list[str]]:
     """(what the owner's yes binds, what speaks against a start now). Asks the code host; an outage is an AsmhError."""
     repo, files = adapter.config.repository, host_rules(host, commit)
     got = adapter.client.get(f"/repos/{repo}")
@@ -55,7 +59,7 @@ def _facts(adapter: Any, host: Any, commit: str, branch: str) -> tuple[dict[str,
     earlier = sorted(host.paths_in_history(commit) - set(files or ()))
     before = {"number": len(earlier), "digest": record_digest({"paths": earlier}), "first": earlier[:20]}
     facts = {"repository": {"host": adapter.config.host, "name": said["full_name"], "number": said["id"]}, "branch": branch, "commit": commit,
-             "tree": host.tree_of(commit), "files": files, "earlier_files": before}
+             "tree": host.tree_of(commit), "files": files, "earlier_files": before, "owner_confirms": CONFIRMS}
     out = [] if said["full_name"].casefold() == repo.casefold() else [f"{repo} is now called {said['full_name']}: the configuration names another one"]
     if branch != adapter.config.release_branch:
         out.append(f"{branch} is not the release branch {adapter.config.release_branch} of {repo}")
@@ -73,7 +77,7 @@ def accepted(engine: Any, waits: Any, host: Any, project_id: str, commit: str, *
     if adapter is None:
         return None, "the repository is not empty, and no code host is composed that says which repository it is and how it is protected"
     try:
-        facts, against = _facts(adapter, host, commit, branch)
+        facts, against = facts_of(adapter, host, commit, branch)
     except AsmhError as e:
         return None, f"the code host's answer is missing: {e.detail}"
     if against:
@@ -82,8 +86,18 @@ def accepted(engine: Any, waits: Any, host: Any, project_id: str, commit: str, *
     if said is None:
         return None, f"the owner has not said yet whether the product starts from {commit} of {facts['repository']['name']}"
     if not waits.owner_granted(project_id, key_of(facts)):
-        return None, f"the owner refused {commit} as the product's starting point"
+        return None, f"the owner refused {commit} as the product's starting point; {OTHERWISE}"
     return {"intake_approval_id": said[1], "repository": facts["repository"]}, ""
+
+
+def question(facts: dict[str, Any]) -> str:
+    """What the owner reads. The wait keeps 1,000 characters of it: what the yes binds and confirms comes first, the lists last."""
+    repo, files, earlier = facts["repository"], facts["files"], facts["earlier_files"]["number"]
+    return (f"start the new product from commit {facts['commit']} (tree {facts['tree']}) of {repo['host']} repository {repo['name']}, number {repo['number']}? "
+           f"GRANTED starts the product from this commit and confirms that {CONFIRMS}. DENIED starts no builder: {OTHERWISE}. "
+           f"Read the {len(files)} file(s), your yes binds their content: https://github.com/{repo['name']}/tree/{facts['commit']} . "
+           + (f"Earlier commits held {earlier} other file(s), which no builder gets. " if earlier else "")
+           + f"Files: {', '.join(sorted(files))}")
 
 
 def ask(engine: Any, waits: Any, host: Any, project_id: str, *, adapter: Any = None, branch: str = "main") -> list[dict[str, Any]]:
@@ -104,7 +118,7 @@ def ask(engine: Any, waits: Any, host: Any, project_id: str, *, adapter: Any = N
     if seen is not None and seen[1] == commit and time.monotonic() - seen[0] < adapter.poll_s:
         return list(seen[2])
     try:
-        facts, against = _facts(adapter, host, commit, branch)
+        facts, against = facts_of(adapter, host, commit, branch)
     except AsmhError as e:
         facts, against = {}, [f"the code host's answer is missing: {e.detail}"]
     out = [{"action": "WAITING", "reason": f"the product's starting point: {'; '.join(against)}"[:900]}] if against else []
@@ -114,15 +128,9 @@ def ask(engine: Any, waits: Any, host: Any, project_id: str, *, adapter: Any = N
     key = key_of(facts)
     if waits.record(project_id, key) is not None:
         return []
-    repo, files, earlier = facts["repository"], facts["files"], facts["earlier_files"]["number"]
-    # the wait keeps 1,000 characters of a reason: what the yes binds comes first, the lists last
-    why = (f"start the new product from commit {commit} (tree {facts['tree']}) of {repo['host']} repository {repo['name']}, number {repo['number']}? "
-           f"GRANTED starts the product from this commit; DENIED does not, and no builder starts. It holds no product, only {len(files)} file(s) of "
-           f"the code host. Read them, your yes binds their content: https://github.com/{repo['name']}/tree/{commit} . "
-           + (f"Earlier commits held {earlier} other file(s), which no builder gets. " if earlier else "")
-           + f"Files: {', '.join(sorted(files))}")
+    why = question(facts)
     waits.escalate(project_id, key, why, details=facts, hold=False, deny_ends=True)
     return [{"action": "OWNER_ASKED", "reason": why}]
 
 
-__all__ = ["KIND", "accepted", "ask", "host_rules", "key_of"]
+__all__ = ["CONFIRMS", "KIND", "OTHERWISE", "accepted", "ask", "facts_of", "host_rules", "key_of", "question"]
