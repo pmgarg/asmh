@@ -157,6 +157,9 @@ def test_cp29_a_platform_deny_settled_after_the_limit_is_answered_exactly_as_log
     finally:
         eng.risk_hint = None
     r = out["r"]
+    if r.status == 503:                      # the third denial's log write outlasted the 20 ms settle bound: nothing was answered, the runtime
+        assert "decision" not in r.body and "log is busy" in r.body["detail"], r.body                     # sends the same key again
+        r = send(w.p, w.b2, w.run, w.bearer, (slow_target, {"path": "slow.md"}), "k-slow-request-0001")
     assert r.body["decision"] == "DENY" and r.body["reasons"][0] == "fail_closed", r.body
     assert r.body["reasons"][1] in ("endpoint_timeout", "decision_deadline"), r.body
     assert_answer_is_the_log(w.p, r, w.run, "k-slow-request-0001")  # CP27-03: NEGATIVE platform-deny-at-limit-response-equals-log

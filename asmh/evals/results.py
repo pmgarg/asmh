@@ -927,10 +927,10 @@ def _microvm_pins() -> tuple[str, str] | None:
 
 
 def _sandbox_isolation_problems(d: Mapping[str, Any]) -> list[str]:
-    """B's own rule for an EXITED microVM record of an agent run (asmh.security.api.isolation_problems: EXITED,
-    MICROVM, pinned firecracker and kernel, identity digest recomputes, no network device)."""
-    from asmh.security.api import isolation_problems
-    return list(isolation_problems(d))
+    """B's own rule for the microVM record of an agent run (asmh.security.api.execution_isolation_problems: EXITED or killed by
+    the plane, MICROVM, pinned firecracker and kernel, identity digest recomputes, no network device)."""
+    from asmh.security.api import execution_isolation_problems
+    return list(execution_isolation_problems(d))
 
 
 NO_AGENT_RUN, NO_VERIFICATION_JOB = "NO_AGENT_RUN", "NO_VERIFICATION_JOB"        # no execution of that kind took place
@@ -964,9 +964,11 @@ def _run_isolation_records(u: Any, project_id: str) -> dict[str, dict]:
 
 
 def _agent_run_isolation(rec: Mapping[str, Any] | None) -> str:
-    """MICROVM only for a run whose isolation record was written by the sandbox manager alone, reached EXITED, names
-    MICROVM on firecracker with the pinned firecracker and kernel digests, whose identity digest recomputes and whose
-    VM had no network device (B's isolation_problems, applied to every agent run)."""
+    """MICROVM only for a run whose isolation record was written by the sandbox manager alone, reached EXITED or
+    says that the plane killed the VM and found everything read-only unchanged after it, names MICROVM on firecracker
+    with the pinned firecracker and kernel digests, whose identity digest recomputes and whose VM had no network device
+    (B's execution_isolation_problems, applied to every agent run)."""
+    from asmh.security.api import killed_by_the_plane
     if rec is None:
         return NO_ISOLATION_RECORD
     d = rec["data"]
@@ -974,7 +976,7 @@ def _agent_run_isolation(rec: Mapping[str, Any] | None) -> str:
         return "UNAUTHENTICATED:isolation record not written by the sandbox manager"
     if d.get("isolation_class") != REQUIRED_ISOLATION:       # e.g. B's CONTAINER record of a container sandbox
         return str(d.get("isolation_class") or "UNDECLARED")
-    if d.get("status") != "EXITED":
+    if d.get("status") != "EXITED" and not killed_by_the_plane(d):
         return f"UNAUTHENTICATED:isolation record status {d.get('status')}"
     pins = _microvm_pins()
     if pins is None or d.get("executor") != "firecracker" or ((d.get("firecracker") or {}).get("sha256"),
