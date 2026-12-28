@@ -663,7 +663,7 @@ class ControllerService:
         self.reviewers = tuple(entry.get("reviewers") or self.owners)          # whose signed review counts: the owners and the independent verifiers
         self.commit = str(entry.get("commit") or "")                 # what the setup installed: the only candidate a scope may name
         self.withheld: dict[str, str] = {}                           # project -> REVOKED or SHREDDED, by the ledger
-        self.orders = threading.Lock()
+        self.orders, self.contexts = threading.Lock(), threading.Lock()
         self._held: dict[str, str] = {}
         self._live: dict[str, ControllerSession | _Look] = {}
         if not serve:
