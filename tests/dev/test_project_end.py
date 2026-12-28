@@ -82,6 +82,7 @@ def test_a_retiring_project_gives_its_archive_and_loses_its_keys_and_its_place(t
         with monkeypatch.context() as m, pytest.raises(Unavailable, match="would not be complete"):
             m.setattr(end, "envelope", lambda ref: (_ for _ in ()).throw(W_not_found(ref)))
             end.export(W.PROJECT)
+        assert len(list((tmp_path / "archive").iterdir())) == 1                       # no half archive
 
         # credentials: the plane ends what it can, and names who ends the signing keys
         end.revoke(W.PROJECT)

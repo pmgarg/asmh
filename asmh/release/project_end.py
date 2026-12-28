@@ -82,17 +82,20 @@ class ProjectEnd:
         self.archives.mkdir(parents=True, exist_ok=True, mode=0o700)
         tmp = self.archives / f".{project_id}.partial"
         index: dict[str, Any] = {}
-        with open(os.open(tmp, os.O_CREAT | os.O_TRUNC | os.O_WRONLY, 0o600), "wb") as out:
-            with tarfile.open(fileobj=out, mode="w") as tar:
-                for name, data in self._parts():
-                    index[name] = f"sha256:{hashlib.sha256(data).hexdigest()}"
-                    _add(tar, name, data)
-                _add(tar, "index.json", canonical_json({"project_id": project_id, "files": index, "left_out": LEFT_OUT}))
-            out.flush()
-            os.fsync(out.fileno())
-        digest = _digest(tmp)
-        at = self._archive(digest)
-        tmp.replace(at)
+        try:
+            with open(os.open(tmp, os.O_CREAT | os.O_TRUNC | os.O_WRONLY, 0o600), "wb") as out:
+                with tarfile.open(fileobj=out, mode="w") as tar:
+                    for name, data in self._parts():
+                        index[name] = f"sha256:{hashlib.sha256(data).hexdigest()}"
+                        _add(tar, name, data)
+                    _add(tar, "index.json", canonical_json({"project_id": project_id, "files": index, "left_out": LEFT_OUT}))
+                out.flush()
+                os.fsync(out.fileno())
+            digest = _digest(tmp)
+            at = self._archive(digest)
+            tmp.replace(at)
+        finally:
+            tmp.unlink(missing_ok=True)                         # half an archive holds the project's source, and nobody would look for it
         return {"reference": str(at), "digest": digest}
 
     def archived(self, project_id: str, digest: str) -> bool:

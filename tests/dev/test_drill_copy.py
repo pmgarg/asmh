@@ -183,3 +183,13 @@ def test_a_product_that_stores_nothing_loses_only_its_place(copies, monkeypatch)
     c = copies(source=STATELESS.replace("{keeps}", "open('/tmp/product/seen', 'a').write(self.path)"), **NO_STORE)
     with pytest.raises(ValidationError, match="keeps something in /tmp/product/seen"):
         c.start("rel_1")
+    place = c._place
+    c.stop()
+    assert place._ok("ps", "-aq", "--filter", f"label={targets.LABEL}={place.id}") == ""
+    # negative: a release that does not start is no copy, and nothing of it stays
+    c = copies(source="raise SystemExit(1)", **NO_STORE)
+    with pytest.raises(targets.DeployFailed):
+        c.start("rel_1")
+    place = c._place
+    c.stop()
+    assert place._ok("ps", "-aq", "--filter", f"label={targets.LABEL}={place.id}") == "" and not place.root.exists()
