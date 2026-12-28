@@ -80,6 +80,16 @@ def test_a_qualification_that_does_not_cover_this_run_is_refused(given, change, 
     assert got.startswith("qualification: ") and why in got
 
 
+def test_the_qualification_program_leaves_a_file_that_only_its_owner_reads(given, tmp_path):
+    from tests.dev.kvm_qualify_runtime import keep
+    report, to = json.loads(Path(given["qualification"]).read_text()), tmp_path / "config" / "runtime-qualification.json"
+    to.parent.mkdir()
+    to.write_text("an older one that anybody reads")
+    keep(report, to)
+    assert json.loads(to.read_text()) == report and to.stat().st_mode & 0o777 == 0o600 and [f.name for f in to.parent.iterdir()] == [to.name]
+    assert L._qualification({"qualification": str(to)}) == ""
+
+
 def test_only_the_test_repository_and_a_private_key_are_taken(given):
     assert names({**given, "code_host": {**given["code_host"], "repository": "pmgarg/asmh"}}) == ["code_host"]
     Path(given["code_host"]["key"]).chmod(0o644)
