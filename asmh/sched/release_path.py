@@ -235,7 +235,7 @@ class ReleasePath:
         """What the deployer asks for beside the file: the release intent that is executed now and the verification service's evidence (CR-0137)."""
         with self.cp.store.read() as u:
             view = ReadView(u)
-            intent = view.projection("intent", revision.key)
+            intent = view.projection("side_effect_intent", revision.key)
             if intent is None:
                 raise PolicyDenied(f"no release intent {revision.key} orders this deployment")
             return order_of(thaw(intent.data), intent.state, thaw(self.gates._manifest(view, revision.release_id)), environment, self.store)

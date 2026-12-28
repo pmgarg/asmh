@@ -80,7 +80,7 @@ class ServiceWorld(PathWorld):
     def releases(self):
         """As a deployment composes it whose root file names the deployer: the release path gets the way to it in the place of the target."""
         def composed(cp, pid, *, target, **parts):
-            self.deployer = DeployDesk(target, self.running.path.parent / "dd.sock", plane_uid=os.geteuid(), records=self.records)
+            self.deployer = DeployDesk(target, self.running.path.parent / "dd.sock", plane_uid=os.geteuid(), records=self.records, clock=self.clock.ts)        # the plane of this world is ahead of the wall clock
             return compose(cp, pid, target={"socket": str(self.deployer.path), "uid": os.geteuid()}, **parts)
         with pytest.MonkeyPatch.context() as m:
             m.setattr(path_world, "compose", composed)
