@@ -14,7 +14,7 @@ import subprocess
 import threading
 from typing import Callable, Mapping
 
-from asmh.core.api import workdirs
+from asmh.core.api import Unavailable, workdirs
 
 __all__ = ["LABEL", "labels", "sweep", "sweep_once"]
 
@@ -36,18 +36,24 @@ def _ended(value: str) -> bool:
     return place == _place() and workdirs.owner_ended(tag)
 
 
-def sweep(docker: Docker) -> list[str]:
-    """Removes what ended owners left and returns its names. An engine that does not answer is the caller's next command's problem."""
+def sweep(docker: Docker, *, strict: bool = False) -> list[str]:
+    """Removes what ended owners left and returns its names. An engine that does not answer is the caller's next command's problem.
+    `strict`: not to know, or not to have removed one, is an error (CR-0137: stored data of a rehearsal may lie there)."""
     gone = []
     for kind, listed, name, remove in (("container", ("ps", "-a"), "{{.Names}}", ("rm", "-f")), ("volume", ("volume", "ls"), "{{.Name}}", ("volume", "rm", "-f")),
                                        ("network", ("network", "ls"), "{{.Name}}", ("network", "rm"))):
         r = docker(*listed, "--filter", f"label={LABEL}", "--format", f'{name}\t{{{{.Label "{LABEL}"}}}}')
         if r.returncode != 0:
+            if strict:
+                raise Unavailable("the container engine does not say what killed processes left in it")
             break
         for line in r.stdout.decode(errors="replace").splitlines():
             what, _, owner = line.partition("\t")
-            if what and _ended(owner) and docker(*remove, what).returncode == 0:
-                gone.append(f"{kind} {what}")
+            if what and _ended(owner):
+                if docker(*remove, what).returncode == 0:
+                    gone.append(f"{kind} {what}")
+                elif strict:
+                    raise Unavailable(f"the {kind} {what}, which a killed process left, cannot be removed")
     if gone:
         logging.getLogger("asmh.verify").warning("removed what killed processes left in the engine: %s", ", ".join(gone))
     return gone

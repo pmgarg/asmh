@@ -35,6 +35,7 @@ from asmh.verify.api import (DEPS_DIR, HARDENING, INSTALL_ROOT, PRODUCT_DEPS_ROO
 
 LABEL = "asmh.target"
 FULL_STAGES = (25, 100)                        # LLD C15 step 7; the canary before them has CANARY_PERCENT
+ADDRESS = "127.0.0.2"                          # of this computer alone, and not the one address that the verification controller may speak with (CR-0137)
 CANARY_PERCENT = 5
 INSTALL_LIMIT_S = 600
 BACKUPS = 3                                    # of the production store, one before each change of what runs there
@@ -76,7 +77,7 @@ def _file(runtime: Mapping[str, Any]) -> str | None:
 
 
 class ContainerTarget:
-    """`file(digest)`: the bytes of a release file from the plane's store. `ports`: {environment: the port on 127.0.0.1 its door has}; none
+    """`file(digest)`: the bytes of a release file from the plane's store. `ports`: {environment: the port on ADDRESS its door has}; none
     given: a free one, kept as long as the door exists. `passing`: the place of one check, which ends with its process; what a killed process
     left of it is then removed by the next product session on this machine (asmh.verify.leftovers), never what serves customers."""
 
@@ -85,6 +86,7 @@ class ContainerTarget:
         self.root, self.project_id, self.file, self.image, self.ports = Path(root), project_id, file, image, dict(ports or {})
         self.root.mkdir(parents=True, exist_ok=True)
         self._owner = tuple(owner_labels()) if passing else ()
+        self.closed = False                                      # asmh.release.cleanup: its time is over
         self.id = hashlib.sha256(f"{self.root.resolve()}\0{project_id}".encode()).hexdigest()[:12]
 
     # -------------------------------------------------------------------------------------------------- what changes it
@@ -117,7 +119,7 @@ class ContainerTarget:
                 left -= share
                 kept += [{**r, "percent": share}] if share else []
             self._change_over(environment, state, [*kept, {**entry, "key": revision.key, "percent": revision.percent if others else 100}])
-            state["keys"][revision.key]["state"] = "DONE"
+            state["keys"][revision.key].update(state="DONE", digest=revision.digests[0], percent=state["active"][-1]["percent"])
             if kept_in := _file(self.runtime(revision.digests[0])):
                 state["store"] = kept_in
             self._save(environment, state)
@@ -179,7 +181,10 @@ class ContainerTarget:
         entry = next((r for r in self._state(environment)["active"] if r["release_id"] == release_id), None)
         if entry is None:
             return {"revision": None, "percent": 0, "answers": []}
-        return {"revision": entry["key"], "percent": entry["percent"], "answers": self._asked(environment, entry, requests)}
+        answers = self._asked(environment, entry, requests)
+        if environment == PRODUCTION and not self._owner:        # what production answers can be a customer's record (CR-0137): how it answered is enough for its health
+            answers = [{k: a[k] for k in ("code", "ms", "error") if k in a} for a in answers]
+        return {"revision": entry["key"], "percent": entry["percent"], "answers": answers}
 
     def runtime(self, release_file: str) -> dict[str, Any]:
         """The runtime manifest inside a release file that was deployed here."""
@@ -188,7 +193,7 @@ class ContainerTarget:
     def address(self, environment: str) -> str:
         """Where a browser on this machine finds the environment."""
         port = self._ok("port", self._door(environment), str(router.DOOR)).splitlines()[0].rpartition(":")[2]
-        return f"http://127.0.0.1:{port}/"
+        return f"http://{ADDRESS}:{port}/"
 
     def host(self, environment: str, release_id: str) -> str:
         """The address of the revision of this release on the environment's own network."""
@@ -316,6 +321,11 @@ class ContainerTarget:
         return {"target": "containers on one machine", "image": self._ok("image", "inspect", "--format", "{{.Id}}", self.image).strip(),
                 "engine": self._ok("version", "--format", "{{.Server.Version}}").strip()}
 
+    def here(self) -> list[str]:
+        """What the engine and the disk have of this one target now."""
+        return [f"{kind} {n}" for kind, listing in LISTINGS.items() for n in self._ok(*listing, "--filter", f"label={LABEL}={self.id}").split()] + (
+            [f"folder {self.root}"] if self.root.exists() else [])
+
     def remove(self) -> None:
         """Ends both environments with their data: for a test, and for the retirement of the project."""
         for kind, listing, end in (("container", ("ps", "-aq"), ("rm", "-f")), ("volume", ("volume", "ls", "-q"), ("volume", "rm", "-f")),
@@ -442,7 +452,7 @@ class ContainerTarget:
         routes.mkdir(exist_ok=True)
         shutil.copyfile(router.__file__, code / "router.py")
         (code / "router.py").chmod(0o644)
-        self._ok("create", "--name", door, "--restart", "unless-stopped", *self._labels(environment), "-p", f"127.0.0.1:{self.ports.get(environment, '')}:{router.DOOR}",
+        self._ok("create", "--name", door, "--restart", "unless-stopped", *self._labels(environment), "-p", f"{ADDRESS}:{self.ports.get(environment, '')}:{router.DOOR}",
                  *HARDENING, "-v", f"{code}:/router:ro", "-v", f"{routes}:/route:ro", self.image, "python", "-I", "/router/router.py", "serve")
         self._ok("network", "connect", net, door)
         self._ok("start", door)
@@ -465,6 +475,7 @@ class ContainerTarget:
             old.unlink()
 
     def _volume(self, environment: str) -> str:
+        self._open()
         name = f"asmh-{self.id}-{environment.lower()}-data"
         if self._docker("volume", "inspect", name).returncode:
             self._ok("volume", "create", *self._labels(environment), name)
@@ -496,11 +507,16 @@ class ContainerTarget:
     @contextmanager
     def _held(self, environment: str) -> Iterator[dict[str, Any]]:
         """One change of an environment at a time, across processes."""
+        self._open()
         at = self._at(environment)
         (at / "route").mkdir(parents=True, exist_ok=True)
         with open(at / "lock", "a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             yield self._state(environment)
+
+    def _open(self) -> None:
+        if self.closed:
+            raise Unavailable("the time of this environment is over")
 
     def _state(self, environment: str) -> dict[str, Any]:
         file = self._at(environment) / "state.json"
@@ -592,9 +608,8 @@ class ReleaseAdapter:
     """perform and observe of one intent kind (asmh.core.intents.TargetAdapter). The verifier is asked again here, right before the target
     is touched, and what is deployed is the file it named (FR-RL-03): what the intent says is only compared with it."""
 
-    def __init__(self, kind: str, engine: Any, target: DeployTarget, verifier: Any, health: Any, before_staging: Callable[[str], Any] | None = None):
-        """`before_staging(release file)`: what the deployment does before that file starts on staging (asmh.release.staging_access.lay_down)."""
-        self.kind, self.engine, self.target, self.verifier, self.health, self.before_staging = kind, engine, target, verifier, health, before_staging
+    def __init__(self, kind: str, engine: Any, target: DeployTarget, verifier: Any, health: Any):
+        self.kind, self.engine, self.target, self.verifier, self.health = kind, engine, target, verifier, health
 
     def perform(self, intent: Mapping[str, Any], *, idempotency_key: str) -> dict[str, Any]:
         params, environment, key = intent["params"], self._environment(intent), intent["idempotency_key"]
@@ -606,8 +621,6 @@ class ReleaseAdapter:
         if why is not None:
             raise DeployFailed(f"the deployment verifier refuses: {why}")
         wanted = self._revision(key, params["release_id"], 100)
-        if self.kind == "DEPLOY_STAGING" and self.before_staging is not None and self.target.outcome(environment, key) is None:
-            self.before_staging(wanted.digests[0])
         if self.kind != "DEPLOY_FULL":
             return dict(self.target.apply(environment, replace(wanted, percent=CANARY_PERCENT if self.kind == "DEPLOY_CANARY" else 100)))
         for percent in FULL_STAGES:
@@ -653,7 +666,7 @@ class ReleaseAdapter:
         return Revision(key, release_id, tuple(a["digest"] for a in m["artifacts"]), percent)
 
 
-def release_adapters(engine: Any, target: DeployTarget, verifier: Any, health: Any, before_staging: Callable[[str], Any] | None = None) -> dict[str, ReleaseAdapter]:
+def release_adapters(engine: Any, target: DeployTarget, verifier: Any, health: Any) -> dict[str, ReleaseAdapter]:
     """{intent kind: TargetAdapter} for the executor and the reconciler. PUBLISH has none: nothing is published to a registry here, and the
     executor treats a kind without an adapter as an unknown outcome."""
-    return {k: ReleaseAdapter(k, engine, target, verifier, health, before_staging) for k in ("DEPLOY_STAGING", "DEPLOY_CANARY", "DEPLOY_FULL", "ROLLBACK")}
+    return {k: ReleaseAdapter(k, engine, target, verifier, health) for k in ("DEPLOY_STAGING", "DEPLOY_CANARY", "DEPLOY_FULL", "ROLLBACK")}

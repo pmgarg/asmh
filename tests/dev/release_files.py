@@ -1,6 +1,7 @@
 """Release files as the build service packs them (asmh.release.bundle), without its scanners and signatures: for tests of what comes after."""
 from __future__ import annotations
 
+import functools
 import hashlib
 import io
 import tarfile
@@ -19,13 +20,37 @@ except sqlite3.OperationalError as e: print("already migrated:", e)
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         with db() as c:
-            if self.path == "/add": c.execute("INSERT INTO sale (amount) VALUES (7)")
+            if self.path.startswith("/add"): c.execute("INSERT INTO sale (amount) VALUES (?)", (int(self.path[5:] or 7),))
             n = c.execute("SELECT count(*) FROM sale").fetchone()[0]
         body = json.dumps({{"version": "{version}", "text": n}}).encode()
         self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+    do_POST = do_GET
     def log_message(self, *a): pass
 http.server.ThreadingHTTPServer(("0.0.0.0", 8080), H).serve_forever()
 '''
+
+
+SELLS = {**W.MANIFEST, "interfaces": {"api": [*W.MANIFEST["interfaces"]["api"], {"name": "sell", "kind": "create", "method": "POST", "path": "/add"}]},
+         "environment": {"store": {"kind": "sqlite", "path": STORE, "entities": {"sale": {"table": "sale", "id": "id"}}}}}
+
+
+def data_statement(project: str, *, key: tuple | None = None, **over) -> dict:
+    """One and the same for the same question: a signature carries its time."""
+    return _signed_statement(project, key, **over) if key else _the_owners_statement(project, **over)
+
+
+def _signed_statement(project: str, key: tuple | None, *, provenance: str = "SYNTHETIC_FIXTURE", **over) -> dict:
+    """The owner's signed statement that the data of the project is test data (CR-0029), as tools/reviewer_cli.py data-admission writes it."""
+    from asmh.core.api import RUNTIME_PHASE, data_admission_packet, data_statement_of, sign_data_statement
+    from tests.dev.k5_fixtures import SYNTHETIC_DATASET, typed_phrase
+    from tests.dev.owner_signing import owner_key
+    said = data_statement_of(**{"project_id": project, "request_ref": None, "repository": None, "provenance": provenance, "dataset": SYNTHETIC_DATASET, "phase": RUNTIME_PHASE, **over})
+    return sign_data_statement(data_admission_packet(said), (key or owner_key())[1], typed_phrase)
+
+
+@functools.cache
+def _the_owners_statement(project: str, **over) -> dict:
+    return _signed_statement(project, None, **over)
 
 
 def release_file(at: Path, version: str, *, stores: bool = False, migrate: str = "SELECT 1", file: str = "shop.db") -> tuple[str, bytes]:
@@ -33,7 +58,7 @@ def release_file(at: Path, version: str, *, stores: bool = False, migrate: str =
     `migrate`: the SQL a storing release runs over its data when it starts, `file`: the name of its store."""
     server = (STORING if stores else W.SERVER).format(version=version, migrate=migrate) if version != "dead" else "raise SystemExit('no such module')\n"
     server = server.replace("data/shop.db", f"data/{file}")
-    manifest = {**W.MANIFEST, **({"environment": {"store": {"kind": "sqlite", "path": STORE.replace("shop.db", file), "entities": {"sale": {"table": "sale", "id": "id"}}}}} if stores else {})}
+    manifest = {**SELLS, "environment": {"store": {**SELLS["environment"]["store"], "path": STORE.replace("shop.db", file)}}} if stores else W.MANIFEST
     tree = at / "tree"
     for name, text in {"src/shop/server.py": server, "src/install.sh": W.INSTALL, "deps/0/greeting.py": f"TEXT = 'hello {version}'\n"}.items():
         (tree / name).parent.mkdir(parents=True, exist_ok=True)

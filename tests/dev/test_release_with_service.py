@@ -107,7 +107,15 @@ def world(tmp_path, services, phase4_registry, phase6_data, monkeypatch):  # noq
 
 @needs_grader
 def test_a_release_goes_to_production_on_nothing_but_what_the_service_signed(world, services, monkeypatch):  # noqa: F811
-    w = world
+    w, refused, asked = world, [], DeployDoor.apply
+
+    def told(door, environment, revision):                       # the plane's own record of a failed intent names only the kind of error
+        try:
+            return asked(door, environment, revision)
+        except Exception as e:
+            refused.append(f"{type(e).__name__}: {e}")
+            raise
+    monkeypatch.setattr(DeployDoor, "apply", told)
     w.product(monkeypatch)
     assert w.record.outcome == "DONE", (w.record.blockers, w.record.errors[-5:])
     w.releases()
@@ -146,7 +154,7 @@ def test_a_release_goes_to_production_on_nothing_but_what_the_service_signed(wor
         said = w.until(lambda: state() in ("DEPLOYED", "ROLLED_BACK", "FAILED"), turns=30)
         items = signed_items()
         outcomes = {i: items[i][-1]["result"] for i in due if i in items}
-        assert {i: r["outcome"] for i, r in outcomes.items()} == dict.fromkeys(due, "PASS"), (outcomes, state(), said[-1])
+        assert {i: r["outcome"] for i, r in outcomes.items()} == dict.fromkeys(due, "PASS"), (outcomes, state(), said[-1], refused)
         assert isinstance(w.path.target, DeployDoor) and state() == "DEPLOYED" and not waits(), said[-1]
         assert [(r.release_id, r.percent) for r in w.target.running("PRODUCTION")] == [(rel.entity_id, 100)]
         assert not list((w.target.root / "staging" / "backups").glob("of-production*"))                                 # the copy is gone after the checks

@@ -6,16 +6,16 @@ It signs the level 5 records smoke and recovery, and the gate items OPS-1 by smo
 staging, while staging still runs it.
 
 The service establishes all of it itself: the file is the signed build of this commit and tree; staging runs exactly this file, before and after; what it
-answers. Of the control plane it takes nothing. What staging answers is the deployer's word where the deployer falsifies it (asmh.release.staging_access)."""
+answers; that the data of the project is admitted, by the owner's signed statement. Of the control plane it takes nothing. What staging answers is the deployer's word where the deployer falsifies it (asmh.release.staging_access)."""
 from __future__ import annotations
 
 from typing import Any, Mapping, NamedTuple
 
 from asmh.core.api import AsmhError, canonical_json, record_digest
 from asmh.verify import controller_release_gates as R
-from asmh.verify.controller_release_data import signed_build
+from asmh.verify.controller_release_data import admission, signed_build
 
-STAGING = {"manifest": Mapping, "file": bytes, "provenance": Mapping}
+STAGING = {"admission": Mapping, "manifest": Mapping, "file": bytes, "provenance": Mapping}
 ROW, DATA_ROW, BACK = "RELEASE_STAGING", "RELEASE_DATA", "rollback_rehearsal"
 NO_WAY = "OWNER: this service has no way to the staging environment of the project"
 WORST = ("FAIL", "UNVERIFIABLE", "PASS")
@@ -42,7 +42,7 @@ def newest(session: Any, a: Any, row: str, m: Mapping[str, Any]) -> Look | None:
 def staging(session: Any, job: Any, a: Any) -> Any:
     from asmh.release.api import Checked, StagingLook, gate_suites, level5_suites
     from asmh.verify.controller_gates import Found
-    b, m = a.about, R._manifest(session, a)
+    b, m, under = a.about, R._manifest(session, a), admission(session, a)            # recovery reads what the project's own tests stored on staging
     signed_build(session.service, session.project, m, b["file"], b["provenance"])
     way = session.service.staging.get(session.project)
     checks = [Checked(c, "UNVERIFIABLE", NO_WAY) for c in ("smoke", "recovery")] if way is None else StagingLook(way).look(m, b["file"])
@@ -63,7 +63,7 @@ def staging(session: Any, job: Any, a: Any) -> Any:
         extra[item] = {"subject": {"source_commit": a.commit, "artifact_digests": sorted([digest, record_digest({"git_tree": a.tree})]), "gate_item": about},
                        "test_suite": {"tier": 2, "suite_id": suite, "digest": gates[suite]}}
     return Found({"suite_id": "release-staging", "digest": record_digest({i: x["test_suite"]["digest"] for i, x in extra.items()})}, items,
-                 f"seen by this service itself, file {digest}", {"items": {i: x["details"] for i, x in items.items()}}, extra)
+                 f"seen by this service itself, file {digest}, with data that is {under}", {"items": {i: x["details"] for i, x in items.items()}}, extra)
 
 
 def product_on_staging(session: Any, a: Any, m: Mapping[str, Any], lines: list, last: Mapping[str, Any], said: tuple[str, str]) -> tuple[str, str]:

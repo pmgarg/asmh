@@ -30,6 +30,12 @@ def target(tmp_path, files):
     t.remove()
 
 
+def seen(target, environment, path):
+    """As a customer sees it: the deployer itself hands out no answer of production (CR-0137)."""
+    with urllib.request.urlopen(target.address(environment) + path.lstrip("/"), timeout=60) as r:
+        return r.read()
+
+
 def get(target, environment, path="/"):
     try:
         with urllib.request.urlopen(target.address(environment) + path.lstrip("/"), timeout=10) as r:
@@ -143,7 +149,7 @@ def test_production_never_starts_a_release_that_leaves_the_stored_data_behind(ta
             assert state.pop("store", "shop.db") == "shop.db"
             target._save("PRODUCTION", state)
     deploy("4", 100, "next")
-    assert json.loads(target.ask("PRODUCTION", "rel_4", [{"path": "/count"}])["answers"][0]["text"])["text"] == 3
+    assert json.loads(seen(target, "PRODUCTION", "/count"))["text"] == 3
     target.apply("STAGING", Revision("s_2", "rel_2", (made["2"][0],), 100))               # staging is where it may fail its checks
 
 HELD = '''
@@ -225,9 +231,9 @@ def test_a_product_on_staging_reaches_neither_production_nor_anything_of_the_har
                   *([n["IPAddress"], router.DOOR] for n in nets[door].values())]
         places += [[n["Gateway"], int(t.address("PRODUCTION").rstrip("/").rpartition(":")[2])] for n in nets[t._door("STAGING")].values() if n["Gateway"]]
         path = "/look?at=" + urllib.parse.quote(json.dumps(places + [["1.1.1.1", 443]]))
-        seen = {e: json.loads(t.ask(e, r, [{"path": path, "timeout": 60, "keep": 9000}])["answers"][0]["text"]) for e, r in (("STAGING", "rel_s"), ("PRODUCTION", "rel_p"))}
-        assert {k for k, v in seen["STAGING"].items() if v} == {"version"}, seen
-        assert seen["PRODUCTION"][f"{serving}:8080"] and seen["PRODUCTION"][f"{door}:{router.DOOR}"] and not seen["PRODUCTION"]["1.1.1.1:443"]
+        found = {e: json.loads(seen(t, e, path)) for e in ("STAGING", "PRODUCTION")}
+        assert {k for k, v in found["STAGING"].items() if v} == {"version"}, found
+        assert found["PRODUCTION"][f"{serving}:8080"] and found["PRODUCTION"][f"{door}:{router.DOOR}"] and not found["PRODUCTION"]["1.1.1.1:443"]
         assert len(places) >= 5
     finally:
         t.remove()

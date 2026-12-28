@@ -159,6 +159,7 @@ def drilled(monkeypatch, ask, held=()):
     path.file, path.envelope = lambda d: b"file of " + d.encode(), lambda ref: json.dumps({"of": ref})
     path.cp = SimpleNamespace(store=SimpleNamespace(read=nullcontext), operations=SimpleNamespace(resilience=DECLARED, run_drills=Untouched()),
                               phase2=SimpleNamespace(gates=SimpleNamespace(gate_signer=lambda _pid: ask)))
+    path._statement = lambda: {"signed": "by the owner"}
     path.copy = lambda: pytest.fail("a copy was made that nobody can sign for")
     monkeypatch.setattr(release_path, "ReadView", lambda _u: None)
     return path._drill("r")
@@ -182,7 +183,7 @@ def test_the_service_makes_the_drills_and_the_plane_no_copy(monkeypatch):
     assert drilled(monkeypatch, ask) == {"OPS-RESTORE": "PASS"}
     (what,) = asked
     assert (what["gate"], what["commit"], what["tree"]) == ("RELEASE_DRILLS", "c", "t")
-    assert what["about"]["file"] == b"file of sha256:a" and what["about"]["provenance"] == {"of": "p"} and what["about"]["declaration"] == {"text": "of the owner"}
+    assert what["about"]["file"] == b"file of sha256:a" and what["about"]["provenance"] == {"of": "p"} and what["about"]["declaration"] == {"text": "of the owner"} and what["about"]["admission"] == {"signed": "by the owner"}
 
     def held(*outcomes, declaration="sha256:d"):
         return [{"id": f"evd_{n}", "created_at": f"2026-12-28T0{n}:00:00Z", "obligation_id": "OPS-RESTORE", "result": {"outcome": o}, "subject": {"artifact_digests": ["sha256:a"]},

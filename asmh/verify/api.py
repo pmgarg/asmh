@@ -367,7 +367,7 @@ from asmh.verify.not_selected import SELECTION, not_selected  # noqa: E402
 
 __all__ += ["SELECTION", "not_selected"]
 # phase 4 (asmh.release): the containers of a plane carry its owner's labels, so that what a killed plane left is found and removed
-from asmh.verify.leftovers import labels as owner_labels  # noqa: E402
+from asmh.verify.leftovers import labels as owner_labels, sweep as sweep_engine  # noqa: E402
 
 __all__ += ["owner_labels"]
 # phase 4 (S4.3.1): the answers of two people to a labelling sheet, and the item sets that follow

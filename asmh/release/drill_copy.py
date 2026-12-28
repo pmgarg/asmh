@@ -291,4 +291,16 @@ class DrillCopy:
                                   dependency, str(self.services[dependency].port))
 
 
-__all__ = ["DrillCopy"]
+def keeps_nothing(project_id: str, m: Mapping[str, Any], file: bytes, design: Callable[[], Mapping[str, Any] | None]) -> dict[str, Any]:
+    """What shows that the product of this release keeps nothing (CR-0133); refused where the approved design or the look at a copy does not show it."""
+    copy = DrillCopy(project_id, manifest=lambda _rid: m, file=lambda _digest: file, design=design)
+    try:
+        copy.start(m["release_id"])
+        if copy.stores():
+            raise ValidationError("the manifest declares no store and the product stores what it is told")
+        return copy.nothing()
+    finally:
+        copy.stop()
+
+
+__all__ = ["DrillCopy", "keeps_nothing"]

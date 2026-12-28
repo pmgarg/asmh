@@ -1000,6 +1000,18 @@ class ControllerService:
         self.calls.close()
 
 
+def _ended_rehearsals(stop: threading.Event, every_s: float = 60) -> None:
+    """CR-0137 (proposed): what a killed service left of a rehearsal is removed when the next one starts, not when the next release comes."""
+    from asmh.release.api import killed_ones
+    while not stop.is_set():
+        try:
+            killed_ones()
+            return
+        except AsmhError as e:
+            logging.getLogger("asmh.verify").warning("the data of an ended rehearsal may still be here: %s", e)
+        stop.wait(every_s)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     from asmh.verify.microvm import verification_executor
     ap = argparse.ArgumentParser(description="ASMH verification controller: protected tests, their sandboxes and the evidence's signature")
@@ -1017,6 +1029,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     stop = threading.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: stop.set())
+    threading.Thread(target=_ended_rehearsals, args=(stop,), name="asmh-ended-rehearsals", daemon=True).start()
     print(json.dumps({"ready": type(service).__name__, "pid": os.getpid()}), flush=True)
     stop.wait()
     service.close()

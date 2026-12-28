@@ -6,13 +6,11 @@ loads, removes or changes a release. `StagingDoor` is the controller's side. It 
 
     python -m asmh.release.staging_access --config FILE        {"project_id", "root", "socket", "controller_uid", "image"?}
 
-`lay_down` is the deployment's part, BEFORE a release is started on staging: it puts a copy of production's stored data beside staging (never into the store
-that the release uses, because the release would change it at its start). The controller rehearses the change of the data on that copy.
+No stored data of production comes over it, or beside staging: a rehearsal makes its own test data (asmh.release.rehearsal_data).
 
 Trusted, and who can write it: who calls and who answers is the kernel's word about the other end of the socket, against the uid in the configuration of either
 side (root writes both). Which file runs is measured by the target in the folder that the running container has mounted. Whoever has the target's
-container engine or its folder can falsify all of it: that is the deployer, and in a protected installation it must not be the control plane.
-That a laid down copy is production's, and of when, is the deployer's word; the controller's record says so."""
+container engine or its folder can falsify all of it: that is the deployer, and in a protected installation it must not be the control plane."""
 from __future__ import annotations
 
 import argparse
@@ -22,51 +20,17 @@ import signal
 import socket
 import struct
 import threading
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
-from asmh.core.api import AsmhError, PolicyDenied, Unavailable, ValidationError, bytes_digest, documents
+from asmh.core.api import AsmhError, PolicyDenied, Unavailable, ValidationError, documents
 from asmh.release import stored_data
-from asmh.release.model import PRODUCTION, STAGING
-from asmh.release.targets import ContainerTarget, Revision, replace_file
+from asmh.release.model import STAGING
+from asmh.release.targets import ContainerTarget, Revision
 from asmh.security.api import call_raised, call_refusal
 
 MAX_LINE, MAX_BODY = 4 << 20, stored_data.MAX_STORE
 CALL_S, AT_ONCE = 900, 4
-COPY, ABOUT = "of-production.sqlite", "of-production.json"      # in the folder of backups: what ends the project's stored data ends them too
-
-
-# ------------------------------------------------------------------------------------------------ the deployment's part
-def lay_down(target: ContainerTarget, release_file: str, *, clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc)) -> dict[str, Any]:
-    """The copy for the check of `release_file` (its digest), which must not run on staging yet. {for, serving, stored, digest, at}."""
-    if any(release_file in r.digests for r in target.running(STAGING)):
-        raise ValidationError("the copy is laid down before the release starts on staging")
-    now = target.running(PRODUCTION)
-    if len(now) > 1 or any(len(r.digests) != 1 for r in now):
-        raise Unavailable("no single whole release serves production now, so no copy of its data is taken")
-    serving = now[0].digests[0] if now else None
-    data = None if serving is None else target.export(PRODUCTION, target.runtime(serving))
-    at = _folder(target)
-    take_away(target)
-    at.mkdir(mode=0o700, parents=True, exist_ok=True)
-    about = {"for": release_file, "serving": serving, "stored": data is not None, "digest": None if data is None else bytes_digest(data),
-             "at": clock().isoformat()}
-    if data is not None:
-        with open(os.open(at / COPY, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as f:
-            f.write(data)
-    replace_file(at / ABOUT, about)                              # last: a copy that is not described is none
-    return about
-
-
-def take_away(target: ContainerTarget) -> None:
-    """After the checks: the copy holds what production's customers stored."""
-    for name in (ABOUT, COPY):
-        (_folder(target) / name).unlink(missing_ok=True)
-
-
-def _folder(target: ContainerTarget) -> Path:
-    return target.root / STAGING.lower() / "backups"
 
 
 def _uid(conn: socket.socket) -> int:
@@ -77,13 +41,6 @@ def _uid(conn: socket.socket) -> int:
 # ------------------------------------------------------------------------------------------------ beside the target
 def _running(t: ContainerTarget) -> tuple[Any, bytes]:
     return [{"key": r.key, "release_id": r.release_id, "digests": list(r.digests), "percent": r.percent} for r in t.running(STAGING)], b""
-
-
-def _handed(t: ContainerTarget) -> tuple[Any, bytes]:
-    if not (_folder(t) / ABOUT).is_file():
-        return None, b""
-    about = documents.read(_folder(t) / ABOUT, "the description of the copy of production's data", refuse=Unavailable)
-    return about, (_folder(t) / COPY).read_bytes() if about.get("stored") else b""
 
 
 def _crash(t: ContainerTarget, release_id: str) -> tuple[Any, bytes]:
@@ -105,8 +62,7 @@ CALLS: dict[str, tuple[dict[str, type], Callable[..., tuple[Any, bytes]]]] = {
     "ask": ({"release_id": str, "requests": list}, lambda t, release_id, requests: (t.ask(STAGING, release_id, requests), b"")),
     "restarts": ({"release_id": str}, lambda t, release_id: (t.restarts(STAGING, release_id), b"")),
     "crash": ({"release_id": str}, _crash),                      # its processes die; the engine starts them again
-    "stored": ({"release_file": str}, _stored),
-    "handed": ({}, _handed)}
+    "stored": ({"release_file": str}, _stored)}
 
 
 class StagingDesk:
@@ -250,17 +206,6 @@ class StagingDoor:
     def runtime(self, release_file: str) -> Mapping[str, Any]:
         return self.runtimes[release_file]
 
-    def handed(self) -> tuple[dict[str, Any], bytes | None]:
-        """What the deployment laid down: (its description, the copy or None where production stores nothing)."""
-        about, data = self._call("handed")
-        if about is None:
-            raise Unavailable("the deployment laid down no copy of production's data")
-        if not isinstance(about, dict) or set(about) != {"for", "serving", "stored", "digest", "at"} or type(about["stored"]) is not bool:
-            raise Unavailable("the copy of production's data is not described")
-        if about["stored"] is not (about["digest"] is not None) or about["stored"] and about["digest"] != bytes_digest(data) or not about["stored"] and data:
-            raise Unavailable("the copy of production's data is not the one that was laid down")
-        return about, data if about["stored"] else None
-
     @staticmethod
     def _only(environment: str) -> None:
         if environment != STAGING:
@@ -287,7 +232,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     return 0
 
 
-__all__ = ["CALLS", "StagingDesk", "StagingDoor", "lay_down", "take_away"]
+__all__ = ["CALLS", "StagingDesk", "StagingDoor"]
 
 if __name__ == "__main__":
     raise SystemExit(main())

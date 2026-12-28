@@ -185,7 +185,7 @@ def test_a_dry_run_changes_nothing():
 @needs_root
 def test_only_the_controllers_user_is_answered_on_the_way_to_staging():
     """Two real users at the two ends, by the kernel's word."""
-    ask = "import socket,sys\ns=socket.socket(socket.AF_UNIX)\ns.connect(sys.argv[1])\ns.sendall(b'{\"call\": \"running\"}\\n')\nprint(s.makefile('rb').readline().decode())"
+    ask = "import socket,sys\ns=socket.socket(socket.AF_UNIX)\ns.connect(sys.argv[1])\ntry: s.sendall(b'{\"call\": \"running\"}\\n')\nexcept OSError: pass  # refused before it was read\nprint(s.makefile('rb').readline().decode())"
     with tempfile.TemporaryDirectory(prefix="ra-", dir="/tmp") as d:
         os.chmod(d, 0o755)
         desk = StagingDesk(SimpleNamespace(running=lambda _environment: ()), d + "/s", controller_uid=IDS[S.CONTROLLER])

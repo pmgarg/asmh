@@ -16,9 +16,9 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 from asmh.core.api import AsmhError, Command, Conflict, OutcomeUnknown, PolicyDenied, PreconditionFailed, ReadView, ValidationError, record_digest, thaw
-from asmh.release.api import (CONTROLLER, DatasetBook, DeployDoor, DeploymentVerifier, DrillCopy, HealthRule, HealthWatch, ReleaseFacts, ReleaseGateEvidence, ReleaseJudge, ServiceJudge,
+from asmh.release.api import (CONTROLLER, keeps_nothing, DatasetBook, DeployDoor, DeploymentVerifier, DrillCopy, HealthRule, HealthWatch, ReleaseFacts, ReleaseGateEvidence, ReleaseJudge, ServiceJudge,
                               ReleasePipeline, ServiceStaging, StagingChecks, StagingController, deciding, deployed_to_staging, gate_suites, level5_records, level5_suites, release_adapters,
-                              release_guards, staging_environment, lay_down, take_away, UNSIGNED, Unsigned)
+                              release_guards, staging_environment, order_of, rehearsal_admitted, UNSIGNED, Unsigned)
 from asmh.arch.api import design_record_digest, manual_design_reviewed
 from asmh.sched.design_stage import compilation_of, current_design_record
 from asmh.sched.release_gates import ReleaseGates
@@ -73,11 +73,8 @@ class ReleasePath:
         if isinstance(target, Mapping):
             if cp.verification_service is None:
                 raise PreconditionFailed("under the deployer's own user nobody but the verification service sees staging, and this plane has none")
-            target = DeployDoor(project_id, target, file=build.file, provenance=lambda digest: self._provenance(digest))
+            target = DeployDoor(project_id, target, file=build.file, provenance=lambda digest: self._provenance(digest), order=lambda e, r: self._order(e, r))
         self.cp, self.project_id, self.target, self.runtime = cp, project_id, target, runtime
-        by_deployer = isinstance(target, DeployDoor)
-        self.lay_down = target.lay_down if by_deployer else lambda file: lay_down(target, file)
-        self.take_away = target.take_away if by_deployer else lambda: take_away(target)
         self.why: str | None = None
         self._failed: dict[str, tuple[tuple[str, ...], int]] = {}               # {release: (its failed gates before staging, for how many turns)}
         if cp.verification_service is not None:                 # then the controller is that service, and no session of this process is its own
@@ -98,16 +95,17 @@ class ReleasePath:
         pv.deployed = deployed_to_staging(cp.engine)
         self.datasets = DatasetBook(cp.engine, human_roles=cp.directory.human_roles, clock=cp.clock.iso)
         self.controller = StagingController(target, producer=producer, policy_bundle=ports["publisher"].bundle_in_force(), records=records,
-                                            clock=cp.clock.iso, rule=rule)
+                                            clock=cp.clock.iso, rule=rule, admitted=self._data_admitted,
+                                            keeps_nothing=lambda m: keeps_nothing(project_id, m, build.file(m["artifacts"][0]["digest"]), self._approved_design))
         by_service = cp.verification_service is not None        # it sees staging itself where the owner gave it the way (CR-0137, proposed)
         controller = self.controller.run if not by_service else ServiceStaging(
-            lambda **what: cp.phase2.gates.gate_signer(project_id)(**what), envelope=lambda ref: json.loads(envelope(ref))).run
+            lambda **what: cp.phase2.gates.gate_signer(project_id)(**what), envelope=lambda ref: json.loads(envelope(ref)), admission=self._statement).run
         self.judge = ReleaseJudge(producer=producer, owner=owner, records=records, policy=trust, dependency_policy=licences[0], profile=licences[1],
                                   environment=ports["environment"].current_digest, policy_bundle=ports["publisher"].bundle_in_force(), clock=clock) if cp.verification_service is None else ServiceJudge(
             lambda **what: cp.phase2.gates.gate_signer(project_id)(**what), profile=licences[1], clock=clock)
         judged = ReleaseGateEvidence(cp.engine, judge=self.judge, envelope=lambda ref: json.loads(envelope(ref)), file=build.file, evidence=self._evidence,
                                      admitted=self._admitted, current=gates.current)
-        self.adapters = release_adapters(cp.engine, target, self.verifier, self.watch, before_staging=self.lay_down if by_service else None)
+        self.adapters = release_adapters(cp.engine, target, self.verifier, self.watch)
         self.pipeline = ReleasePipeline(
             cp.engine, build=build, runtime_manifest=lambda c: runtime(c.project_id), verifier=self.verifier, watch=self.watch,
             staging=StagingChecks(cp.engine, controller=controller, file=build.file, evidence=self._evidence, serving=serving_release,
@@ -214,8 +212,6 @@ class ReleasePath:
                     out.append({"action": "DRILLS", "release": rid, "reason": e.detail})
             self._tell_gates(rid, state)
             out.append({"action": "RELEASE", "release": rid, "state": state, "waiting": self.pipeline.waiting(rid)})
-        if self.cp.verification_service is not None and self._nobody_on_staging():
-            self.take_away()                                    # the copy of production's data that lay beside staging for the checks
         for key in self.cp.waits.escalated(self.project_id, GATE_WAIT):
             if not self._failed.get(key.removeprefix(GATE_WAIT)):               # it passed, or the release ended
                 self.cp.waits.settle(self.project_id, key)
@@ -234,6 +230,24 @@ class ReleasePath:
                     if a["digest"] == digest:
                         return json.loads(self.envelope(a["provenance_ref"]))
         raise ValidationError(f"no release of the project has the file {digest}")
+
+    def _order(self, environment: str, revision: Any) -> dict[str, Any]:
+        """What the deployer asks for beside the file: the release intent that is executed now and the verification service's evidence (CR-0137)."""
+        with self.cp.store.read() as u:
+            view = ReadView(u)
+            intent = view.projection("intent", revision.key)
+            if intent is None:
+                raise PolicyDenied(f"no release intent {revision.key} orders this deployment")
+            return order_of(thaw(intent.data), intent.state, thaw(self.gates._manifest(view, revision.release_id)), environment, self.store)
+
+    def _statement(self) -> dict[str, Any]:
+        """The owner's signed data statement of the project, when it holds now (CR-0029); refused otherwise."""
+        self.cp.data_admission(self.project_id)
+        with self.cp.store.read() as u:
+            return thaw(ReadView(u).projection("record:data_admission", self.project_id).data)["statement"]
+
+    def _data_admitted(self) -> str:
+        return rehearsal_admitted(self._statement(), self.cp.reviewer_trust, project_id=self.project_id)
 
     def _approved_design(self) -> dict[str, Any] | None:
         """{"digest", "interfaces"} of the design in force, when its exact content is approved (CR-0133: it says whether the product keeps something)."""
@@ -263,9 +277,10 @@ class ReleasePath:
                 return dict(self.cp.phase2.gates.gate_signer(self.project_id)(
                     gate="RELEASE_DRILLS", commit=m["source_commit"], other=m["source_commit"], tree=m["source_tree"], task="", about={
                         "manifest": m, "file": self.file(files[0]), "provenance": json.loads(self.envelope(m["artifacts"][0]["provenance_ref"])),
-                        "declaration": declared["text"]})["outcomes"])
+                        "declaration": declared["text"], "admission": self._statement()})["outcomes"])
             except (PolicyDenied, ValidationError) as e:
                 raise Unsigned(f"the verification service made no drills of this release: {e.detail}"[:900]) from None
+        self._data_admitted()                                   # a drill stores the examples of the project's own journeys
         produce = self.producer.produce
         done = ops.run_drills(self.project_id, release_id, self.copy(), sign=lambda r: self.store.append_evidence(produce(r)),
                               bundle=lambda: self.judge.policy_bundle, version="1")
@@ -326,10 +341,6 @@ class ReleasePath:
             except (Conflict, PreconditionFailed):
                 pass                                            # it changed meanwhile: the next turn looks again
         return fired
-
-    def _nobody_on_staging(self) -> bool:
-        with self.cp.store.read() as u:
-            return all(r.state not in ON_STAGING for r in releases(ReadView(u), self.project_id))
 
     def _tell_gates(self, release_id: str, state: str) -> None:
         """A gate before staging that stays failed is told to the owner by its name with its reasons, once for the same gates. It holds nothing: what is

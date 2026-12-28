@@ -8,15 +8,16 @@ names the commit, so a caller cannot have a check of one thing signed as a check
 * recovery: its processes are killed; it must answer again by itself, with everything it had stored;
 * rollback_rehearsal: in an environment made for it, the serving release runs, the new one takes over as in production (5, 25, 100 percent),
   and the serving one is brought back: it must be healthy, alone, the same file, and the stored data complete;
-* migration, backup_restore, reconciliation (a release that changes stored data): the same run, over a copy of the stored data: the new
-  release starts on it, every old row is still there with its old values, and a backup taken afterwards can be restored and read;
+* migration, backup_restore, reconciliation (a release that changes stored data): the same run, over test data that the serving release stored in that
+  environment (asmh.release.rehearsal_data): the new release starts on it, every old row is still there with its old values, and a backup taken
+  afterwards can be restored and read. Production's stored data is not read: no record of a customer comes here (CR-0137);
 * privacy (the same releases): every column that is in the store after that run is stated to hold personal data or not, and personal data
   has its rules and a deletion test that passed (asmh.release.data_checks).
 
 A release that is said to change no stored data and does change its tables or columns fails its rehearsal.
 
-What a check could not establish is UNVERIFIABLE and what it saw go wrong is FAIL; neither passes. The copy of the stored data stays on this
-machine and is removed with the rehearsal environment."""
+What a check could not establish is UNVERIFIABLE and what it saw go wrong is FAIL; neither passes. The data of a rehearsal ends with its environment, which has
+REHEARSAL_LIMIT_S to live; that nothing of it is left is looked up, and what a killed process left goes before the next one begins."""
 from __future__ import annotations
 
 import json
@@ -27,7 +28,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 from asmh.core.api import AsmhError, ValidationError, bytes_digest, canonical_json, new_id, record_digest, workdirs
-from asmh.release import bundle, data_checks, health, operations, router, stored_data, targets
+from asmh.release import bundle, cleanup, data_checks, health, operations, rehearsal_data, router, stored_data, targets
 from asmh.release.deploy_verifier import DATA_CHECKS, LEVEL5_CHECKS, LEVEL5_SUITE, level5_records
 from asmh.release.health import HEALTHY, UNKNOWN, HealthRule, HealthWatch
 from asmh.release.model import PRODUCTION, STAGING, manifest_record, signer
@@ -37,6 +38,7 @@ SMOKE, RECOVERY, ROLLBACK_REHEARSAL = LEVEL5_CHECKS
 MIGRATION, BACKUP_RESTORE, RECONCILIATION, PRIVACY = DATA_CHECKS
 VERIFIER = "asmh-verification-controller"
 RECOVERY_LIMIT_S = 60
+REHEARSAL_LIMIT_S = 1800
 
 
 class CheckFailed(AsmhError):
@@ -53,7 +55,7 @@ class Checked:
 
 def level5_suites() -> dict[str, str]:
     """{suite id: digest} of the checks as this code runs them, for the versions in force (CurrentVersions.suites)."""
-    code = {Path(m.__file__).name: bytes_digest(Path(m.__file__).read_bytes()) for m in (targets, router, health, operations, stored_data, data_checks)}
+    code = {Path(m.__file__).name: bytes_digest(Path(m.__file__).read_bytes()) for m in (targets, router, health, operations, stored_data, rehearsal_data, cleanup, data_checks)}
     code |= {f: bytes_digest(Path(__file__).with_name(f).read_bytes()) for f in (Path(__file__).name, "staging_access.py", "staging_data.py", "staging_look.py")}
     return {LEVEL5_SUITE + c: record_digest({"check": c, "code": code}) for c in (*LEVEL5_CHECKS, *DATA_CHECKS)}
 
@@ -65,11 +67,13 @@ def staging_environment(target: ContainerTarget) -> str:
 
 class StagingController:
     """`producer`: the controller's own signing session (asmh.thread.api.EvidenceProducer). `policy_bundle`: {"version", "digest"} in force.
-    `records`: the controller's own evidence verifier (asmh.release.statements.BuildRecords), for the evidence of deletion tests."""
+    `records`: the controller's own evidence verifier (asmh.release.statements.BuildRecords), for the evidence of deletion tests.
+    `admitted()`: by which signed data statement test data may be used now, in words; it refuses where there is none. `keeps_nothing(manifest)`: what shows that
+    this product keeps nothing (CR-0133); refused where it is not shown."""
 
     def __init__(self, target: ContainerTarget, *, producer: Any, policy_bundle: Mapping[str, str], clock: Callable[[], str], records: Any = None, version: str = "1",
-                 rule: HealthRule = HealthRule()):
-        self.records = records
+                 rule: HealthRule = HealthRule(), admitted: Callable[[], str] = rehearsal_data.nobody, keeps_nothing: Callable[[Mapping[str, Any]], Mapping[str, Any]] | None = None):
+        self.records, self.admitted, self.keeps_nothing = records, admitted, keeps_nothing
         self.target, self.producer, self.policy_bundle, self.clock, self.version, self.rule = target, producer, dict(policy_bundle), clock, version, rule
 
     def run(self, manifest: Mapping[str, Any], file: bytes, previous: tuple[Mapping[str, Any], bytes] | None = None,
@@ -84,10 +88,14 @@ class StagingController:
 
     def checks(self, manifest: Mapping[str, Any], file: bytes, previous: tuple[Mapping[str, Any], bytes] | None = None,
                stated: Mapping[str, Any] | None = None) -> list[Checked]:
-        out = [self._checked(SMOKE, lambda: self._smoke(manifest)), self._checked(RECOVERY, lambda: self._recovery(manifest))]
-        found: dict[str, Any] = {}
+        return [self._checked(SMOKE, lambda: self._smoke(manifest)), self._checked(RECOVERY, lambda: self._recovery(manifest)),
+                *self._rehearsal_of(manifest, file, previous, stated or {})]
+
+    def _rehearsal_of(self, manifest: Mapping[str, Any], file: bytes, previous: tuple[Mapping[str, Any], bytes] | None, stated: Mapping[str, Any]) -> list[Checked]:
+        """The way back and what is due of the data, all of one run."""
+        out, found = [], dict[str, Any]()
         due = [ROLLBACK_REHEARSAL, *(DATA_CHECKS if manifest["changes_data"] is not False else ())]
-        whole = self._checked(ROLLBACK_REHEARSAL, lambda: self._rehearsal(manifest, file, previous, found, stated or {}))
+        whole = self._checked(ROLLBACK_REHEARSAL, lambda: self._rehearsal(manifest, file, previous, found, stated))
         for c in due:
             seen = found.get(c)
             out.append(whole if c == ROLLBACK_REHEARSAL else seen if isinstance(seen, Checked) else
@@ -128,34 +136,38 @@ class StagingController:
             was, now = (stored_data.store_of(r) for r in (json.loads(_member(previous[1], bundle.RUNTIME)), runtime))
             if was is not None and (now is None or os.path.basename(was) != os.path.basename(now)):                                   # it would start empty beside the customers' data, and every check of the data would pass
                 raise CheckFailed(f"the release before stores its data in {was} and this one in {now or 'no file'}: what is stored would be left behind")
+        said = self.admitted()                                                   # before anything is made
+        cleanup.killed_ones()
         with workdirs.held("release-rehearsal") as d:
             place = ContainerTarget(Path(d) / "target", m["project_id"], file=files.__getitem__, image=self.target.image, passing=True)
             try:
-                return self._rehearsed(place, m, previous[0] if previous else None, runtime, found, stated)
-            finally:
-                place.remove()
+                with cleanup.gone_after(place, REHEARSAL_LIMIT_S):
+                    return self._rehearsed(place, m, previous, runtime, found, stated, said)
+            except cleanup.NotKept:
+                found.clear()
+                raise
 
-    def _rehearsed(self, place: ContainerTarget, m: Mapping[str, Any], old: Mapping[str, Any] | None, runtime: Mapping[str, Any], found: dict[str, Any],
-                   stated: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
+    def _rehearsed(self, place: ContainerTarget, m: Mapping[str, Any], previous: tuple[Mapping[str, Any], bytes] | None, runtime: Mapping[str, Any], found: dict[str, Any],
+                   stated: Mapping[str, Any], admitted: str) -> tuple[str, dict[str, Any]]:
         def rev(of: Mapping[str, Any], key: str, percent: int) -> Revision:
             return Revision(key, of["release_id"], tuple(a["digest"] for a in of["artifacts"]), percent)
-        copy, whence = None, _no_data(runtime)
-        for environment in (PRODUCTION, STAGING):                                # the production-like copy: production's own where it has one
-            copy = copy or self.target.export(environment, runtime)
-            if copy:
-                whence = f"a copy of the stored data of {environment.lower()}"
-                place.load(PRODUCTION, runtime, copy)
-                break
-        if old is not None:
-            place.apply(PRODUCTION, rev(old, "before", 100))
-        start = place.export(PRODUCTION, runtime)
+
+        def filled(of: Mapping[str, Any], how: Mapping[str, Any]) -> int | None:
+            return rehearsal_data.fill(place, PRODUCTION, of["release_id"], how, image=self.target.image)
+        old, start, kept = None if previous is None else previous[0], None, None
+        if previous is not None:
+            place.apply(PRODUCTION, rev(previous[0], "before", 100))
+            before = json.loads(_member(previous[1], bundle.RUNTIME))
+            kept, start = filled(previous[0], before), place.export(PRODUCTION, before)
         for percent in (CANARY_PERCENT, *FULL_STAGES):
             place.apply(PRODUCTION, rev(m, f"new-{percent}", percent))
         self._healthy(place, m["release_id"], PRODUCTION)
-        said = f"the release started on {whence}"
-        found[MIGRATION] = Checked(MIGRATION, "PASS", said, {"previous": old["release_id"] if old else None})
+        whence = f"{kept} records of test data, stored by {previous[0]['release_id']}; {admitted}" if previous is not None and kept else _no_data(runtime)
+        said, was = f"the release started on {whence}", {"previous": old and old["release_id"], "previous_file": old and old["artifacts"][0]["digest"]}
+        found[MIGRATION] = Checked(MIGRATION, "PASS", said, was)
         found[RECONCILIATION] = self._checked(RECONCILIATION, lambda: self._reconciled(start, place.export(PRODUCTION, runtime), runtime))
-        found[BACKUP_RESTORE] = self._checked(BACKUP_RESTORE, lambda: self._restored(place, runtime))
+        if m["changes_data"] is not False:
+            found[BACKUP_RESTORE] = self._checked(BACKUP_RESTORE, lambda: self._restored(place, m, runtime, lambda: kept or filled(m, runtime)))
         found[PRIVACY] = self._checked(PRIVACY, lambda: self._privacy(m, place.export(PRODUCTION, runtime), stated))
         if m["changes_data"] is False:
             self._unchanged(start, place.export(PRODUCTION, runtime))
@@ -164,7 +176,7 @@ class StagingController:
             place.clear(PRODUCTION, "back")
             if place.running(PRODUCTION):
                 raise CheckFailed("something still runs after the first release was taken back")
-            return "there is no release before this one: it was taken back and nothing serves, as before", {"previous": None}
+            return "there is no release before this one: it was taken back and nothing serves, as before", was
         place.apply(PRODUCTION, rev(old, "back", 100))
         took = round(time.monotonic() - t0, 1)
         now = [(r.release_id, list(r.digests), r.percent) for r in place.running(PRODUCTION)]
@@ -173,7 +185,7 @@ class StagingController:
         said, measured = self._healthy(place, old["release_id"], PRODUCTION)
         if start is not None:
             measured["stored"] = self._same(start, place.export(PRODUCTION, runtime), "the rollback")
-        return f"{old['release_id']} served again after {took} s; {said}", {**measured, "seconds": took, "previous": old["release_id"]}
+        return f"{old['release_id']} served again after {took} s; {said}", {**measured, "seconds": took, **was}
 
     def _reconciled(self, before: bytes | None, after: bytes | None, runtime: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
         if before is None:
@@ -196,10 +208,15 @@ class StagingController:
         if was != now and before is not None:
             raise CheckFailed(f"the release is said to change no stored data, and its tables change from {was} to {now}"[:600])
 
-    def _restored(self, place: ContainerTarget, runtime: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
+    def _restored(self, place: ContainerTarget, m: Mapping[str, Any], runtime: Mapping[str, Any], fill: Callable[[], Any]) -> tuple[str, dict[str, Any]]:
+        if stored_data.store_of(runtime) is None:
+            if self.keeps_nothing is None:
+                raise ValidationError("the manifest declares no store, and that alone does not show that the product keeps nothing")
+            return "there is nothing to back up: the approved design says that the product keeps nothing, and the harness looked", dict(self.keeps_nothing(m))
+        fill()
         backup = place.export(PRODUCTION, runtime)
         if backup is None:
-            return f"no backup was looked at, because there was {_no_data(runtime)}", {}
+            raise ValidationError("nothing was stored, so no backup was looked at")
         place.load(STAGING, runtime, backup)                                     # an empty environment beside the rehearsed one
         got = self._same(backup, place.export(STAGING, runtime), "the restore")
         return f"a backup of {len(backup)} bytes was restored and is complete", {"backup": bytes_digest(backup), **got}
@@ -252,19 +269,19 @@ class StagingController:
 class ServiceStaging:
     """Stands at `StagingChecks.controller` where the verification controller is a service of its own (CR-0137, proposed): it sees staging itself, signs what
     it saw and has it stored (asmh/verify/controller_release_data.py, controller_release_staging.py). `publish`: as for ServiceJudge; `envelope(ref)`: the
-    plane's store of signed statements."""
+    plane's store of signed statements; `admission()`: the owner's signed data statement, which the service checks itself."""
 
-    def __init__(self, publish: Callable[..., Mapping[str, Any]], *, envelope: Callable[[str], Mapping[str, Any]]):
-        self.publish, self.envelope = publish, envelope
+    def __init__(self, publish: Callable[..., Mapping[str, Any]], *, envelope: Callable[[str], Mapping[str, Any]], admission: Callable[[], Mapping[str, Any]]):
+        self.publish, self.envelope, self.admission = publish, envelope, admission
 
     def run(self, manifest: Mapping[str, Any], file: bytes, previous: tuple[Mapping[str, Any], bytes] | None = None,
             stated: Mapping[str, Any] | None = None) -> list[dict[str, Any]]:
         """The way back and the data first: OPS-2 rests on them too. Nothing is left for the plane to store."""
         def of(m: Mapping[str, Any], data: bytes) -> dict[str, Any]:
             return {"manifest": m, "file": data, "provenance": self.envelope(m["artifacts"][0]["provenance_ref"])}
-        said = stated or {}
-        for gate, about in (("RELEASE_DATA", {**of(manifest, file), "previous": {} if previous is None else of(*previous), "datasets": list(said.get("datasets") or ()),
-                                              "evidence": list(said.get("evidence") or ())}), ("RELEASE_STAGING", of(manifest, file))):
+        said, under = stated or {}, {"admission": self.admission()}
+        for gate, about in (("RELEASE_DATA", {**of(manifest, file), **under, "previous": {} if previous is None else of(*previous), "datasets": list(said.get("datasets") or ()),
+                                              "evidence": list(said.get("evidence") or ())}), ("RELEASE_STAGING", {**of(manifest, file), **under})):
             self.publish(gate=gate, commit=manifest["source_commit"], other=manifest["source_commit"], tree=manifest["source_tree"], task="", about=about)
         return []
 

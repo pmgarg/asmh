@@ -116,6 +116,11 @@ def compared(before: bytes, after: bytes, *, image: str = RUNNER_IMAGE) -> dict[
     return {**got, "why": why}
 
 
+def rows(store: bytes, *, image: str = RUNNER_IMAGE) -> dict[str, int]:
+    """{table: how many rows it has}."""
+    return {t: x["rows_before"] for t, x in compared(store, store, image=image)["tables"].items()}
+
+
 def columns(store: bytes, *, image: str = RUNNER_IMAGE) -> dict[str, list[str]]:
     """{table: its columns, the generated and hidden ones too}."""
     return _read(image, _COLUMNS, store=store)
@@ -142,4 +147,4 @@ def _run(mounts: list[str], image: str, script: str, *args: str, stdin: bytes = 
         raise Unavailable(f"the container engine did not answer: {type(e).__name__}") from None
 
 
-__all__ = ["DATA", "columns", "compared", "exported", "loaded", "store_of"]
+__all__ = ["DATA", "columns", "compared", "exported", "loaded", "rows", "store_of"]

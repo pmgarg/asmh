@@ -169,7 +169,8 @@ LOCAL = "IPAddressDeny=any\nIPAddressAllow=localhost"
 EXTRA = {"signer": f"{ALONE}\n{LOCAL}", "broker": ALONE,
          # /run/user holds its Docker's socket, so not ProtectHome. What it writes a container's user must read; the state directory above
          # it is closed. TMPDIR: its Docker must see the same files, and PrivateTmp is this unit's alone
-         "controller": f"UMask=0022\nInaccessiblePaths=-/home -/root\nEnvironment=TMPDIR={{state}}/tmp\n{LOCAL}\n{{devices}}"}
+         # 127.0.0.1 and not all of 127.0.0.0/8: the doors of staging and production have 127.0.0.2 (asmh/release/targets.py ADDRESS, CR-0137)
+         "controller": f"UMask=0022\nInaccessiblePaths=-/home -/root\nEnvironment=TMPDIR={{state}}/tmp\nIPAddressDeny=any\nIPAddressAllow=127.0.0.1 ::1\n{{devices}}"}
 DEVICES = {False: "PrivateDevices=yes",
            True: "DevicePolicy=closed\nDeviceAllow=/dev/kvm rw\nSupplementaryGroups=kvm\n"
                  "Environment=ASMH_PRODUCT_VM_ROOTFS={state}/vm/product-vm-rootfs.ext4\n"

@@ -22,6 +22,7 @@ from asmh.verify.controller_gates import GATES
 from asmh.verify.controller_orders import REVOCATION
 from tests.dev import release_world as W
 from tests.dev import zone_services as Z
+from tests.dev.release_files import data_statement
 from tests.dev.test_controller_release_data import RUNTIME, built, staged  # noqa: F401 (fixtures)
 from tests.dev.test_controller_release_gates import zone  # noqa: F401 (fixture)
 from tests.dev.test_controller_service import PRJ
@@ -44,7 +45,7 @@ def seen(staged):  # noqa: F811
 
     def look(name="good", **over):
         m, f, p = staged.built.made[name]
-        return ask("RELEASE_STAGING", name, {"manifest": m, "file": f, "provenance": p, **over})
+        return ask("RELEASE_STAGING", name, {"admission": data_statement(PRJ), "manifest": m, "file": f, "provenance": p, **over})
 
     def session(name="good", verdict="PASS", **over):
         m = staged.built.made[name][0]
@@ -90,7 +91,7 @@ def test_the_service_sees_and_signs_an_honest_release_on_staging(seen):
         assert r["test_suite"]["digest"] == gate_suites()["asmh-release-gates/" + i]
     signed = {e["evidence"] for e in s.zone.controller.entries(PRJ) if e["kind"] == "EVIDENCE"}
     assert {r["id"] for r in seen.records.values()} <= signed
-    assert s.sales("PRODUCTION", "rel_first") == 3 and [r.release_id for r in s.target.running("STAGING")] == ["rel_good"]
+    assert s.sales() == 3 and [r.release_id for r in s.target.running("STAGING")] == ["rel_good"]
 
 
 @W.needs_build
