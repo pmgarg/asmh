@@ -148,6 +148,23 @@ def test_the_operators_rule_is_checked_again_and_its_open_questions_need_the_own
 
 
 # ------------------------------------------------------------------------------------------------------ DEC28-01: the scope
+def test_the_operator_accepts_only_the_tiers_that_the_signed_protocol_gives_it(zone):  # noqa: F811
+    """Phase 2: the tests of the design compiler's tier 1 obligations are a person's under the packaged protocol, whatever the control plane says."""
+    SA.show(zone.service, SA.requirement(TVS.REQ, critical=True), obligations={"TO-ADD": [TVS.C1]}, cli={"TO-CLI": [TVS.C2]})
+    store = zone.service.store()
+    of = {oid: store.admit(CONTROLLER, {**TVS.ptest(crit, body, oid), "project_id": PRJ}, body, authored_by={"saw_candidate": False}) for oid, crit, body in (
+        ("TO-ADD", TVS.C1, TVS.PROT1), ("TO-CLI", TVS.C2, TVS.PROT2))}
+    for h in of.values():
+        checked(zone, h)
+    store.record_review(CONTROLLER, of["TO-ADD"], approval(store, of["TO-ADD"], EVAL_OPERATOR))
+    h = of["TO-CLI"]
+    with pytest.raises(PolicyDenied, match="of a tier 1 obligation, is a person's, who signs"):
+        store.record_review(CONTROLLER, h, approval(store, h, EVAL_OPERATOR))
+    assert not store.review_facts(CONTROLLER, h, purpose="t")["reviewed"]
+    store.record_review(CONTROLLER, h, approval(store, h, OLIVIA), signed=signature(store, h))
+    assert store.review_facts(CONTROLLER, h, purpose="t")["reviewed"]
+
+
 def test_without_a_signed_scope_the_operator_decides_nothing_and_nothing_is_signed(zone):  # noqa: F811
     store = reopened(zone)
     assert zone.cz.session.answer["reservation"] is None
