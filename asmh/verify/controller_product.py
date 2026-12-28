@@ -2,15 +2,17 @@
 builds, installs, starts and exercises the product in sandboxes of its own, and signs a CLI-only criterion only for what its own runs showed.
 
 * :func:`run` (job "product"): one sandboxed run of a candidate under a runtime manifest. Where the deployment names a QA signer register, only a
-  manifest that an ACTIVE key of that register signed for this project is run. A check that a person judges is asked of the control plane.
+  manifest that an ACTIVE key of that register signed for this project is run. A check that a person judges is asked of the control plane; a
+  PASS counts only with that person's signature over this candidate and checklist (asmh/verify/controller_reviews.py).
   The control plane may hold an outline of the manifest only (asmh/verify/acceptance_suite.py); what shows a withheld request or answer is
   then in the service's sealed log and goes out by digest.
 * :func:`publish_journey`: the signed record of one criterion. Everything it states about a run is read from the service's ledger: the newest run
-  of the candidate's own tree and of the merge tree, both PASS in the environment named, with every mandatory journey of the criterion passed.
+  of the candidate's own tree and of the merge tree, both PASS in the environment named, with every mandatory journey of the criterion passed;
+  only in a session whose execution scope an owner signed, under the policy bundle of that scope.
 * :func:`environment` and :func:`commit`: what the sandboxes are now, and what a commit holds.
 
-What the control plane says and the service cannot check: which criterion an obligation of the design covers, the person's verdict on a judged
-check, the version of a requirement that no protected test names. All of it is in the ledger or in the record."""
+What the control plane says and the service cannot check: which criterion an obligation of the design covers and
+the version of a requirement that no protected test names. All of it is in the ledger or in the record."""
 from __future__ import annotations
 
 import json
@@ -22,6 +24,7 @@ from asmh.thread.api import EvidenceProducer
 from asmh.verify import wire
 from asmh.verify.acceptance_suite import without_answers, withheld_ids
 from asmh.verify.controller_acceptance import full
+from asmh.verify.controller_reviews import person_verdict, scope_problems
 from asmh.verify.manifest import digest as record_of, runs_cli_then_file
 from asmh.verify.product_loop import docker_image_id, product_environment
 from asmh.verify.product_runtime import BROWSER_IMAGE
@@ -87,7 +90,8 @@ def run(session: Any, job: Any, *, repository: str, commit: str, record: Mapping
     env = digest(environment(session, browser=browser))
     with workdirs.held("product", session._sub("product")) as d:
         candidate = freeze(session.repository(repository), commit, d / "tree")
-        judge = (lambda check, observations: job.ask("judged", check=check, observations=observations)) if judged else None
+        judge = (lambda check, observations: person_verdict(session, check, candidate, job.ask(
+            "judged", check=check, observations=observations))) if judged else None
         got = run_product(candidate, record["manifest"], packaged, replay, engine=session.service.product_engine, judge=judge,
                           browser_image=BROWSER_IMAGE if browser else None)
     if job.stop.is_set():
@@ -119,7 +123,8 @@ def publish_journey(session: Any, *, record: Mapping, signed: Mapping | None, re
     use, key = signed_use(session, {**record, "manifest": manifest}, signed), f"{obligation_id}#{crit}"
     journeys = sorted(str(j.get("id")) for j in manifest.get("journeys") or [] if j.get("mandatory", True) and crit in (j.get("criteria") or ())
                       and runs_cli_then_file(j, manifest))
-    problems = [] if journeys else [f"no mandatory journey of the manifest runs a command and then checks its file for {crit}"]
+    problems = scope_problems(session, policy_bundle)
+    problems += [] if journeys else [f"no mandatory journey of the manifest runs a command and then checks its file for {crit}"]
     if dict(suite) != {"suite_id": PRODUCT_SUITE_ID, "digest": record_of(record)}:
         problems.append("the named suite is not this manifest")
     if facts["digest"] != candidate_digest:

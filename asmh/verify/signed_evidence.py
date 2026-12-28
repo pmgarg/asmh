@@ -60,11 +60,13 @@ class EvidencePublisher:
         return {"version": b["version"], "digest": b["digest"]}
 
     def records(self, run: Any, *, requirement_versions: Mapping[str, int], suite: Mapping[str, str],
-                attempt_id: str | None = None) -> list[dict]:
+                attempt_id: str | None = None, executed: Mapping[str, str] | None = None) -> list[dict]:
         """The K5 records for a run (unsigned); `suite` = {"suite_id", "digest"} of the protected suite in force.
         `attempt_id`: the verification attempt this run is (CP18-07): each record's id is then
         attempts.evidence_id_for(attempt_id, obligation). The verification controller always passes it; a record
-        published without one is bound to no attempt and no reader qualifies it."""
+        published without one is bound to no attempt and no reader qualifies it.
+        `executed` (DEC28-02): per obligation what the verification controller's service says about the exact tests behind it; it stands
+        first in the signed details, so that no record can be read as more of the suite than ran."""
         per: dict[str, list] = {}
         for r in run.results:
             if r.obligation_id and r.level == 2:
@@ -90,8 +92,9 @@ class EvidencePublisher:
                 profiles = {r.profile or "static" for r in mine}
                 profile = "candidate_in_process" if "candidate_in_process" in profiles else \
                     "candidate_blackbox" if "candidate_blackbox" in profiles else "static"
-                details = "; ".join(f"{r.check}: {r.outcome}{' ' + r.failure_class if r.failure_class else ''} {r.detail}"
-                                    for r in mine)[:2000]
+                details = "; ".join(([executed[ob]] if executed is not None else []) + [
+                                    f"{r.check}: {r.outcome}{' ' + r.failure_class if r.failure_class else ''} {r.detail}"
+                                    for r in mine])[:2000]
                 eid = evidence_id_for(attempt_id, key) if attempt_id is not None else new_id("evd")
                 # CR-0022: the disk observation, bound to this evidence id (attempt) and the candidate; the obligation's
                 # own record holds that of all its tests, as its observation does
@@ -131,10 +134,10 @@ class EvidencePublisher:
             run, requirement_versions=requirement_versions, suite=suite, attempt_id=attempt_id)}
 
     def signed(self, run: Any, *, requirement_versions: Mapping[str, int], suite: Mapping[str, str],
-               attempt_id: str | None = None) -> Iterable[tuple[str, dict]]:
+               attempt_id: str | None = None, executed: Mapping[str, str] | None = None) -> Iterable[tuple[str, dict]]:
         """(key, signed envelope) of every record of the run, as ``publish`` stores them."""
         seen: set[str] = set()
-        for rec in self.records(run, requirement_versions=requirement_versions, suite=suite, attempt_id=attempt_id):
+        for rec in self.records(run, requirement_versions=requirement_versions, suite=suite, attempt_id=attempt_id, executed=executed):
             ob = rec["obligation_id"]      # signed with the record (K5 obligation_id; CP17-02 ties attempts to it)
             crit = rec["subject"]["requirement"]["criterion_id"]
             yield (ob if ob not in seen else f"{ob}#{crit}"), self.producer.produce(rec)

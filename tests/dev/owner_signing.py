@@ -34,3 +34,12 @@ def signed_operation(predicate: dict, *, key: tuple | None = None, **body_overri
     body = {"format": "asmh-owner-operation/1", "decided_by": cred.identity, **predicate,
             "signer": {"identity": cred.identity, "role": cred.role, "key_id": cred.key_id}, **body_override}
     return {"body": body, "signature": cred.sign(body)}
+
+
+def signed_source_review(project: str, record_id: str, record: Any, approval: str, items: dict, *, key: tuple | None = None) -> dict:
+    """A person's review of a judged check's source as tools/reviewer_cli.py signs it, with the packet it answers."""
+    from asmh.evals.source_review import confirmation_phrase, decision_body, make_packet, sign_decision
+    entry, cred, _path = key or owner_key()
+    packet = make_packet(project, record_id, record, approval, "0" * 64)
+    body = decision_body(packet, items, identity=cred.identity, role=entry["role"], key_id=cred.key_id)
+    return {"packet": packet, "decision": sign_decision(body, cred, lambda _shown: confirmation_phrase(body))}

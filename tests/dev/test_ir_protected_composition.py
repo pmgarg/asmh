@@ -72,10 +72,10 @@ def _signed(rep: dict) -> tuple:
     return tuple(rep["signatures"][k] for k in ("by_signer", "in_own_sessions", "not_by_this_trial", "not_by_this_service"))
 
 
-def _both(project=PRJ, **kw):
+def _both(project=PRJ, policy=Z.BUNDLE["digest"], **kw):
     zone = PC.SignerZone(project=project, operations=OPS, **kw)
     try:
-        return zone, PC.ControllerZone(project=project, signer=zone, **kw)
+        return zone, PC.ControllerZone(project=project, signer=zone, **Z.under_protocol(policy=policy), **kw)
     except BaseException:
         zone.close()
         raise
@@ -127,10 +127,10 @@ def made(services, monkeypatch):
         (session,) = [s for s in services.controller._live.values() if getattr(s, "project", None) == PRJ]
         number = new_id("art")
         session._runs[number] = {"run": SimpleNamespace(candidate=SimpleNamespace(commit="c" * 40), results=()), "suite": session.store.suite_digest(),
-                                 "published": False}
+                                 "published": False, "executed": {}, "omitted": [], "versions": {}}
         ((_, envelope),) = controller.service.ask("publish", number=number, requirement_versions={}, attempt_id=new_id("art"),
                                                   suite={"suite_id": "asmh-protected", "digest": session.store.suite_digest()},
-                                                  policy_bundle={"version": "1", "digest": "sha256:" + "1" * 64}, created_at="2026-12-27T00:00:00.000Z")
+                                                  policy_bundle=Z.BUNDLE, created_at="2026-12-27T00:00:00.000Z")
         return envelope
     return make
 
@@ -580,7 +580,7 @@ def test_a_whole_trial_is_verified_and_signed_by_the_service(tmp_path, services,
     """Every signature of a finished trial (verification, whole product, integration) is one of the verification controller's service."""
     from asmh.core.api import InMemoryStateStore
     from tests.dev import test_integration_flow as F
-    zone, controller = _both()
+    zone, controller = _both(policy=base_registry.active()[0].ref()["digest"])
     evidence = F.Evidence(controller.producer, zone.verifier, tmp_path)
     try:
         p, rec, _op, _ = F.trial(InMemoryStateStore(), evidence=evidence, rounds=60, work=tmp_path / "w", merges=True,

@@ -228,12 +228,16 @@ def signature_problem(count: Mapping[str, Any]) -> str | None:
 
 class ControllerZone(_Zone):
     """One trial's session with the verification controller's service: `service` stands at the seams of the plane, `producer` where a signer
-    of evidence is expected. `signer`: the trial's :class:`SignerZone`, whose lifecycle certificate signs the proofs of deletion."""
+    of evidence is expected. `signer`: the trial's :class:`SignerZone`, whose lifecycle certificate signs the proofs of deletion.
+    `reservation`, `protocol_review`: the owner's signed protocol that this trial runs under; the service verifies it itself, and without it
+    the evaluation operator decides nothing there and no evidence is signed."""
 
-    def __init__(self, *, project: str, signer: SignerZone, harness_version: str = HARNESS_VERSION, sessions: Path | None = None):
+    def __init__(self, *, project: str, signer: SignerZone, reservation: str | None = None, protocol_review: Mapping[str, Any] | None = None,
+                 harness_version: str = HARNESS_VERSION, sessions: Path | None = None):
         from asmh.security.api import CallClient
         from asmh.verify.api import VerificationService
         self.project, self.zone, self.harness_version = project, signer, harness_version
+        self.protocol = None if protocol_review is None else {"reservation": reservation, "review": dict(protocol_review)}
         super().__init__("controller", sessions)
         if sessions is not None:                                          # V-TBB-04: what cannot be accepted at the end is refused before it costs
             try:
@@ -259,7 +263,7 @@ class ControllerZone(_Zone):
 
     def _open(self) -> Any:
         from asmh.security import zones
-        return zones.ServiceSession("controller", {"project": self.project, "harness_version": self.harness_version},
+        return zones.ServiceSession("controller", {"project": self.project, "harness_version": self.harness_version, "protocol": self.protocol},
                                     doc=zones.deployment(zones.DEPLOYMENT), checkout=ROOT)
 
     def report(self) -> dict:

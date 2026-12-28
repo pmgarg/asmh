@@ -115,7 +115,9 @@ class HumanJudgedReview:
 
     # ------------------------------------------------------------------ the human's decision
     def decide(self, project_id: str, record_id: str, principal: Mapping, items: Mapping[str, str], *,
-               notes: str = "") -> dict:
+               notes: str = "", signed: Mapping[str, Any] | None = None) -> dict:
+        """`signed`: the person's signed decision and the packet it answers (asmh.evals.source_review). It is kept with the verdict, for the
+        verification controller's service, which takes a PASS on the person's own signature only (DEC28-01)."""
         p = self._record(record_id, project_id)
         if p is None:
             raise ValidationError(f"no judged review {record_id} in project {project_id}")
@@ -150,7 +152,8 @@ class HumanJudgedReview:
         if d.get("status") != "DECIDED":
             n = len(d.get("superseded") or ())                # C1-10: one decision per round of the record
             self.engine.put_record(RECORD, record_id, {**d, "status": "DECIDED", "items": got, "decided_by": who,
-                                                       "approval": apr, "notes": str(notes)[:2000]},
+                                                       "approval": apr, "notes": str(notes)[:2000],
+                                                       **({"signed": thaw(dict(signed))} if signed else {})},
                                    project_id=project_id, actor=dict(CONTROLLER),
                                    idempotency_key=f"judged-review-decide:{record_id}" + (f":{n}" if n else ""),
                                    expected_version=p.version)
@@ -189,7 +192,7 @@ class HumanJudgedReview:
         entry = {"approval": apr or None, "approval_state": state, "items": d.get("items"),
                  "decided_by": d.get("decided_by"), "notes": d.get("notes", ""),
                  "reason": f"the verdict was recorded but never decided: {why}; superseded, asked again (C1-10)"}
-        body = {k: v for k, v in d.items() if k not in ("status", "items", "decided_by", "approval", "notes",
+        body = {k: v for k, v in d.items() if k not in ("status", "items", "decided_by", "approval", "notes", "signed",
                                                         "superseded", "project_id")}
         body.update(status="OPEN", superseded=[*(d.get("superseded") or ()), entry])
         try:
@@ -242,7 +245,7 @@ class HumanJudgedReview:
                 or ad.get("binds_digest") != binds_digest(review_binds(d["snapshot_digest"], d["checklist_digest"])):
             return None
         return {"qualified": True, "items": dict(d["items"]), "judge": {"kind": "human", "id": who["id"]},
-                "review": rid, "approval": a.entity_id}
+                "review": rid, "approval": a.entity_id, **({"signed": d["signed"]} if d.get("signed") else {})}
 
     def _check_human(self, principal: Mapping) -> None:
         if not isinstance(principal, Mapping) or principal.get("kind") != "human" or not principal.get("id") \
