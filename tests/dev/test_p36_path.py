@@ -202,6 +202,8 @@ def test_the_path_from_an_issue_to_a_release_that_goes_back_by_itself(phase4_reg
         rows = walk(w)
     finally:
         w.close()
+        if (target := getattr(w, "target", None)) is not None:
+            target.remove()                              # what the releases of this run left on the computer
     said = {"working": sum(r["works"] for r in rows), "of": len(rows), "steps": rows, "stand_ins": STAND_INS}
     if at := os.environ.get("ASMH_PATH_COUNT"):
         Path(at).write_text(json.dumps(said, indent=1, default=str))
