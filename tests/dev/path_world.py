@@ -158,6 +158,12 @@ def build(p: Any, t: Any) -> list:
 SCRIPT = {**IF.TRIAL_SCRIPT, "DISCOVERY": discovery, "ELICITATION": elicitation, "DESIGN": design, "PLANNING": TPC._planning, "IMPLEMENTATION": build}
 
 
+def bound(manifest: dict[str, Any]) -> dict[str, Any]:
+    """The phase 2 trial's runtime manifest, which also says at which address its operation is: the attack and the drills ask for it."""
+    manifest["interfaces"]["api"] = [{"name": "add", "kind": "calculate", "http": {"method": "GET", "path": "/add?a=2&b=3"}}]
+    return manifest
+
+
 class PathWorld:
     def __init__(self, at: Path, *, policy_registry: Any):
         self.at, self.pid, self.clock, self.policy_registry = at, new_id("prj"), WallClock(), policy_registry
@@ -184,13 +190,14 @@ class PathWorld:
         Agents.building = []
         more = {"script": SCRIPT, "rounds": 400, "conductor_opts": TPC.WAIT, "plane_kw": {"enabled_phase": 6},
                 "extra_workers": lambda p: {"phase2": p.plane.workers()["phase2"]}, **more}      # as every plane runs it: the rules measured on a merge tree
-        plain, IF.ScriptedAgents = IF.ScriptedAgents, Agents
+        plain, IF.ScriptedAgents = (IF.ScriptedAgents, IF.trial_manifest), Agents
+        IF.trial_manifest = lambda criteria: bound(plain[1](criteria))
         try:
             self.p, self.record, self.operator, self.agents = IF.trial(
                 InMemoryStateStore(), evidence=self.evidence, work=self.at / "work", merges=True, policy_registry=self.policy_registry,
                 project_id=self.pid, clock=self.clock, **more)
         finally:
-            IF.ScriptedAgents = plain
+            IF.ScriptedAgents, IF.trial_manifest = plain
         return self.record
 
     # ------------------------------------------------------------------------------------------------ the release path
@@ -258,7 +265,7 @@ class PathWorld:
             kind, subject = a["kind"], a.get("subject") or {}
             if kind == "REVIEW" and subject.get("type") == "judged_review":
                 IF.TrialSourceReviewer(self.p, self.operator).decide(a)
-            elif kind in ("STAGING_DEPLOY", "RELEASE"):
+            elif kind in ("STAGING_DEPLOY", "RELEASE") or (kind == "ESCALATION" and "operating targets of the product" in str(a.get("scope"))):
                 self.p.cp.approvals.grant(a["id"], dict(OWNER), a["binds_digest"])
             else:
                 continue
