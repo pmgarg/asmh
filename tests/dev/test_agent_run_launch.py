@@ -5,6 +5,7 @@ evaluator's hidden-variant store). Here: the flags equal what a real start passe
 flag mounts a host path outside the run's own directories."""
 from __future__ import annotations
 
+import ast
 from pathlib import Path
 
 import pytest
@@ -12,7 +13,8 @@ import pytest
 from asmh.adapters.api import AGENT_RUN_KINDS, agent_run_launch
 from asmh.adapters.container.adapter import ContainerAdapter
 from asmh.adapters.container.stores import STORE_MOUNT, expected_workspace
-from asmh.adapters.pi.adapter import PiAdapter
+from asmh.adapters.pi import adapter as pi_adapter
+from asmh.adapters.pi.adapter import SRC, PiAdapter
 from asmh.adapters.workspaces import KIND_ROLE, run_profile
 from asmh.core.api import PolicyDenied
 
@@ -84,3 +86,31 @@ def test_unknown_kinds_and_a_missing_assurance_type_are_refused(tmp_path):
     for kind, at in (("RELEASE", None), ("VERIFICATION_JOB", None), ("DESIGN", "TEST_AUTHORING")):
         with pytest.raises(PolicyDenied):
             agent_run_launch(kind, adapter=a, assurance_type=at)
+
+
+def _imported(rel):
+    for n in ast.walk(ast.parse((SRC / rel).read_text())):
+        if isinstance(n, ast.ImportFrom) and not n.level and (n.module or "").startswith(("asmh.adapters", "asmh.context")):
+            yield from ((n.module, a.name, a.asname or a.name) for a in n.names)
+
+
+def _file_of(module, name):
+    """An `api` module only hands names on, so a name is followed to the module it comes from."""
+    base = module.removeprefix("asmh.").replace(".", "/")
+    rel = next(r for r in (f"{base}/{name}.py", f"{base}.py", f"{base}/__init__.py") if (SRC / r).is_file())
+    return next(_file_of(m, n) for m, n, known_as in _imported(rel) if known_as == name) if rel.endswith("/api.py") else rel
+
+
+def test_the_qualified_code_is_all_that_the_runtime_imports(monkeypatch):
+    """FR-RT-03: a runtime's qualification is bound to the digest of its code. The proposal tool was not in it: a change there left an older
+    qualification in force. Every file of the adapters and the context that the program in the sandbox imports is in it."""
+    seen, todo = set(), ["adapters/pi/runtime.py"]
+    while todo:
+        rel = todo.pop()
+        if rel not in seen:
+            seen.add(rel)
+            todo += [_file_of(m, n) for m, n, _ in _imported(rel)]
+    assert "adapters/proposal_tool.py" in seen and "context/loop.py" in seen and seen <= set(pi_adapter.CODE_FILES), seen - set(pi_adapter.CODE_FILES)
+    before, read = pi_adapter.code_digest(), Path.read_bytes
+    monkeypatch.setattr(Path, "read_bytes", lambda self: read(self) + (b"#" if self.name == "proposal_tool.py" else b""))
+    assert pi_adapter.code_digest() != before

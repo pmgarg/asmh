@@ -47,7 +47,7 @@ IMAGE = "asmh-pi-runtime:dev"
 PI_VERSION = "0.73.1"
 SRC = Path(__file__).resolve().parents[2]                     # the asmh package directory
 CODE_FILES = ("adapters/pi/runtime.py", "adapters/pi/channel.py", "adapters/pi/asmh_extension.ts",
-              "adapters/pi/adapter.py", "adapters/tools.py", "adapters/shim.py", "adapters/sdk.py",
+              "adapters/pi/adapter.py", "adapters/tools.py", "adapters/proposal_tool.py", "adapters/shim.py", "adapters/sdk.py",
               "adapters/middleware.py", "adapters/contracts/middleware-baseline.yaml", "context/loop.py",
               "context/bundle.py", "adapters/container/stores.py", "adapters/source_tool.py",
               "adapters/proposal_tool.py", "adapters/pi/model_channel.py", "context/run_context.py", "context/strategy.py",
