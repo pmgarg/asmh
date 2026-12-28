@@ -3,6 +3,7 @@ release that changes stored data), on real containers."""
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -126,3 +127,13 @@ def test_a_release_that_stores_in_another_file_leaves_the_customers_data_behind_
     assert outcomes(got) == {"smoke": "PASS", "recovery": "PASS", "rollback_rehearsal": "FAIL", **dict.fromkeys(DATA_CHECKS, "UNVERIFIABLE")}
     assert "left behind" in said(got, "rollback_rehearsal")["said"]
     assert outcomes(controller.run(*release("3"), previous=first, stated=stated()))["rollback_rehearsal"] == "FAIL"          # it stores nothing any more
+
+
+def test_a_manifest_without_a_store_is_never_said_to_be_a_product_that_keeps_nothing():
+    """AT-FR-RL-07 (CR-0133): these checks see the manifest alone; what the product really keeps is the restore drill's question."""
+    checks, place = object.__new__(StagingController), SimpleNamespace(export=lambda *_: None)
+    said = [checks._restored(place, {})[0], checks._reconciled(None, None, {})[0]]
+    assert all("the manifest declares" in x and "decided by the restore drill" in x and "stores nothing" not in x for x in said)
+    store = {"environment": {"store": {"kind": "sqlite", "path": "/tmp/product/data/shop.db"}}}
+    said = [checks._restored(place, store)[0], checks._reconciled(None, None, store)[0]]
+    assert all("nothing in /tmp/product/data/shop.db yet" in x for x in said)

@@ -278,6 +278,8 @@ class Resilience:
             if isinstance(m, Mapping) and m.get("stored") == NOTHING and release is not None:
                 if sorted(last["subject"]["artifact_digests"]) != list(release):
                     return f"the last one ({last['id']}) is of a release that stored nothing, and says nothing about the data of this one"
+                if not isinstance(m.get("design"), str):
+                    return f"the last one ({last['id']}) names no approved design that says the product stores nothing"
                 limits = {k: v for k, v in limits.items() if k == "rto_s" and obligation == RECOVERY}
             over = [f"{k} {m[k]} is over the declared {v}" for k, v in limits.items() if not _number(m[k], 0, v)]
         except (ValueError, TypeError, KeyError):

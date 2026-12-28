@@ -177,10 +177,13 @@ def interface_state(i) -> str:
     return "UNDECIDED"
 
 
+KEEPS_NOTHING = ("READ", "NEUTRAL", "PURE")
+
+
 def design_state(interfaces) -> str | None:
     if interfaces is None:
         return None
-    return "STATELESS" if all(interface_state(i) in ("READ", "NEUTRAL", "PURE") for i in interfaces) else "STATEFUL"
+    return "STATELESS" if all(interface_state(i) in KEEPS_NOTHING for i in interfaces) else "STATEFUL"
 
 
 def cli_commands(manifest) -> dict:

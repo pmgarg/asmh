@@ -52,14 +52,14 @@ TARGETS = {"interval_days": 90, "rto_s": 60, "rpo_s": 60}
 def copies(tmp_path, monkeypatch):
     made = []
 
-    def make(*, failing=503, keep=False, asks=False, services=None, journal="DELETE", source=SERVER, **runtime):
+    def make(*, design=None, failing=503, keep=False, asks=False, services=None, journal="DELETE", source=SERVER, **runtime):
         text = source.replace("{failing}", str(failing)).replace("{keep}", str(keep)).replace("{asks}", str(asks)).replace(
             "{journal}", journal).replace("{kind}", "HTTPServer" if keep else "ThreadingHTTPServer")
         monkeypatch.setattr(W, "SERVER", text)
         monkeypatch.setattr(W, "MANIFEST", {**RUNTIME, **runtime})
         digest, data = F.release_file(tmp_path / f"f{len(made)}", "1")
         c = DC.DrillCopy(W.PROJECT, manifest=lambda rid: {"project_id": W.PROJECT, "artifacts": [{"digest": digest}]}, file={digest: data}.__getitem__,
-                         services=services)
+                         services=services, design=lambda: design)
         made.append(c)
         return c
     yield make
@@ -167,29 +167,92 @@ http.server.ThreadingHTTPServer(("0.0.0.0", 8080), H).serve_forever()
 NO_STORE = {"environment": {}, "journeys": [], "interfaces": {"api": [{"name": "rates", "kind": "list", "http": {"method": "GET", "path": "/rates"}}]}}
 
 
+
+
+def designed(*ops, **changed):
+    """What the approved design says: these operations, and the two commands that build and install the product."""
+    return {"digest": "sha256:" + "d" * 64, "interfaces": [
+        *({"id": f"IF-{n}", "kind": "API_OPERATION", "signature": {"operation": op}, "semantics": {"state_effects": [], **changed}} for n, op in enumerate(ops)),
+        {"id": "IF-BUILD", "kind": "CLI_COMMAND", "signature": {"command": "build.sh"}, "semantics": {"state_effects": []}}]}
+
+
+RATES = designed("GET /rates", "GET /health")
+
+
 @W.needs_grader
-def test_a_product_that_stores_nothing_loses_only_its_place(copies, monkeypatch):
-    """AT-FR-OP-06 for a product without data (CR-0133): that it stores nothing is seen, and its place comes back."""
-    c = copies(source=STATELESS.replace("{keeps}", "pass"), **NO_STORE)
+def test_a_product_that_stores_nothing_loses_only_its_place(copies):
+    """AT-FR-OP-06 for a product without data (CR-0133): the approved design says that it stores nothing, that is seen, and its place comes back."""
+    c = copies(design=RATES, source=STATELESS.replace("{keeps}", "pass"), **NO_STORE)
     c.start("rel_1")
     assert not c.stores() and c.ask() == WORKS
+    assert c.nothing()["design"] == RATES["digest"] and c.nothing()["asked"] == 3          # /, /rates, and /health, which only the design names
     with pytest.raises(ValidationError, match="stores nothing"):
         c.lose(False)
     c.lose(True)
     assert c.ask() == DEAD
     c.restore()
     assert c.ask() == WORKS
-    # negative: it says it stores nothing, and a file of it grows
-    c = copies(source=STATELESS.replace("{keeps}", "open('/tmp/product/seen', 'a').write(self.path)"), **NO_STORE)
-    with pytest.raises(ValidationError, match="keeps something in /tmp/product/seen"):
-        c.start("rel_1")
-    place = c._place
-    c.stop()
-    assert place._ok("ps", "-aq", "--filter", f"label={targets.LABEL}={place.id}") == ""
+    # negative: it says it stores nothing, and a file of it grows, also a while after its answer
+    for keeps in ("open('/tmp/product/seen', 'a').write(self.path)",
+                  "import threading; threading.Timer(1, lambda: open('/tmp/product/seen', 'a').write('x')).start()"):
+        c = copies(design=RATES, source=STATELESS.replace("{keeps}", keeps), **NO_STORE)
+        with pytest.raises(ValidationError, match="keeps something in /tmp/product/seen"):
+            c.start("rel_1")
+        place = c._place
+        c.stop()
+        assert place._ok("ps", "-aq", "--filter", f"label={targets.LABEL}={place.id}") == ""
     # negative: a release that does not start is no copy, and nothing of it stays
-    c = copies(source="raise SystemExit(1)", **NO_STORE)
+    c = copies(design=RATES, source="raise SystemExit(1)", **NO_STORE)
     with pytest.raises(targets.DeployFailed):
         c.start("rel_1")
     place = c._place
     c.stop()
     assert place._ok("ps", "-aq", "--filter", f"label={targets.LABEL}={place.id}") == "" and not place.root.exists()
+
+
+HIDES = "import os; os.makedirs('/tmp/product/kept', exist_ok=True); os.chmod('/tmp/product/kept', 0)"
+
+
+@W.needs_grader
+@pytest.mark.parametrize("design, keeps, said", [
+    (None, "pass", "no approved design says"),                                                       # the manifest alone: a builder's word
+    (designed("GET /rates", "POST /rates", state_effects=["a rate is kept"]), "pass", "does not say of IF-0, IF-1 that it keeps nothing"),
+    (designed("GET /rates", "GET /history"), "pass", "did not work when they were asked: IF-1 of the design"),  # /history answers 404: designed, not built, not declared
+    (designed("GET /rates", "GET /rates/{day}"), "pass", "IF-1 of the design"),                      # nobody says how to ask it
+    (RATES, HIDES, "cannot read")])
+def test_neither_the_products_word_nor_an_incomplete_look_makes_a_product_one_without_data(copies, design, keeps, said):
+    """AT-FR-OP-06, negative (CR-0133): the restore drill is not left out; it breaks off, which is no PASS."""
+    outcome, details = drilled(copies(design=design, source=STATELESS.replace("{keeps}", keeps), **NO_STORE), {})
+    assert outcome[RESTORE] == outcome[RECOVERY] == "ERROR" and said in details[RESTORE], details
+
+
+def test_what_says_that_a_product_keeps_something():
+    """CR-0133: the design, the manifest and the running product can each say no, and none of them yes alone."""
+    from asmh.release.stateless import kept
+    runtime = {"interfaces": {"api": [{"name": "rates", "kind": "list", "http": {"method": "GET", "path": "/rates"}}]}, "dependencies": []}
+    assert kept(RATES, runtime, {}) is None
+    for design in (None, {}, {"digest": "sha256:1", "interfaces": []}, {"interfaces": RATES["interfaces"]}):
+        assert "no approved design" in kept(design, runtime, {})
+    entity = {"id": "IF-9", "kind": "DATA_ENTITY", "signature": {}, "semantics": {"state_effects": []}}
+    command = {"id": "IF-9", "kind": "CLI_COMMAND", "signature": {}, "semantics": {}}                 # its effects are not given, so nobody decided
+    for more in (entity, command, {**command, "semantics": {"state_effects": ["the rates are imported"]}}, "?"):
+        assert "does not say of" in kept({**RATES, "interfaces": [*RATES["interfaces"], more]}, runtime, {})
+    assert "declares a store" in kept(RATES, {**runtime, "environment": {"store": {"kind": "sqlite", "path": STORE}}}, {})
+    assert "keeps something" in kept(RATES, {**runtime, "dependencies": [{"name": "db", "role": "DATASTORE"}]}, {})
+    assert "keeps something" in kept(RATES, {**runtime, "dependencies": [{"name": "other"}]}, {})
+    assert "keeps something: add" in kept(RATES, runtime, {"api": [{"name": "add", "kind": "create", "path": "/rates"}]})      # the running product's own sitemap
+
+
+def test_an_operation_that_gave_no_clean_answer_was_not_seen():
+    from asmh.release.stateless import also_asked, unseen
+    runtime = {"interfaces": {"api": [{"name": "convert", "kind": "convert", "http": {"method": "POST", "path": "/convert/km"}}], "pages": {"/about": []}}}
+    design = designed("POST /convert/{unit}", "GET /health")
+    asked = [{"method": "GET", "path": "/"}, {"method": "GET", "path": "/about"}, {"method": "POST", "path": "/convert/km", "body": {"value": 1}}]
+    assert also_asked(design, asked) == [{"method": "GET", "path": "/health"}]
+    asked.append({"method": "GET", "path": "/health"})
+    assert unseen(design, runtime, {}, list(zip(asked, (404, 200, 200, 200)))) == []                 # nobody declared "/"
+    for n, name in ((1, "page /about"), (2, "operation convert"), (3, "IF-1 of the design")):
+        for code in (400, 404, 500, None):
+            assert name in unseen(design, runtime, {}, [(r, code if k == n else 200) for k, r in enumerate(asked)])
+    job = {"id": "IF-JOB", "kind": "JOB", "signature": {}, "semantics": {"pure": True, "state_effects": []}}
+    assert unseen({**design, "interfaces": [*design["interfaces"], job]}, runtime, {}, [(r, 200) for r in asked]) == ["IF-JOB of the design"]

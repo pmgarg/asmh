@@ -36,8 +36,8 @@ class Copy:
     """STAND-IN for the isolated copy of the product: keeps markers, a backup and a clock that moves when it recovers."""
 
     def __init__(self, w, *, restore_s=30, keeps=True, without=REFUSES, mends=True, loses=True, cuts=True, there=True, stores=True,
-                 text="Report to security@example.test"):
-        self.text = text
+                 rests_on={"design": "sha256:" + "d" * 64}, text="Report to security@example.test"):
+        self.text, self.rests_on = text, rests_on
         self.w, self.restore_s, self.keeps, self.without, self.mends, self.loses = w, restore_s, keeps, without, mends, loses
         self.stopped, self.cuts, self.there, self.has = 0, cuts, there, stores
 
@@ -49,6 +49,9 @@ class Copy:
 
     def stores(self):
         return self.has
+
+    def nothing(self):
+        return self.rests_on
 
     def write(self, marker):
         assert self.has
@@ -391,6 +394,11 @@ def test_a_product_that_stores_nothing_loses_only_its_place(w):
     said = {ob: w.evidence.records[ob][-1]["result"]["details"] for ob in (RESTORE, RECOVERY)}
     assert out[RESTORE][0] == out[RECOVERY][0] == "PASS" and all('"stored": "NOTHING"' in x and "rpo_s" not in x for x in said.values())
     assert '"rto_s": 30' in said[RECOVERY] and _why(w, w.rid) == []
+    # NEGATIVE: a drill that names no approved design shows nothing, whatever it saw
+    _drill(w, w.rid, Copy(w, stores=False, rests_on={}))
+    assert len([x for x in _why(w, w.rid) if "names no approved design" in x]) == 2
+    _drill(w, w.rid, Copy(w, stores=False))
+    assert _why(w, w.rid) == []
     # NEGATIVE: that drill says nothing about a later release, which may store something
     other = _candidate(w, 2)
     _drill(w, other)

@@ -21,41 +21,47 @@ from asmh.ops.resilience import INTAKE, RECOVERY, RESTORE, checked_declaration, 
 from asmh.verify.controller_gates import GATES
 from asmh.verify.controller_orders import REVOCATION
 from tests.dev import release_world as W
+from tests.dev import signed_approvals as SA
 from tests.dev import test_drill_copy as D
 from tests.dev.later_phase_data import use_phase1_data_profile_for_later_phases
-from tests.dev.test_controller_release_gates import zone  # noqa: F401 (fixture)
+from tests.dev.test_controller_release_gates import REQ, zone  # noqa: F401 (fixture)
 from tests.dev.test_controller_service import PRJ
 
 RUNTIME = {**D.RUNTIME, "dependencies": [{"name": "store", "kind": "sqlite"}]}
 STORE_DOWN = fault_obligation("store")
 
 
-def declared(*, contact="security@shop.example", without="REFUSES"):
+def declared(*, contact="security@shop.example", without="REFUSES", store=True):
     return checked_declaration({
-        "services": [{"name": "shop", "objective": 0.99, "window_days": 28}], "dependencies": [{"name": "store", "critical": True, "without": without, "recovery_s": 60}],
+        "services": [{"name": "shop", "objective": 0.99, "window_days": 28}], "dependencies": [{"name": "store", "critical": True, "without": without, "recovery_s": 60}] * store,
         "drills": {"interval_days": 90, "rto_s": 120, "rpo_s": 60}, "disclosure": {"contact": contact, "policy": "an answer in five days"},
-        "runbook": {n: {"seen_by": "the health question", "steps": ["take the release back"]} for n in ("shop", "store")}})
+        "runbook": {n: {"seen_by": "the health question", "steps": ["take the release back"]} for n in ("shop", "store")[:1 + store]}})
 
 
 @pytest.fixture(scope="module")
 def built(tmp_path_factory):
-    """Two releases of a shop that keeps notes, really built and signed: `good`, and `breaks`, which answers 500 without its store."""
+    """Releases that are really built and signed: a shop that keeps notes (`good`, and `breaks`, which answers 500 without its store), and `rates`, whose
+    manifest declares no store and which keeps nothing."""
     at, patch = tmp_path_factory.mktemp("rdr"), pytest.MonkeyPatch()
     use_phase1_data_profile_for_later_phases(patch)
     patch.setattr(W, "PROJECT", PRJ)
     world = W.Zones(at, W.Product(at))
     subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "", "-f", str(at / "owner")], check=True)
     entry, made = ssh_register_entry((at / "owner.pub").read_text().strip(), "owner-1", "OWNER_APPROVER", now="2026-12-01T00:00:00Z"), {}
+
+    def release(world, name, n, server, runtime):
+        commit = world.product.commit(name, files={"shop/server.py": server.format(version=name)})
+        got = world.service.build(world.product.composition(commit, n), runtime)
+        (a,) = got.artifacts
+        made[name] = ({"release_id": f"rel_{name}", "project_id": PRJ, "source_commit": got.source_commit, "source_tree": got.source_tree, "changes_data": True,
+                       "requirement_versions": [], "artifacts": [{"name": a.name, "digest": a.digest}]}, world.service.file(a.digest), json.loads(world.store.get(a.provenance_ref)))
     try:
         for n, (name, failing) in enumerate((("good", 503), ("breaks", 500)), 1):
             server = D.SERVER
             for k, v in {"failing": failing, "keep": False, "asks": False, "journal": "DELETE", "kind": "ThreadingHTTPServer"}.items():
                 server = server.replace("{" + k + "}", str(v))
-            commit = world.product.commit(name, files={"shop/server.py": server.format(version=name)})
-            got = world.service.build(world.product.composition(commit, n), RUNTIME)
-            (a,) = got.artifacts
-            made[name] = ({"release_id": f"rel_{name}", "project_id": PRJ, "source_commit": got.source_commit, "source_tree": got.source_tree, "changes_data": True,
-                           "requirement_versions": [], "artifacts": [{"name": a.name, "digest": a.digest}]}, world.service.file(a.digest), json.loads(world.store.get(a.provenance_ref)))
+            release(world, name, n, server, RUNTIME)
+        release(world, "rates", 3, D.STATELESS.replace("{keeps}", "pass"), {**W.MANIFEST, **D.NO_STORE, "dependencies": []})
         yield SimpleNamespace(world=world, made=made, run=SimpleNamespace(owner_entry=entry))
     finally:
         patch.undo()
@@ -139,3 +145,22 @@ def test_a_false_declaration_file_or_argument_gets_nothing_signed(shop):
         with pytest.raises(ValidationError):
             shop.watched(**operations)
     assert not shop.zone.kept.all_evidence()
+
+
+@W.needs_build
+def test_only_the_design_that_the_service_approved_can_leave_out_the_restore_drill(shop):
+    """AT-FR-OP-06 (CR-0133): the control plane and the manifest say the same each time; what differs is the design that the service holds as approved."""
+    text = declared(store=False)
+
+    def approved(day, effects):
+        (base,) = SA.design(PRJ, {"TO-ADD": [f"{REQ}.AC1"], "TO-MUL": [f"{REQ}.AC2"]}, {REQ: 1})["interfaces"]
+        ops = [{**base, "kind": "API_OPERATION", "signature": {"operation": "GET /rates"}, "semantics": {**base["semantics"], "state_effects": effects}}]
+        SA.show(shop.zone.service, SA.requirement(REQ), obligations={"TO-ADD": [f"{REQ}.AC1"], "TO-MUL": [f"{REQ}.AC2"]}, day=day, interfaces=ops)
+    got = shop.drill("rates", text)                                            # the design of the fixture says nothing of what is kept
+    assert got[RESTORE] == got[RECOVERY] == "ERROR" and "does not say of IF-CALC that it keeps nothing" in shop.said(RESTORE), shop.said(RESTORE)
+    approved(1, [])
+    got = shop.drill("rates", text)
+    assert got == {RESTORE: "PASS", RECOVERY: "PASS", INTAKE: "FAIL"}, {i: shop.said(i) for i in shop.records}      # it publishes no contact
+    approved(2, ["the rate of the day is kept"])
+    got = shop.drill("rates", text)
+    assert got[RESTORE] == "ERROR" and "that it keeps nothing" in shop.said(RESTORE), shop.said(RESTORE)

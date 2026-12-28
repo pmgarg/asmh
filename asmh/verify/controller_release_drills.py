@@ -49,12 +49,14 @@ def drills(session: Any, job: Any, a: Any) -> Any:
         if release_id != rid:
             raise NotFound(f"no release {release_id}")
         return m
+    # CR-0133: whether the product keeps nothing is asked of the design that is approved here, not of the control plane or of the manifest alone
+    design = {"digest": record_digest(a.what.design), "interfaces": a.what.design["interfaces"]}
     made: list[Mapping[str, Any]] = []
     now = session.service.clock
     clock = SimpleNamespace(ts=now, dt=lambda: datetime.fromtimestamp(now(), timezone.utc))
     about = SimpleNamespace(projection=lambda _kind, release_id: SimpleNamespace(data=of(release_id)))
     Drills(lambda read: read(about), clock, lambda r: made.append(r) or r["id"], lambda: a.policy_bundle, session.harness_version).run(
-        session.project, rid, {"text": text, "digest": digest}, DrillCopy(session.project, manifest=of, file=lambda _digest: b["file"]))
+        session.project, rid, {"text": text, "digest": digest}, DrillCopy(session.project, manifest=of, file=lambda _digest: b["file"], design=lambda: design))
 
     whose = "by the control plane: " + WORDS.format(digest)
     with workdirs.held("release-drills") as at:

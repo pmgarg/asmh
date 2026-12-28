@@ -24,6 +24,7 @@ class DrillTarget(Protocol):
 
     def start(self, release_id: str) -> None: ...
     def stores(self) -> bool: ...               # False: seen (never believed) to keep nothing, so there is no data to lose (CR-0133)
+    def nothing(self) -> Mapping[str, Any]: ... # then: what that rests on, with the digest of the approved design that says it
     def ask(self) -> str: ...                   # WORKS, REFUSES (a clean answer that says no) or DEAD (no clean answer)
     def write(self, marker: str) -> None: ...   # through the product, stored before it returns
     def markers(self) -> set[str]: ...          # what the product still knows, read through the product
@@ -60,7 +61,7 @@ class Drills:
         if stores is not True and stores is not False:
             raise ValueError("the copy does not say whether the product stores anything")
         if not stores and not everything:
-            return True, {"stored": NOTHING}
+            return True, {**target.nothing(), "stored": NOTHING}
         written = {}
         for n in (1, 2) if stores else ():
             written[f"drill-{new_id('evt')}"] = self.clock.ts()
@@ -76,7 +77,7 @@ class Drills:
         if rto is None:
             return False, {"problem": f"the product did not work again within {2 * drills['rto_s']} s"}
         if not stores:
-            return rto <= drills["rto_s"], {"rto_s": round(rto, 3), "stored": NOTHING}
+            return rto <= drills["rto_s"], {**target.nothing(), "rto_s": round(rto, 3), "stored": NOTHING}
         kept = [t for k, t in written.items() if k in target.markers()]
         if not kept:
             return False, {"rto_s": round(rto, 3), "problem": "nothing written before the backup came back"}
