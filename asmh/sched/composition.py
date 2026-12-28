@@ -2473,6 +2473,7 @@ class ControlPlane:
         if project_id in self.repository_hosts:
             raise Conflict(f"project {project_id} has a repository host already")
         host.authorise = authorisation(self, project_id)
+        host.adopt()                                       # the first copy of the release branch; a mirror that has it is left alone
         self.repository_hosts[project_id] = host
 
     def _ticket_claim(self, ctx: Any) -> tuple[bool, str]:
