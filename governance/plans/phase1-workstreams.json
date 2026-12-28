@@ -506,7 +506,18 @@
   "tools/requirement_map.py",
   "tools/requirement_checklist.py",
   "tools/run_contract_validator.py",
-  "tools/verify_baseline.py"
+  "tools/verify_baseline.py",
+  "governance/phase-exits/",
+  "governance/interpreter-pin.txt",
+  "governance/heldout-suite-approvals.json",
+  "governance/acceptance-suites.json",
+  "governance/archive-chain-checkpoints.json",
+  "tools/check_repo_controls.py",
+  "tools/run_formal.py",
+  "tools/formal_conformance.py",
+  "tools/ajv_check/",
+  "tools/check_bundle_digest.sh",
+  "tools/check_gate_state_writers.py"
  ],
  "protected_note": "Review item 4: ownership plan, phase authorisation, CI enforcement, acceptance records, policies and risk decisions are never changed on a workstream branch; changes go on a governance/* branch reviewed and merged by the owner. Checkpoint 27 (CP26-06, owner CR draft cp27 evidence-tooling protection): the requirement-evidence chain is protected too: the runner and its scenario-hit recorder (tools/run_tests.py, tests/dev/scenario_hits.py), the CI/KVM evidence ingestion and attempt history (tools/requirement_execution.py), the marker/causality checker (tools/requirement_map.py), the tiering (tools/requirement_checklist.py) and the signed-verdict tooling (tools/requirement_verdict.py), plus the two verification subjects the checker trusts (tools/run_contract_validator.py and its baseline integrity check tools/verify_baseline.py). The CI and KVM workflow steps that run them and upload the evidence are under .github/ (already protected).",
  "branch_patterns": {

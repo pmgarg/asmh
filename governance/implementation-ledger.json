@@ -2225,7 +2225,7 @@
     "record": "governance/phase-exits/phase-0/",
     "owner_acceptance": "Prateek, 2026-12-12 17:26 UTC (implementation thread)"
    },
-   "note": "CR-0006 (approved 2026-12-11): satisfied in phase 0 by a cheap descriptive pipeline baseline; full baselines at S1.15.2",
+   "note": "CR-0006 (approved 2026-12-11): satisfied in phase 0 by a cheap descriptive pipeline baseline; full baselines at S1.15.2; its scores are quarantined as descriptive since 2026-12-27 (P0EV-01, owner decision 31; candidates/cr-0006-baseline/QUARANTINE.md)",
    "candidate": {
     "branch": "phase0/cr-0006-baselines",
     "handoff": "governance/handoffs/cr-0006-baseline.md",
@@ -2384,7 +2384,7 @@
     "record": "governance/phase-exits/phase-0/",
     "owner_acceptance": "Prateek, 2026-12-12 17:26 UTC (implementation thread)"
    },
-   "note": "CR-0006 (approved 2026-12-11): satisfied in phase 0 by a cheap descriptive pipeline baseline; full baselines at S1.15.2; SR-23 promotion check asmh/evals/promotion.py",
+   "note": "CR-0006 (approved 2026-12-11): satisfied in phase 0 by a cheap descriptive pipeline baseline; full baselines at S1.15.2; SR-23 promotion check asmh/evals/promotion.py; its scores are quarantined as descriptive since 2026-12-27 (P0EV-01, owner decision 31; candidates/cr-0006-baseline/QUARANTINE.md)",
    "candidate": {
     "branch": "phase0/cr-0006-baselines",
     "handoff": "governance/handoffs/cr-0006-baseline.md",
@@ -6395,7 +6395,7 @@
    ]
   },
   "S1.15.2": {
-   "status": "NOT_STARTED",
+   "status": "IN_PROGRESS",
    "evidence": [],
    "independent_review": null
   },
@@ -7293,7 +7293,7 @@
    ]
   },
   "S1.17.9": {
-   "status": "NOT_STARTED",
+   "status": "IN_PROGRESS",
    "evidence": [],
    "independent_review": null
   },
@@ -7701,172 +7701,172 @@
    "note": "batch 27: durable product validation sessions/tickets (record:product_validation_session, record:defect_ticket), ProductValidation loop facade; IMPLEMENTED until CI of the exact commit"
   },
   "S2.1.1": {
-   "status": "NOT_STARTED",
+   "status": "IN_PROGRESS",
    "evidence": [],
    "independent_review": null
   },
   "S2.1.2": {
-   "status": "NOT_STARTED",
+   "status": "IN_PROGRESS",
    "evidence": [],
    "independent_review": null
   },
   "S2.2.1": {
-   "status": "NOT_STARTED",
+   "status": "IN_PROGRESS",
    "evidence": [],
    "independent_review": null
   },
   "S2.2.2": {
-   "status": "NOT_STARTED",
+   "status": "IN_PROGRESS",
    "evidence": [],
    "independent_review": null
   },
   "S2.2.3": {
-   "status": "NOT_STARTED",
+   "status": "IN_PROGRESS",
    "evidence": [],
    "independent_review": null
   },
   "S2.2.4": {
-   "status": "NOT_STARTED",
+   "status": "IN_PROGRESS",
    "evidence": [],
    "independent_review": null
   },
   "S2.2.5": {
-   "status": "NOT_STARTED",
+   "status": "IN_PROGRESS",
    "evidence": [],
    "independent_review": null
   },
   "S2.3.1": {
-   "status": "NOT_STARTED",
+   "status": "IN_PROGRESS",
    "evidence": [],
    "independent_review": null
   },
   "S2.3.2": {
-   "status": "NOT_STARTED",
+   "status": "IN_PROGRESS",
    "evidence": [],
    "independent_review": null
   },
   "S2.4.1": {
-   "status": "NOT_STARTED",
+   "status": "IN_PROGRESS",
    "evidence": [],
    "independent_review": null
   },
   "S2.4.2": {
-   "status": "NOT_STARTED",
+   "status": "IN_PROGRESS",
    "evidence": [],
    "independent_review": null
   },
   "S2.4.3": {
-   "status": "NOT_STARTED",
+   "status": "IN_PROGRESS",
    "evidence": [],
    "independent_review": null
   },
   "S2.4.4": {
-   "status": "NOT_STARTED",
+   "status": "IN_PROGRESS",
    "evidence": [],
    "independent_review": null
   },
   "S2.5.1": {
-   "status": "NOT_STARTED",
+   "status": "IN_PROGRESS",
    "evidence": [],
    "independent_review": null
   },
   "S2.5.2": {
-   "status": "NOT_STARTED",
+   "status": "IN_PROGRESS",
    "evidence": [],
    "independent_review": null
   },
   "S2.6.1": {
-   "status": "NOT_STARTED",
+   "status": "IN_PROGRESS",
    "evidence": [],
    "independent_review": null
   },
   "S2.6.2": {
-   "status": "NOT_STARTED",
+   "status": "IN_PROGRESS",
    "evidence": [],
    "independent_review": null
   },
   "S2.6.3": {
-   "status": "NOT_STARTED",
+   "status": "IN_PROGRESS",
    "evidence": [],
    "independent_review": null
   },
   "S2.6.4": {
-   "status": "NOT_STARTED",
+   "status": "IN_PROGRESS",
    "evidence": [],
    "independent_review": null
   },
   "S2.6.5": {
-   "status": "NOT_STARTED",
+   "status": "IN_PROGRESS",
    "evidence": [],
    "independent_review": null
   },
   "S2.7.1": {
-   "status": "NOT_STARTED",
+   "status": "IN_PROGRESS",
    "evidence": [],
    "independent_review": null
   },
   "S2.7.2": {
-   "status": "NOT_STARTED",
+   "status": "IN_PROGRESS",
    "evidence": [],
    "independent_review": null
   },
   "S2.7.3": {
-   "status": "NOT_STARTED",
+   "status": "IN_PROGRESS",
    "evidence": [],
    "independent_review": null
   },
   "S2.7.4": {
-   "status": "NOT_STARTED",
+   "status": "IN_PROGRESS",
    "evidence": [],
    "independent_review": null
   },
   "S2.7.5": {
-   "status": "NOT_STARTED",
+   "status": "IN_PROGRESS",
    "evidence": [],
    "independent_review": null
   },
   "S2.7.6": {
-   "status": "NOT_STARTED",
+   "status": "IN_PROGRESS",
    "evidence": [],
    "independent_review": null
   },
   "S2.7.7": {
-   "status": "NOT_STARTED",
+   "status": "IN_PROGRESS",
    "evidence": [],
    "independent_review": null
   },
   "S2.7.8": {
-   "status": "NOT_STARTED",
+   "status": "IN_PROGRESS",
    "evidence": [],
    "independent_review": null
   },
   "S2.7.9": {
-   "status": "NOT_STARTED",
+   "status": "IN_PROGRESS",
    "evidence": [],
    "independent_review": null
   },
   "S2.7.10": {
-   "status": "NOT_STARTED",
+   "status": "IN_PROGRESS",
    "evidence": [],
    "independent_review": null
   },
   "S2.8.1": {
-   "status": "NOT_STARTED",
+   "status": "IN_PROGRESS",
    "evidence": [],
    "independent_review": null
   },
   "S2.8.2": {
-   "status": "NOT_STARTED",
+   "status": "IN_PROGRESS",
    "evidence": [],
    "independent_review": null
   },
   "S2.8.3": {
-   "status": "NOT_STARTED",
+   "status": "IN_PROGRESS",
    "evidence": [],
    "independent_review": null
   },
   "S2.8.4": {
-   "status": "NOT_STARTED",
+   "status": "IN_PROGRESS",
    "evidence": [],
    "independent_review": null
   },
