@@ -121,6 +121,7 @@ class ReleaseJudge:
                     raise ValidationError("the file is of another project or commit")
                 found = code_scan.scan(r)
                 quality = ("FAIL", "; ".join(found.defects[:20])) if found.defects else self._answered([], found)
+                quality = (quality[0], f"static analysis: {quality[1]}; NOT judged here: the mutation score (SEC-2, where level 3 is due)")
                 hit = self.attack(manifest["artifacts"][0]["digest"], file, r.runtime, project_id=manifest["project_id"])
         except AsmhError as e:
             wrong = isinstance(e, ValidationError)
