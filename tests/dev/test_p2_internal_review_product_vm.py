@@ -25,6 +25,7 @@ from asmh.verify.guest import product_agent as GA
 from asmh.verify.service import RUNNER_IMAGE, ExecutorUnavailable, freeze
 from tests.dev import test_product_runtime as TPR
 from tests.dev import test_product_vm as TPV
+from tests.dev.as_root import needs_root
 from tests.dev.test_product_runtime import SERVICES, git, manifest, needs_grader
 
 stand_in = TPV.stand_in
@@ -286,6 +287,7 @@ def test_a_time_limit_counts_only_from_a_step_that_started(tmp_path, monkeypatch
             ex.build(_candidate(tmp_path), ["true"], 1)
 
 
+@needs_root                    # as in the guest: the agent gives the candidate its output pipe
 def test_the_verification_agent_marks_the_start_before_the_step(tmp_path, monkeypatch):
     from tests.dev.test_run39_microvm_launch import _agent
     a = _agent()
