@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
-from asmh.core.api import InMemoryStateStore, TransitionEngine, canonical_json, projection, record_digest
+from asmh.core.api import InMemoryStateStore, TransitionEngine, canonical_json, projection, record_digest, thaw
 from asmh.core.transitions import ReadView
 from asmh.evals.reviewers import ReviewerRegister, ReviewerTrust, ssh_register_entry, ssh_sign
 from asmh.gates.api import binds_digest
@@ -17,7 +17,7 @@ from asmh.release import deploy_verifier as V
 from asmh.release.model import MANIFEST, BuildResult, BuiltArtifact, Composition, manifest_of, tree_digest
 from asmh.release.statements import BUILD_IDENTITY, INVOCATION, PROVENANCE, SBOM, VULNERABILITIES, BuildRecords, statement
 from asmh.release.trust import signed_body
-from asmh.security.api import IN_TOTO_PAYLOAD_TYPE, INTEGRATION_CONTROLLER, SignerKeyRegister, SourceProvenanceLog
+from asmh.security.api import IN_TOTO_PAYLOAD_TYPE, INTEGRATION_CONTROLLER, SignerKeyRegister, SourceProvenanceLog, source_statement, source_statements_required
 from asmh.security.privacy import Kms
 from asmh.security.project_signer import Principal, ProjectKeyring, ProjectKms, ProjectSigningService
 from asmh.security.signer_deploy import TRUST_FILE
@@ -31,6 +31,7 @@ NOW = datetime(2026, 12, 28, 12, 0, 0, tzinfo=timezone.utc)
 REPO, BRANCH, BUILDER = "https://git.example.test/shop", "main", "https://asmh.local/builders/build-service@v1"
 TYPE, FLOW = "https://asmh.local/build-types/product-release/v1", {"path": "asmh/release/workflows/product-build-v1.json", "digest": "sha256:" + "f" * 64}
 BASE, C1, C2 = "0" * 39 + "1", "1" * 40, "2" * 40
+HEAD = "3" * 40                                         # the candidate of each merge
 T1, T2 = "a" * 40, "b" * 40
 FILE, SRC = "sha256:" + "c" * 64, "sha256:" + "d" * 64
 ENV, POL, SUITE = "sha256:" + "5" * 64, "sha256:" + "7" * 64, "sha256:" + "8" * 64
@@ -45,12 +46,13 @@ def iso(at: datetime) -> str:
 class Signers:
     """Shared by a test module: making keys is slow."""
 
-    def __init__(self, at: Path):
+    def __init__(self, at: Path, policy: dict = POLICY):
+        self.policy = policy
         self.ring = ProjectKeyring(at / "keys", ProjectKms(Kms(at / "kms.sqlite"), "signer"))
         for project in (P, OTHER):
             for who in (BUILD_IDENTITY, CONTROLLER_ID):
                 self.ring.ensure(project, who)
-        self.service = ProjectSigningService(self.ring, trust_policy=POLICY)
+        self.service = ProjectSigningService(self.ring, trust_policy=policy)
         self.owner_key = at / "owner"
         self.stranger_key = at / "stranger"
         for k in (self.owner_key, self.stranger_key):
@@ -58,7 +60,7 @@ class Signers:
         entry = ssh_register_entry(self.owner_key.with_suffix(".pub").read_text().strip(), "owner-1", "OWNER_APPROVER", now="2026-12-01T00:00:00Z")
         self.key_id = entry["key_id"]
         self.owner = ReviewerTrust(ReviewerRegister([entry]))
-        self.records = BuildRecords(POLICY, SignerKeyRegister.from_records(self.ring.records()), require_project_keys=True)
+        self.records = BuildRecords(policy, SignerKeyRegister.from_records(self.ring.records()), require_project_keys=True)
         self._cache: dict = {}
 
     def sign(self, payload: bytes, *, who: str = BUILD_IDENTITY, project: str = P) -> dict:
@@ -84,13 +86,16 @@ def evidence(n: int, *, gate: str | None = None, level5: str | None = None, dige
     return r
 
 
+MERGED = evidence(90, gate="FUNCTIONALITY")              # what the merges rested on
+
+
 class Case:
     def __init__(self, at: Path, signers: Signers):
         self.s, self.at, self.kept = signers, at, {}
         self.repositories: dict[str, str] = {}                                   # commit -> what its source provenance names
         self.now = NOW
         self.dependencies = {"greeting": "1.0.0"}
-        self.trust = {"format": "asmh-project-trust/1", "project_id": P, "version": 1, "trust_policy_digest": record_digest(POLICY),
+        self.trust = {"format": "asmh-project-trust/1", "project_id": P, "version": 1, "trust_policy_digest": record_digest(signers.policy),
                       "source_repository": REPO, "release_branch": BRANCH, "source_baseline": BASE, "workflow": dict(FLOW),
                       "builders": [{"builder_id": BUILDER, "signing_identity": BUILD_IDENTITY, "build_type": TYPE, "level": 2,
                                     "qualification_digest": "sha256:" + "e" * 64}]}
@@ -107,6 +112,9 @@ class Case:
         self.signed = {"prov": {}, "sbom": {}, "vuln": {}}                     # {kind: {subject, who, project, predicate_type}} of a change
         self.merges = [(BASE, C1, T1), (C1, C2, T2)]
         self.merger = MERGER
+        self.source_change = lambda n, rec: rec                                 # of the n-th signed statement before it is signed; None: there is none
+        self.source_signer: dict = {}
+        self.intent_state = "CONFIRMED"
         source = [tree_digest(T2)]
         self.gate_evidence = {g: evidence(n, gate=g, digests=[FILE] if g in V.FILE_GATES else source) for n, g in enumerate(sorted(V.STAGE_OF_GATE), 1)}
         self.level5 = {c: evidence(50 + n, level5=c) for n, c in enumerate((*V.LEVEL5_CHECKS, *V.DATA_CHECKS))}
@@ -151,24 +159,47 @@ class Case:
                                  "signature": ssh_sign(self.trust_key, signed_body(self.trust))}, project_id=P, actor=MERGER, idempotency_key="t")
         log = SourceProvenanceLog(self.engine, controller_id=self.merger["id"])
         for old, new, tree in self.merges:
-            log.record(project_id=P, repo=self.repositories.get(new, "shop"), branch=BRANCH, old=old, new=new, tree=tree, parents=[old] if old else [], merge_request="mr", intent_id="int",
-                       gate_evidence=["evd"], actor=self.merger, at=iso(NOW))
+            log.record(project_id=P, repo=self.repositories.get(new, "shop"), branch=BRANCH, old=old, new=new, tree=tree, parents=[old, HEAD] if old else [],
+                       merge_request="mr", intent_id="int", gate_evidence=[MERGED["id"]], actor=self.merger, at=iso(NOW), candidate=HEAD, policy_version="1")
+        if source_statements_required(self.s.policy):
+            self._statements(put)
         if self.rescan is not None:
             put("release_vulnerability_report", RID, {"reports": {FILE: self._keep("vuln", VULNERABILITIES, self.rescan)}}, project_id=P,
                 actor=MERGER, idempotency_key="r")
         self.evidence = EvidenceStore(self.at / f"{id(self)}.sqlite", self.s.records, project_id=P)
-        for r in [*self.gate_evidence.values(), *self.level5.values()]:
+        for r in [MERGED, *self.gate_evidence.values(), *self.level5.values()]:
             self.evidence.append_evidence(self.evidence_signer.produce(r))
         for i in self.revoked:
             self.evidence.append_revocation(self.s.producer().revoke(i, "TAMPERING", {"id": CONTROLLER_ID, "kind": "service"}))
         with self.store.transaction() as u:
+            u.projections.put(projection("side_effect_intent", "int", self.intent_state, 1, {"project_id": P, "kind": "MERGE"}), expected_version=0)
             u.projections.put(projection("release", RID, "STAGING_AUTHORIZED", 1, release), expected_version=0)
             for n, kind in enumerate(("STAGING_DEPLOY", "RELEASE") if self.approvals else ()):
                 u.projections.put(projection("approval", f"apr_{n}", *self._approval(kind)), expected_version=0)
-        self.verifier = V.DeploymentVerifier(policy=POLICY, owner=self.s.owner, records=self.s.records, envelope=lambda ref: self.kept[ref],
+        self.verifier = V.DeploymentVerifier(policy=self.s.policy, owner=self.s.owner, records=self.s.records, envelope=lambda ref: self.kept[ref],
                                              gates=lambda view, rid: self._gates(), evidence=lambda pid: self.evidence,
                                              current=lambda view, rid: self.current, staging_allowed=self.staging_allowed, clock=lambda: self.now)
         return self
+
+    def _statements(self, put) -> None:
+        """What the verification controller signed about the merges of the log (how it comes to that: test_source_statements.py)."""
+        with self.store.read() as u:
+            entries = {p.data["new"]: (p.entity_id, thaw(p.data)) for p in u.projections.list("record:source_provenance")}
+        before = None
+        for n, (old, new, tree) in enumerate(self.merges):
+            rid, d = entries[new]
+            rec = self.source_change(n, {
+                "format": "asmh-source-provenance/1", "kind": "MERGE", "project_id": P, "branch": BRANCH, "sequence": n + 1, "signed_at": iso(NOW),
+                "verified": {"commit": new, "tree": tree, "parents": d["parents"], "old": old or "", "candidate": HEAD, "evidence": [{"id": MERGED["id"], "digest": record_digest(MERGED)}],
+                             "tree_runs": [{"run": "run", "outcome": "PASS"}]},
+                "observed": {"by": INTEGRATION_CONTROLLER, "repository": d["repo"], "moved": {"from": old or "", "to": new}, "merge_request": "mr",
+                             "intent": {"id": "int", "state": "CONFIRMED"}, "at": d["at"], "log_record": {"id": rid, "digest": record_digest(d)}},
+                "follows": before, "policy": {"bundle": {"version": "1", "digest": POL}, "trust_policy": d["trust_policy"]}})
+            if rec is None:
+                continue
+            before = {"commit": new, "digest": record_digest(rec)}
+            put("source_statement", f"art_01J{n:023d}", {"project_id": P, "commit": new, "envelope": self.s.sign(
+                canonical_json(source_statement(rec)), **{"who": CONTROLLER_ID, **self.source_signer})}, project_id=P, actor=MERGER, idempotency_key=f"s{n}")
 
     def _approval(self, kind: str) -> tuple[str, int, dict]:
         ids = [r["id"] for g, r in self.gate_evidence.items() if kind == "RELEASE" or V.STAGE_OF_GATE[g] == "STAGING"]

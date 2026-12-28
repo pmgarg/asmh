@@ -11,8 +11,9 @@
   whose parents/tree differ from the commit actually pushed. The git host calls it before every protected-branch
   ref update (`guarded_update`).
 
-Signed source attestations (a VSA by a signer identity) are not in the approved trust policy's record_signers; adding
-them is a trust-policy change for the owner (phase 4 Source L3 needs it).
+These records are unsigned entries of the log. The signed statement of a settled merge, which Source L3 needs from phase 4, is CR-0131
+(asmh/security/source_statements.py); it is in force only under a trust policy that names it. So each entry says under which trust policy the
+merge was made: an entry from before is never signed later.
 """
 from __future__ import annotations
 
@@ -20,6 +21,7 @@ import re
 from typing import Any, Callable, Iterable, Mapping
 
 from asmh.core.api import PolicyDenied, ValidationError, new_id, thaw
+from asmh.security.signer import active_trust_policy
 
 RECORD = "source_provenance"
 INTEGRATION_CONTROLLER = "asmh-integration-controller"
@@ -39,7 +41,9 @@ class SourceProvenanceLog:
 
     def record(self, *, project_id: str, repo: str, branch: str, old: str | None, new: str, tree: str,
                parents: Iterable[str], merge_request: str, intent_id: str, gate_evidence: Iterable[str],
-               actor: Mapping[str, str], at: str) -> dict[str, Any]:
+               actor: Mapping[str, str], at: str, candidate: str | None = None, policy_version: Any = None) -> dict[str, Any]:
+        """``candidate``: the verified commit that was merged (the host may have brought it up to date with the branch); ``policy_version``: of the
+        policy bundle that authorised the merge."""
         if dict(actor) != {"id": self.controller_id, "kind": "service"}:
             raise PolicyDenied("source provenance is written only by the integration controller")
         ps = [_sha(p, "parent") for p in parents]
@@ -47,7 +51,8 @@ class SourceProvenanceLog:
                "old": None if old is None else _sha(old, "old revision"), "new": _sha(new, "new revision"),
                "tree": _sha(tree, "tree"), "parents": ps, "merge_request": merge_request, "intent_id": intent_id,
                "gate_evidence": sorted(gate_evidence), "controller": self.controller_id, "at": at,
-               "source_level": ["L1", "L2"]}
+               "source_level": ["L1", "L2"], "trust_policy": active_trust_policy()["digest"],
+               **({} if candidate is None else {"candidate": _sha(candidate, "candidate"), "policy_version": policy_version})}
         if old is not None and old not in ps:
             raise ValidationError("a merge onto a protected branch has the previous head as a parent")
         if not rec["gate_evidence"]:

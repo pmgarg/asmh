@@ -2,14 +2,20 @@
 changed is refused, and the refusal names that thing. Each case signs again what it changed, so only the check itself can find it."""
 import base64
 import json
+import re
 from dataclasses import replace
 from datetime import timedelta
 
 import pytest
 
+from asmh.core.api import PolicyDenied
 from asmh.release import deploy_verifier as V
 from asmh.release.model import PRODUCTION, STAGING, intent_params
+from asmh.security.signer import TYPED_RECORD_PREDICATE
 from tests.dev import deploy_case as D
+from tests.dev import trust_v4
+
+SIGNED_SOURCE = "source.l3_controls"
 
 
 @pytest.fixture(scope="module")
@@ -89,13 +95,13 @@ CASES = {
     "a dependency the release does not name": (lambda c: c.prov["buildDefinition"]["resolvedDependencies"].append(
         {"uri": "pkg:pypi/extra@1", "digest": {"sha256": "1" * 64}}), "provenance.build_inputs", STAGING),
     "builder qualified too low": (put(("trust", "builders", 0, "level"), 1), "provenance.slsa_level", STAGING),
-    "no source provenance": (put(("merges",), [(D.BASE, D.C1, D.T1)]), "source.l3_controls", STAGING),
-    "a gap in the source provenance": (put(("merges",), [(D.C1, D.C2, D.T2)]), "source.l3_controls", STAGING),
-    "source provenance of another tree": (put(("merges",), [(D.BASE, D.C1, D.T1), (D.C1, D.C2, D.T1)]), "source.l3_controls", STAGING),
-    "source provenance by somebody else": (put(("merger",), {"id": "somebody", "kind": "service"}), "source.l3_controls", STAGING),
-    "source provenance of another repository": (put(("repositories",), {D.C1: "fork"}), "source.l3_controls", STAGING),
-    "source provenance without a repository": (put(("repositories",), {D.C1: "", D.C2: ""}), "source.l3_controls", STAGING),
-    "history without the accepted baseline": (put(("merges",), [(None, D.C1, D.T1), (D.C1, D.C2, D.T2)]), "source.l3_controls", STAGING),
+    "no source provenance": (put(("merges",), [(D.BASE, D.C1, D.T1)]), "source.merge_log", STAGING),
+    "a gap in the source provenance": (put(("merges",), [(D.C1, D.C2, D.T2)]), "source.merge_log", STAGING),
+    "source provenance of another tree": (put(("merges",), [(D.BASE, D.C1, D.T1), (D.C1, D.C2, D.T1)]), "source.merge_log", STAGING),
+    "source provenance by somebody else": (put(("merger",), {"id": "somebody", "kind": "service"}), "source.merge_log", STAGING),
+    "source provenance of another repository": (put(("repositories",), {D.C1: "fork"}), "source.merge_log", STAGING),
+    "source provenance without a repository": (put(("repositories",), {D.C1: "", D.C2: ""}), "source.merge_log", STAGING),
+    "history without the accepted baseline": (put(("merges",), [(None, D.C1, D.T1), (D.C1, D.C2, D.T2)]), "source.merge_log", STAGING),
     "SBOM of another file": (put(("signed", "sbom"), {"subject": GONE}), "sbom.record", STAGING),
     "SBOM of another build": (put(("sbom", "metadata", "properties", 0, "value"), "bld_2"), "sbom.same_build", STAGING),
     "SBOM without a dependency": (put(("sbom", "components"), []), "sbom.dependencies", STAGING),
@@ -154,7 +160,8 @@ def test_all_match_is_accepted_at_both_stages(tmp_path, signers):
     c = D.Case(tmp_path, signers).make()
     for stage, own in ((STAGING, V.STAGING_CHECKS), (PRODUCTION, V.PRODUCTION_CHECKS)):
         d = c.ask(stage)
-        assert (d.outcome, d.first_failing_check, d.reason, d.digests) == (V.ACCEPT, None, "", (D.FILE,)) and d.checked == (*V.CHECKS, *own)
+        assert (d.outcome, d.first_failing_check, d.reason, d.digests) == (V.ACCEPT, None, "", (D.FILE,))
+        assert d.checked == (*(x for x in V.CHECKS if x != SIGNED_SOURCE), *own)        # under version 3 nobody says that Source L3 was checked
 
 
 @pytest.mark.parametrize("name", CASES)
@@ -173,7 +180,97 @@ def test_one_changed_field_is_refused_with_its_own_reason(tmp_path, signers, nam
 
 
 def test_every_check_has_a_case():
-    assert {c for _f, c, _s in CASES.values()} == {*V.CHECKS, *V.STAGING_CHECKS, *V.PRODUCTION_CHECKS}
+    assert {c for _f, c, _s in CASES.values()} | {SIGNED_SOURCE} == {*V.CHECKS, *V.STAGING_CHECKS, *V.PRODUCTION_CHECKS} and len(SOURCES) > 1
+
+
+# ---------------------------------------------------------------------------------------------- CR-0131 (PROPOSED): the signed provenance of every merge
+@pytest.fixture(scope="module")
+def v4_signers(tmp_path_factory):
+    with pytest.MonkeyPatch.context() as m:
+        return D.Signers(tmp_path_factory.mktemp("v4"), trust_v4.in_force(m))
+
+
+@pytest.fixture
+def v4(monkeypatch, v4_signers):
+    trust_v4.in_force(monkeypatch)
+    return v4_signers
+
+
+def said(n, *path, to):
+    """The n-th statement with one thing changed, signed again by the right signer."""
+    def change(c):
+        def of(i, rec):
+            if i == n:
+                at = rec
+                for k in path[:-1]:
+                    at = at[k]
+                at[path[-1]] = to
+            return rec
+        c.source_change = of
+    return change
+
+
+SOURCES = {
+    # name: (the change, words of the refusal)
+    "no statement of the released commit": (lambda c: setattr(c, "source_change", lambda n, rec: None if n == 1 else rec), "has no signed source provenance"),
+    "no statement of an earlier merge": (lambda c: setattr(c, "source_change", lambda n, rec: None if n == 0 else rec), "follows no other one"),
+    "signed for another project": (put(("source_signer",), {"project": D.OTHER}), "no signed source provenance"),
+    "another branch": (said(1, "branch", to="dev"), "about the branch dev"),
+    "another repository": (said(1, "observed", "repository", to="fork"), "about the repository fork"),
+    "another tree": (said(1, "verified", "tree", to=D.T1), "names the tree"),
+    "another tree of an earlier merge": (said(0, "verified", "tree", to=D.T2), "does not agree with its entry"),
+    "another candidate": (said(1, "verified", "candidate", to=D.C1), "does not agree with its entry"),
+    "other evidence": (said(1, "verified", "evidence", 0, "id", to="evd_other"), "does not agree with its entry"),
+    "another merge intent": (said(1, "observed", "intent", "id", to="int_2"), "does not agree with its entry"),
+    "another trust policy": (said(1, "policy", "trust_policy", to=GONE), "does not agree with its entry"),
+    "another entry of the log": (said(1, "observed", "log_record", "digest", to=GONE), "does not agree with its entry"),
+    "a link to other words": (said(1, "follows", "digest", to=GONE), "is not the one that the next statement follows"),
+    "an intent that is open again": (put(("intent_state",), "OUTCOME_UNKNOWN"), "is not settled"),
+    "revoked evidence of a merge": (lambda c: c.revoked.append(D.MERGED["id"]), "was revoked"),
+}
+
+
+@pytest.mark.parametrize("name", SOURCES)
+def test_a_release_without_the_whole_signed_provenance_is_refused_at_both_stages(tmp_path, v4, name):
+    """AT-NFR-SE-09 (phase 4), CR-0131: the entries of the log are right in every one of these cases, so the check by the log passes."""
+    change, words = SOURCES[name]
+    c = D.Case(tmp_path, v4)
+    change(c)
+    c.make()
+    for stage in (STAGING, PRODUCTION):
+        d = c.ask(stage)
+        assert (d.outcome, d.first_failing_check) == (V.REFUSE, SIGNED_SOURCE) and re.search(words, d.reason), d
+        assert "source.merge_log" in d.checked
+
+
+def test_a_statement_that_another_identity_signed_is_none(tmp_path, v4, monkeypatch):
+    c = D.Case(tmp_path, v4)
+    c.source_signer = {"who": "asmh-build-service"}
+    with pytest.raises(PolicyDenied, match="does not let it sign"):                          # the signing service refuses it
+        c.make()
+    monkeypatch.setitem(v4.service.record_signers, TYPED_RECORD_PREDICATE, frozenset({"asmh-build-service"}))       # a signing service that would not
+    d = c.make().ask(PRODUCTION)
+    assert (d.outcome, d.first_failing_check) == (V.REFUSE, SIGNED_SOURCE) and "no signed source provenance" in d.reason, d
+
+
+def test_the_signed_provenance_from_the_baseline_to_the_released_commit_is_accepted(tmp_path, v4):
+    c = D.Case(tmp_path, v4).make()
+    for stage, own in ((STAGING, V.STAGING_CHECKS), (PRODUCTION, V.PRODUCTION_CHECKS)):
+        d = c.ask(stage)
+        assert (d.outcome, d.reason) == (V.ACCEPT, "") and d.checked == (*V.CHECKS, *own)
+
+
+def test_under_version_4_the_unsigned_log_alone_carries_no_release_and_a_new_baseline_of_the_owner_does(tmp_path, v4):
+    """CR-0131, point 7: a merge from before has its entry and no statement; the chain begins where the owner signs that it begins."""
+    c = D.Case(tmp_path, v4)
+    c.source_change = lambda n, rec: None if n == 0 else dict(rec, follows=None)
+    assert c.make().ask(PRODUCTION).first_failing_check == SIGNED_SOURCE
+    c.trust["source_baseline"] = D.C1
+    assert c.make().ask(PRODUCTION).outcome == V.ACCEPT
+    c.trust["source_baseline"] = None
+    c.merges = [(None, D.C1, D.T1), (D.C1, D.C2, D.T2)]
+    d = c.make().ask(PRODUCTION)
+    assert d.outcome == V.REFUSE and d.first_failing_check == SIGNED_SOURCE and "no source baseline is authorised" in d.reason
 
 
 def test_an_exception_refuses_and_an_unknown_stage_or_release_too(tmp_path, signers):
