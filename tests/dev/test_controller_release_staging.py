@@ -53,7 +53,7 @@ def seen(staged):  # noqa: F811
 
     def product(name="good"):
         m = {**staged.built.made[name][0], "requirement_versions": []}
-        return ask("RELEASE_PRODUCT", name, {"manifest": m, "asked": {"APV-3": record_digest({"n": len(kept.all_evidence())})}, "evidence": [], "review": {}, "defects": [], "risky": []})["APV-3"]
+        return ask("RELEASE_PRODUCT", name, {"manifest": m, "asked": {"APV-3": record_digest({"n": len(kept.all_evidence())})}, "evidence": [], "review": {}, "defects": [], "risky": [], "operations": {}})["APV-3"]
     it.look, it.session, it.product, it.said = look, session, product, lambda i: it.records[i]["result"]["details"]
     return it
 
