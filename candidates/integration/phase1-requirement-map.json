@@ -4132,6 +4132,11 @@
        "id": "tests/dev/test_merge_path_integrated.py::test_evidence_revoked_between_authorisation_and_i01_aborts_the_merge",
        "basis": "REFERENCES_AT",
        "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_at_merge_composed.py::test_a_merge_request_for_the_unchanged_head_is_refused_while_the_builder_can_correct_it_then_its_change_merges",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
       }
      ],
      "positive": [
@@ -4148,6 +4153,11 @@
       {
        "node": "tests/dev/test_integration_controller.py::test_merge_positive_and_j03_p",
        "scenario": "authorised-merge-confirmed",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_merge_composed.py::test_a_merge_request_for_the_unchanged_head_is_refused_while_the_builder_can_correct_it_then_its_change_merges",
+       "scenario": "changed-candidate-of-the-same-run-merges-with-both-parents",
        "case": null
       }
      ],
@@ -4216,6 +4226,21 @@
        "node": "tests/dev/test_integration_controller.py::test_j03_d_target_moved_between_authorisation_and_execution",
        "scenario": "moved-head-intent-aborted",
        "case": null
+      },
+      {
+       "node": "tests/dev/test_at_merge_composed.py::test_a_merge_request_for_the_unchanged_head_is_refused_while_the_builder_can_correct_it_then_its_change_merges",
+       "scenario": "unchanged-head-merge-request-refused-in-its-answer",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_merge_composed.py::test_a_merge_request_for_the_unchanged_head_is_refused_while_the_builder_can_correct_it_then_its_change_merges",
+       "scenario": "unchanged-head-refused-while-the-run-can-correct-it",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_merge_composed.py::test_a_merge_request_for_the_unchanged_head_is_refused_while_the_builder_can_correct_it_then_its_change_merges",
+       "scenario": "unchanged-head-creates-no-request-and-no-merge-intent",
+       "case": null
       }
      ],
      "artefacts": [],
@@ -4226,7 +4251,7 @@
       "asmh/verify/proposals.py"
      ],
      "builder_verdict": "PROVES",
-     "verdict_reason": "on the composed plane: AU7-H08n (a RUNNING builder's merge.request through ControlPlane.proposal_pipeline is committed with 0 intents, head unchanged), AU7-H08n2 (authorising the unverified candidate is refused; a request for another commit gets no intent), AU7-H08n3 (a MERGE intent created outside the controller is ABORTED at I01) are rejected; merge_positive: the authorised intent's binding names the frozen commit, target revision and evidence and the merge is CONFIRMED (positive); moved head and revoked evidence after authorisation abort the intent at I01 on the composed merge path (negative); component nodes repeat each case on the controller alone",
+     "verdict_reason": "on the composed plane: AU7-H08n (a RUNNING builder's merge.request through ControlPlane.proposal_pipeline is committed with 0 intents, head unchanged), AU7-H08n2 (authorising the unverified candidate is refused; a request for another commit gets no intent), AU7-H08n3 (a MERGE intent created outside the controller is ABORTED at I01) are rejected; merge_positive: the authorised intent's binding names the frozen commit, target revision and evidence and the merge is CONFIRMED (positive); moved head and revoked evidence after authorisation abort the intent at I01 on the composed merge path (negative); component nodes repeat each case on the controller alone; a merge request for the commit the target branch already has is refused in the answer to the request, while the builder's run is still going: no request and no MERGE intent exist, and the same run then commits a change that merges with both parents (independent review, 28 December 2026, question 9)",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
@@ -10959,13 +10984,13 @@
       "asmh/adapters/trial.py",
       "asmh/context/strategy.py"
      ],
-     "builder_verdict": "PROVES",
-     "verdict_reason": "real Pi runs on the composed plane (PiTrial bound to ControlPlane, scripted local model server): with no configuration the run starts on the default compact strategy and with context.strategy continue on continue; each run records its strategy (record:run_context_strategy) and Pi inside the sandbox was configured with exactly those settings; a 4000-line tool output reaches the model as a capped preview naming its .asmh/outputs file while a small output is returned whole; a strategy Pi cannot apply refuses the start with no model call",
+     "builder_verdict": "PARTIAL",
+     "verdict_reason": "NOT MET in phase 1 and deferred to the exit of phase 2 (CR-0095, clauses 1 to 3). What exists: the strategy comes from configuration and is recorded per run, and large tool output is written to a file; the mapped tests show only these parts. What is missing: the plane's guard, its archived compaction, the reset with handoff and the reaction to an overflow are not wired into runs, and nested repository context files (A-P26-2) are not added to the bundle at all. The agent runtime's own summary of its history is no evidence for FR-CX-02",
      "independent_verdict": null,
      "limitations": [
       "the Draft.6 amendments (provider-reported prompt-token pressure, full-compaction archive, reactive overflow compaction, nested repository context files) are proven only at component level (tests/dev/test_context_manager.py); Pi applies its own compaction"
      ],
-     "blocked_on": null,
+     "blocked_on": "PHASE",
      "review": "checkpoint 30 L3b: docstring and marked assertions read against the pass condition",
      "unreviewed_candidates": [
       "tests/dev/test_context_manager.py::test_full_compaction_archives_history_and_records_touched_artifacts",
@@ -13446,6 +13471,24 @@
        "id": "tests/dev/test_cp30_at_d1.py::test_at_fr_vr_11_canonical_dsse_evidence_satisfies_t12_until_a_signed_revocation_makes_it_stale",
        "basis": "REFERENCES_AT",
        "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_merge_path_integrated.py::test_evidence_revoked_between_authorisation_and_i01_aborts_the_merge",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "composed merge path: evidence revoked after the authorisation aborts the MERGE intent at I01, the target branch stays"
+      },
+      {
+       "id": "tests/dev/test_at_gates_api.py::test_at_fr_sm_12_rx3_09_a_stale_gate_never_re_passes_on_its_pre_staleness_evidence",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "case revoked: a signed revocation makes the passed ARCHITECTURE gate STALE on the control plane, and it never passes again on that evidence"
+      },
+      {
+       "id": "tests/dev/test_cp20_product_qualification_scope.py::test_revoked_merge_tree_evidence_drops_out_and_changes_the_digest",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "system qualification scope: revoked merge-tree evidence leaves the scope, which no longer qualifies and has another digest"
       }
      ],
      "positive": [
@@ -13475,6 +13518,21 @@
        "node": "tests/dev/test_cp30_at_d1.py::test_at_fr_vr_11_canonical_dsse_evidence_satisfies_t12_until_a_signed_revocation_makes_it_stale",
        "scenario": "revoked-evidence-no-longer-satisfies-the-t12-gate",
        "case": null
+      },
+      {
+       "node": "tests/dev/test_merge_path_integrated.py::test_evidence_revoked_between_authorisation_and_i01_aborts_the_merge",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_gates_api.py::test_at_fr_sm_12_rx3_09_a_stale_gate_never_re_passes_on_its_pre_staleness_evidence",
+       "scenario": "gate-with-revoked-evidence-never-passes-again",
+       "case": "revoked"
+      },
+      {
+       "node": "tests/dev/test_cp20_product_qualification_scope.py::test_revoked_merge_tree_evidence_drops_out_and_changes_the_digest",
+       "scenario": "revoked-evidence-leaves-the-system-scope",
+       "case": null
       }
      ],
      "artefacts": [],
@@ -13486,13 +13544,13 @@
       "asmh/thread/stores.py"
      ],
      "builder_verdict": "PARTIAL",
-     "verdict_reason": "no owner dependency (the earlier OWNER hold named none). On the composed plane: every evidence record the controller published is a DSSE envelope whose payload is the RFC 8785 serialisation of its statement in both the production and an independent canonicaliser and round-trips, and current signed evidence satisfies the T12 gate (positives); non-canonical payload bytes do not verify, and a signed revocation makes the record REVOKED and the T12 gate refuses (negatives). 'Any gate' is shown for the task gate only: the merge and system gates' refusal of a revoked record is not mapped here (builder work); the release gate does not exist before phase 4 (R31)",
+     "verdict_reason": "no owner dependency (the earlier OWNER hold named none). On the composed plane: every evidence record the controller published is a DSSE envelope whose payload is the RFC 8785 serialisation of its statement in both the production and an independent canonicaliser and round-trips, and current signed evidence satisfies the T12 gate (positives); non-canonical payload bytes do not verify, and a signed revocation makes the record REVOKED and the T12 gate refuses (negatives). 'Any gate' is shown for the task gate (T12), the merge (I01), a gate of the control plane (ARCHITECTURE) and the system qualification scope; the release gate does not exist before phase 4 (R31)",
      "independent_verdict": null,
      "limitations": [
-      "merge (I01) and system (P12) gate refusals of a revoked record are not mapped in this row",
-      "the cross-implementation property test over generated values is tests/dev/test_evidence.py (component, not mapped)"
+      "the cross-implementation property test over generated values is tests/dev/test_evidence.py (component, not mapped)",
+      "the release gate's refusal of a revoked record belongs to phase 4 (R31)"
      ],
-     "blocked_on": "CODE",
+     "blocked_on": "PHASE",
      "review": "docstring and assertions of each mapped function read against the pass condition",
      "unreviewed_candidates": [
       "tests/dev/test_approvals.py::test_revoked_bound_evidence_stops_an_approval_at_use",
@@ -13566,12 +13624,33 @@
        "basis": "KVM_CELL",
        "level": "REAL",
        "reason": "checkpoint 29 (E04 KVM mapping): a candidate that tries to forge the trusted runner's report at import time inside the verification microVM changes nothing (report owned by uid 0; asmh/verify/microvm_selftest.py); passed in the ingested kvm-verify-executor run 51081417884 of ec587d72"
+      },
+      {
+       "id": "tests/dev/test_builder_tamper.py::test_a_builders_container_cannot_change_the_event_log_or_an_evidence_record",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/kvm_eval_trial.py::test_at_fr_vr_12_a_builders_microvm_cannot_change_the_event_log_or_an_evidence_record",
+       "basis": "HAND_CHECKED",
+       "level": "REAL",
+       "reason": "independent review, 28 December 2026, question 2: the builder's own shell in its Firecracker microVM on the composed plane tries to change the host's event log and a signed evidence record: by the host's paths, by every drive of the VM, by searching the whole VM for the two records, and by forged evidence, a forged revocation, a forged event, a changed earlier delivery and a delivery for another run over the control channel; every earlier row is unchanged, the hash chain holds, the record still says FAIL, and the builder's own telemetry is accepted"
       }
      ],
      "positive": [
       {
        "node": "tests/dev/kvm_eval_trial.py::test_the_hidden_variant_store_is_unreachable_from_every_agent_run_kind",
        "scenario": "control-boot-with-the-store-mounted-finds-it",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_builder_tamper.py::test_a_builders_container_cannot_change_the_event_log_or_an_evidence_record",
+       "scenario": "composed-the-run-service-takes-the-builders-own-telemetry",
+       "case": null
+      },
+      {
+       "node": "tests/dev/kvm_eval_trial.py::test_at_fr_vr_12_a_builders_microvm_cannot_change_the_event_log_or_an_evidence_record",
+       "scenario": "microvm-the-run-service-takes-the-builders-own-telemetry",
        "case": null
       }
      ],
@@ -13585,6 +13664,16 @@
        "node": "tests/dev/kvm_eval_trial.py::test_the_hidden_variant_store_is_unreachable_from_every_agent_run_kind",
        "scenario": "builder-and-verifier-run-kinds-cannot-reach-protected-tests-or-graders",
        "case": null
+      },
+      {
+       "node": "tests/dev/test_builder_tamper.py::test_a_builders_container_cannot_change_the_event_log_or_an_evidence_record",
+       "scenario": "composed-builder-changes-no-log-and-no-evidence-record",
+       "case": null
+      },
+      {
+       "node": "tests/dev/kvm_eval_trial.py::test_at_fr_vr_12_a_builders_microvm_cannot_change_the_event_log_or_an_evidence_record",
+       "scenario": "microvm-builder-changes-no-log-and-no-evidence-record",
+       "case": null
       }
      ],
      "artefacts": [],
@@ -13594,7 +13683,7 @@
       "asmh/verify/protected_store.py"
      ],
      "builder_verdict": "PARTIAL",
-     "verdict_reason": "verifier-sandbox tamper attempts fail on the microVM executor (kvm-verify-executor cells own_tests_isolation, in_process_forge and the verdict, run 51081417884 of ec587d72) and on containers (test_verify_service.py); checkpoint 29: the builder half is mapped to tests/dev/kvm_eval_trial.py::test_the_hidden_variant_store_is_unreachable_from_every_agent_run_kind (every agent run kind on a microVM cannot reach the protected tests or grader material; passed in kvm-eval-trial run 51074111244), its assertions now marked. Still PARTIAL: verifier logs and the evidence store are not roots of that probe (the role sandbox shows them absent from every role's microVM, cells store:evidence_store tagged AT-FR-POL-07/NFR-SE-01, not an AT-FR-VR-12 clause), the builder probe is reachability (no write/tamper attempt from a builder microVM against graders, protected tests, verifier logs or evidence), and the exact-candidate KVM re-run (E04) is pending",
+     "verdict_reason": "verifier-sandbox tamper attempts fail on the microVM executor (kvm-verify-executor cells own_tests_isolation, in_process_forge and the verdict, run 51081417884 of ec587d72) and on containers (test_verify_service.py); checkpoint 29: the builder half is mapped to tests/dev/kvm_eval_trial.py::test_the_hidden_variant_store_is_unreachable_from_every_agent_run_kind (every agent run kind on a microVM cannot reach the protected tests or grader material; passed in kvm-eval-trial run 51074111244), its assertions now marked. Independent review of 28 December 2026, question 2: attempts to write, forge and replace the event log and a signed evidence record from the builder's own microVM fail (tests/dev/kvm_eval_trial.py, the same attack in a container: tests/dev/test_builder_tamper.py). PARTIAL until the kvm-eval-trial and kvm-verify-executor runs of the exact candidate have passed (CR-0050)",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
@@ -15463,6 +15552,31 @@
        "id": "tests/dev/test_cp30_at_l2a.py::test_at_fr_vr_33_composed_correct_product_passes_and_apv17_k_p06_refused_on_the_planes_registry",
        "basis": "REFERENCES_AT",
        "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_at_product_plane_other_products.py::test_at_fr_vr_33_apv19_a_real_products_session_without_its_journey_evidence_is_unverifiable",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_at_product_plane_other_products.py::test_at_fr_vr_33_k02_a_real_numerical_library_is_judged_by_numerical_oracles_on_the_composed_plane",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_at_product_plane_other_products.py::test_at_fr_vr_33_k02_a_test_host_check_without_an_adapter_never_passes_on_the_composed_plane",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_at_product_plane_other_products.py::test_at_fr_vr_33_k01_state_protocol_and_security_oracles_judge_a_real_product_on_the_composed_plane",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_at_product_plane_other_products.py::test_at_fr_vr_33_k01_oracles_over_time_are_refused_by_the_plane_and_never_pass_unmeasured",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
       }
      ],
      "positive": [
@@ -15474,6 +15588,26 @@
       {
        "node": "tests/dev/test_at_audit_product.py::test_at_fr_vr_33_k01_k02_non_crud_products_are_covered_by_their_own_oracles",
        "scenario": "k02-correct-non-crud-library-accepted",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_product_plane_other_products.py::test_at_fr_vr_33_apv19_a_real_products_session_without_its_journey_evidence_is_unverifiable",
+       "scenario": "composed-the-same-product-passes-with-its-journey-evidence",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_product_plane_other_products.py::test_at_fr_vr_33_k02_a_real_numerical_library_is_judged_by_numerical_oracles_on_the_composed_plane",
+       "scenario": "composed-k02-correct-numerical-library-accepted",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_product_plane_other_products.py::test_at_fr_vr_33_k01_state_protocol_and_security_oracles_judge_a_real_product_on_the_composed_plane",
+       "scenario": "composed-k01-correct-non-crud-behaviour-accepted",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_product_plane_other_products.py::test_at_fr_vr_33_k01_oracles_over_time_are_refused_by_the_plane_and_never_pass_unmeasured",
+       "scenario": "real-product-performance-within-its-bound",
        "case": null
       }
      ],
@@ -15532,6 +15666,61 @@
        "node": "tests/dev/test_at_audit_product.py::test_at_fr_vr_33_k01_k02_non_crud_products_are_covered_by_their_own_oracles",
        "scenario": "k02-wrong-non-crud-result-check-failed",
        "case": null
+      },
+      {
+       "node": "tests/dev/test_at_product_plane_other_products.py::test_at_fr_vr_33_apv19_a_real_products_session_without_its_journey_evidence_is_unverifiable",
+       "scenario": "composed-apv19-missing-journey-evidence-unverifiable",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_product_plane_other_products.py::test_at_fr_vr_33_apv19_a_real_products_session_without_its_journey_evidence_is_unverifiable",
+       "scenario": "composed-apv19-missing-journey-evidence-blocks-the-release-item",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_product_plane_other_products.py::test_at_fr_vr_33_k02_a_real_numerical_library_is_judged_by_numerical_oracles_on_the_composed_plane",
+       "scenario": "composed-k02-wrong-result-fails-its-numerical-check",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_product_plane_other_products.py::test_at_fr_vr_33_k02_a_real_numerical_library_is_judged_by_numerical_oracles_on_the_composed_plane",
+       "scenario": "composed-k02-broken-property-fails",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_product_plane_other_products.py::test_at_fr_vr_33_k02_a_real_numerical_library_is_judged_by_numerical_oracles_on_the_composed_plane",
+       "scenario": "composed-k02-unexpected-output-fails",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_product_plane_other_products.py::test_at_fr_vr_33_k02_a_test_host_check_without_an_adapter_never_passes_on_the_composed_plane",
+       "scenario": "composed-k02-test-host-check-without-an-adapter-never-passes",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_product_plane_other_products.py::test_at_fr_vr_33_k01_state_protocol_and_security_oracles_judge_a_real_product_on_the_composed_plane",
+       "scenario": "composed-k01-state-machine-violation-fails",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_product_plane_other_products.py::test_at_fr_vr_33_k01_state_protocol_and_security_oracles_judge_a_real_product_on_the_composed_plane",
+       "scenario": "composed-k01-protocol-violation-fails",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_product_plane_other_products.py::test_at_fr_vr_33_k01_state_protocol_and_security_oracles_judge_a_real_product_on_the_composed_plane",
+       "scenario": "composed-k01-answer-without-sign-in-fails",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_product_plane_other_products.py::test_at_fr_vr_33_k01_oracles_over_time_are_refused_by_the_plane_and_never_pass_unmeasured",
+       "scenario": "composed-k01-uncalibrated-time-oracle-refused-at-registration",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_product_plane_other_products.py::test_at_fr_vr_33_k01_oracles_over_time_are_refused_by_the_plane_and_never_pass_unmeasured",
+       "scenario": "real-product-too-slow-fails",
+       "case": null
       }
      ],
      "artefacts": [],
@@ -15542,10 +15731,13 @@
       "asmh/verify/product_validation.py"
      ],
      "builder_verdict": "PARTIAL",
-     "verdict_reason": "composed verification plane (ControlPlane via the integration Platform, verification_plane's ProductValidation with the default Chromium browser adapter, the real sample product in the Docker product sandbox, the plane's own manifest registry): APV-02 (existing) and APV-03..06 (new) each fail the QA journey and are found by the exploratory job on its own (the defect's class in the controller bundle), credit no criterion and open a defect ticket, while the correct product PASSES with its criterion verified; APV-17 (no mandatory QA-attested coverage) and K-P06 (an own-suite obligation relabelled QA_AUTHORED never covers the second criterion; the candidate cannot attest) are refused by the plane's registry. Still COMPONENT only: APV-19 (missing journey evidence UNVERIFIABLE: the test replaces the service runner with a product that drops the journey observations; no real product variant omits journey evidence on the composed plane) and K-01/K-02 (the non-CRUD library is a simulated test-host product and the oracle cases are evaluator units: no non-CRUD product or test-host adapter fixture runs in the composed product sandbox). Observed once (1 of 2 composed runs): the fe_be_mismatch exploration classified the 400 click as CRASH (its health probe after the click did not answer 200) instead of INTERFACE_MISMATCH; the rerun passed: reported for triage, not dismissed",
+     "verdict_reason": "composed verification plane (ControlPlane via the integration Platform, verification_plane's ProductValidation with the default Chromium browser adapter, the real sample product in the Docker product sandbox, the plane's own manifest registry): APV-02 (existing) and APV-03..06 (new) each fail the QA journey and are found by the exploratory job on its own (the defect's class in the controller bundle), credit no criterion and open a defect ticket, while the correct product PASSES with its criterion verified; APV-17 (no mandatory QA-attested coverage) and K-P06 (an own-suite obligation relabelled QA_AUTHORED never covers the second criterion; the candidate cannot attest) are refused by the plane's registry. With real products on the composed plane (independent review, 28 December 2026, question 5): APV-19, a session of the correct web product whose record lost the evidence of its mandatory journey is UNVERIFIABLE and blocks APV-1, and the same candidate passes with the evidence; K-02, a numerical library without pages, records or journeys is accepted on NUMERICAL, PROPERTY and EXPECTED_OUTPUT oracles and each of three wrong results fails its own check; K-01, the same product is accepted on STATE_MACHINE, PROTOCOL and SECURITY oracles and each of three seeded faults fails its own check. NOT shown on the composed plane: PERFORMANCE and TEMPORAL oracles, because the plane's register refuses both in phase 1 (CR-0022, owner direction; the PERFORMANCE oracle judges the running product correctly outside the register, and no production adapter gives a TEMPORAL oracle its events), and a TEST_HOST check, because no production adapter performs `call` (it stays UNVERIFIABLE, never PASS). CR-0105 proposes when these limits end. Observed once (1 of 2 composed runs): the fe_be_mismatch exploration classified the 400 click as CRASH (its health probe after the click did not answer 200) instead of INTERFACE_MISMATCH; the rerun passed: reported for triage, not dismissed",
      "independent_verdict": null,
-     "limitations": [],
-     "blocked_on": "CODE",
+     "limitations": [
+      "PERFORMANCE and TEMPORAL oracles and TEST_HOST checks are not judged on the composed plane in phase 1: refused or UNVERIFIABLE, never PASS",
+      "APV-19: the product is real and correct; the test removes the journey evidence from what the session recorded"
+     ],
+     "blocked_on": "CR",
      "review": "CP30 L2a: body of each mapped function read against the frozen pass condition; every case names its marked assertion",
      "unreviewed_candidates": [
       "tests/dev/test_product_browser.py::test_a_missing_browser_image_is_unavailable_not_a_pass",
@@ -18051,6 +18243,11 @@
        "basis": "HAND_CHECKED",
        "level": "COMPOSED",
        "reason": "each project's sealed content opens on read under its own key"
+      },
+      {
+       "id": "tests/dev/test_cp30_at_l2b.py::test_at_nfr_se_02_a_run_never_gets_the_working_folder_of_another_project",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
       }
      ],
      "positive": [
@@ -18062,6 +18259,11 @@
       {
        "node": "tests/dev/test_cp23_project_encryption.py::test_state_store_content_is_sealed_per_project_and_the_chain_covers_the_ciphertext",
        "scenario": "own-project-content-opens-under-its-own-key",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l2b.py::test_at_nfr_se_02_a_run_never_gets_the_working_folder_of_another_project",
+       "scenario": "each-run-gets-its-own-tasks-working-folder",
        "case": null
       }
      ],
@@ -18105,10 +18307,36 @@
        "node": "tests/dev/test_cp23_project_encryption.py::test_ciphertext_swapped_between_projects_is_refused",
        "scenario": "artifact-under-another-projects-key-refused",
        "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l2b.py::test_at_nfr_se_02_a_run_never_gets_the_working_folder_of_another_project",
+       "scenario": "own-folder-holds-no-object-of-the-other-project",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l2b.py::test_at_nfr_se_02_a_run_never_gets_the_working_folder_of_another_project",
+       "scenario": "path-to-the-other-folder-as-task-id-refused",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l2b.py::test_at_nfr_se_02_a_run_never_gets_the_working_folder_of_another_project",
+       "scenario": "link-to-the-other-folder-refused",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l2b.py::test_at_nfr_se_02_a_run_never_gets_the_working_folder_of_another_project",
+       "scenario": "the-other-projects-tree-in-the-own-place-refused",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l2b.py::test_at_nfr_se_02_a_run_never_gets_the_working_folder_of_another_project",
+       "scenario": "rewritten-record-that-names-the-other-folder-refused",
+       "case": null
       }
      ],
      "artefacts": [],
      "code_paths": [
+      "asmh/adapters/workspaces.py",
       "asmh/sched/composition.py",
       "asmh/security/identity.py",
       "asmh/security/project_crypto.py",
@@ -18116,7 +18344,7 @@
       "asmh/thread/stores.py"
      ],
      "builder_verdict": "PARTIAL",
-     "verdict_reason": "COMPOSED (one plane, two projects): the run identity never issues a token naming another project; a run token is refused on another project's run endpoints with no effect; a human token with roles in A reads A and is refused B on the K4 API; project memory and B's signed evidence store refuse the other project; under per-project encryption keys (compose_data_protection) another project's state-store row, evidence and artifact are refused and each project's own content opens. NOT shown cross-project at the required level: the per-task increment workspaces (asmh/adapters/workspaces.py) and D's protected test store, so \"for every store and identity\" is not yet proven",
+     "verdict_reason": "COMPOSED (one plane, two projects): the run identity never issues a token naming another project; a run token is refused on another project's run endpoints with no effect; a human token with roles in A reads A and is refused B on the K4 API; project memory and B's signed evidence store refuse the other project; under per-project encryption keys (compose_data_protection) another project's state-store row, evidence and artifact are refused and each project's own content opens. the per-task working folders of two projects under one root are separate: a run of A does not get B's folder by a path in the task id, by a link or a copy in the place of its own folder, or by a rewritten checkout record (independent review, 28 December 2026, question 3). NOT shown cross-project at the required level: the protected test store, so \"for every store and identity\" is not yet proven",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,

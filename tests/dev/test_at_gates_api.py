@@ -355,7 +355,7 @@ def test_at_fr_sm_12_rx3_09_a_stale_gate_never_re_passes_on_its_pre_staleness_ev
     assert svc.status(rel)["gates"]["ARCHITECTURE"]["state"] == "STALE"
     for _ in range(2):                                                        # current() and record() alike
         assert svc.current(rel, "ARCHITECTURE").state != "PASS"
-        assert svc.record(rel, "ARCHITECTURE")[0].state != "PASS"
+        assert svc.record(rel, "ARCHITECTURE")[0].state != "PASS"  # AT-FR-VR-11: NEGATIVE gate-with-revoked-evidence-never-passes-again
     assert svc.status(rel)["gates"]["ARCHITECTURE"]["state"] != "PASS"
     for item in ("ARC-1", "ARC-2", "ARC-3"):                                  # fresh evidence after the staleness
         ev.store(p.prj).append_evidence(ev.producer.produce(gate_evidence(p.prj, item)))
