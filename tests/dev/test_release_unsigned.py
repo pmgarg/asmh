@@ -1,8 +1,9 @@
 """DEC28B-03 for phase 4: where the verification controller is a service of its own, the control plane signs no evidence of a release in its place.
-It asks the service for the items that the service finds itself (tests/dev/test_controller_release_product.py, _gates.py); for the rest, which is
-staging and the drills, every place that would sign refuses by name, before it does anything, and the release waits before staging."""
+It asks the service for all that the service finds itself (tests/dev/test_controller_release_product.py, _gates.py, _staging.py, _drills.py). Every place that
+would sign refuses by name, before it does anything, and without a way of the service to staging the release waits before it."""
 from __future__ import annotations
 
+import json
 from contextlib import nullcontext
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -20,6 +21,9 @@ from asmh.verify.api import RemotePublisher
 PID, WHY = "prj_01J00000000000000000000001", "OPEN: the verification service"
 BUNDLE = {"version": "1", "digest": "sha256:p"}
 MAN = {"project_id": PID, "source_commit": "c", "source_tree": "t", "artifacts": [{"digest": "sha256:a"}], "changes_data": False}
+
+
+DECLARED = SimpleNamespace(in_force=lambda *_a: {"digest": "sha256:d", "text": {"text": "of the owner"}})
 
 
 class Untouched:
@@ -42,7 +46,8 @@ def test_the_plane_has_no_signing_session_beside_the_service():
 
 
 ANSWERS = {("REQUIREMENTS", "REQ-1"): Answer("PASS", ""), ("SECURITY", "SEC-2"): Answer("PASS", "", {"risky": ["tsk_9"]}), ("REGRESSION", "RGR-1"): Answer(None, ""),
-           ("FUNCTIONALITY", "APV-2"): Answer("PASS", "", {"tickets": ["DEF-1"]}), ("OPERATIONS", "APV-3"): Answer("PASS", ""), ("OPERATIONS", "OPS-3"): Answer("PASS", "")}
+           ("FUNCTIONALITY", "APV-2"): Answer("PASS", "", {"tickets": ["DEF-1"]}), ("OPERATIONS", "APV-3"): Answer("PASS", ""),
+           ("OPERATIONS", "OPS-3"): Answer("PASS", "", {"seen_by": {"shop": "health question", "mail": "alert"}})}
 
 
 def gates(monkeypatch, *records, answer=lambda what: {"evidence": ["evd_1"]}, now="2026-12-28T10:00:00.000Z"):
@@ -57,7 +62,7 @@ def gates(monkeypatch, *records, answer=lambda what: {"evidence": ["evd_1"]}, no
     def ask(**what):
         it.asked.append(what)
         return answer(what)
-    it.cp = SimpleNamespace(store=SimpleNamespace(read=nullcontext), clock=SimpleNamespace(dt=lambda: datetime.fromisoformat(now)),
+    it.cp = SimpleNamespace(operations=SimpleNamespace(resilience=DECLARED), store=SimpleNamespace(read=nullcontext), clock=SimpleNamespace(dt=lambda: datetime.fromisoformat(now)),
                             phase2=SimpleNamespace(gates=SimpleNamespace(gate_signer=lambda _pid: ask)))
     it._manifest, it.judge = lambda *_a: MAN, lambda *_a: ANSWERS
     it._ports = lambda _pid: {"publisher": publisher, "environment": SimpleNamespace(current_digest=lambda: "sha256:e")}
@@ -76,14 +81,15 @@ def kept(item, outcome="PASS", gate="REQUIREMENTS"):
 
 
 def test_the_plane_asks_the_service_and_says_no_result(monkeypatch):
-    """Only what it answers itself is asked about, by the digest under which it finds the signed answer again; the drills are asked of nobody."""
+    """Only what it answers itself is asked about, by the digest under which it finds the signed answer again."""
     it = gates(monkeypatch)
     assert it.sign("r") == ["evd_1"]
     (what,) = it.asked
     about = what.pop("about")
     assert what == {"gate": "RELEASE_PRODUCT", "commit": "c", "other": "c", "tree": "t", "task": ""}
-    assert about == {"manifest": MAN, "asked": {i: ANSWERS[g, i].digest(g, i) for g, i in (("REQUIREMENTS", "REQ-1"), ("SECURITY", "SEC-2"), ("FUNCTIONALITY", "APV-2"), ("OPERATIONS", "APV-3"))},
-                     "review": {"signed": "by a person"}, "evidence": [{"of": "evd_a"}, {"of": "evd_b"}], "defects": ["DEF-1"], "risky": ["tsk_9"]}
+    assert about == {"manifest": MAN, "asked": {i: ANSWERS[g, i].digest(g, i) for g, i in (("REQUIREMENTS", "REQ-1"), ("SECURITY", "SEC-2"), ("FUNCTIONALITY", "APV-2"), ("OPERATIONS", "APV-3"), ("OPERATIONS", "OPS-3"))},
+                     "review": {"signed": "by a person"}, "evidence": [{"of": "evd_a"}, {"of": "evd_b"}], "defects": ["DEF-1"], "risky": ["tsk_9"],
+                     "operations": {"declaration": {"text": "of the owner"}, "alerted": ["mail"]}}
 
 
 @pytest.mark.parametrize("outcome, now, again", [("PASS", "2026-12-28T10:00:00.000Z", False), ("FAIL", "2026-12-28T10:00:00.000Z", False),
@@ -147,11 +153,12 @@ def judge():
                         policy_bundle={}, clock=lambda: datetime.now(timezone.utc))
 
 
-def drilled(monkeypatch):
+def drilled(monkeypatch, ask, held=()):
     path = object.__new__(ReleasePath)
-    declared = SimpleNamespace(in_force=lambda *_a: {"digest": "sha256:d"})
-    path.project_id, path.producer, path._manifest_of, path.store = PID, None, lambda _r: MAN, SimpleNamespace(all_evidence=lambda: [])
-    path.cp = SimpleNamespace(store=SimpleNamespace(read=nullcontext), operations=SimpleNamespace(resilience=declared, run_drills=Untouched()))
+    path.project_id, path.producer, path._manifest_of, path.store = PID, None, lambda _r: {**MAN, "artifacts": [{"digest": "sha256:a", "provenance_ref": "p"}]}, SimpleNamespace(all_evidence=lambda: held)
+    path.file, path.envelope = lambda d: b"file of " + d.encode(), lambda ref: json.dumps({"of": ref})
+    path.cp = SimpleNamespace(store=SimpleNamespace(read=nullcontext), operations=SimpleNamespace(resilience=DECLARED, run_drills=Untouched()),
+                              phase2=SimpleNamespace(gates=SimpleNamespace(gate_signer=lambda _pid: ask)))
     path.copy = lambda: pytest.fail("a copy was made that nobody can sign for")
     monkeypatch.setattr(release_path, "ReadView", lambda _u: None)
     return path._drill("r")
@@ -159,10 +166,36 @@ def drilled(monkeypatch):
 
 @pytest.mark.parametrize("place", [
     lambda mp: StagingController(Untouched(), producer=None, policy_bundle={}, clock=Untouched()).run(MAN, b"x"),
-    lambda mp: judge()._signed(MAN, "SUP-1", "PASS", "", "i"), drilled], ids=["level 5", "the release's own gates", "drills"])
+    lambda mp: judge()._signed(MAN, "SUP-1", "PASS", "", "i")], ids=["level 5", "the release's own gates"])
 def test_every_place_that_signs_for_a_release_refuses_by_name(monkeypatch, place):
     with pytest.raises(Unsigned, match=WHY):
         place(monkeypatch)
+
+
+def test_the_service_makes_the_drills_and_the_plane_no_copy(monkeypatch):
+    """AT-FR-OP-06: once for a release and a declaration; one that broke off is asked for again, three times in all; a refusal is a wait."""
+    asked = []
+
+    def ask(**what):
+        asked.append(what)
+        return {"evidence": [], "outcomes": {"OPS-RESTORE": "PASS"}}
+    assert drilled(monkeypatch, ask) == {"OPS-RESTORE": "PASS"}
+    (what,) = asked
+    assert (what["gate"], what["commit"], what["tree"]) == ("RELEASE_DRILLS", "c", "t")
+    assert what["about"]["file"] == b"file of sha256:a" and what["about"]["provenance"] == {"of": "p"} and what["about"]["declaration"] == {"text": "of the owner"}
+
+    def held(*outcomes, declaration="sha256:d"):
+        return [{"id": f"evd_{n}", "created_at": f"2026-12-28T0{n}:00:00Z", "obligation_id": "OPS-RESTORE", "result": {"outcome": o}, "subject": {"artifact_digests": ["sha256:a"]},
+                 "test_suite": {"suite_id": release_path.DRILLS, "digest": declaration}} for n, o in enumerate(outcomes)]
+    for rows, again in ((held("PASS"), False), (held("FAIL"), False), (held("ERROR"), True), (held("ERROR", "ERROR", "ERROR"), False), (held("PASS", declaration="sha256:x"), True)):
+        asked.clear()
+        drilled(monkeypatch, ask, rows)
+        assert bool(asked) is again, rows
+
+    def refused(**_what):
+        raise PolicyDenied("the build service signed another file")
+    with pytest.raises(Unsigned, match="made no drills of this release: the build service signed another file"):
+        drilled(monkeypatch, refused)
 
 
 @pytest.mark.parametrize("problems, said", [(["SECURITY is OPEN"], []), ([], [WHY])], ids=["gates open", "gates passed"])

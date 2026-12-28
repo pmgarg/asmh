@@ -15,7 +15,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
-from asmh.core.api import AsmhError, Command, Conflict, OutcomeUnknown, PreconditionFailed, ReadView, ValidationError, record_digest, thaw
+from asmh.core.api import AsmhError, Command, Conflict, OutcomeUnknown, PolicyDenied, PreconditionFailed, ReadView, ValidationError, record_digest, thaw
 from asmh.release.api import (CONTROLLER, DatasetBook, DeploymentVerifier, DrillCopy, HealthRule, HealthWatch, ReleaseFacts, ReleaseGateEvidence, ReleaseJudge, ServiceJudge,
                               ReleasePipeline, ServiceStaging, StagingChecks, StagingController, deciding, deployed_to_staging, gate_suites, level5_records, level5_suites, release_adapters,
                               release_guards, staging_environment, lay_down, take_away, UNSIGNED, Unsigned)
@@ -230,8 +230,15 @@ class ReleasePath:
                 tries.setdefault(r["obligation_id"], []).append((r["created_at"], r["id"], r["result"]["outcome"]))
         if tries and all(max(t)[2] != "ERROR" or len(t) >= DRILL_TRIES for t in tries.values()):
             return {}
-        if self.producer is None:                               # before a copy is made
-            raise Unsigned("OPEN: the verification service makes no drills yet (FR-OP-06), and the control plane may not sign them in its place")
+        if self.producer is None:
+            m = thaw(self._manifest_of(release_id))             # the service makes the copy and the drills itself (asmh/verify/controller_release_drills.py)
+            try:
+                return dict(self.cp.phase2.gates.gate_signer(self.project_id)(
+                    gate="RELEASE_DRILLS", commit=m["source_commit"], other=m["source_commit"], tree=m["source_tree"], task="", about={
+                        "manifest": m, "file": self.file(files[0]), "provenance": json.loads(self.envelope(m["artifacts"][0]["provenance_ref"])),
+                        "declaration": declared["text"]})["outcomes"])
+            except (PolicyDenied, ValidationError) as e:
+                raise Unsigned(f"the verification service made no drills of this release: {e.detail}"[:900]) from None
         produce = self.producer.produce
         done = ops.run_drills(self.project_id, release_id, self.copy(), sign=lambda r: self.store.append_evidence(produce(r)),
                               bundle=lambda: self.judge.policy_bundle, version="1")

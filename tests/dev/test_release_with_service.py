@@ -1,7 +1,7 @@
 """DEC28B-03 for phase 4, as one story: a product is built, verified and merged on the composed plane whose verification controller is a service of its own,
 and its first release goes through every gate before staging on evidence that this service found and signed. There it waits, by name, until the service has a
 way to staging. With that way (CR-0137, PROPOSED: this second half counts for no acceptance before the owner's yes) the service sees the release on staging and
-signs what it saw; the release then waits for the drills, which the service does not make yet.
+signs what it saw, makes the drills on a copy of its own, and the release goes to production.
 
 Real: both services with their keys and ledgers (under this test's own user), the control plane, the build service, the scanners, the sandbox, the release
 path. STAND-INS, each named and none counted for an acceptance: those of tests/dev/path_world.py (scripted agents and people, the data profile of the later
@@ -16,6 +16,7 @@ from types import SimpleNamespace
 import pytest
 
 from asmh.core.api import ReadView
+from asmh.ops.resilience import INTAKE, RECOVERY, RESTORE
 from asmh.release.api import DATA_CHECKS, LEVEL5_CHECKS, StagingDesk
 from asmh.release.statements import BUILD_IDENTITY, BuildRecords
 from asmh.sched.release_path import GATE_WAIT, NO_STAGING_WAIT
@@ -92,7 +93,7 @@ def world(tmp_path, services, phase4_registry, phase6_data, monkeypatch):  # noq
 
 
 @needs_grader
-def test_a_release_passes_every_gate_on_what_the_service_signed_and_waits_for_the_drills(world, services, monkeypatch):  # noqa: F811
+def test_a_release_goes_to_production_on_nothing_but_what_the_service_signed(world, services, monkeypatch):  # noqa: F811
     w = world
     w.product(monkeypatch)
     assert w.record.outcome == "DONE", (w.record.blockers, w.record.errors[-5:])
@@ -112,7 +113,7 @@ def test_a_release_passes_every_gate_on_what_the_service_signed_and_waits_for_th
         items, ledger = {}, {e["evidence"] for e in services.controller.entries(PRJ) if e["kind"] == "EVIDENCE"}
         for r in w.evidence.store(PRJ).all_evidence():
             if r["subject"]["source_commit"] == rel.data["source_commit"] and ("gate_item" in r["subject"] or r["scope"] == "STAGING_LEVEL5"):
-                items.setdefault((r["subject"].get("gate_item") or {}).get("item") or r["test_suite"]["suite_id"].removeprefix("asmh-staging/"), []).append(r)
+                items.setdefault((r["subject"].get("gate_item") or {}).get("item") or r.get("obligation_id") or r["test_suite"]["suite_id"].removeprefix("asmh-staging/"), []).append(r)
         assert {r["id"] for rows in items.values() for r in rows} <= ledger
         return items
     items = signed_items()
@@ -128,15 +129,13 @@ def test_a_release_passes_every_gate_on_what_the_service_signed_and_waits_for_th
             assert (now := w.newest()).entity_id == rel.entity_id
             return now.state
         with w.p.store.read() as u:
-            due = {*LEVEL5_CHECKS, "OPS-1", "OPS-2", "APV-3"} | (set() if manifest_of(ReadView(u), rel.entity_id)["changes_data"] is False else {*DATA_CHECKS, "DAT-1"})
-        w.until(lambda: state() == "STAGING_VERIFIED" and due <= set(signed_items()), turns=15)
-        said, items = w.until(lambda: True), signed_items()                    # and one round more
+            due = {*LEVEL5_CHECKS, "OPS-1", "OPS-2", "APV-3", RESTORE, RECOVERY, INTAKE, "OPS-3"} | (set() if manifest_of(ReadView(u), rel.entity_id)["changes_data"] is False else {*DATA_CHECKS, "DAT-1"})
+        said = w.until(lambda: state() in ("DEPLOYED", "ROLLED_BACK", "FAILED"), turns=30)
+        items = signed_items()
         outcomes = {i: items[i][-1]["result"] for i in due if i in items}
         assert {i: r["outcome"] for i, r in outcomes.items()} == dict.fromkeys(due, "PASS"), (outcomes, state(), said[-1])
-        assert state() == "STAGING_VERIFIED" and not waits() and "OPS-3" not in items, said[-1]
-        assert [s["reason"] for s in said[-1] if isinstance(s, dict) and s.get("action") == "DRILLS"] == ["OPEN: the verification service makes no drills yet (FR-OP-06), "
-                                                                                                          "and the control plane may not sign them in its place"], said[-1]
+        assert state() == "DEPLOYED" and not waits(), said[-1]
+        assert [(r.release_id, r.percent) for r in w.target.running("PRODUCTION")] == [(rel.entity_id, 100)]
         assert not list((w.target.root / "staging" / "backups").glob("of-production*"))                                 # the copy is gone after the checks
-        assert w.target.running("PRODUCTION") == ()
     finally:
         desk.close()
