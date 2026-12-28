@@ -63,6 +63,7 @@ from asmh.security.signer_server import SignerCa, SignerServer, SignerTlsServer
 
 
 CONTROLLER = "asmh-verification-controller"
+BUILDER = "asmh-build-service"
 CLIENT_FORMAT = "asmh-signer-client/1"   # clients/<identity>/client.json: what the service host needs besides the cert
 
 
@@ -237,6 +238,8 @@ class SignerSessions:
       Who asked for which project's key is in `key-log.jsonl`.
     * The verification controller's user (`controller_uid`) is the controller for its project P, and nothing else ("lifecycle" empty). The
       runner's user gets no certificate of the controller, whatever it asks (HLD section 8; owner decision I of 2026-12-27).
+    * The build service's user (`builder_uid`, only where the owner made that account: CR-0130, proposed) asks {"build": P} and signs as the build
+      service for P, and nothing else. Nobody else gets that certificate, and where there is no such account nobody gets one here.
 
     A project has one session of each kind at a time; while it is open nobody else has anything signed for that project as the same
     identity, whoever opened a session first (V-XA-04). Every signature is logged with its project and session, and a session's `status` gives the project's
@@ -244,7 +247,7 @@ class SignerSessions:
     ask for, over all its generations, and an answer that got lost or a service that was started again changes nothing (V-XA-02, 03)."""
 
     def __init__(self, state: Path, trust_policy: Mapping[str, Any], *, uid: int, controller_uid: int, socket_path: Path, register: Path,
-                 extra_code: Mapping[str, Path] | None = None, host: str = "127.0.0.1", keys: Any = None):
+                 extra_code: Mapping[str, Path] | None = None, host: str = "127.0.0.1", keys: Any = None, builder_uid: int | None = None):
         from asmh.security.wrapping import service as wrapping_service
         from asmh.security.zone_calls import CallServer
         from asmh.security.zones import SessionDesk, code_facts, own_state
@@ -265,8 +268,8 @@ class SignerSessions:
         self.tls = SignerTlsServer(service, host, 0, ca_pem=self.ca.ca_pem, cert=cert, key=key, live=self._live.get)
         self._wrapping = wrapping_service(keys) if keys is not None else None
         self._keys = CallServer(self.ca, self._key_call, host=host, name="signer-keys") if keys is not None else None
-        self._uid, self._controller_uid = uid, controller_uid
-        self.desk = SessionDesk(socket_path, uids=(uid, controller_uid), open_=self._open)
+        self._uid, self._controller_uid, self._builder_uid = uid, controller_uid, builder_uid
+        self.desk = SessionDesk(socket_path, uids={uid, controller_uid} | ({builder_uid} - {None}), open_=self._open)
 
     def _count(self, entry: Mapping[str, Any]) -> None:
         if entry["result"] == "SIGNED":
@@ -325,12 +328,13 @@ class SignerSessions:
         return answer
 
     def _open(self, request: dict, pid: int, uid: int) -> tuple[dict, Any, Any]:
-        project, lifecycle = request.get("project"), request.get("lifecycle")
-        if set(request) != {"project", "lifecycle"} or not isinstance(lifecycle, list) or not (lifecycle or project) or \
+        builds = set(request) == {"build"}
+        project, lifecycle = (request["build"], []) if builds else (request.get("project"), request.get("lifecycle"))
+        if not builds and set(request) != {"project", "lifecycle"} or not isinstance(lifecycle, list) or not (lifecycle or project) or \
                 not all(isinstance(p, str) for p in [*lifecycle, project or ""]):
             raise ValidationError("a session names its project (or none) and the projects of the lifecycle manager's records")
-        who = LIFECYCLE if lifecycle else CONTROLLER
-        if uid != (self._uid if lifecycle else self._controller_uid):
+        who = BUILDER if builds else LIFECYCLE if lifecycle else CONTROLLER
+        if uid != (self._builder_uid if builds else self._uid if lifecycle else self._controller_uid):
             raise PolicyDenied(f"user {uid} does not sign as {who}")
         scopes, holds = {who: lifecycle or [project]}, (project, who)
         for name, projects in scopes.items():
@@ -521,7 +525,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         mine, policy = doc["signer"], a.trust_policy.resolve()
         return _serve_until_stopped(SignerSessions(
             Path(mine["state"]), json.loads(policy.read_text()), uid=doc["runner_uid"],
-            controller_uid=pwd.getpwnam(doc["controller"]["user"]).pw_uid, socket_path=Path(mine["socket"]),
+            controller_uid=pwd.getpwnam(doc["controller"]["user"]).pw_uid,
+            builder_uid=pwd.getpwnam(doc["builder"]["user"]).pw_uid if "builder" in doc else None, socket_path=Path(mine["socket"]),
             register=Path(mine["register"]), keys=deployed_keys(mine), extra_code={policy.relative_to(zones.SOURCE).as_posix(): policy}))
     if a.cmd == "rotate":
         print(json.dumps(keyring(a.state).rotate(a.project, a.identity), sort_keys=True))

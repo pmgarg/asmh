@@ -6,9 +6,12 @@ only when its digest matches at that moment. They are published as archives, so 
 opened, and the binary's, checked at every use. The vulnerability database has no pin, because it changes every few hours: its own date and
 its digest go into the signed report, and a report over an old one refuses the deployment (trust policy v3, 24 hours).
 
-  python -m asmh.release.scanners            fetches what is missing and today's database (needs the network; the build service does not)"""
+  python -m asmh.release.scanners [tools] [image] [database]
+        fetches what is missing and today's database (needs the network; the build service does not). Without a word all three; under several users
+        each fetches what is its own (tools/setup_zones.py release-accounts)"""
 from __future__ import annotations
 
+import argparse
 import io
 import json
 import os
@@ -19,7 +22,7 @@ import urllib.request
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 from asmh.core.api import Unavailable, bounded, bytes_digest, utc_of
 from asmh.security.api import host_platform, tool_cache
@@ -147,8 +150,8 @@ def _member(archive: bytes, name: str) -> bytes:
         return f.read() if f else b""
 
 
-def fetch(root: Path) -> None:
-    for name in (SYFT, TRIVY, RUFF, BIOME):
+def fetch(root: Path, parts: Sequence[str] = ("tools", "image", "database")) -> None:
+    for name in (SYFT, TRIVY, RUFF, BIOME) if "tools" in parts else ():
         pin, path = _pin(name)
         if path.is_file() and bounded.sha256(path).hexdigest() == pin.binary_sha256:
             continue
@@ -164,9 +167,11 @@ def fetch(root: Path) -> None:
             raise Unavailable(f"the binary in the archive of {name} {pin.version} is not the pinned one")
         part.chmod(0o755)
         os.replace(part, path)
-    subprocess.run(["docker", "pull", "-q", ZAP], check=True, timeout=1800, stdout=subprocess.DEVNULL)
-    subprocess.run([scanner(TRIVY)[0], "image", "--download-db-only", "--cache-dir", str(root), "--db-repository", ",".join(DATABASE)],
-                   check=True, timeout=1800)
+    if "image" in parts:
+        subprocess.run(["docker", "pull", "-q", ZAP], check=True, timeout=1800, stdout=subprocess.DEVNULL)
+    if "database" in parts:
+        subprocess.run([scanner(TRIVY)[0], "image", "--download-db-only", "--cache-dir", str(root), "--db-repository", ",".join(DATABASE)],
+                       check=True, timeout=1800)
 
 
 def database_root() -> Path:
@@ -174,6 +179,9 @@ def database_root() -> Path:
 
 
 if __name__ == "__main__":
-    fetch(database_root())
-    print(json.dumps({"database": database(database_root()).updated_at}))
+    ap = argparse.ArgumentParser(description="fetches the pinned scanners, the image of the attack and today's vulnerability database")
+    ap.add_argument("parts", nargs="*", choices=("tools", "image", "database"), default=("tools", "image", "database"))
+    wanted = ap.parse_args().parts
+    fetch(database_root(), wanted)
+    print(json.dumps({"fetched": list(wanted), **({"database": database(database_root()).updated_at} if "database" in wanted else {})}))
     sys.exit(0)

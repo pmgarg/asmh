@@ -1,9 +1,12 @@
 """S4.1.1: the build service as a process of its own (FR-RL-02; LLD C15 step 1; trust-zones.yaml build_service, zone Z5).
 
   python -m asmh.release.build_service --config FILE --until-stdin-closes
+  python -m asmh.release.build_service --deployment /etc/asmh/zones.json          under the builder's own user (CR-0130, PROPOSED: this way counts
+                                                                                  for no acceptance before the owner's yes)
 
 The control plane says WHAT is released: project, commit, registered runtime manifest. Everything the signed records claim is established
-here: the commit is the head of the release branch in the host repository this service reads itself; the dependencies are the bytes whose
+here: the commit is the head of the release branch in the host repository this service reads itself (under its own user it cannot read that repository:
+the commit is handed over, its id says what is in it, and that it is the head of the branch is the control plane's word); the dependencies are the bytes whose
 sha256 that commit lists; the build runs in a container without network, credentials or a way to this process; the digests are taken from the
 bytes that were written. No call signs a record or a digest that the caller sends.
 
@@ -29,12 +32,12 @@ import uuid
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from asmh.core.api import Conflict, PolicyDenied, Unavailable, ValidationError, bounded, bytes_digest, canonical_json, documents, record_digest, workdirs
 from asmh.release import bundle, licensing, scanners
 from asmh.release.statements import BUILD_IDENTITY, INVOCATION, PROVENANCE, SBOM, VULNERABILITIES, statement
-from asmh.security.api import CallServer, RemoteSigner, SignerCa, place_wheels
+from asmh.security.api import CallServer, Credential, RemoteSigner, ServiceSession, SessionDesk, SignerCa, code_facts, deployment, own_state, place_wheels
 from asmh.security.api import IN_TOTO_PAYLOAD_TYPE
 from asmh.verify.api import ProductSandbox, declared_closures, freeze
 
@@ -66,6 +69,23 @@ def _head(repository: Path, branch: str) -> str | None:
     if r.returncode not in (0, 1):
         raise Unavailable(f"the host repository cannot be read: {r.stderr[:200]}")
     return r.stdout.strip() or None
+
+
+def _unpacked_commits(pack: str, commit: str, branch: str, to: Path) -> str:
+    """A pack that was handed over, as a bare repository with git's own settings in which `branch` is `commit`."""
+    env = {"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "HOME": "/nonexistent"}
+    if len(commit) != 40 or set(commit) - set("0123456789abcdef"):
+        raise ValidationError("a release is built from a full commit id")
+    try:
+        data = base64.b64decode(pack, validate=True)
+    except binascii.Error:
+        raise ValidationError("the pack of the commit is not base64") from None
+    to.mkdir()
+    for argv, said in ((["init", "-q", "--bare", "."], b""), (["index-pack", "--strict", "--stdin"], data), (["update-ref", f"refs/heads/{branch}", commit], b"")):
+        r = subprocess.run(["git", *argv], cwd=to, env=env, input=said, capture_output=True, timeout=600)
+        if r.returncode:
+            raise ValidationError(f"the pack of the commit is refused: {r.stderr.decode(errors='replace')[:300]}")
+    return str(to)
 
 
 def _name(purl: str) -> tuple[str, str]:
@@ -107,10 +127,15 @@ class Builder:
         return self.signer(project_id).sign(BUILD_IDENTITY, statement(name, digest, kind, predicate), IN_TOTO_PAYLOAD_TYPE)
 
     # ------------------------------------------------------------------------------------------------ build
-    def build(self, *, project_id: str, commit: str, runtime_manifest: Mapping[str, Any], wheels: Mapping[str, str]) -> dict[str, Any]:
-        """`wheels`: admission id -> the wheels as a tar, base64. Returns the release file and its three signed records."""
+    def build(self, *, project_id: str, commit: str, runtime_manifest: Mapping[str, Any], wheels: Mapping[str, str], pack: str | None = None) -> dict[str, Any]:
+        """`wheels`: admission id -> the wheels as a tar, base64. `pack`: the commit and all it stands on (git's pack, base64), where and only where
+        the configuration names no repository of the project. Returns the release file and its three signed records."""
         entry = self._project(project_id)
+        if ("repository" in entry) is (pack is not None):
+            raise ValidationError("this build service reads the repository itself" if pack is not None else "this build service cannot read the repository: the commit is handed over")
         with self._slots, workdirs.held("build") as work:
+            if pack is not None:
+                entry = {**entry, "repository": _unpacked_commits(pack, commit, entry["branch"], Path(work) / "commits")}
             return self._build(project_id, entry, commit, dict(runtime_manifest), wheels, Path(work))
 
     def _build(self, project_id: str, entry: Mapping[str, Any], commit: str, runtime: dict[str, Any], wheels: Mapping[str, str],
@@ -296,11 +321,99 @@ class BuildZone:
             self.proc.wait(timeout=30)
 
 
+class SessionSigner:
+    """The signer for this service under its own user: a session for each signature, which the signer gives to the builder's user alone (the
+    kernel names it). No key and no certificate of it lies in a file."""
+
+    def __init__(self, deployment: Callable[[], Mapping[str, Any]], project_id: str, turn: threading.Lock):
+        self._deployment, self.project_id, self._turn = deployment, project_id, turn
+
+    def sign(self, identity: str, payload: bytes, payload_type: str) -> dict[str, Any]:
+        with self._turn:                                         # the signer has one session of a project and an identity at a time
+            session = ServiceSession("signer", {"build": self.project_id}, doc=self._deployment())
+            try:
+                a, c = session.answer, session.answer["clients"][BUILD_IDENTITY]
+                return RemoteSigner(tuple(a["address"]), credential=Credential(a["ca_pem"], c["cert"], c["key"]), server_name=a["server_name"],
+                                    identity=BUILD_IDENTITY, project_id=self.project_id).sign(identity, payload, payload_type)
+            finally:
+                session.close()
+
+
+class BuilderDesk:
+    """The build service under its own user, for sessions of the control plane's user: {"project": P}. A session's certificate works while the session is
+    open and for its project alone. `deployment()`: root's file as it is now, whose `builder` part is the configuration of :class:`Builder`."""
+
+    def __init__(self, deployment: Callable[[], Mapping[str, Any]], *, engine: Any = None, builder: Any = None):
+        doc = deployment()
+        mine = doc["builder"]
+        state = own_state(Path(mine["state"]))
+        turns: dict[str, threading.Lock] = {p: threading.Lock() for p in mine["projects"]}
+        if any("repository" in e for e in mine["projects"].values()):
+            raise ValidationError("the builder's own user reads no repository of the control plane: the commit is handed over")
+        self.builder = builder or Builder({**mine, "state": str(state / "builder")}, lambda p: SessionSigner(deployment, p, turns[p]), engine=engine)
+        self.ca, self._live, self._lock = SignerCa(state / "ca", clients=[CLIENT]), {}, threading.Lock()
+        self.server = CallServer(self.ca, self._call, name="build-service")
+        self._projects, self._code = frozenset(mine["projects"]), code_facts()
+        self.desk = SessionDesk(mine["socket"], uids=(doc["runner_uid"],), open_=self._open)
+
+    def _open(self, request: dict, pid: int, _uid: int) -> tuple[dict, Any, Any]:
+        project = request.get("project")
+        if set(request) != {"project"} or not isinstance(project, str):
+            raise ValidationError("a session with the build service names its project")
+        if project not in self._projects:
+            raise PolicyDenied(f"this build service builds nothing for {project}")
+        self.server.renew()
+        client, mark = self.ca.credential(f"session-{pid}-{uuid.uuid4().hex[:12]}", identity=CLIENT, projects=[project])
+        with self._lock:
+            self._live[mark] = project
+
+        def end() -> None:
+            with self._lock:
+                self._live.pop(mark, None)
+        return {**self.server.where(), "client": client, "code": self._code}, lambda: {"project": project}, end
+
+    def _call(self, who: str, name: str, body: bytes) -> bytes:
+        with self._lock:
+            project = self._live.get(who)
+        try:
+            named = json.loads(body)["project_id"]
+        except (ValueError, KeyError, TypeError):
+            raise ValidationError(f"the call {name} names no project") from None
+        if project is None or named != project:
+            raise PolicyDenied("this certificate belongs to no open session of that project")
+        return self.builder.call(name, body)
+
+    def close(self) -> None:
+        self.desk.close()
+        self.server.close()
+
+
+def _until_stopped(*, stdin: bool = False) -> None:
+    stop = threading.Event()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, lambda *_: stop.set())
+    if stdin:
+        def watch() -> None:
+            while os.read(0, 4096):
+                pass
+            stop.set()
+        threading.Thread(target=watch, daemon=True).start()
+    stop.wait()
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="ASMH build service: builds, scans and signs releases")
-    ap.add_argument("--config", type=Path, required=True)
+    how = ap.add_mutually_exclusive_group(required=True)
+    how.add_argument("--config", type=Path)
+    how.add_argument("--deployment", type=Path, help="root's file of the zones: the service runs under the builder's own user (CR-0130)")
     ap.add_argument("--until-stdin-closes", action="store_true", help="end when standard input closes (the starter ended)")
     a = ap.parse_args(argv)
+    if a.deployment is not None:
+        desk = BuilderDesk(lambda: deployment(a.deployment))
+        print(json.dumps({"ready": "BuilderDesk", "pid": os.getpid()}), flush=True)
+        _until_stopped()
+        desk.close()
+        return 0
     config = json.loads(a.config.read_text())
     about = config["signer"]
 
@@ -321,16 +434,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     part.touch(mode=0o600)
     part.write_text(json.dumps({**server.where(), "client": client}))
     os.replace(part, ready)
-    stop = threading.Event()
-    for sig in (signal.SIGTERM, signal.SIGINT):
-        signal.signal(sig, lambda *_: stop.set())
-    if a.until_stdin_closes:
-        def watch() -> None:
-            while os.read(0, 4096):
-                pass
-            stop.set()
-        threading.Thread(target=watch, daemon=True).start()
-    stop.wait()
+    _until_stopped(stdin=a.until_stdin_closes)
     server.close()
     return 0
 

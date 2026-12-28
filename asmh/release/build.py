@@ -15,21 +15,24 @@ from typing import Any, Callable, Mapping
 from asmh.core.api import NotFound, ValidationError, bytes_digest, canonical_json, workdirs
 from asmh.release.model import BuildResult, BuiltArtifact, Composition
 from asmh.release.statements import BUILD_IDENTITY, PROVENANCE, SBOM, VULNERABILITIES, BuildRecords, subject_digests
-from asmh.verify.api import declared_closures, freeze
+from asmh.security.api import CallClient, ServiceSession
+from asmh.verify.api import commit_pack, declared_closures, freeze
 
 SUBJECT = {"principal": BUILD_IDENTITY, "kind": "service", "role": "build_service"}
 RECORD_KINDS = {"provenance": PROVENANCE, "sbom": SBOM, "vulnerabilities": VULNERABILITIES}
 REPORT = "release_vulnerability_report"        # record:..., id = release id: {"reports": {digest of a release file: reference of its newest report}}
 CLASS = "EVIDENCE_AUDIT"
+BUILD_S = 900
 
 
 class BuildService:
     """`call(name, body) -> body`: the session with the service (asmh.security CallClient). `install`: DependencyController.install, which
     establishes each admission again and gives its wheels. `repository`: the project's host repository, only to read which admissions the
-    commit lists; the service reads the commit itself."""
+    commit lists; the service reads the commit itself. `packed`: the service runs under a user of its own (CR-0130, proposed) and cannot read that
+    repository, so the commit is handed over as git's own pack; its id says what is in it."""
 
-    def __init__(self, call: Callable[[str, bytes], bytes], *, store: Any, records: BuildRecords, repository: Path, install: Any = None):
-        self._call, self.store, self.records, self.repository, self.install = call, store, records, Path(repository), install
+    def __init__(self, call: Callable[[str, bytes], bytes], *, store: Any, records: BuildRecords, repository: Path, install: Any = None, packed: bool = False):
+        self._call, self.store, self.records, self.repository, self.install, self.packed = call, store, records, Path(repository), install, packed
 
     def _ask(self, name: str, **args: Any) -> dict[str, Any]:
         return json.loads(self._call(name, json.dumps(args).encode()))
@@ -39,7 +42,8 @@ class BuildService:
         wheels, listed = self._wheels(composition.source_commit)
         if dict(composition.dependency_lock) != listed:
             raise ValidationError(f"the release was composed with the dependencies {dict(composition.dependency_lock)}, its commit lists {listed}")
-        got = self._ask("build", project_id=project, commit=composition.source_commit, runtime_manifest=dict(runtime_manifest), wheels=wheels)
+        pack = {"pack": base64.b64encode(commit_pack(self.repository, composition.source_commit, None)).decode()} if self.packed else {}
+        got = self._ask("build", project_id=project, commit=composition.source_commit, runtime_manifest=dict(runtime_manifest), wheels=wheels, **pack)
         file = base64.b64decode(got["file"], validate=True)
         digest = bytes_digest(file)
         if (digest, got["source_commit"], got["source_tree"]) != (got["digest"], composition.source_commit, composition.source_tree):
@@ -77,6 +81,13 @@ class BuildService:
         return out, {n: v for listed in declared.values() for n, v, _h in listed}
 
 
+def zoned_build(project_id: str, *, deployment: Callable[[], Mapping[str, Any]], store: Any, records: BuildRecords, repository: Path, install: Any = None) -> BuildService:
+    """The build service under its own user (CR-0130, proposed), for a session of the control plane's user; `deployment()`: root's file of the zones."""
+    def opened(_ended: Any = None) -> ServiceSession:
+        return ServiceSession("builder", {"project": project_id}, doc=deployment())
+    return BuildService(CallClient(opened(), reopen=opened, timeout=BUILD_S), store=store, records=records, repository=repository, install=install, packed=True)
+
+
 def _tar(folder: Path) -> bytes:
     out = io.BytesIO()
     with tarfile.open(fileobj=out, mode="w") as t:
@@ -94,4 +105,4 @@ def newest_report(view: Any, release_id: str, artifact: Mapping[str, Any]) -> st
     return ref
 
 
-__all__ = ["BUILD_IDENTITY", "BuildService", "newest_report"]
+__all__ = ["BUILD_IDENTITY", "BuildService", "newest_report", "zoned_build"]
