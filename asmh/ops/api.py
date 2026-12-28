@@ -7,13 +7,15 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Mapping, NoReturn, Sequence
 
-from asmh.core.api import Unavailable
+from asmh.core.api import PreconditionFailed, Unavailable
+from asmh.ops.drills import DrillTarget, Drills
 from asmh.ops.incidents import IncidentBook
 from asmh.ops.interface import *  # noqa: F401,F403
 from asmh.ops.interface import Alert, EvidenceReader, Incident, IncidentRef, OpsPolicy, ReleaseFacts, TickReport
 from asmh.ops.interface import __all__ as _interface
 from asmh.ops.look import HealthLog, Round
 from asmh.ops.records import Records
+from asmh.ops.resilience import BUDGET_RISK, Resilience
 
 
 def _not_built(what: str, story: str) -> NoReturn:
@@ -22,14 +24,16 @@ def _not_built(what: str, story: str) -> NoReturn:
 
 class Operations:
     def __init__(self, engine: Any, *, facts: ReleaseFacts, evidence: EvidenceReader, clock: Any, waits: Any,
-                 policy: OpsPolicy = OpsPolicy()):
-        """`clock`: the plane's clock (`dt()`). `waits`: the plane's WaitBounds, through which every question goes to the
-        owner once and durably."""
+                 approvals: Any = None, policy: OpsPolicy = OpsPolicy()):
+        """`clock`: the plane's clock (`dt()`, `ts()`). `waits`: the plane's WaitBounds, through which every question goes to
+        the owner once and durably. `approvals`: its ApprovalService, for the RISK_ACCEPTANCE of a used-up error budget."""
         self.engine, self.facts, self.evidence, self.clock = engine, facts, evidence, clock
         self.waits, self.policy = waits, policy
         self.records = Records(engine)
         self.health = HealthLog(self.records, clock)
         self.incidents = IncidentBook(self.records, facts, clock, policy, waits, self.health.healthy_now)
+        self.resilience = Resilience(self.records, facts, evidence, clock, self.health, approvals, self.incidents.ask,
+                                     self.incidents.said_yes)
 
     # ---- S6.1.1, S6.1.3: incidents
     def ingest_alert(self, project_id: str, alert: Alert) -> IncidentRef:
@@ -39,7 +43,8 @@ class Operations:
     def operations_look(self, project_id: str) -> TickReport:
         """One round (called by the plane's maintenance tick): looks at every exposed release, runs the release decision
         again, opens incidents, asks for rollbacks, and resolves what the owner agreed is over."""
-        return Round(self.records, self.incidents, self.health, self.facts, self.policy).run(project_id)
+        return Round(self.records, self.incidents, self.health, self.facts, self.policy, {
+            "operations declaration": self.resilience.settle, "error budget": self.resilience.ask_for_risk}).run(project_id)
 
     def triage(self, incident_id: str, *, diagnosis: str, evidence_refs: Sequence[Mapping[str, Any]]) -> None:
         """The root cause the incident's own OPERATIONS task found, attached to the incident."""
@@ -61,6 +66,25 @@ class Operations:
     def priority_queue(self, project_id: str) -> list[str]:
         """The open incidents, worst first: severity, then blast radius, then age."""
         return [i.incident_id for i in self.records.read(lambda v: self.incidents.open(v, project_id))]
+
+    # ---- S6.2.2: what must hold before a release goes to production
+    def declare(self, project_id: str, declaration: Mapping[str, Any]) -> str | None:
+        """Propose the operating targets (objective, dependencies, drills, disclosure intake); they count once the owner said
+        yes to exactly this text. Returns the approval asked for."""
+        return self.resilience.declare(project_id, declaration)
+
+    def run_drills(self, project_id: str, release_id: str, target: DrillTarget, *, sign: Any, bundle: Any, version: str,
+                   **kw: Any) -> dict[str, tuple[str, str]]:
+        """Every drill the declaration in force asks of this release, on an isolated copy; signed evidence of each."""
+        self.records.require_phase()
+        declared = self.records.read(lambda v: self.resilience.in_force(v, project_id))
+        if declared is None:
+            raise PreconditionFailed("the owner has approved no operations declaration, so nobody knows what a drill must show")
+        return Drills(self.records.read, self.clock, sign, bundle, version, **kw).run(project_id, release_id, declared, target)
+
+    def subject_binds(self) -> Mapping[str, Any]:
+        """Binds providers of the approval subjects this component asks about, for the plane's approval guards."""
+        return {BUDGET_RISK: self.resilience.risk_binds}
 
     # ---- the planner's admission (asmh/sched/admission.py, R31 INC-b)
     def repair_refusal(self, view: Any, planner_task_id: str, add_task: Mapping[str, Any]) -> str | None:
@@ -95,4 +119,4 @@ class Operations:
         _not_built("retirement_evidence", "S6.1.5")
 
 
-__all__ = [*_interface, "Operations"]
+__all__ = [*_interface, "DrillTarget", "Operations"]

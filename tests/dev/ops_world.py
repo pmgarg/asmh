@@ -10,6 +10,7 @@ from __future__ import annotations
 from asmh.core.api import Command, InMemoryStateStore, ReadView, TransitionEngine, new_id, record_digest, thaw
 from asmh.core.statemachines import k2
 from asmh.ops import api as ops
+from asmh.ops.resilience import BUDGET_RISK, Resilience
 from asmh.policy.approvals import ApprovalGuards, ApprovalService, Directory, dispatch_by_machine, make_effects
 from asmh.sched.waits import WAIT_SUBJECT, WaitBounds, wait_binds
 from tests.dev.k5_fixtures import k5_entity, k5_project
@@ -64,7 +65,7 @@ class Evidence:
     def __init__(self):
         self.records = {}
 
-    def current_pass(self, project_id, obligation_id):
+    def verified(self, project_id, obligation_id):
         return list(self.records.get(obligation_id, ()))
 
 
@@ -72,6 +73,7 @@ class World:
     def __init__(self, store=None, *, phase=6, risk="LOW", policy=ops.OpsPolicy(), **project):
         self.store, self.clock = store or InMemoryStateStore(), Clock()
         binds = {WAIT_SUBJECT: wait_binds, "release": lambda view, rid: {"artifact_digests": [record_digest([rid])]}}
+        binds[BUDGET_RISK] = Resilience.risk_binds
         g = ApprovalGuards(Directory({"olivia": {"kind": "human", "roles": ["owner"]}}), binds, clock=self.clock.dt)
         guards = {p: (lambda ctx: True) for p in PREDICATES}
         guards.update(g.guards())
@@ -82,10 +84,10 @@ class World:
         effects.update(make_effects(binds, clock=self.clock.dt))
         self.eng = TransitionEngine(self.store, guards=guards, effects=effects, enabled_phase=phase)
         self.waits = WaitBounds(self.eng, clock=self.clock.dt)
-        self.ops = ops.Operations(self.eng, facts=self.facts, evidence=self.evidence, clock=self.clock, waits=self.waits,
-                                  policy=policy)
-        self.eng.effects.update(self.ops.effects())
         self.approvals = ApprovalService(self.eng, clock=self.clock.dt)
+        self.ops = ops.Operations(self.eng, facts=self.facts, evidence=self.evidence, clock=self.clock, waits=self.waits,
+                                  approvals=self.approvals, policy=policy)
+        self.eng.effects.update(self.ops.effects())
         self.prj = new_id("prj")
         self.eng.create("project", self.prj, project_id=self.prj, actor=SVC, idempotency_key="c",
                         data=k5_project(request_accepted=True, owner="olivia", risk_class=risk, **project))

@@ -42,6 +42,18 @@ def bounded(text: Any, size: int = 500) -> str:
     return t if len(t) <= size and len(str(text)) <= 4 * size else t[:size - 12] + " [cut short]"
 
 
+def grant_in_force(view: Any, approval_id: str, project_id: str, binds_digest: str, *, kind: str = "ESCALATION",
+                   subject: Mapping[str, str] | None = None, now: datetime | None = None) -> bool:
+    """The owner's yes, read in the caller's transaction: this approval of this project and kind is granted, and binds what the
+    caller compares it with. `now`: it must not have run out either."""
+    p = view.projection("approval", approval_id)
+    if p is None or p.state != "GRANTED" or p.data.get("kind") != kind or p.data.get("project_id") != project_id:
+        return False
+    if p.data.get("binds_digest") != binds_digest or (subject is not None and dict(p.data.get("subject") or {}) != dict(subject)):
+        return False
+    return now is None or (when(p.data.get("expires_at")) or now) > now
+
+
 class Records:
     def __init__(self, engine: Any):
         self.engine = engine
@@ -59,10 +71,10 @@ class Records:
     def of(view: Any, record_type: str, project_id: str) -> list[Any]:
         return [p for p in view.projections(f"record:{record_type}") if p.data.get("project_id") == project_id]
 
-    def change(self, record_type: str, record_id: str, project_id: str, what: str,
-               change: Callable[[Any, dict[str, Any] | None], Mapping[str, Any] | None],
-               then: Callable[[Any, Mapping[str, Any]], None] | None = None) -> dict[str, Any] | None:
-        """`change(view, present data or None)` gives the new data, or None to leave the record as it is. It runs again on
+    def revise_record(self, record_type: str, record_id: str, project_id: str, what: str,
+                      edit: Callable[[Any, dict[str, Any] | None], Mapping[str, Any] | None],
+                      then: Callable[[Any, Mapping[str, Any]], None] | None = None) -> dict[str, Any] | None:
+        """`edit(view, present data or None)` gives the new data, or None to leave the record as it is. It runs again on
         the present state after a lost race. `then(ctx, data)` runs in the transaction that commits the data and may refuse
         it. Returns the data in force."""
         self.require_phase()
@@ -71,7 +83,7 @@ class Records:
                 view = ReadView(u)
                 p = view.projection(f"record:{record_type}", record_id)
                 cur = None if p is None else thaw(p.data)
-                new = change(view, None if cur is None else dict(cur))
+                new = edit(view, None if cur is None else dict(cur))
             if new is None or (cur is not None and record_digest({**thaw(new), "project_id": project_id}) == record_digest(cur)):
                 return cur
             version = 0 if p is None else p.version

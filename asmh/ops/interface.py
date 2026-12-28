@@ -107,9 +107,9 @@ class ReleaseFacts(Protocol):
 class EvidenceReader(Protocol):
     """Signed evidence of a project, as the project's evidence store verified it."""
 
-    def current_pass(self, project_id: str, obligation_id: str) -> Sequence[Mapping[str, Any]]: ...
-        # K5 verification-evidence records of the obligation: signature verified, not revoked, outcome PASS,
-        # CONTROLLER_OBSERVED, oldest first
+    def verified(self, project_id: str, obligation_id: str) -> Sequence[Mapping[str, Any]]: ...
+        # every K5 verification-evidence record of the obligation whose signature verified and that is not revoked, WHATEVER
+        # its outcome: the latest one decides, so a failure must not be left out
 
 
 @dataclass(frozen=True)

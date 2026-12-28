@@ -49,23 +49,28 @@ class HealthLog:
             return {**cur, "days": dict(sorted(days.items())[-KEPT_DAYS:]), "status": look.status, "at": iso(now),
                     "question": bounded(look.question), "answer": bounded(look.answer),
                     "unknown_run": int(cur["unknown_run"]) + 1 if look.status == UNKNOWN else 0}
-        return self.r.change(HEALTH, health_id(project_id, look.release_id), project_id, "look", add) or {}
+        return self.r.revise_record(HEALTH, health_id(project_id, look.release_id), project_id, "look", add) or {}
 
-    def healthy_now(self, view: Any, project_id: str, release_id: str) -> tuple[bool, str]:
+    def last(self, view: Any, project_id: str, release_id: str) -> tuple[str | None, str]:
+        """(the status of the last answer, or None when there is none about now, what was seen)."""
         p = view.projection(f"record:{HEALTH}", health_id(project_id, release_id))
         if p is None:
-            return False, "it was never asked a question in production"
-        at, age = when(p.data.get("at")), None
-        if at is not None:
-            age = (self.clock.dt() - at).total_seconds()
-        if age is None or not 0 <= age <= FRESH_S:
-            return False, f"its last answer is of {p.data.get('at')}"
-        return (True, "") if p.data.get("status") == HEALTHY else (False, f"{p.data.get('status')}: {p.data.get('answer')}")
+            return None, "it was never asked a question in production"
+        at = when(p.data.get("at"))
+        if at is None or not 0 <= (self.clock.dt() - at).total_seconds() <= FRESH_S:
+            return None, f"its last answer is of {p.data.get('at')}"
+        return p.data["status"], f"{p.data['status']}: {p.data.get('answer')}"
+
+    def healthy_now(self, view: Any, project_id: str, release_id: str) -> tuple[bool, str]:
+        status, why = self.last(view, project_id, release_id)
+        return status == HEALTHY, why
 
 
 class Round:
-    def __init__(self, records: Records, book: IncidentBook, log: HealthLog, facts: ReleaseFacts, policy: OpsPolicy):
-        self.r, self.book, self.log, self.facts, self.policy = records, book, log, facts, policy
+    def __init__(self, records: Records, book: IncidentBook, log: HealthLog, facts: ReleaseFacts, policy: OpsPolicy,
+                 chores: Mapping[str, Callable[[str], Any]]):
+        """`chores`: the steps of the other operations components, by name; each returns the approvals it asked for, or nothing."""
+        self.r, self.book, self.log, self.facts, self.policy, self.chores = records, book, log, facts, policy, chores
 
     def run(self, project_id: str) -> TickReport:
         self.r.require_phase()
@@ -93,6 +98,9 @@ class Round:
         for iid in step("resolved incidents", lambda: list(self.r.read(lambda v: self.book.resolved(v, project_id)))) or ():
             if step(f"tasks of {iid}", lambda: self.r.read(lambda v: self.book.at_work(v, iid))) == []:
                 step(f"closing {iid}", lambda: self.book.close(iid))
+        for name, chore in self.chores.items():
+            for approval in step(name, lambda: chore(project_id)) or ():
+                self._asked(out, approval)
         return TickReport(**{k: tuple(v) for k, v in out.items()})
 
     @staticmethod

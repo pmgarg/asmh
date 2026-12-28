@@ -21,7 +21,7 @@ from typing import Any, Callable, Iterable, Mapping, Sequence
 from asmh.core.api import NotFound, PreconditionFailed, ValidationError, canonical_json, record_digest, thaw
 from asmh.ops.interface import (ESCALATE, HEALTH_FAILURE, HEALTH_UNOBSERVED, MONITORING_ALERT, RELEASE_REFUSED,
                                 ROLLBACK_FAILED, SEVERITIES, SUSPENDING, WATCH, Alert, Incident, IncidentRef, OpsPolicy, ReleaseFacts)
-from asmh.ops.records import ACTOR, CLASS, Records, bounded, derived, iso, live, when
+from asmh.ops.records import ACTOR, CLASS, Records, bounded, derived, grant_in_force, iso, live, when
 
 INCIDENT = "incident"
 EVIDENCE = "incident_evidence"
@@ -194,7 +194,7 @@ class IncidentBook:
             def then(ctx: Any, d: Mapping[str, Any]) -> None:
                 ctx.put_entity("task", tid, "PENDING", self._task(ctx.view, project_id, iid, d["title"]), 0)
 
-            d = self.r.change(INCIDENT, iid, project_id, "open", new, then)
+            d = self.r.revise_record(INCIDENT, iid, project_id, "open", new, then)
             if made == [True]:
                 return IncidentRef(iid, d["severity"], d["state"], True, tid)
         raise PreconditionFailed("the incident could not be opened: too much contention; next round")
@@ -212,7 +212,7 @@ class IncidentBook:
             worse = min(cur["severity"], fault["severity"], key=SEVERITIES.index)
             radius = max(int(cur.get("blast_radius") or 0), int(fault.get("blast_radius") or 0))
             return {**out, "severity": worse, "priority": SEVERITIES.index(worse) + 1, "blast_radius": radius}
-        d = self.r.change(INCIDENT, iid, project_id, "again", more)
+        d = self.r.revise_record(INCIDENT, iid, project_id, "again", more)
         return None if gone[0] else d
 
     def ingest(self, project_id: str, alert: Alert) -> IncidentRef:
@@ -285,7 +285,7 @@ class IncidentBook:
                 raise PreconditionFailed(f"incident {incident_id} is {cur['state']}")
             have = list(cur.get("root_cause_evidence") or ())
             return {**cur, "diagnosis": text, "root_cause_evidence": have + [dict(e) for e in evidence_refs if dict(e) not in have]}
-        self.r.change(INCIDENT, incident_id, pid, "triage", attach)
+        self.r.revise_record(INCIDENT, incident_id, pid, "triage", attach)
 
     def cause(self, view: Any, incident_id: str) -> dict[str, Any]:
         """LLD C16.2: what runs, what changed since the release that would be restored, the suspects ranked. A change that
@@ -317,10 +317,10 @@ class IncidentBook:
         body, pid = self.r.read(facts)
         digest = record_digest(body)
         eid = derived("art", incident_id, digest)
-        self.r.change(EVIDENCE, eid, pid, "cause", lambda v, cur: None if cur else {
+        self.r.revise_record(EVIDENCE, eid, pid, "cause", lambda v, cur: None if cur else {
             "data_class": CLASS, "incident": incident_id, "content": body, "digest": digest, "at": iso(self.clock.dt())})
         ref = {"artifact_id": eid, "digest": digest}
-        self.r.change(INCIDENT, incident_id, pid, "cause", lambda v, cur: None if ref in (cur.get("root_cause_evidence") or [])
+        self.r.revise_record(INCIDENT, incident_id, pid, "cause", lambda v, cur: None if ref in (cur.get("root_cause_evidence") or [])
                       or cur["state"] not in OPEN_STATES else {**cur, "root_cause_evidence": [*(cur.get("root_cause_evidence") or ()), ref]})
 
     def keep_working(self, incident_id: str) -> str | None:
@@ -334,14 +334,14 @@ class IncidentBook:
         d, pid = p.data, p.data["project_id"]
         ids = sorted(t.entity_id for t in repairs)
         if ids != sorted(d.get("repair_task_ids") or ()):
-            self.r.change(INCIDENT, incident_id, pid, "repairs", lambda v, cur: {**cur, "repair_task_ids": ids})
+            self.r.revise_record(INCIDENT, incident_id, pid, "repairs", lambda v, cur: {**cur, "repair_task_ids": ids})
         if live(own) or live(repairs) or any(t.state == "SUCCEEDED" for t in repairs):
             return None
         turns = len(own) // OPERATIONS_ATTEMPTS                # each yes of the owner gives the incident as many tasks again
         key = f"incident-stuck:{incident_id}:{turns}"
         if len(own) % OPERATIONS_ATTEMPTS or not own or self.said_yes(pid, key):
             tid = derived("tsk", incident_id, len(own) + 1)
-            self.r.change(INCIDENT, incident_id, pid, "work", lambda v, cur: None if tid in cur["tasks"] or cur["state"] not in OPEN_STATES
+            self.r.revise_record(INCIDENT, incident_id, pid, "work", lambda v, cur: None if tid in cur["tasks"] or cur["state"] not in OPEN_STATES
                           else {**cur, "task": tid, "tasks": [*cur["tasks"], tid]},
                           lambda ctx, new: ctx.put_entity("task", tid, "PENDING", self._task(ctx.view, pid, incident_id, d["title"]), 0))
             return None
@@ -350,8 +350,7 @@ class IncidentBook:
 
     def said_yes(self, project_id: str, key: str) -> str | None:
         """The approval with which the owner answered this question with a yes."""
-        got = self.waits.owner_decision(project_id, key)
-        return got[1] if got is not None and got[0] == "GRANTED" else None
+        return self.waits.owner_decision(project_id, key)[1] if self.waits.owner_granted(project_id, key) else None
 
     def ask(self, project_id: str, key: str, question: str, **details: Any) -> str | None:
         """Ask the owner; a question that is open or answered is not asked again (WaitBounds would start a new one after a
@@ -410,19 +409,20 @@ class IncidentBook:
         if approval is None:
             raise PreconditionFailed(f"incident {incident_id}: the owner has not agreed that it is over under release {sv}")
 
+        binds = self.r.read(lambda v: v.projection("approval", approval).data["binds_digest"])
+
         def end(view: Any, cur: dict[str, Any] | None) -> Mapping[str, Any] | None:
             return None if cur["state"] not in OPEN_STATES else {
                 **cur, "state": "RESOLVED", "resolved_at": iso(self.clock.dt()), "resolved_by_release": sv, "resolution_approval": approval}
 
         def still(ctx: Any, new: Mapping[str, Any]) -> None:          # INV-16: what it rests on, read in the committing transaction
             good, now, serving = self.over(ctx.view, incident_id)
-            apr = ctx.view.projection("approval", approval)
-            if not good or serving != sv or apr is None or apr.state != "GRANTED":
+            if not good or serving != sv or not grant_in_force(ctx.view, approval, d["project_id"], binds):
                 raise PreconditionFailed(f"incident {incident_id} is not over any more: {now or 'another release serves'}")
             for t in live(t for t in (ctx.view.projection("task", x) for x in new["tasks"]) if t is not None):
                 ctx.put_entity("task", t.entity_id, t.state, {**thaw(t.data), "cancel_requested": True,
                                                               "cancel_reason": f"incident {incident_id} is resolved"}, t.version)
-        self.r.change(INCIDENT, incident_id, d["project_id"], "resolve", end, still)
+        self.r.revise_record(INCIDENT, incident_id, d["project_id"], "resolve", end, still)
 
     def at_work(self, view: Any, incident_id: str) -> list[str]:
         d = self.get(view, incident_id).data
@@ -438,10 +438,11 @@ class IncidentBook:
             if open_ := self.at_work(view, incident_id):
                 raise PreconditionFailed(f"incident {incident_id}: tasks {open_} have not ended")
             return {**cur, "state": "CLOSED", "closed_at": iso(self.clock.dt())}
-        self.r.change(INCIDENT, incident_id, self.r.read(lambda v: self.get(v, incident_id)).data["project_id"], "close", end)
+        self.r.revise_record(INCIDENT, incident_id, self.r.read(lambda v: self.get(v, incident_id)).data["project_id"], "close", end)
 
     def set_action(self, incident_id: str, project_id: str, **patch: Any) -> None:
-        self.r.change(INCIDENT, incident_id, project_id, "action", lambda v, cur: None if cur["state"] not in OPEN_STATES else {**cur, **patch})
+        self.r.revise_record(INCIDENT, incident_id, project_id, "action",
+                             lambda v, cur: None if cur["state"] not in OPEN_STATES else {**cur, **patch})
 
     def resolved(self, view: Any, project_id: str) -> Iterable[str]:
         return [p.entity_id for p in Records.of(view, INCIDENT, project_id) if p.data["state"] == "RESOLVED"]
