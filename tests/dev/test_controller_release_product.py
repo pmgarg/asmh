@@ -27,6 +27,7 @@ from tests.dev.test_controller_service import PRJ, zone  # noqa: F401 (fixture)
 
 FILE = "sha256:" + "a" * 64
 ASKED = {i: record_digest({"item": i}) for i in ITEMS}
+BEFORE_STAGING = {i: d for i, d in ASKED.items() if i != "APV-3"}
 CRITERIA = sorted((TVS.C1, TVS.C2, N1))
 
 
@@ -72,7 +73,7 @@ def test_the_service_signs_the_items_of_an_honest_release(release):
     """Each record is about the commit, its tree and the file, and carries the digest by which the control plane finds its answer again."""
     assert SERVICE_ITEMS == set(ITEMS)
     got = release.ask()
-    assert got == dict.fromkeys(ITEMS, "PASS"), said(release)
+    assert got == {**dict.fromkeys(ITEMS, "PASS"), "APV-3": "UNVERIFIABLE"}, said(release)          # this service has no way to staging: test_controller_release_staging.py
     for item, r in release.records.items():
         assert r["subject"] == {"source_commit": release.commit, "artifact_digests": sorted([FILE, record_digest({"git_tree": release.tree})]),
                                 "gate_item": {"gate": ITEMS[item], "item": item}}
@@ -108,7 +109,7 @@ def later_run(release, zone):
         "a review of another commit", "another tree was measured"])
 def test_what_does_not_hold_takes_exactly_its_items_away(zone, release, change, about, items, outcome):  # noqa: F811
     change(release, zone)
-    got = release.ask(**about)
+    got = release.ask(BEFORE_STAGING, **about)
     assert {i: o for i, o in got.items() if o != "PASS"} == dict.fromkeys(items, outcome), said(release)
 
 
@@ -124,7 +125,7 @@ def test_a_changed_requirement_takes_what_was_found_before_away(zone, release): 
 def test_revoked_evidence_carries_nothing(zone, release):  # noqa: F811
     (gone,) = [e for e in lines(zone, "EVIDENCE") if e["key"].startswith("QLT-1")]
     zone.controller.ledger(PRJ, {"kind": REVOCATION, "evidence": gone["evidence"], "authorization": "a", "nonce": "n"})
-    got = release.ask()
+    got = release.ask(BEFORE_STAGING)
     assert {i for i, o in got.items() if o != "PASS"} == {"QLT-1"}, said(release)
 
 

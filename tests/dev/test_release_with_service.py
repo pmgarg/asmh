@@ -1,6 +1,7 @@
 """DEC28B-03 for phase 4, as one story: a product is built, verified and merged on the composed plane whose verification controller is a service of its own,
 and its first release goes through every gate before staging on evidence that this service found and signed. There it waits, by name, until the service has a
-way to staging (CR-0137).
+way to staging. With that way (CR-0137, PROPOSED: this second half counts for no acceptance before the owner's yes) the service sees the release on staging and
+signs what it saw; the release then waits for the drills, which the service does not make yet.
 
 Real: both services with their keys and ledgers (under this test's own user), the control plane, the build service, the scanners, the sandbox, the release
 path. STAND-INS, each named and none counted for an acceptance: those of tests/dev/path_world.py (scripted agents and people, the data profile of the later
@@ -8,13 +9,17 @@ phases); a person's key signs what the service takes from a signature alone."""
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+from asmh.core.api import ReadView
+from asmh.release.api import DATA_CHECKS, LEVEL5_CHECKS, StagingDesk
 from asmh.release.statements import BUILD_IDENTITY, BuildRecords
 from asmh.sched.release_path import GATE_WAIT, NO_STAGING_WAIT
+from asmh.sched.release_tree import manifest_of
 from asmh.security.api import LiveKeyRegister
 from asmh.security.signer_deploy import LocalZone
 from asmh.verify.qa_signers import REGISTER_FORMAT
@@ -87,7 +92,7 @@ def world(tmp_path, services, phase4_registry, phase6_data, monkeypatch):  # noq
 
 
 @needs_grader
-def test_a_release_passes_every_gate_before_staging_on_what_the_service_signed(world, services, monkeypatch):  # noqa: F811
+def test_a_release_passes_every_gate_on_what_the_service_signed_and_waits_for_the_drills(world, services, monkeypatch):  # noqa: F811
     w = world
     w.product(monkeypatch)
     assert w.record.outcome == "DONE", (w.record.blockers, w.record.errors[-5:])
@@ -101,10 +106,37 @@ def test_a_release_passes_every_gate_before_staging_on_what_the_service_signed(w
     look = SimpleNamespace(state=rel.state, gates={g["gate"]: g["state"] for g in rel.data.get("gates") or ()}, open=w.path.gates.open_items(rel.entity_id), last=said[-1])
     assert waits() and rel.state == "PRE_STAGING_CHECKS", look
     assert "signature" not in w.path.pipeline.waiting(rel.entity_id) and not w.p.cp.waits.escalated(PRJ, GATE_WAIT), w.path.pipeline.waiting(rel.entity_id)
-    items = {}
-    for r in w.evidence.store(PRJ).all_evidence():
-        if r["subject"]["source_commit"] == rel.data["source_commit"] and "gate_item" in r["subject"]:
-            items.setdefault(r["subject"]["gate_item"]["item"], []).append(r)
+
+    def signed_items():
+        """{gate item or check of staging: its records}; each is in the service's own ledger, so the plane signed none."""
+        items, ledger = {}, {e["evidence"] for e in services.controller.entries(PRJ) if e["kind"] == "EVIDENCE"}
+        for r in w.evidence.store(PRJ).all_evidence():
+            if r["subject"]["source_commit"] == rel.data["source_commit"] and ("gate_item" in r["subject"] or r["scope"] == "STAGING_LEVEL5"):
+                items.setdefault((r["subject"].get("gate_item") or {}).get("item") or r["test_suite"]["suite_id"].removeprefix("asmh-staging/"), []).append(r)
+        assert {r["id"] for rows in items.values() for r in rows} <= ledger
+        return items
+    items = signed_items()
     assert BEFORE_STAGING <= set(items) and {i: items[i][-1]["result"]["outcome"] for i in BEFORE_STAGING} == dict.fromkeys(BEFORE_STAGING, "PASS"), look
-    signed = {e["evidence"] for e in services.controller.entries(PRJ) if e["kind"] == "EVIDENCE"}
-    assert {r["id"] for rows in items.values() for r in rows} <= signed         # each is in the service's own ledger: the plane signed none
+
+    desk = StagingDesk(w.target, services.path.parent / "d.sock", controller_uid=os.geteuid())       # what root's file and the deployer's helper add (CR-0137)
+    try:
+        doc = json.loads(services.path.read_text())
+        doc["controller"]["staging"] = {PRJ: {"socket": str(desk.path), "uid": os.geteuid()}}
+        services.path.write_text(json.dumps(doc))
+
+        def state():
+            assert (now := w.newest()).entity_id == rel.entity_id
+            return now.state
+        with w.p.store.read() as u:
+            due = {*LEVEL5_CHECKS, "OPS-1", "OPS-2", "APV-3"} | (set() if manifest_of(ReadView(u), rel.entity_id)["changes_data"] is False else {*DATA_CHECKS, "DAT-1"})
+        w.until(lambda: state() == "STAGING_VERIFIED" and due <= set(signed_items()), turns=15)
+        said, items = w.until(lambda: True), signed_items()                    # and one round more
+        outcomes = {i: items[i][-1]["result"] for i in due if i in items}
+        assert {i: r["outcome"] for i, r in outcomes.items()} == dict.fromkeys(due, "PASS"), (outcomes, state(), said[-1])
+        assert state() == "STAGING_VERIFIED" and not waits() and "OPS-3" not in items, said[-1]
+        assert [s["reason"] for s in said[-1] if isinstance(s, dict) and s.get("action") == "DRILLS"] == ["OPEN: the verification service makes no drills yet (FR-OP-06), "
+                                                                                                          "and the control plane may not sign them in its place"], said[-1]
+        assert not list((w.target.root / "staging" / "backups").glob("of-production*"))                                 # the copy is gone after the checks
+        assert w.target.running("PRODUCTION") == ()
+    finally:
+        desk.close()

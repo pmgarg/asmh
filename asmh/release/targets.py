@@ -584,8 +584,9 @@ class ReleaseAdapter:
     """perform and observe of one intent kind (asmh.core.intents.TargetAdapter). The verifier is asked again here, right before the target
     is touched, and what is deployed is the file it named (FR-RL-03): what the intent says is only compared with it."""
 
-    def __init__(self, kind: str, engine: Any, target: DeployTarget, verifier: Any, health: Any):
-        self.kind, self.engine, self.target, self.verifier, self.health = kind, engine, target, verifier, health
+    def __init__(self, kind: str, engine: Any, target: DeployTarget, verifier: Any, health: Any, before_staging: Callable[[str], Any] | None = None):
+        """`before_staging(release file)`: what the deployment does before that file starts on staging (asmh.release.staging_access.lay_down)."""
+        self.kind, self.engine, self.target, self.verifier, self.health, self.before_staging = kind, engine, target, verifier, health, before_staging
 
     def perform(self, intent: Mapping[str, Any], *, idempotency_key: str) -> dict[str, Any]:
         params, environment, key = intent["params"], self._environment(intent), intent["idempotency_key"]
@@ -597,6 +598,8 @@ class ReleaseAdapter:
         if why is not None:
             raise DeployFailed(f"the deployment verifier refuses: {why}")
         wanted = self._revision(key, params["release_id"], 100)
+        if self.kind == "DEPLOY_STAGING" and self.before_staging is not None and self.target.outcome(environment, key) is None:
+            self.before_staging(wanted.digests[0])
         if self.kind != "DEPLOY_FULL":
             return dict(self.target.apply(environment, replace(wanted, percent=CANARY_PERCENT if self.kind == "DEPLOY_CANARY" else 100)))
         for percent in FULL_STAGES:
@@ -642,7 +645,7 @@ class ReleaseAdapter:
         return Revision(key, release_id, tuple(a["digest"] for a in m["artifacts"]), percent)
 
 
-def release_adapters(engine: Any, target: DeployTarget, verifier: Any, health: Any) -> dict[str, ReleaseAdapter]:
+def release_adapters(engine: Any, target: DeployTarget, verifier: Any, health: Any, before_staging: Callable[[str], Any] | None = None) -> dict[str, ReleaseAdapter]:
     """{intent kind: TargetAdapter} for the executor and the reconciler. PUBLISH has none: nothing is published to a registry here, and the
     executor treats a kind without an adapter as an unknown outcome."""
-    return {k: ReleaseAdapter(k, engine, target, verifier, health) for k in ("DEPLOY_STAGING", "DEPLOY_CANARY", "DEPLOY_FULL", "ROLLBACK")}
+    return {k: ReleaseAdapter(k, engine, target, verifier, health, before_staging) for k in ("DEPLOY_STAGING", "DEPLOY_CANARY", "DEPLOY_FULL", "ROLLBACK")}

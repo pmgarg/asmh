@@ -57,6 +57,7 @@ from tests.dev.test_cp26_pol08_suspension import (ALLOWED, DENIED, _production_c
 from tests.dev.test_cp27_run_admission import SHELL, SVC, Run
 from tests.dev.test_cp28_profile_fail_closed import NEGATIVE_CASES, _use_profile
 from tests.dev.test_run_permissions import ask_bundle  # noqa: F401  (session fixture: base bundle + shell ASK)
+from tests.dev.timely import needs_timely_decisions
 
 REQUEST_REFUSED = "REQUEST_REFUSED"          # asmh.policy.api.REQUEST_REFUSED (literal: the pre-fix probe imports it not)
 
@@ -316,6 +317,7 @@ def test_d2_admission_port_failure_is_a_logged_deny(tmp_path, base_registry):
     assert len(_decided(w, r.body["decision_id"])) == 1
 
 
+@needs_timely_decisions
 def test_d2_positive_admitted_run_is_decided_by_policy(tmp_path, base_registry):
     """POSITIVE: the run's admission holds (pinned profile, admitted project): the bundle decides (ALLOW)."""
     w = Run(tmp_path, base_registry)
@@ -365,6 +367,7 @@ def test_d3_reviewer_probe_b_an_allow_committed_after_the_deadline_is_never_answ
     assert not (again.status == 200 and again.body.get("decision") != "DENY"), again  # AT-NFR-PF-01: NEGATIVE late-commit-never-replayed
 
 
+@needs_timely_decisions
 def test_d3_engine_never_returns_a_non_deny_committed_after_its_deadline(tmp_path, base_registry):
     """The engine's own entry point: a decision whose COMMIT ends after its deadline raises Unavailable (logged, not
     answered); with a fast commit the same decision is ALLOW."""
@@ -469,6 +472,7 @@ def test_d3_logged_latency_includes_the_wait_for_the_log(tmp_path, base_registry
 
 
 # ============================================================================================ D4: at the limit
+@needs_timely_decisions
 def test_d4_reviewer_probe_a_at_limit_resend_of_a_settled_allow_gets_no_decision(tmp_path, base_registry):
     """Reviewer probe A: the run at its limit re-sends an ALLOWed request key. Answer: 409 REJECTION_LIMIT_REACHED with
     no decision body; nothing new is logged for the key; the refusal is recorded (request.rejected). Pre-fix: 200
@@ -501,6 +505,7 @@ def test_d4_positive_at_limit_an_unsettled_key_is_one_logged_deny(tmp_path, base
     assert "rejection_limit_reached" in fresh.body["reasons"] and len(_decided(w, fresh.body["decision_id"])) == 1
 
 
+@needs_timely_decisions
 def test_d4_at_limit_resend_of_a_settled_modify_gets_no_decision(tmp_path, base_registry):
     """The same for a settled MODIFY (the shell call's network narrowed): 409, no decision."""
     w = Run(tmp_path, base_registry)
@@ -515,6 +520,7 @@ def test_d4_at_limit_resend_of_a_settled_modify_gets_no_decision(tmp_path, base_
     assert r2.status == 409 and "decision" not in r2.body, r2  # AT-FR-POL-08: NEGATIVE at-limit-settled-modify-not-answered
 
 
+@needs_timely_decisions
 def test_d4_engine_refusal_and_replay_never_answer_a_settled_non_deny(tmp_path, base_registry):
     """The engine itself: `refuse` under a key a non-DENY settled raises Conflict REQUEST_REFUSED (pre-fix: returned
     the ALLOW); a replay of that key for a run that is now stopped raises it too (pre-fix: the ALLOW)."""
@@ -534,6 +540,7 @@ def test_d4_engine_refusal_and_replay_never_answer_a_settled_non_deny(tmp_path, 
     assert len([x for x in _decided(w) if x.payload.get("settlement", {}).get("request_key") == key]) == 1
 
 
+@needs_timely_decisions
 def test_d4_loop_monitor_refusal_of_a_settled_allow_is_no_decision(tmp_path, base_registry):
     """LoopCheckedDecider: the loop monitor suspends on a request whose key an ALLOW settled: no decision (409
     REQUEST_REFUSED at the endpoint), never the ALLOW."""

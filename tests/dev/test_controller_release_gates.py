@@ -20,7 +20,7 @@ import pytest
 
 from asmh.core.api import PolicyDenied, ValidationError, new_id, record_digest
 from asmh.evals.reviewers import ssh_sign
-from asmh.release.api import ServiceJudge, Unsigned, signed_body
+from asmh.release.api import ServiceJudge, signed_body
 from asmh.security import zones
 from asmh.verify.api import RemotePublisher
 from asmh.verify.controller_gates import GATES
@@ -196,5 +196,5 @@ def test_a_row_is_asked_with_what_it_names_and_nothing_else(built, zone):
         with pytest.raises(ValidationError, match="about no build task"):
             ask(gate, {k: good[k] for k in GATES[gate].about}, task="tsk_1")
     assert ask(about={**good, "profile": "NOBODY"})["outcomes"]["SUP-2"] != "PASS"
-    with pytest.raises(Unsigned, match="CR-0137"):                             # level 5 has no row, and nobody signs in its place
-        zone.judge.staging(manifest=m, envelopes=[], inputs="")
+    kept = zone.kept.all_evidence()
+    assert zone.judge.staging(manifest=m, envelopes=[], inputs="") == [] and zone.kept.all_evidence() == kept      # signed with the checks they rest on

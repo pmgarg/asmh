@@ -26,7 +26,7 @@ from typing import Any, Callable, Iterable, Mapping
 from asmh.core.api import AsmhError, PolicyDenied, ReadView, ValidationError, bytes_digest, canonical_json, new_id, record_digest, thaw, workdirs
 from asmh.release import attack, build, bundle, code_scan, deploy_verifier, licensing, operations, router, scanners, targets, trust
 from asmh.release.deploy_verifier import DATA_CHECKS, LEVEL5_CHECKS, LEVEL5_SUITE, signed_checks
-from asmh.release.model import STAGING, Unsigned, manifest_record, signer, tree_digest
+from asmh.release.model import STAGING, manifest_record, signer, tree_digest
 
 LATER = "it could not be established now: "   # nothing about the release: it is asked again
 SUITE = "asmh-release-gates/"                  # + the item: the gate evaluator lets a later answer replace an open one per suite
@@ -257,7 +257,7 @@ class ServiceJudge:
         return self._ask("RELEASE_SECURITY", manifest, file=file)
 
     def staging(self, **_: Any) -> list[dict[str, Any]]:
-        raise Unsigned("OPEN: the verification service has no way to the staging environment yet (CR-0137), so nobody can sign what a release does there")
+        return []                                               # DAT-1, OPS-1 and OPS-2 are signed with the checks they rest on (asmh.release.staging.ServiceStaging)
 
 
 __all__ = ["ReleaseGateEvidence", "ReleaseJudge", "ServiceJudge", "SUITE", "gate_suites"]

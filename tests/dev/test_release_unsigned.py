@@ -42,7 +42,7 @@ def test_the_plane_has_no_signing_session_beside_the_service():
 
 
 ANSWERS = {("REQUIREMENTS", "REQ-1"): Answer("PASS", ""), ("SECURITY", "SEC-2"): Answer("PASS", "", {"risky": ["tsk_9"]}), ("REGRESSION", "RGR-1"): Answer(None, ""),
-           ("FUNCTIONALITY", "APV-2"): Answer("PASS", "", {"tickets": ["DEF-1"]}), ("FUNCTIONALITY", "APV-3"): Answer("PASS", "")}
+           ("FUNCTIONALITY", "APV-2"): Answer("PASS", "", {"tickets": ["DEF-1"]}), ("OPERATIONS", "APV-3"): Answer("PASS", ""), ("OPERATIONS", "OPS-3"): Answer("PASS", "")}
 
 
 def gates(monkeypatch, *records, answer=lambda what: {"evidence": ["evd_1"]}, now="2026-12-28T10:00:00.000Z"):
@@ -76,13 +76,13 @@ def kept(item, outcome="PASS", gate="REQUIREMENTS"):
 
 
 def test_the_plane_asks_the_service_and_says_no_result(monkeypatch):
-    """Only what it answers itself is asked about, by the digest under which it finds the signed answer again; an item of staging is asked of nobody."""
+    """Only what it answers itself is asked about, by the digest under which it finds the signed answer again; the drills are asked of nobody."""
     it = gates(monkeypatch)
     assert it.sign("r") == ["evd_1"]
     (what,) = it.asked
     about = what.pop("about")
     assert what == {"gate": "RELEASE_PRODUCT", "commit": "c", "other": "c", "tree": "t", "task": ""}
-    assert about == {"manifest": MAN, "asked": {i: ANSWERS[g, i].digest(g, i) for g, i in (("REQUIREMENTS", "REQ-1"), ("SECURITY", "SEC-2"), ("FUNCTIONALITY", "APV-2"))},
+    assert about == {"manifest": MAN, "asked": {i: ANSWERS[g, i].digest(g, i) for g, i in (("REQUIREMENTS", "REQ-1"), ("SECURITY", "SEC-2"), ("FUNCTIONALITY", "APV-2"), ("OPERATIONS", "APV-3"))},
                      "review": {"signed": "by a person"}, "evidence": [{"of": "evd_a"}, {"of": "evd_b"}], "defects": ["DEF-1"], "risky": ["tsk_9"]}
 
 
@@ -170,7 +170,7 @@ def test_a_release_waits_before_staging_and_the_owner_is_not_asked_for_a_deploy(
     monkeypatch.setattr(release_path, "ReadView", lambda _u: SimpleNamespace(projection=lambda *_a: "release"))
     path, told = object.__new__(ReleasePath), []
     path.project_id, path.producer = PID, None
-    path.cp = SimpleNamespace(store=SimpleNamespace(read=nullcontext), approvals=Untouched(), waits=SimpleNamespace(escalate=lambda *a, **_k: told.append(a[2])),
+    path.cp = SimpleNamespace(verification_service=SimpleNamespace(staging_way=lambda: False), store=SimpleNamespace(read=nullcontext), approvals=Untouched(), waits=SimpleNamespace(escalate=lambda *a, **_k: told.append(a[2])),
                               release_machine=SimpleNamespace(gate_problems=lambda *_a: problems, policy_allows_staging=Untouched()))
     path._ask_staging("r")
     assert len(told) == len(said) and all(w in t for w, t in zip(said, told))
