@@ -8,6 +8,7 @@ candidate prints is never read. Probed: a missed target, a target nothing measur
 record, a target set after coding started, more targets than an evidence record's text holds."""
 from __future__ import annotations
 
+import copy
 import io
 import subprocess
 import sys
@@ -94,6 +95,26 @@ def test_a_missed_target_refuses_the_merge_although_every_test_passes(flow, targ
     (q,) = f.rows("quality_evaluation")
     assert q["verdict"] == "FAIL" and f.gate_items("QLT-1")[0]["result"]["outcome"] == "FAIL"
     assert out["action"] == "RETURNED_TO_PLANNING" and f"target {f.nfrs[0]} is FAIL" in str(out), out
+
+
+@needs_grader
+def test_where_only_the_service_signs_a_target_is_still_judged_and_stated_once(flow):  # noqa: F811
+    """With the verification controller's service this plane has no signer: before, the first gate record ended the step in an error, in every round,
+    so no quality target was ever judged and no merge that has one went on. The finding is this plane's own statement now, and no evidence."""
+    f = flow(nfrs=[("performance efficiency", "p95 add latency <= 5000 ms")])
+    ports = f.p.cp.phase2.gates.composed[f.p.prj]
+    ports["publisher"] = copy.copy(ports["publisher"])
+    ports["publisher"].producer = None
+    assert f.verify()[0]["action"] == "T12"
+    f.worker("integration")
+    first = f.worker("phase2")
+    assert not [a for a in first if a["action"] == "ERROR"], first
+    stated = f.rows("gate_statement")
+    assert {(d["subject"]["gate_item"]["item"], d["signed"]) for d in stated} >= {("QLT-1", False), ("ARC-1", False)} and not f.gate_items("QLT-1")
+    assert next(d for d in stated if d["subject"]["gate_item"]["item"] == "QLT-1")["result"]["outcome"] == "PASS"
+    assert not [a for a in f.worker("phase2") if a["action"] == "GATE_EVIDENCE"] and f.rows("gate_statement") == stated       # made once
+    (done,) = f.worker("integration")
+    assert done["action"] == "AUTHORISED", done
 
 
 @needs_grader

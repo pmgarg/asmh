@@ -598,6 +598,7 @@ def _owner_signs_tier_1(monkeypatch, F, folder):
         assert row is not None, "the owner is not asked to sign a test that only a person may accept"
         if cp.owner_operations is None:
             cp.owner_operations = OwnerOperations(cp, folder, trust_of=owner_register, clock=lambda: datetime.now(timezone.utc))
+            cp.directory.principals[SA.owner_key()[1].identity] = {"kind": "human", "roles": ["owner", "reviewer"]}    # as ApprovalReviewPort does
         inbox, now = cp.owner_operations.dir / project, datetime.now(timezone.utc)
         inbox.mkdir(parents=True, exist_ok=True)
         (inbox / f"{row['test']}.json").write_text(json.dumps(SA.signed_operation({
@@ -624,7 +625,7 @@ def test_a_whole_trial_is_verified_and_signed_by_the_service(tmp_path, services,
                                  policy_registry=base_registry, project_id=PRJ, verification_service=controller.service,
                                  requirement_review=SA.owner_signs(monkeypatch, tmp_path / "requirement-review"))
         assert p.prj == PRJ and rec.outcome == "DONE", (rec.outcome, rec.blockers, rec.errors)
-        assert signed
+        assert signed and not [e for e in rec.errors if e.get("unexpected")], rec.errors
         log = [json.loads(line) for line in services.log.read_text().splitlines()]
         assert len(log) > 3 and {(e["result"], e["requester"], e["project_id"]) for e in log} == {("SIGNED", PC.CONTROLLER, PRJ)}
         assert _signed(controller.report()) == (len(log), len(log), 0, 0)
