@@ -430,9 +430,14 @@ class ApiApp:
             before, a crash, a version conflict or a refused P01 after the first write left the request ACCEPTED and the
             project in INTAKE for good (the next accept was 409). Now the request stays SUBMITTED and is accepted again."""
             accepted = ctx.view.projection("record:project_request", r.entity_id)
+            change: dict[str, Any] = {}
+            if tid == "P15":                       # what its guard reads: which change request a person accepted for the next increment
+                change = {"change_request": new_id("art")}
+                ctx.put_entity("record:change_request", change["change_request"], "RECORDED", {
+                    "project_id": req.project_id, "request_ref": request_ref_of(accepted), "accepted_by": req.actor}, 0)
             ctx.put_entity("project", proj.entity_id, proj.state,
                            {**thaw(proj.data), "request_ref": request_ref_of(accepted),        # K5 artifactRef
-                            "request_accepted": True, "owner": proj.data.get("owner") or owner}, proj.version)
+                            "request_accepted": True, "owner": proj.data.get("owner") or owner, **change}, proj.version)
             ctx.transition("project", proj.entity_id, tid,
                            guard_inputs={"request_id": r.entity_id, "accepted_by": req.actor.get("id")})
         self.engine.put_record("project_request", r.entity_id, {**thaw(r.data), "status": "ACCEPTED",

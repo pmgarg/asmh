@@ -2,15 +2,18 @@
 approvals and the gate check are in `asmh.discovery.acceptance`.
 
 The discovery report declares the plan (`product_validation_plan`, CR-0121): which stakeholder roles accept each increment, the
-accessibility checks per journey (WCAG 2.2 AA for the Web/SaaS profile) and the business-outcome measures with owner, baseline and
+accessibility checks per journey (WCAG 2.2 AA for the Web/SaaS profile), what a user must manage in each journey (usability) and the business-outcome measures with owner, baseline and
 reading window. A role is accepted by one person: the `contact_ref` of the report's stakeholder with that role. K5 approvals know no
 free stakeholder role, so the acceptance is a REVIEW approval that counts only when exactly that person granted it (CR-0121).
+
+Each usability and accessibility check is a verification obligation of its own (`obligations`): the test plan holds it, a reviewer who does not
+accept the increment evaluates it on exactly these bytes, and nothing else stands for it, no gate's general result either.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from asmh.core.interfaces import ValidationError, is_digest, record_digest
 from asmh.policy.api import binds_digest
@@ -35,6 +38,12 @@ class AccessibilityObligation:
 
 
 @dataclass(frozen=True)
+class UsabilityObligation:
+    criterion: str                 # what a user has to manage, and how a person sees that it holds
+    journey_ids: Sequence[str]
+
+
+@dataclass(frozen=True)
 class OutcomeMeasure:
     measure_id: str
     metric_id: str                 # a discovery-report success_metrics id
@@ -50,6 +59,7 @@ class ProductValidationPlan:
     profile: str
     acceptance: Sequence[Acceptance]
     accessibility: Sequence[AccessibilityObligation]
+    usability: Sequence[UsabilityObligation]
     outcomes: Sequence[OutcomeMeasure]
 
 
@@ -66,7 +76,7 @@ def parse_plan(report: Mapping[str, Any], plan: Mapping[str, Any], *, profile: s
     """Validate a declared plan against its discovery report (roles, journeys and metrics must exist there)."""
     if not isinstance(plan, Mapping):
         raise ValidationError("the product validation plan is an object")
-    extra = set(plan) - {"acceptance_roles", "accessibility", "outcome_measures"}
+    extra = set(plan) - {"acceptance_roles", "accessibility", "usability", "outcome_measures"}
     if extra:
         raise ValidationError(f"product validation plan has undeclared members {sorted(extra)}")
     roles = {s["role"] for s in report["stakeholders"]}
@@ -96,6 +106,14 @@ def parse_plan(report: Mapping[str, Any], plan: Mapping[str, Any], *, profile: s
         covered = {j for a in a11y if a.standard == WEB_SAAS_ACCESSIBILITY for j in a.journey_ids}
         probs += [f"journey {j} has no {WEB_SAAS_ACCESSIBILITY} obligation (Web/SaaS profile)"
                   for j in sorted(journeys - covered)]
+    use = []
+    for i, x in enumerate(plan.get("usability") or []):
+        js = list(x.get("journey_ids") or [])
+        probs += [f"usability[{i}] names unknown journey {j!r}" for j in js if j not in journeys]
+        if not isinstance(x.get("criterion"), str) or not x["criterion"].strip():
+            probs.append(f"usability[{i}] says not what a user has to manage")
+        use.append(UsabilityObligation(x.get("criterion"), tuple(js)))
+    probs += [f"journey {j} has no usability obligation" for j in sorted(journeys - {j for x in use for j in x.journey_ids})]
     outs, seen = [], set()
     for i, m in enumerate(plan.get("outcome_measures") or []):
         mid = m.get("id")
@@ -117,14 +135,19 @@ def parse_plan(report: Mapping[str, Any], plan: Mapping[str, Any], *, profile: s
     if probs:
         raise ValidationError("; ".join(probs))
     return ProductValidationPlan(report["project_id"], record_digest(dict(report)), profile, tuple(acceptance),
-                                 tuple(a11y), tuple(outs))
+                                 tuple(a11y), tuple(use), tuple(outs))
 
 
 def obligations(plan: ProductValidationPlan) -> list[dict[str, Any]]:
-    """Usability and accessibility checks handed to C10 as test obligations: one per (standard, journey)."""
-    return [{"kind": "ACCESSIBILITY", "standard": a.standard, "profile": a.profile, "journey_id": j,
-             "source": {"report_digest": plan.report_digest, "story": STORY}}
-            for a in plan.accessibility for j in a.journey_ids]
+    """The usability and accessibility checks handed to C10 as verification obligations: one per (check, journey). The id is the same in every
+    version of the report that declares the same check for the same journey."""
+    checks = [("ACCESSIBILITY", a.standard, a.journey_ids) for a in plan.accessibility] + [("USABILITY", u.criterion, u.journey_ids) for u in plan.usability]
+    out = {}
+    for kind, what, journeys in checks:
+        for j in journeys:
+            oid = "PV-" + record_digest([kind, what, j]).split(":", 1)[1][:12]
+            out[oid] = {"id": oid, "kind": kind, "what": what, "journey_id": j, "source": {"report_digest": plan.report_digest, "story": STORY}}
+    return list(out.values())
 
 
 def _expiry_ok(a: Mapping[str, Any], t: datetime) -> bool:
@@ -134,31 +157,57 @@ def _expiry_ok(a: Mapping[str, Any], t: datetime) -> bool:
         return False
 
 
-def acceptance_binds(plan: ProductValidationPlan, increment_digest: str, since: str | None = None) -> dict[str, Any]:
-    """What an acceptance binds: the exact increment, the report whose plan it answers and, where something changed after that report, the digest
-    of the changes for which the owner confirmed it."""
-    return {"artifact_digests": sorted(d for d in (increment_digest, plan.report_digest, since) if d is not None)}
+def acceptance_binds(plan: ProductValidationPlan, increment_digest: str, since: str | None = None,
+                     obligation: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """What an answer binds: the exact increment, the report whose plan it answers, where something changed after that report the digest of the
+    changes for which the owner confirmed it, and for an evaluation the one obligation it is about."""
+    about = None if obligation is None else record_digest(dict(obligation))
+    return {"artifact_digests": sorted(d for d in (increment_digest, plan.report_digest, since, about) if d is not None)}
 
 
-def promotion_refusal(plan: ProductValidationPlan, increment_digest: str, approvals: Iterable[Mapping[str, Any]],
-                      accessibility_results: Mapping[str, str], *, now: str, since: str | None = None) -> str | None:
-    """For C14 (AT-FR-RQ-14): the reason this increment may not be promoted, or None. Needs, for EVERY acceptance role, a GRANTED,
-    unexpired acceptance of this project, granted by exactly the person who speaks for the role and bound to this increment and this
-    plan; and every accessibility obligation PASS. Unknown results fail."""
+def _granted(plan: ProductValidationPlan, approvals: Iterable[Mapping[str, Any]], bound: str, t: datetime, by: Callable[[str], bool]) -> bool:
+    return any(a.get("kind") == ACCEPTANCE_APPROVAL_KIND and a.get("state") == "GRANTED" and a.get("project_id") == plan.project_id
+               and (who := dict(a.get("approver") or {})).get("kind") == "human" and by(str(who.get("id")))
+               and a.get("binds_digest") == bound and _expiry_ok(a, t) for a in approvals)
+
+
+def acceptance_refusal(plan: ProductValidationPlan, increment_digest: str, approvals: Iterable[Mapping[str, Any]], *, now: str,
+                       since: str | None = None) -> str | None:
+    """Why this increment is not accepted, or None. EVERY acceptance role needs a GRANTED, unexpired acceptance of this project, granted by exactly
+    the person who speaks for the role and bound to this increment and this plan."""
     if not is_digest(increment_digest):
         return "the increment digest is not a sha256 digest"
     t, approvals, bound = _utc(now), list(approvals), binds_digest(acceptance_binds(plan, increment_digest, since))
     for who in plan.acceptance:
-        if not any(a.get("kind") == ACCEPTANCE_APPROVAL_KIND and a.get("state") == "GRANTED"
-                   and a.get("project_id") == plan.project_id
-                   and dict(a.get("approver") or {}) == {"id": who.person, "kind": "human"}
-                   and a.get("binds_digest") == bound and _expiry_ok(a, t)
-                   for a in approvals):
+        if not _granted(plan, approvals, bound, t, lambda person, who=who: person == who.person):
             return f"no recorded acceptance by {who.person} ({who.role}) of increment {increment_digest}"
+    return None
+
+
+def evaluation_refusal(plan: ProductValidationPlan, ob: Mapping[str, Any], increment_digest: str, approvals: Iterable[Mapping[str, Any]],
+                       evaluates: Callable[[str], bool], *, now: str, since: str | None = None) -> str | None:
+    """Why one obligation is not shown on this increment, or None: it needs its own GRANTED, unexpired evaluation by a person who `evaluates`."""
+    if _granted(plan, approvals, binds_digest(acceptance_binds(plan, increment_digest, since, ob)), _utc(now), evaluates):
+        return None
+    return f"{name_of(ob)} has no passing independent evaluation of increment {increment_digest}"
+
+
+def name_of(ob: Mapping[str, Any]) -> str:
+    return f"{ob['kind'].lower()} obligation {ob['id']} ({ob['what']}, journey {ob['journey_id']})"
+
+
+def promotion_refusal(plan: ProductValidationPlan, increment_digest: str, approvals: Iterable[Mapping[str, Any]], *, compiled: Iterable[str],
+                      evaluates: Callable[[str], bool], now: str, since: str | None = None) -> str | None:
+    """For C14 (AT-FR-RQ-14): the reason this increment may not be promoted, or None. Needs every acceptance, and every usability and accessibility
+    obligation both among the obligations that were `compiled` for this increment's verification and evaluated for itself."""
+    approvals, compiled = list(approvals), set(compiled)
+    if why := acceptance_refusal(plan, increment_digest, approvals, now=now, since=since):
+        return why
     for ob in obligations(plan):
-        key = f"{ob['standard']}:{ob['journey_id']}"
-        if accessibility_results.get(key) != "PASS":
-            return f"accessibility obligation {key} is {accessibility_results.get(key, 'NOT_RUN')}"
+        if ob["id"] not in compiled:
+            return f"{name_of(ob)} was not compiled into the verification of this increment"
+        if why := evaluation_refusal(plan, ob, increment_digest, approvals, evaluates, now=now, since=since):
+            return why
     return None
 
 

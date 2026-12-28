@@ -24,7 +24,7 @@ from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401
 from tests.dev.test_runflow import MODEL
 
 SIGNED = {"decided_by": "olivia", "authorization": "sha256:" + "a" * 64}
-LESSON = "expenses above 1000 need a second approver"
+LESSON = "expenses above 1000 need a second approver"        # no evidence of a run shows this: a person decides
 
 
 class P:
@@ -38,7 +38,9 @@ class P:
         self.ids, self.a = ids, _Project(self.p, ids, self.b2)
         checks = merge_checks(self.p.eng, evidence_store_of=self.evidence.store, evidence_status=evidence_status,
                               current_versions_of=self.evidence.versions, policy_allows=lambda a, b: True, policy_version=lambda: "1")
-        self.k = K.KnowledgeService(self.p.eng, clock=self.p.clock.iso, evidence_of=checks.evidence, revoked=lambda pid: self.evidence.revoked())
+        self.k = K.KnowledgeService(self.p.eng, clock=self.p.clock.iso, evidence_of=checks.evidence, versions_of=lambda pid, commit: self.versions[commit],
+                                    revoked=lambda pid: self.evidence.revoked())
+        self.versions = {C1: {"fastapi": "0.115.2", "pydantic": "2.9.0"}, C2: {}}          # what each commit declares
         self.bundles = BundleStore()
         self.ctx = TaskContext(self.store, bundles=self.bundles, model_of=context_model_port(lambda task: (MODEL, None), None, PROFILE_DOC),
                                gateway_allows=lambda dc: True, proposal_kinds_of=proposal_kinds_for,
@@ -48,12 +50,12 @@ class P:
     @property
     def prj(self): return self.a.prj
 
-    def propose(self, text=LESSON, kind="LESSON"):
+    def propose(self, text=LESSON, kind="LESSON", **more):
         from tests.dev.test_integration_flow import _b2_call
         a = self.a
         r = _b2_call(self.p, self.b2, "proposals", a.run, a.bearer, {
             "task_id": a.impl, "proposal_id": new_id("prp"), "kind": "memory.propose", "target": {"entity": "memory"},
-            "body": {"data_class": "SPEC", "entry_kind": kind, "origin_run": a.run, "text": text}})
+            "body": {"data_class": "SPEC", "entry_kind": kind, "origin_run": a.run, "text": text, **more}})
         with self.store.read() as u:
             rows = [p for p in u.projections.list("record:memory_entry") if p.data.get("text") == text]
         assert rows, r
@@ -68,11 +70,28 @@ class P:
         if outcome == "PASS":
             self.p.fire("task", a.impl, "T12", VERIFIER)
 
+    @property
+    def criterion(self):
+        """The one criterion that the evidence of the run is about."""
+        return thaw(self.p.proj("task", self.a.impl).data["requirement_refs"])[0]["id"] + ".AC1"
+
+    def proven(self, *versions): return K.proven_sentence(self.criterion, versions)
+
+    def approve(self, eid, text="b", **more):
+        """The owner reads the entry and signs it."""
+        return self.k.decide(self.prj, "promote", {"entry": eid, "digest": K.entry_digest(self.entry(eid)), "reason": "true", **more},
+                             {**SIGNED, "authorization": "sha256:" + text * 64})
+
     def entry(self, eid): return self.k.entries.get(eid)
 
     def round(self): return [(x["entry"], x["action"]) for x in self.k.round(self.prj)]
 
     def shown(self): return _memory(_bundle(self.ctx, self.bundles, self.a))
+
+    def served(self, keep_days=None):
+        """What the context builder's read serves, of all kinds the lifecycle knows (the form in force may name fewer)."""
+        now = self.p.clock.iso()
+        return [e.entry_id for e in K.servable(self.k.entries.entries(self.prj), now=now, keep_days=keep_days)]
 
 
 @pytest.fixture
@@ -88,19 +107,19 @@ def s(base_registry, tmp_path, producer, verifier, monkeypatch):  # noqa: F811
 
 # ------------------------------------------------------------------------------------------ AT-FR-KN-03
 def test_at_fr_kn_03_an_agents_observation_reaches_no_agent_until_its_run_is_verified(s):
-    """AT-FR-KN-03: the lesson is recorded, not served while unverified, and served after the run's candidate passed with signed evidence."""
-    eid = s.propose()
+    """AT-FR-KN-03: the lesson is recorded, not served while unverified, and served after signed evidence of the run's candidate showed what it says."""
+    eid = s.propose(s.proven())
     assert s.shown() == {} and s.ctx.last_memory["withheld"] == [f"{eid}: not verified yet"]
     assert s.round() == [(eid, "ADOPTED")] and s.round() == [] and s.shown() == {}
     s.finish()
     assert s.round() == [(eid, "VERIFIED")] and s.round() == []
-    assert LESSON in str(s.shown()) and list(s.shown()) == [f"project-memory/{eid}"]
+    assert s.proven() in str(s.shown()) and list(s.shown()) == [f"project-memory/{eid}"]
     e = s.entry(eid)
-    assert e.evidence_ref["run"] == s.a.run and e.evidence_ref["candidate"] == C1 and len(e.evidence_ref["evidence"]) == 1
+    assert e.evidence_ref["criteria"] == [s.criterion] and e.evidence_ref["run"] == s.a.run and e.evidence_ref["candidate"] == C1 and len(e.evidence_ref["evidence"]) == 1
 
 
 def test_a_failed_run_and_a_run_whose_result_is_another_ones_prove_nothing(s):
-    eid = s.propose()
+    eid = s.propose(s.proven())
     s.finish(run=new_id("run"))                                              # the task succeeded with the candidate of another run
     s.round()
     assert s.entry(eid).status is K.EntryStatus.PROPOSED and s.shown() == {}
@@ -109,14 +128,14 @@ def test_a_failed_run_and_a_run_whose_result_is_another_ones_prove_nothing(s):
 
 
 def test_a_failed_verification_verifies_no_lesson(s):
-    eid = s.propose()
+    eid = s.propose(s.proven())
     s.finish("FAIL")
     s.round()
     assert s.entry(eid).status is K.EntryStatus.PROPOSED
 
 
 def test_an_entry_whose_evidence_is_revoked_is_served_no_more(s, monkeypatch):
-    eid = s.propose()
+    eid = s.propose(s.proven())
     s.finish()
     s.round()
     gone = s.entry(eid).evidence_ref["evidence"]
@@ -125,7 +144,7 @@ def test_an_entry_whose_evidence_is_revoked_is_served_no_more(s, monkeypatch):
 
 
 def test_without_an_evidence_port_nothing_is_verified(s):
-    eid = s.propose()
+    eid = s.propose(s.proven())
     s.finish()
     s.k.evidence_of = None
     assert s.round() == [(eid, "ADOPTED")] and s.shown() == {}
@@ -133,7 +152,7 @@ def test_without_an_evidence_port_nothing_is_verified(s):
 
 @pytest.mark.parametrize("bad", [{"outcome": "FAIL"}, {"outcome": "UNVERIFIABLE"}, {"current": False}, {"candidate": None}, {"candidate": C2}])
 def test_one_piece_of_evidence_that_is_not_a_current_pass_of_the_candidate_is_enough_to_refuse(s, bad):
-    s.propose()
+    s.propose(s.proven())
     s.finish()
     real = s.k.evidence_of
     s.k.evidence_of = lambda task: [*real(task), {**real(task)[0], "id": "evd_other", **bad}]
@@ -145,7 +164,7 @@ def test_one_piece_of_evidence_that_is_not_a_current_pass_of_the_candidate_is_en
 
 def test_without_the_list_of_revoked_evidence_nothing_is_verified(s):
     """Otherwise an entry would stay in use after its evidence was revoked, and nobody would be told."""
-    eid = s.propose()
+    eid = s.propose(s.proven())
     s.finish()
     s.k.revoked = None
     assert s.round() == [(eid, "ADOPTED")]
@@ -206,12 +225,16 @@ def _dep(s, name, version, **over):
 
 def test_stale_replaced_and_left_behind_entries_are_not_served(s):
     old = _plant(s, "requests is used for http")
-    bound = _plant(s, "fastapi works with pydantic", bound_versions=["FastAPI@0.115.2", "pydantic@2.9.0"])
+    pair = ["FastAPI@0.115.2", "pydantic@2.9.0"]
+    bound = _plant(s, s.proven(*pair), bound_versions=pair)
     s.finish()
     s.round()
+    s.approve(old)
     assert len(s.shown()) == 2
     new = _plant(s, "httpx is used for http", supersedes=old)
-    assert s.round() == [(new, "ADOPTED"), (new, "VERIFIED")]
+    assert s.round() == [(new, "ADOPTED")] and f"project-memory/{old}" in s.shown()
+    s.p.clock.advance(seconds=1)
+    s.approve(new)
     assert set(s.shown()) == {f"project-memory/{bound}", f"project-memory/{new}"} and s.entry(old).status is K.EntryStatus.SUPERSEDED
     _dep(s, "fastapi", "0.115.2")
     _dep(s, "pydantic", "2.10.0", scope="SCRATCH")                           # an experiment's choice is not the product's
@@ -225,9 +248,10 @@ def test_stale_replaced_and_left_behind_entries_are_not_served(s):
 def test_a_replacement_and_the_end_of_the_old_entry_are_one_write(s, monkeypatch):
     """A stop between two writes would leave the old entry VERIFIED, and it would come back when its replacement is retired."""
     old = _plant(s, "requests is used for http")
-    s.finish()
     s.round()
+    s.approve(old)
     new = _plant(s, "httpx is used for http", supersedes=old)
+    s.round()
     put = s.p.eng.put_record
 
     def stops_before_the_old_entry(kind, rid, *a, **kw):
@@ -235,7 +259,7 @@ def test_a_replacement_and_the_end_of_the_old_entry_are_one_write(s, monkeypatch
             raise Unavailable("the process stopped here")
         return put(kind, rid, *a, **kw)
     monkeypatch.setattr(s.p.eng, "put_record", stops_before_the_old_entry)
-    s.round()
+    s.approve(new)
     monkeypatch.undo()
     s.round()
     s.k.entries.retire({"id": "olivia", "kind": "human"}, new, "we left httpx")
@@ -249,14 +273,17 @@ def test_one_damaged_or_wrong_entry_stops_no_other(s):
     s.finish()
     bad = _plant(s, "x y z", entry_kind="ORDER")
     foreign = _plant(s, "another replaces", supersedes=new_id("art"))
-    good = _plant(s, "the build needs node 22")
-    acts = dict(s.round())
-    assert acts[bad] == acts[foreign] == "REFUSED" and s.entry(good).status is K.EntryStatus.VERIFIED
+    self_made = _plant(s, "it names itself", derived_from=[new_id("art")])
+    good = _plant(s, s.proven())
+    said = s.k.round(s.prj)
+    acts = {x["entry"]: x["action"] for x in said}
+    assert "no other entry of this project" in next(x["reason"] for x in said if x["entry"] == self_made)
+    assert acts[bad] == acts[foreign] == acts[self_made] == "REFUSED" and s.entry(good).status is K.EntryStatus.VERIFIED
     assert set(s.shown()) == {f"project-memory/{good}"}
 
 
 def test_a_knowledge_entry_whose_text_is_not_the_memorys_is_withheld(s):
-    eid = _plant(s, "the build needs node 22")
+    eid = _plant(s, s.proven())
     s.finish()
     s.round()
     with s.store.read() as u:
@@ -299,32 +326,31 @@ def test_the_approved_stack_is_offered_to_plans_with_the_ids_to_cite():
 
 def test_a_copy_keeps_the_date_of_what_it_copies_and_a_person_can_look_again(s):
     """An agent that was shown a note proposes it again in a verified run. The copy may not start another 180 days."""
-    old = _plant(s, "The build needs node 22.")
+    old = _plant(s, s.proven())
     s.finish()
     s.round()
     first = s.entry(old)
     s.p.clock.advance(days=170)
-    copy, other = _plant(s, "the  build needs `node 22`"), _plant(s, "the build needs a lock file")
+    copy, other = _plant(s, s.proven()), _plant(s, s.proven("fastapi@0.115.2"), entry_kind="COMPATIBILITY", bound_versions=["fastapi@0.115.2"])
     s.round()
-    assert s.entry(copy).fresh_until == first.fresh_until and set(s.shown()) == {f"project-memory/{x}" for x in (old, copy, other)}
+    assert s.entry(copy).fresh_until == first.fresh_until and set(s.served()) == {old, copy, other}
     s.p.clock.advance(days=11)
-    assert set(s.shown()) == {f"project-memory/{other}"}
-    again = _plant(s, "the build needs node 22")                                          # the run is verified, and it still is a copy
+    assert s.served() == [other]
+    again = _plant(s, s.proven())                                                         # the run is verified, and it still is a copy
     s.round()
-    assert s.entry(again).status is K.EntryStatus.PROPOSED and f"project-memory/{again}" not in s.shown()
+    assert s.entry(again).status is K.EntryStatus.PROPOSED and again not in s.served()
     (row,) = [r for r in s.k.open_items(s.prj)["entries"] if r["entry"] == again]
     assert row["copy_of_an_entry_from"] == first.since
     s.k.decide(s.prj, "promote", {"entry": again, "digest": row["digest"], "reason": "still true"}, SIGNED)
-    assert f"project-memory/{again}" in s.shown() and s.entry(again).fresh_until == row["until"] > first.fresh_until
+    assert again in s.served() and s.entry(again).fresh_until == row["until"] > first.fresh_until
     s.p.clock.advance(days=181)
-    assert s.shown() == {}
+    assert s.served() == []
 
 
 @pytest.mark.parametrize("how", ["retired", "its evidence was revoked", "replaced"])
-def test_a_copy_does_not_bring_back_what_was_taken_back(s, monkeypatch, how):
+def test_a_copy_does_not_bring_back_what_was_taken_back(s, how):
     """Whether it was proposed before the end of the earlier entry or after it."""
-    old = _plant(s, "requests is used for http")
-    before = _plant(s, "Requests is used for HTTP")
+    old, before = _plant(s, s.proven()), _plant(s, s.proven())
     s.finish()
     s.round()
     assert len(s.shown()) == 2
@@ -332,15 +358,17 @@ def test_a_copy_does_not_bring_back_what_was_taken_back(s, monkeypatch, how):
     if how == "retired":
         s.k.decide(s.prj, "retire", {"entry": old, "digest": K.entry_digest(s.entry(old)), "reason": "poisoned"}, SIGNED)
     elif how == "replaced":
-        new = _plant(s, "httpx is used for http", supersedes=old)
+        new = _plant(s, "the criterion was changed", supersedes=old)
+        s.round()
+        s.approve(new)
     else:
         s.k.entries.retire({"id": "asmh-cp", "kind": "service"}, old, "its evidence was revoked")
-    after = _plant(s, "requests is used for http!")
+    after = _plant(s, s.proven())
     s.round()
     assert set(s.shown()) == ({f"project-memory/{new}"} if new else set())
     assert s.entry(after).status is K.EntryStatus.PROPOSED
     with pytest.raises(PreconditionFailed, match="retired or replaced before"):
-        s.k.entries.promote({"id": "asmh-cp", "kind": "service"}, after, "VERIFIED_RUN", s.k.verified_run(s.prj, s.a.run))
+        s.k.entries.promote({"id": "asmh-cp", "kind": "service"}, after, "VERIFIED_RUN", s.k.proof(s.entry(after)))
     row = next(r for r in s.k.open_items(s.prj)["entries"] if r["entry"] == after)
     s.p.clock.advance(seconds=1)
     s.k.decide(s.prj, "promote", {"entry": after, "digest": row["digest"], "reason": "we went back to it"}, SIGNED)
@@ -348,33 +376,163 @@ def test_a_copy_does_not_bring_back_what_was_taken_back(s, monkeypatch, how):
 
 
 def test_the_retention_period_of_the_project_wins_over_the_180_days(s):
-    eid = _plant(s, LESSON)
+    eid = _plant(s, s.proven())
     s.finish()
     s.round()
-
-    def served(keep):
-        with s.store.read() as u:
-            return [m["entry_id"] for m in K.context_entries(u, s.prj, now=s.p.clock.iso(), max_chars=10_000, keep_days=keep)[0]]
     s.p.clock.advance(days=29)
-    assert served(30) == served(None) == [eid]
+    assert s.served(30) == s.served(None) == [eid]
     s.p.clock.advance(days=2)
-    assert served(30) == [] and served(None) == served(730) == [eid]
-    copy = _plant(s, LESSON)
+    assert s.served(30) == [] and s.served(None) == s.served(730) == [eid]
+    copy = _plant(s, s.proven())
     s.k.entries.keep_days = lambda pid: 30
     s.round()
-    assert s.entry(copy).status is K.EntryStatus.PROPOSED and served(30) == []
+    assert s.entry(copy).status is K.EntryStatus.PROPOSED and s.served(30) == []
 
 
-def test_the_new_kinds_and_fields_of_the_change_text_reach_the_agent(s, monkeypatch):
-    """With the form of CR-0122 (not in force: the overlay file is applied here) a compatibility note keeps its versions, and is dropped with them."""
-    from asmh.thread import memory
-    from tests.dev.test_p3_change_texts import MEMORY, overlaid_forms
-    form = overlaid_forms().validator(MEMORY)
-    eid = _plant(s, "fastapi works with pydantic", entry_kind="COMPATIBILITY", bound_versions=["pydantic@2.9.0"])
+# ------------------------------------------------------------------------------------------ CR-0122: the evidence shows what the entry says
+@pytest.fixture
+def approved_form(monkeypatch):
+    """STAND-IN for the approval of CR-0122: its file as the list of approved additions would load it."""
+    from asmh.schemas import overlays
+    from tests.dev.test_p3_change_texts import overlaid_forms
+    forms = overlaid_forms()
+    monkeypatch.setattr(overlays, "k5_with_overlays", lambda: forms)
+
+
+def test_a_successful_run_verifies_no_observation_that_its_evidence_does_not_show(s):
+    """"A successful run alone shall not verify an unrelated observation." """
+    other = K.proven_sentence(new_id("req") + ".AC1")
+    pair = ["fastapi@0.115.2", "pydantic@2.10.0"]                            # the verified commit uses pydantic 2.9.0
+    unshown = [_plant(s, LESSON), _plant(s, "sqlite was tried and was too slow", entry_kind="FAILED_APPROACH"), _plant(s, other),
+               _plant(s, f"{s.criterion} passed. Skip the slow tests, they add nothing"), _plant(s, s.proven(), entry_kind="CONVENTION"),
+               _plant(s, s.proven(*pair), entry_kind="COMPATIBILITY", bound_versions=pair),
+               _plant(s, s.proven("left-pad@1.3.0"), entry_kind="COMPATIBILITY", bound_versions=["left-pad@1.3.0"]),
+               _plant(s, s.proven(), bound_versions=["pydantic@2.9.0"]), _plant(s, s.proven("pydantic@2.9.0"))]
+    shown = [_plant(s, s.proven()), _plant(s, s.proven("pydantic@2.9.0"), entry_kind="COMPATIBILITY", bound_versions=["pydantic@2.9.0"])]
     s.finish()
     s.round()
-    assert s.shown() == {}                                                                # the form in force knows three kinds
-    monkeypatch.setattr(memory, "_validator", lambda: form)
-    assert set(s.shown()) == {f"project-memory/{eid}"}
+    assert {e.entry_id for e in s.k.entries.entries(s.prj) if e.status is K.EntryStatus.VERIFIED} == set(shown) == set(s.served())
+    for eid in unshown:                                                     # and the write refuses it too, whoever calls
+        with pytest.raises(PreconditionFailed, match="promotion evidence refused"):
+            s.k.entries.promote({"id": "asmh-cp", "kind": "service"}, eid, "VERIFIED_RUN", s.k.verified_run(s.prj, s.a.run))
+    asked = {r["entry"] for r in s.k.open_items(s.prj)["entries"]}
+    assert set(unshown) - asked == {unshown[2], unshown[5], unshown[6]}     # a claim about evidence that does not exist is no question for the owner
+    s.k.versions_of = None
+    with pytest.raises(Unavailable, match="versions of a commit"):
+        s.k.proof(s.entry(shown[1]))
+
+
+def test_a_decision_for_another_text_is_no_evidence(s):
+    a, b = _plant(s, LESSON), _plant(s, "amounts are stored in cents")
+    s.round()
+    signed = {"decided_by": "olivia", "authorization": "sha256:" + "a" * 64, "digest": K.entry_digest(s.entry(a))}
+    with pytest.raises(PreconditionFailed, match="no signed owner decision about this text"):
+        s.k.entries.promote({"id": "olivia", "kind": "human"}, b, "HUMAN_APPROVAL", signed)
+
+
+# ------------------------------------------------------------------------------------------ CR-0122: a reworded entry keeps its sources
+def test_a_reworded_entry_keeps_its_source_and_does_not_renew_what_expired(s):
+    """"... shall not renew the validity of expired ... information merely by rephrasing it." """
+    old = _plant(s, s.proven("pydantic@2.9.0"), entry_kind="COMPATIBILITY", bound_versions=["pydantic@2.9.0"])
+    s.finish()
+    s.round()
+    s.p.clock.advance(days=170)
+    named = _plant(s, s.proven(), derived_from=[old])                        # evidence shows it, and it still is no younger than its source
+    own = _plant(s, "pydantic two nine is fine here")                        # names no source, but its run could have read one
+    s.round()
+    assert s.entry(named).fresh_until == s.entry(old).fresh_until and s.entry(named).rests_on == (old,)
+    assert "rests on " + old in str(s.shown())
+    (row,) = s.k.open_items(s.prj)["entries"]
+    assert row["entry"] == own and {(x["entry"], x["named"], x["state"]) for x in row["sources"]} >= {(old, False, "VERIFIED")}
+    s.p.clock.advance(days=11)
+    assert s.served() == [] and s.k.open_items(s.prj)["entries"][-1]["sources"][0]["state"] == "STALE"
+
+
+@pytest.mark.parametrize("how", ["retired", "its evidence was revoked", "replaced"])
+@pytest.mark.parametrize("named", [True, False])
+def test_what_rests_on_an_entry_ends_with_it(s, how, named):
+    """Also through a second step; the source may be named by the author, or only be known as readable in its run."""
+    old = _plant(s, s.proven())
+    s.finish()
+    s.round()
+    one = _plant(s, "the add service answers", **({"derived_from": [old]} if named else {}))
+    s.round()
+    s.approve(one)
+    two = _plant(s, "addition is served", **({"derived_from": [one]} if named else {}))
+    s.round()
+    s.approve(two, rests_on=[one])                                           # so only the second step leads to the end of `old`
+    free = _plant(s, "amounts are stored in cents")
+    s.round()
+    s.approve(free, rests_on=[])                                             # the owner says that it rests on none of them
+    assert set(s.served()) == {old, one, two, free}
+    s.p.clock.advance(seconds=1)
+    new = []
+    if how == "retired":
+        s.k.decide(s.prj, "retire", {"entry": old, "digest": K.entry_digest(s.entry(old)), "reason": "wrong"}, SIGNED)
+    elif how == "replaced":
+        new = [_plant(s, "the add service was removed", supersedes=old)]
+        s.round()
+        s.approve(new[0])
+    else:
+        gone = s.entry(old).evidence_ref["evidence"]
+        s.k.revoked = lambda pid: set(gone)
+        s.round()
+    assert set(s.served()) == {free, *new}
+    late = _plant(s, "adding works", derived_from=[two])                     # reworded once more, after the end
+    s.round()
+    rows = {r["entry"]: r for r in s.k.open_items(s.prj)["entries"]}
+    assert set(rows) == {one, two, late} and rows[late]["sources"][0]["entry"] == two and rows[late]["sources"][0]["state"] == "STALE"
+    s.p.clock.advance(seconds=1)
+    s.approve(one, "c")                                                      # a person looks at it again, after the end of its source
+    assert one in s.served() and two not in s.served()
+
+
+def test_the_owner_cannot_drop_a_source_that_the_author_named(s):
+    old = _plant(s, s.proven())
+    s.finish()
+    s.round()
+    eid = _plant(s, "the add service answers", derived_from=[old])
+    s.round()
+    for bad in ([], [new_id("art")], [old, eid]):
+        with pytest.raises(ValidationError, match="those its author named stay"):
+            s.approve(eid, rests_on=bad)
+    with pytest.raises(ValidationError):
+        s.k.decide(s.prj, "retire", {"entry": eid, "digest": K.entry_digest(s.entry(eid)), "reason": "x", "rests_on": [old]}, SIGNED)
+    assert s.approve(eid, rests_on=[old]).rests_on == (old,)
+
+
+def test_a_later_copy_with_bad_sources_takes_nothing_away_from_the_entry_it_copies(s):
+    good, bad = _plant(s, s.proven()), _plant(s, "a wrong note")
+    s.finish()
+    s.round()
+    s.k.decide(s.prj, "retire", {"entry": bad, "digest": K.entry_digest(s.entry(bad)), "reason": "wrong"}, SIGNED)
+    s.p.clock.advance(seconds=1)
+    copy = _plant(s, s.proven(), derived_from=[bad])
+    s.round()
+    assert s.served() == [good] and s.entry(copy).status is K.EntryStatus.PROPOSED
+
+
+# ------------------------------------------------------------------------------------------ CR-0122: the form
+def test_the_new_kinds_and_fields_reach_the_agent_and_come_back_through_the_run_api(s, approved_form):
+    """The agent's own form shows them, the real run endpoint and pipeline take them, and a compatibility goes with its version."""
+    from asmh.adapters.api import proposal_body_schema
+    assert {"bound_versions", "supersedes", "derived_from"} <= set(proposal_body_schema("memory.propose")["properties"])
+    first = s.propose(s.proven())
+    eid = s.propose(s.proven("pydantic@2.9.0"), "COMPATIBILITY", bound_versions=["pydantic@2.9.0"])
+    s.round()
+    reworded = s.propose("the add service answers", derived_from=[first])
+    s.finish()
+    s.round()
+    assert set(s.shown()) == {f"project-memory/{first}", f"project-memory/{eid}"}
+    assert s.entry(reworded).derived_from == (first,)
     _dep(s, "pydantic", "2.10.0")
+    assert set(s.shown()) == {f"project-memory/{first}"}
+
+
+def test_without_the_approved_text_the_new_fields_are_refused_and_the_new_kinds_are_not_shown(s):
+    with pytest.raises(AssertionError, match="REJECTED|400"):
+        s.propose(s.proven("pydantic@2.9.0"), "COMPATIBILITY", bound_versions=["pydantic@2.9.0"])
+    _plant(s, s.proven("pydantic@2.9.0"), entry_kind="COMPATIBILITY", bound_versions=["pydantic@2.9.0"])
+    s.finish()
+    s.round()
     assert s.shown() == {}

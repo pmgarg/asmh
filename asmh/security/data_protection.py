@@ -92,7 +92,7 @@ _EVIDENCE_AUDIT += ("usage_gap",)
 # phase 3 (S3.1.1): the pull request of a task and the repository of a project: names, numbers, commits and digests (asmh.api.integrations)
 _EVIDENCE_AUDIT += ("pull_request", "repository_host")
 # phase 3 (S3.3.2): who accepted an increment, what was read of its outcome measures, whether the report still holds (asmh.discovery.acceptance)
-_EVIDENCE_AUDIT += ("stakeholder_acceptance", "outcome_reading", "discovery_report_standing")
+_EVIDENCE_AUDIT += ("stakeholder_acceptance", "obligation_evaluation", "outcome_reading", "discovery_report_standing", "discovery_report_update")
 # phase 6 (C16): incidents, health, error budgets, maintenance and the end of a project (asmh.ops)
 _EVIDENCE_AUDIT += ("incident", "incident_evidence", "production_health", "error_budget_risk", "maintenance_item", "vulnerability_scan",
                     "vulnerability_notice", "expiry_date", "project_retirement")

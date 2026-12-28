@@ -36,8 +36,9 @@ from typing import Any, Callable, Iterable, Mapping
 
 import yaml
 
-from asmh.core.api import (RUNTIME_PHASE, AsmhError, Command, Conflict, GuardContext, PolicyDenied, PreconditionFailed,
-                           ReadView, TransitionEngine, budget_account, budget_amounts, refusal, thaw)
+from asmh.core.api import (ADMISSION_RECORD, RUNTIME_PHASE, AsmhError, Command, Conflict, GuardContext, PolicyDenied, PreconditionFailed,
+                           ReadView, TransitionEngine, admission_id, budget_account, budget_amounts,
+                           refusal, thaw)
 from asmh.sched.accepted_work import accepted_work
 from asmh.sched.task_effects import VERIFICATION_CONTROLLER  # noqa: F401 (re-exported by asmh.sched.api)
 
@@ -230,6 +231,9 @@ class SchedulerGuards:
         if pj is None:
             return False, "no project"
         kind = self._data(ctx).get("kind")
+        if pj.data.get("change_request") is not None and ctx.view.projection(f"record:{ADMISSION_RECORD}", admission_id(ctx.view, pj)) is None:
+            # every run of it would be refused (CR-0029) until the owner signed the statement for this request: the task waits, not fails
+            return False, "the owner has not signed the data statement for the accepted change request yet"
         return (kind in self.allowed.get(pj.state, [])), f"project {pj.state} does not allow {kind}"
 
     def project_not_on_hold(self, ctx: GuardContext):

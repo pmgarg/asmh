@@ -346,7 +346,7 @@ from asmh.verify.controller_orders import SHRED_DAYS  # noqa: E402
 __all__ += ["SHRED_DAYS"]
 
 # the release path (asmh.release): what a candidate declares, and how its start command finds it at a deployment target
-from asmh.verify.product_deps import DEPS_DIR, PRODUCT_DEPS_ROOT, InstalledDependencies, declared_closures, with_dependencies  # noqa: E402
+from asmh.verify.product_deps import DEPS_DIR, DEPS_FILE, PRODUCT_DEPS_ROOT, InstalledDependencies, declared_closures, declared_versions, with_dependencies  # noqa: E402
 from asmh.verify.product_runtime import HARDENING, INSTALL_ROOT, PRODUCT_USER  # noqa: E402
 
 __all__ += ["DEPS_DIR", "HARDENING", "INSTALL_ROOT", "InstalledDependencies", "PRODUCT_DEPS_ROOT", "PRODUCT_USER", "declared_closures",
@@ -360,8 +360,9 @@ from asmh.verify.oracles import judged_verdict  # noqa: E402
 from asmh.verify.product_validation import ReleaseUnderTest, product_guards  # noqa: E402
 from asmh.verify.service import semantic_check  # noqa: E402
 from asmh.verify.system import release_run  # noqa: E402
+from asmh.verify.test_plan import compiled_validation  # noqa: E402
 
-__all__ += ["ReleaseUnderTest", "judged_verdict", "product_guards", "release_run", "semantic_check"]
+__all__ += ["ReleaseUnderTest", "judged_verdict", "compiled_validation", "product_guards", "release_run", "semantic_check"]
 # phase 5 (S5.4.1): verified work that a selection keeps out of the product
 from asmh.verify.not_selected import SELECTION, not_selected  # noqa: E402
 

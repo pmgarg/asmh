@@ -72,6 +72,11 @@ def schema_issues(base: str, report: Mapping[str, Any], document: Mapping[str, A
     return [str(i) for i in schemas.issues(planned if PLAN_FIELD in report and planned in schemas.keys() else base, document)]
 
 
+def takes_plans() -> bool:
+    """The text that gives the report its validation plan (CR-0121) is approved and deployed: from then on a report without one is refused."""
+    return REPORT_SCHEMA.replace(".schema.json", ".cr-0121.schema.json") in overlays.k5_with_overlays().keys()
+
+
 def _valid(report: Mapping[str, Any]) -> dict[str, Any]:
     issues = schema_issues(REPORT_SCHEMA, report, report)
     if issues:

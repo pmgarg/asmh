@@ -17,11 +17,16 @@ FR-KN-01). This module adds the C20.1 lifecycle on top of it:
   retention period ends the entry too, and no later write of the entry (a promotion) keeps the text longer.
 * A copy is not a new observation. An entry that says what an earlier entry of the project said (`same_text`) keeps the earlier one's
   date, and once the earlier one was retired or replaced no run verifies the copy and it is not served. Only a person's decision about
-  the copy itself starts a new period. LIMIT: a note in other words is a new observation and needs its own proof; it is not recognised as a copy.
+  the copy itself starts a new period.
+* An entry keeps its sources: those its author names (`derived_from`), and as possible ones those in use when the author's run began (`shown`),
+  because the agent may have read them. An entry verified by a run rests on the named ones and is no younger than they are. One that a person
+  verified rests on all of them, unless the person says on which (`rests_on`). Once a source is retired or replaced, what rests on it is not
+  served, through any number of steps, until a person verifies it after that. LIMIT: whether a text is another one in other words is judged by
+  nobody here; the harness knows which entries the author could have read, and asks the person.
 
 Records: `record:knowledge_entry` through the core TransitionEngine (`put_record`, hash-chained, versioned, optimistic concurrency), under the
 id of the `memory_entry` it was adopted from. The K5 memory.propose schema has three kinds and no field for a bound version or a replaced
-entry: proposals are validated against the K5 schema in force, and the texts for the rest are CR-0122.
+entry or a source: proposals are validated against the K5 schema in force, and the texts for the rest are CR-0122.
 """
 from __future__ import annotations
 
@@ -82,6 +87,9 @@ class KnowledgeEntry:
     since: str = ""                        # when what it says was first written down, or proposed to the person who verified it again
     text_digest: str = ""                  # of the exact text
     same_text: str = ""                    # equal for entries that say the same (letter case, spaces and punctuation aside)
+    derived_from: Sequence[str] = ()       # the entries its author names as its sources
+    shown: Sequence[str] = ()              # the entries in use when the author's run began: it may have read them
+    rests_on: Sequence[str] = ()           # the sources that count once it is verified
 
     @classmethod
     def from_record(cls, entry_id: str, data: Mapping[str, Any], version: int, text: str | None) -> "KnowledgeEntry":
@@ -92,6 +100,7 @@ class KnowledgeEntry:
                    data_class=data["data_class"], origin_run=data["origin_run"], status=EntryStatus(data["status"]),
                    evidence_ref=data.get("evidence_ref"), fresh_until=data["fresh_until"],
                    bound_versions=tuple(data.get("bound_versions") or ()), supersedes=data.get("supersedes"),
+                   derived_from=tuple(data.get("derived_from") or ()), shown=tuple(data.get("shown") or ()), rests_on=tuple(data.get("rests_on") or ()),
                    version=version, history=tuple(data.get("history") or ()))
 
     def record(self) -> dict[str, Any]:
@@ -99,7 +108,8 @@ class KnowledgeEntry:
                 "origin_run": self.origin_run, "status": self.status.value,
                 "evidence_ref": dict(self.evidence_ref) if self.evidence_ref else None,
                 "fresh_until": self.fresh_until, "bound_versions": list(self.bound_versions),
-                "supersedes": self.supersedes, "history": [dict(h) for h in self.history]}
+                "supersedes": self.supersedes, "derived_from": list(self.derived_from), "shown": list(self.shown), "rests_on": list(self.rests_on),
+                "history": [dict(h) for h in self.history]}
 
 
 def parse_time(ts: str) -> datetime:
@@ -131,13 +141,38 @@ def _by_a_person(e: KnowledgeEntry) -> datetime | None:
                  and h.get("basis") in (PromotionBasis.HUMAN_APPROVAL.value, PromotionBasis.ACCEPTED_ADR.value)), None)
 
 
+def in_use(e: KnowledgeEntry, since: str, until: str) -> bool:
+    """`e` was verified before `until`, and neither ended nor stale before `since`."""
+    start, end = parse_time(since), parse_time(until)
+    return any(h.get("status") == "VERIFIED" and parse_time(h["at"]) <= end for h in e.history) and parse_time(e.fresh_until) > start \
+        and not any(h.get("status") in ("RETIRED", "SUPERSEDED") and parse_time(h["at"]) < start for h in e.history)
+
+
 def taken_back(e: KnowledgeEntry, entries: Iterable[KnowledgeEntry]) -> bool:
-    """What `e` says was retired or replaced as another entry, and no person verified `e` after that."""
-    same = {o.entry_id for o in entries if o.same_text and o.same_text == e.same_text}
-    ends = [parse_time(h["at"]) for o in entries if o.entry_id in same and o.entry_id != e.entry_id for h in o.history
-            if h.get("status") in ("RETIRED", "SUPERSEDED") and h.get("superseded_by") not in same]
-    seen = _by_a_person(e)
-    return bool(ends) and (seen is None or seen < max(ends))
+    """What `e` says, or what it rests on, was retired or replaced as another entry, and no person verified `e` after that."""
+    entries = list(entries)
+    known = {o.entry_id: o for o in entries}
+
+    def says_the_same(o: KnowledgeEntry) -> set[str]:
+        return {o.entry_id} | {x.entry_id for x in entries if x.same_text and x.same_text == o.same_text}
+
+    def with_earlier(o: KnowledgeEntry) -> list[KnowledgeEntry]:
+        """`o` and what said the same before it. A later copy that names bad sources takes nothing away from the entry it copies."""
+        return [o] + [known[i] for i in says_the_same(o) - {o.entry_id} if parse_time(known[i].history[0]["at"]) < parse_time(o.history[0]["at"])]
+    if not e.history:
+        return False
+    mine = says_the_same(e)
+    seen, todo = set(mine), with_earlier(e)
+    while todo:                                        # the sources, their copies, and the sources of those
+        o = todo.pop()
+        for i in (o.rests_on or o.derived_from):
+            if i in known and i not in seen:
+                todo += [x for x in with_earlier(known[i]) if x.entry_id not in seen]
+                seen |= says_the_same(known[i])
+    ends = [parse_time(h["at"]) for i in seen - {e.entry_id} if i in known for h in known[i].history
+            if h.get("status") in ("RETIRED", "SUPERSEDED") and h.get("superseded_by") not in mine]
+    looked = _by_a_person(e)
+    return bool(ends) and (looked is None or looked < max(ends))
 
 
 def fresh(e: KnowledgeEntry, now: str, keep_days: int | None = None) -> bool:
@@ -167,12 +202,12 @@ def _not_agent(actor: Mapping[str, Any], op: str) -> None:
 
 class KnowledgeLifecycle:
     """`memory` is the phase 1 ProjectMemory (anything with its `propose(token, body, entry_id=...)`); `engine` is the
-    core TransitionEngine; `evidence_check(basis, evidence_ref, project_id)` returns None when the evidence proves
-    the basis (a PASS verified run, an ACCEPTED ADR, a GRANTED human approval of this project) or the reason it does
+    core TransitionEngine; `evidence_check(basis, evidence_ref, entry)` returns None when the evidence proves this entry
+    (a PASS verified run that shows what it says, an ACCEPTED ADR, a GRANTED human approval of this project) or the reason it does
     not; `freshness` is the policy's freshness window (no built-in default: CR-P3-3)."""
 
     def __init__(self, engine: Any, memory: Any, *, clock: Callable[[], str], freshness: timedelta,
-                 evidence_check: Callable[[str, Mapping[str, Any], str], str | None] | None = None,
+                 evidence_check: Callable[[str, Mapping[str, Any], KnowledgeEntry], str | None] | None = None,
                  keep_days: Callable[[str], int | None] = lambda project_id: None):
         if not isinstance(freshness, timedelta) or freshness <= timedelta(0):
             raise ValidationError("freshness must be a positive window from the knowledge policy")
@@ -217,23 +252,31 @@ class KnowledgeLifecycle:
         rec = self.memory.propose(token, body, entry_id=entry_id)
         return self.adopt(project_id, {**rec, "bound_versions": list(bound_versions), "supersedes": supersedes})
 
-    def adopt(self, project_id: str, rec: Mapping[str, Any]) -> KnowledgeEntry:
+    def adopt(self, project_id: str, rec: Mapping[str, Any], *, run_began: str | None = None) -> KnowledgeEntry:
         """The knowledge entry of a committed memory_entry, PROPOSED. Fresh from the day it was proposed, not from the day it is adopted;
-        a copy of an earlier entry from that one's day."""
+        a copy of an earlier entry, and what its author derived from others, from the earliest day of those. `run_began`: of the author's run;
+        None: not known, and every entry that was ever verified before counts as possibly read."""
         at, kind = rec["at"], EntryKind(rec["entry_kind"])
+        have = {e.entry_id: e for e in self.entries(project_id)}
+        named = tuple(dict.fromkeys(rec.get("derived_from") or ()))
+        if missing := [i for i in named if i not in have or i == rec["entry_id"]]:
+            raise ValidationError(f"it names {missing[0]} as its source, which is no other entry of this project")
+        shown = tuple(i for i, o in have.items() if i != rec["entry_id"] and in_use(o, run_began or "0001-01-01T00:00:00Z", at))
         key = same_text(kind, rec["text"], rec.get("bound_versions") or ())
-        earlier = [e for e in self.entries(project_id) if e.same_text == key and parse_time(e.history[0]["at"]) <= parse_time(at)]
+        earlier = [e for e in have.values() if e.same_text == key and parse_time(e.history[0]["at"]) <= parse_time(at)]
         since = max(earlier, key=lambda e: (parse_time(e.history[0]["at"]), e.entry_id)).since if earlier else at
+        since = min([since, *(have[i].since for i in named)], key=parse_time)
         e = KnowledgeEntry(entry_id=rec["entry_id"], project_id=project_id, kind=kind, text=rec["text"], since=since,
                            text_digest=digest_of(rec["text"]), same_text=key, data_class=rec["data_class"], origin_run=rec["origin_run"],
                            status=EntryStatus.PROPOSED, evidence_ref=None,
                            fresh_until=format_time(parse_time(since) + self.freshness),
-                           bound_versions=tuple(rec.get("bound_versions") or ()), supersedes=rec.get("supersedes"),
+                           bound_versions=tuple(rec.get("bound_versions") or ()), supersedes=rec.get("supersedes"), derived_from=named, shown=shown,
                            history=({"at": at, "status": "PROPOSED", "by": rec["origin_run"]},))
         return self._put(e, expected_version=0, key="propose")
 
     def promote(self, actor: Mapping[str, Any], entry_id: str, basis: PromotionBasis | str,
-                evidence_ref: Mapping[str, Any]) -> KnowledgeEntry:
+                evidence_ref: Mapping[str, Any], *, rests_on: Sequence[str] | None = None) -> KnowledgeEntry:
+        """`rests_on`: a person's word on which of the possible sources the entry rests; None: on all of them. What the author named stays."""
         _not_agent(actor, "promote")
         try:
             basis = PromotionBasis(basis)
@@ -242,20 +285,26 @@ class KnowledgeLifecycle:
         if not isinstance(evidence_ref, Mapping) or not evidence_ref:
             raise ValidationError("promotion needs an evidence reference")
         e = self.get(entry_id)
-        if e.status is not EntryStatus.PROPOSED:
+        by_run = basis is PromotionBasis.VERIFIED_RUN
+        again = e.status is EntryStatus.VERIFIED and not by_run and taken_back(e, self.entries(e.project_id))
+        if e.status is not EntryStatus.PROPOSED and not again:
             raise PreconditionFailed(f"entry {entry_id} is {e.status.value}; only PROPOSED entries are promoted")
+        known = (*e.derived_from, *(i for i in e.shown if i not in e.derived_from))
+        if rests_on is not None and (by_run or not set(e.derived_from) <= set(rests_on) <= set(known)):
+            raise ValidationError(f"a person names the sources among {list(known)}, and those its author named stay")
         if self.evidence_check is None:
             raise Unavailable("no evidence check is configured: promotion fails closed")
-        reason = self.evidence_check(basis.value, dict(evidence_ref), e.project_id)
+        reason = self.evidence_check(basis.value, dict(evidence_ref), e)
         if reason is not None:
             raise PreconditionFailed(f"promotion evidence refused: {reason}")
         now = self.clock()
-        if basis is not PromotionBasis.VERIFIED_RUN:                 # a person looked at it again: its own day counts, not the earlier entry's
+        if not by_run:                                               # a person looked at it again: its own day counts, not the earlier entry's
             e = self.anew(e)
         elif taken_back(e, self.entries(e.project_id)):
-            raise PreconditionFailed(f"entry {entry_id} says what was retired or replaced before; only a person verifies it again")
+            raise PreconditionFailed(f"entry {entry_id} says, or rests on, what was retired or replaced before; only a person verifies it again")
         if e.text is None or not fresh(e, now, self.keep_days(e.project_id)):
             raise PreconditionFailed(f"entry {entry_id} went stale before it was verified; propose it again")
+        e = replace(e, rests_on=e.derived_from if by_run else tuple(known if rests_on is None else dict.fromkeys(rests_on)))
         promoted = _with(e, status=EntryStatus.VERIFIED, evidence_ref=dict(evidence_ref),
                          event={"at": now, "status": "VERIFIED", "by": dict(actor), "basis": basis.value})
         # one transaction: an old entry that stayed VERIFIED would be served again once its replacement is retired

@@ -314,7 +314,7 @@ def cited_assumptions(view: Any, data: Mapping[str, Any]) -> list[dict[str, Any]
         return []
     from asmh.req import coverage
     link = view.projection("record:elicitation_report", (d.get("elicitation_report") or {}).get("artifact_id") or "")
-    known = {a["id"]: a for a in coverage.report_entries(coverage.project_reports(view, d.get("project_id", "")))[0]}
+    known = {a["id"]: a for a in coverage.report_entries(coverage.project_reports(view, d.get("project_id", ""), every_request=True))[0]}
     if link is not None:
         known.update(report_assumptions([thaw(link.data).get("report") or {}]))
     return [dict(known.get(i) or {"id": i, "statement": None}) for i in ids]

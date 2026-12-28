@@ -1254,23 +1254,49 @@ def accepted_request_text(view: Any, project_id: str) -> str | None:
     return got[1] if got else None
 
 
+def earlier_requests(view: Any, project_id: str) -> dict[str, str]:
+    """The requests of the project that a person accepted before the present one (K2 P15), as {id: digest of the text}. Empty in the first round."""
+    pj = _get(view, "project", project_id)
+    if pj is None or not pj.data.get("change_request"):
+        return {}
+    now = (pj.data.get("request_ref") or {}).get("artifact_id")
+    return {p.entity_id: request_digest(str(p.data.get("text"))) for p in view.projections("record:project_request")
+            if p.data.get("project_id") == project_id and p.data.get("status") == "ACCEPTED" and p.entity_id != now}
+
+
+def of_earlier_request(earlier: Mapping[str, str], report: Mapping[str, Any] | None) -> bool:
+    """Whether a coverage report was made for one of the `earlier` requests, in its exact text."""
+    rid = (report or {}).get("request_id")
+    return rid in earlier and earlier[rid] == (report or {}).get("request_digest")
+
+
 def project_requirements(view: Any, project_id: str, *,
                          replaced_by: tuple[str, ...] = ("DRAFT", "PROPOSED", "APPROVED")) -> list[dict[str, Any]]:
     """The project's non-derived DRAFT/PROPOSED/APPROVED requirements the request is judged against. A version that a
     newer live version supersedes is left out: the set is what the spec will be once that version replaces it, so a
     report made while v2 is pending still describes the project after Q04 supersedes v1 (B's FR-GT-05 composed test:
     v2's SPEC approval otherwise went STALE at its own Q04). `replaced_by`: the states of a successor that replace
-    its predecessor (the approved-set view passes ("APPROVED",): a pending v2 does not remove an approved v1)."""
+    its predecessor (the approved-set view passes ("APPROVED",): a pending v2 does not remove an approved v1).
+    What was approved for an earlier request is left out too: it cites that request, was judged against it, and stays in force as it is; the
+    present request says what is added or changed. A new version of it belongs to the present request."""
     live = [p for p in sorted(view.projections("requirement"), key=lambda p: p.entity_id)
             if p.data.get("project_id") == project_id and not p.data.get("derived_from")
             and p.state in ("DRAFT", "PROPOSED", "APPROVED")]
     replaced = {p.data.get("supersedes") for p in live if p.data.get("supersedes") and p.state in replaced_by}
-    return [{**thaw(p.data), "id": p.entity_id} for p in live if p.entity_id not in replaced]
+    earlier = earlier_requests(view, project_id)
+    return [{**thaw(p.data), "id": p.entity_id} for p in live if p.entity_id not in replaced
+            and not (p.state == "APPROVED" and of_earlier_request(earlier, (p.data.get("review") or {}).get("coverage")))]
 
 
-def project_reports(view: Any, project_id: str) -> list[dict[str, Any]]:
-    """The project's recorded elicitation reports, in submission order."""
-    reps = sorted((p for p in view.projections("record:elicitation_report") if p.data.get("project_id") == project_id),
+def project_reports(view: Any, project_id: str, *, every_request: bool = False) -> list[dict[str, Any]]:
+    """The project's recorded elicitation reports, in submission order: of the runs that worked on the present request, because the parts a report
+    names are numbered for its request. `every_request`: also of the ones before."""
+    earlier = {} if every_request else earlier_requests(view, project_id)
+
+    def before(p: Any) -> bool:
+        t = _get(view, "task", str(p.data.get("task_id"))) if earlier else None
+        return t is not None and ((t.data.get("authorization_basis") or {}).get("request_ref") or {}).get("artifact_id") in earlier
+    reps = sorted((p for p in view.projections("record:elicitation_report") if p.data.get("project_id") == project_id and not before(p)),
                   key=lambda p: (p.data.get("submitted_seq", 0), p.entity_id))
     return [thaw(p.data).get("report") or {} for p in reps]
 
@@ -1449,6 +1475,8 @@ def report_stale(view: Any, project_id: str, report: Mapping[str, Any], *, of_ap
     changed, a requirement it read changed or left, one it did not read appeared, or the resolutions changed.
     `of_approved`: the report is bound by the approval of an APPROVED requirement; a pending change of one is then no change of
     what is in force (V-TA-03, CR-0083 clauses 3 and 5), as long as it is not approved."""
+    if of_approved and of_earlier_request(earlier_requests(view, project_id), report):
+        return None                                                 # approved for the request of an earlier round, which this report describes
     got = accepted_request(view, project_id)
     if got is None:
         return "the project has no accepted request"

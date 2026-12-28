@@ -249,9 +249,13 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
     "asmh/discovery/report.py::effective": (
         "AUTHORITY", "phase 3 S3.2.1 (FR-RQ-05): discovery outputs take effect only on a GRANTED, unexpired DISCOVERY approval of "
         "the same project, decided by a human, whose binds_digest equals this exact report's digest"),
-    "asmh/discovery/validation_plan.py::promotion_refusal": (
-        "AUTHORITY", "phase 3 S3.3.2 (FR-RQ-14): every acceptance role needs a GRANTED, unexpired acceptance approval of the same "
-        "project, decided by a human with that role, whose binds_digest equals this exact increment's digest"),
+    "asmh/discovery/validation_plan.py::_granted": (
+        "AUTHORITY", "phase 3 S3.3.2 (FR-RQ-14): every acceptance role, and every usability and accessibility obligation, needs a GRANTED, unexpired "
+        "approval of the same project, decided by the person of that role or by an independent reviewer, whose binds_digest equals this exact increment, "
+        "report and obligation"),
+    "asmh/discovery/acceptance.py::_update": (
+        "NON_AUTHORITY", "phase 3 S3.3.2: an updated discovery report whose approval is GRANTED already is not asked about twice; it comes into force only "
+        "through asmh/discovery/report.py::effective"),
     "asmh/evals/approval_review.py::settle": (
         "AUTHORITY", "phase 2 trial runner: fires T17 as the owner whose signed decision granted the task's ESCALATION; T17's "
         "own guard approval_current(ESCALATION) compares the grant's binds digest with the task's current binds"),

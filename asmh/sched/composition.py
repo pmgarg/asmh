@@ -54,6 +54,7 @@ from asmh.core.api import (ACCOUNTING_HOLD, closed_by, listing, START_TREE, Comm
                            evaluation_of, k2, new_id, record_digest, resolve_mismatch, thaw,
                            AHEAD_OF_LOG, RUNTIME_PHASE, projection_divergence)
 
+from asmh.discovery.api import CHECK as VALIDATION_CHECK
 from asmh.gates.api import GateService, StoreEvidence, core_catalogue, stale_mark, with_gate_item_overlays
 from asmh.adapters.api import (run_checkpointer, IncrementWorkspaces, AdapterManager, EngineRunDirectory, EngineRunSink, EngineRuns, LoopCheckedDecider,
                                RunEndpoints, TrajectoryRecorder, register_runtime_effects)
@@ -3448,7 +3449,7 @@ class ControlPlane:
         Refused: no signed statement (a caller-named principal, `provenance=`/`dataset=`/`by=`: the checkpoint 27
         interim's unsigned path, CR-0029 R1), every refusal of _verified_statement, a project already admitted, a
         phase profile problem. No agent reaches this method: agents act only through the run endpoints."""
-        from asmh.core.api import ADMISSION_RECORD, RUNTIME_PHASE
+        from asmh.core.api import ADMISSION_RECORD, RUNTIME_PHASE, admission_id
         if signed is None or unsigned:
             raise PolicyDenied(f"project {project_id}: data are admitted only by the owner's signed data-admission "
                                f"statement (CR-0029); a caller-named principal attests nothing")
@@ -3458,15 +3459,16 @@ class ControlPlane:
             raise PolicyDenied(f"no committed project {project_id}: nothing to admit")
         body, who = self._verified_statement(project, signed)
         with self.store.read() as u:
-            if u.projections.get(f"record:{ADMISSION_RECORD}", project_id) is not None:
+            rid = admission_id(ReadView(u), project)
+            if u.projections.get(f"record:{ADMISSION_RECORD}", rid) is not None:
                 raise PolicyDenied(f"project {project_id}: its data were already admitted; an admission is written "
-                                   f"once (a different dataset or provenance needs a new project)")
+                                   f"once for a request (a different dataset or provenance needs a new project)")
         rec = {"phase": RUNTIME_PHASE, "provenance": body["provenance"], "dataset": dict(body["dataset"]),
                "subject": self._admission_subject(project), "attested_by": who,
                "statement": {"body": body, "signature": signed["signature"]}}
         rec["binding_digest"] = record_digest(rec)
-        self.engine.put_record(ADMISSION_RECORD, project_id, rec, project_id=project_id, actor=who,
-                               idempotency_key=f"data-admission:{project_id}", expected_version=0)
+        self.engine.put_record(ADMISSION_RECORD, rid, rec, project_id=project_id, actor=who,
+                               idempotency_key=f"data-admission:{rid}", expected_version=0)
         return {**{k: v for k, v in rec.items() if k != "statement"}, "project_id": project_id}
 
     @staticmethod
@@ -3483,18 +3485,19 @@ class ControlPlane:
     def data_admission(self, project_id: Any) -> dict[str, Any]:
         """The project's VERIFIED data admission in the runtime phase, or PolicyDenied (fail closed). Trusted: the
         governance phase profile (governance/phase-profile.json at its pinned digest, CR-0029), this plane's reviewer
-        register (the owner's ACTIVE OWNER_APPROVER key), its directory and the project's write-once
-        record:data_admission as its own hash-chained event committed it. Re-checked at EVERY use: the profile; the
+        register (the owner's ACTIVE OWNER_APPROVER key), its directory and the write-once record:data_admission of the
+        project's present request (admission_id: a later accepted request has its own signed statement) as its own hash-chained event committed it. Re-checked at EVERY use: the profile; the
         stored owner-signed statement against the register NOW (a key revoked or removed since the admission stops
         every use) and against the committed project (another project, request or repository: OLDER COPY); the record
         equal to the after-state of its single event (ALTERED in the store, even with a recomputed digest), naming this
         project (ALTERNATE ROOT), version 1, written by the statement's signer; the record's fields equal to the
         statement's."""
-        from asmh.core.api import ADMISSION_RECORD, RUNTIME_PHASE, phase_profile_problem, provenance_refusal
+        from asmh.core.api import ADMISSION_RECORD, RUNTIME_PHASE, admission_id, phase_profile_problem, provenance_refusal
         etype = f"record:{ADMISSION_RECORD}"
         with self.store.read() as u:
             project = u.projections.get("project", project_id) if isinstance(project_id, str) else None
-            rec = u.projections.get(etype, project_id) if project is not None else None
+            rid = admission_id(ReadView(u), project) if project is not None else None
+            rec = u.projections.get(etype, rid) if rid is not None else None
             evs = u.events.since(rec.last_seq - 1, limit=1) if rec is not None and isinstance(rec.last_seq, int) \
                 else []
             ev = evs[0] if evs else None
@@ -3520,14 +3523,14 @@ class ControlPlane:
         if rec.version != 1:
             raise refused(f"version {rec.version} (an admission is written once)")
         if ev is None or ev.seq != rec.last_seq or env.get("project_id") != project_id \
-                or after.get("entity_type") != etype or after.get("entity_id") != project_id \
+                or after.get("entity_type") != etype or after.get("entity_id") != rid \
                 or after.get("version") != 1:
             raise refused("the record is not the one its committed event wrote")
         if after.get("data") != data:
             raise refused("the record differs from the after-state of its committed event")
         if data.get("subject") != self._admission_subject(project):
-            raise refused("the project's request or repository changed since the admission (re-admission needs a "
-                          "new project)")
+            raise refused("the project's request or repository changed since the admission (another repository needs a new "
+                          "project; a later request is admitted by its own statement once a person accepted it)")
         try:
             body, who = self._verified_statement(project, data.get("statement"))
         except PolicyDenied as e:
@@ -3558,10 +3561,11 @@ class ControlPlane:
         return []
 
     def data_admission_recorded(self, project_id: str) -> bool:
-        """An admission of the project was committed, valid now or not (it is written once: `admit_project_data`)."""
-        from asmh.core.api import ADMISSION_RECORD
+        """An admission of the project's present request was committed, valid now or not (it is written once: `admit_project_data`)."""
+        from asmh.core.api import ADMISSION_RECORD, admission_id
         with self.store.read() as u:
-            return u.projections.get(f"record:{ADMISSION_RECORD}", project_id) is not None
+            project = u.projections.get("project", project_id)
+            return project is not None and u.projections.get(f"record:{ADMISSION_RECORD}", admission_id(ReadView(u), project)) is not None
 
     def run_data_admission(self, run_id: Any, req: Any = None) -> dict[str, Any]:
         """The data admission a run is bound to (its committed project's verified admission plus the run's committed
@@ -4434,7 +4438,9 @@ class ControlPlane:
                           evidence=StoreEvidence(evidence_store, evidence_status),
                           current_binds=current_binds or self.approval_guards.current_digest, clock=self.clock.dt,
                           catalogue_of=catalogue_of,
-                          checks={HIGH_RESIDUAL_CHECK: lambda view, pid, now: high_residual_check(view, pid, now, threat_model.requirements_digest)})
+                          checks={HIGH_RESIDUAL_CHECK: lambda view, pid, now: high_residual_check(view, pid, now, threat_model.requirements_digest)},
+                          subject_checks={} if self.late is None else {
+                              VALIDATION_CHECK: lambda view, pid, _now, subject: self.late.acceptance_check(view, pid, subject)})        # PVP-1 (CR-0121)
         svc.connect_revocations(evidence_store)          # B's on_revocation -> gates resting on it go STALE (A04)
         evidence_store.on_revocation(lambda eid: self.evidence_revoked(project_id, eid))       # SW4-02: capabilities
         self._gates[project_id] = svc

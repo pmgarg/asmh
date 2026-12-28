@@ -37,7 +37,7 @@ from __future__ import annotations
 import math
 import re
 from dataclasses import dataclass
-from typing import Any, Iterable, Mapping
+from typing import Any, Callable, Iterable, Mapping
 
 from asmh.core.api import AsmhError, ReadView, ValidationError, record_digest, thaw
 from asmh.verify import cxx_profile
@@ -106,8 +106,8 @@ def nfr_problems(nfr: Mapping) -> list[str]:
 @dataclass(frozen=True)
 class PlanObligation:
     id: str
-    kind: str                      # RISK | NFR | PROFILE_CHECK
-    ref: str                       # risk key, NFR id or check name
+    kind: str                      # RISK | NFR | PROFILE_CHECK | USABILITY | ACCESSIBILITY (CR-0121)
+    ref: str                       # risk key, NFR id, check name or id of the validation obligation
     levels: tuple[str, ...]
     techniques: tuple[str, ...]
     exit_criteria: tuple[str, ...]
@@ -132,20 +132,33 @@ class TestPlan:
         return tuple(o for o in self.obligations if o.kind == "PROFILE_CHECK")
 
 
-def inputs_digest(risks, nfrs, profile_definition) -> str:
+VALIDATION_KINDS = ("USABILITY", "ACCESSIBILITY")
+VALIDATION_PREFIX = "TP-V-"        # the obligations of the approved product validation plan (FR-RQ-14), decided by gate item PVP-1
+
+
+def compiled_validation(record: Mapping | None) -> tuple[str, ...]:
+    """The ids of the validation obligations that the test plan of a system verification record held."""
+    plan = (record or {}).get("test_plan") or {}
+    return tuple(o.removeprefix(VALIDATION_PREFIX) for o in plan.get("obligations") or () if o.startswith(VALIDATION_PREFIX))
+
+
+def inputs_digest(risks, nfrs, profile_definition, validation=()) -> str:
     return record_digest({"risks": thaw(list(risks)), "nfrs": thaw(list(nfrs)),
-                          "profile": thaw(profile_definition) if profile_definition else None})
+                          "profile": thaw(profile_definition) if profile_definition else None,
+                          **({"validation": thaw(list(validation))} if validation else {})})
 
 
 def derive_test_plan(project_id: str, risks: Iterable[Mapping], nfrs: Iterable[Mapping],
-                     profile_definition: Mapping | None = None) -> TestPlan:
-    risks, nfrs = list(risks), list(nfrs)
+                     profile_definition: Mapping | None = None, validation: Iterable[Mapping] = ()) -> TestPlan:
+    """`validation`: the usability and accessibility obligations of the approved product validation plan (asmh.discovery `obligations`)."""
+    risks, nfrs, validation = list(risks), list(nfrs), list(validation)
     problems = [x for n in nfrs for x in nfr_problems(n)]
     keys = [r.get("risk_key") for r in risks]
     if len(set(keys)) != len(keys) or not all(isinstance(k, str) and k for k in keys):
         problems.append("risk keys must be unique non-empty strings")
     if len({n.get("id") for n in nfrs if isinstance(n, Mapping)}) != len(nfrs):
         problems.append("NFR ids must be unique")
+    problems += [f"validation obligation {o.get('id')!r} is no usability or accessibility check" for o in validation if o.get("kind") not in VALIDATION_KINDS]
     if problems:
         raise ValidationError("test plan inputs refused: " + "; ".join(problems))
     obl: list[PlanObligation] = []
@@ -178,13 +191,17 @@ def derive_test_plan(project_id: str, risks: Iterable[Mapping], nfrs: Iterable[M
             obl.append(PlanObligation(f"TP-P-{c}", "PROFILE_CHECK", c, ("system",), ("profile_check",),
                                       ("domain-mandatory: PASS with its environment available; never skipped",),
                                       env_of[c], item_of[c]))
+    for o in validation:
+        obl.append(PlanObligation(f"{VALIDATION_PREFIX}{o['id']}", o["kind"], o["id"], ("acceptance",), ("expert_evaluation",),
+                                  (f"{o['what']}, journey {o['journey_id']}: PASS of an independent evaluation of the exact increment; no other "
+                                   "result stands for it",), "staging", "PVP-1"))
     if not obl:
         raise ValidationError("an empty test plan never covers a release")
-    return TestPlan(project_id, pid, inputs_digest(risks, nfrs, profile_definition), tuple(obl), DOCUMENTATION_ITEMS)
+    return TestPlan(project_id, pid, inputs_digest(risks, nfrs, profile_definition, validation), tuple(obl), DOCUMENTATION_ITEMS)
 
 
-def plan_current(plan: TestPlan, risks, nfrs, profile_definition) -> bool:
-    return plan.inputs_digest == inputs_digest(risks, nfrs, profile_definition)
+def plan_current(plan: TestPlan, risks, nfrs, profile_definition, validation=()) -> bool:
+    return plan.inputs_digest == inputs_digest(risks, nfrs, profile_definition, validation)
 
 
 def profile_check_outcomes(plan: TestPlan, environments: Mapping[str, bool],
@@ -312,11 +329,12 @@ class ProjectPlan:
 
 
 def project_test_plan(engine: Any, view: Any, project_id: str, profiles: Iterable[str], phase: int = 1, *,
-                      native: bool = False) -> ProjectPlan:
+                      native: bool = False, validation: Callable[[Any, str], Iterable[Mapping]] | None = None) -> ProjectPlan:
     """The test plan in force for a project now, from committed state only (module doc). ``problem`` when the inputs
     refuse a plan (an unmeasurable NFR, two profiles, an unknown profile). ``native``: the trusted product configuration makes
     the product a C or C++ one; from phase 2 on its project must have the C++ profile, or none of that profile's mandatory checks
-    would run (owner decision 7). A product of any other kind still needs no profile (FR-AD-01)."""
+    would run (owner decision 7). A product of any other kind still needs no profile (FR-AD-01). ``validation``: reads the usability and accessibility
+    obligations of the discovery report in force (FR-RQ-14); one that cannot be read refuses the plan."""
     profiles = tuple(profiles or ())
     if native and phase >= 2 and cxx_profile.PROFILE not in {str(p).strip().lower() for p in profiles}:
         return ProjectPlan(None, f"the product is built with the C and C++ toolchain, but project {project_id} names no "
@@ -325,9 +343,10 @@ def project_test_plan(engine: Any, view: Any, project_id: str, profiles: Iterabl
     try:
         definition = profile_definition_of(profiles, phase)
         risks, nfrs = risks_of(engine, project_id), nfrs_of(view, project_id)
-        if definition is None and not risks and not nfrs:
+        checks = [] if validation is None else list(validation(view, project_id))
+        if definition is None and not risks and not nfrs and not checks:
             return ProjectPlan(None, None, None)          # nothing to plan from: no plan obligation is added
-        plan = derive_test_plan(project_id, risks, nfrs, definition)
+        plan = derive_test_plan(project_id, risks, nfrs, definition, checks)
     except AsmhError as e:
         return ProjectPlan(None, str(e)[:500], None)
     return ProjectPlan(plan, None, plan.profile)

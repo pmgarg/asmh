@@ -4,9 +4,10 @@ context builder may serve, and the approved stack as a planning input with its c
 How an entry moves. An agent's accepted `memory.propose` is a `memory_entry` (asmh.thread). ``round`` adopts it as a knowledge entry in PROPOSED,
 so nothing between the two writes can be lost: the next round adopts what is missing. PROPOSED -> VERIFIED happens in two ways only:
 
-* VERIFIED_RUN, by the control plane, for what a run can observe (``OBSERVED``): a lesson, a failed approach, a compatibility. The proposing run
-  must be the one whose candidate the task ended with, the task SUCCEEDED, and every obligation of that candidate has current signed PASS
-  evidence. The rule-like kinds (decision, convention, pattern, anti-pattern, domain fact) never become rules by an agent's run alone.
+* VERIFIED_RUN, by the control plane, for a lesson or a compatibility (``OBSERVED``) that says exactly what the signed evidence of its run shows
+  (``proven_sentence``): this criterion passed, with these versions. The proposing run must be the one whose candidate the task ended with, the
+  task SUCCEEDED, every obligation of that candidate has current signed PASS evidence, one of it is about the named criterion, and the
+  candidate itself declares the named versions. A successful run proves nothing else: whether other words are true, no test of it decided.
 * HUMAN_APPROVAL (or ACCEPTED_ADR, naming the ADR), by an owner's signed operation KNOWLEDGE / promote that names the digest of the text it read.
 
 An entry that says the same as an earlier one keeps the earlier one's date, and is verified by no run once that one was taken back (lifecycle.py);
@@ -30,16 +31,27 @@ from asmh.knowledge.lifecycle import (CONTROL_PLANE, RECORD, EntryKind, EntrySta
 MEMORY = "memory_entry"
 CITATIONS = "stack_citation"
 FRESHNESS = timedelta(days=180)                     # CR-0122: the knowledge policy's window
-OBSERVED = frozenset({EntryKind.LESSON, EntryKind.FAILED_APPROACH, EntryKind.COMPATIBILITY})
+OBSERVED = frozenset({EntryKind.LESSON, EntryKind.COMPATIBILITY})
 VERIFIER = "asmh-verification-controller"
 CAPABILITY, OPERATIONS = "KNOWLEDGE", ("promote", "retire")
 MAX_OPEN = 50                                       # entries shown to the owner at once; the rest is counted
 
 
 def entry_digest(e: KnowledgeEntry) -> str:
-    """What an owner's decision binds: the entry's content, not its status."""
+    """What an owner's decision binds: the entry's content and its known sources, not its status."""
     return record_digest({"entry": e.entry_id, "kind": e.kind.value, "text": e.text, "origin_run": e.origin_run,
-                          "bound_versions": list(e.bound_versions), "supersedes": e.supersedes})
+                          "bound_versions": list(e.bound_versions), "supersedes": e.supersedes, "derived_from": list(e.derived_from), "shown": list(e.shown)})
+
+
+def proven_sentence(criterion: str, versions: Sequence[str] = ()) -> str:
+    """The one sentence that a verified run proves. The versions as the entry is bound to them."""
+    return f"{criterion} passed" + (f" with {', '.join(versions)}" if versions else "") + "."
+
+
+def criterion_of(e: KnowledgeEntry) -> str | None:
+    """The criterion the entry is about when it is that sentence; None: it says something else, which no run proves."""
+    criterion = (e.text or "").partition(" ")[0]
+    return criterion if e.kind in OBSERVED and criterion and e.text == proven_sentence(criterion, e.bound_versions) else None
 
 
 def chosen_versions(view: Any, project_id: str) -> dict[str, str]:
@@ -84,19 +96,22 @@ def context_entries(view: Any, project_id: str, *, now: str, query: str = "", ma
         if used + len(m["text"]) > max_chars:
             continue
         used += len(m["text"])
-        out.append({**m, "verified_by": next((str(h.get("basis")) for h in reversed(e.history) if h.get("status") == "VERIFIED"), "")})
+        out.append({**m, "rests_on": list(e.rests_on), "verified_by": next((str(h.get("basis")) for h in reversed(e.history) if h.get("status") == "VERIFIED"), "")})
     return out, withheld
 
 
 class KnowledgeService:
-    """``evidence_of(task_id)``: rows {id, outcome, current, candidate} of the task's evidence, as the integration worker reads them.
+    """``evidence_of(task_id)``: rows {id, outcome, current, candidate, criterion} of the task's evidence, as the integration worker reads them.
+    ``versions_of(project_id, commit)``: {package: version} that the commit declares for the product.
     ``revoked(project_id)``: the ids of revoked evidence. ``adr_accepted(project_id, adr_id)``: None, or why the ADR is not accepted now.
     A missing port refuses what needs it."""
 
     def __init__(self, engine: Any, *, clock: Callable[[], str], evidence_of: Callable[[str], Sequence[Mapping[str, Any]]] | None = None,
+                 versions_of: Callable[[str, str], Mapping[str, str]] | None = None,
                  revoked: Callable[[str], Iterable[str]] | None = None, adr_accepted: Callable[[str, str], str | None] | None = None,
                  keep_days: Callable[[str], int | None] = lambda project_id: None, freshness: timedelta = FRESHNESS) -> None:
         self.engine, self.clock, self.evidence_of, self.revoked, self.adr_accepted = engine, clock, evidence_of, revoked, adr_accepted
+        self.versions_of = versions_of
         self.entries = KnowledgeLifecycle(engine, None, clock=clock, freshness=freshness, evidence_check=self._evidence_problem,
                                           keep_days=keep_days)
 
@@ -126,18 +141,37 @@ class KnowledgeService:
         rows = list(self.evidence_of(task.entity_id))         # a row that could not be read names no candidate: it is missing, not left out
         if not rows or any(r.get("candidate") != job["candidate"] or r.get("outcome") != "PASS" or r.get("current") is not True for r in rows):
             raise PreconditionFailed(f"task {task.entity_id} has no complete current PASS evidence for its candidate")
-        return {"run": run_id, "task": task.entity_id, "candidate": job["candidate"], "evidence": sorted(str(r["id"]) for r in rows)}
+        return {"run": run_id, "task": task.entity_id, "candidate": job["candidate"], "evidence": sorted(str(r["id"]) for r in rows),
+                "criteria": sorted({str(r["criterion"]) for r in rows if r.get("criterion")})}
 
-    def _evidence_problem(self, basis: str, ref: Mapping[str, Any], project_id: str) -> str | None:
+    def proof(self, e: KnowledgeEntry) -> dict[str, Any]:
+        """The evidence of the entry's own run that shows what the entry says; raises PreconditionFailed when there is none."""
+        criterion = criterion_of(e)
+        if criterion is None:
+            raise PreconditionFailed("a successful run proves only the sentence that a criterion passed, with the versions the entry is bound to")
+        run = self.verified_run(e.project_id, e.origin_run)
+        if criterion not in run["criteria"]:
+            raise PreconditionFailed(f"no evidence of run {e.origin_run} is about {criterion}")
+        if e.bound_versions:
+            if self.versions_of is None:
+                raise Unavailable("the versions of a commit cannot be read: no entry about versions is verified by a run")
+            used = {_norm(n): v for n, v in self.versions_of(e.project_id, run["candidate"]).items()}
+            for b in e.bound_versions:
+                name, _, version = b.rpartition("@")
+                if used.get(_norm(name)) != version:
+                    raise PreconditionFailed(f"the verified commit does not use {b}")
+        return {**run, "criteria": [criterion]}
+
+    def _evidence_problem(self, basis: str, ref: Mapping[str, Any], e: KnowledgeEntry) -> str | None:
         """KnowledgeLifecycle's check, made again at the write: no caller's word is enough."""
         try:
             if basis == PromotionBasis.VERIFIED_RUN.value:
-                return None if self.verified_run(project_id, str(ref.get("run"))) == dict(ref) else "the run's evidence is another one"
+                return None if self.proof(e) == dict(ref) else "the run's evidence is another one"
             if basis == PromotionBasis.ACCEPTED_ADR.value:
-                return "no register of decisions is composed" if self.adr_accepted is None else self.adr_accepted(project_id, str(ref.get("adr")))
-            return None if ref.get("authorization") and ref.get("decided_by") and ref.get("digest") else "no signed owner decision"
-        except AsmhError as e:
-            return e.detail
+                return "no register of decisions is composed" if self.adr_accepted is None else self.adr_accepted(e.project_id, str(ref.get("adr")))
+            return None if ref.get("authorization") and ref.get("decided_by") and ref.get("digest") == entry_digest(e) else "no signed owner decision about this text"
+        except AsmhError as x:
+            return x.detail
 
     # ------------------------------------------------------------------ the round
     def round(self, project_id: str) -> list[dict[str, Any]]:
@@ -155,10 +189,9 @@ class KnowledgeService:
         for e in entries:
             if e.status is EntryStatus.VERIFIED and gone & set((e.evidence_ref or {}).get("evidence") or ()):
                 out += self._each(e.entry_id, "RETIRED", lambda e=e: self.entries.retire(CONTROL_PLANE, e.entry_id, "its evidence was revoked"))
-            elif e.status is EntryStatus.PROPOSED and e.kind in OBSERVED and e.text is not None and fresh(e, now, keep) \
-                    and not taken_back(e, entries):
+            elif e.status is EntryStatus.PROPOSED and criterion_of(e) is not None and fresh(e, now, keep) and not taken_back(e, entries):
                 try:
-                    ref = self.verified_run(project_id, e.origin_run)
+                    ref = self.proof(e)
                 except (PreconditionFailed, Unavailable):
                     continue                                                    # not yet, or never: it stays a proposal and is not served
                 out += self._each(e.entry_id, "VERIFIED",
@@ -180,26 +213,39 @@ class KnowledgeService:
         if old is not None and self._view(lambda u: (p := u.projections.get(f"record:{MEMORY}", str(old))) is None
                                           or p.data.get("project_id") != project_id or str(old) == d["entry_id"]):
             raise ValidationError(f"it replaces {old}, which is no other entry of this project")
-        self.entries.adopt(project_id, d)
+        run = self._view(lambda u: u.projections.get("execution_run", str(d.get("origin_run"))))
+        self.entries.adopt(project_id, d, run_began=None if run is None else run.data.get("created_at"))
 
     # ------------------------------------------------------------------ the owner
     def open_items(self, project_id: str) -> dict[str, Any]:
-        """For the owner's signing round (questions.json): the proposals that only a person can verify, newest first, with what to sign."""
+        """For the owner's signing round (questions.json): what only a person can verify, newest first, with what to sign and with every known
+        source: those the author named (``named``) and those its run could have read. The owner may answer ``rests_on``: the sources that count."""
         now, keep = self.clock(), self.entries.keep_days(project_id)
         entries = self.entries.entries(project_id)
-        rows = [e for e in entries if e.status is EntryStatus.PROPOSED and e.text is not None and fresh(self.entries.anew(e), now, keep)
-                and (e.kind not in OBSERVED or taken_back(e, entries) or not fresh(e, now, keep))]
+        rows = []
+        for e in entries:
+            if e.text is not None and e.status in (EntryStatus.PROPOSED, EntryStatus.VERIFIED) and fresh(self.entries.anew(e), now, keep):
+                waits = criterion_of(e) is None or not fresh(e, now, keep)
+                if taken_back(e, entries) or (e.status is EntryStatus.PROPOSED and waits):
+                    rows.append(e)
         rows.sort(key=lambda e: (str(e.history[0].get("at")), e.entry_id), reverse=True)
+        known = {e.entry_id: e for e in entries}
+
+        def sources(e: KnowledgeEntry) -> list[dict[str, Any]]:
+            return [{"entry": i, "named": i in e.derived_from, "text": known[i].text, "state": known[i].status.value
+                     if known[i].status is not EntryStatus.VERIFIED or known[i] in servable(entries, now=now, keep_days=keep) else "STALE"}
+                    for i in dict.fromkeys((*e.derived_from, *e.shown)) if i in known]
         return {"entries": [{"entry": e.entry_id, "digest": entry_digest(e), "kind": e.kind.value, "text": e.text, "run": e.origin_run,
+                             **({"bound_versions": list(e.bound_versions)} if e.bound_versions else {}), **({"sources": sources(e)} if e.derived_from or e.shown else {}),
                              "until": self.entries.anew(e).fresh_until, **({"copy_of_an_entry_from": e.since} if e.since != e.history[0].get("at") else {}),
                              **({"replaces": e.supersedes} if e.supersedes else {})} for e in rows[:MAX_OPEN]],
                 "more": max(0, len(rows) - MAX_OPEN)}
 
     def decide(self, project_id: str, operation: str, target: Mapping[str, Any], signed: Mapping[str, Any]) -> KnowledgeEntry:
-        """The owner's operation KNOWLEDGE / promote {entry, digest, reason, adr?} or / retire {entry, digest, reason}. ``signed`` comes from the
+        """The owner's operation KNOWLEDGE / promote {entry, digest, reason, adr?, rests_on?} or / retire {entry, digest, reason}. ``signed`` comes from the
         channel that verified the owner's file: {decided_by, authorization}. Applying the same file twice changes nothing."""
-        if operation not in OPERATIONS or set(target) - {"entry", "digest", "reason", "adr"} or not {"entry", "digest", "reason"} <= set(target) \
-                or (operation == "retire" and "adr" in target):
+        if operation not in OPERATIONS or set(target) - {"entry", "digest", "reason", "adr", "rests_on"} or not {"entry", "digest", "reason"} <= set(target) \
+                or (operation == "retire" and {"adr", "rests_on"} & set(target)) or not isinstance(target.get("rests_on", []), (list, tuple)):
             raise ValidationError(f"{CAPABILITY} / {operation}: the target is {{entry, digest, reason}}")
         if not signed.get("decided_by") or not signed.get("authorization"):
             raise PolicyDenied("a knowledge decision needs the owner's verified file")
@@ -214,9 +260,10 @@ class KnowledgeService:
         ref = {"decided_by": who["id"], "authorization": str(signed["authorization"]), "digest": str(target["digest"])}
         if e.status is EntryStatus.VERIFIED and (e.evidence_ref or {}).get("authorization") == ref["authorization"]:
             return e
+        about = [str(i) for i in target["rests_on"]] if "rests_on" in target else None
         if "adr" in target:
-            return self.entries.promote(who, e.entry_id, PromotionBasis.ACCEPTED_ADR, {**ref, "adr": str(target["adr"])})
-        return self.entries.promote(who, e.entry_id, PromotionBasis.HUMAN_APPROVAL, ref)
+            return self.entries.promote(who, e.entry_id, PromotionBasis.ACCEPTED_ADR, {**ref, "adr": str(target["adr"])}, rests_on=about)
+        return self.entries.promote(who, e.entry_id, PromotionBasis.HUMAN_APPROVAL, ref, rests_on=about)
 
     # ------------------------------------------------------------------ the approved stack (S3.2.2)
     def cite(self, project_id: str, catalogue: Mapping[str, Any] | None, plan_digest: str, *, profile: str | None = None) -> dict[str, Any] | None:
@@ -274,4 +321,4 @@ def stack_text(catalogue: Mapping[str, Any] | None, *, profile: str | None = Non
 
 
 __all__ = ["CAPABILITY", "CITATIONS", "FRESHNESS", "KnowledgeService", "OBSERVED", "OPERATIONS", "approved_names", "chosen_versions",
-           "context_entries", "entry_digest", "stack_citations", "stack_text"]
+           "context_entries", "criterion_of", "entry_digest", "proven_sentence", "stack_citations", "stack_text"]
