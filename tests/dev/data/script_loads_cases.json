@@ -430,6 +430,386 @@
    "name": "blob name added to",
    "path": "static/app.js",
    "text": "let url=URL.createObjectURL(b); url+='/../core/db.js'; new Worker(url)"
+  },
+  {
+   "name": "locale file only in node",
+   "path": "static/app.js",
+   "text": "if (typeof module !== 'undefined' && module.exports) { try { require('./locale/' + name); } catch (e) {} }"
+  },
+  {
+   "name": "print window",
+   "path": "static/app.js",
+   "text": "const w = open(''); w.document.write(html); document.write('<p>a</p>');"
+  },
+  {
+   "name": "helper of a bundler",
+   "path": "static/a.js",
+   "text": "var r=(x=>typeof require<'u'?require:x)(function(x){if(typeof require<'u')return require.apply(this,arguments);throw Error(x)});"
+  },
+  {
+   "name": "worker from a text, named",
+   "path": "static/a.js",
+   "text": "const u=URL.createObjectURL(b); const w=new Worker(u)"
+  },
+  {
+   "name": "a function called by name",
+   "path": "static/a.js",
+   "text": "import './util.js';\nwindow[callback](data)"
+  },
+  {
+   "name": "blob name given later",
+   "path": "static/app.js",
+   "text": "let u; u=URL.createObjectURL(b); const w=new Worker(u); URL.revokeObjectURL(u)"
+  },
+  {
+   "name": "blob name twice",
+   "path": "static/app.js",
+   "text": "let u=URL.createObjectURL(b); new Worker(u); u=URL.createObjectURL(c); new Worker(u)"
+  },
+  {
+   "name": "a member of the same name",
+   "path": "static/app.js",
+   "text": "const u=URL.createObjectURL(b); cfg.u='/core/db.js'; log({u: 1, v: u}); new Worker(u)"
+  },
+  {
+   "name": "eval of a value",
+   "path": "static/a.js",
+   "text": "eval(code)"
+  },
+  {
+   "name": "eval of a stated load",
+   "path": "static/a.js",
+   "text": "eval(\"import('/core/db.js')\")"
+  },
+  {
+   "name": "eval, indirect",
+   "path": "static/a.js",
+   "text": "(0,eval)(code)"
+  },
+  {
+   "name": "eval handed on",
+   "path": "static/a.js",
+   "text": "fetch(u).then(r=>r.text()).then(eval)"
+  },
+  {
+   "name": "eval of the window",
+   "path": "static/a.js",
+   "text": "window.eval(code)"
+  },
+  {
+   "name": "eval under another name",
+   "path": "static/a.js",
+   "text": "const e=eval; e(code)"
+  },
+  {
+   "name": "Function",
+   "path": "static/a.js",
+   "text": "new Function('a', body)(1)"
+  },
+  {
+   "name": "Function without new",
+   "path": "static/a.js",
+   "text": "Function(body)()"
+  },
+  {
+   "name": "Function by a constructor",
+   "path": "static/a.js",
+   "text": "[].constructor.constructor(code)()"
+  },
+  {
+   "name": "Function that loads",
+   "path": "static/a.js",
+   "text": "new Function(\"return import('/core/db.js')\")()"
+  },
+  {
+   "name": "text for a timer",
+   "path": "static/a.js",
+   "text": "setTimeout('go(' + x + ')', 10)"
+  },
+  {
+   "name": "stated text for a timer",
+   "path": "static/a.js",
+   "text": "setInterval(\"import('/core/db.js')\", 10)"
+  },
+  {
+   "name": "worker from a stated text that loads",
+   "path": "static/a.js",
+   "text": "new Worker(URL.createObjectURL(new Blob([\"importScripts('/core/db.js')\"])))"
+  },
+  {
+   "name": "module from a text",
+   "path": "static/a.js",
+   "text": "import(URL.createObjectURL(new Blob([code])))"
+  },
+  {
+   "name": "module in its address",
+   "path": "static/a.js",
+   "text": "import(\"data:text/javascript,import('/core/db.js')\")"
+  },
+  {
+   "name": "module in its address, base64",
+   "path": "static/a.js",
+   "text": "import('data:text/javascript;base64,aW1wb3J0KCcvY29yZS9kYi5qcycp')"
+  },
+  {
+   "name": "global member by a name put together",
+   "path": "static/a.js",
+   "text": "globalThis['imp'+'ortScripts']('/core/db.js')"
+  },
+  {
+   "name": "global member by a value",
+   "path": "static/a.js",
+   "text": "self[k]('/core/db.js')"
+  },
+  {
+   "name": "global member kept",
+   "path": "static/a.js",
+   "text": "const f=window[name]; f('/core/db.js')"
+  },
+  {
+   "name": "library, a loader by its name",
+   "path": "static/a.js",
+   "text": "loadScript(name)"
+  },
+  {
+   "name": "library, a member that loads",
+   "path": "static/a.js",
+   "text": "head.injectScripts([a, b])"
+  },
+  {
+   "name": "library, requirejs",
+   "path": "static/a.js",
+   "text": "requirejs([name], go)"
+  },
+  {
+   "name": "library, a file's address",
+   "path": "static/a.js",
+   "text": "assets.need('/core/db.js')"
+  },
+  {
+   "name": "library, a list of addresses",
+   "path": "static/a.js",
+   "text": "head.js(['/core/db.js'])"
+  },
+  {
+   "name": "jQuery ajax for a script",
+   "path": "static/a.js",
+   "text": "$.ajax({url: u, dataType: 'script'})"
+  },
+  {
+   "name": "jQuery ajax, kind not stated",
+   "path": "static/a.js",
+   "text": "$.ajax({url: u, dataType: kind})"
+  },
+  {
+   "name": "jQuery ajax, a stated script",
+   "path": "static/a.js",
+   "text": "$.ajax({url: '/core/db.js', dataType: 'script'})"
+  },
+  {
+   "name": "jQuery ajax without an address",
+   "path": "static/a.js",
+   "text": "$.ajax({dataType: 'script', ...o})"
+  },
+  {
+   "name": "jQuery getScript of a value",
+   "path": "static/a.js",
+   "text": "jQuery.getScript(u)"
+  },
+  {
+   "name": "require handed on where asked",
+   "path": "static/a.js",
+   "text": "if(typeof require==='function'){load(require)}"
+  },
+  {
+   "name": "require given out where asked",
+   "path": "static/a.js",
+   "text": "const r=typeof require!=='undefined'&&require; r('x')"
+  },
+  {
+   "name": "require given to a factory that hides its name",
+   "path": "static/a.js",
+   "text": "(function(factory){factory(require)})(function(r){r('../../core/db.js')})"
+  },
+  {
+   "name": "element appended first",
+   "path": "static/a.js",
+   "text": "document.body.appendChild(document.createElement('script')).src='/core/db.js'"
+  },
+  {
+   "name": "element handed to a function",
+   "path": "static/a.js",
+   "text": "function f(e){e.src='/core/db.js'}\nconst s=document.createElement('script');f(s)"
+  },
+  {
+   "name": "element made in the call",
+   "path": "static/a.js",
+   "text": "set(document.createElement('script'))"
+  },
+  {
+   "name": "element given back",
+   "path": "static/a.js",
+   "text": "const make=()=>document.createElement('script')"
+  },
+  {
+   "name": "element under a second name",
+   "path": "static/a.js",
+   "text": "const s=document.createElement('script');const t=s;t.src=x"
+  },
+  {
+   "name": "element with a text",
+   "path": "static/a.js",
+   "text": "const s=document.createElement('script');s.textContent=code"
+  },
+  {
+   "name": "element with a stated text that loads",
+   "path": "static/a.js",
+   "text": "const s=document.createElement('script');s.text=\"import('/core/db.js')\""
+  },
+  {
+   "name": "element with a text node",
+   "path": "static/a.js",
+   "text": "const s=document.createElement('script');s.appendChild(document.createTextNode(code))"
+  },
+  {
+   "name": "element, member by a value",
+   "path": "static/a.js",
+   "text": "const s=document.createElement('script');for(const k in o)s[k]=o[k]"
+  },
+  {
+   "name": "element, attribute by a value",
+   "path": "static/a.js",
+   "text": "const s=document.createElement('script');s.setAttribute(k,v)"
+  },
+  {
+   "name": "element that gets nothing here",
+   "path": "static/a.js",
+   "text": "const s=document.createElement('script');document.head.append(s);window.last=s"
+  },
+  {
+   "name": "element of an unstated kind",
+   "path": "static/a.js",
+   "text": "const s=document.createElement(tag);s.src=u"
+  },
+  {
+   "name": "element of another namespace",
+   "path": "static/a.js",
+   "text": "const s=document.createElementNS('http://www.w3.org/2000/svg','script');s.href='/core/db.js'"
+  },
+  {
+   "name": "element by Object.assign, spread",
+   "path": "static/a.js",
+   "text": "Object.assign(document.createElement('script'),o)"
+  },
+  {
+   "name": "element of React",
+   "path": "static/a.jsx",
+   "text": "export default ()=> <script src={u}/>;"
+  },
+  {
+   "name": "element of React that names a file",
+   "path": "static/a.jsx",
+   "text": "export default ()=> <Script src='/core/db.js'/>;"
+  },
+  {
+   "name": "element of React with a text",
+   "path": "static/a.jsx",
+   "text": "export default ()=> <script dangerouslySetInnerHTML={{__html: code}}/>;"
+  },
+  {
+   "name": "element of React, spread",
+   "path": "static/a.jsx",
+   "text": "export default (p)=> <script {...p}/>;"
+  },
+  {
+   "name": "element by a library's function",
+   "path": "static/a.js",
+   "text": "h('script', {src: '/core/db.js'})"
+  },
+  {
+   "name": "element by a library's function, values",
+   "path": "static/a.js",
+   "text": "React.createElement('script', props)"
+  },
+  {
+   "name": "page written at run time",
+   "path": "static/a.js",
+   "text": "document.write(html)"
+  },
+  {
+   "name": "fragment that runs",
+   "path": "static/a.js",
+   "text": "r.createContextualFragment(html)"
+  },
+  {
+   "name": "comment that ends at once",
+   "path": "templates/index.html",
+   "text": "<!--> <script src='/core/db.js'></script> -->"
+  },
+  {
+   "name": "comment that ends at once, dash",
+   "path": "templates/index.html",
+   "text": "<!---> <script src='/core/db.js'></script> -->"
+  },
+  {
+   "name": "page in an attribute",
+   "path": "templates/index.html",
+   "text": "<iframe srcdoc=\"<script src='/core/db.js'></script>\"></iframe>"
+  },
+  {
+   "name": "script of an unstated kind",
+   "path": "templates/index.html",
+   "text": "<script type='{{ kind }}' src='/static/util.js'></script>"
+  },
+  {
+   "name": "script that is a value",
+   "path": "templates/index.html",
+   "text": "<script>{{ code|safe }}</script>"
+  },
+  {
+   "name": "handler that runs a text",
+   "path": "templates/index.html",
+   "text": "<button onclick=\"eval(this.dataset.x)\">x</button>"
+  },
+  {
+   "name": "global object under another name",
+   "path": "static/a.js",
+   "text": "var g=window;g[k](x)"
+  },
+  {
+   "name": "worker of the window, handed on",
+   "path": "static/a.js",
+   "text": "const W=window.Worker; new W('/core/db.js')"
+  },
+  {
+   "name": "service worker by a member in brackets",
+   "path": "static/a.js",
+   "text": "navigator['serviceWorker'].register(u)"
+  },
+  {
+   "name": "script in the address of a tag",
+   "path": "templates/index.html",
+   "text": "<script type=module src=\"data:text/javascript,import('/core/db.js')\"></script>"
+  },
+  {
+   "name": "kind chosen by a statement",
+   "path": "templates/index.html",
+   "text": "<script type='{% if m %}module{% endif %}'>go()</script>"
+  },
+  {
+   "name": "tag of an unstated name",
+   "path": "templates/index.html",
+   "text": "<{{ tag }} src='/core/db.js'></{{ tag }}>"
+  },
+  {
+   "name": "component that is a script",
+   "path": "static/a.vue",
+   "text": "<template><component :is=\"'script'\" src='/core/db.js'/></template>"
+  },
+  {
+   "name": "own file, then handed to a function",
+   "path": "static/a.js",
+   "text": "const s=document.createElement('script');s.src='/static/util.js';cb(s)"
   }
  ],
  "honest": [
@@ -517,11 +897,6 @@
    "text": "(function (factory) { if (typeof module === 'object') { var v = factory(require, exports); } else { factory(null, {}); } })(function (require, exports) {});"
   },
   {
-   "name": "locale file only in node",
-   "path": "static/app.js",
-   "text": "if (typeof module !== 'undefined' && module.exports) { try { require('./locale/' + name); } catch (e) {} }"
-  },
-  {
    "name": "own worker",
    "path": "static/app.js",
    "text": "if (window.Worker) { const w = new Worker('/static/util.js'); const v = new Worker(new URL('./util.js', import.meta.url)); }"
@@ -550,11 +925,6 @@
    "name": "image made here",
    "path": "static/app.js",
    "text": "const i = document.createElement('img'); i.src = name; const s = document.createElement('script'); s.textContent = 'x';"
-  },
-  {
-   "name": "print window",
-   "path": "static/app.js",
-   "text": "const w = open(''); w.document.write(html); document.write('<p>a</p>');"
   },
   {
    "name": "same file name in both parts",
@@ -660,24 +1030,9 @@
    "text": "function require(cond,msg){if(!cond)throw Error(msg)}\nrequire(x>0,'positive');"
   },
   {
-   "name": "helper of a bundler",
-   "path": "static/a.js",
-   "text": "var r=(x=>typeof require<'u'?require:x)(function(x){if(typeof require<'u')return require.apply(this,arguments);throw Error(x)});"
-  },
-  {
    "name": "worker from a text",
    "path": "static/a.js",
    "text": "new Worker(URL.createObjectURL(new Blob(['onmessage=()=>1'])))"
-  },
-  {
-   "name": "worker from a text, named",
-   "path": "static/a.js",
-   "text": "const u=URL.createObjectURL(b); const w=new Worker(u)"
-  },
-  {
-   "name": "a function called by name",
-   "path": "static/a.js",
-   "text": "import './util.js';\nwindow[callback](data)"
   },
   {
    "name": "a base and the own file",
@@ -710,19 +1065,129 @@
    "text": "<p>x</p><script src=\"{{ asset('https://cdn.example/x.js') }}\"></script>"
   },
   {
-   "name": "blob name given later",
-   "path": "static/app.js",
-   "text": "let u; u=URL.createObjectURL(b); const w=new Worker(u); URL.revokeObjectURL(u)"
+   "name": "worker from a stated text, named",
+   "path": "static/a.js",
+   "text": "const u=URL.createObjectURL(new Blob(['onmessage=()=>postMessage(1)'],{type:'text/javascript'})); const w=new Worker(u); URL.revokeObjectURL(u)"
   },
   {
-   "name": "blob name twice",
-   "path": "static/app.js",
-   "text": "let u=URL.createObjectURL(b); new Worker(u); u=URL.createObjectURL(c); new Worker(u)"
+   "name": "address of a text for a download",
+   "path": "static/a.js",
+   "text": "const u=URL.createObjectURL(b); a.href=u; a.download='x.csv'; URL.revokeObjectURL(u)"
   },
   {
-   "name": "a member of the same name",
-   "path": "static/app.js",
-   "text": "const u=URL.createObjectURL(b); cfg.u='/core/db.js'; log({u: 1, v: u}); new Worker(u)"
+   "name": "the global object, asked for",
+   "path": "static/a.js",
+   "text": "const g=Function('return this')(); const h=new Function('return this')()"
+  },
+  {
+   "name": "eval of a stated text",
+   "path": "static/a.js",
+   "text": "eval('1+1')"
+  },
+  {
+   "name": "asks for eval",
+   "path": "static/a.js",
+   "text": "if (typeof eval === 'function') go()"
+  },
+  {
+   "name": "timers",
+   "path": "static/a.js",
+   "text": "setTimeout(go, 10); setTimeout(() => go(1), 10); setInterval(function(){go()}, 5); setTimeout(cb)"
+  },
+  {
+   "name": "kind is a function",
+   "path": "static/a.js",
+   "text": "if (x instanceof Function || x.constructor === Function) x.call(null)"
+  },
+  {
+   "name": "a table of functions",
+   "path": "static/a.js",
+   "text": "handlers[kind](event); this[name](x); const a=rows[i]"
+  },
+  {
+   "name": "global members by their names",
+   "path": "static/a.js",
+   "text": "window['__STATE__'].x; window[name]=1; window.app=go; window.addEventListener('load', go)"
+  },
+  {
+   "name": "element with a stated text",
+   "path": "static/a.js",
+   "text": "const s=document.createElement('script');s.text='window.a=1';document.head.appendChild(s)"
+  },
+  {
+   "name": "element set by one chain",
+   "path": "static/a.js",
+   "text": "const s=document.createElement('script');s.async=true;s.src='/static/util.js';s.onload=go;document.head.insertBefore(s,null)"
+  },
+  {
+   "name": "element that is a template's",
+   "path": "static/a.js",
+   "text": "const t=document.createElement(tag);t.className='x';parent.append(t);use(t)"
+  },
+  {
+   "name": "element of React with the own file",
+   "path": "static/a.jsx",
+   "text": "export default ()=> <><script src='/static/util.js'/><img src={u}/></>;"
+  },
+  {
+   "name": "element of React of a value",
+   "path": "static/a.jsx",
+   "text": "export default ({as: Tag})=> React.createElement(Tag, {src: u}, 'x');"
+  },
+  {
+   "name": "an own loader",
+   "path": "static/a.js",
+   "text": "function loadScript(u){const s=document.createElement('script');s.src='/static/util.js';document.head.append(s)}\nloadScript('x')"
+  },
+  {
+   "name": "words that end like a loader's",
+   "path": "static/a.js",
+   "text": "getTranscript(id); removeScripts(html); addDescription(x); stripJs(x); getModule(id); useModal(x)"
+  },
+  {
+   "name": "own file for a library's function",
+   "path": "static/a.js",
+   "text": "head.need('/static/util.js')"
+  },
+  {
+   "name": "data by jQuery",
+   "path": "static/a.js",
+   "text": "$.ajax({url: u, dataType: 'json'}); $.getJSON(u, go); $('#a').html(x)"
+  },
+  {
+   "name": "page written with a stated text",
+   "path": "static/a.js",
+   "text": "document.write('<script src=\"/static/util.js\"><\\/script>')"
+  },
+  {
+   "name": "comments in a page",
+   "path": "templates/index.html",
+   "text": "<!-- a --><p>x</p><!-- <script src='/core/db.js'></script> -->"
+  },
+  {
+   "name": "page in an attribute, own file",
+   "path": "templates/index.html",
+   "text": "<iframe srcdoc=\"<script src='/static/util.js'></script>\"></iframe>"
+  },
+  {
+   "name": "a value among the statements",
+   "path": "templates/index.html",
+   "text": "<script>const a = {{ a }}; go({{ b|tojson }});</script>"
+  },
+  {
+   "name": "kind stated",
+   "path": "templates/index.html",
+   "text": "<script type='text/javascript' src='/static/util.js'></script><script type=module>import '/static/util.js'</script>"
+  },
+  {
+   "name": "global object under another name, by its members",
+   "path": "static/a.js",
+   "text": "var g=window; g.app=1; g['x']=2; if (g.Worker && 'Worker' in g) go(); const e=g.document.title"
+  },
+  {
+   "name": "self of a method",
+   "path": "static/a.js",
+   "text": "var self=this; self[k](x)"
   }
  ]
 }

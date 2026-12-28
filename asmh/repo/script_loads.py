@@ -1,18 +1,23 @@
 """What a script or a page loads: the files its text names, and the places where it can load one that the text does not name.
 
 Read from the syntax tree, so a comment, a text or a word that looks like an import is none (V-YB-02). Only what is certain is named: a place
-that loads something by a name put together at run time is reported with its line, never guessed. Not looked into: code that a program puts
-together as text and then runs (`eval`, `Function`, a worker made from such a text), as the text of a program cannot show what it says, and
-files that it loads through a function of another library, but for `System.import` and jQuery's `getScript`, or one whose own name is put together."""
+that can load a script and does not say which is reported with its line, never guessed and never passed over (DEC28, CR-0078 clause 5): a name put
+together at run time, a text that the program runs (`eval`, `Function`, a worker or a script element made from a text) unless the text stands
+there and is read too, a loader of another library, a member of the global object by a name put together, `require` handed on, a script element
+whose address, text or kind is not stated, and a page written at run time. What cannot be seen in one text: a library's function whose name does
+not say that it loads scripts and that gets no file name of a script, and the global object under another name."""
 from __future__ import annotations
 
+import base64
 import bisect
+import binascii
 import json
 import re
 from dataclasses import dataclass, field
 from functools import lru_cache
 from html.parser import HTMLParser
 from typing import Any, Iterator
+from urllib.parse import unquote
 
 MODULE, ADDRESS = "module", "address"      # named from the file's own place | an address a browser asks the server for
 # modules of a JavaScript runtime that start programs, load by any name or run code apart
@@ -23,22 +28,30 @@ _AMD = frozenset(("require", "exports", "module"))                          # wh
 _REGISTERS = frozenset(("register", "addModule"))                       # navigator.serviceWorker.register(..), audioWorklet.addModule(..)
 _META = frozenset(("url", "env", "hot", "dirname", "filename", "main"))    # import.meta members that load nothing
 _LOADERS = re.compile(rb"\b(?:import|require|importScripts|Worker|SharedWorker)\b")
-_WORTH_READING = re.compile(r"import|export|require|define|Worker|worklet|Deno|Bun|createElement|<script|getBuiltinModule|getScript|binding|dlopen|\\u", re.I)
-_ASKED = re.compile(r"typeof\s*\(?\s*(?:require|module|exports|define)\b")
+_WORTH_READING = re.compile(r"import|export|require|define|Worker|worklet|Deno|Bun|createElement|script|getBuiltinModule|\beval\b|\bFunction\s*\(|set(?:Timeout|Interval)|(?:window|self|global(?:This)?)\s*\[|=\s*(?:window|self|global(?:This)?)\b|document|\.[cm]?[jt]sx?\b|srcdoc|__asmh_value__|dataType|createContextualFragment|constructor\s*\.\s*constructor|getScript|binding|dlopen|\\u", re.I)
 _CALLS = re.compile(r"\b(?:import|require|importScripts|(?:Shared)?Worker)\s*\(")            # a loader called, and not the word alone
 _BOUND = re.compile(r"[@:#].+|(?:v|x|on|bind|ng)[-:].+")                                # an attribute whose value a page library runs as code
 _WEB = re.compile(r"(?:https?:)?//[^/?#\s]+[/?#]", re.I)                       # an address whose host the text states
 _GLOBAL = frozenset(("window", "self", "globalThis", "global"))
+_HOLE = "__asmh_value__"                                                # where a page had a value of its template
 # the words at a place that `_Reader.node` judges: only the parts of the tree that hold one are visited
 _WORDS = re.compile(rb"\b(?:import|export|require|define|importScripts|Worker|SharedWorker|Deno|Bun|createElement|createElementNS|createObjectURL|src|href|setAttribute|"
-                    rb"register|addModule|getBuiltinModule|binding|_linkedBinding|dlopen|write|writeln|getScript|assign)\b|\\u|\b(?:window|self|globalThis|global)\s*\[")
+                    rb"register|addModule|getBuiltinModule|binding|_linkedBinding|dlopen|write|writeln|getScript|assign|eval|execScript|Function|setTimeout|setInterval|createContextualFragment|dataType)\b|__asmh_value__|\bconstructor\s*\.\s*constructor\b|\\u|\b(?:window|self|globalThis|global)\s*\["
+                    rb"|(?i:['\"<]script\b)|\.[cm]?[jt]sx?['\"`?]|(?i:script|module|js)s?\s*\(")
+# a function that says by its name that it loads scripts or modules; one of the file's own is read where it stands
+_LIBRARY = re.compile(r"(?:load|get|inject|import|include|add|append|insert|fetch|require|run|exec|execute|use|lazy|async)\w*(?:Script|JS|Js)s?|"
+                      r"(?:load|import|fetch|require)\w*Modules?|requirejs|loadjs|\$script|yepnope")
+_SCRIPT_FILE = re.compile(r"(?:[^\s<>{}|]*/)?[^\s/<>{}|]+\.[cm]?[jt]sx?(?:[?#]\S*)?")           # a text that is the address of a script file, and nothing else
+_ALIAS = re.compile(rb"(?<![\w$.])([\w$]+)\s*=\s*(?:window|self|globalThis|global)\s*(?=[;,)\n]|\Z)")
+_PUTS = frozenset(("append", "appendChild", "prepend", "insertBefore", "before", "after", "replaceWith", "replaceChild", "removeChild", "contains", "insertAdjacentElement"))
+_ELEMENT_TEXT = frozenset(("text", "textContent", "innerText", "innerHTML"))
+_FUNCTIONS = frozenset(("function_declaration", "function_expression", "arrow_function", "method_definition", "generator_function", "generator_function_declaration"))
 MAX_WORK = 60_000_000                                                   # bytes looked at in one text: about 40 MB of an ordinary library
 _NAMES = frozenset(("identifier", "shorthand_property_identifier_pattern"))
 # above a name: it gets a value there that this file does not state
 _GIVES = frozenset(("formal_parameters", "required_parameter", "optional_parameter", "rest_pattern", "array_pattern", "update_expression", "catch_clause",
                     "import_specifier", "import_clause", "namespace_import"))
 _DECLARES = frozenset(("function_declaration", "generator_function_declaration", "function_expression", "class_declaration", "class", "enum_declaration"))
-_HOLE = "__asmh_value__"
 _HOLES = {"{{": "}}", "{%": "%}", "{#": "#}", "<%": "%>"}
 _OPENS = re.compile(r"\{[{%#]|<%")
 _PYTHON_IN_PAGE = re.compile(r"(?:.*[/+-])?m?py(?:thon)?[\d.]*", re.I)
@@ -79,6 +92,10 @@ class _Reader:
         self.src, self.out = src, out
         self.elements: set[str] = set()                # names that hold a <script> element made here
         self.blobs: set[str] = set()                   # names that hold the address of a text made here
+        self.blob_texts: dict[str, list[Any]] = {}
+        self.made: dict[str, list[tuple[Any, Any]]] = {}      # name -> (the function it is made in, the call that makes it) of a <script> element
+        self.seen: set[int] = set()                    # calls that make a script element whose address or text was judged
+        self.globals = set(_GLOBAL)                    # the global object, also under a name that this text gives it
         self.own: set[str] = set()                     # names of the file's own: what it declares or imports is not the runtime's
         self.left = MAX_WORK
 
@@ -97,19 +114,74 @@ class _Reader:
             if n.type in ("variable_declarator", "assignment_expression"):
                 name, value = n.child_by_field_name("name") or n.child_by_field_name("left"), n.child_by_field_name("value") or n.child_by_field_name("right")
                 if name is not None and value is not None and value.type == "call_expression":
-                    if self.makes_script(value):
+                    if self.makes_script(value, unstated=True):
                         self.elements.add(self.text(name))
+                        if self.makes_script(value):
+                            scope, up = None, _up
+                            while up and scope is None:
+                                p, up = up
+                                scope = p if p.type in _FUNCTIONS else None
+                            self.made.setdefault(self.text(name), []).append((scope or root, value))
                     elif self.makes_blob(value) and name.type == "identifier":
                         self.blobs.add(self.text(name))
+                        self.blob_texts.setdefault(self.text(name), []).append(value)
         if self.blobs:                                               # one such assignment says nothing of the name's other values
             held = sorted(m.start() for m in re.finditer("|".join(rf"(?<![\w$]){re.escape(b)}(?![\w$])" for b in sorted(self.blobs)).encode(), self.src))
             self.blobs -= {self.text(n) for n, up in self.walk(root, held) if n.type in _NAMES and up and self.gives_another(n, up[0])}
         for n in root.children:                                      # at the top of the file, where a name holds for all of it
             self.declares(n.child_by_field_name("declaration") or n if n.type == "export_statement" else n)
+        if re.search(rb"(?<![\w$.])self\s*=\s*this\b", self.src):       # the old way to keep the object of a method
+            self.globals.discard("self")
+        self.globals |= {m[1].decode() for m in _ALIAS.finditer(self.src)}
+        if more := sorted(self.globals - _GLOBAL):
+            places = sorted({*places, *(m.start() for m in re.finditer(rf"(?<![\w$.])(?:{'|'.join(map(re.escape, more))})\s*[.\[]".encode(), self.src))})
         if self.elements:                                            # what is set on them, by whatever member's name
             places = sorted({*places, *(m.start() for m in re.finditer("|".join(re.escape(e) for e in sorted(self.elements)).encode(), self.src))})
         for n, up in self.walk(root, places):
             self.node(n, up)
+        for n, up in self.walk(root, places):                        # last: what was judged above is known now
+            if n.type == "call_expression" and n.start_byte not in self.seen and self.makes_script(n) and not self.is_named(n, up):
+                self.unsure(n, "a script element is made and the text does not state what it loads")
+        for name, made in self.made.items():
+            for scope, value in made:
+                self.element(name, scope, value)
+
+    def is_named(self, n: Any, up: tuple) -> bool:
+        p = up[0]
+        return p.type in ("variable_declarator", "assignment_expression") and self.text(p.child_by_field_name("name") or p.child_by_field_name("left")) in self.made
+
+    def element(self, name: str, scope: Any, value: Any) -> None:
+        """A script element under a name: what it loads or says is judged where it is set (`node`, `call`). Here: whether it is set at all, and whether
+        the element is handed to something that can set it."""
+        said = False
+        held = [m.start() + scope.start_byte for m in re.finditer(rf"(?<![\w$]){re.escape(name)}(?![\w$])".encode(), self.src[scope.start_byte:scope.end_byte])]
+        for n, up in self.walk(scope, held):
+            if not up or self.text(n) != name or n.type not in ("identifier", "member_expression", "subscript_expression"):
+                continue
+            p, above = up
+            t = p.type
+            if t in ("member_expression", "subscript_expression") and p.child_by_field_name("object") == n:
+                m, over = self.member(p), above[0] if above else None
+                if m is None:
+                    self.unsure(n, "a script element gets a member that the text does not state")
+                    said = True
+                elif over is not None and (over.type == "assignment_expression" and over.child_by_field_name("left") == p and m in {"src", "href", *_ELEMENT_TEXT}
+                                           or over.type == "call_expression" and m in ("setAttribute", "append", "appendChild")):
+                    said = True
+            elif t == "arguments":
+                f = above[0].child_by_field_name("function") or above[0].child_by_field_name("constructor")
+                call = self.text(f) if f is not None else ""
+                if call == "Object.assign" and p.named_children[:1] == [n]:
+                    said = True
+                elif call.rsplit(".", 1)[-1] not in _PUTS or "." not in call:
+                    self.unsure(n, "a script element is handed to a function that can say what it loads")
+                    said = True
+            elif not (t in ("variable_declarator", "assignment_expression") and (p.child_by_field_name("name") or p.child_by_field_name("left")) == n
+                      or t in ("binary_expression", "unary_expression", "if_statement", "parenthesized_expression", "expression_statement", "sequence_expression")):
+                self.unsure(n, "a script element is handed on")
+                said = True
+        if not said:
+            self.unsure(value, "a script element is made and the text does not state what it loads")
 
     def walk(self, root: Any, places: list[int]) -> Iterator[tuple[Any, tuple]]:
         """(node, the nodes above it from the nearest on, as nested pairs) of every node that holds one of the places, in the order of the text."""
@@ -150,11 +222,41 @@ class _Reader:
     def makes_blob(self, n: Any) -> bool:
         return n.type == "call_expression" and self.text(n.child_by_field_name("function")).endswith("URL.createObjectURL")
 
-    def makes_script(self, n: Any) -> bool:
-        if n.type != "call_expression" or not re.search(r"\bcreateElement(?:NS)?$", self.text(n.child_by_field_name("function"))):
+    def makes_script(self, n: Any, unstated: bool = False) -> bool:
+        """`createElement('script')`. ``unstated``: also one whose tag the text does not state."""
+        if n.type != "call_expression" or not (m := re.search(r"\bcreateElement(NS)?$", self.text(n.child_by_field_name("function")))):
             return False
-        last = [a for a in _args(n)][-1:]
-        return bool(last) and (self.constant(last[0]) or "").lower() == "script"
+        tag = _args(n)[1 if m[1] else 0:][:1]
+        said = self.constant(tag[0]) if tag else ""
+        return unstated and said is None or (said or "").lower() in ("script", "svg:script")
+
+    def runs(self, n: Any, what: str, language: str = "javascript") -> None:
+        """A text that the program runs as a script: read as well where it stands there, else reported."""
+        s = self.constant(n)
+        if s is None:
+            self.unsure(n, f"{what} runs a text that this text does not state")
+        else:
+            self.out.add(script_loads(s, language), n.start_point[0])
+
+    def blob(self, n: Any, at: Any, what: str) -> None:
+        """A worker or module whose address is a text made here (`URL.createObjectURL(new Blob(['...']))`)."""
+        b = _args(n)[:1]
+        parts = _args(b[0])[:1] if b and b[0].type == "new_expression" and self.text(b[0].child_by_field_name("constructor")).endswith("Blob") else []
+        texts = [self.constant(x) for x in parts[0].named_children] if parts and parts[0].type == "array" else [None]
+        if None in texts:
+            self.unsure(at, f"{what} runs a text that this text does not state")
+        else:
+            self.out.add(script_loads("".join(texts)), at.start_point[0])
+
+    def data(self, s: str, n: Any, what: str) -> None:
+        """An address that is itself the script: `data:text/javascript,...`."""
+        head, _, body = s.partition(",")
+        try:
+            text = base64.b64decode(unquote(body), validate=True).decode() if head.lower().endswith(";base64") else unquote(body)
+        except (binascii.Error, UnicodeDecodeError, ValueError):
+            self.unsure(n, f"{what} runs a text that cannot be read")
+        else:
+            self.out.add(script_loads(text), n.start_point[0])
 
     def constant(self, n: Any) -> str | None:
         """The text a plain string constant stands for, None for anything else."""
@@ -203,7 +305,9 @@ class _Reader:
         s = self.constant(n)
         if s is None and _WEB.match(at := self.beginning(n)):              # the rest is a version or a key of a web address
             s = at
-        if s is None and kind == ADDRESS and (self.makes_blob(n) or n.type == "identifier" and self.text(n) in self.blobs):
+        if s is None and (self.makes_blob(n) or n.type == "identifier" and self.text(n) in self.blobs):
+            for b in [n] if n.type != "identifier" else self.blob_texts[self.text(n)]:
+                self.blob(b, n, what)
             return
         if s is None and kind == ADDRESS and n.type == "new_expression" and self.text(n.child_by_field_name("constructor")) == "URL":
             a = _args(n)                                                                    # new URL("./w.js", import.meta.url): from the file's place
@@ -211,6 +315,8 @@ class _Reader:
                 kind, s = MODULE, s if re.match(r"\.{0,2}/|\w+:", s) else "./" + s
         if s is None:
             self.unsure(n, f"{what} takes a name that the text does not state")
+        elif s.lstrip().lower().startswith("data:"):
+            self.data(s.strip(), n, what)
         else:
             self.out.named.append((kind, s, n.start_point[0] + 1))
 
@@ -235,9 +341,46 @@ class _Reader:
             self.identifier(n, up)
         elif t == "assignment_expression":
             left, right = n.child_by_field_name("left"), n.child_by_field_name("right")
-            if self.member(left) in ("src", "href") \
-                    and (self.text(left.child_by_field_name("object")) in self.elements or self.makes_script(left.child_by_field_name("object"))):
-                self.name(ADDRESS, right, "a script element")
+            m = self.member(left)
+            if m in ("src", "href") or m in _ELEMENT_TEXT:
+                obj = left.child_by_field_name("object")
+                if direct := self.makes_script(obj):
+                    self.seen.add(obj.start_byte)
+                if m in ("src", "href") and (direct or self.text(obj) in self.elements):
+                    self.name(ADDRESS, right, "a script element")
+                elif m in _ELEMENT_TEXT and (direct or self.text(obj) in self.made):
+                    self.runs(right, "a script element")
+        elif t in ("member_expression", "subscript_expression") and self.text(n.child_by_field_name("object")) in self.globals - self.own \
+                and (m := self.member(n)) in ("eval", "require", "importScripts", *_WORKERS):
+            p = up[0]
+            if not (p.type in ("call_expression", "new_expression") and (p.child_by_field_name("function") or p.child_by_field_name("constructor")) == n
+                    or p.type in ("unary_expression", "member_expression") or p.type == "binary_expression" and self.text(p.child_by_field_name("operator")) not in ("||", "&&", "??")
+                    or p.type == "assignment_expression" and p.child_by_field_name("left") == n or self.asks(n, up)):
+                self.unsure(n, f"{m} is used other than by a plain call")
+        elif t in ("jsx_opening_element", "jsx_self_closing_element") and self.text(n.child_by_field_name("name") or n).lower() == "script":
+            self.jsx(n, up)
+        elif t == "subscript_expression" and self.text(n.child_by_field_name("object")) in self.globals - self.own and self.member(n) is None \
+                and n.child_by_field_name("index").type != "number":
+            p = up[0]
+            if not (p.type == "assignment_expression" and p.child_by_field_name("left") == n or p.type == "unary_expression"):
+                self.unsure(n, "a member of the global object is used by a name that the text does not state")
+
+    def jsx(self, n: Any, up: tuple) -> None:
+        given = {self.text(a.named_children[0]): a.named_children[1:] for a in n.named_children if a.type == "jsx_attribute" and a.named_children}
+        spread = any(a.type != "jsx_attribute" and a != n.child_by_field_name("name") for a in n.named_children)
+
+        def value(v: list[Any]) -> Any:
+            return v[0].named_children[0] if v and v[0].type == "jsx_expression" and v[0].named_child_count else v[0] if v else n
+        if "src" in given:
+            self.name(ADDRESS, value(given["src"]), "a script element")
+        elif spread or "dangerouslySetInnerHTML" in given:
+            self.unsure(n, "a script element whose address or text is not stated")
+        elif n.type == "jsx_opening_element":
+            for c in up[0].named_children:
+                if c.type == "jsx_expression" and c.named_child_count:
+                    self.runs(c.named_children[0], "a script element")
+                elif c.type == "jsx_text":
+                    self.out.add(script_loads(self.text(c)), c.start_point[0])
 
     def member(self, n: Any) -> str | None:
         """The member that `a.b` or `a["b"]` names, None where the text does not state it."""
@@ -247,10 +390,15 @@ class _Reader:
 
     def identifier(self, n: Any, up: tuple) -> None:
         s, p = self.text(n), up[0]
-        if "\\" in s:
+        if s.startswith(_HOLE):
+            if p.type == "expression_statement":
+                self.unsure(n, "a script whose text is a value of the template")
+        elif "\\" in s:
             self.unsure(n, "a name is written in escapes")
         elif s in _HOSTS and p.type == "member_expression" and p.child_by_field_name("object") == n:
             self.unsure(n, f"{s} can start any program")
+        elif s == "eval" and s not in self.own and not (p.type in ("call_expression", "unary_expression") and p.child_by_field_name("function") in (n, None)):
+            self.unsure(n, "eval is handed on")
         elif (s in ("require", "importScripts") or s in _WORKERS) and s not in self.own and not self.harmless(s, n, p, up):
             self.unsure(n, f"{s} is used other than by a plain call")
 
@@ -268,18 +416,41 @@ class _Reader:
             return True
         if p.type == "binary_expression" and self.text(p.child_by_field_name("operator")) in ("==", "===", "!=", "!==", "instanceof", "in"):
             return True
-        return self.asked(n, up)
+        return self.asks(n, up) or s == "require" and self.given_to_a_reader(n, p, up)
 
-    def asked(self, n: Any, up: tuple) -> bool:
-        """Whether a place is reached only where the text has asked if this module system is there. Not for a worker: one is there in every browser."""
-        worker = n.type == "identifier" and self.text(n) in _WORKERS
+    def asks(self, n: Any, up: tuple) -> bool:
+        """Whether the name stands in a question if this module system is there."""
         while up:
             p, up = up
             self.left -= 1
             q = p.child_by_field_name("condition") if p.type in ("if_statement", "ternary_expression") else \
                 p.child_by_field_name("left") if p.type == "binary_expression" and self.text(p.child_by_field_name("operator")) in ("&&", "||") else None
-            if q is not None and (q.start_byte <= n.start_byte < q.end_byte or not worker and _ASKED.search(self.text(q))):
+            if q is not None and q.start_byte <= n.start_byte < q.end_byte:
                 return True
+            if p.type in ("call_expression", "new_expression", *_FUNCTIONS):
+                return False
+        return False
+
+    def given_to_a_reader(self, n: Any, p: Any, up: tuple) -> bool:
+        """`(function (factory) { factory(require, exports) })(function (require, exports) {...})`: the function that gets `require` stands in this text
+        and calls it `require`, so each of its calls is read."""
+        if p.type != "arguments" or (call := up[1][0]).type != "call_expression" or (f := call.child_by_field_name("function")).type != "identifier":
+            return False
+        at, name, up = p.named_children.index(n), self.text(f), up[1][1]
+        while up:
+            fn, up = up
+            self.left -= 1
+            if fn.type not in _FUNCTIONS:
+                continue
+            took = [self.text(x) for x in _parameters(fn)]
+            if name not in took:
+                continue
+            while up and up[0].type in ("parenthesized_expression", "unary_expression"):
+                up = up[1]
+            given = _args(up[0]) if up and up[0].type == "call_expression" else []
+            to = given[took.index(name)] if len(given) > took.index(name) else None
+            inner = _parameters(to) if to is not None and to.type in _FUNCTIONS else []
+            return len(inner) > at and self.text(inner[at]) == "require"
         return False
 
     def call(self, n: Any, up: tuple) -> None:
@@ -293,15 +464,15 @@ class _Reader:
             obj, prop, name = "", None, self.text(f)
             if name in self.own:
                 return
-        new = n.type == "new_expression"
+        new, last = n.type == "new_expression", name.rsplit(".", 1)[-1]
+        plain = not prop or obj in self.globals
         if f.type == "import":
             self.name(MODULE, a[0], "import()") if a else None
         elif name == "require" and not new:
             if a and a[0].type == "array":                                    # require(["a", "b"], callback)
                 for x in a[0].named_children:
                     self.name(MODULE, x, "require()") if self.constant(x) not in _AMD else None
-            elif a and not (self.constant(a[0]) is None and self.asked(n, up)                   # a library passes a name on, or takes a part of itself
-                            and (a[0].type == "identifier" or (at := self.beginning(a[0])).startswith("./") and ".." not in at)):
+            elif a:
                 self.name(MODULE, a[0], "require()")
         elif name == "define" and not new and (deps := next((x for x in a if x.type == "array"), None)) is not None:
             for x in deps.named_children:
@@ -311,10 +482,18 @@ class _Reader:
                 self.name(ADDRESS, x, "importScripts()")
         elif new and name.rsplit(".", 1)[-1] in _WORKERS and a:
             self.name(ADDRESS, a[0], f"new {name}()")
+        elif (last in ("eval", "execScript") and plain and not new or f.type == "parenthesized_expression" and re.search(r"\beval\s*\)$", name)) and a:
+            self.runs(a[0], last if plain and prop is None and f.type == "identifier" else "eval")
+        elif (last == "Function" and plain or name.endswith(".constructor.constructor")) and a:
+            self.runs(a[-1], "Function")
+        elif last in ("setTimeout", "setInterval") and plain and a and self.says_text(a[0]):
+            self.runs(a[0], last)
+        elif self.vnode(n, a):
+            pass
         elif prop:
-            if prop == "require" and (obj == "module" or obj in _GLOBAL):
+            if prop == "require" and (obj == "module" or obj in self.globals):
                 self.name(MODULE, a[0], f"{name}()") if a else None
-            elif prop in _REGISTERS and re.search(r"(?i)serviceWorker$|worklet$", obj) and a:
+            elif prop in _REGISTERS and re.search(r"(?i)(?:serviceWorker|worklet)(?:['\"`]\])?$", obj) and a:
                 self.name(ADDRESS, a[0], f"{name}()")
             elif prop == "getBuiltinModule" and a:
                 self.name(MODULE, a[0], f"{name}()")
@@ -323,22 +502,98 @@ class _Reader:
             elif prop == "getScript" and obj in ("$", "jQuery") and a:
                 self.name(ADDRESS, a[0], f"{name}()")
             elif name == "Object.assign" and a and (self.makes_script(a[0]) or self.text(a[0]) in self.elements):
-                for x in (p for o in a[1:] if o.type == "object" for p in o.named_children if p.type == "pair"):
-                    if self.text(x.child_by_field_name("key")).strip("'\"") in ("src", "href"):
-                        self.name(ADDRESS, x.child_by_field_name("value"), "a script element")
+                self.seen.add(a[0].start_byte)
+                if not all([self.given(o) for o in a[1:]]):
+                    self.unsure(n, "a script element whose address or text is not stated")
+            elif prop == "createContextualFragment" and a:
+                self.page(a[0], name)
             elif prop in ("binding", "_linkedBinding", "dlopen") and obj == "process":
                 self.unsure(n, f"{name} can load any part of the runtime")
-            elif prop == "setAttribute" and len(a) == 2 and obj in self.elements and self.constant(a[0]) in ("src", "href"):
-                self.name(ADDRESS, a[1], "a script element")
+            elif prop == "setAttribute" and len(a) == 2 and (obj in self.elements or self.makes_script(f.child_by_field_name("object"))):
+                key = self.constant(a[0])
+                if self.makes_script(f.child_by_field_name("object")):
+                    self.seen.add(f.child_by_field_name("object").start_byte)
+                if key in ("src", "href"):
+                    self.name(ADDRESS, a[1], "a script element")
+                elif key is None and obj in self.made:
+                    self.unsure(n, "a script element gets an attribute that the text does not state")
+            elif prop in ("append", "appendChild") and obj in self.made:
+                for x in a:
+                    self.runs(_args(x)[0] if self.text(x).startswith("document.createTextNode(") and _args(x) else x, "a script element")
             elif prop in ("write", "writeln") and re.search(r"\bdocument$", obj):
                 for x in a:
-                    if (s := self.constant(x)) and "<script" in s.lower():
-                        self.out.add(page_loads(s), n.start_point[0])
+                    self.page(x, name)
+            else:
+                self.library(n, name, prop, a)
+        else:
+            self.library(n, name, name, a)
+
+    def page(self, n: Any, what: str) -> None:
+        """A piece of a page written at run time: its scripts run."""
+        if (s := self.constant(n)) is None:
+            self.unsure(n, f"{what} writes a page that the text does not state")
+        elif "<script" in s.lower():
+            self.out.add(page_loads(s), n.start_point[0])
+
+    def says_text(self, n: Any) -> bool:
+        while n.type == "parenthesized_expression" and n.named_child_count == 1:
+            n = n.named_children[0]
+        return n.type in ("string", "template_string") or n.type == "binary_expression" and any(self.says_text(x) for x in self.pieces(n))
+
+    def given(self, o: Any) -> bool:
+        """The address or text that an object literal gives a script element. False: the text does not state whether there is one."""
+        if o.type in ("null", "undefined"):
+            return True
+        if o.type != "object":
+            return False
+        for x in o.named_children:
+            key = self.text(x.child_by_field_name("key")).strip("'\"") if x.type == "pair" else self.text(x)
+            if x.type not in ("pair", "shorthand_property_identifier", "method_definition", "comment") or key.startswith("["):
+                return False
+            value = x.child_by_field_name("value") if x.type == "pair" else x
+            if key in ("src", "href"):
+                self.name(ADDRESS, value, "a script element")
+            elif key in _ELEMENT_TEXT:
+                self.runs(value, "a script element")
+            elif key == "dangerouslySetInnerHTML":
+                return False
+        return True
+
+    def vnode(self, n: Any, a: list[Any]) -> bool:
+        """`h('script', {src: ...})`, `jsx('script', {...})`: a script element that a library makes from its name and its attributes."""
+        if len(a) < 2 or n.type != "call_expression" or (self.constant(a[0]) or "").lower() != "script" or a[1].type in ("string", "arrow_function", "function_expression", "number"):
+            return False
+        if not self.given(a[1]):
+            self.unsure(n, "a script element whose address or text is not stated")
+        return True
+
+    def library(self, n: Any, name: str, last: str, a: list[Any]) -> None:
+        """A loader that this text does not hold: a function that says so by its name, a request whose answer is run, or any that gets a script's address."""
+        if name == "$" or not a or name.startswith("console."):
+            return
+        for o in (x for x in a if x.type == "object"):                         # $.ajax({url, dataType: "script"})
+            got = {self.text(p.child_by_field_name("key")).strip("'\""): p.child_by_field_name("value") for p in o.named_children if p.type == "pair"}
+            if "dataType" in got and re.search(r"(?i)\bscript\b", self.constant(got["dataType"]) or "script"):
+                self.name(ADDRESS, got["url"], f"{name}()") if "url" in got else self.unsure(o, f"{name}() takes a name that the text does not state")
+                return
+        if _LIBRARY.fullmatch(last):
+            for x in (a[0].named_children if a[0].type == "array" else a[:1]):
+                if x.type not in ("function_expression", "arrow_function", "object", "number", "true", "false"):
+                    self.name(ADDRESS, x, f"{name}()")
+            return
+        for x in [y for z in a for y in (z.named_children if z.type == "array" else [z])]:
+            if x.type in ("string", "template_string") and (s := self.constant(x)) and _SCRIPT_FILE.fullmatch(s.strip()):
+                self.out.named.append((ADDRESS, s.strip(), x.start_point[0] + 1))
 
 
 def _args(n: Any) -> list[Any]:
     a = n.child_by_field_name("arguments")
     return [c for c in a.named_children if c.type != "comment"] if a is not None and a.type == "arguments" else []
+
+
+def _parameters(fn: Any) -> list[Any]:
+    one, many = fn.child_by_field_name("parameter"), fn.child_by_field_name("parameters")
+    return [one] if one is not None else [x.child_by_field_name("pattern") or x for x in many.named_children if x.type != "comment"] if many is not None else []
 
 
 def _walk(root: Any) -> Iterator[Any]:
@@ -382,6 +637,9 @@ class _Page(HTMLParser):
 
     def address(self, s: str, tag: str) -> None:
         """An address in a tag. Of one that a template puts together the file's own name counts, where the text states it."""
+        if s.lstrip().lower().startswith("data:") and tag == "script":
+            self.out.add(script_loads(f"import({json.dumps(s.strip())})"), self.getpos()[0] - 1)
+            return
         s = re.split(r"[?#]", s, maxsplit=1)[0]                            # ?v={{ version }}
         if _HOLE in s:
             if _WEB.match(s.split(_HOLE)[0]):
@@ -407,9 +665,13 @@ class _Page(HTMLParser):
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         a = {k.lower(): v or "" for k, v in attrs}
         at = self.getpos()[0] - 1
+        if tag == "component" and re.fullmatch(r"\W*script\W*", a.get("is") or a.get(":is") or a.get("v-bind:is") or ""):
+            tag = "script"
         if tag == "script":
             kind = a.get("type", a.get("lang", "")).split(";")[0].strip()
-            if _PYTHON_IN_PAGE.fullmatch(kind):
+            if _HOLE in kind:
+                self.out.unread.append(f"line {at + 1}: a script whose kind the text does not state")
+            elif _PYTHON_IN_PAGE.fullmatch(kind):
                 self.out.unread.append(f"line {at + 1}: a program in Python inside a page")
             elif src := next((a[k] for k in ("src", "href", "xlink:href") if a.get(k)), None):
                 self.address(src, tag)
@@ -421,12 +683,14 @@ class _Page(HTMLParser):
             self.out.unread.append(f"line {at + 1}: a program in Python inside a page")
         elif tag == "link" and a.get("href") and (a.get("rel", "").lower() == "modulepreload" or a.get("as", "").lower() in ("script", "worker")):
             self.address(a["href"], tag)
+        if a.get("srcdoc"):
+            self.out.add(page_loads(a["srcdoc"]), at)
         for k, v in a.items():
             code = v if re.fullmatch(r"on[a-z]+", k) else v.split(":", 1)[1] if re.match(r"\s*javascript:", v, re.I) else ""
             bound = "" if code or not _BOUND.fullmatch(k) else v                                   # there a word such as Worker names a thing of the product
-            if _LOADERS.search(code.encode("utf-8", "replace")) or re.search(r"\b(?:Deno|Bun|createElement|write)\b", code):
+            if _WORTH_READING.search(code):
                 self.out.add(script_loads(code), at)
-            elif _CALLS.search(bound) or re.search(r"\b(?:Deno|Bun|createElement|write)\b", bound):
+            elif _CALLS.search(bound) or re.search(r"\b(?:Deno|Bun|createElement|write|eval|Function)\b", bound):
                 self.out.add(script_loads(f"({bound})" if bound.lstrip().startswith("{") else bound), at)
 
     handle_startendtag = handle_starttag
@@ -456,9 +720,9 @@ class _Page(HTMLParser):
 
 
 def _in_address(before: str) -> bool:
-    """Whether a place stands inside the value of `src` or `href`: a statement there chooses the name, elsewhere it states none."""
+    """Whether a place stands inside the value of `src`, `href` or the kind of a script: a statement there chooses the name, elsewhere it states none."""
     at = max(before.rfind('="'), before.rfind("='"))
-    return at >= 0 and before[at + 1] not in before[at + 2:] and before[:at].endswith(("src", "href"))
+    return at >= 0 and before[at + 1] not in before[at + 2:] and before[:at].endswith(("src", "href", "type", "lang"))
 
 
 def page_loads(text: str) -> Loads:
@@ -482,7 +746,10 @@ def page_loads(text: str) -> Loads:
             out += [text[at:m.start()], hole(text[m.start():ends[end] + 2], text[max(0, m.start() - 1000):m.start()])]
             at = ends[end] + 2
     p = _Page(values)
-    p.feed("".join([*out, text[at:]]))
+    page = "".join([*out, text[at:]])
+    for m in re.finditer(rf"<{_HOLE}[^<>]*\b(?:src|href)\s*=", page):
+        p.out.unread.append(f"line {page.count(chr(10), 0, m.start()) + 1}: an element whose tag the text does not state")
+    p.feed(re.sub(r"<!--(-?)>", "<!-- -->", page))      # a browser ends the comment there, Python's parser does not
     p.close()
     p.end_script()
     return p.out

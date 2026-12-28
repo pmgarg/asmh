@@ -234,7 +234,8 @@ def test_a_dangling_link_is_named_to_the_builder_by_the_target_and_by_the_constr
     f.adr([{"kind": "LAYERING", "ref": LB.LAYERS}])
     assert f.verify()[0]["action"] == "T12"
     (a,) = [x for x in rounds(f) if x["action"] == "RETURNED_TO_PLANNING"]
-    assert sum("calc/gone.py" in r for r in a["reasons"]) == 2, a          # QLT-1 and the import rule
+    assert sum("calc/gone.py" in r for r in a["reasons"]) == 3, a          # the import rule, QLT-1 and, since CR-0078, the layers
+    assert any(r.startswith("ARC-1") and "calc/gone.py" in r for r in a["reasons"]), a
     assert LB.outcomes(f, "ARC-1") == ["FAIL"] and "calc/gone.py" in f.gate_items("ARC-1")[0]["result"]["details"]
 
 
