@@ -222,13 +222,16 @@ built and the vulnerability database is about 2 GB.
 It makes two users. Each has a folder that only it can read, and a Docker without root rights of its own:
 
 * `asmh-builder` runs the build service. It builds, scans and signs releases. The signer gives the right to sign releases to this user and to no other. The
-  vulnerability database is fetched anew every six hours.
+  vulnerability database is fetched anew every six hours, through a small program with a user of its own that leads to the three registries of the database
+  and nowhere else. A release is built only from the source baseline in your signed trust record, or from the newest merge that the verification controller
+  signed (this second way needs CR-0131).
 * `asmh-deployer` holds the containers of staging and production. For each project two small programs run as this user. One takes deployments from the harness,
-  and only of files that the build service signed. The other answers the verification controller alone, and only about staging.
+  and only of a file that the build service signed and that the verification controller's signed checks let through. The other answers the verification controller alone, and only about staging.
 
 A later `install` keeps all of it, and `start` and `stop` take it along. `check` says when one of them does not run.
 
-What it does not do: the harness still decides which signed release is deployed, and when. Whoever took the harness over could deploy an older signed release.
+What it does not do: the harness still says that you approved a release. Whoever took the harness over could deploy, without your yes, a release that passed all
+its checks within the last seven days, and no other.
 
 ## Later
 
