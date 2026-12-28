@@ -12,7 +12,7 @@ from typing import Any, Callable, Mapping, Protocol
 
 from asmh.core.api import NotFound, bytes_digest, new_id, record_digest, thaw
 from asmh.ops.records import bounded, iso
-from asmh.ops.resilience import INTAKE, NOTHING, RECOVERY, RESTORE, fault_obligation
+from asmh.ops.resilience import INTAKE, NOT_APPLICABLE, NOTHING, RECOVERY, RESTORE, fault_obligation
 
 WORKS, REFUSES, DEAD = "WORKS", "REFUSES", "DEAD"
 VERIFIER = "asmh-verification-controller"     # K3: the only identity that signs evidence
@@ -23,8 +23,8 @@ class DrillTarget(Protocol):
     """One isolated copy of the product with its own data. No production data and no production system behind it."""
 
     def start(self, release_id: str) -> None: ...
-    def stores(self) -> bool: ...               # False: seen (never believed) to keep nothing, so there is no data to lose (CR-0133)
-    def nothing(self) -> Mapping[str, Any]: ... # then: what that rests on, with the digest of the approved design that says it
+    def stores(self) -> bool | None: ...        # False: seen (never believed) to keep nothing, so there is no data to lose (CR-0133). None: neither was shown
+    def nothing(self) -> Mapping[str, Any]: ... # False: what that rests on, with the digest of the approved design that says it. None: the problem
     def ask(self) -> str: ...                   # WORKS, REFUSES (a clean answer that says no) or DEAD (no clean answer)
     def write(self, marker: str) -> None: ...   # through the product, stored before it returns
     def markers(self) -> set[str]: ...          # what the product still knows, read through the product
@@ -56,12 +56,13 @@ class Drills:
                 return None
             self.sleep(POLL_S)
 
-    def _recovery(self, target: DrillTarget, everything: bool, drills: Mapping[str, float]) -> tuple[bool, dict[str, Any]]:
+    def _recovery(self, target: DrillTarget, everything: bool, drills: Mapping[str, float]) -> tuple[bool | None, dict[str, Any]]:
         stores = target.stores()
-        if stores is not True and stores is not False:
-            raise ValueError("the copy does not say whether the product stores anything")
+        if stores is not True and stores is not False:          # an incomplete look shows nothing: UNVERIFIABLE. That it keeps something undeclared was seen: FAIL
+            seen = {"problem": "the copy does not say whether the product stores anything", **target.nothing()}
+            return False if seen.get("keeps") else None, seen
         if not stores and not everything:
-            return True, {**target.nothing(), "stored": NOTHING}
+            return True, {**target.nothing(), "stored": NOTHING, "rpo_s": NOT_APPLICABLE}
         written = {}
         for n in (1, 2) if stores else ():
             written[f"drill-{new_id('evt')}"] = self.clock.ts()
@@ -77,7 +78,7 @@ class Drills:
         if rto is None:
             return False, {"problem": f"the product did not work again within {2 * drills['rto_s']} s"}
         if not stores:
-            return rto <= drills["rto_s"], {**target.nothing(), "rto_s": round(rto, 3), "stored": NOTHING}
+            return rto <= drills["rto_s"], {**target.nothing(), "rto_s": round(rto, 3), "rpo_s": NOT_APPLICABLE, "stored": NOTHING}
         kept = [t for k, t in written.items() if k in target.markers()]
         if not kept:
             return False, {"rto_s": round(rto, 3), "problem": "nothing written before the backup came back"}
@@ -104,7 +105,7 @@ class Drills:
     def run(self, project_id: str, release_id: str, declared: Mapping[str, Any], target: DrillTarget) -> dict[str, tuple[str, str]]:
         """Every drill the declaration asks of this release: {obligation: (outcome, evidence id)}."""
         t = declared["text"]
-        steps: dict[str, Callable[[], tuple[bool, dict[str, Any]]]] = {
+        steps: dict[str, Callable[[], tuple[bool | None, dict[str, Any]]]] = {
             RESTORE: lambda: self._recovery(target, False, t["drills"]), RECOVERY: lambda: self._recovery(target, True, t["drills"])}
         contact = t["disclosure"]["contact"]
         steps[INTAKE] = lambda: ((lambda got: (contact in got, {"contact": contact, "published": bounded(got)}))(target.published()))
@@ -121,7 +122,7 @@ class Drills:
                 if target.ask() != WORKS:
                     raise RuntimeError("the copy did not work before the drill began")
                 good, seen = step()
-                outcome = "PASS" if good else "FAIL"
+                outcome = "UNVERIFIABLE" if good is None else "PASS" if good else "FAIL"
             except Exception as e:  # noqa: BLE001 - a drill that broke off is recorded as one
                 outcome, seen = "ERROR", {"problem": f"{type(e).__name__}: {bounded(e, 300)}"}
             finally:

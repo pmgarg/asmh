@@ -66,6 +66,14 @@ MANIFEST = {"build": {"command": ["sh", "build.sh"], "artifact": "dist/shop.tar.
             "interfaces": {"api": [{"name": "home", "kind": "get", "method": "GET", "path": "/"}]}, "journeys": [], "checks": []}
 
 
+def design(*commands):
+    """The approved design of that shop, which keeps nothing: two operations, and these commands."""
+    nothing = {"state_effects": []}
+    return {"digest": "sha256:" + "d" * 64, "interfaces": [
+        *({"id": f"IF-{n}", "kind": "API_OPERATION", "signature": {"operation": op}, "semantics": nothing} for n, op in enumerate(("GET /", "GET /health"))),
+        *({"id": f"IF-C{n}", "kind": "CLI_COMMAND", "signature": {"command": c}, "semantics": nothing} for n, c in enumerate(commands))]}
+
+
 def wheel(name: str, version: str, files: dict[str, str]) -> bytes:
     info = f"{name.replace('-', '_')}-{version}.dist-info"
     out = io.BytesIO()

@@ -29,7 +29,7 @@ from typing import Any, Callable, Iterator, Mapping, Protocol, Sequence
 from asmh.core.api import AsmhError, ReadView, Unavailable, ValidationError, documents, workdirs
 from asmh.release import bundle, router
 from asmh.release import stored_data
-from asmh.release.model import ENVIRONMENTS, PRODUCTION, STAGE_OF_INTENT, manifest_record
+from asmh.release.model import ENVIRONMENTS, PRODUCTION, STAGING, STAGE_OF_INTENT, manifest_record
 from asmh.verify.api import (DEPS_DIR, HARDENING, INSTALL_ROOT, PRODUCT_DEPS_ROOT, PRODUCT_USER, RUNNER_IMAGE, InstalledDependencies,
                              owner_labels, with_dependencies)
 
@@ -62,6 +62,8 @@ class DeployTarget(Protocol):
     def outcome(self, environment: str, key: str) -> Mapping[str, Any] | None: ...
     def running(self, environment: str) -> tuple[Revision, ...]: ...
     def ask(self, environment: str, release_id: str, requests: Sequence[Mapping[str, Any]]) -> Mapping[str, Any]: ...
+    def left(self, environment: str) -> list[str]: ...                              # everything of the project here but its stored data
+    def retire(self, environment: str, key: str, ends: Sequence[str], removes: Sequence[str]) -> Mapping[str, Any]: ...    # the project's end, by one order
 
 
 # by name; `docker volume ls` and `network ls` name them by default
@@ -273,6 +275,27 @@ class ContainerTarget:
             raise Unavailable(f"a look into the product's container failed: {r.stderr.decode(errors='replace')[-300:]}")
         return r.stdout.decode()
 
+    def command(self, environment: str, release_id: str, argv: Sequence[str], *, cwd: str, limit_s: int) -> int:
+        """How this command of the product ended, run by the product's user in the product's container; only in the place of one check. {artifact},
+        {source} and {target} as in asmh.verify's product validation; {new} is an empty folder that is gone afterwards, as is what a build puts out."""
+        if not self._owner:
+            raise ValidationError("a command of the product is only run in the place of one check")
+        entry = next((r for r in self._state(environment)["active"] if r["release_id"] == release_id), None)
+        if entry is None:
+            raise Unavailable("the release does not run here")
+        tree = self._tree(entry["digest"])
+        name, own = json.loads((tree / bundle.ABOUT).read_text("utf-8"))["artifact"]["name"], "/tmp/.asmh-look"
+        known = {"{artifact}": f"/artifact/{name}", "{source}": "/src", "{target}": INSTALL_ROOT, "{new}": f"{own}/new"}
+
+        def put(word: str) -> str:
+            for k, v in known.items():
+                word = word.replace(k, v)
+            return word
+        r = self._docker("exec", "--user", PRODUCT_USER, "-e", f"ASMH_BUILD_OUT={own}/out", entry["container"], "sh", "-c",
+                         f'rm -rf {own}; mkdir -p {own}/out {own}/new; cd "$1" || exit 126; shift; timeout -s KILL {limit_s} "$@"; code=$?; rm -rf {own}; exit $code',
+                         "sh", put(cwd), *_with_deps(tree, [put(x) for x in argv]), timeout=limit_s + 60)
+        return r.returncode
+
     def _inside(self, environment: str, release_id: str, script: str, args: Sequence[str]) -> Any:
         entry = next((r for r in self._state(environment)["active"] if r["release_id"] == release_id), None)
         r = None if entry is None else self._docker("exec", "--user", PRODUCT_USER, entry["container"], "python", "-I", "-c", script, *args)
@@ -317,7 +340,7 @@ class ContainerTarget:
                 "engine": self._ok("version", "--format", "{{.Server.Version}}").strip()}
 
     def remove(self) -> None:
-        """Ends both environments with their data: for a test, and for the retirement of the project."""
+        """Ends both environments with their data: for a test, and for an isolated copy of a drill. A project's end goes through `retire`."""
         for kind, listing, end in (("container", ("ps", "-aq"), ("rm", "-f")), ("volume", ("volume", "ls", "-q"), ("volume", "rm", "-f")),
                                    ("network", ("network", "ls", "-q"), ("network", "rm"))):
             for name in self._ok(*listing, "--filter", f"label={LABEL}={self.id}").split():
@@ -325,30 +348,48 @@ class ContainerTarget:
         shutil.rmtree(self.root, ignore_errors=True)
 
     # -- the end of the project. What the product stored is data, not infrastructure: it goes in its own step, after the legal holds
-    def left(self) -> list[str]:
-        """Everything of the project the engine and this folder still have, asked now, whatever made it (also the copies of drills)."""
-        out = [f"{kind} {n}" for kind, listing in LISTINGS.items() if kind != "volume" for n in self._listed(listing)]
-        return sorted(out + [f"file {p.relative_to(self.root)}" for p in self.root.rglob("*") if p.is_file() and p.parent.name != "backups"])
+    def left(self, environment: str) -> list[str]:
+        """Everything of the project that the engine and this folder still have in one environment, asked now, whatever made it (also the copies of
+        drills). What belongs to no environment, such as the release files, is staging's: something is always named by exactly one of the two."""
+        out = [f"{kind} {n}" for kind, listing in LISTINGS.items() if kind != "volume" for n in self._listed(listing, environment)]
+        return sorted(out + [f"files {p.relative_to(self.root)}" for p in self._folders(environment)])
+
+    def _folders(self, environment: str) -> list[Path]:
+        """The folders and files to take away as a whole; the copies of stored data under `backups` are never among them."""
+        places = {self._at(e): e for e in ENVIRONMENTS}
+        out: list[Path] = []
+        for p in sorted(self.root.iterdir()) if self.root.is_dir() else ():
+            inside = sorted(p.iterdir()) if p.is_dir() and not p.is_symlink() else []
+            if p in places:
+                out += [p] if places[p] == environment and any(q.name != "backups" for q in inside) else []
+            elif environment == STAGING:
+                out += inside or [p]
+        return out
 
     def data_left(self) -> list[str]:
         """The volumes with stored data, and the copies made before a change of production."""
         return sorted([f"volume {n}" for n in self._listed(LISTINGS["volume"])] + [f"backup {p.relative_to(self.root)}" for p in self.root.glob("*/backups/*")])
 
-    def dismantle(self) -> None:
-        """The containers, networks and files of environments in which nothing serves any more."""
-        if busy := [e for e in ENVIRONMENTS if self._state(e)["active"]]:
-            raise ValidationError(f"a release still serves in {', '.join(busy)}")
-        for kind in ("container", "network"):
-            for name in self._listed(LISTINGS[kind]):
-                self._ok(*((kind, "rm", "-f", "-v") if kind == "container" else (kind, "rm")), name)
-        for p in self.root.iterdir():
-            for q in p.iterdir() if p.is_dir() else ():
-                if q.name != "backups":
+    def retire(self, environment: str, key: str, ends: Sequence[str], removes: Sequence[str]) -> dict[str, Any]:
+        """One recorded order of the project's end (CR-0134): `ends` are the only revisions that may serve here still, and of what `left` names now
+        only what the order names too is removed. Asked for again it finds nothing to do."""
+        if others := {r["key"] for r in self._state(environment)["active"]} - set(ends):
+            raise ValidationError(f"{environment.lower()} serves what this order does not name: {', '.join(sorted(others))}")
+        if self._state(environment)["active"]:
+            self.clear(environment, key)
+        named = set(removes) & set(self.left(environment))
+        for kind, end in (("container", ("rm", "-f", "-v")), ("network", ("network", "rm"))):
+            for item in sorted(named):
+                if item.startswith(f"{kind} "):
+                    self._ok(*end, item.partition(" ")[2])
+        for p in self._folders(environment):
+            if f"files {p.relative_to(self.root)}" in named:
+                for q in [q for q in p.iterdir() if q.name != "backups"] if p == self._at(environment) else [p]:
                     shutil.rmtree(q) if q.is_dir() and not q.is_symlink() else q.unlink()
-            if p.is_dir() and not any(p.iterdir()):
-                p.rmdir()
-            elif not p.is_dir():
-                p.unlink()
+                for empty in (p, p.parent):
+                    if empty != self.root and empty.is_dir() and not any(empty.iterdir()):
+                        empty.rmdir()
+        return {"ended": sorted(ends), "removed": sorted(named)}
 
     def delete_data(self) -> None:
         for name in self._listed(LISTINGS["volume"]):
@@ -356,8 +397,12 @@ class ContainerTarget:
         for at in self.root.glob("*/backups"):
             shutil.rmtree(at)
 
-    def _listed(self, listing: Sequence[str]) -> list[str]:
-        return self._ok(*listing, "--filter", f"label=asmh.project={self.project_id}").split()
+    def _listed(self, listing: Sequence[str], environment: str | None = None) -> list[str]:
+        mine = ("--filter", f"label=asmh.project={self.project_id}")
+        if environment is None:
+            return self._ok(*listing, *mine).split()
+        production = self._ok(*listing, *mine, "--filter", f"label=asmh.environment={PRODUCTION}").split()
+        return production if environment == PRODUCTION else sorted(set(self._ok(*listing, *mine).split()) - set(production))
 
     # -------------------------------------------------------------------------------------------------- containers
     def _start(self, environment: str, revision: Revision, state: Mapping[str, Any]) -> dict[str, Any]:
@@ -374,9 +419,8 @@ class ContainerTarget:
         if ready.get("transport") == "TCP":
             raise DeployFailed("the door of this target speaks HTTP and the product a protocol of its own")
         self._door_up(environment)
-        deps = sorted((d.name for d in (tree / bundle.DEPENDENCIES).iterdir()), key=int) if (tree / bundle.DEPENDENCIES).is_dir() else []
-        command = with_dependencies([str(x) for x in (runtime.get("startup") or {}).get("command") or []],
-                                    InstalledDependencies(tree / bundle.DEPENDENCIES, tuple(deps), ()), root=PRODUCT_DEPS_ROOT)
+        deps = (tree / bundle.DEPENDENCIES).is_dir()
+        command = _with_deps(tree, [str(x) for x in (runtime.get("startup") or {}).get("command") or []])
         mounts = ["-v", f"{tree / bundle.SOURCE}:/src:ro", "-v", f"{tree / bundle.ARTIFACT}:/artifact:ro"]
         mounts += ["-v", f"{tree / bundle.DEPENDENCIES}:{PRODUCT_DEPS_ROOT}/{DEPS_DIR}:ro"] if deps else []
         store = stored_data.store_of(runtime)
@@ -546,6 +590,12 @@ def replace_file(file: Path, content: Mapping[str, Any]) -> None:
     os.replace(part, file)
 
 
+def _with_deps(tree: Path, argv: Sequence[str]) -> list[str]:
+    """The command with the release's own packages importable."""
+    deps = sorted((d.name for d in (tree / bundle.DEPENDENCIES).iterdir()), key=int) if (tree / bundle.DEPENDENCIES).is_dir() else []
+    return with_dependencies(list(argv), InstalledDependencies(tree / bundle.DEPENDENCIES, tuple(deps), ()), root=PRODUCT_DEPS_ROOT)
+
+
 def _measured(tree: Path) -> str:
     with workdirs.held("release-digest") as work:
         try:
@@ -598,6 +648,8 @@ class ReleaseAdapter:
 
     def perform(self, intent: Mapping[str, Any], *, idempotency_key: str) -> dict[str, Any]:
         params, environment, key = intent["params"], self._environment(intent), intent["idempotency_key"]
+        if self.kind == "ROLLBACK" and "removes" in params:
+            return dict(self.target.retire(environment, key, params["ends"], params["removes"]))
         if self.kind == "ROLLBACK":
             return dict(self.target.clear(environment, key) if params["restores"] is None else
                         self.target.apply(environment, self._revision(key, params["restores"], 100)))
@@ -629,6 +681,9 @@ class ReleaseAdapter:
         detail = {"running": [vars(r) | {"digests": list(r.digests)} for r in now], "outcome": dict(done)}
         if done.get("state") == "FAILED":
             return "DIFFERENT", detail
+        if self.kind == "ROLLBACK" and "removes" in params:      # the end of the project: done is when nothing serves and nothing it names is there
+            there = sorted(set(params["removes"]) & set(self.target.left(environment)))
+            return ("ABSENT" if now or there else "PRESENT"), {**detail, "left": there}
         if self.kind == "ROLLBACK" and params["restores"] is None:
             return ("PRESENT" if not now else "ABSENT"), detail
         mine = next((r for r in now if r.key == key), None)

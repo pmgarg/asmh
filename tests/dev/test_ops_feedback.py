@@ -107,6 +107,13 @@ def test_a_secret_in_the_words_is_refused(w):
     assert _all(w) == []
 
 
+def test_a_persons_data_in_the_words_is_refused(w):
+    """CR-0135: no customer's or other person's data enters the harness."""
+    with pytest.raises(PolicyDenied, match="e-mail address"):
+        w.book.record(w.prj, "erin", _body(w, cited_words="jane.doe@mail.example.org could not log in"))
+    assert _all(w) == []
+
+
 def test_the_same_words_are_one_record_and_other_words_another(w):
     a, b = w.book.record(w.prj, "erin", _body(w)), w.book.record(w.prj, "erin", _body(w))
     c = w.book.record(w.prj, "olivia", _body(w))

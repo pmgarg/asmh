@@ -19,7 +19,7 @@ from asmh.core.api import AsmhError, Command, Conflict, OutcomeUnknown, PolicyDe
 from asmh.release.api import (CONTROLLER, DatasetBook, DeployDoor, DeploymentVerifier, DrillCopy, HealthRule, HealthWatch, ReleaseFacts, ReleaseGateEvidence, ReleaseJudge, ServiceJudge,
                               ReleasePipeline, ServiceStaging, StagingChecks, StagingController, deciding, deployed_to_staging, gate_suites, level5_records, level5_suites, release_adapters,
                               release_guards, staging_environment, lay_down, take_away, UNSIGNED, Unsigned)
-from asmh.arch.api import design_record_digest, manual_design_reviewed
+from asmh.arch.api import manual_design_reviewed
 from asmh.sched.design_stage import compilation_of, current_design_record
 from asmh.sched.release_gates import ReleaseGates
 from asmh.sched.release_tree import manifest_of, order_problem, releases, sequence_of, serving_release
@@ -34,6 +34,7 @@ BEFORE_STAGING = ("DRAFT", "CANDIDATE", "PRE_STAGING_CHECKS")
 LATE = ("STAGING_VERIFIED", "READY_FOR_PRODUCTION_APPROVAL", "PRODUCTION_APPROVED")
 APPROVAL_S = 7 * 86400
 DRILLS, DRILL_TRIES = "asmh-operations-drills", 3
+OPEN = ("ERROR", "UNVERIFIABLE")                # outcomes of a drill that decided nothing: it is tried again
 
 
 class Deployer:
@@ -98,7 +99,7 @@ class ReleasePath:
         pv.deployed = deployed_to_staging(cp.engine)
         self.datasets = DatasetBook(cp.engine, human_roles=cp.directory.human_roles, clock=cp.clock.iso)
         self.controller = StagingController(target, producer=producer, policy_bundle=ports["publisher"].bundle_in_force(), records=records,
-                                            clock=cp.clock.iso, rule=rule)
+                                            clock=cp.clock.iso, rule=rule, design=self._approved_design)
         by_service = cp.verification_service is not None        # it sees staging itself where the owner gave it the way (CR-0137, proposed)
         controller = self.controller.run if not by_service else ServiceStaging(
             lambda **what: cp.phase2.gates.gate_signer(project_id)(**what), envelope=lambda ref: json.loads(envelope(ref))).run
@@ -238,10 +239,13 @@ class ReleasePath:
     def _approved_design(self) -> dict[str, Any] | None:
         """{"digest", "interfaces"} of the design in force, when its exact content is approved (CR-0133: it says whether the product keeps something)."""
         with self.cp.store.read() as u:
-            view = ReadView(u)
-            design = current_design_record(view, self.project_id) if manual_design_reviewed(view, self.project_id) else None
+            return self.design_in(ReadView(u))
+
+    def design_in(self, view: Any) -> dict[str, Any] | None:
+        """The digest is that of the content, which is what the verification service holds as approved too: both name one design by one digest."""
+        design = current_design_record(view, self.project_id) if manual_design_reviewed(view, self.project_id) else None
         content, _why = compilation_of(design)
-        return None if design is None or content is None else {"digest": design_record_digest(design.data), "interfaces": content["interfaces"]}
+        return None if design is None or content is None else {"digest": record_digest(content), "interfaces": content["interfaces"]}
 
     def _drill(self, release_id: str) -> dict[str, str]:
         """S6.2.2: the drills that the owner's operations declaration asks of a release, on an isolated copy, once it is on staging: OPS-3 and
@@ -251,11 +255,12 @@ class ReleasePath:
             declared = None if ops is None else ops.resilience.in_force(ReadView(u), self.project_id)
         if declared is None:
             return {}
-        files, tries = sorted(a["digest"] for a in self._manifest_of(release_id)["artifacts"]), {}
+        files, tries, design = sorted(a["digest"] for a in self._manifest_of(release_id)["artifacts"]), {}, (self._approved_design() or {}).get("digest")
         for r in self.store.all_evidence():
             if r["test_suite"]["suite_id"] == DRILLS and r["test_suite"]["digest"] == declared["digest"] and sorted(r["subject"]["artifact_digests"]) == files:
-                tries.setdefault(r["obligation_id"], []).append((r["created_at"], r["id"], r["result"]["outcome"]))
-        if tries and all(max(t)[2] != "ERROR" or len(t) >= DRILL_TRIES for t in tries.values()):
+                other = json.loads(r["result"]["details"]).get("design", design) != design          # it rests on a design that is not in force: made again (CR-0133)
+                tries.setdefault(r["obligation_id"], []).append((r["created_at"], r["id"], "OTHER_DESIGN" if other else r["result"]["outcome"]))
+        if tries and all((last := max(t)[2]) != "OTHER_DESIGN" and (last not in OPEN or sum(x[2] in OPEN for x in t) >= DRILL_TRIES) for t in tries.values()):
             return {}
         if self.producer is None:
             m = thaw(self._manifest_of(release_id))             # the service makes the copy and the drills itself (asmh/verify/controller_release_drills.py)
@@ -385,7 +390,7 @@ def compose(cp: Any, project_id: str, **parts: Any) -> ReleasePath:
     cp.release_paths[project_id] = path = ReleasePath(cp, project_id, **parts)
     if cp.engine.enabled_phase >= 6:                            # below phase 6 no incident can be opened, so a deploy that fails refuses to end (R31)
         from asmh.ops.api import Operations
-        cp.compose_operations(Operations(cp.engine, facts=cp.serving_facts(path.facts), evidence=VerifiedEvidence(path._evidence), clock=cp.clock,
+        cp.compose_operations(Operations(cp.engine, design=lambda view, _pid: (path.design_in(view) or {}).get("digest"), facts=cp.serving_facts(path.facts), evidence=VerifiedEvidence(path._evidence), clock=cp.clock,
                                          waits=cp.waits, approvals=cp.approvals, tests=ObligationTests(cp, path._evidence),
                                          roles=cp.directory.human_roles))
     return path

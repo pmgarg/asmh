@@ -11,8 +11,10 @@ event log for the runs that hold a lease, and each `Credential` the plane was co
 uses elsewhere and for which no `Credential` was given counts as one that still accepts it. The plane cannot destroy a signing key, by design: it
 names the command of the signer's operator and waits.
 
-INFRASTRUCTURE: what serves is taken down through a ROLLBACK intent to nothing, for the project itself (CR-0134; without that rule the intent
-is refused and the step waits). Then the empty places are removed. Asked of the container engine by the project's label, not of our own notes.
+INFRASTRUCTURE: containers, networks, deployment files and whatever else is outside go only through recorded ROLLBACK intents of the project itself
+that restore nothing, also when no application runs (CR-0134; without that rule the intent is refused and the step waits). Each names exactly what
+it takes away, and the step is over when nothing is left and every one of them has a reconciled outcome. What is there is asked of the container
+engine by the project's label, not of our own notes.
 
 STORED DATA of the product is CUSTOMER_DATA and no infrastructure: it goes only in the data step, never under a legal hold, with a signed
 proof. What was there is noted before it goes, so a deletion that broke off still gets its proof."""
@@ -36,6 +38,7 @@ from asmh.security.api import MACHINE_CLASSES, RECORD_CLASSES, classify_write
 KEPT, DATA, PLACE = ("SPEC", "EVIDENCE_AUDIT"), "CUSTOMER_DATA", "product"
 LEFT_OUT = "prompts, project memory, test data and customer data: they are deleted with the project, each class with a proof"
 NOTE = "deletion.json"
+OVER = ("CONFIRMED", "ABORTED")               # the states of an intent whose outcome is reconciled
 
 
 @dataclass(frozen=True)
@@ -58,6 +61,8 @@ def end_refusal(view: Any, intent: Mapping[str, Any]) -> str | None:
         return "it was asked for by no release and by no project of its own"
     if intent["kind"] != "ROLLBACK" or (intent.get("params") or {}).get("restores", "") is not None:
         return "for a project, and not for a release, an intent may only take down what serves"
+    if not all(isinstance(x, (list, tuple)) and all(isinstance(n, str) for n in x) for x in (intent["params"].get("ends"), intent["params"].get("removes"))):
+        return "it does not name what it takes away"
     if intent["target"] not in {f"{e.lower()}/{project_id}" for e in ENVIRONMENTS}:
         return f"{intent['target']} is no place of project {project_id}"
     return None if project.state == "RETIRING" else f"project {project_id} is {project.state}, not RETIRING"
@@ -185,27 +190,23 @@ class ProjectEnd:
     # ------------------------------------------------------------------------------------------------ infrastructure
     def resources(self, project_id: str) -> list[str]:
         self._mine(project_id)
-        serving = [f"{e}: release {r.release_id}{self._why(e)}" for e in ENVIRONMENTS for r in self.target.running(e)]
-        return serving + self.target.left()
+        return [x for e in ENVIRONMENTS for x in [*(f"{e}: release {r.release_id}" for r in self.target.running(e)), *self.target.left(e), *self._why(e)]]
 
     def decommission(self, project_id: str) -> None:
+        """One recorded intent for each environment in which something is left. Nothing outside is ever removed without one."""
         self._mine(project_id)
-        serving = {e: sorted(r.key for r in self.target.running(e)) for e in ENVIRONMENTS}
-        for environment, keys in serving.items():
-            if keys:
-                refused = sum(p.state == "ABORTED" for p in self._intents(environment))
-                self._rounds[environment] = self._rounds.get(environment, 0) + 1
-                if refused and self._rounds[environment] < min(2 ** refused, 256):          # a refused one is asked anew after 2, 4, 8 rounds and so on
-                    continue
-                self._rounds[environment] = 0
-                submit_intent(self.engine, "ROLLBACK", self._place(environment), {"restores": None, "ends": keys, "reason": "the project is retired"},
-                              project_id=project_id, actor=CONTROLLER, origin=f"project:{project_id}", idempotency_key=f"end:{environment}:{','.join(keys)}:{refused}")
-        if not any(serving.values()):
-            with self.engine.store.read() as u:                 # no intent asks for this part, so the rule of the intent is asked here
-                state = getattr(ReadView(u).projection("project", project_id), "state", None)
-            if state != "RETIRING":
-                raise PolicyDenied(f"project {project_id} is {state}, not RETIRING: its places stay")
-            self.target.dismantle()
+        for environment in ENVIRONMENTS:
+            ends, removes, mine = sorted(r.key for r in self.target.running(environment)), self.target.left(environment), self._intents(environment)
+            if not ends and not removes or any(p.state not in OVER for p in mine):          # nothing to do, or one is still under way
+                continue
+            refused = next((n for n, p in enumerate(reversed(mine)) if p.state == "CONFIRMED"), len(mine))      # since the last one that was carried out
+            self._rounds[environment] = self._rounds.get(environment, 0) + 1
+            if refused and self._rounds[environment] < min(2 ** refused, 256):              # a refused one is asked anew after 2, 4, 8 rounds and so on
+                continue
+            self._rounds[environment] = 0
+            submit_intent(self.engine, "ROLLBACK", self._place(environment),
+                          {"restores": None, "ends": ends, "removes": removes, "order": len(mine) + 1, "reason": "the project is retired"},
+                          project_id=project_id, actor=CONTROLLER, origin=f"project:{project_id}", idempotency_key=f"end:{environment}:{len(mine) + 1}")
 
     def _place(self, environment: str) -> str:
         return f"{environment.lower()}/{self.project_id}"
@@ -213,17 +214,19 @@ class ProjectEnd:
     def _intents(self, environment: str) -> list[Any]:
         with self.engine.store.read() as u:
             return sorted((p for p in ReadView(u).projections("side_effect_intent") if p.data.get("origin") == f"project:{self.project_id}"
-                           and p.data.get("target") == self._place(environment)), key=lambda p: p.entity_id)
+                           and p.data.get("target") == self._place(environment)), key=lambda p: (p.data["params"].get("order", 0), p.entity_id))
 
-    def _why(self, environment: str) -> str:
-        """What became of taking it down: the last refusal with its reason stays said while the next try is under way."""
-        mine = self._intents(environment)
-        with self.engine.store.read() as u:
-            view = ReadView(u)
-            refused = [f" (intent {p.entity_id} to take it down " + ("broke off, and a look at the place shows that nothing was done)" if p.data.get("receipts") else
-                                                                     f"was refused: {end_refusal(view, p.data) or 'no rule allows it, see CR-0134'})")
-                       for p in mine if p.state == "ABORTED"][-1:]
-        return "".join(refused + [f" (intent {p.entity_id} is {p.state})" for p in mine[-1:] if p.state != "ABORTED"])
+    def _why(self, environment: str) -> list[str]:
+        """What became of taking it down. An order without a reconciled outcome keeps the step open, also when nothing is left; the last refusal with
+        its reason stays said while something is left."""
+        mine, place = self._intents(environment), self._place(environment)
+        out = [f"{place}: intent {p.entity_id} is {p.state}, its outcome is not reconciled yet" for p in mine if p.state not in OVER]
+        if mine and mine[-1].state != "CONFIRMED" and (self.target.running(environment) or self.target.left(environment)):
+            with self.engine.store.read() as u:
+                view = ReadView(u)
+                out += [f"{place}: intent {p.entity_id} to take it down " + ("broke off, and a look at the place shows that not all of it was done" if p.data.get("receipts") else
+                        f"was refused: {end_refusal(view, p.data) or 'no rule allows it, see CR-0134'}") for p in mine if p.state == "ABORTED"][-1:]
+        return out
 
     # ------------------------------------------------------------------------------------------------ what the product had stored
     def data_left(self, project_id: str) -> list[str]:

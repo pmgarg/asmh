@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 from asmh.core.api import AsmhError, ValidationError, bytes_digest, canonical_json, new_id, record_digest, workdirs
-from asmh.release import bundle, data_checks, health, operations, router, stored_data, targets
+from asmh.release import bundle, data_checks, health, operations, router, stateless, stored_data, targets
 from asmh.release.deploy_verifier import DATA_CHECKS, LEVEL5_CHECKS, LEVEL5_SUITE, level5_records
 from asmh.release.health import HEALTHY, UNKNOWN, HealthRule, HealthWatch
 from asmh.release.model import PRODUCTION, STAGING, manifest_record, signer
@@ -53,7 +53,7 @@ class Checked:
 
 def level5_suites() -> dict[str, str]:
     """{suite id: digest} of the checks as this code runs them, for the versions in force (CurrentVersions.suites)."""
-    code = {Path(m.__file__).name: bytes_digest(Path(m.__file__).read_bytes()) for m in (targets, router, health, operations, stored_data, data_checks)}
+    code = {Path(m.__file__).name: bytes_digest(Path(m.__file__).read_bytes()) for m in (targets, router, health, operations, stored_data, stateless, data_checks)}
     code |= {f: bytes_digest(Path(__file__).with_name(f).read_bytes()) for f in (Path(__file__).name, "staging_access.py", "staging_data.py", "staging_look.py")}
     return {LEVEL5_SUITE + c: record_digest({"check": c, "code": code}) for c in (*LEVEL5_CHECKS, *DATA_CHECKS)}
 
@@ -68,7 +68,9 @@ class StagingController:
     `records`: the controller's own evidence verifier (asmh.release.statements.BuildRecords), for the evidence of deletion tests."""
 
     def __init__(self, target: ContainerTarget, *, producer: Any, policy_bundle: Mapping[str, str], clock: Callable[[], str], records: Any = None, version: str = "1",
-                 rule: HealthRule = HealthRule()):
+                 rule: HealthRule = HealthRule(), design: Callable[[], Mapping[str, Any] | None] = lambda: None):
+        """`design()`: {"digest", "interfaces"} of the approved design in force; without it a product that declares no store passes no backup check."""
+        self.design = design
         self.records = records
         self.target, self.producer, self.policy_bundle, self.clock, self.version, self.rule = target, producer, dict(policy_bundle), clock, version, rule
 
@@ -155,7 +157,7 @@ class StagingController:
         said = f"the release started on {whence}"
         found[MIGRATION] = Checked(MIGRATION, "PASS", said, {"previous": old["release_id"] if old else None})
         found[RECONCILIATION] = self._checked(RECONCILIATION, lambda: self._reconciled(start, place.export(PRODUCTION, runtime), runtime))
-        found[BACKUP_RESTORE] = self._checked(BACKUP_RESTORE, lambda: self._restored(place, runtime))
+        found[BACKUP_RESTORE] = self._checked(BACKUP_RESTORE, lambda: self._restored(place, m["release_id"], runtime))
         found[PRIVACY] = self._checked(PRIVACY, lambda: self._privacy(m, place.export(PRODUCTION, runtime), stated))
         if m["changes_data"] is False:
             self._unchanged(start, place.export(PRODUCTION, runtime))
@@ -196,7 +198,10 @@ class StagingController:
         if was != now and before is not None:
             raise CheckFailed(f"the release is said to change no stored data, and its tables change from {was} to {now}"[:600])
 
-    def _restored(self, place: ContainerTarget, runtime: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
+    def _restored(self, place: ContainerTarget, release_id: str, runtime: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
+        if stored_data.store_of(runtime) is None:                                # the manifest alone shows nothing (CR-0133): the approved design and a look do, or it stays open
+            seen = stateless.look(place, PRODUCTION, release_id, runtime, self.design())
+            return f"there is nothing to back up: the approved design {seen['design']} says that the product keeps nothing, and that was seen", {"nothing": seen}
         backup = place.export(PRODUCTION, runtime)
         if backup is None:
             return f"no backup was looked at, because there was {_no_data(runtime)}", {}
@@ -303,7 +308,7 @@ def _no_data(runtime: Mapping[str, Any]) -> str:
     """Why there is no stored data to look at: what the manifest says, never that the product keeps nothing (CR-0133: the restore drill decides that)."""
     where = stored_data.store_of(runtime)
     if where is None:
-        return "no store that the manifest declares (whether the product keeps nothing is decided by the restore drill before production)"
+        return "no store that the manifest declares (whether the product keeps nothing is decided by the backup check and by the restore drill before production)"
     return f"nothing in {where} yet"
 
 

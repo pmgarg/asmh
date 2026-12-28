@@ -44,6 +44,11 @@ def signed_build(service: Any, project: str, m: Mapping[str, Any], file: bytes, 
         raise PolicyDenied("the build service signed another project, commit, tree or file than the manifest names")
 
 
+def approved_design(a: Any) -> dict[str, Any] | None:
+    """CR-0133: whether the product keeps nothing is asked of the design that is approved in this service, not of the control plane or of the manifest."""
+    return None if a.what is None or a.what.design is None else {"digest": record_digest(a.what.design), "interfaces": a.what.design["interfaces"]}
+
+
 class _OwnEvidence:
     """Of a deletion test counts what this service signed at exactly the released commit and nobody revoked."""
 
@@ -78,7 +83,8 @@ def data(session: Any, job: Any, a: Any) -> Any:
         signed_build(session.service, session.project, old["manifest"], old["file"], old["provenance"])
     way = session.service.staging.get(session.project)
     door: Any = _Closed() if way is None else StagingDoor(way)
-    checks, whence, copied = DataRehearsal(door, records=_OwnEvidence(session, a)).rehearse(
+    design = approved_design(a)
+    checks, whence, copied = DataRehearsal(door, records=_OwnEvidence(session, a), design=lambda: design).rehearse(
         m, b["file"], (old["manifest"], old["file"]) if old else None, {"datasets": list(b["datasets"]), "evidence": list(b["evidence"])})
 
     inputs = data_inputs(m, old["manifest"]["artifacts"][0]["digest"] if old else None, b["datasets"], b["evidence"], copied)
@@ -105,4 +111,4 @@ def data(session: Any, job: Any, a: Any) -> Any:
                  {"inputs": inputs, "copy": copied, "items": {i: x["details"] for i, x in items.items()}}, extra)
 
 
-__all__ = ["DATA", "data", "signed_build"]
+__all__ = ["DATA", "approved_design", "data", "signed_build"]

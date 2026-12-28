@@ -23,6 +23,7 @@ from asmh.ops.interface import (ESCALATE, HEALTH_FAILURE, HEALTH_UNOBSERVED, MON
                                 ROLLBACK_FAILED, SEVERITIES, SUSPENDING, WATCH, Alert, Incident, IncidentRef, OpsPolicy, ReleaseFacts)
 from asmh.ops.records import (ACTOR, CLASS, ENDED, ENDING, TURN, Records, bounded, bounded_repair, derived, grant_in_force, iso, live,
                               operations_task, repair_lost, repairs_by, when)
+from asmh.security.api import LEFT_OUT, without_personal
 
 INCIDENT = "incident"
 EVIDENCE = "incident_evidence"
@@ -34,13 +35,21 @@ VOLATILE = frozenset({"pod", "pod_name", "container", "container_id", "instance"
 MAX_LABELS, MAX_TEXT, SEEN_ALERTS = 40, 200, 20
 
 
+# Labels whose value is a person, in whatever form it is written; how many people there are is another label (affected_users)
+A_PERSON = frozenset({"user", "username", "user_name", "user_id", "userid", "email", "mail", "phone", "address", "client_ip", "remote_addr", "ip", "customer",
+                      "customer_id", "customer_name", "account", "account_id", "full_name", "first_name", "last_name"})
+
+
 def checked(alert: Alert) -> Alert:
-    """The alert with its text bounded; ValidationError for one that names no fault."""
+    """The alert with its text bounded and without personal data, which an agent and the evidence would get to see: monitoring looks at a product that
+    people use. The fault stays, so it is not refused for it. ValidationError for one that names no fault."""
+    def seen(value: Any) -> str:
+        return bounded(without_personal(str(value)[:4 * MAX_TEXT + 1]), MAX_TEXT)
     if not isinstance(alert, Alert):
         raise ValidationError("an alert is an asmh.ops.api.Alert")
     if alert.severity not in SEVERITIES:
         raise ValidationError(f"alert severity must be one of {list(SEVERITIES)}, not {bounded(alert.severity, 40)!r}")
-    text = {k: bounded(getattr(alert, k), MAX_TEXT) for k in ("source", "service", "signal")}
+    text = {k: seen(getattr(alert, k)) for k in ("source", "service", "signal")}
     missing = [k for k, v in text.items() if not v]
     if missing:
         raise ValidationError(f"an alert names its {', '.join(missing)}")
@@ -50,11 +59,11 @@ def checked(alert: Alert) -> Alert:
         raise ValidationError(f"alert labels are at most {MAX_LABELS} names with values")
     labels: dict[str, str] = {}
     for k, v in sorted(alert.labels.items(), key=lambda kv: str(kv[0])):
-        name = bounded(k, MAX_TEXT).lower()
+        name = seen(k).lower()
         if name in labels:                    # two spellings of one name: neither may hide the other (avoid-list 37)
             raise ValidationError(f"alert label {name!r} is given twice")
-        labels[name] = bounded(v, MAX_TEXT)
-    return Alert(**text, ts=str(alert.ts), severity=alert.severity, labels=labels, value=bounded(alert.value, MAX_TEXT))
+        labels[name] = LEFT_OUT if name in A_PERSON else seen(v)
+    return Alert(**text, ts=str(alert.ts), severity=alert.severity, labels=labels, value=seen(alert.value))
 
 
 def fingerprint(service: str, signal: str, labels: Mapping[str, str]) -> str:

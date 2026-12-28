@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import tarfile
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -119,6 +120,7 @@ def test_a_retiring_project_gives_its_archive_and_loses_its_keys_and_its_place(t
 
         def breaks_off(intent, *, idempotency_key):
             tries.append(intent["target"].partition("/")[0])
+            assert intent["params"]["removes"]                                          # each names what it takes away
             if tries.count(tries[-1]) > 1:
                 real(intent, idempotency_key=idempotency_key)
             raise TimeoutError
@@ -130,18 +132,65 @@ def test_a_retiring_project_gives_its_archive_and_loses_its_keys_and_its_place(t
         carried = [(p.state, {r["observed"] for r in p.data["receipts"] if r["kind"] == "OBSERVATION"}) for p in end._intents("PRODUCTION") if p.data.get("receipts")]
         assert sorted(carried) == [("ABORTED", {"ABSENT"}), ("CONFIRMED", {"PRESENT"})]
         assert sorted(tries) == ["production"] * 2 + ["staging"] * 2
-        assert "nothing was done" in end._why("PRODUCTION")
         assert end.resources(W.PROJECT) == [] and end.data_left(W.PROJECT) == []
         assert run.target._ok("ps", "-aq", "--filter", f"label=asmh.project={W.PROJECT}") == ""
         with pytest.raises(ValidationError, match="not of"):
             end.resources("prj_other")
-        project(run, "OPERATIONS")
-        with monkeypatch.context() as m, pytest.raises(PolicyDenied, match="OPERATIONS, not RETIRING"):
-            m.setattr(run.target, "dismantle", lambda: pytest.fail("the places of a project that goes on were taken away"))
-            end.decommission(W.PROJECT)
+        no_application_runs(run, end, monkeypatch, real)
     finally:
         run.target.remove()
         zones.close()
+
+
+def no_application_runs(run, end, monkeypatch, real):
+    """CR-0134 point 7: containers, networks and files that are left go only through a recorded intent of the project, also when nothing serves."""
+    label, name = ("--label", f"asmh.project={W.PROJECT}"), new_id("prj").lower()
+    run.target._ok("network", "create", *label, "--label", "asmh.environment=PRODUCTION", "--internal", f"left-{name}")
+    run.target._ok("create", *label, "--name", f"left-{name}", run.target.image, "true")          # it names no environment, and is no less the project's
+    (run.target.root / "releases" / "x").mkdir(parents=True)
+    (run.target.root / "releases" / "x" / "f").write_text("a release file")
+    there = {"PRODUCTION": [f"network left-{name}"], "STAGING": [f"container left-{name}", "files releases/x"]}
+    assert {e: run.target.left(e) for e in there} == there and not any(run.target.running(e) for e in there)
+    asked = {e: len(end._intents(e)) for e in there}
+    answers = {"PRODUCTION": "lost", "STAGING": "given"}
+
+    def perform(intent, *, idempotency_key):
+        done = real(intent, idempotency_key=idempotency_key)
+        if answers[intent["target"].partition("/")[0].upper()] == "lost":
+            raise TimeoutError
+        return done
+    monkeypatch.setattr(run.adapters["ROLLBACK"], "perform", perform)
+    for state in ("OPERATIONS", RETIRED):
+        project(run, state)
+        for _ in range(5):
+            end.decommission(W.PROJECT)
+            assert {e: run.target.left(e) for e in there} == there or state == RETIRED   # asked for is not done: only the executor touches the place
+            run.work()
+        if state == "OPERATIONS":
+            assert {e: run.target.left(e) for e in there} == there
+            assert all({p.state for p in end._intents(e)[asked[e]:]} == {"ABORTED"} for e in there)
+            assert any("OPERATIONS, not RETIRING" in r for r in end.resources(W.PROJECT))
+    last = {e: end._intents(e)[-1] for e in there}
+    assert {e: list(p.data["params"]["removes"]) for e, p in last.items()} == there and not any(p.data["params"]["ends"] for p in last.values())
+    # the lost answer: nothing is left, and the step is still not over until the place was looked at
+    if last["PRODUCTION"].state != "CONFIRMED":
+        assert any("not reconciled yet" in r for r in end.resources(W.PROJECT))
+    run.reconciler.reconcile_pending()
+    done = {e: end._intents(e)[-1] for e in there}
+    assert {p.state for p in done.values()} == {"CONFIRMED"} and end.resources(W.PROJECT) == []
+    assert {r["observed"] for r in done["PRODUCTION"].data["receipts"] if r["kind"] == "OBSERVATION"} == {"PRESENT"}
+
+
+def test_an_order_without_a_reconciled_outcome_keeps_the_infrastructure_step_open():
+    """CR-0134 point 7: also when nothing is left, and while it is open no second one is made."""
+    end = ProjectEnd(None, "prj_1", target=SimpleNamespace(running=lambda e: (), left=lambda e: ["container x"] if e == STAGING and left else []), archives=Path("."),
+                     repository=Path("."), file=None, envelope=None, evidence=None, keys=None, holds=None, proofs=None, signer=None, state=Path("."))
+    for state in ("INTENDED", "EXECUTING", "UNKNOWN", "MISMATCH"):
+        end._intents = lambda e, state=state: [SimpleNamespace(entity_id="int_1", state=state, data={"params": {"order": 1}})] if e == STAGING else []
+        left = False
+        assert end.resources("prj_1") == [f"staging/prj_1: intent int_1 is {state}, its outcome is not reconciled yet"]
+        left = True
+        end.decommission("prj_1")                                # no engine is there to record a second one with
 
 
 def W_not_found(ref):
@@ -151,14 +200,14 @@ def W_not_found(ref):
 
 def test_only_a_retiring_project_may_take_down_only_its_own_place():
     """CR-0134, the refused cases."""
-    good = {"origin": "project:prj_1", "project_id": "prj_1", "kind": "ROLLBACK", "params": {"restores": None}, "target": "production/prj_1"}
+    good = {"origin": "project:prj_1", "project_id": "prj_1", "kind": "ROLLBACK", "params": {"restores": None, "ends": [], "removes": ["network n"]}, "target": "production/prj_1"}
 
     def why(state="RETIRING", **changed):
         view = SimpleNamespace(projection=lambda kind, i: SimpleNamespace(state=state) if (kind, i) == ("project", "prj_1") else None)
         return end_refusal(view, {**good, **changed})
     assert why() is None
     for bad in ({"origin": "project:prj_2"}, {"origin": ""}, {"origin": "integration:1"}, {"project_id": "prj_2"}, {"kind": "DEPLOY_FULL"}, {"params": {}},
-                {"params": {"restores": "rel_1"}}, {"target": "production/prj_2"}, {"state": "OPERATIONS"}, {"state": "RETIRED"}):
+                {"params": {"restores": "rel_1", "ends": [], "removes": []}}, {"params": {"restores": None}}, {"params": {"restores": None, "ends": [], "removes": "all"}}, {"target": "production/prj_2"}, {"state": "OPERATIONS"}, {"state": "RETIRED"}):
         assert why(**bad), bad
 
 
@@ -180,11 +229,16 @@ def test_what_the_product_stored_goes_once_with_a_proof_and_never_under_a_hold(t
         target._ok("network", *mark, "--internal", theirs)
         target.apply(STAGING, Revision("k", "rel_1", (digest,), 100))
         target.ask(STAGING, "rel_1", [{"path": "/notes", "method": "POST", "body": {"text": "of a customer"}}])
-        with pytest.raises(ValidationError, match="still serves"):
-            target.dismantle()
-        target.clear(STAGING, "end")
-        target.dismantle()
-        assert target.left() == [] and len(end.data_left(W.PROJECT)) == 1
+        with pytest.raises(ValidationError, match="does not name: k"):
+            target.retire(STAGING, "end", [], target.left(STAGING))
+        target._ok("network", *mark[:2], f"asmh.project={W.PROJECT}", "--internal", f"{theirs}-late")
+        late = [n for n in target.left(STAGING) if n.endswith("-late")]
+        everything = [n for n in target.left(STAGING) if n not in late]
+        target.retire(STAGING, "end", ["k"], [*everything, f"network {theirs}"])
+        assert late and target.left(STAGING) == late                                    # an order takes away what it names, and nothing of another project
+        target.retire(STAGING, "end", ["k"], everything)
+        target.retire(STAGING, "end2", [], late)
+        assert target.left(STAGING) == target.left("PRODUCTION") == [] and len(end.data_left(W.PROJECT)) == 1
         for held in (["class:CUSTOMER_DATA"], ["project"], ["matter:7"]):
             holds[:] = held
             with pytest.raises(PolicyDenied, match="legal hold"):

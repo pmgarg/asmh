@@ -30,6 +30,7 @@ RESTORE, RECOVERY = "OPS-DRILL-RESTORE", "OPS-DRILL-DISASTER-RECOVERY"
 INTAKE = "OPS-DISCLOSURE-INTAKE"              # what the release publishes names the declared contact (C16.7)
 WITHOUT = ("SERVES", "REFUSES")               # what the product does without a dependency: goes on, or says no and recovers
 MAX_STEPS = 20
+NOT_APPLICABLE = "NOT_APPLICABLE"             # the recovery point of a product that was independently shown to keep nothing, and of no other
 NOTHING = "NOTHING"                           # what a drill saw a product store (CR-0133): then only its place can be lost
 WAITING_FOR_PRODUCTION = ("STAGING_VERIFIED", "READY_FOR_PRODUCTION_APPROVAL", "PRODUCTION_APPROVED", "CANARY", "PROMOTING")
 
@@ -132,10 +133,11 @@ def checked_declaration(d: Mapping[str, Any]) -> dict[str, Any]:
 
 class Resilience:
     def __init__(self, records: Records, facts: ReleaseFacts, evidence: EvidenceReader, clock: Any, log: HealthLog, approvals: Any,
-                 ask: Callable[..., str | None], said_yes: Callable[[str, str], str | None]):
+                 ask: Callable[..., str | None], said_yes: Callable[[str, str], str | None],
+                 design: Callable[[Any, str], str | None] = lambda view, project_id: None):
         """`approvals`: the plane's ApprovalService (for the RISK_ACCEPTANCE); None = a used-up budget cannot be accepted."""
         self.r, self.facts, self.evidence, self.clock, self.log = records, facts, evidence, clock, log
-        self.approvals, self.ask, self.said_yes = approvals, ask, said_yes
+        self.approvals, self.ask, self.said_yes, self.design = approvals, ask, said_yes, design
 
     # ------------------------------------------------------------------------------------------------------- the declaration
     @staticmethod
@@ -280,6 +282,10 @@ class Resilience:
                     return f"the last one ({last['id']}) is of a release that stored nothing, and says nothing about the data of this one"
                 if not isinstance(m.get("design"), str):
                     return f"the last one ({last['id']}) names no approved design that says the product stores nothing"
+                if m["design"] != (now_approved := self.design(view, project_id)):
+                    return f"the last one ({last['id']}) rests on the design {m['design']}, and the approved design in force is {now_approved or 'not there'}"
+                if m.get("rpo_s") != NOT_APPLICABLE:
+                    return f"the last one ({last['id']}) does not say that a recovery point is {NOT_APPLICABLE}"
                 limits = {k: v for k, v in limits.items() if k == "rto_s" and obligation == RECOVERY}
             over = [f"{k} {m[k]} is over the declared {v}" for k, v in limits.items() if not _number(m[k], 0, v)]
         except (ValueError, TypeError, KeyError):

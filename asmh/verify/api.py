@@ -28,8 +28,8 @@ from asmh.verify.recovery import (ACTION_TRANSITION, RECOVERY_GUARDS, RULE_FAILU
                                   DiagnosisBook, FailureFacts, RecordedDiagnosis, Route, canonical_labels,
                                   classifier_accuracy, failure_key, repair_allowed, route, rule_labels)
 from asmh.verify import oracles
-from asmh.verify.manifest import (KEEPS_NOTHING, PURE_KINDS, RegisteredManifest, RequirementsView, RuntimeManifestRegistry, interface_state,
-                                  needs_restart_check, obligation_digest, require_active, runtime_manifest_current)
+from asmh.verify.manifest import (KEEPS_NOTHING, NEUTRAL_INTERFACE_KINDS, PURE_KINDS, RegisteredManifest, RequirementsView, RuntimeManifestRegistry,
+                                  cli_commands, interface_state, needs_restart_check, obligation_digest, require_active, runtime_manifest_current)
 from asmh.verify.product_runtime import (BROWSER_IMAGE, ProductSandbox, ServiceSpec, compare_sessions, run_lifecycle, runtime_verdict,
                                          sandbox_isolated)
 from asmh.verify.product_store import ProductEvidenceStore, RuntimeSession, run_runtime_session
@@ -62,7 +62,7 @@ __all__ = ["ObligationDerivation", "VerificationOutcome", "build_obligation_set"
            "VerificationPlan", "VerificationRun", "VerifierService", "check_separation", "freeze", "select_levels",
            "select_regression", "snapshot_problems", "IntegrationVerification", "Reason", "Reconciliation", "integration_current", "integration_status", "j03_undecided", "reconcile",
            "verify_merge_tree", "CONTROLLER",
-           "KEEPS_NOTHING", "PURE_KINDS", "interface_state", "needs_restart_check",
+           "KEEPS_NOTHING", "NEUTRAL_INTERFACE_KINDS", "PURE_KINDS", "cli_commands", "interface_state", "needs_restart_check",
            "oracles", "RegisteredManifest", "RequirementsView", "RuntimeManifestRegistry", "obligation_digest", "require_active",
            "runtime_manifest_current", "BROWSER_IMAGE", "ProductSandbox", "ServiceSpec", "compare_sessions", "run_lifecycle", "runtime_verdict",
            "sandbox_isolated", "ProductEvidenceStore", "RuntimeSession", "run_runtime_session",

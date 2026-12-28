@@ -17,7 +17,7 @@ from typing import Any, Callable, Mapping, Sequence
 from asmh.core.api import NotFound, PolicyDenied, PreconditionFailed, ValidationError, record_digest, thaw
 from asmh.ops.interface import HEALTH_FAILURE, OpsPolicy, ReleaseFacts, Scan
 from asmh.ops.records import (ACTOR, CLASS, TURN, Records, bounded, bounded_repair, derived, grant_in_force, iso, live, operations_task,
-                              repair_lost, repairs_by, when)
+                              repair_lost, repairs_by, told, when)
 from asmh.ops.reported import ROLE, WAIT, ShownByTest
 from asmh.ops.resilience import WAITING_FOR_PRODUCTION, Resilience
 from asmh.schemas import k5
@@ -140,15 +140,16 @@ class Maintenance:
 
     # ------------------------------------------------------------------------------------------------------ what opens an item
     def report(self, project_id: str, *, reporter: str, summary: str, severity: str, components: Sequence[str] = ()) -> str:
-        """A vulnerability reported through the product's disclosure intake: an item with its deadline. The words of the
-        reporter are kept as text and decide nothing; the severity is the one the person who took the report gave it."""
+        """A vulnerability reported through the product's disclosure intake: an item with its deadline. The summary is kept as text and decides
+        nothing; the severity is the one the person who took the report gave it. Who reported it stays with that person: a stranger's name or
+        address is never recorded here, and an agent repairs the item (CR-0135)."""
         self.r.require_phase()
         if severity not in SEVERITY or not bounded(summary) or not bounded(reporter, 200):
             raise ValidationError(f"a report names its reporter, a summary and a severity of {list(SEVERITY)}")
         serving = self.r.read(lambda v: list(self.facts.exposed(v, project_id)))
-        text = {"reporter": bounded(reporter, 200), "summary": bounded(summary, 2000)}
+        text = {"summary": told(summary, 2000)}
         return self._found(project_id, VULNERABILITY, ["report", record_digest(text)], source="disclosure intake", severity=severity,
-                           components=[bounded(c, 200) for c in components] or [project_id], releases=serving, due=None, report=text)
+                           components=[told(c, 200) for c in components] or [project_id], releases=serving, due=None, report=text)
 
     def note_expiry(self, project_id: str, kind: str, name: str, at: str, source: str) -> None:
         """The date at which a certificate or a dependency (a package URL without its version, or with the start of one) ends."""
@@ -343,7 +344,7 @@ class Maintenance:
             raise PolicyDenied("FR-OP-07 cannot be waived: a critical vulnerability is repaired")
         if not bounded(reason) or end is None or not now < end <= now + timedelta(days=self.policy.accepted_risk_days):
             raise ValidationError(f"an accepted risk has a reason and ends within {self.policy.accepted_risk_days} days")
-        text = {"item": item_id, "source": rec["source"], "severity": rec["severity"], "reason": bounded(reason), "until": until}
+        text = {"item": item_id, "source": rec["source"], "severity": rec["severity"], "reason": told(reason), "until": until}
         self._write(project_id, item_id, "risk", lambda v, cur: {**cur, "risk": {"text": text}})
         apr = self.approvals.request(project_id=project_id, kind="RISK_ACCEPTANCE", subject=(ITEM, item_id),
                                      binds={"artifact_digests": [record_digest(text)]}, requested_by=dict(ACTOR), expires_in_s=int((end - now).total_seconds()),
