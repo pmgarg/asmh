@@ -16,7 +16,7 @@ import urllib.request
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 from asmh.core.api import AsmhError, InMemoryStateStore, new_id, record_digest, thaw
 from asmh.evals.reviewers import ReviewerRegister, ReviewerTrust, ssh_register_entry, ssh_sign
@@ -154,11 +154,15 @@ def write(p: Any, t: Any, files: Mapping[str, str], says: str) -> list:
             ("result", None, {"commit": sha, "claims": [f"{c}: built" for c in thaw(t.data["acceptance_criteria_refs"])[:1]]})]
 
 
+# builds by hand and in GitHub's own check too, as the harness tells its agents (asmh/context/task_context.py): there nobody names the folder
+BY_HAND = {"build.sh": TPC.FIRST["build.sh"].replace("${ASMH_BUILD_OUT:?}", "${ASMH_BUILD_OUT:-.}")}
+
+
 def build(p: Any, t: Any) -> list:
     """The whole installable product first, then its port setting and its health answer by two builders beside each other (S5.1.1)."""
     part = next(k for k, v in TPC._parts(p).items() if v == sorted(thaw(t.data["acceptance_criteria_refs"])))
     Agents.building.append((part, t.entity_id, sorted(x.entity_id for x in p.tasks("IMPLEMENTATION") if x.state in ("LEASED", "RUNNING"))))
-    return write(p, t, {**TPC.FIRST, **SECURITY} if part == "first" else TPC.GOOD[part], f"build {part}")
+    return write(p, t, {**TPC.FIRST, **BY_HAND, **SECURITY} if part == "first" else TPC.GOOD[part], f"build {part}")
 
 
 def operations(p: Any, t: Any) -> list:
@@ -230,9 +234,9 @@ ANSWERED = ("operating targets of the product", "serves, is healthy and passes t
 
 
 class PathWorld:
-    def __init__(self, at: Path, *, policy_registry: Any, on_github: bool = True):
+    def __init__(self, at: Path, *, policy_registry: Any, on_github: bool | Callable[[Path], CodeHost] = True):
         self.at, self.pid, self.clock, self.policy_registry = at, new_id("prj"), WallClock(), policy_registry
-        self.host = CodeHost(at) if on_github else None
+        self.host = None if not on_github else CodeHost(at) if on_github is True else on_github(at)
         self.signer = LocalZone(at / "signer", {BUILD_IDENTITY: [self.pid], VERIFIER: [self.pid]})
         self.build_zone: Any = None
         self.register = Path(self.signer.ready["key_register"])
@@ -302,7 +306,7 @@ class PathWorld:
 
     def trusted(self) -> None:
         """The owner's signed statement of who builds the project's releases, from where and how."""
-        intake = W.git(self.p.product_repo, "rev-list", "--max-parents=0", "main")
+        intake = getattr(self.host, "intake", "") or W.git(self.p.product_repo, "rev-list", "--max-parents=0", "main")
         trust = {"format": "asmh-project-trust/1", "project_id": self.pid, "version": 1, "trust_policy_digest": record_digest(W.TRUST),
                  "source_repository": W.SOURCE_URI, "release_branch": "main", "source_baseline": intake,
                  "workflow": {"path": "asmh/release/workflows/product-build-v1.json", "digest": workflow()[1]},
