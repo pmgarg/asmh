@@ -227,6 +227,7 @@ NOT_DECISIONS = {
     **{f"verify.testhost_runtime:TestHostSandbox.{m}": "an observation of a library behind the test host, as the ones below"
        for m in ("_compile_host", "_probe", "_start")},
     "verify.product_runtime:ProductSandbox._build": "an observation of the product; runtime_verdict and derive_product_verdict decide",
+    "verify.product_validation:ReleasedSandbox._build": "an observation too: the build result of the release file is there; the same verdicts decide",
     "verify.product_runtime:ProductSandbox._install": "as above",
     "verify.product_runtime:ProductSandbox._cli": "as above (CR-0017: a declared CLI command; the journey decides)",
     "verify.product_runtime:ProductSandbox._wait_started": "as above",

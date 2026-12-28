@@ -348,3 +348,10 @@ __all__ += ["DEPS_DIR", "HARDENING", "INSTALL_ROOT", "InstalledDependencies", "P
 from asmh.verify import scientific  # noqa: E402
 
 __all__ += ["scientific"]
+# phase 4 (asmh.sched.release_gates): the evidence of a release, and its product sessions on the release file
+from asmh.verify.oracles import judged_verdict  # noqa: E402
+from asmh.verify.product_validation import ReleaseUnderTest, product_guards  # noqa: E402
+from asmh.verify.service import semantic_check  # noqa: E402
+from asmh.verify.system import release_run  # noqa: E402
+
+__all__ += ["ReleaseUnderTest", "judged_verdict", "product_guards", "release_run", "semantic_check"]

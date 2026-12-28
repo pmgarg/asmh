@@ -1,6 +1,7 @@
 """Public interface of C15, the release path (LLD-C15). An operation that is not built yet refuses with `Unavailable` and names its story."""
 from asmh.release.build import BUILD_IDENTITY, BuildService
 from asmh.release.build_service import BuildZone
+from asmh.release.bundle import opened
 from asmh.release.data_checks import data_gate_refusal, derived_datasets
 from asmh.release.deploy_verifier import (DATA_CHECKS, LEVEL5_CHECKS, DeploymentVerifier, VerifyDecision, level5_records, manifest_refusal,
                                           signed_checks)
@@ -20,5 +21,5 @@ __all__ = ["BUILD_IDENTITY", "BuildRecords", "BuildResult", "BuildService", "Bui
            "DATA_CHECKS", "DeployFailed", "DeployTarget", "DeploymentVerifier", "HEALTH", "HealthReading", "HealthRule", "HealthWatch", "LEVEL5_CHECKS",
            "MANIFEST", "PRODUCTION", "ReleaseFacts", "ReleasePipeline", "Revision", "STAGING", "StagingChecks", "StagingController", "VerifyDecision",
            "confirmed_intent", "data_gate_refusal", "deployed_to_staging", "derived_datasets", "intent_params", "level5_records", "level5_suites",
-           "licence_refusal", "manifest_digest", "manifest_of", "manifest_record", "manifest_refusal", "project_trust", "release_adapters",
+           "licence_refusal", "manifest_digest", "manifest_of", "manifest_record", "manifest_refusal", "opened", "project_trust", "release_adapters",
            "release_guards", "release_params_digest", "signed_body", "signed_checks", "staging_environment", "tree_digest", "verbatim_refusal"]

@@ -152,6 +152,15 @@ class HumanJudgedReview:
                 "reason": f"awaiting a human review of the source (approval {apr}, record {rid}); phase 1 has no "
                           "qualified judge"}
 
+    def verdict_of(self, view: Any, project_id: str, check: Mapping, commit: str, tree: str) -> dict | None:
+        """The decided human verdict about this check on exactly this commit and tree; None: nobody decided it. Reads only."""
+        cl = checklist_digest(check["oracle"])
+        for p in view.projections(f"record:{RECORD}"):
+            if (p.data.get("project_id"), p.data.get("check"), p.data.get("commit"), p.data.get("tree"), p.data.get("checklist_digest")) == (
+                    project_id, str(check["id"]), commit, tree, cl) and (got := self._decided(p.entity_id, p, project_id)) is not None:
+                return got
+        return None
+
     # ------------------------------------------------------------------ the human's decision
     def decide(self, project_id: str, record_id: str, principal: Mapping, items: Mapping[str, str], *,
                notes: str = "", signed: Mapping[str, Any] | None = None) -> dict:

@@ -121,7 +121,10 @@ class ReleaseTree:
         tree, tasks = rows[-1]["tree"], self._tasks(view, rows)
         if ctl.host.tree_of(rows[-1]["commit"]) != tree:
             return [f"commit {rows[-1]['commit']} does not hold the verified tree {tree}"]
-        problems, _failed = ctl._dependency_problems(ctl.checks, tasks[-1], tree)
+        if ctl.checks.dependencies is not None:
+            problems = [str(p) for p in ctl._dependency_problems(ctl.checks, tasks[-1], tree)[0]]
+        else:                                     # as at the merge: a tree that declares none needs no controller
+            problems = [f"{p} declares dependencies but no dependency controller is composed" for p in ctl._declarations(tree)]
         return [f"dependencies: {p}" for p in problems] + self._constraints(project_id, tasks, tree)
 
     @staticmethod

@@ -258,6 +258,9 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
     "asmh/ops/records.py::grant_in_force": (
         "AUTHORITY", "phase 6 (C16): the owner's yes counts only as a GRANTED approval of the same project and kind whose binds_digest "
         "equals the digest the caller recorded for exactly this question"),
+    "asmh/release/deploy_verifier.py::_approval": (
+        "AUTHORITY", "phase 4 (C15): a release or staging approval counts only as GRANTED by a person, not over, with the exact manifest, files, "
+        "requirements and evidence of this release bound"),
     "asmh/req/recovery_consultation.py::unanswered": (
         "AUTHORITY", "checkpoint 30 CR-0042 (owner decision 7): T16's replan of a REQUIREMENT_MISUNDERSTANDING waits "
         "for the owner's GRANT of the task's recovery-consultation ASK; GRANTED counts only for an ASK of that task "

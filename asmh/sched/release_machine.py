@@ -43,6 +43,7 @@ class ReleaseMachine:
         self.cp, self.tree = cp, ReleaseTree(cp)
         self.path: Mapping[str, Callable[[GuardContext], Any]] = {}
         self.verifier: Any = None
+        self.level5: Callable[[Any, str], list[str]] | None = None      # the staging evidence of a release, set by its path
 
     # --------------------------------------------------------------------------------------------------- guards
     def guards(self) -> dict[str, Callable[[GuardContext], Any]]:
@@ -83,13 +84,17 @@ class ReleaseMachine:
         granted, why = self._approved(ctx, rel, "STAGING_DEPLOY")
         if granted:
             return True, ""
-        engine, part = self.cp.policy_engine, self.cp._project_decision_part(ctx.view, str(rel.data.get("project_id")))
+        allowed, said = self.policy_allows_staging(ctx.view, rel)
+        return (True, "") if allowed else (False, f"{said}; {why}")
+
+    def policy_allows_staging(self, view: Any, rel: Any) -> tuple[bool, str]:
+        engine, part = self.cp.policy_engine, self.cp._project_decision_part(view, str(rel.data.get("project_id")))
         if engine is None or part is None:
-            return False, why
-        params = self.params(ctx.view, rel, "DEPLOY_STAGING")
+            return False, "no policy engine or no decision facts of the project"
+        params = self.params(view, rel, "DEPLOY_STAGING")
         d = engine.recheck({"subject": self.subject(), **part, "data_classes": [], "history": {"prior_denials_same_params": 0},
                             "action": {"type": "deploy", "target": target_of(STAGING, rel.data.get("project_id")), "params": params, "params_digest": record_digest(params)}})
-        return (True, "") if d["decision"] == "ALLOW" else (False, f"policy {d['decision']} {d['reasons']}; {why}")
+        return d["decision"] == "ALLOW", f"policy {d['decision']} {d['reasons']}"
 
     @staticmethod
     def subject() -> dict[str, str]:
@@ -285,7 +290,8 @@ class ReleaseMachine:
         gates = thaw(rec.data).get("gates", {}) if rec is not None else {}
         early = rel.state in BEFORE_STAGING
         evidence = sorted({e for g, row in gates.items() if svc is not None and g in svc.catalogue.gates and
-                           (not early or svc.catalogue.gates[g]["stage"] == "PRE_STAGING") for e in row.get("evidence_ids", ())})
+                           (not early or svc.catalogue.gates[g]["stage"] == "PRE_STAGING") for e in row.get("evidence_ids", ())}
+                          | set(self.level5(view, release_id) if self.level5 is not None and not early and rel.state != "STAGING_VERIFYING" else ()))
         return {"artifact_digests": sorted({a["digest"] for a in man["artifacts"]} | {manifest_digest(view, release_id)}),
                 "requirement_versions": [dict(r) for r in man["requirement_versions"]], "evidence_ids": evidence}
 

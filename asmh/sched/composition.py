@@ -75,6 +75,7 @@ from asmh.sched.late_phases import LatePhases, subject_binds as late_binds
 from asmh.sched.parallel.api import ParallelWriters
 from asmh.sched.phase2_research import compose_research
 from asmh.sched.tree_imports import checked_imports
+from asmh.sched.release_path import DEPLOYS, Deployer
 from asmh.sched.release_machine import FROM_RELEASE, STAGE_OF, ReleaseMachine, ServingFacts
 from asmh.sched.research_decisions import requirement_tags
 
@@ -900,6 +901,7 @@ class ControlPlane:
     # verification plane registers its own)
     owner_operations: Any = None
     products: dict[str, Any] = field(default_factory=dict)       # project -> its verification plane's ProductValidation
+    release_paths: dict[str, Any] = field(default_factory=dict)  # phase 4: project -> asmh.sched.release_path.ReleasePath
     evidence_producers: dict[str, Any] = field(default_factory=dict)
     # checkpoint 24 (S1.17.3, FR-POL-12; S1.17.5): the AI governance profile (B's asmh.security.api validate_profile:
     # every element with a named human owner). With it, every model gateway this plane builds (model_gateway_for)
@@ -4504,6 +4506,8 @@ class ControlPlane:
             self.phase2_research.register_jobs(jobs, project_id, HEARTBEAT)
         if self.late is not None and not operations:
             self.late.register_jobs(jobs, project_id, HEARTBEAT)
+        if self.engine.enabled_phase >= 4 and not operations:
+            jobs.register("release_path", HEARTBEAT, lambda: len(self.release_paths[project_id].work()) if project_id in self.release_paths else 0)
         jobs.register("projection_consistency", 7 * 86400.0, self._projection_consistency)
         if not operations:
             phase2_product.register_jobs(self, project_id, jobs)     # S2.8.3: defect tickets (nothing before phase 2)
@@ -4515,6 +4519,10 @@ class ControlPlane:
         control-plane clock, which measures the settle windows of external-operations.yaml. Composed once."""
         if self._reconciler is not None:
             raise Conflict("external operations are already composed on this control plane")
+        if self.engine.enabled_phase >= 4:                         # a deploy goes to the target of its project's release path, composed or not
+            if own := sorted(set(DEPLOYS) & set(adapters)):
+                raise ValidationError(f"{own} are the release path's: compose it (asmh.sched.release_path.compose)")
+            adapters = {**adapters, **{k: Deployer(k, self.release_paths) for k in DEPLOYS}}
         self.dispatcher.register("intent.execute", SideEffectExecutor.owner,
                                  SideEffectExecutor(self.engine, adapters, clock=self.clock.ts).handle)
         self._reconciler = Reconciler(self.engine, adapters, clock=self.clock.ts)

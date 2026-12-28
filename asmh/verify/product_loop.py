@@ -163,6 +163,7 @@ class ProductValidation:
         self.image, self.browser_image, self.judge, self.store_of = image, browser_image, judge, store_of
         if store_of is None:             # S2.8.4: from phase 2 a session's evidence bundle outlives the call that made it
             self.store_of = product_evidence_stores(clock, human_roles=human_roles) if phase2 is not None else lambda _pid: None
+        self.deployed: Callable[[str], bool] | None = None    # phase 4: asmh.release.api.deployed_to_staging; None: no STAGING validation
         self.workdir, self.runner = workdir, runner      # runner: ProductValidationService's sandbox seam (default: Docker)
 
     def _view(self, fn):
@@ -246,7 +247,8 @@ class ProductValidation:
                                         dict(self.services_of(project_id) or {}), human_roles=self.human_roles,
                                         image=self.image, browser_image=self._browser(project_id), judge=self.judge,
                                         runner=self.runner, engine=self.engine, dependencies=self.dependencies,
-                                        phase2=self.phase2, runs_on=self.runs_on, remote=self.remote, repo=repo)
+                                        phase2=self.phase2, runs_on=self.runs_on, remote=self.remote, repo=repo,
+                                        deployed=self.deployed)
 
     def register_preattested(self, project_id: str, template: Mapping, preattested: Mapping, *, registrar: Mapping,
                              approved_digests: Iterable[str], protocol_digest: str,
