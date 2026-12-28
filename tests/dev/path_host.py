@@ -19,7 +19,7 @@ from tests.dev.fake_github import BOT, REPO, FakeGitHub
 
 OWNERS_FILE = {".github/CODEOWNERS": "* @olivia\n"}
 TITLE, BODY = IF.TRIAL_REQUEST["text"].split(". ", 1)
-ISSUE = 7
+ISSUE, ISSUE_TEXT = 7, f"{TITLE}.\n\n{BODY}"          # what the tracker makes of its title and its text
 
 
 class CodeHost:
@@ -108,4 +108,4 @@ class CodeHost:
         self.gh.close()
 
 
-__all__ = ["CodeHost", "ISSUE", "OWNERS_FILE"]
+__all__ = ["CodeHost", "ISSUE", "ISSUE_TEXT", "OWNERS_FILE"]

@@ -33,7 +33,7 @@ from asmh.security.api import INTEGRATION_CONTROLLER, CallClient, LiveKeyRegiste
 from asmh.security.signer_deploy import LocalZone
 from asmh.thread.api import ArtifactStore, EvidenceProducer, EvidenceStore
 from tests.dev import release_world as W
-from tests.dev.path_host import CodeHost
+from tests.dev.path_host import ISSUE_TEXT, CodeHost
 from tests.dev import test_integration_flow as IF
 from tests.dev import test_p5_parallel_composed as TPC
 from tests.dev.release_run import DEPENDENCIES
@@ -258,7 +258,7 @@ class PathWorld:
                 "extra_workers": self._workers, **more}
         swapped = {"ScriptedAgents": Agents, "trial_manifest": lambda criteria, plain=IF.trial_manifest: bound(plain(criteria))}
         if self.host is not None:
-            swapped |= {"_new_trial_project": self.host.new_project, "_product_repo": lambda root, plain=IF._product_repo: self.host.owned(plain(root)),
+            swapped |= {"TRIAL_REQUEST": {"text": ISSUE_TEXT}, "_new_trial_project": self.host.new_project, "_product_repo": lambda root, plain=IF._product_repo: self.host.owned(plain(root)),
                         "project_request": lambda pid, plain=IF.project_request: self.host.requests.get(pid) or plain(pid)}
         plain = {name: getattr(IF, name) for name in swapped}
         for name, value in swapped.items():
