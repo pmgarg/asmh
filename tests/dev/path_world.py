@@ -107,7 +107,22 @@ def decide(p: Any, checks: list[dict]) -> str:
     return out.entity_id
 
 
-SCRIPT = {**IF.TRIAL_SCRIPT, "DISCOVERY": discovery, "ELICITATION": elicitation, "DESIGN": design}
+CONTACT = "security@example.test"
+
+
+def build(p: Any, t: Any) -> list:
+    """The builder of the phase 2 trial, which also publishes where a vulnerability is reported."""
+    out = IF._build(p, t)
+    ws = p.repos[t.data["current_run_id"]]
+    (ws / "SECURITY.md").write_text(f"# Security\n\nReport a vulnerability to {CONTACT}. You get an answer within three working days.\n")
+    W.git(ws, "add", "-A")
+    W.git(ws, "-c", "user.name=b", "-c", "user.email=b@x", "commit", "-q", "-m", "where to report a vulnerability")
+    W.git(ws, "push", "-q", "origin", "HEAD")
+    sha = W.git(ws, "rev-parse", "HEAD")
+    return [(kind, how, {**body, "commit": sha} if "commit" in body else body) for kind, how, body in out]
+
+
+SCRIPT = {**IF.TRIAL_SCRIPT, "DISCOVERY": discovery, "ELICITATION": elicitation, "DESIGN": design, "IMPLEMENTATION": build}
 
 
 class PathWorld:
@@ -188,7 +203,7 @@ class PathWorld:
         return self.p.cp.operations.declare(self.pid, {
             "services": [{"name": "calculator", "objective": 0.99, "window_days": 28}], "dependencies": [],
             "drills": {"interval_days": 90, "rto_s": 120, "rpo_s": 60},
-            "disclosure": {"contact": "security@example.test", "policy": "An answer within three working days."},
+            "disclosure": {"contact": CONTACT, "policy": "An answer within three working days."},
             "runbook": {"calculator": {"seen_by": "the health question fails", "steps": ["look at the incident", "roll the release back"]}}})
 
     def answers_for(self, items: dict[str, str]) -> None:
