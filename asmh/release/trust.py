@@ -59,14 +59,18 @@ def project_trust(view: Any, project_id: str, *, owner: Any, policy: Mapping[str
     p = view.projection(f"record:{RECORD}", project_id)
     if p is None:
         raise PolicyDenied(f"OWNER: {project_id} has no signed trust record: it cannot deploy")
-    data = thaw(p.data)
+    return verified_trust(thaw(p.data), project_id, p.version, owner=owner, policy=policy)
+
+
+def verified_trust(data: Mapping[str, Any], project_id: str, version: int, *, owner: Any, policy: Mapping[str, Any]) -> dict[str, Any]:
+    """The trust record in `data` ({"record", "signed_by", "signature"}), or `PolicyDenied`: for a process that is handed the record."""
     record, by = data.get("record"), data.get("signed_by") or {}
     why = problem(record)
     if why:
         raise PolicyDenied(f"the trust record of {project_id}: {why}")
     owner.verify(by.get("identity"), OWNER, by.get("key_id"), signed_body(record), data.get("signature"), "the project's trust record")
-    if (record["project_id"], record["version"]) != (project_id, p.version):
-        raise PolicyDenied(f"the trust record is for {record['project_id']} in version {record['version']}, not {project_id} in version {p.version}")
+    if (record["project_id"], record["version"]) != (project_id, version):
+        raise PolicyDenied(f"the trust record is for {record['project_id']} in version {record['version']}, not {project_id} in version {version}")
     if record["trust_policy_digest"] != record_digest(dict(policy)):
         raise PolicyDenied("the owner's trust record approves another trust policy than the one in force")
     return record

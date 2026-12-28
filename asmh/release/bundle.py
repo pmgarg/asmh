@@ -8,6 +8,7 @@ admitted dependencies and the runtime manifest itself. All of them are in the fi
     artifact/<name>         what the build command wrote
     src/                    the files of the commit
     deps/<n>/               the packages of the n-th admission the commit lists
+    NOTICE                  the licences of those packages and their texts (asmh.release.licensing)
 
 The same input gives the same bytes: names are sorted, and owners and times are left out."""
 from __future__ import annotations
@@ -23,7 +24,7 @@ from typing import Any, BinaryIO, Mapping
 from asmh.core.api import ValidationError, bounded, bytes_digest, canonical_json, record_digest
 
 FORMAT = "asmh-release/1"
-ABOUT, RUNTIME, ARTIFACT, SOURCE, DEPENDENCIES = "release.json", "runtime-manifest.json", "artifact", "src", "deps"
+ABOUT, RUNTIME, ARTIFACT, SOURCE, DEPENDENCIES, NOTICE = "release.json", "runtime-manifest.json", "artifact", "src", "deps", "NOTICE"
 MAX_FILE = 256 << 20                           # of a release file: it is handed over in one call
 MAX_UNPACKED, MAX_MEMBERS = 1 << 30, 100_000
 

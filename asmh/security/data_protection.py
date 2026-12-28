@@ -117,7 +117,7 @@ _EVIDENCE_AUDIT += ("reopen_limits",)
 _EVIDENCE_AUDIT += ("deployment", "release_manifest", "release_vulnerability_report", "release_health", "release_rollback_request",
                     "incident", "incident_evidence", "production_health", "error_budget_risk", "maintenance_item", "vulnerability_scan",
                     "vulnerability_notice", "expiry_date", "project_retirement")
-_SPEC += ("operations_declaration",)
+_SPEC += ("operations_declaration", "product_dataset")
 _PROJECT_MEMORY += ("engineer_feedback",)
 RECORD_CLASSES: Mapping[str, str] = {
     **{n: "SPEC" for n in _SPEC}, **{n: "PROMPT_TRACE" for n in _PROMPT_TRACE},

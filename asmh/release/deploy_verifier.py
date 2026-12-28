@@ -44,7 +44,8 @@ DIGEST = re.compile(r"sha256:[0-9a-f]{64}\Z")
 ARTIFACT_KEYS = frozenset({"name", "digest", "signature_ref", "provenance_ref", "sbom_ref", "vuln_ref"})
 LEVEL5_SUITE = "asmh-staging/"                 # + the name of the check: the suite id of its level 5 record
 LEVEL5_CHECKS = ("smoke", "recovery", "rollback_rehearsal")
-DATA_CHECKS = ("migration", "backup_restore", "reconciliation")            # FR-RL-07: a release that changes stored data needs all three
+# a release that changes stored data needs all of them: FR-RL-07 the first three, FR-OP-08 the last (personal data and its deletion tests)
+DATA_CHECKS = ("migration", "backup_restore", "reconciliation", "privacy")
 
 
 @dataclass(frozen=True)
@@ -269,7 +270,7 @@ class DeploymentVerifier:
         step("gate.state", states)
         store, current = self.evidence(m["project_id"]), self.current(view, release_id)
         source = {tree_digest(m["source_tree"]), m["source_digest"]}
-        used = {i: g for g in needed if got[g].state == "PASS" for i in got[g].evidence_ids}
+        used = {i: g for g in needed if got[g].state == "PASS" for i in _deciding(store, current, got[g].evidence_ids)}
         held: dict[str, Mapping[str, Any]] = {}
         about = {i: frozenset(digests) if g in FILE_GATES else frozenset(source | set(digests)) for i, g in used.items()}
         self._evidence(store, current, held, about, m, digests, step)
@@ -340,6 +341,20 @@ def level5_records(store: Any, current: Any, m: Mapping[str, Any]) -> tuple[str 
             return f"the level 5 record {last['id']} of {check}: {'; '.join(problems)}", held
         held[last["id"]] = last
     return None, held
+
+
+def _deciding(store: Any, current: Any, ids: Iterable[str]) -> list[str]:
+    """The evidence a gate rests on, without what its evaluator left out: a record that decided nothing (UNVERIFIABLE, stale, revoked) and was
+    followed by a current one of the same suite about the same item (asmh.gates.evaluator, VER-03)."""
+    records, revoked = [store.get(i) for i in ids], store.revoked_ids()
+
+    def decided(r: Mapping[str, Any]) -> bool:
+        return r["id"] not in revoked and r["result"]["outcome"] in ("PASS", "FAIL") and not stale_reasons(r, current)
+
+    def about(r: Mapping[str, Any]) -> tuple[Any, ...]:
+        return r["test_suite"]["suite_id"], r["subject"].get("gate_item")
+    return [r["id"] for r in records if decided(r) or not any(
+        about(n) == about(r) and n["created_at"] > r["created_at"] and n["id"] not in revoked and not stale_reasons(n, current) for n in records)]
 
 
 def _first(ids: Iterable[str], why: Callable[[str], str | None]) -> str | None:

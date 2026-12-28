@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from asmh.core.api import Conflict, PolicyDenied, Unavailable, ValidationError, bounded, bytes_digest, canonical_json, record_digest, workdirs
-from asmh.release import bundle, scanners
+from asmh.release import bundle, licensing, scanners
 from asmh.release.statements import BUILD_IDENTITY, INVOCATION, PROVENANCE, SBOM, VULNERABILITIES, statement
 from asmh.security.api import CallServer, RemoteSigner, SignerCa, place_wheels
 from asmh.security.api import IN_TOTO_PAYLOAD_TYPE
@@ -133,6 +133,7 @@ class Builder:
                  "artifact": {"name": artifact.name, "digest": "sha256:" + bounded.sha256(artifact).hexdigest()},
                  "dependencies": [{"name": n, "version": v, "sha256": h} for n, v, h in packages]}
         bundle.described(tree, about, runtime)
+        (tree / bundle.NOTICE).write_bytes(licensing.notice(tree / bundle.DEPENDENCIES))
         file = work / "release.tar"
         digest = bundle.pack(tree, file)
         name = f"{project_id}-{commit[:12]}.tar"
