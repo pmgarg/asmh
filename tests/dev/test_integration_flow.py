@@ -3827,8 +3827,8 @@ def dev_qa_register(pv, pid) -> list[str]:
     from asmh.verify.api import cli_only_criteria
     from asmh.verify.manifest import cli_observations
     cli = set(cli_only_criteria(list(req.approved_interfaces)))
-    if not cli <= set(req.known_criteria):
-        return []           # a requirement changed and the new design is still to come: the one in force names the superseded criteria
+    if not cli <= req.known_criteria:            # after a changed requirement, until its design is there: the old design names the old criteria
+        return []
     ready = pv.manifest_ready(pid)[0]
     m = pv.registry(pid).active(req.digest).manifest if ready else {}
     if ready and all(c in _cli_journey_criteria(m) or any(cli_observations(m, c, checks=req.cli_checks, interfaces=req.approved_interfaces)) for c in cli):
@@ -4756,6 +4756,8 @@ def test_a_run_lost_after_its_discovery_report_does_not_keep_the_trial_from_endi
         assert p.state("task", died[0]) == "CANCELLED"
         granted = [x for x in p.listing("approval") if x.data.get("kind") == "DISCOVERY" and x.state == "GRANTED"]
         assert len(granted) == 1, "the owner was asked again for the same report"
+        ended = p.proj("task", died[0]).data                                 # what tests/dev/e05_sdlc.py unfinished_tasks accepts, and why
+        assert ended["cancel_reason"] == "its discovery report is approved" and p.state("execution_run", ended["current_run_id"]) == "EXPIRED"
     finally:
         ev2.close()
         s2.close()
