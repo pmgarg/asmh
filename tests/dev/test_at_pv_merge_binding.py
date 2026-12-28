@@ -158,3 +158,31 @@ def test_s1_17_5_every_reconciled_merge_baselines_the_whole_configuration_togeth
             p.cp.configuration_baseline(p.prj, "e" * 40, {**mr.binding, "policy_version": None})
     finally:
         ev.close()
+
+
+def test_a_trial_goes_on_when_one_decision_came_too_late(tmp_path, producer, verifier, base_registry, monkeypatch):  # noqa: F811
+    """NFR-PF-01: a decision whose commit ends after its deadline is not answered. The scripted agent submits its design again, as a real one
+    does (CI 52202785730: on a slow computer the design was refused so, nobody sent it again, and the trial waited for the owner)."""
+    from asmh.core.api import Unavailable
+    from asmh.policy.engine import PolicyEngine
+    real, late = PolicyEngine._decide, []
+
+    def decide(self, inp, *a, **k):
+        out = real(self, inp, *a, **k)
+        if not late and p_state() == "DESIGN":
+            late.append(1)
+            raise Unavailable("the decision's log commit finished after its deadline")
+        return out
+    store = SqliteStateStore(tmp_path / "plane.db")
+
+    def p_state():
+        with store.read() as u:
+            return next((x.state for x in u.projections.list("project")), None)
+    monkeypatch.setattr(PolicyEngine, "_decide", decide)
+    (tmp_path / "ev").mkdir()
+    ev = IF.Evidence(producer, verifier, tmp_path / "ev")
+    try:
+        p, _rec, _op, agents = IF.trial(store, evidence=ev, rounds=9, work=tmp_path / "w", merges=True, policy_registry=base_registry)
+    finally:
+        ev.close()
+    assert late and {s for k, _, s, _ in agents.acks if k == "DESIGN"} == {"ACCEPTED"}
