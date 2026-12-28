@@ -241,6 +241,11 @@ def _says(p: subprocess.Popen) -> dict:
     return json.loads(out.splitlines()[-1])
 
 
+def of(reservation: str) -> str:
+    """The project of a reservation and the owner's protocol for it, as TRIAL takes them."""
+    return f"PRJ, SCOPE = {project_of(reservation)!r}, json.loads({json.dumps(under_protocol(reservation))!r})\n"
+
+
 # a whole trial of the runner's user: two protected tests admitted, a candidate handed over, verified and its evidence published
 TRIAL = """
 import tempfile
@@ -399,7 +404,7 @@ def test_a_candidate_in_the_controllers_container_reaches_nothing_of_the_service
     files = [f"{top}/{p}" for p in ("zones.json", "custody", "custody/broker/key", "custody/signer", "data/controller", "custody/controller/seal.key",
                                     "data/controller/kms/kms.sqlite", "run-c/s", "run-s/s", "run-b/s", "run-user/docker.sock")]
     files += ["/run/docker.sock", "/var/run/docker.sock", str(ROOT / "asmh/verify/controller_service.py")]
-    got = _says(host.runner(f"PRJ = {new_id('prj')!r}\n" + TRIAL + f"""
+    got = _says(host.runner(of("reservation:zone-tests-3") + TRIAL + f"""
 calls = [z.session.answer["address"], c.session.answer["address"]]
 gateway = [["172.17.0.1", a[1]] for a in calls] + [["10.0.2.2", a[1]] for a in calls]
 def outcome(places):
@@ -410,8 +415,7 @@ print(json.dumps({{"services": outcome({files!r} + calls + gateway), "its own fo
 
 
 def test_what_another_program_had_verified_shows_in_the_next_trials_count(host):
-    prj = new_id("prj")
-    code = f"PRJ = {prj!r}\n" + TRIAL + "publish(verify())\nprint(json.dumps(c.report()))"
+    code = of("reservation:zone-tests-4") + TRIAL + "publish(verify())\nprint(json.dumps(c.report()))"
     first, second = _says(host.runner(code)), _says(host.runner(code))
     assert first["service_uid"] == CONTROLLER and [r["signatures"]["in_own_sessions"] for r in (first, second)] == [2, 2]
     assert [r["signatures"][k] for r in (first, second) for k in ("not_by_this_trial", "not_by_this_service")] == [0, 0, 2, 0], (first, second)
@@ -419,8 +423,8 @@ def test_what_another_program_had_verified_shows_in_the_next_trials_count(host):
 
 def test_the_daily_job_of_the_runners_user_sees_what_is_kept_and_ends_nothing_early(host):
     """tools/data_protection_job.py's way to the service (NFR-PR-02): a session without a project."""
-    prj = new_id("prj")
-    _says(host.runner(f"PRJ = {prj!r}\n" + TRIAL + "publish(verify())\nprint(json.dumps(1))"))
+    prj = project_of("reservation:zone-tests-5")
+    _says(host.runner(of("reservation:zone-tests-5") + TRIAL + "publish(verify())\nprint(json.dumps(1))"))
     got = _says(host.runner(f"PRJ = {prj!r}\n" + """
 from asmh.core.api import AsmhError
 from asmh.security.api import CallClient
