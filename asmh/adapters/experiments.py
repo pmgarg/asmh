@@ -176,6 +176,16 @@ class ExperimentWorkspaces:
             _ok(_git("init", "-q", "--bare", str(repo)), "repository of the paper candidates")
         return repo
 
+    def folders_of(self, project_id: str) -> list[Path]:
+        """What this class keeps of a project on the disk, outside the sealed stores: its candidates, and the workspace and the inputs (a copy
+        of the product, its datasets) of each of its tasks. A retirement deletes them (FR-OP-05)."""
+        if not isinstance(project_id, str) or not TASK_ID.fullmatch(project_id):
+            raise PolicyDenied(f"not a project id: {project_id!r}")
+        with self.engine.store.read() as u:
+            tasks = sorted(t.entity_id for t in u.projections.list("task") if t.data.get("project_id") == project_id)
+        at = [self.root / CANDIDATES / project_id, *(self.root / part / t for t in tasks for part in (SCRATCH, INPUTS))]
+        return [p for p in at if p.is_symlink() or p.exists()]
+
     def take(self, task_id: str, commit: Any) -> str | None:
         """Fetch the commit an ended run named from its scratch workspace into `candidates`. None: it is there now; else why not. Only objects
         cross, as in `_clone`."""

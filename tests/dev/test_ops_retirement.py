@@ -17,7 +17,7 @@ from types import SimpleNamespace
 import pytest
 
 from asmh.core.api import PreconditionFailed, Unavailable, new_id, thaw
-from asmh.ops.disposal import PlaneDisposal, RetirementRound
+from asmh.ops.disposal import PlaneDisposal, PlaneRetirement, RetirementRound, WorkFolders
 from asmh.ops.retirement import DELETED_CLASSES, RETIREMENT
 from asmh.sched.composition import project_binds
 from asmh.sched.predicates import ControlPredicates
@@ -623,3 +623,88 @@ def test_a_plane_that_could_not_prove_the_end_composes_no_retirement(tmp_path, c
     with pytest.raises(PreconditionFailed, match=why):
         _composed(cp, tmp_path, verify)
     assert cp.late.retirement is None
+
+
+# ------------------------------------------------------------------------------------------- what lies on the disk outside the sealed stores
+@pytest.fixture
+def with_folders(plane_drill, tmp_path):
+    """The drill's project with the real experiment workspaces: a repository of candidates, and the folders of one of its tasks and of another project."""
+    from asmh.adapters.experiments import CANDIDATES, INPUTS, SCRATCH, ExperimentWorkspaces
+    w = plane_drill
+    x = ExperimentWorkspaces(w.eng, SimpleNamespace(rt=SimpleNamespace()), root=tmp_path / "experiments")
+    w.other = new_id("prj")
+    (task,) = [t.entity_id for t in w.all("task") if t.entity_id != w.task]
+    for project in (w.prj, w.other):
+        (x.candidates(project) / "product").write_text("SYNTHETIC-CANDIDATE")
+    for part in (SCRATCH, INPUTS):
+        (x.root / part / task).mkdir(parents=True)
+        (x.root / part / task / "code.py").write_text("SYNTHETIC")
+        (x.root / part / "tsk_of_another").mkdir()
+    w.mine = [x.root / CANDIDATES / w.prj, x.root / SCRATCH / task, x.root / INPUTS / task]
+    w.theirs = [x.root / CANDIDATES / w.other, x.root / SCRATCH / "tsk_of_another", x.root / INPUTS / "tsk_of_another"]
+    assert set(x.folders_of(w.prj)) == set(w.mine)
+
+    class End(Target):
+        def data_left(self, _project):
+            return []
+
+        def delete_data(self, _project):
+            pass
+    dp, real = w.plane.dp, w.t
+    w.folders = WorkFolders("SOURCE_CODE", "experiment-workspaces", x.folders_of, tmp_path / "end", dp)
+    w.t = PlaneRetirement(End(), dp, dp.expiry, real.active, real.verify, (w.folders,))
+    return w
+
+
+def _of_folders(w):
+    return [p["proof"] for p in w.plane.dp.store.proofs() if "experiment-workspaces" in str(p["proof"])]
+
+
+def test_the_folders_of_the_projects_experiments_go_with_a_proof_and_nobody_elses(with_folders):
+    """AT-FR-OP-05: products of paper contracts and workspaces of runs lie on the disk as they are, so no destroyed key ends them."""
+    from tests.dev.test_cp23_fix_data import hold
+    w = with_folders
+    hold(w.plane, "place", w.prj, "class:SOURCE_CODE")
+    assert "SOURCE_CODE is under legal hold" in w.round().waits[0] and all(p.exists() for p in w.mine)  # AT-FR-OP-05: NEGATIVE held-folders-stay
+    with pytest.raises(Exception, match="under legal hold"):
+        w.folders.delete(w.prj)
+    hold(w.plane, "release", w.prj, "class:SOURCE_CODE")
+    r = w.round()
+    assert r.complete and not any(p.exists() for p in w.mine) and all(p.exists() for p in w.theirs), r  # AT-FR-OP-05: POSITIVE folders-deleted-with-a-proof
+    (proof,) = _of_folders(w)
+    assert w.folders.left(w.prj) == [] and proof["reason"] == "the project is retired"
+    assert proof["proof_id"] in {p["proof_id"] for p in w.t.proofs(w.prj, "SOURCE_CODE")}
+
+
+def test_a_deletion_of_folders_that_broke_off_still_gets_its_one_proof(with_folders, monkeypatch):
+    """AT-FR-OP-05: the folders are gone and nothing is signed yet: that is owed, not forgotten."""
+    w = with_folders
+    monkeypatch.setattr(w.plane.dp.store, "place_proof", lambda *a: (_ for _ in ()).throw(Unavailable("no signer")))
+    r = w.round()
+    assert not r.complete and "no signer" in r.waits[0] and not any(p.exists() for p in w.mine)
+    (owed,) = w.folders.left(w.prj)
+    assert "without its proof" in owed
+    monkeypatch.undo()
+    use_phase1_data_profile_for_later_phases(monkeypatch)
+    assert w.round().complete and len(_of_folders(w)) == 1 and w.folders.left(w.prj) == []
+
+
+def test_a_link_in_place_of_a_folder_is_taken_away_and_not_followed(with_folders, tmp_path):
+    import shutil
+    w = with_folders
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "kept").write_text("x")
+    shutil.rmtree(w.mine[1])
+    w.mine[1].symlink_to(outside)
+    assert w.round().complete and not w.mine[1].is_symlink() and (outside / "kept").exists()
+
+
+def test_no_job_of_an_ended_project_writes_its_folders_again():
+    from asmh.sched.late_phases import LatePhases
+    w = Retiring(by="P16", start=False)
+    late = SimpleNamespace(cp=SimpleNamespace(store=w.store))
+    assert not LatePhases.ending(late, w.prj)
+    for state in ("RETIRING", "RETIRED"):
+        w.set("project", w.prj, state)
+        assert LatePhases.ending(late, w.prj)
