@@ -5,11 +5,14 @@ That is as safe, and test_cp29_durable_late_settlement and test_cp28_decision_se
 about. `needs_timely_decisions` sees it from what the engine itself writes and sets the test up again on fresh state.
 
 A try in which the engine wrote no such record is final, passed or failed: no failure on a host that was fast enough is repeated. A test
-that fails and is too late every time fails with its own error."""
+that fails and is too late every time fails with its own error. A failed assertion marked NEGATIVE (something that must never happen), or
+that nothing was executed, is final too, however late the try was: no repetition may hide a wrong answer."""
 from __future__ import annotations
 
+import ast
 import functools
 import threading
+from pathlib import Path
 
 import pytest
 
@@ -17,6 +20,7 @@ from asmh.policy.engine import PolicyEngine
 
 TRIES = 5
 LATE_REASONS = {"decision_deadline", "endpoint_timeout"}        # the two platform DENYs for time, as logged
+FINAL = (": NEGATIVE ", "not _executed(")                       # a failure of such a statement is never repeated
 
 
 class TooLate(Exception):
@@ -57,6 +61,24 @@ class _Watch:
         return bool(self.denies)
 
 
+def _refutes(e, file) -> bool:
+    """A statement of the test's own file that failed is one of `FINAL`. Unreadable: it counts as one."""
+    tb, at = e.__traceback__, set()
+    while tb is not None:
+        if tb.tb_frame.f_code.co_filename == file:
+            at.add(tb.tb_lineno)
+        tb = tb.tb_next
+    try:
+        text = Path(file).read_text(encoding="utf-8")
+        tree = ast.parse(text)
+    except (OSError, ValueError, SyntaxError):
+        return True
+    lines = text.splitlines()
+    spans = [(n.lineno, n.body[0].lineno - 1 if getattr(n, "body", None) else n.end_lineno)       # of a block, its header alone
+             for n in ast.walk(tree) if isinstance(n, ast.stmt)]
+    return any(any(m in line for m in FINAL) for a, b in spans if any(a <= k <= b for k in at) for line in lines[a - 1:b])
+
+
 def needs_timely_decisions(test):
     """Each try has its own `tmp_path` folder and its own `monkeypatch`; every other fixture must be one that a try does not change."""
     @functools.wraps(test)
@@ -73,6 +95,6 @@ def needs_timely_decisions(test):
                 try:
                     return test(**own)
                 except (Exception, pytest.fail.Exception) as e:  # noqa: BLE001 - judged below, never swallowed
-                    if n == TRIES or not (isinstance(e, TooLate) or watch.late()):
+                    if n == TRIES or _refutes(e, test.__code__.co_filename) or not (isinstance(e, TooLate) or watch.late()):
                         raise
     return run
