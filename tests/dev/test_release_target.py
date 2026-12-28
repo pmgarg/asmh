@@ -69,8 +69,13 @@ def test_a_canary_gets_its_share_then_everything_and_a_rollback_brings_the_old_r
 def test_a_release_that_does_not_start_gets_no_traffic_and_its_key_is_spent(target, files):
     """AT-FR-RL-06. The release that serves goes on; the failure is the target's own record, which the reconciler reads."""
     target.apply("PRODUCTION", rev(files, "1", "int_1"))
-    with pytest.raises(DeployFailed, match="does not answer /ready.*no such module"):
+    with pytest.raises(DeployFailed, match="does not answer /ready") as failed:
         target.apply("PRODUCTION", rev(files, "dead", "int_dead", 5))
+    kept = target.root / "production" / "last-words.log"         # what a product writes in production can hold a customer's record (CR-0137, point 11)
+    assert "no such module" not in str(failed.value) + json.dumps(target.outcome("PRODUCTION", "int_dead")) and str(kept) in str(failed.value)
+    assert b"no such module" in kept.read_bytes() and kept.stat().st_mode & 0o077 == 0
+    with pytest.raises(DeployFailed, match="does not answer /ready.*no such module"):
+        target.apply("STAGING", rev(files, "dead", "int_dead_s"))
     assert target.outcome("PRODUCTION", "int_dead")["state"] == "FAILED" and get(target, "PRODUCTION") == (200, "1")
     with pytest.raises(DeployFailed, match="failed here"):
         target.apply("PRODUCTION", rev(files, "dead", "int_dead", 5))

@@ -15,13 +15,14 @@ import pytest
 
 from asmh.core.api import PolicyDenied, ValidationError, new_id, record_digest
 from asmh.release.api import Revision, gate_suites, level5_suites
-from asmh.release.staging_access import CALLS
+from asmh.release.operations import asked_for, sitemap_path
+from asmh.release.staging_access import CALLS, StagingDesk
 from asmh.security import zones
 from asmh.verify.controller_gates import GATES
 from asmh.verify.controller_orders import REVOCATION
 from tests.dev import release_world as W
 from tests.dev import zone_services as Z
-from tests.dev.test_controller_release_data import built, staged  # noqa: F401 (fixtures)
+from tests.dev.test_controller_release_data import RUNTIME, built, staged  # noqa: F401 (fixtures)
 from tests.dev.test_controller_release_gates import zone  # noqa: F401 (fixture)
 from tests.dev.test_controller_service import PRJ
 
@@ -90,6 +91,23 @@ def test_the_service_sees_and_signs_an_honest_release_on_staging(seen):
     signed = {e["evidence"] for e in s.zone.controller.entries(PRJ) if e["kind"] == "EVIDENCE"}
     assert {r["id"] for r in seen.records.values()} <= signed
     assert s.sales("PRODUCTION", "rel_first") == 3 and [r.release_id for r in s.target.running("STAGING")] == ["rel_good"]
+
+
+@W.needs_build
+def test_the_product_on_staging_hears_only_what_the_release_itself_declares(seen, monkeypatch):
+    """CR-0137: smoke and recovery send nothing over the way that the product could learn a protected test, a credential or a key from: each request is
+    an address and a body that the runtime manifest inside the release file declares."""
+    s, heard, answer = seen.staged, [], StagingDesk._answer
+    s.up("good")
+    s.ask("good")
+    monkeypatch.setattr(StagingDesk, "_answer", lambda self, line: heard.append(json.loads(line)) or answer(self, line))
+    assert seen.look() == every("PASS")
+    asked = [r for h in heard if h["call"] == "ask" for r in h["requests"]]
+    ready, wanted = RUNTIME["readiness"], asked_for(RUNTIME)
+    declared = {("GET", ready[k]) for k in ("ready_path", "health_path", "dependencies_path")} | {(w["method"], w["path"]) for w in wanted}
+    assert asked and {(r.get("method", "GET"), r["path"]) for r in asked} <= declared | {("GET", sitemap_path(RUNTIME))}, asked
+    assert all(set(r) <= {"method", "path", "body", "timeout", "keep"} and r.get("body") in [None, *(w.get("body") for w in wanted)] for r in asked), asked
+    assert all(set(h) - {"call", "requests"} <= {"release_id", "release_file"} for h in heard) and "crash" in {h["call"] for h in heard}
 
 
 @W.needs_build
