@@ -49,7 +49,9 @@ SRC = Path(__file__).resolve().parents[2]                     # the asmh package
 CODE_FILES = ("adapters/pi/runtime.py", "adapters/pi/channel.py", "adapters/pi/asmh_extension.ts",
               "adapters/pi/adapter.py", "adapters/tools.py", "adapters/shim.py", "adapters/sdk.py",
               "adapters/middleware.py", "adapters/contracts/middleware-baseline.yaml", "context/loop.py",
-              "context/bundle.py", "adapters/container/stores.py", "adapters/source_tool.py")
+              "context/bundle.py", "adapters/container/stores.py", "adapters/source_tool.py",
+              "adapters/proposal_tool.py", "adapters/pi/model_channel.py", "context/run_context.py", "context/strategy.py",
+              "context/repository_files.py")           # all of asmh.adapters and asmh.context that the runtime runs: a change ends the qualification
 HOOKS = [{"hook": h, "native_event": n, "mode": "BLOCKING", "may_mutate": m} for h, n, m in (
     ("before_context_build", "control_plane.bundle", True), ("before_model_call", "gateway.request", False),
     ("after_model_response", "gateway.response", False), ("before_tool_call", "shim.tool", True),
