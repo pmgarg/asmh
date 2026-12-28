@@ -63,12 +63,12 @@ def copy_phase4(dest: Path) -> Path:
     data["config"]["services"]["release_controller"] = "asmh-release-controller"
     data["config"]["proposal_kinds"]["task_graph.update"]["task_kinds"].append("OPERATIONS")
     data["config"]["proposal_kinds"]["coordination_notice.submit"] = {"roles": ["builder"], "task_kinds": ["IMPLEMENTATION", "REPAIR"]}
-    (dest / "data.json").write_text(json.dumps(data, indent=1, sort_keys=True))
+    (dest / "data.json").write_text(json.dumps(data, indent=1, sort_keys=True) + "\n")
     cases = json.loads((dest / "examples" / "decisions.json").read_text())
     for case in cases:
         if case["name"] == "deploy_deny_r31":                   # a person never deploys, whoever they are
             case.update(name="deploy_by_a_person", expect={"decision": "DENY", "reason": "deploy_only_by_release_controller"})
-    (dest / "examples" / "decisions.json").write_text(json.dumps(cases, indent=1))
+    (dest / "examples" / "decisions.json").write_text(json.dumps(cases, indent=1) + "\n")
     set_meta(dest, version="1.2.0-phase4.0", serial=3)
     return dest
 
