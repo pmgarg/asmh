@@ -373,7 +373,8 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any = None, workdi
         merge_ports = {"quality_targets_of": phase2.gates.refusals, "outside_code_of": candidate_outside_code, **dict(merge_ports or {})}
     if cp.engine.enabled_phase >= 4:                         # S4.5.4: licensed code is found before it is merged
         from asmh.release.api import merge_licences
-        merge_ports = {"licences": merge_licences(cp, project_id, host=host, target=next(iter(protected_branches))), **dict(merge_ports or {})}
+        # last, so that no caller's ports can leave it out: a mandatory check (FR-AD-05)
+        merge_ports = {**dict(merge_ports or {}), "licences": merge_licences(cp, project_id, host=host, target=next(iter(protected_branches)))}
     host_of = cp.repository_hosts.get if cp.engine.enabled_phase >= 3 else None      # S3.1.1: the project's own host, composed later or never
     plane.checks = merge_checks(cp.engine, evidence_store_of=evidence_store_of, evidence_status=evidence_status,
                                 current_versions_of=lambda pid, d: versions(pid, d), policy_allows=policy_allows,

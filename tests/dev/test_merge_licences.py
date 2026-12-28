@@ -2,7 +2,7 @@
 
 Real: the control plane with its dependency controller (admission, policy v5, wheels fetched from a test registry), the integration
 controller with its git host and the exact merge tree, the MERGE intent and its second look at I01. The facts about the task are those of
-test_integration_controller (stand-ins); that the plane composes the check from phase 4: the last test."""
+test_integration_controller (stand-ins). The last tests ask the composed plane of phase 4, whose own check it is."""
 from __future__ import annotations
 
 import zipfile
@@ -13,10 +13,15 @@ import pytest
 
 from asmh.core.api import PolicyDenied
 from asmh.release.merge_licences import merge_licences
+from tests.dev.later_phase_data import use_phase1_data_profile_for_later_phases
 from tests.dev.policy_fixtures import AGENT
+from tests.dev import test_p2_lane_b_composed as P2
+from tests.dev.test_dep_controller import Registry
 from tests.dev.test_dependency_composed import _ctl, plane  # noqa: F401 - a fixture
 from tests.dev.test_integration_controller import A, World, task
 from tests.dev.test_licensing import SHELL
+from tests.dev.test_p2_lane_b_composed import flow  # noqa: F401 - a fixture
+from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 - fixtures
 from tests.dev.test_verify_service import needs_grader
 
 COPY = "import os\n\n" + SHELL.decode()
@@ -160,3 +165,47 @@ def test_an_archive_counts_by_what_its_registry_said(m, monkeypatch):
     tree = m.w.repo.host.tree_of(m.w.repo.commit("a", {"calc/words.py": COPY}))
     (found,) = m.w.ctl.checks.licences("t", "c", tree)
     assert found.code == "LICENSED_CODE_COPIED" and "source archive" in found and "not stated" in found
+
+
+# ---------------------------------------------------------------------------------------------------- the composed plane of phase 4
+@needs_grader
+@pytest.mark.parametrize("licence", ["GPL-3.0-only", "MIT"])
+def test_the_plane_of_phase_4_refuses_the_merge_itself_and_no_port_leaves_the_check_out(flow, monkeypatch, tmp_path, licence):  # noqa: F811
+    """AT-FR-AD-05: a candidate that passed its verification and holds a copy. No release exists: it is the merge that is refused, although
+    the caller's own ports say that there is no such check. The same copy of permitted code is merged."""
+    use_phase1_data_profile_for_later_phases(monkeypatch)         # STAND-IN: the owner has approved no data profile for phase 4 (CR-0135)
+    composed = P2.verification_plane
+
+    def of_phase_4(cp, *a, **kw):                                 # the requirements and the design before it are phase 2's
+        cp.engine.enabled_phase = 4
+        return composed(cp, *a, **kw)
+    monkeypatch.setattr(P2, "verification_plane", of_phase_4)
+    reg = Registry(tmp_path / "registry")
+
+    def fetched(f):
+        reg.add_wheel(package(tmp_path / "src", "words", licence), licence=licence)
+        out = _ctl(f.p, f.p.prj, reg, tmp_path).request([{"name": "words", "version": "1.0.0"}], root="words", subject=AGENT)
+        assert (out.status == "ADMITTED") is (licence == "MIT"), out
+    try:
+        f = flow(extra={"calc/words.py": COPY}, before_merge=fetched, merge_ports={"licences": None, "undeclared_dependencies_of": lambda t, c: []})
+        before = f.host.head("main")
+        assert f.verify()[0]["action"] == "T12"
+        if licence == "MIT":
+            f.merge()
+            assert f.host.head("main") == f.request().reconciliation.merge_commit
+            return
+        for name in ("integration", "phase2", "integration"):
+            f.worker(name)
+        r = f.request()
+        assert r.status == "REFUSED" and r.intent is None and "FR-AD-05" in str(r.refusal) and "calc/words.py:" in str(r.refusal), (r.status, r.refusal)
+        assert f.host.head("main") == before and not f.p.listing("release")
+    finally:
+        reg.close()
+
+
+def test_from_phase_4_a_controller_without_the_check_merges_nothing(m):
+    """AT-FR-AD-05, NEGATIVE: absent is no answer; before phase 4 the story does not exist."""
+    m.w.ctl.checks = replace(m.w.ctl.checks, licences=None)
+    for phase, codes in ((3, []), (4, ["LICENCE_CHECK_ERROR"])):
+        m.w.engine.enabled_phase = phase
+        assert [c for c, _ in m.said({f"calc/n{phase}.py": "x = 1\n"}, f"b{phase}")[1]] == codes
