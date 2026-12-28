@@ -210,8 +210,6 @@ NOT_DECISIONS = {
     "sched.integration.worker:merge_checks.quality_targets": "returns refusal reasons only ('APPROVED' filters the requirements read)",
     "verify.test_jobs:ProtectedTestJobs._unexercised": "returns the criteria that still lack a usable test (what to order); the "
                                                        "readiness decision is verify.test_jobs:suite_status over the store",
-    "verify.approved_records:shown_records": "chooses the signed records that the plane shows; the verification controller's service checks each one itself and "
-                                             "decides (asmh.verify.controller_approved)",
     "verify.env_currency:EnvironmentChange._finish": "completes a re-pin the owner's GRANTED escalation already decided (SW3-10); recover_environment checks it",
     "verify.product_validation:ProductValidationService._not_recurred": "selects committed PASS sessions; close_ticket still needs a person's decision",
     "verify.oracles:_left_out": "FR-06-1: true makes the verdict FAIL, never a pass",
