@@ -921,7 +921,7 @@ class RequirementsService:
                 with self.engine.store.read() as u:
                     reqs = {e["id"]: thaw(members[e["id"]].data) for e in entries}
                     parents = self._parents(u, reqs)
-                answered = {"security": SEC.corrected(SEC.proposal(r, q, parents.get(r)) for r, q in reqs.items()), "security_by": SEC.RULE}
+                answered = {"security": SEC.corrected((SEC.proposal(r, q, parents.get(r)) for r, q in reqs.items()), by=SEC.RULE), "security_by": SEC.RULE}
             # CP23-04: the decision and its settlement row ('recorded, not yet settled') commit together, so a crash
             # after this write is completed by the next maintenance round, never consumed with its ask left open
             row = self._row_data(rid, apr, who=who, use=use, grant=grant, authentication=authentication,

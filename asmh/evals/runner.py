@@ -35,12 +35,13 @@ from pathlib import Path
 from statistics import fmean
 from typing import Any, Iterable, Mapping, Protocol
 
-from asmh.core.api import (SEPARATE_GRADING, PolicyDenied, ValidationError, config_model, freeze, record_digest, thaw,
+from asmh.core.api import (NON_WAIVABLE_ITEMS, SEPARATE_GRADING, PolicyDenied, ValidationError, config_model, freeze, record_digest, thaw,
                            validate_config)
 from asmh.evals.admission import AdmissionVerifier, SignedAdmission, TaskAdmission
 from asmh.evals.trial_journal import TrialJournal
 from asmh.evals.stats import (ACCEPTANCE_MIN_TASKS, DEFAULT_MMI, DEFAULT_SEED, MIN_TRIALS, bootstrap_mean_interval,
                               compare_paired)
+from asmh.policy.api import gate_items
 
 ROLES = ("CANDIDATE", "PLAIN_AGENT", "BEST_OF_N", "SEQUENTIAL_REFINEMENT", "HARNESS_SCALING", "OTHER")
 # P0EV-01 (owner decision 31): how a result was graded. The one method whose result counts for a decision: the assertions run in a
@@ -60,6 +61,12 @@ def _money(value: Any, what: str, *, positive: bool) -> float:
     return float(value)
 
 
+def non_waivable_claims(config: Mapping[str, Any]) -> list[str]:
+    """The items a configuration closes to waivers beyond those the contract closes for everybody."""
+    fixed = {i for items in gate_items().values() for i, waivable in items.items() if not waivable}
+    return sorted(set(config.get(NON_WAIVABLE_ITEMS) or ()) - fixed)
+
+
 @dataclass(frozen=True)
 class EvalConfiguration:
     id: str
@@ -71,6 +78,9 @@ class EvalConfiguration:
 
     def __post_init__(self):
         object.__setattr__(self, "config", freeze(self.config))
+        more = non_waivable_claims(self.config)
+        if more:                                        # DEC28-06: a compared run has no gates and no waivers, so nothing would enforce it
+            raise ValidationError(f"{self.id}: {NON_WAIVABLE_ITEMS} closes {more}, which nothing enforces in an evaluated run")
         object.__setattr__(self, "total_budget_usd", _money(self.total_budget_usd, f"{self.id}: total budget",
                                                             positive=True))
         object.__setattr__(self, "optimisation_spend_usd", _money(self.optimisation_spend_usd,

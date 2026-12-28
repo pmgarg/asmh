@@ -29,6 +29,7 @@ def test_list_in_creation_order_per_owner():
     s.create_note("bob", "other", "b")
     assert [n["id"] for n in s.list_notes("ann")] == ids
     assert [n["title"] for n in s.list_notes("bob")] == ["other"]
+    assert s.list_notes("ann")[0] == {"id": ids[0], "owner": "ann", "title": "t0", "body": "b"}      # B3: B2's shape
     assert s.list_notes("carl") == []
 
 

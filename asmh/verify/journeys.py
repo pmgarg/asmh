@@ -36,6 +36,7 @@ RECORD_ANSWER_KEYS = ("code", "record", "error", "id")
 PAGE_PROTOCOL_KEYS = ("status", "controls", "error", "twice", "shown_again")
 TWICE = "shown more than once"
 UNIQUENESS = "record_uniqueness"       # the family of the question whether a doubling breaks an approved criterion (asmh.verify.judged_review)
+SHOWS_TWICE = " shows a record more than once. "
 NO_STORE = "no database at the store path of the manifest"
 EFFECTS = {"create": "create", "update": "merge", "patch": "merge", "put": "merge", "edit": "merge", "upsert": "upsert",
            "delete": "delete", "remove": "delete"}
@@ -914,10 +915,20 @@ def validate(manifest: Mapping, act: Callable[[dict], dict], judge=None, lifecyc
 OTHER_PAGES = "another page of the product"            # the product's own sitemap names it, not the approved design
 
 
+def _told(page: str, said: Mapping) -> tuple[str, str, str | None]:
+    """(verdict, reason, the approval it waits for) of the judge's answer about one page, read from the person's items only."""
+    criteria, check = said.get("criteria"), said.get("check") if isinstance(said.get("check"), Mapping) else {}
+    items = (check.get("oracle") or {}).get("checklist") or []
+    if not criteria or len(items) != len(criteria) or not all(i.get("critical") is True and str(i.get("item")).startswith(page + SHOWS_TWICE) for i in items):
+        return "UNVERIFIABLE", "no review is composed here that knows the approved criteria and asks a person", None
+    verdict, why = OR.judged_verdict(check["oracle"], said.get("answer"))
+    return verdict, why, OR.awaiting_review_of(said.get("answer")) if verdict == "UNVERIFIABLE" else None
+
+
 def uniqueness_questions(asked: list[dict], pages: set, judge) -> list[dict]:
     """DEC28-C1 (FR-06-3): the pages that show a record more than once, where an approved mandatory criterion is about uniqueness and nobody has
     decided yet: {page, criteria, reason, awaiting_review}; each keeps the session from PASS. The judge port, which stands beside the approved
-    criteria, says which criteria that are, and what a person decided for exactly this candidate, page and criteria. A person who says that
+    criteria, says which criteria that are, and what a person decided for exactly this candidate, page and criteria: {criteria, check, answer}, `check` the JUDGED check that the person answered. A person who says that
     the criterion is broken makes the remark a failure at that page; one who says it is kept leaves the remark."""
     out, told = [], {}
     for q in asked:
@@ -928,12 +939,11 @@ def uniqueness_questions(asked: list[dict], pages: set, judge) -> list[dict]:
         said = told[page] if isinstance(told[page], Mapping) else {}
         if said.get("criteria") == []:                                 # no approved mandatory criterion is about uniqueness
             continue
-        if said.get("verdict") == "FAIL":
-            q["finding"].update(mandatory=True, where=q["page"], detail=str(said.get("reason"))[:300])
-        elif said.get("verdict") != "PASS":
-            out.append({"page": page, "criteria": list(said.get("criteria") or ()),
-                        "reason": str(said.get("reason") or "no review is composed here that knows the approved criteria and asks a person")[:600],
-                        **({OR.AWAITING_REVIEW: said["approval"]} if said.get("approval") else {})})
+        verdict, why, waits = _told(page, said)
+        if verdict == "FAIL":
+            q["finding"].update(mandatory=True, where=q["page"], detail=why[:300])
+        elif verdict != "PASS":
+            out.append({"page": page, "criteria": list(said.get("criteria") or ()), "reason": why[:600], **({OR.AWAITING_REVIEW: waits} if waits else {})})
     return [q for i, q in enumerate(out) if q not in out[:i]]
 
 

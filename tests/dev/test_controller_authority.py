@@ -1,0 +1,317 @@
+"""What the verification controller's service takes from nobody but itself (external review of 2026-12-28, DEC28-01 and DEC28-02; CR-0093): who
+decided, under which signed scope, and which protected tests are mandatory. The services are the real ones, under the test's own user."""
+from __future__ import annotations
+
+import base64
+import json
+import time
+
+import pytest
+
+from asmh.core.api import AsmhError, NotFound, PolicyDenied, new_id, record_digest
+from asmh.verify import journeys as J
+from asmh.verify.api import CONTROLLER, RemoteVerifier
+from asmh.verify.controller_reviews import review_digest
+from asmh.verify.protected_store import EVAL_OPERATOR
+from asmh.verify.test_analysis import ANALYSIS_VERSION
+from tests.dev import protected_composition as PC
+from tests.dev import test_verify_service as TVS
+from tests.dev import zone_services as Z
+from tests.dev.owner_signing import owner_key, signed_operation, signed_source_review
+from tests.dev.test_controller_service import NOW, PRJ, _publish, product, verified, zone  # noqa: F401 (fixtures)
+
+QUESTION = "is the answer of the empty list meant?"
+
+
+def _session(zone):  # noqa: F811
+    return zone.controller.sessions(PRJ)[0]
+
+
+def opened(zone, project, **kw):  # noqa: F811
+    """The next session of the project: `kw` as ControllerZone takes them. The service notices the end of the last one a moment later."""
+    for _ in range(100):
+        try:
+            return PC.ControllerZone(project=project, signer=zone.sz, harness_version="0.1.0", **kw)
+        except PolicyDenied as e:
+            if "another session" not in str(e):
+                raise
+            time.sleep(0.05)
+    raise AssertionError("the last session never ended")
+
+
+def reopened(zone, **kw):  # noqa: F811
+    zone.cz.close()
+    zone.cz = opened(zone, PRJ, **kw)
+    zone.service = zone.cz.service
+    return zone.service.store()
+
+
+def admit(store, *, criterion=TVS.C1, body=TVS.PROT1, oid="TO-ADD", critical=True, criteria=(TVS.C1, TVS.C2), saw=False):
+    return store.admit(CONTROLLER, {**TVS.ptest(criterion, body, oid), "project_id": PRJ}, body, critical=critical, approved_criteria=[TVS.C1, TVS.C2],
+                       obligation={"id": oid, "criteria": list(criteria), "contract": {"polarity": "POSITIVE"}}, authored_by={"saw_candidate": saw})
+
+
+def checked(zone, handle, *, ok=True, questions=()):  # noqa: F811
+    """The controller's own results for the test, as analyse_test and record_vacuity leave them in its store."""
+    e = _session(zone).store._entry(handle)
+    digest = _session(zone).store.review_facts(CONTROLLER, handle, purpose="t")["body_digest"]
+    e.notes["analysis"] = {"ok": ok, "body_digest": digest, "review": list(questions), "checks": {"assertions": {"ok": ok, "detail": "none"}}}
+    e.notes["vacuity"] = {"status": "OK", "version": ANALYSIS_VERSION, "body_digest": digest, "review": []}
+
+
+def approval(store, handle, who, **over):
+    from asmh.policy.api import binds_digest
+    binds = store.review_facts(CONTROLLER, handle, purpose="t")["binds"]
+    return {"id": new_id("apr"), "kind": "TEST_REVIEW", "state": "GRANTED", "approver": who, "binds": binds, "binds_digest": binds_digest(binds), **over}
+
+
+def signature(store, handle, *, key=None, project=PRJ, **target):
+    facts = store.review_facts(CONTROLLER, handle, purpose="t")
+    return signed_operation({"capability": "PROTECTED_TEST", "operation": "accept", "projects": [project], "decision_ref": "CR-0093",
+                             "target": {"test": handle, "digest": review_digest(facts), "reason": "I read it", **target},
+                             "granted_at": "2026-12-01T00:00:00Z", "expires_at": "2026-12-01T12:00:00Z", "nonce": "0123456789abcdef0123"}, key=key)
+
+
+OLIVIA = {"kind": "human", "id": "olivia-owner"}
+
+
+# ------------------------------------------------------------------------------------------------------ DEC28-01: a person's review
+def test_a_persons_review_counts_with_their_own_signature_only(zone):  # noqa: F811
+    store = zone.service.store()
+    h, other = admit(store), admit(store, criterion=TVS.C2, body=TVS.PROT2)
+    good = signature(store, h)
+    stranger = signature(store, h, key=owner_key("mallory-owner"))
+    changed = {**good, "body": {**good["body"], "target": {**good["body"]["target"], "test": other}}}
+    for who, signed, why in ((OLIVIA, None, "own signature only"), (OLIVIA, stranger, "does not count"), (OLIVIA, changed, "another protected test"),
+                             (OLIVIA, signature(store, other), "another protected test"), (OLIVIA, signature(store, h, digest="sha256:" + "0" * 64), "as it was"),
+                             (OLIVIA, signature(store, h, project=new_id("prj")), "does not count"), (OLIVIA, {"body": {"format": "x"}}, "no signed review"),
+                             (OLIVIA, "yes", "does not count"), ({"kind": "human", "id": "someone-else"}, good, "signed by olivia-owner"),
+                             ({"kind": "service", "id": "asmh-control-plane"}, good, "by a person who signs")):
+        with pytest.raises(PolicyDenied, match=why):
+            store.record_review(CONTROLLER, h, approval(store, h, who), signed=signed)
+    assert store.semantic_review(h) is None
+    store.record_review(CONTROLLER, h, approval(store, h, OLIVIA), signed=good)
+    assert store.semantic_review(h) == "HUMAN"
+    line = [e for e in zone.controller.entries(PRJ) if e.get("method") == "record_review"][-1]
+    assert line["review"]["person"] == "olivia-owner" and line["review"]["signature"].startswith("sha256:") and "operator" not in line
+
+
+def test_a_revoked_owners_signature_does_not_count(zone):  # noqa: F811
+    store = zone.service.store()
+    h = admit(store)
+    signed = signature(store, h)
+    zone.controller.reviewers = tuple({**e, "status": "REVOKED", "revoked_at": NOW} for e in zone.controller.reviewers)
+    with pytest.raises(PolicyDenied, match="does not count"):
+        store.record_review(CONTROLLER, h, approval(store, h, OLIVIA), signed=signed)
+    zone.controller.reviewers = ()
+    with pytest.raises(PolicyDenied, match="names no controller.reviewers"):
+        store.record_review(CONTROLLER, h, approval(store, h, OLIVIA), signed=signed)
+
+
+def test_the_operators_rule_is_checked_again_and_its_open_questions_need_the_owner(zone):  # noqa: F811
+    store = zone.service.store()
+    h = admit(store)
+    with pytest.raises(PolicyDenied, match="test_analysis_passes.*no controller analysis"):
+        store.record_review(CONTROLLER, h, approval(store, h, EVAL_OPERATOR))
+    checked(zone, h, ok=False)
+    with pytest.raises(PolicyDenied, match="does not accept"):
+        store.record_review(CONTROLLER, h, approval(store, h, EVAL_OPERATOR))
+    with pytest.raises(PolicyDenied, match="does not accept"):                   # no yes of a person covers a check that failed
+        store.record_review(CONTROLLER, h, approval(store, h, EVAL_OPERATOR), signed=signature(store, h))
+    before = signature(store, h)
+    checked(zone, h, questions=[QUESTION])
+    for signed, why in ((None, "own signature only"), (before, "with other questions")):
+        with pytest.raises(PolicyDenied, match=why):
+            store.record_review(CONTROLLER, h, approval(store, h, EVAL_OPERATOR), signed=signed)
+    store.record_review(CONTROLLER, h, approval(store, h, EVAL_OPERATOR), signed=signature(store, h))
+    assert store.semantic_review(h) == "AUTOMATED_RULE"
+    saw = admit(store, criterion=TVS.C2, body=TVS.PROT2, saw=True)
+    checked(zone, saw)
+    with pytest.raises(PolicyDenied, match="saw the candidate"):
+        store.record_review(CONTROLLER, saw, approval(store, saw, EVAL_OPERATOR))
+
+
+# ------------------------------------------------------------------------------------------------------ DEC28-01: the scope
+def test_without_a_signed_scope_the_operator_decides_nothing_and_nothing_is_signed(zone):  # noqa: F811
+    store = reopened(zone)
+    assert zone.cz.session.answer["reservation"] is None
+    h = admit(store)
+    checked(zone, h)
+    with pytest.raises(PolicyDenied, match="under an owner's signed protocol"):
+        store.record_review(CONTROLLER, h, approval(store, h, EVAL_OPERATOR))
+    with pytest.raises(PolicyDenied, match="evaluation operator only|operator"):
+        store.review_facts(EVAL_OPERATOR, h, purpose="t")
+    with pytest.raises(AsmhError, match="unexpected keyword argument 'operator'"):  # the flag that said so is no argument any more
+        zone.service.ask("store", method="review_facts", args=[EVAL_OPERATOR, h], kwargs={"purpose": "t"}, operator=True)
+    other = new_id("prj")
+    session = PC.ControllerZone(project=other, signer=zone.sz, harness_version="0.1.0")
+    session.service.store().admit(CONTROLLER, {**TVS.ptest(TVS.C1, TVS.PROT1, "TO-ADD"), "project_id": other}, TVS.PROT1, critical=False,
+                                  approved_criteria=[TVS.C1], obligation={"id": "TO-ADD", "criteria": [TVS.C1], "contract": {"polarity": "POSITIVE"}})
+    session.close()
+    with pytest.raises(PolicyDenied, match="begun without an evaluation protocol"):          # nor later, over what an unsigned session stored
+        opened(zone, other, **Z.under_protocol())
+
+
+@pytest.mark.parametrize("given, why", [
+    ({**Z.under_protocol(), "reservation": "reservation:other"}, "is not for reservation:other"),
+    (Z.under_protocol(commit="d" * 40), "for candidate dddddddddddd"), (Z.under_protocol(decision="CHANGES_REQUESTED"), "CHANGES_REQUESTED|not owner-approved"),
+    (Z.under_protocol(protocol={"version": 99}), "another version"), (Z.under_protocol(key=owner_key("mallory-owner")), "refused"),
+    ({"reservation": Z.RESERVATION, "protocol_review": {}}, "refused")])
+def test_a_scope_that_the_owner_did_not_sign_opens_no_session(zone, given, why):  # noqa: F811
+    with pytest.raises(PolicyDenied, match=why):
+        reopened(zone, **given)
+
+
+def test_the_deployment_says_which_commit_is_installed(zone):  # noqa: F811
+    zone.controller.commit = ""
+    with pytest.raises(PolicyDenied, match="run the setup again"):
+        reopened(zone, **Z.under_protocol())
+
+
+def test_evidence_only_under_the_policy_of_the_signed_scope(zone, verified):  # noqa: F811
+    run = verified.verify()
+    said = {"requirement_versions": {TVS.REQ: 1}, "suite": verified.suite, "created_at": NOW}
+    for bundle in ({**Z.BUNDLE, "digest": "sha256:" + "0" * 64}, {}, None):
+        with pytest.raises(PolicyDenied, match="under the policy bundle"):
+            zone.service.ask("publish", number=run.number, attempt_id=new_id("art"), policy_bundle=bundle, **said)
+    _session(zone).scope = None
+    with pytest.raises(PolicyDenied, match="no execution scope that an owner signed"):
+        _publish(verified, run)
+    assert not [e for e in zone.controller.entries(PRJ) if e["kind"] == "EVIDENCE"]
+
+
+# ------------------------------------------------------------------------------------------------------ DEC28-01: a person's verdict on the source
+def signed_verdict(candidate, check, *, items=None, project=PRJ, key=None, **record):
+    from asmh.verify.judged_review import checklist_digest
+    oracle = check["oracle"]
+    items = items or {i["item"]: "PASS" for i in oracle["checklist"]}
+    shown = {"check": check["id"], "family": oracle["family"], "checklist": oracle["checklist"], "criteria": check["criteria"], "commit": candidate.commit,
+             "tree": candidate.tree, "snapshot_digest": candidate.digest, "checklist_digest": checklist_digest(oracle), **record}
+    return {"qualified": True, "items": items, "review": "art_1", "approval": "apr_1",
+            "signed": signed_source_review(project, "art_1", shown, "apr_1", items, key=key)}
+
+
+def test_a_semantic_pass_counts_with_the_persons_signature_only(zone, verified, tmp_path):  # noqa: F811
+    said = {}
+
+    class Person:
+        def bind(self, project, candidate):
+            return lambda check, _seen: said["answer"](candidate, check)
+    verified.verifier.semantic_review = Person()
+
+    def level4(answer, n):
+        said["answer"] = answer
+        (r,) = [r for r in verified.verify(name=f"s{n}", risk_class="HIGH").results if r.level == 4]
+        return r.outcome
+    everything = lambda check: {i["item"]: "PASS" for i in check["oracle"]["checklist"]}  # noqa: E731
+    lies = [lambda c, k: {"qualified": True, "items": everything(k), "review": "r"},
+            lambda c, k: signed_verdict(c, k, key=owner_key("mallory-owner")), lambda c, k: signed_verdict(c, k, project=new_id("prj")),
+            lambda c, k: signed_verdict(c, k, snapshot_digest="sha256:" + "0" * 64),
+            lambda c, k: {**signed_verdict(c, k, items={i: "FAIL" for i in everything(k)}), "items": everything(k)}]
+    assert [level4(a, n) for n, a in enumerate(lies)] == ["UNVERIFIABLE"] * len(lies)
+    assert level4(signed_verdict, "ok") == "PASS"
+    assert level4(lambda c, k: {"qualified": True, "items": {i: "FAIL" for i in everything(k)}}, "no") == "FAIL"       # it lets nothing pass
+    assert [e["person"] for e in zone.controller.entries(PRJ) if e["kind"] == "PERSON"] == ["olivia-owner"]
+
+
+def test_a_persons_yes_to_a_check_of_the_product_counts_with_their_signature_only(product):  # noqa: F811
+    """The control plane says what the person answered; without the signature the check stays undecided."""
+    said = product.said
+    said.check = {"id": "j", "criteria": [TVS.C1], "oracle": {"type": "JUDGED", "family": "reqs", "checklist": [{"item": "plain", "critical": True}]}}
+    product.run(product.alone, judge=lambda _c, _s: {"qualified": True, "items": {"plain": "PASS"}, "review": "r"})
+    assert said.judged["qualified"] is False and "signed source review is not there" in said.judged["reason"]
+    answer = signed_verdict(said.candidate, said.check)
+    product.run(product.alone, judge=lambda _c, _s: answer)
+    assert said.judged == answer
+    product.run(product.merge, judge=lambda _c, _s: answer)                          # the yes to another candidate
+    assert said.judged["qualified"] is False and "another candidate" in said.judged["reason"]
+
+
+def test_a_persons_yes_to_a_doubled_record_counts_with_their_signature_only(product):  # noqa: F811
+    """DEC28-C1: the check that the person answered names the criteria, and stands inside the control plane's answer."""
+    said, page = product.said, "home"
+    said.check = {"id": f"{J.UNIQUENESS}:{page}", "criteria": [], "oracle": {"type": "JUDGED", "family": J.UNIQUENESS, "checklist": [{"item": page, "critical": True}]}}
+    item = f"{page}{J.SHOWS_TWICE}Is {TVS.C1} kept? then once"
+    asked = {"id": said.check["id"], "criteria": [TVS.C1], "oracle": {"type": "JUDGED", "family": J.UNIQUENESS, "checklist": [{"item": item, "critical": True}]}}
+
+    def left():
+        finding = {"mandatory": False}
+        return J.uniqueness_questions([{"page": page, "finding": finding}], {page}, lambda *_: said.judged)
+    for of in (lambda: {"qualified": True, "items": {item: "PASS"}, "review": "r"}, lambda: signed_verdict(said.candidate, said.check)):
+        product.run(product.alone, judge=lambda _c, _s, of=of: {"criteria": [TVS.C1], "check": asked, "answer": of()})
+        assert [q["criteria"] for q in left()] == [[TVS.C1]], "a word without a signature, and a signature under another question"
+    good = signed_verdict(said.candidate, asked)
+    product.run(product.alone, judge=lambda _c, _s: {"criteria": [TVS.C1], "check": asked, "answer": good})
+    assert said.judged["answer"] == good and left() == []
+    for empty in ({"criteria": [TVS.C1], "verdict": "PASS"}, {"criteria": [TVS.C1], "check": {**asked, "oracle": {**asked["oracle"], "checklist": []}}, "answer": good}):
+        product.run(product.alone, judge=lambda _c, _s, a=empty: a)
+        assert "no review is composed" in left()[0]["reason"], "a yes to nothing"
+
+
+# ------------------------------------------------------------------------------------------------------ DEC28-02: the mandatory tests
+FAILS = b"from calc import mul\n\n\ndef test_mul_zero():\n    assert mul(3, 0) == 1\n"
+
+
+def _records(verified, ids):  # noqa: F811
+    return {k: verified.kept.get(v).record for k, v in ids.items()}
+
+
+def test_the_service_chooses_the_tests_whatever_the_plan_names(zone, verified):  # noqa: F811
+    """The plan names one criterion of an obligation whose test under another criterion fails: the obligation is not shown."""
+    failing = admit(verified.store, criterion=TVS.C2, body=FAILS, critical=False, oid="TO-ADD")
+    verified.suite["digest"] = verified.store.suite_digest()
+    run = verified.verify(criteria=(TVS.C1,), obligation_criteria=(("TO-ADD", (TVS.C1,)),), obligations=("TO-ADD",))
+    assert {r.check: r.outcome for r in run.results if r.obligation_id == "TO-ADD"}[failing] == "FAIL"
+    envelopes = zone.service.ask("publish", number=run.number, requirement_versions={}, suite=verified.suite, attempt_id=new_id("art"),
+                                 policy_bundle=Z.BUNDLE, created_at=NOW)
+    records = [json.loads(base64.b64decode(e["payload"]))["predicate"] for _, e in envelopes]
+    assert records[0]["obligation_id"] == "TO-ADD" and records[0]["result"]["outcome"] == "FAIL"
+    for r in records:
+        said = r["result"]["details"]
+        assert said.startswith("2 tests ran for TO-ADD, all that decide it, set sha256:") and "reviews NONE 2" in said
+        assert "2 of the 3 usable tests of the suite ran, none of the obligations TO-MUL" in said and run.number in said
+
+
+def test_no_caller_names_the_tests(zone, verified):  # noqa: F811
+    assert "protected_handles" not in RemoteVerifier.verify.__annotations__
+    repo = zone.service.candidate(PC_pack(verified))
+    with pytest.raises(AsmhError, match="unexpected keyword argument 'protected_handles'"):
+        zone.service.job("verify", {"repository": repo, "commit": verified.commit, "plan": TVS.plan(project_id=PRJ), "builder": TVS.BUILDER,
+                                    "candidate_run": "a", "verifying_run": "v", "impact_report": None, "test_components": None,
+                                    "protected_handles": ["t"], "release_scope": False, "refused": None})
+
+
+def PC_pack(verified):  # noqa: F811
+    import tempfile
+    from pathlib import Path
+
+    from asmh.verify.controller_client import commit_pack
+    repo, verified.commit = TVS.make_repo(Path(tempfile.mkdtemp()))
+    return commit_pack(repo, verified.commit, None)
+
+
+def test_a_run_that_left_a_mandatory_test_out_gets_no_evidence(zone, verified, monkeypatch):  # noqa: F811
+    from asmh.verify.service import VerifierService
+    whole = VerifierService._level2
+    monkeypatch.setattr(VerifierService, "_level2", lambda self, *a: [r for r in whole(self, *a) if not dropped or r.check not in dropped])
+    dropped = {admit(verified.store, criterion=TVS.C2, body=TVS.PROT2 + b"\n", critical=False, oid="TO-ADD")}
+    verified.suite["digest"] = verified.store.suite_digest()
+    run = verified.verify()
+    assert [e["omitted"] for e in zone.controller.entries(PRJ) if e["kind"] == "RUN"] == [sorted(dropped)]
+    with pytest.raises(PolicyDenied, match="left mandatory tests out"):
+        _publish(verified, run)
+    dropped = set()
+    assert _publish(verified, verified.verify(name="b"))
+
+
+def test_tests_that_never_failed_here_stay_in_the_suite(zone, verified):  # noqa: F811
+    store, bad = verified.store, "def add(a, b):\n    return 0\n\n\ndef mul(a, b):\n    return a * b\n"
+    reason = {"type": "FAILED_ON_DISTINCT_CANDIDATES", "candidates": ["a" * 40, "b" * 40]}
+    for n in range(2):
+        with pytest.raises(PolicyDenied, match="did not fail here on 2 distinct candidates"):
+            store.dispute(CONTROLLER, "TO-ADD", reason=reason)
+        verified.verify(bad + "\n" * n, name=f"d{n}")
+    with pytest.raises(PolicyDenied, match="did not fail"):
+        store.dispute(CONTROLLER, "TO-MUL", reason=reason, criteria=[TVS.C2])
+    (h,) = store.dispute(CONTROLLER, "TO-ADD", reason=reason, criteria=[TVS.C1])
+    assert store.usable_tests(CONTROLLER, "TO-ADD", purpose="t") == [] and store.status(h)

@@ -63,7 +63,7 @@
   },
   "tasks": 11
  },
- "registry_digest": "sha256:64e179ac8fb97f62d8a41f58060494e84d378c1e5870ffeadbd4e85de0cf42d3",
+ "registry_digest": "sha256:4656a82d93d4a3a921c9c8be63891c34cce70bf7f1a7b9d0f0a6ca92c9cc7a9b",
  "tasks": [
   {
    "admission": "DESCRIPTIVE_ONLY",
@@ -1619,7 +1619,7 @@
     "kind": "dir"
    },
    "steps": 3,
-   "task_digest": "sha256:58d58737d5e3568ef067aae1a140b2eb8ea3aa2ecaf8c3d5f003e737c1ef36fb",
+   "task_digest": "sha256:b87a12356d41054ffb0cc1443ee82f75c374c3aa75b64581564dadb778e0445f",
    "task_id": "notes-saas",
    "title": "Multi-tenant notes service, three releases with changing requirements",
    "validity": {
@@ -1901,7 +1901,7 @@
     "kind": "dir"
    },
    "steps": 3,
-   "task_digest": "sha256:0cb2fe77eb1d3a89df922d26e298343d4f8f2712c3b7b4b6eaaaf4ed52ed730d",
+   "task_digest": "sha256:ef7d24cd5b0d926617cde6012baa0c2808f81d27efc8b68a614797ed91f000e8",
    "task_id": "rate-limiter",
    "title": "Token-bucket rate limiter for an API gateway, then per-key limits",
    "validity": {

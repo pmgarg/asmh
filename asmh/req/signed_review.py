@@ -88,8 +88,8 @@ def decision_body(packet: Mapping[str, Any], verdicts: Mapping[str, Mapping[str,
                   security: Mapping[str, Mapping[str, Any]] | None = None) -> dict:
     """The unsigned decision: a verdict and evidence for every item of exactly this packet's review. ``withdraw`` (RUN-09): the
     requirements the owner takes out of the set for good (K2 Q05) instead of asking for a revision; see withdrawal_problem. ``security`` (CR-0084):
-    {requirement: {relevant, why}}, the answers the person corrects; the others are signed as the packet shows them. A packet that shows
-    none gives a decision without them, which counts as yes for every requirement."""
+    {requirement: {relevant, why}}, the person's own answers. A proposed "yes" without one is signed as shown; a proposed "no" without one is
+    left out, which counts as yes (security.corrected). A packet that shows none gives a decision without them, which counts as yes for every requirement."""
     if packet.get("format") != PACKET_FORMAT:
         raise ValidationError("not a requirement review packet")
     if bad := packet_problems(packet):
@@ -180,6 +180,8 @@ def sign_decision(body: Mapping[str, Any], credential: Any, confirm: Callable[[s
              "Verdicts:"] + [f"  {x['verdict']:13} {k}: {x['evidence'][:100]}" for k, x in sorted(shown["verdicts"].items())]
     lines += ["Security-relevant (yes: its tasks get the hardest tests):"] * bool(shown.get("security"))
     lines += [f"  {'YES' if x['relevant'] else 'NO ':3} {r}: {x['why'][:200]}" for r, x in sorted((shown.get("security") or {}).items())]
+    lines += [f"  YES {r}: you gave no answer, which counts as yes" for r in
+              sorted({str(i).partition(":")[0] for i in shown["items"]} - {"SET", *(shown.get("security") or {})})]
     lines += [f"Proposed withdrawal of {a['requirement']} version {a['version']}: {a['answer']}" for a in shown.get("withdrawal_answers") or ()]
     lines += [f"WITHDRAWN FOR GOOD (never revised or built): {r}" for r in shown.get("withdraw") or ()]
     return _sign(body, credential, confirm, lines, REVIEW_SIGNER_ROLES)

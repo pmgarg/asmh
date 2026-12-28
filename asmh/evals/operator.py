@@ -26,13 +26,14 @@ import math
 import random
 from dataclasses import dataclass, field
 from importlib import resources
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Mapping, Sequence
 
 import yaml
 
 from asmh.core.api import TRIAL_RUNNER, AsmhError, PolicyDenied, evaluation_of, named_in, record_digest, thaw
 from asmh.evals.conductor import HumanDecision, unforeseen
-from asmh.evals.protocol import ProtocolReview, protocol_digest
+from asmh.evals.protocol import ProtocolReview, load_protocol, protocol_digest, review_problems, verify_protocol_review
+from asmh.evals.reviewers import ReviewerRegister, ReviewerTrust
 from asmh.schemas.registry import k5
 from asmh.sched.api import RESEARCH_PLAN, TASK_ENDED, approved_criteria, compilation_of, current_design_record, derive_coverage
 
@@ -81,20 +82,43 @@ class RuleCheck:
         ev = evaluation_of(project_data)
         if ev is None:
             return False, "not an evaluation project (CR-0012 C1)"
-        want = protocol_digest(self.protocol)
-        if ev.get("protocol_digest") != want:
+        if ev.get("protocol_digest") != protocol_digest(self.protocol):
             return False, "the project names another protocol digest than the approved protocol"
-        r = self.review
-        if r is None or not r.verified:
-            return False, "the protocol review is not a verified owner-signed record (E07)"
-        if r.decision != "APPROVED" or r.protocol_digest != want:
-            return False, "the protocol digest is not owner-approved (CR-0012 C2)"
-        if not r.reviewer or named_in(r.reviewer, [self.protocol.get("author")]):
-            return False, "the protocol review is not independent of its author"
-        hs = self.protocol.get("human_steps") or {}
-        if hs.get("operator_rule_digest") != rule_digest(self.rule):
-            return False, "the approved protocol carries another operator rule digest (stale rule)"
-        return True, ""
+        why = approved_rule_problem(self.protocol, self.review, self.rule)
+        return not why, why
+
+
+def approved_rule_problem(protocol: Mapping[str, Any], review: ProtocolReview | None, rule: Mapping[str, Any]) -> str:
+    """Why the owner's approval of this protocol does not put this operator rule in force ("": it does)."""
+    if review is None or not review.verified:
+        return "the protocol review is not a verified owner-signed record (E07)"
+    if review.decision != "APPROVED" or review.protocol_digest != protocol_digest(protocol):
+        return "the protocol digest is not owner-approved (CR-0012 C2)"
+    if not review.reviewer or named_in(review.reviewer, [protocol.get("author")]):
+        return "the protocol review is not independent of its author"
+    if (protocol.get("human_steps") or {}).get("operator_rule_digest") != rule_digest(rule):
+        return "the approved protocol carries another operator rule digest (stale rule)"
+    return ""
+
+
+def signed_scope(record: Any, entries: Sequence[Mapping[str, Any]], *, reservation: str, commit: str) -> dict[str, Any]:
+    """What an owner signed for the runs of `reservation`, for a service that somebody else brings the signed `record`: the scope entry
+    (candidate, policy digest, budget, execution) with the digest of the protocol and who signed. Refused unless a key of `entries` signed
+    the protocol packaged here, with this operator rule, for this reservation and for the candidate `commit`."""
+    try:
+        trust, protocol = ReviewerTrust(ReviewerRegister(list(entries))), load_protocol()
+        review = verify_protocol_review(record, trust)
+        mine = next((thaw(e) for e in review.scope if e["reservation"] == reservation), None)
+        problems = review_problems(review, protocol, {"reservation": reservation, "budget_usd": mine["budget_usd"] if mine else 1.0}, trust)
+        if why := approved_rule_problem(protocol, review, load_rule()):
+            problems.append(why)
+        if mine is not None and mine["candidate"]["commit"] != commit:
+            problems.append(f"the owner approved {reservation} for candidate {mine['candidate']['commit'][:12]}, and this is {str(commit)[:12] or 'unknown'}")
+    except (AsmhError, KeyError, TypeError, ValueError, RecursionError) as e:
+        problems = [f"the review of the evaluation protocol is refused: {type(e).__name__}: {e}"]
+    if problems:
+        raise PolicyDenied("the owner's signature does not cover this evaluation: " + "; ".join(problems), issues=problems)
+    return {**mine, "protocol_digest": review.protocol_digest, "approved_by": review.reviewer}
 
 
 # --------------------------------------------------------------------------------------------- the operator
@@ -512,22 +536,14 @@ class EvaluationOperator:
                   None)
         reviewed = manual_design_reviewed(view, pid)
         return {
-            "test_admitted": "" if facts.get("status") in ("PROPOSED", "ACCEPTED") else f"test is {facts.get('status')}",
+            **store_rule_checks(facts),
             "test_binds_exact_body_and_current_requirement": "; ".join(facts.get("binding_problems") or ()),
             "obligation_tier2_of_reviewed_current_design": (
                 why or "" if comp is None else "the current design record has no GRANTED REVIEW" if not reviewed else
                 f"obligation {facts.get('obligation_id')} is not in the current design record" if ob is None else
                 "" if ob.get("tier") == 2 else f"obligation {ob.get('id')} is tier {ob.get('tier')}, not 2"),
             "criterion_within_obligation": "" if ob is not None and facts.get("criterion") in (ob.get("criteria") or ())
-            else f"criterion {facts.get('criterion')} is not one of the obligation's criteria (SR-15)",
-            "authored_without_candidate": "" if facts.get("saw_candidate") is False
-            else "the test's author saw the candidate (or did not say)",
-            # version 5, CR-0024 C3-C5: the controller's deterministic results for exactly this body (D only returns
-            # results recorded for the current body digest); missing results never pass
-            "test_analysis_passes": _analysis_problem(facts.get("analysis")),
-            # version 6, CP19-02: vacuity verified for this body (NOT_RUN / UNAVAILABLE / VACUOUS refuse; no disk
-            # exemption)
-            "vacuity_verified": _vacuity_problem(facts)}
+            else f"criterion {facts.get('criterion')} is not one of the obligation's criteria (SR-15)"}
 
     @staticmethod
     def _owner_accepted(u: Any, project_id: str, facts: Mapping[str, Any], asked: Mapping[str, list[str]]) -> dict | None:
@@ -565,6 +581,20 @@ class EvaluationOperator:
             "no APPROVED criteria" if not crit else
             "coverage INCOMPLETE: " + ", ".join(k for k, v in cov.items() if v and k != "verdict"))
         return out
+
+
+def store_rule_checks(facts: Mapping[str, Any]) -> dict[str, str]:
+    """The checks of the rule on a TEST_REVIEW that rest on the protected test store alone: the operator makes them, and the verification
+    controller's service again from its own store before it takes the operator's word (DEC28-01)."""
+    return {"test_admitted": "" if facts.get("status") in ("PROPOSED", "ACCEPTED") else f"test is {facts.get('status')}",
+            "authored_without_candidate": "" if facts.get("saw_candidate") is False
+            else "the test's author saw the candidate (or did not say)",
+            # version 5, CR-0024 C3-C5: the controller's deterministic results for exactly this body (D only returns
+            # results recorded for the current body digest); missing results never pass
+            "test_analysis_passes": _analysis_problem(facts.get("analysis")),
+            # version 6, CP19-02: vacuity verified for this body (NOT_RUN / UNAVAILABLE / VACUOUS refuse; no disk
+            # exemption)
+            "vacuity_verified": _vacuity_problem(facts)}
 
 
 def open_test_questions(facts: Mapping[str, Any] | None) -> dict[str, list[str]]:
@@ -932,7 +962,7 @@ def operator_report(population: Any, *, audit: AuditBatch, clearance: AuditClear
                          "judgment: the results do not measure the value of human review."}
 
 
-__all__ = ["AUDIT_VERDICTS", "COMPLETION_FORMAT", "audit_disagreements", "audit_sheet", "completion_problems",
+__all__ = ["approved_rule_problem", "open_test_questions", "signed_scope", "store_rule_checks", "AUDIT_VERDICTS", "COMPLETION_FORMAT", "audit_disagreements", "audit_sheet", "completion_problems",
            "AUDITED_OUTCOMES", "AuditBatch", "AuditClearance", "AuditDisagreement", "DECISION_RECORD", "DESIGN_RECORD",
            "EvaluationOperator", "OPERATOR", "OUTCOMES", "OperatorDecision", "RESOLUTION_FORMAT", "RuleCheck",
            "TRIAL_RUNNER", "allowed_pairs", "audit_clearance", "audit_sample", "decision_population", "load_rule",

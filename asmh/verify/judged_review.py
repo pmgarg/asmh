@@ -36,8 +36,7 @@ from typing import Any, Callable, Iterable, Mapping
 from asmh.core.api import Conflict, PolicyDenied, ReadView, ValidationError, new_id, record_digest, thaw
 from asmh.policy.api import binds_digest
 from asmh.verify.jobs import CONTROLLER
-from asmh.verify.journeys import UNIQUENESS
-from asmh.verify.oracles import judged_verdict
+from asmh.verify.journeys import SHOWS_TWICE, UNIQUENESS
 
 RECORD = "judged_review"
 SUBJECT = "judged_review"
@@ -105,8 +104,8 @@ class HumanJudgedReview:
         return self._asked(check)
 
     def _doubled(self, check: Mapping) -> dict:
-        """{criteria: the approved mandatory criteria about uniqueness, verdict, reason, approval}; ``criteria`` empty: no such criterion, and
-        nobody is asked. The question names the page and the criteria as approved, never the records: their ids are new in every run."""
+        """{criteria: the approved mandatory criteria about uniqueness, check: what the person is asked, answer}; ``criteria`` empty: no such
+        criterion, and nobody is asked. The question names the page and the criteria as approved, never the records: their ids are new in every run."""
         from asmh.verify.product_loop import criteria_texts, requirements_view
         with self.engine.store.read() as u:
             view = ReadView(u)
@@ -117,11 +116,9 @@ class HumanJudgedReview:
             return {"criteria": []}
         said = {c: " ".join(f"{k} {texts[c][k]}" for k in ("given", "when", "then") if (texts.get(c) or {}).get(k)) or "(text not on record)" for c in found}
         page = str((check["oracle"].get("checklist") or [{}])[0].get("item"))
-        oracle = {"type": "JUDGED", "family": UNIQUENESS, "checklist": [
-            {"item": f"{page} shows a record more than once. Is {c} kept? {said[c]}", "critical": True} for c in found]}
-        got = self._asked({"id": check.get("id"), "criteria": found, "oracle": oracle})
-        verdict, why = judged_verdict(oracle, got)
-        return {"criteria": found, "verdict": verdict, "reason": why, **({} if got.get("qualified") else {"approval": got.get("approval")})}
+        asked = {"id": check.get("id"), "criteria": found, "oracle": {"type": "JUDGED", "family": UNIQUENESS, "checklist": [
+            {"item": f"{page}{SHOWS_TWICE}Is {c} kept? {said[c]}", "critical": True} for c in found]}}
+        return {"criteria": found, "check": asked, "answer": self._asked(asked)}
 
     def _asked(self, check: Mapping) -> dict:
         oracle = check.get("oracle") or {}
@@ -157,7 +154,9 @@ class HumanJudgedReview:
 
     # ------------------------------------------------------------------ the human's decision
     def decide(self, project_id: str, record_id: str, principal: Mapping, items: Mapping[str, str], *,
-               notes: str = "") -> dict:
+               notes: str = "", signed: Mapping[str, Any] | None = None) -> dict:
+        """`signed`: the person's signed decision and the packet it answers (asmh.evals.source_review). It is kept with the verdict, for the
+        verification controller's service, which takes a PASS on the person's own signature only (DEC28-01)."""
         p = self._record(record_id, project_id)
         if p is None:
             raise ValidationError(f"no judged review {record_id} in project {project_id}")
@@ -192,7 +191,8 @@ class HumanJudgedReview:
         if d.get("status") != "DECIDED":
             n = len(d.get("superseded") or ())                # C1-10: one decision per round of the record
             self.engine.put_record(RECORD, record_id, {**d, "status": "DECIDED", "items": got, "decided_by": who,
-                                                       "approval": apr, "notes": str(notes)[:2000]},
+                                                       "approval": apr, "notes": str(notes)[:2000],
+                                                       **({"signed": thaw(dict(signed))} if signed else {})},
                                    project_id=project_id, actor=dict(CONTROLLER),
                                    idempotency_key=f"judged-review-decide:{record_id}" + (f":{n}" if n else ""),
                                    expected_version=p.version)
@@ -231,7 +231,7 @@ class HumanJudgedReview:
         entry = {"approval": apr or None, "approval_state": state, "items": d.get("items"),
                  "decided_by": d.get("decided_by"), "notes": d.get("notes", ""),
                  "reason": f"the verdict was recorded but never decided: {why}; superseded, asked again (C1-10)"}
-        body = {k: v for k, v in d.items() if k not in ("status", "items", "decided_by", "approval", "notes",
+        body = {k: v for k, v in d.items() if k not in ("status", "items", "decided_by", "approval", "notes", "signed",
                                                         "superseded", "project_id")}
         body.update(status="OPEN", superseded=[*(d.get("superseded") or ()), entry])
         try:
@@ -284,7 +284,7 @@ class HumanJudgedReview:
                 or ad.get("binds_digest") != binds_digest(review_binds(d["snapshot_digest"], d["checklist_digest"])):
             return None
         return {"qualified": True, "items": dict(d["items"]), "judge": {"kind": "human", "id": who["id"]},
-                "review": rid, "approval": a.entity_id}
+                "review": rid, "approval": a.entity_id, **({"signed": d["signed"]} if d.get("signed") else {})}
 
     def _check_human(self, principal: Mapping) -> None:
         if not isinstance(principal, Mapping) or principal.get("kind") != "human" or not principal.get("id") \

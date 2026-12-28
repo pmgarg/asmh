@@ -8,6 +8,10 @@ def test_duplicate_titles_per_owner_and_tenant():
     s.create_note("ann", "Plan", "b")
     with pytest.raises(ValueError):
         s.create_note("ann", "  plan ", "c")
+    s.create_note("ann", "Trip To Rome", "b")
+    with pytest.raises(ValueError):
+        s.create_note("ann", "trip to ROME", "c")
+    assert [n["title"] for n in s.list_notes("ann")] == ["Plan", "Trip To Rome"]     # a refused note is not stored
     s.create_note("bob", "Plan", "b")
     s.create_note("ann", "Plan", "b", tenant="acme")
 
@@ -19,10 +23,14 @@ def test_soft_delete_and_restore():
     with pytest.raises(KeyError):
         s.get_note(a)
     assert s.list_notes("ann") == []
+    b = s.create_note("ann", "Later", "b")
+    s.create_note("bob", "Plan", "b")                     # neither another owner's nor another tenant's title
+    s.create_note("ann", "Plan", "b", tenant="acme")      # is a duplicate for the restore
     with pytest.raises(PermissionError):
         s.restore_note(a, "bob")
     s.restore_note(a, "ann")
     assert s.get_note(a)["title"] == "Plan"
+    assert [n["id"] for n in s.list_notes("ann")] == [a, b]      # still in creation order
 
 
 def test_restore_duplicate_refused():
@@ -32,6 +40,7 @@ def test_restore_duplicate_refused():
     s.create_note("ann", "PLAN", "new")
     with pytest.raises(ValueError):
         s.restore_note(a, "ann")
+    assert [n["title"] for n in s.list_notes("ann")] == ["PLAN"]
 
 
 def test_audit_events_per_tenant():
@@ -42,6 +51,17 @@ def test_audit_events_per_tenant():
     s.restore_note(a, "ann")
     assert s.audit_events() == [("create", a, "ann"), ("delete", a, "ann"), ("restore", a, "ann")]
     assert s.audit_events("acme") == [("create", x, "ann")]
+    with pytest.raises(PermissionError):
+        s.delete_note(a, "bob")
+    with pytest.raises(ValueError):
+        s.create_note("ann", "T", "b")
+    s.delete_note(a, "ann")
+    with pytest.raises(PermissionError):
+        s.restore_note(a, "bob")
+    c = s.create_note("ann", "t", "b")
+    with pytest.raises(ValueError):
+        s.restore_note(a, "ann")
+    assert s.audit_events()[3:] == [("delete", a, "ann"), ("create", c, "ann")]      # B9: only what happened
 
 
 def test_restore_follows_tenant_rules():

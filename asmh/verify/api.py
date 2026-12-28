@@ -191,6 +191,7 @@ __all__ += ["HumanJudgedReview", "judged_review_binds"]
 from asmh.verify.failure_route import (DELIVERY_RECORD, DefectDelivery, delivered_reports, failed_obligations,  # noqa: E402
                                        route_failed_verification)
 from asmh.verify.build_jobs import task_expected  # noqa: E402
+from asmh.verify.owner_test_review import OwnerTestReviews  # noqa: E402
 from asmh.verify.test_jobs import accepted_test, suite_status  # noqa: E402
 
 __all__ += ["DELIVERY_RECORD", "DefectDelivery", "delivered_reports", "failed_obligations", "route_failed_verification",

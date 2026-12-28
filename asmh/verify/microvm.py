@@ -652,8 +652,7 @@ class FirecrackerExecutor:
                                   + log[-1500:], True, log[-1000:])
             d = Path(tempfile.mkdtemp(prefix="vm-driver-", dir=self.work))
             (d / "empty").mkdir()
-            relay = VsockRelay(str(cand.dir / "v.sock"), str(d / "v.sock"), TEST_INTERFACE_PORT)
-            relay.start()
+            relay = VsockRelay(str(cand.dir / "v.sock"), str(d / "v.sock"), TEST_INTERFACE_PORT).start()
             argv = ["python", "-I", "-c", DRIVER_BOOT, "-q", "-p", "no:cacheprovider", "-o", "junit_family=xunit1",
                     "--noconftest", "-c", "/dev/null", "--rootdir", "/protected", "--junitxml=/out/junit.xml",
                     *targets]
