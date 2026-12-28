@@ -19,6 +19,7 @@ from asmh.core.api import AsmhError, Command, Conflict, OutcomeUnknown, Precondi
 from asmh.release.api import (CONTROLLER, DatasetBook, DeploymentVerifier, DrillCopy, HealthRule, HealthWatch, ReleaseFacts, ReleaseGateEvidence, ReleaseJudge, ServiceJudge,
                               ReleasePipeline, ServiceStaging, StagingChecks, StagingController, deciding, deployed_to_staging, gate_suites, level5_records, level5_suites, release_adapters,
                               release_guards, staging_environment, lay_down, take_away, UNSIGNED, Unsigned)
+from asmh.arch.api import design_record_digest, manual_design_reviewed
 from asmh.sched.design_stage import compilation_of, current_design_record
 from asmh.sched.release_gates import ReleaseGates
 from asmh.sched.release_tree import manifest_of, order_problem, releases, sequence_of, serving_release
@@ -112,7 +113,7 @@ class ReleasePath:
             **product_guards(lambda pid: cp.products[pid].service(pid), self._product_inputs)}, verifier=self.verifier)
         machine.level5, machine.deciding = self._level5, self._deciding
         self.store, self.producer, self.file, self.envelope = store, producer, build.file, envelope
-        self.copy = lambda: DrillCopy(project_id, manifest=self._manifest_of, file=build.file)
+        self.copy = lambda: DrillCopy(project_id, manifest=self._manifest_of, file=build.file, design=self._approved_design)
 
     @staticmethod
     def _looks() -> dict[str, Any]:
@@ -215,6 +216,14 @@ class ReleasePath:
     def _manifest_of(self, release_id: str) -> Mapping[str, Any]:
         with self.cp.store.read() as u:
             return self.gates._manifest(ReadView(u), release_id)
+
+    def _approved_design(self) -> dict[str, Any] | None:
+        """{"digest", "interfaces"} of the design in force, when its exact content is approved (CR-0133: it says whether the product keeps something)."""
+        with self.cp.store.read() as u:
+            view = ReadView(u)
+            design = current_design_record(view, self.project_id) if manual_design_reviewed(view, self.project_id) else None
+        content, _why = compilation_of(design)
+        return None if design is None or content is None else {"digest": design_record_digest(design.data), "interfaces": content["interfaces"]}
 
     def _drill(self, release_id: str) -> dict[str, str]:
         """S6.2.2: the drills that the owner's operations declaration asks of a release, on an isolated copy, once it is on staging: OPS-3 and
