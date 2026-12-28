@@ -50,26 +50,45 @@ class CodeHost:
         self.client, self.git_url = RestClient(self.gh.url, lambda: "tok", timeout_s=20), str(self.gh.repo)
 
     # ------------------------------------------------------------------------------------------------ the issue
-    def new_project(self, p: Any, proto: Any, runtime: Any, **_kw: Any) -> None:
+    def new_project(self, p: Any, proto: Any, runtime: Any, owners: Any = None, synthetic_admission: bool | None = None) -> None:
         """Instead of the trial's own ACCEPTED request: a marked issue is taken in by the tracker, and the project's owner accepts it with the
-        CLI over the API, which starts the project (P01)."""
+        CLI over the API, which starts the project (P01). `owners`, `synthetic_admission`: as the trial's own project (IF._new_trial_project).
+        STAND-IN, always: the owner of the test plane gives the acceptance; real owners admit the data of the request it names by their signature."""
         from asmh.core.api import TRIAL_RUNNER
         from asmh.evals.api import protocol_digest
+        admitted = owners is None if synthetic_admission is None else synthetic_admission
+        people = [IF.OWNER["id"]] * (admitted or not owners) + [o for o in owners or () if o != IF.OWNER["id"]]
         p.eng.create("project", p.prj, project_id=p.prj, actor=TRIAL_RUNNER, idempotency_key="c", data=IF.k5_project(**{
-            "project_id": p.prj, "request_accepted": False, "owner": "olivia", "risk_class": "LOW", "owners": [dict(IF.OWNER)], **IF.TRIAL_START,
+            "project_id": p.prj, "request_accepted": False, "owner": "olivia", "risk_class": "LOW",
+            "owners": [{"kind": "human", "id": o} for o in people], **IF.TRIAL_START,
             "budget": runtime.PROJECT_BUDGET if runtime else IF.PROJECT_BUDGET, **({"planning_budget": runtime.TASK_BUDGET} if runtime else {}),
             "evaluation": {"protocol_digest": protocol_digest(proto), "trial_id": "t1", "arm": "F", "slice": "SLICE-1"}}))
-        self.tracker = IssueTrackerAdapter(TrackerConfig(tracker="github", project_key=self.repository, harness_login=self.login), self.client, engine=p.eng, project_id=p.prj)
-        p.cp.compose_issue_tracker(p.prj, self.tracker)
+        self.track(p)
         self.written()
         taken = [x["request"] for x in self.tracker.work() if x["action"] == "REQUEST_RECORDED"]
         if len(taken) != 1:
             raise AssertionError(f"the marked issue became {len(taken)} requests")
         self.accept(p, taken[0])
-        IF.admit_synthetic(p.cp, p.prj, by=IF.OWNER)                 # the owner's admission names the accepted request; no run starts before it
-        data = thaw(p.proj("record:project_request", taken[0]).data)
-        self.requests[p.prj], IF.REQUEST_TEXT[p.prj] = (taken[0], data), data["text"]
-        p.req.record_stakeholder_map(p.prj, IF.stakeholder_map(), recorded_by=IF.OWNER, use="DEVELOPMENT", idempotency_key=f"map-{p.prj}")
+        if admitted:
+            IF.admit_synthetic(p.cp, p.prj, by=IF.OWNER)             # the owner's admission names the accepted request; no run starts before it
+        self.keep(p, taken[0])
+        if getattr(runtime, "real_model", None) is None and getattr(p, "requirement_review", None) is None:
+            p.req.record_stakeholder_map(p.prj, IF.stakeholder_map(), recorded_by=IF.OWNER, use="DEVELOPMENT", idempotency_key=f"map-{p.prj}")
+
+    def track(self, p: Any) -> None:
+        self.tracker = IssueTrackerAdapter(TrackerConfig(tracker="github", project_key=self.repository, harness_login=self.login), self.client, engine=p.eng, project_id=p.prj)
+        p.cp.compose_issue_tracker(p.prj, self.tracker)
+
+    def keep(self, p: Any, request: str) -> None:
+        data = thaw(p.proj("record:project_request", request).data)
+        self.requests[p.prj], IF.REQUEST_TEXT[p.prj] = (request, data), data["text"]
+
+    def again(self, p: Any) -> None:
+        """The project goes on in another process: its issue and its accepted request are read from its records."""
+        (taken,) = [r for r in p.listing("record:project_request") if (r.data["project_id"], r.data["status"]) == (p.prj, "ACCEPTED")]
+        self.issue = int(taken.data["source"]["number"])
+        self.track(p)
+        self.keep(p, taken.entity_id)
 
     def written(self) -> None:
         """STAND-IN: a person writes the issue and marks it."""
