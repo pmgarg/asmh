@@ -108,3 +108,15 @@ def test_at_fr_vr_20_whoever_reviewed_the_code_does_not_decide_on_its_replay(pap
     x.ops.trust_of = lambda: owner_register(*({**k[0], "person": x.persons[w]} for w, k in x.keys.items()))
     x.accept()
     assert x.reproduction()["problems"] == []
+
+
+def test_at_fr_vr_20_every_reviewer_of_every_round_is_named(monkeypatch):
+    """AT-FR-VR-20: who accepted a round, who corrected one, and who refused a review; the controller's own entries are nobody."""
+    from asmh.research.paper.repair import PaperBuilds
+
+    def by(who, kind="human"):
+        return {"by": {"id": who, "kind": kind}}
+    rounds = [{"verdicts": {"u1": by("ann"), "u2": by("controller", "service")}, "refused_reviews": [by("bob")]}, {"verdicts": {"u1": by("cid"), "u2": {}}}]
+    builds = object.__new__(PaperBuilds)
+    monkeypatch.setattr(builds, "_open", lambda _project, _contract: (None, None, {"rounds": rounds}), raising=False)
+    assert builds.reviewers("prj", "contract") == ["ann", "bob", "cid"]
