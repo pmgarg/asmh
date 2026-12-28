@@ -3,14 +3,18 @@
 **Repository host.** The controller's own bare repository (`asmh.sched` GitHost, here ``mirror``) stays the place where merge trees are
 computed and tested. The remote host is where people see, review and protect the change. For one verified candidate:
 
-1. :meth:`RepositoryHostAdapter.deliver` pushes the task's branch ``asmh/<task-id>`` and opens (or updates) its pull request, which names the
-   requirements, the evidence and the issue. It repeats safely: it looks up what is there before it writes.
+1. :meth:`RepositoryHostAdapter.deliver` brings the task's branch ``asmh/<task-id>`` and its pull request, which names the requirements, the
+   evidence and the issue, to the host. It writes nothing itself. For each write that is missing (`WRITES`) it records a TICKET intent bound to all
+   its parameters and refuses until that intent has a confirmed or reconciled outcome (CR-0120). The side-effect executor makes the write.
 2. :meth:`RepositoryHostAdapter.review` gives the coded reasons why the host does not let this pull request be merged yet: branch protection,
    required checks of trusted runners, code owners. It only reads. An empty list is no authorisation: the integration controller decides.
 3. :meth:`RepositoryHostAdapter.perform` is the MERGE target of the side-effect executor. It asks everything of step 2 again, merges the bound
    commit with the intent's trailer, and brings the merge commit into the mirror through the source provenance log and the protected-branch
    guard. :meth:`RepositoryHostAdapter.observe` finds the merge again by its trailer after a crash or a lost answer and finishes the mirror's half.
 4. :meth:`RepositoryHostAdapter.refresh` brings commits that others put on the target branch into the mirror.
+
+Which repository is the project's is no parameter of a request: it is the composed configuration, held together with the number the host gives the
+repository in ``record:repository_host`` (:meth:`RepositoryHostAdapter.bind`), and asked again on the host before every write.
 
 What is trusted, and who can write it: the host's answers, over TLS, for the state of the pull request, reviews and check runs; the review of a
 person with write access to the repository; a check run only of a runner app that the trust policy names; CODEOWNERS and the protected
@@ -37,7 +41,7 @@ from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from asmh.api import code_owners
 from asmh.api.github_rest import RestClient
-from asmh.core.api import (Conflict, NotFound, Outage, PolicyDenied, Unavailable, ValidationError, is_id, new_id, record_digest,
+from asmh.core.api import (Conflict, NotFound, Outage, PolicyDenied, ReadView, Unavailable, ValidationError, is_id, new_id, record_digest,
                            submit_intent, thaw)
 from asmh.security.api import INTEGRATION_CONTROLLER, guarded_update
 
@@ -45,6 +49,11 @@ BRANCH_PREFIX = "asmh/"            # task branches asmh/<task-id> (C01.2)
 MERGE_INTENT, TICKET_INTENT = "MERGE", "TICKET"
 TRAILER = "ASMH-Merge-Intent"      # the trailer GitHost reads (asmh.sched.integration.githost; a test holds both equal)
 PULL_REQUEST = "pull_request"      # record of the task's pull request (id: pull_request_id)
+REPOSITORY_HOST = "repository_host"          # record of the project's repository (id: the project)
+PUSH, OPEN, UPDATE = "push", "pull_request.open", "pull_request.update"
+WRITES = frozenset({PUSH, OPEN, UPDATE})     # what the harness writes on the repository host besides the merge, each as a TICKET intent
+WRITE_ORIGIN = "pull-request:"               # origin of those intents: the pull request's record
+OPEN_STATES = frozenset({"INTENDED", "EXECUTING", "UNKNOWN", "MISMATCH"})    # an intent without a confirmed or reconciled outcome
 CONTROLLER = {"id": INTEGRATION_CONTROLLER, "kind": "service"}
 ISSUE_TRACKER = {"id": "asmh-issue-tracker", "kind": "service"}
 # the host's own automation: who changes these decides what a green check means, so a person does it, never a candidate
@@ -155,11 +164,11 @@ def permission_of(client: RestClient, repository: str, login: str) -> str:
 
 
 class RepositoryHostAdapter:
-    """S3.1.1. The executor's MERGE target for a remote host, plus the operations the integration worker needs (module doc).
+    """S3.1.1. The executor's MERGE target for a remote host, its TICKET target for `WRITES`, plus the operations the integration worker needs (module doc).
 
     ``mirror`` is the controller's GitHost, ``source`` its SourceTrack. ``trusted_runners()`` gives the runner identities of the trust policy in
-    force. ``authorise(action_type, target, params)`` is the policy decision for a push or a pull request: it returns nothing or raises
-    PolicyDenied; without it nothing is written to the host. ``poll_s``: an answer of :meth:`review` is reused this long."""
+    force. ``authorise(action_type, target, params)`` is the policy decision for a push or a pull request, asked before its intent is recorded: it returns
+    nothing or raises PolicyDenied; without it nothing is written to the host. ``poll_s``: an answer of :meth:`review` is reused this long."""
 
     STORY = "S3.1.1"
 
@@ -260,9 +269,203 @@ class RepositoryHostAdapter:
         """The commit that stands for ``candidate`` on the host by the record."""
         return str(rec["commit"]) if rec.get("candidate") == candidate and rec.get("commit") else candidate
 
+    # ------------------------------------------------------------------ which repository it is
+    def _said(self) -> dict[str, Any]:
+        """The configured repository as the host names it now."""
+        got = self.client.get(f"/repos/{self.config.repository}")
+        b = got.body if got.status == 200 and isinstance(got.body, Mapping) else {}
+        if type(b.get("id")) is not int or not isinstance(b.get("full_name"), str):
+            raise Unavailable(f"the host does not say which repository {self.config.repository} is: {got.message}")
+        return {"host": self.config.host, "name": b["full_name"], "number": b["id"], "release_branch": self.config.release_branch}
+
+    def bind(self) -> None:
+        """The repository of the project, recorded once with the host's own number for it. A later configuration that names another repository or
+        another release branch for the same project is refused."""
+        with self.engine.store.read() as u:
+            had = u.projections.get(f"record:{REPOSITORY_HOST}", self.project_id)
+            why = self.repository_refusal(ReadView(u)) if had is not None else None
+        if had is not None:
+            if why:
+                raise PolicyDenied(why)
+            return
+        said = self._said()
+        if not _same(said["name"], self.config.repository):
+            raise PolicyDenied(f"{self.config.repository} is now called {said['name']}: the configuration names another repository")
+        self.engine.put_record(REPOSITORY_HOST, self.project_id, said, project_id=self.project_id, actor=CONTROLLER, idempotency_key="bound",
+                               expected_version=0)
+        with self.engine.store.read() as u:
+            why = self.repository_refusal(ReadView(u))
+        if why:
+            raise PolicyDenied(why)
+
+    def repository_refusal(self, view: Any) -> str | None:
+        """Why the configured repository is not the project's by the control plane's records, or None: the repository recorded when it was composed,
+        the one the owner accepted as the product's starting point (CR-0151), and the one the project itself names."""
+        mine, own = self.config, view.projection("project", self.project_id)
+        rec = view.projection(f"record:{REPOSITORY_HOST}", self.project_id)
+        if rec is None:
+            return f"no repository is recorded for project {self.project_id}"
+        want = (mine.host, mine.repository.casefold(), mine.release_branch)
+        if (rec.data["host"], str(rec.data["name"]).casefold(), rec.data["release_branch"]) != want:
+            return (f"the repository of project {self.project_id} is {rec.data['name']} with the release branch {rec.data['release_branch']}, "
+                    f"not {mine.repository} with {mine.release_branch}")
+        for b in view.projections("record:verified_baseline"):
+            got = b.data.get("repository") if b.data.get("project_id") == self.project_id else None
+            if got and got.get("number") != rec.data["number"]:
+                return f"the owner accepted repository {got.get('name')}, number {got.get('number')}, for this product, not {mine.repository}"
+        named = str((own.data.get("repository") if own is not None else None) or "")
+        if named and not _same(re.sub(r"(?:\.git)?/?\Z", "", named), f"https://github.com/{mine.repository}"):
+            return f"project {self.project_id} names the repository {named[:200]}, not {mine.repository}"
+        return None
+
+    def _known(self) -> None:
+        """Asked before every write: the name still leads to the recorded repository. A name can be given to another one."""
+        with self.engine.store.read() as u:
+            why = self.repository_refusal(ReadView(u))
+            rec = u.projections.get(f"record:{REPOSITORY_HOST}", self.project_id)
+        if why:
+            raise PolicyDenied(why)
+        said = self._said()
+        if said["number"] != rec.data["number"] or not _same(said["name"], self.config.repository):
+            raise PolicyDenied(f"{self.config.repository} on the host is now {said['name']}, number {said['number']}, not number {rec.data['number']}")
+
+    # ------------------------------------------------------------------ one write, one intent (CR-0120)
+    def _writes(self, task_id: str) -> list[tuple[str, str, dict[str, Any]]]:
+        """(intent, state, params) of every write for this task's branch and pull request, oldest first."""
+        origin = WRITE_ORIGIN + pull_request_id(self.project_id, task_id)
+        with self.engine.store.read() as u:
+            rows = [(p.entity_id, p.state, thaw(p.data)["params"]) for p in u.projections.list("side_effect_intent")
+                    if p.data.get("origin") == origin and p.data.get("kind") == TICKET_INTENT and p.data.get("project_id") == self.project_id]
+        return sorted(rows)
+
+    def unsettled(self, task_id: str) -> str | None:
+        """The write of this task whose outcome is neither confirmed nor reconciled, in words, or None."""
+        for iid, state, b in self._writes(task_id):
+            if state in OPEN_STATES:
+                return f"{b['operation']} of task {task_id} (intent {iid}) is {state}" + (
+                    ": the host shows something else than was written, the owner resolves it" if state == "MISMATCH" else ", its outcome is not confirmed yet")
+        return None
+
+    def _write(self, task_id: str, operation: str, target: str, **params: Any) -> None:
+        """Records the intent of one write, with all that it depends on, and refuses to go on: the executor makes the write, and the next call finds
+        its outcome. ``sequence`` counts the writes of the task that had an outcome, so that the same write can be needed twice."""
+        had = self._writes(task_id)
+        with self.engine.store.read() as u:
+            busy = [p.entity_id for p in u.projections.list("side_effect_intent") if p.data.get("target") == target and p.state in ("EXECUTING", "UNKNOWN")]
+        if busy:
+            raise Unavailable(f"{operation} of task {task_id} waits for the outcome of intent {busy[0]} on the same target")
+        b = {"operation": operation, "project_id": self.project_id, "repository": self.config.repository, "task": task_id,
+             "branch": BRANCH_PREFIX + task_id, "sequence": 1 + sum(s != "ABORTED" for _i, s, _b in had), **params}
+        self._decide(target, b)
+        rec, version = self._record(task_id)
+        digest = record_digest(b)
+        if rec.get("writing") != digest:                   # the record names the write first: the decision at the claim reads its author there
+            self._put(task_id, {**rec, "task": task_id, "branch": b["branch"], "writing": digest}, version, f"writing:{digest}")
+        iid = submit_intent(self.engine, TICKET_INTENT, target, b, project_id=self.project_id, actor=CONTROLLER,
+                            origin=WRITE_ORIGIN + pull_request_id(self.project_id, task_id),
+                            idempotency_key=f"{digest}:{sum(s == 'ABORTED' and x == b for _i, s, x in had)}")
+        raise Unavailable(f"{operation} of task {task_id} is recorded as intent {iid}; its outcome is not confirmed yet")
+
+    def write_target(self, b: Mapping[str, Any]) -> str:
+        return f"{self.config.repository}:{BRANCH_PREFIX + str(b.get('task')) if b.get('operation') == PUSH else self.config.release_branch}"
+
+    def write_refusal(self, view: Any, data: Mapping[str, Any]) -> str | None:
+        """Why this write is not one of this project's own repository, its task's own branch, its recorded pull request and its release branch, by the
+        configuration and the records in ``view``, or None. Which task and commit may be delivered is the plane's part (asmh.sched.code_host)."""
+        b = thaw(data.get("params") or {})
+        if data.get("kind") != TICKET_INTENT or b.get("operation") not in WRITES:
+            return "no write on a repository host"
+        if data.get("project_id") != self.project_id or b.get("project_id") != self.project_id:
+            return f"it is for project {b.get('project_id')}, this repository belongs to {self.project_id}"
+        if b.get("repository") != self.config.repository:
+            return f"it names the repository {b.get('repository')}, the project's is {self.config.repository}"
+        if why := self.repository_refusal(view):
+            return why
+        rid = pull_request_id(self.project_id, str(b.get("task")))
+        rec = view.projection(f"record:{PULL_REQUEST}", rid)
+        if rec is None or data.get("origin") != WRITE_ORIGIN + rid or rec.data.get("writing") != data.get("params_digest") \
+                or data.get("params_digest") != record_digest(b):
+            return "the task's pull request record does not name this write"
+        if b.get("branch") != BRANCH_PREFIX + str(b.get("task")) or data.get("target") != self.write_target(b):
+            return f"its target {data.get('target')} is not the task's own branch or the release branch"
+        if b["operation"] != PUSH and b.get("base") != self.config.release_branch:
+            return f"it goes to {b.get('base')}, the project's release branch is {self.config.release_branch}"
+        if b["operation"] != PUSH and rec.data.get("commit") != b.get("commit"):
+            return "the commit it names was not pushed"
+        if b["operation"] == UPDATE and (rec.data.get("number") or b.get("number")) != b.get("number"):
+            return f"it names pull request {b.get('number')}, the task's is {rec.data.get('number')}"
+        return None
+
+    def _write_binding(self, intent: Mapping[str, Any]) -> dict[str, Any]:
+        with self.engine.store.read() as u:
+            why = self.write_refusal(ReadView(u), intent)
+        if why:
+            raise PolicyDenied(why)
+        return thaw(intent["params"])
+
+    def _make(self, b: Mapping[str, Any]) -> dict[str, Any]:
+        """The write itself, by the executor. What is there already is not written again."""
+        self._known()
+        repo, branch = self.config.repository, b["branch"]
+        if b["operation"] == PUSH:
+            with self._lock:
+                seen, said = self._look(b)
+                if seen == "DIFFERENT":
+                    raise Conflict(f"branch {branch} on the host is at {said['head']}, not at {b['expected'] or 'no commit'}: nothing is overwritten")
+                if seen == "ABSENT":
+                    r = self._git("push", "--porcelain", f"--force-with-lease=refs/heads/{branch}:{b['expected']}", "--", self.config.remote,
+                                  f"{b['commit']}:refs/heads/{branch}", ok=(0, 1))
+                    if r.returncode != 0:
+                        raise Conflict(f"the host did not take branch {branch}: {(r.stdout + r.stderr).strip()[-300:]}")
+            seen, said = self._look(b)
+            if seen != "PRESENT":
+                raise Conflict(f"the host does not show the push of {branch}: {said}")
+            return said
+        title, body = self._text(b)
+        if (looked := self._look(b))[0] == "PRESENT":
+            return looked[1]
+        if looked[0] == "DIFFERENT":
+            raise Conflict(f"the host shows another pull request: {looked[1]}")
+        if b["operation"] == OPEN:
+            got = self.client.request("POST", f"/repos/{repo}/pulls", {"title": title, "head": branch, "base": b["base"], "body": body})
+            if got.status != 201 or not isinstance(got.body, Mapping):
+                raise Unavailable(f"the host did not open a pull request for {branch}: {got.message}")
+        else:
+            got = self.client.request("PATCH", f"/repos/{repo}/pulls/{int(b['number'])}", {"title": title, "body": body})
+            if got.status != 200 or not isinstance(got.body, Mapping):
+                raise Unavailable(f"the host did not change pull request {b['number']}: {got.message}")
+        seen, said = self._compare(b, dict(got.body))
+        if seen != "PRESENT":
+            raise Conflict(f"the host's answer is not what was written: {said}")
+        return said
+
+    def _look(self, b: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
+        """What the host shows of one write: PRESENT, ABSENT (as before it), or DIFFERENT (somebody else's work)."""
+        if b["operation"] == PUSH:
+            there = self._remote_head(b["branch"])
+            return "PRESENT" if there == b["commit"] else "ABSENT" if (there or "") == b["expected"] else "DIFFERENT", {"head": there}
+        repo = self.config.repository
+        if b["operation"] == UPDATE:
+            got = self.client.get(f"/repos/{repo}/pulls/{int(b['number'])}")
+            if got.status != 200 or not isinstance(got.body, Mapping):
+                raise Unavailable(f"the host does not show pull request {b['number']}: {got.message}")
+            return self._compare(b, dict(got.body))
+        rows = [p for p in self.client.listing(f"/repos/{repo}/pulls", query={"state": "all", "head": f"{repo.split('/')[0]}:{b['branch']}"})
+                if isinstance(p, Mapping) and (p.get("head") or {}).get("ref") == b["branch"] and int(p.get("number") or 0) > int(b["previous"])]
+        return self._compare(b, dict(max(rows, key=lambda p: int(p["number"])))) if rows else ("ABSENT", {"previous": b["previous"]})
+
+    def _compare(self, b: Mapping[str, Any], pr: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
+        """One pull request of the host against what the intent binds: whose it is, its branch, its target branch and, for an update, its text. A
+        text that somebody changed after the opening does not undo the opening."""
+        said = {"pull_request": int(pr.get("number") or 0), "by": _login(pr.get("user"))[:100], "base": str((pr.get("base") or {}).get("ref"))[:100],
+                "text": record_digest({"title": pr.get("title") or "", "body": (pr.get("body") or "").replace("\r\n", "\n")})}
+        if not self._own(pr, b["branch"]) or said["base"] != b["base"] or b["operation"] == UPDATE and said["pull_request"] != b["number"]:
+            return "DIFFERENT", said
+        return ("ABSENT" if b["operation"] == UPDATE and said["text"] != b["text"] else "PRESENT"), said
+
     def push_task_branch(self, task_id: str, commit: str, *, candidate: str | None = None) -> str:
-        """The task's branch on the host at exactly ``commit``, which stands for ``candidate`` (none named: itself). A branch that somebody
-        else moved is never overwritten."""
+        """The task's branch on the host is at exactly ``commit``, which stands for ``candidate`` (none named: itself), and recorded so. When it is
+        not there yet the push is recorded as an intent and this refuses (`_write`). A branch that somebody else moved is never overwritten."""
         candidate = candidate or commit
         if not is_id(task_id, "tsk") or not SHA.match(commit or ""):
             raise ValidationError("a task branch needs a task id and a full commit id")
@@ -270,22 +473,18 @@ class RepositoryHostAdapter:
         changed = self._automation(commit)
         if changed:
             raise PolicyDenied(changed[0], issues=changed)
+        if why := self.unsettled(task_id):
+            raise Unavailable(why)
+        there = self._remote_head(branch)
         rec, version = self._record(task_id)
-        with self._lock:
-            there = self._remote_head(branch)
-            if there != commit:
-                ours = {rec.get("commit"), rec.get("pushing")} - {None}
-                if there is not None and there not in ours:
-                    raise Conflict(f"branch {branch} on the host is at {there[:12]}, which the harness did not push: somebody else changed it. "
-                                   "Delete the branch on the host or take the commit back; nothing is overwritten")
-                self._decide(f"{self.config.repository}:{branch}", {"operation": "push", "branch": branch, "commit": commit, "task": task_id})
-                rec, version = self._put(task_id, {**rec, "task": task_id, "branch": branch, "pushing": commit}, version, f"pushing:{commit}")
-                r = self._git("push", "--porcelain", f"--force-with-lease=refs/heads/{branch}:{there or ''}", "--", self.config.remote,
-                              f"{commit}:refs/heads/{branch}", ok=(0, 1))
-                if r.returncode != 0:
-                    raise Conflict(f"the host did not take branch {branch}: {(r.stdout + r.stderr).strip()[-300:]}")
-        if rec.get("commit") != commit or rec.get("candidate") != candidate or rec.get("pushing"):
-            self._put(task_id, {**rec, "task": task_id, "branch": branch, "commit": commit, "candidate": candidate, "pushing": None}, version,
+        if there != commit:
+            ours = {rec.get("commit"), None} | {b["commit"] for _i, s, b in self._writes(task_id) if b["operation"] == PUSH and s != "ABORTED"}
+            if there not in ours:
+                raise Conflict(f"branch {branch} on the host is at {str(there)[:12]}, which the harness did not push: somebody else changed it. "
+                               "Delete the branch on the host or take the commit back; nothing is overwritten")
+            self._write(task_id, PUSH, self.write_target({"operation": PUSH, "task": task_id}), commit=commit, candidate=candidate, expected=there or "")
+        if rec.get("commit") != commit or rec.get("candidate") != candidate:
+            self._put(task_id, {**rec, "task": task_id, "branch": branch, "commit": commit, "candidate": candidate, "writing": None}, version,
                       f"pushed:{commit}")
         return branch
 
@@ -296,20 +495,34 @@ class RepositoryHostAdapter:
                                                       "check means, so a person changes it on the host, never a candidate")] if paths else []
 
     def _find(self, task_id: str, rec: Mapping[str, Any]) -> dict[str, Any] | None:
-        """The task's pull request as the host has it now: by its recorded number, else by its branch (the open one, else the newest)."""
+        """The task's pull request as the host has it now: by its recorded number while that one is open, else by its branch
+        (the open one, else the newest)."""
         repo, branch = self.config.repository, BRANCH_PREFIX + task_id
+        rows: list[Any] = []
         if rec.get("number"):
             got = self.client.get(f"/repos/{repo}/pulls/{int(rec['number'])}")
             if got.status != 200:
                 raise Unavailable(f"the host does not show pull request {rec['number']}: {got.message}")
             rows = [got.body]
-        else:
-            rows = self.client.listing(f"/repos/{repo}/pulls", query={"state": "all", "head": f"{repo.split('/')[0]}:{branch}"})
-        mine = [p for p in rows if isinstance(p, Mapping) and _same(_login(p.get("user")), self.config.harness_login)
-                and (p.get("head") or {}).get("ref") == branch
-                and _same(str(((p.get("head") or {}).get("repo") or {}).get("full_name") or ""), repo)]
+        if not rec.get("number") or rows[0].get("state") != "open":      # a newer one may stand beside the recorded one that was closed
+            rows = rows + self.client.listing(f"/repos/{repo}/pulls", query={"state": "all", "head": f"{repo.split('/')[0]}:{branch}"})
+        mine = [p for p in rows if isinstance(p, Mapping) and self._own(p, branch)]
         mine.sort(key=lambda p: (p.get("state") == "open", int(p.get("number") or 0)))
         return dict(mine[-1]) if mine else None
+
+    def _own(self, pr: Mapping[str, Any], branch: str) -> bool:
+        head = pr.get("head") or {}
+        return (_same(_login(pr.get("user")), self.config.harness_login) and head.get("ref") == branch
+                and _same(str((head.get("repo") or {}).get("full_name") or ""), self.config.repository))
+
+    def _text(self, b: Mapping[str, Any]) -> tuple[str, str]:
+        """Title and text of the pull request from what the intent binds."""
+        reqs = b["requirements"]
+        title = f"{b['task']}: {', '.join(reqs[:3])}{' and more' if len(reqs) > 3 else ''}"
+        body = self._body(b["task"], b["candidate"], b["commit"], reqs, b["evidence"], None if b["issue"] is None else {"number": b["issue"]})
+        if b.get("text") not in (None, record_digest({"title": title, "body": body})):
+            raise ValidationError("the text of the pull request is not the one the intent binds")
+        return title, body
 
     def open_pull_request(self, task_id: str, *, requirement_ids: Sequence[str], evidence_ids: Sequence[str]) -> Mapping[str, Any]:
         """The pull request of the pushed task branch, opened or brought up to date. Returns its record."""
@@ -321,31 +534,30 @@ class RepositoryHostAdapter:
         reqs, evs = sorted(set(map(str, requirement_ids))), sorted(set(map(str, evidence_ids)))
         if not reqs or not evs:
             raise ValidationError("a pull request names the requirements and the evidence it stands on")
-        title, body = f"{task_id}: {', '.join(reqs[:3])}{' and more' if len(reqs) > 3 else ''}", self._body(task_id, rec["candidate"], rec["commit"], reqs, evs, issue)
-        there = self._find(task_id, rec)
+        if why := self.unsettled(task_id):
+            raise Unavailable(why)
+        bound = {"task": task_id, "base": base, "commit": rec["commit"], "candidate": rec["candidate"], "requirements": reqs, "evidence": evs,
+                 "issue": None if issue is None else issue["number"]}
+        title, body = self._text(bound)
+        bound["text"] = record_digest({"title": title, "body": body})
+        target = self.write_target({"operation": OPEN})
+        there, previous = self._find(task_id, rec), 0
         if there is not None and there.get("state") != "open" and rec.get("opened_for") != rec["candidate"] \
                 and (there.get("head") or {}).get("sha") != rec["commit"]:
-            there = None                                   # it was about an earlier candidate: this one gets a pull request of its own
+            there, previous = None, int(there["number"])   # it was about an earlier candidate: this one gets a pull request of its own
         if there is not None and there.get("state") != "open" and there.get("merged_at") is None:
             raise PolicyDenied(f"pull request {there['number']} of task {task_id} was closed without a merge: a person said no on the host",
                                issues=[HostReason("HOST_PR_CLOSED", f"pull request {there['number']} was closed without a merge")])
+        bound.pop("task")
         if there is None:
-            self._decide(f"{repo}:{base}", {"operation": "pull_request.open", "base": base, "branch": rec["branch"], "commit": rec["commit"],
-                                             "task": task_id})
-            got = self.client.request("POST", f"/repos/{repo}/pulls", {"title": title, "head": rec["branch"], "base": base, "body": body})
-            if got.status != 201 or not isinstance(got.body, Mapping):
-                raise Unavailable(f"the host did not open a pull request for {rec['branch']}: {got.message}")
-            there = dict(got.body)
-            if not _same(_login(there.get("user")), self.config.harness_login):
-                raise PolicyDenied(f"the pull request was opened as {_login(there.get('user'))!r}, not as the harness's own account "
-                                   f"{self.config.harness_login!r}: its reviews would prove nothing")
-        elif there.get("state") == "open" and ((there.get("body") or "").replace("\r\n", "\n") != body or there.get("title") != title):
-            self._decide(f"{repo}:{base}", {"operation": "pull_request.update", "base": base, "number": int(there["number"]), "task": task_id})
-            got = self.client.request("PATCH", f"/repos/{repo}/pulls/{int(there['number'])}", {"title": title, "body": body})
-            if got.status != 200:
-                raise Unavailable(f"the host did not change pull request {there['number']}: {got.message}")
+            self._write(task_id, OPEN, target, previous=previous, **bound)
+        if (there.get("base") or {}).get("ref") != base:
+            raise Conflict(f"pull request {there['number']} of task {task_id} goes to {str((there.get('base') or {}).get('ref'))[:80]!r}, not to {base!r}")
+        if there.get("state") == "open" and ((there.get("body") or "").replace("\r\n", "\n") != body or there.get("title") != title):
+            self._write(task_id, UPDATE, target, number=int(there["number"]), **bound)
         new = {**rec, "number": int(there["number"]), "url": f"https://github.com/{repo}/pull/{int(there['number'])}", "repository": repo,
-               "opened_for": rec["candidate"], "target_branch": base, "requirements": reqs, "evidence": evs, "issue": issue, "text": record_digest({"title": title, "body": body})}
+               "opened_for": rec["candidate"], "target_branch": base, "requirements": reqs, "evidence": evs, "issue": issue, "text": bound["text"],
+               "writing": None}
         return new if new == rec else self._put(task_id, new, version, f"opened:{new['text']}")[0]
 
     def _body(self, task_id: str, candidate: str, commit: str, reqs: Sequence[str], evs: Sequence[str], issue: Mapping[str, Any] | None) -> str:
@@ -367,10 +579,13 @@ class RepositoryHostAdapter:
                 integrated: str | None = None) -> Mapping[str, Any]:
         """Branch and pull request of the verified candidate ``commit`` on the host. ``integrated``: the merge commit its integration
         verification ran on; the branch shows it when the release branch has moved on since the candidate was built, so that no rebuild is
-        needed. Asks the host nothing once all is recorded."""
+        needed. Refuses (Unavailable) as long as one of its writes has no confirmed or reconciled outcome: what follows depends on them. Asks the
+        host nothing once all is recorded."""
+        if why := self.unsettled(task_id):
+            raise Unavailable(why)
         rec, _v = self._record(task_id)
         head = self._head_for(commit, integrated)
-        done = (rec.get("number") and rec.get("commit") == head and rec.get("candidate") == commit and not rec.get("pushing")
+        done = (rec.get("number") and rec.get("commit") == head and rec.get("candidate") == commit and not rec.get("writing")
                 and rec.get("requirements") == sorted(set(map(str, requirement_ids)))
                 and rec.get("evidence") == sorted(set(map(str, evidence_ids))) and rec.get("issue") == self.issue_of_project())
         if done:
@@ -463,6 +678,8 @@ class RepositoryHostAdapter:
         return list(out)
 
     def _review(self, task_id: str, commit: str, target_revision: str) -> list[HostReason]:
+        if why := self.unsettled(task_id):
+            return [HostReason("HOST_PR_MISSING", f"the pull request is not settled: {why}")]
         rec, _v = self._record(task_id)
         pr = self._find(task_id, rec)
         if pr is None:
@@ -546,7 +763,10 @@ class RepositoryHostAdapter:
         return b
 
     def perform(self, intent: Mapping[str, Any], *, idempotency_key: str) -> Mapping[str, Any]:
+        if intent.get("kind") == TICKET_INTENT:
+            return self._make(self._write_binding(intent))
         b = self._binding(intent)
+        self._known()
         branch, rev, cand, tree = b["target_branch"], b["target_revision"], b["commit"], b["tree"]
         if self.mirror.head(branch) != rev:
             raise Conflict(f"target branch {branch} moved since authorisation")
@@ -568,6 +788,8 @@ class RepositoryHostAdapter:
         return {"merge_commit": detail["merge_commit"], "tree": detail["tree"], "head": detail["merge_commit"], "pull_request": n}
 
     def observe(self, intent: Mapping[str, Any]) -> tuple[str, Mapping[str, Any]]:
+        if intent.get("kind") == TICKET_INTENT:
+            return self._look(self._write_binding(intent))
         b = self._binding(intent)
         seen, detail = self._reconcile(b, intent["idempotency_key"])
         if seen != "ABSENT":
@@ -612,7 +834,8 @@ class RepositoryHostAdapter:
         return "PRESENT", said
 
     def adopt(self) -> str:
-        """The first copy of the release branch in an empty mirror. A mirror that has the branch keeps it: later changes come by refresh()."""
+        """Which repository it is (`bind`), and the first copy of its release branch in an empty mirror. A mirror that has the branch keeps it: later changes come by refresh()."""
+        self.bind()
         branch = self.config.release_branch
         here = self.mirror.head(branch)
         if here is not None:
@@ -801,15 +1024,19 @@ class IssueTrackerAdapter:
         return out
 
     def report(self) -> list[dict[str, Any]]:
-        """A TICKET intent for every fact that has none. A comment the tracker did not take is tried ``MAX_TICKET_TRIES`` times, then told."""
-        out = []
+        """A TICKET intent for every fact that has none. A comment the tracker did not take is tried ``MAX_TICKET_TRIES`` times, then told. As long as
+        the outcome of a comment is open, no later status of the same request is posted."""
+        out: list[dict[str, Any]] = []
+        waits: set[str] = set()
         with self.engine.store.read() as u:
             mine = [(p.entity_id, p.state, thaw(p.data)) for p in u.projections.list("side_effect_intent")
                     if p.data.get("kind") == TICKET_INTENT and p.data.get("project_id") == self.project_id]
         for f in self.facts():
             target = ticket_target(self.config.project_key, f)
             had = [(i, s) for i, s, d in mine if d["target"] == target]
-            if any(s != "ABORTED" for _i, s in had):
+            if any(s in OPEN_STATES for _i, s in had):
+                waits.add(f["request"])
+            if f["request"] in waits or any(s != "ABORTED" for _i, s in had):
                 continue
             if len(had) >= MAX_TICKET_TRIES:
                 out.append({"action": "TICKET_GIVEN_UP", "issue": f["issue"], "event": f["event"],
@@ -818,6 +1045,7 @@ class IssueTrackerAdapter:
             iid = submit_intent(self.engine, TICKET_INTENT, target, self._params(f), project_id=self.project_id,
                                 actor=dict(ISSUE_TRACKER), origin=f"issue-request:{f['request']}",
                                 idempotency_key=record_digest({"fact": f, "try": len(had)}))
+            waits.add(f["request"])
             out.append({"action": "TICKET", "issue": f["issue"], "event": f["event"], "intent": iid})
         return out
 
@@ -868,5 +1096,5 @@ def ticket_target(repository: str, fact: Mapping[str, Any]) -> str:
 
 
 __all__ = ["BRANCH_PREFIX", "EVENTS", "HOST_REASONS", "HUMAN_WAITS", "HostConfig", "HostReason", "ISSUE_TRACKER", "IssueTrackerAdapter",
-           "MERGE_INTENT", "PULL_REQUEST", "RepositoryHostAdapter", "TICKET_INTENT", "TRAILER", "TrackerConfig", "permission_of",
+           "MERGE_INTENT", "PULL_REQUEST", "REPOSITORY_HOST", "RepositoryHostAdapter", "TICKET_INTENT", "TRAILER", "TrackerConfig", "WRITES", "WRITE_ORIGIN", "permission_of",
            "pull_request_id", "shown_text", "ticket_target"]

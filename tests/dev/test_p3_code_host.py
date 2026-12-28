@@ -48,11 +48,20 @@ def test_a_merge_goes_to_the_projects_own_host_and_is_looked_for_where_it_was_ma
 
 def test_a_comment_goes_only_to_the_tracker_of_its_own_project():
     """AT-FR-IN-02"""
-    t = Tickets({PID: Target("tracker")})
+    t = Tickets({PID: Target("tracker")}, {})
     assert t.perform({"project_id": PID}, idempotency_key="k") == {"by": "tracker"}
     for ask in (lambda i: t.perform(i, idempotency_key="k"), t.observe):
         with pytest.raises(Unavailable, match="no issue tracker"):
             ask({"project_id": "prj_2"})
+
+
+@pytest.mark.parametrize("operation", ["push", "pull_request.open", "pull_request.update"])
+def test_a_push_and_a_pull_request_go_only_to_the_host_of_their_own_project(operation):
+    """AT-FR-IN-01, CR-0120"""
+    t, intent = Tickets({PID: Target("tracker")}, {PID: Target("host")}), {"project_id": PID, "params": {"operation": operation}}
+    assert t.perform(intent, idempotency_key="k") == {"by": "host"} and t.observe(intent)[0] == "host"
+    with pytest.raises(Unavailable, match="no repository host"):
+        t.perform({**intent, "project_id": "prj_2"}, idempotency_key="k")
 
 
 def plane(decision="ALLOW", known=True, phase=3):

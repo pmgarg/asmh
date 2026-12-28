@@ -74,6 +74,23 @@ def design(*commands):
         *({"id": f"IF-C{n}", "kind": "CLI_COMMAND", "signature": {"command": c}, "semantics": nothing} for n, c in enumerate(commands))]}
 
 
+MIT = """MIT License
+
+Copyright (c) 2026 the authors of a test package
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+"""
+
+
 def wheel(name: str, version: str, files: dict[str, str]) -> bytes:
     info = f"{name.replace('-', '_')}-{version}.dist-info"
     out = io.BytesIO()
@@ -83,8 +100,9 @@ def wheel(name: str, version: str, files: dict[str, str]) -> bytes:
         for n, text in files.items():
             put(n, text)
         put(f"{info}/METADATA", f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\nLicense: MIT\n")
+        put(f"{info}/licenses/LICENSE", MIT)
         put(f"{info}/WHEEL", "Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: py3-none-any\n")
-        put(f"{info}/RECORD", "".join(f"{n},,\n" for n in [*files, f"{info}/METADATA", f"{info}/WHEEL", f"{info}/RECORD"]))
+        put(f"{info}/RECORD", "".join(f"{n},,\n" for n in [*files, f"{info}/METADATA", f"{info}/licenses/LICENSE", f"{info}/WHEEL", f"{info}/RECORD"]))
     return out.getvalue()
 
 

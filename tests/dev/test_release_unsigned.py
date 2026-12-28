@@ -252,6 +252,7 @@ def test_a_session_handed_to_the_path_signs_nothing_beside_the_service(monkeypat
     path = ReleasePath(cp, PID, build=MagicMock(), records=MagicMock(), envelope=MagicMock(), trust={}, licences=({}, "P"), owner=MagicMock(), target=MagicMock(),
                        producer=session, runtime=MagicMock())
     assert [*given, path.producer] == [session if service is None else None] * 3
+    assert path.pipeline.copied == path.pipeline.gate_evidence.copied == path._copied        # AT-FR-AD-05: the NOTICE and the gate ask the same comparison
 
 
 def test_a_gate_that_stays_failed_is_told_to_the_owner_by_name(monkeypatch):

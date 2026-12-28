@@ -53,7 +53,8 @@ def intent_task(view, intent) -> str | None:
     recorded, the task of a task transition's own intent (origin `task:<id>`, intent.create), or the task of the merge
     request a MERGE intent was authorised for (origin `merge-request:<id>`, record:merge_request `task`, written only
     by the integration controller). Before this, only `task_id` was read, which no production path writes, so a
-    dependant was leased while its dependency's MERGE was still unreconciled. None: no task (e.g. a release deploy)."""
+    dependant was leased while its dependency's MERGE was still unreconciled. A push or a pull request of the task's branch
+    has origin `pull-request:<id>` (CR-0120). None: no task (e.g. a release deploy)."""
     d = intent.data
     if d.get("task_id"):
         return d["task_id"]
@@ -63,6 +64,9 @@ def intent_task(view, intent) -> str | None:
     if machine == "merge-request" and ref:
         mr = view.projection("record:merge_request", ref)
         return mr.data.get("task") if mr is not None else None
+    if machine == "pull-request" and ref:                  # CR-0120: a push or a pull request of the task's branch
+        pr = view.projection("record:pull_request", ref)
+        return pr.data.get("task") if pr is not None else None
     return None
 WRITER_STATES = ("LEASED", "RUNNING")
 BACKOFF_BASE_S = 30.0                  # LLD C03.5: min(2^attempt * 30 s, 15 min), full jitter

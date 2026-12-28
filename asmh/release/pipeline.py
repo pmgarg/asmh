@@ -41,15 +41,15 @@ class ReleasePipeline:
     `verifier`, `watch`, `staging`: DeploymentVerifier, HealthWatch, StagingChecks. `validate_staging(release id)`: has the STAGING product
     validation session run on the release file. `evaluate_gates(release id)`: evaluates and records the gates now, after `gate_evidence` (asmh.release.gate_evidence.
     ReleaseGateEvidence) had the items judged that the release itself decides. `evidence`, `current`: as in
-    `release_guards`."""
+    `release_guards`. `copied(tree)`: the licensed code in a source tree (asmh.release.merge_licences MergeLicences.copied); it cannot be said now: nothing is built."""
 
     def __init__(self, engine: Any, *, build: Any, runtime_manifest: Callable[[Composition], tuple[int, Mapping[str, Any]]], verifier: Any,
                  watch: health.HealthWatch, staging: Any, validate_staging: Callable[[str], None], evidence: Callable[[str], Any],
                  current: Callable[[Any, str], Any], evaluate_gates: Callable[[str], None] = lambda rid: None,
-                 gate_evidence: Any = None,
+                 gate_evidence: Any = None, copied: Callable[[str], Mapping[str, Any]] = lambda tree: {"found": ()},
                  clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc)):
         self.engine, self.build, self.runtime_manifest, self.verifier, self.watch, self.staging = engine, build, runtime_manifest, verifier, watch, staging
-        self.gate_evidence = gate_evidence
+        self.gate_evidence, self.copied = gate_evidence, copied
         self.validate_staging, self.evidence, self.current, self.evaluate_gates, self.clock = validate_staging, evidence, current, evaluate_gates, clock
         self._why: dict[str, str] = {}
 
@@ -63,7 +63,7 @@ class ReleasePipeline:
             known = next((p for p in ReadView(u).projections(f"record:{MANIFEST}") if p.data.get("composition") == of), None)
         if known is None:
             version, runtime = self.runtime_manifest(composition)
-            built = self.build.build(composition, runtime)
+            built = self.build.build(composition, runtime, self.copied(composition.source_tree)["found"])
             rid = new_id("rel")
             m = manifest_of(rid, name, composition, built, {"version": version, "digest": record_digest(dict(runtime))})
             known = self.engine.put_record(MANIFEST, rid, {**m, "composition": of}, project_id=composition.project_id, actor=CONTROLLER,

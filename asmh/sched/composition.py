@@ -46,7 +46,7 @@ from datetime import datetime
 from functools import partial
 from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence
 
-from asmh.api.api import ArtifactType, build_api
+from asmh.api.api import WRITE_ORIGIN, WRITES, ArtifactType, build_api
 from asmh.arch.api import CapabilityRegister, design_binds, design_record_digest, planning_refusals
 from asmh.context.api import IncrementStart, VerifiedBaseline, baseline_currency, checkout_baseline, recorded_suites, start_increment
 from asmh.core.api import (ACCOUNTING_HOLD, closed_by, listing, START_TREE, Command, budget_account, Reconciler, SideEffectExecutor, intent_binds, intent_guards, AsmhError, Checkpoints, Conflict, OutboxDispatcher, PolicyDenied, ReadView, StateStore, TransitionEngine,
@@ -71,7 +71,7 @@ from asmh.req.api import proposal_committers as req_committers
 from asmh.req.api import spec_binding, status_only_problem
 from asmh.req.api import recovery_consultation
 from asmh.research.api import proposal_committers as research_committers, research_found, research_resolved
-from asmh.sched.code_host import HostedMerge, Tickets, authorisation
+from asmh.sched.code_host import INTEGRATION, HostedMerge, Tickets, authorisation, host_write_refusal
 from asmh.sched.late_phases import LatePhases, subject_binds as late_binds
 from asmh.sched.nversion import NVersion
 from asmh.sched.parallel.api import Coordination, ParallelWriters, coordination_committers
@@ -2513,6 +2513,10 @@ class ControlPlane:
 
     def _ticket_claim(self, ctx: Any) -> tuple[bool, str]:
         data = thaw(ctx.entity.data)
+        if (data.get("params") or {}).get("operation") in WRITES:
+            host = self.repository_hosts.get(data.get("project_id"))
+            why = "the project has no repository host (fail closed)" if host is None else host_write_refusal(ctx.view, host, data)
+            return why is None, why or ""
         tracker = self._trackers.get(data.get("project_id"))
         return (False, "the project has no issue tracker (fail closed)") if tracker is None else tracker.authorised(data)
 
@@ -3949,6 +3953,10 @@ class ControlPlane:
                 subject = self.release_machine.subject()
         elif data.get("kind") == "ROLLBACK" and origin == f"project:{pid}" and end_refusal(ctx.view, data) is None:    # CR-0134
             subject = self.release_machine.subject()
+        elif data.get("kind") == "TICKET" and origin.startswith(WRITE_ORIGIN) and pid in self.repository_hosts:
+            rec = ctx.view.projection("record:pull_request", origin.removeprefix(WRITE_ORIGIN))      # only the integration controller writes it
+            if rec is not None and rec.data.get("project_id") == pid and rec.data.get("writing") == data.get("params_digest"):
+                subject = dict(INTEGRATION)
         elif data.get("kind") == "TICKET" and origin.startswith("issue-request:") and pid in self._trackers:
             subject = {"principal": "asmh-issue-tracker", "kind": "service", "role": "issue_tracker"}
         part = self._project_decision_part(ctx.view, pid) if isinstance(pid, str) else None
@@ -4592,7 +4600,7 @@ class ControlPlane:
                 raise ValidationError(f"{own} are the release path's: compose it (asmh.sched.release_path.compose)")
             adapters = {**adapters, **{k: Deployer(k, self.release_paths) for k in DEPLOYS}}
         if self.engine.enabled_phase >= 3:                         # S3.1.1, S3.1.2: composed per project, at any time after this
-            adapters = {"TICKET": Tickets(self._trackers), **adapters,
+            adapters = {"TICKET": Tickets(self._trackers, self.repository_hosts), **adapters,
                         **({"MERGE": HostedMerge(adapters["MERGE"], self.repository_hosts, self.store)} if "MERGE" in adapters else {})}
         self.dispatcher.register("intent.execute", SideEffectExecutor.owner,
                                  SideEffectExecutor(self.engine, adapters, clock=self.clock.ts).handle)

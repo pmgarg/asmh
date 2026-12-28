@@ -8,7 +8,7 @@ admitted dependencies and the runtime manifest itself. All of them are in the fi
     artifact/<name>         what the build command wrote
     src/                    the files of the commit
     deps/<n>/               the packages of the n-th admission the commit lists
-    NOTICE                  the licences of those packages and their texts (asmh.release.licensing)
+    NOTICE                  the licences of those packages and of licensed code in src/, with their texts (asmh.release.licensing)
 
 The same input gives the same bytes: names are sorted, and owners and times are left out."""
 from __future__ import annotations

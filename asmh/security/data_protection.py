@@ -89,8 +89,8 @@ _EVIDENCE_AUDIT += ("run_admission_stop", "owner_decision_ack", "usage_settlemen
 # CR-0028: a reserved model call the usage producer could not record as a K5 usage record, and why (asmh.api.usage);
 # record:usage_settlement above stays classified for the stores the checkpoint 27 interim wrote it to
 _EVIDENCE_AUDIT += ("usage_gap",)
-# phase 3 (S3.1.1): the pull request of a task: numbers, commits and digests (asmh.api.integrations)
-_EVIDENCE_AUDIT += ("pull_request",)
+# phase 3 (S3.1.1): the pull request of a task and the repository of a project: names, numbers, commits and digests (asmh.api.integrations)
+_EVIDENCE_AUDIT += ("pull_request", "repository_host")
 # phase 3 (S3.3.2): who accepted an increment, what was read of its outcome measures, whether the report still holds (asmh.discovery.acceptance)
 _EVIDENCE_AUDIT += ("stakeholder_acceptance", "outcome_reading", "discovery_report_standing")
 # phase 6 (C16): incidents, health, error budgets, maintenance and the end of a project (asmh.ops)

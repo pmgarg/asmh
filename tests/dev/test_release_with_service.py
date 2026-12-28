@@ -92,6 +92,8 @@ class ServiceWorld(PathWorld):
         if hasattr(self, "deployer"):
             self.deployer.close()
         super().close()
+        if hasattr(self, "target"):
+            self.target.remove()                         # Docker has networks for some thirty environments: what stays here is missing in later runs
         self.evidence.close()
         _close(self.zone, self.service_zone)
 
