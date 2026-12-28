@@ -14,18 +14,21 @@ import pytest
 
 from asmh.core.api import Command, ReadView, new_id, projection, thaw
 from asmh.ops import api as ops
+from asmh.ops.resilience import RECOVERY, RESTORE
 from asmh.policy.approvals import ApprovalService
-from asmh.release.api import CONTROLLER
+from asmh.release.api import CONTROLLER, DrillCopy
 from asmh.release.facts import ReleaseFacts
 from asmh.release.model import PRODUCTION
 from asmh.sched.release_machine import ServingFacts
 from asmh.sched.release_tree import ReleaseTree
 from asmh.sched.waits import WaitBounds
 from tests.dev import release_world as W
+from tests.dev import test_drill_copy as D
 from tests.dev.k5_fixtures import k5_entity, k5_project
 from tests.dev.later_phase_data import use_phase1_data_profile_for_later_phases
-from tests.dev.ops_world import OWNER, SVC, Evidence
-from tests.dev.release_run import Run
+from tests.dev.ops_world import OWNER, SVC
+from tests.dev.release_run import BUNDLE, Run
+from tests.dev.test_drill_copy import copies  # noqa: F401 - a fixture
 
 
 @pytest.fixture(autouse=True)
@@ -52,8 +55,19 @@ class Wall:
         return self.dt().timestamp()
 
 
+class Stored:
+    """The operations part's reader over the real evidence store: every verified record of an obligation that is not revoked."""
+
+    def __init__(self, store):
+        self.store = store
+
+    def verified(self, project_id, obligation_id):
+        gone = self.store.revoked_ids()
+        return [r for r in self.store.all_evidence() if r["project_id"] == project_id and r.get("obligation_id") == obligation_id and r["id"] not in gone]
+
+
 class Joined(Run):
-    def __init__(self, at, zones, risk="HIGH"):
+    def __init__(self, at, zones, risk="HIGH", drilled=False):
         super().__init__(at, zones)
         self.clock = Wall()
         self.engine.create("project", W.PROJECT, project_id=W.PROJECT, actor=SVC, idempotency_key="c",
@@ -62,13 +76,14 @@ class Joined(Run):
         path = ReleaseFacts(self.engine, records=zones.records, envelope=zones.store.get, watch=self.watch, pipeline=self.pipeline,
                             rescan=zones.service.rescan, look_type=ops.HealthLook, scan_type=ops.Scan, finding_type=ops.Finding)
         self.facts = ServingFacts(self.machine, path)
-        self.ops = ops.Operations(self.engine, facts=self.facts, evidence=Evidence(), clock=self.clock,
+        self.ops = ops.Operations(self.engine, facts=self.facts, evidence=Stored(self.evidence), clock=self.clock,
                                   waits=WaitBounds(self.engine, clock=self.clock.dt), approvals=self.approvals)
         self.engine.effects.update(self.ops.effects())
         cp = self.machine.cp
         cp.operations, cp.clock = self.ops, self.clock
         self.promotion_refusals = self.ops.promotion_refusals
-        self.ops.promotion_refusals = lambda *_: []                   # STAND-IN: the drills wait for the isolated copy of the release path
+        if not drilled:
+            self.ops.promotion_refusals = lambda *_: []               # STAND-IN in the tests that are not about the drills
         real = ReleaseTree(cp)
         self.machine.tree.problems = lambda view, rid, stage, tree_only=False: (
             [] if tree_only or stage != PRODUCTION else real._operations(view, W.PROJECT, rid))
@@ -187,3 +202,46 @@ def test_a_known_vulnerability_of_a_real_scan_gets_a_task_and_ends_with_the_rele
         run.approvals.grant(a.entity_id, OWNER, a.data["binds_digest"])
     run.tick()
     assert run.read(lambda v: run.ops.maintenance.items(v, W.PROJECT)) == []  # AT-FR-OP-04: POSITIVE a-real-scan-to-a-repair-release-ends-the-item
+
+
+@W.needs_build
+def test_a_release_goes_to_production_only_after_the_real_drills_on_its_isolated_copy(tmp_path, zones, monkeypatch):
+    """Proves AT-FR-OP-06 on the real release path: the owner's targets, the real drills on a copy of the release file, their signed records in the
+    real evidence store, and the answer to gate item OPS-3. The product keeps its data in SQLite."""
+    monkeypatch.setattr(W, "MANIFEST", {**D.RUNTIME, "dependencies": [{"name": "store", "kind": "sqlite"}]})
+    text = D.SERVER.replace("{failing}", "503").replace("{keep}", "False").replace("{asks}", "False").replace("{journal}", "DELETE").replace(
+        "{kind}", "ThreadingHTTPServer")
+    old = zones.product.commit
+    monkeypatch.setattr(zones.product, "commit", lambda version: old(version, files={"shop/server.py": text.format(version=version)}))
+    run = Joined(tmp_path, zones, drilled=True)
+    try:
+        run.engine.put_record("runtime_manifest", new_id("art"), {"record": {"project_id": W.PROJECT, "manifest_version": 1, "manifest": W.MANIFEST}},
+                              project_id=W.PROJECT, actor=SVC, idempotency_key="rm")
+        asked = run.ops.declare(W.PROJECT, {
+            "services": [{"name": "shop", "objective": 0.99, "window_days": 28}],
+            "dependencies": [{"name": "store", "critical": True, "without": "REFUSES", "recovery_s": 60}],
+            "drills": {"interval_days": 90, "rto_s": 120, "rpo_s": 60}, "disclosure": {"contact": "security@shop.example", "policy": "an answer in five days"},
+            "runbook": {n: {"seen_by": "the health question", "steps": ["take the release back"]} for n in ("shop", "store")}})
+        run.approvals.grant(asked, OWNER, run.approvals.record(asked)["binds_digest"])
+        assert run.tick().problems == ()
+        one = run.merged("1")
+        assert run.go(one) != "DEPLOYED" and run.production() == []
+        assert any("drill: it was never done" in x for x in run.read(lambda v: run.promotion_refusals(v, W.PROJECT, one, run.clock.dt())))
+        assert run.read(lambda v: run.ops.monitoring_answer(v, W.PROJECT, one))[0] is None
+        copy = DrillCopy(W.PROJECT, manifest=lambda rid: run.read(lambda v: thaw(v.projection("record:release_manifest", rid).data)), file=zones.service.file)
+        got = run.ops.run_drills(W.PROJECT, one, copy, sign=lambda r: run.evidence.append_evidence(run.producer.produce(r)), bundle=lambda: BUNDLE, version="1")
+        assert {o for o, _ in got.values()} == {"PASS"} and len(got) == 4, got
+        run.tick()                                                                  # the scan of what waits for production
+        assert run.read(lambda v: run.promotion_refusals(v, W.PROJECT, one, run.clock.dt())) == []
+        assert run.read(lambda v: run.ops.monitoring_answer(v, W.PROJECT, one))[0] == "PASS"
+        assert run.go(one) == "DEPLOYED" and run.production() == [(one, 100)], run.pipeline.waiting(one)
+    finally:
+        run.target.remove()
+
+
+@W.needs_grader
+def test_the_real_copy_of_a_product_without_data_passes_with_its_recovery_time(copies):
+    """AT-FR-OP-06 for a product that stores nothing (CR-0133, proposed), on the real isolated copy."""
+    outcome, details = D.drilled(copies(source=D.STATELESS.replace("{keeps}", "pass"), **D.NO_STORE), {})
+    assert outcome[RESTORE] == outcome[RECOVERY] == "PASS", details
+    assert '"stored": "NOTHING"' in details[RESTORE] and '"rto_s"' in details[RECOVERY] and "rpo_s" not in details[RECOVERY]

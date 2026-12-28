@@ -30,6 +30,7 @@ RESTORE, RECOVERY = "OPS-DRILL-RESTORE", "OPS-DRILL-DISASTER-RECOVERY"
 INTAKE = "OPS-DISCLOSURE-INTAKE"              # what the release publishes names the declared contact (C16.7)
 WITHOUT = ("SERVES", "REFUSES")               # what the product does without a dependency: goes on, or says no and recovers
 MAX_STEPS = 20
+NOTHING = "NOTHING"                           # what a drill saw a product store (CR-0133): then only its place can be lost
 WAITING_FOR_PRODUCTION = ("STAGING_VERIFIED", "READY_FOR_PRODUCTION_APPROVAL", "PRODUCTION_APPROVED", "CANARY", "PROMOTING")
 
 
@@ -222,10 +223,12 @@ class Resilience:
         return sorted(got, key=lambda r: (when(r["created_at"]), str(r["id"])))
 
     def drill_problem(self, view: Any, project_id: str, obligation: str, now: datetime, limits: Mapping[str, float], *,
-                      artifacts: Sequence[str] | None = None, interval_days: float | None = None) -> str | None:
+                      artifacts: Sequence[str] | None = None, interval_days: float | None = None,
+                      release: Sequence[str] | None = None) -> str | None:
         """Why the obligation has no passing record, by its latest one. `limits`: the measured values it must state, each at
         most this. `artifacts`: it must be about exactly these; without them it must be about some release of the project,
-        made within `interval_days`."""
+        made within `interval_days`. `release`: the artifacts of the release that is decided about; a drill of a product that stored
+        nothing measures no loss of data (CR-0133), so it is about exactly the release it was made with."""
         got = self._records(view, project_id, obligation, artifacts)
         if not got:
             return "it was never done" + (" on this release" if artifacts is not None else "")
@@ -237,6 +240,10 @@ class Resilience:
             return f"the last one ({last['id']}) ended {last['result']['outcome']}: {bounded(last['result'].get('details'), 200)}"
         try:
             m = json.loads(last["result"]["details"])
+            if isinstance(m, Mapping) and m.get("stored") == NOTHING and release is not None:
+                if sorted(last["subject"]["artifact_digests"]) != list(release):
+                    return f"the last one ({last['id']}) is of a release that stored nothing, and says nothing about the data of this one"
+                limits = {k: v for k, v in limits.items() if k == "rto_s" and obligation == RECOVERY}
             over = [f"{k} {m[k]} is over the declared {v}" for k, v in limits.items() if not _number(m[k], 0, v)]
         except (ValueError, TypeError, KeyError):
             return f"the last one ({last['id']}) names no measured recovery"
@@ -314,7 +321,7 @@ class Resilience:
                        f"and no RISK_ACCEPTANCE of the owner is bound to this release")
         for name, ob in (("restore drill", RESTORE), ("disaster recovery drill", RECOVERY)):
             if why := self.drill_problem(view, project_id, ob, now, {k: drills[k] for k in ("rto_s", "rpo_s")},
-                                         interval_days=drills["interval_days"]):
+                                         interval_days=drills["interval_days"], release=arts):
                 out.append(f"C16.6: {name}: {why}")
         for name, dep in t["dependencies"].items():
             if dep["critical"] and (why := self.drill_problem(view, project_id, fault_obligation(name), now,

@@ -12,7 +12,7 @@ from typing import Any, Callable, Mapping, Protocol
 
 from asmh.core.api import NotFound, bytes_digest, new_id, record_digest, thaw
 from asmh.ops.records import bounded, iso
-from asmh.ops.resilience import INTAKE, RECOVERY, RESTORE, fault_obligation
+from asmh.ops.resilience import INTAKE, NOTHING, RECOVERY, RESTORE, fault_obligation
 
 WORKS, REFUSES, DEAD = "WORKS", "REFUSES", "DEAD"
 VERIFIER = "asmh-verification-controller"     # K3: the only identity that signs evidence
@@ -23,6 +23,7 @@ class DrillTarget(Protocol):
     """One isolated copy of the product with its own data. No production data and no production system behind it."""
 
     def start(self, release_id: str) -> None: ...
+    def stores(self) -> bool: ...               # False: seen (never believed) to keep nothing, so there is no data to lose (CR-0133)
     def ask(self) -> str: ...                   # WORKS, REFUSES (a clean answer that says no) or DEAD (no clean answer)
     def write(self, marker: str) -> None: ...   # through the product, stored before it returns
     def markers(self) -> set[str]: ...          # what the product still knows, read through the product
@@ -55,20 +56,27 @@ class Drills:
             self.sleep(POLL_S)
 
     def _recovery(self, target: DrillTarget, everything: bool, drills: Mapping[str, float]) -> tuple[bool, dict[str, Any]]:
+        stores = target.stores()
+        if stores is not True and stores is not False:
+            raise ValueError("the copy does not say whether the product stores anything")
+        if not stores and not everything:
+            return True, {"stored": NOTHING}
         written = {}
-        for n in (1, 2):
+        for n in (1, 2) if stores else ():
             written[f"drill-{new_id('evt')}"] = self.clock.ts()
             target.write(list(written)[-1])
             if n == 1:
                 target.backup()
         lost_at = self.clock.ts()
         target.lose(everything)
-        if target.ask() == WORKS and set(written) <= target.markers():
+        if target.ask() == WORKS and (not stores or set(written) <= target.markers()):
             return False, {"problem": "nothing was lost, so nothing was shown to be restored"}
         target.restore()
         rto = self._back(target, lost_at, 2 * drills["rto_s"])
         if rto is None:
             return False, {"problem": f"the product did not work again within {2 * drills['rto_s']} s"}
+        if not stores:
+            return rto <= drills["rto_s"], {"rto_s": round(rto, 3), "stored": NOTHING}
         kept = [t for k, t in written.items() if k in target.markers()]
         if not kept:
             return False, {"rto_s": round(rto, 3), "problem": "nothing written before the backup came back"}
