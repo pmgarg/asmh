@@ -39,7 +39,7 @@ def proofs(m: Mapping[str, Any], environment: str, previous: str | None = None, 
 def order(m: Mapping[str, Any], environment: str, revision: Any, producer: EvidenceProducer, *, previous: str | None = None, records: Mapping[str, dict] | None = None,
           kind: str | None = None, at: float | None = None) -> dict[str, Any]:
     kind = kind or KIND[environment, revision.percent]
-    params = {**intent_params(m), **({"restores": revision.release_id} if kind == "ROLLBACK" else {})}
+    params = {**intent_params(m), "authorisation": 1, **({"restores": revision.release_id} if kind == "ROLLBACK" else {})}
     held = {} if kind == "ROLLBACK" else proofs(m, environment, previous) if records is None else records
     return {"intent": {"kind": kind, "target": f"{environment.lower()}/{m['project_id']}", "params": params, "project_id": m["project_id"], "idempotency_key": revision.key,
                        "executed_at": time.time() if at is None else at, "state": "EXECUTING"},

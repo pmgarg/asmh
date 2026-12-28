@@ -69,7 +69,7 @@ def refusal(order: Mapping[str, Any], *, project_id: str, environment: str, key:
     try:
         (artifact,) = m["artifacts"]
         same = (m["project_id"], m["release_id"], artifact["digest"], m["source_commit"], m["source_tree"]) == (
-            project_id, release_id, digest, source["gitCommit"], source["gitTree"]) and dict(params) == intent_params(m)
+            project_id, release_id, digest, source["gitCommit"], source["gitTree"]) and all(params.get(k) == v for k, v in intent_params(m).items())        # it also says under which authorisation
     except (KeyError, TypeError, ValueError):
         same = False
     return _unproven(order["evidence"], m, environment, project_id, digest, state, records, now) if same else \
