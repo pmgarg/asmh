@@ -10,9 +10,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from asmh.core.api import AsmhError, ReadView, new_id
+from asmh.core.api import AsmhError, ReadView, Unavailable, new_id
 from asmh.evals.reviewers import ssh_sign
 from asmh.release import gate_evidence as G
+from asmh.release.code_scan import Scan
 from asmh.release.deploy_verifier import DATA_CHECKS, LEVEL5_CHECKS, LEVEL5_SUITE
 from asmh.release.trust import signed_body
 from tests.dev import release_world as W
@@ -141,6 +142,49 @@ def test_the_plane_asks_once_for_one_state_and_again_when_something_changed(buil
         assert run.gates.evaluate(built.rid, "SUPPLY_CHAIN").state != "PASS"
     finally:
         s.admitted = real
+
+
+def looked(built, *, file=None, attack=lambda *a, **k: Scan(tools={"zap": "none"}), **manifest):
+    judge = another_judge(built, attack=attack)
+    return results(judge.security(manifest={**built.handed["manifest"], **manifest}, file=built.handed["file"] if file is None else file, inputs="x"))
+
+
+@W.needs_build
+def test_the_security_and_quality_items_say_what_the_scans_found(built):
+    """AT-FR-RL-03: the honest release with the real attack; a finding, no answer, a scanner that is away, another file or commit."""
+    got = looked(built, attack=G.attack.attack)
+    assert {i: o for i, (o, _) in got.items()} == {"SEC-1": "PASS", "QLT-2": "PASS"} and "zap" in got["SEC-1"][1] and "ruff" in got["QLT-2"][1]
+    assert looked(built, attack=lambda *a, **k: Scan(findings=["attack: XSS at /"], open=["x"]))["SEC-1"][0] == "FAIL"
+    got = looked(built, attack=lambda *a, **k: Scan(open=["nobody answered GET /"]))
+    assert (got["SEC-1"][0], got["QLT-2"][0]) == ("UNVERIFIABLE", "PASS") and "nobody answered" in got["SEC-1"][1]
+
+    def away(*a, **k):
+        raise Unavailable("the container engine is away")
+    assert looked(built, attack=away)["SEC-1"][0] == "UNVERIFIABLE" and G.LATER in looked(built, attack=away)["SEC-1"][1]
+    for wrong in ({"file": built.handed["file"] + b"x"}, {"source_commit": "9" * 40}, {"project_id": W.PROJECT, "source_commit": "8" * 40}):
+        assert {o for o, _ in looked(built, **wrong).values()} == {"FAIL"}
+
+
+@W.needs_build
+def test_an_open_scan_stands_and_one_that_did_not_run_is_asked_for_again(built, monkeypatch):
+    """The scans take minutes: the same look at the same file is not taken twice, unless a tool was away."""
+    asked = []
+
+    def judge(says):
+        def security(**handed):
+            asked.append(1)
+            return [built.judge._signed(handed["manifest"], i, "UNVERIFIABLE", says, handed["inputs"]) for i in ("SEC-1", "QLT-2")]
+        return SimpleNamespace(security=security)
+    had = [r["id"] for r in built.run.evidence.all_evidence() if r["test_suite"]["suite_id"] in (G.SUITE + "SEC-1", G.SUITE + "QLT-2")]
+    monkeypatch.setattr(built.run.evidence, "revoked_ids", lambda real=built.run.evidence.revoked_ids: {*real(), *had})
+    monkeypatch.setattr(built.service, "judge", judge(G.LATER + "away"))
+    built.service.security(built.rid)
+    built.service.security(built.rid)
+    assert len(asked) == 2
+    monkeypatch.setattr(built.service, "judge", judge("no answer for: x.go"))
+    built.service.security(built.rid)
+    built.service.security(built.rid)
+    assert len(asked) == 3
 
 
 def level5(built, check, outcome="PASS", *, at=0, project=W.PROJECT, scope="STAGING_LEVEL5", **subject):

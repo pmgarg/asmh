@@ -1,7 +1,8 @@
 """A whole release run for the pipeline tests: real builds, signatures, evidence store, verifier, target, health readings, executor, reconciler,
 and the release machine of the control plane (asmh.sched.release_machine) with its guards, intents and rollback target. STAND-INS, named here
 because they count for no acceptance: the release decision about the merged tree (`tree_problems`), the seven gates about the source, OPS-3 and APV-3
-(`_gates`: signed evidence, no gate rule; SUPPLY_CHAIN, DATA and OPERATIONS are evaluated by the real gate service on real evidence), the people who approve (`approve`), operations (`Operations`) and the product validation session (`validated`)."""
+(`_gates`: signed evidence, no gate rule; SUPPLY_CHAIN, DATA and OPERATIONS are evaluated by the real gate service on real evidence), the people who approve (`approve`), operations (`Operations`), the attack
+on the running product unless a test asks for it (`attacked`) and the product validation session (`validated`)."""
 from __future__ import annotations
 
 import json
@@ -19,6 +20,7 @@ from asmh.evals.reviewers import ReviewerRegister, ReviewerTrust, ssh_register_e
 from asmh.gates.api import ApplicabilityContext, GateInputs, GateService, StoreEvidence, binds_digest, core_catalogue
 from asmh.release import deploy_verifier as V
 from asmh.release.build_service import workflow
+from asmh.release.code_scan import Scan
 from asmh.release.gate_evidence import ReleaseGateEvidence, ReleaseJudge, gate_suites
 from asmh.release.guards import release_guards
 from asmh.release.health import HealthRule, HealthWatch
@@ -64,7 +66,7 @@ def stamp(at: datetime | None = None) -> str:
 
 
 class Run:
-    def __init__(self, at: Path, zones: W.Zones):
+    def __init__(self, at: Path, zones: W.Zones, *, attacked: bool = False):
         self.zones, self.product = zones, zones.product
         self.owner_key = at / "owner"
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "", "-f", str(self.owner_key)], check=True)
@@ -105,7 +107,8 @@ class Run:
         self.gates = GateService(self.engine, core_catalogue(), W.PROJECT, inputs=self._inputs, evidence=StoreEvidence(self.evidence, evidence_status),
                                  current_binds=lambda view, subject: None, clock=lambda: self.now())
         judge = ReleaseJudge(producer=self.producer, owner=owner, records=zones.records, policy=W.TRUST, dependency_policy=DEPENDENCIES,
-                             profile="COMMERCIAL_SAAS", environment=lambda: GATE_ENV, policy_bundle=BUNDLE, clock=lambda: self.now())
+                             profile="COMMERCIAL_SAAS", environment=lambda: GATE_ENV, policy_bundle=BUNDLE, clock=lambda: self.now(),
+                             **({} if attacked else {"attack": lambda *a, **k: Scan(tools={"zap": "stand-in"})}))
         judged = ReleaseGateEvidence(self.engine, judge=judge, envelope=lambda ref: json.loads(zones.store.get(ref)), file=zones.service.file,
                                      evidence=lambda pid: self.evidence, admitted=lambda m: [w[0] for w in self.product.wheels.values()], current=self.current)
         self.pipeline = ReleasePipeline(

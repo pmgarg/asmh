@@ -1,9 +1,11 @@
-"""The signed evidence of the gate items that a release itself decides: SUP-1, SUP-2, DAT-1, OPS-1 and OPS-2 (LLD C14.1; gates.yaml).
+"""The signed evidence of the gate items that a release itself decides: SUP-1, SUP-2, SEC-1, QLT-2, DAT-1, OPS-1 and OPS-2 (LLD C14.1; gates.yaml).
 
 `ReleaseJudge` runs in the verification controller and signs one GATE_ITEM record per item, whatever the outcome:
 
 * SUP-1: the build's signatures, provenance, builder, repository, commit, workflow and digests, by the deployment verifier's own checks;
 * SUP-2: the SBOM, every package in the file admitted, the NOTICE and the licences, a fresh vulnerability report without a blocking finding;
+* SEC-1: the code, its secrets and the running product (code_scan, attack); known vulnerabilities are in SUP-2, which nobody can waive either;
+* QLT-2: static analysis; the mutation score is part of the adversarial tests (SEC-2), which fail below its threshold;
 * OPS-1, OPS-2, DAT-1: read from the level 5 records of this release file, which the controller signed itself: smoke; recovery and rollback
   rehearsal; migration, backup, reconciliation and personal data.
 
@@ -21,20 +23,22 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
 from asmh.core.api import AsmhError, PolicyDenied, ReadView, ValidationError, bytes_digest, canonical_json, new_id, record_digest, thaw, workdirs
-from asmh.release import build, bundle, deploy_verifier, licensing, trust
+from asmh.release import attack, build, bundle, code_scan, deploy_verifier, licensing, router, scanners, targets, trust
 from asmh.release.deploy_verifier import DATA_CHECKS, LEVEL5_CHECKS, LEVEL5_SUITE, signed_checks
 from asmh.release.model import STAGING, manifest_record, tree_digest
 
+LATER = "it could not be established now: "   # nothing about the release: it is asked again
 SUITE = "asmh-release-gates/"                  # + the item: the gate evaluator lets a later answer replace an open one per suite
 VERIFIER = "asmh-verification-controller"
-GATE = {"SUP-1": "SUPPLY_CHAIN", "SUP-2": "SUPPLY_CHAIN", "DAT-1": "DATA", "OPS-1": "OPERATIONS", "OPS-2": "OPERATIONS"}
+GATE = {"SUP-1": "SUPPLY_CHAIN", "SUP-2": "SUPPLY_CHAIN", "SEC-1": "SECURITY", "QLT-2": "QUALITY", "DAT-1": "DATA", "OPS-1": "OPERATIONS", "OPS-2": "OPERATIONS"}
 RESTS_ON = {"OPS-1": LEVEL5_CHECKS[:1], "OPS-2": LEVEL5_CHECKS[1:], "DAT-1": DATA_CHECKS}
 
 
 def gate_suites() -> dict[str, str]:
     """{suite id: digest} of these judgements as this code makes them, for the versions in force (CurrentVersions.suites)."""
     code = record_digest({Path(str(m)).name: bytes_digest(Path(str(m)).read_bytes()) for m in (
-        __file__, deploy_verifier.__file__, licensing.__file__, trust.__file__, bundle.__file__)})
+        m.__file__ for m in (attack, bundle, code_scan, deploy_verifier, licensing, router, scanners, targets, trust))} | {
+            "judge": bytes_digest(Path(__file__).read_bytes())})
     return {SUITE + i: record_digest({"item": i, "code": code}) for i in GATE}
 
 
@@ -47,10 +51,11 @@ class ReleaseJudge:
     licence profile. `environment()`: the digest of the verification environment in force. `clock()`: the time now, with its zone."""
 
     def __init__(self, *, producer: Any, owner: Any, records: Any, policy: Mapping[str, Any], dependency_policy: Mapping[str, Any], profile: str,
-                 environment: Callable[[], str], policy_bundle: Mapping[str, str], clock: Callable[[], datetime], version: str = "1"):
+                 environment: Callable[[], str], policy_bundle: Mapping[str, str], clock: Callable[[], datetime], version: str = "1",
+                 attack: Callable[..., code_scan.Scan] = attack.attack):
         self.producer, self.owner, self.records, self.policy = producer, owner, records, policy
         self.dependency_policy, self.profile, self.environment, self.clock = dependency_policy, profile, environment, clock
-        self.policy_bundle, self.version = dict(policy_bundle), version
+        self.policy_bundle, self.version, self.attack = dict(policy_bundle), version, attack
 
     def supply_chain(self, *, manifest: Mapping[str, Any], trust_record: Mapping[str, Any], trust_version: int, envelopes: Mapping[str, Mapping[str, Any]],
                      reports: Mapping[str, str], file: bytes, admitted: Iterable[Iterable[str]], inputs: str) -> list[dict[str, Any]]:
@@ -72,7 +77,7 @@ class ReleaseJudge:
             except (PolicyDenied, ValidationError) as e:
                 failed.setdefault(at[0], ("FAIL", f"{type(e).__name__}: {e.detail}"))
             except AsmhError as e:
-                failed.setdefault(at[0], ("UNVERIFIABLE", f"it could not be established: {type(e).__name__}: {e.detail}"))
+                failed.setdefault(at[0], ("UNVERIFIABLE", f"{LATER}{type(e).__name__}: {e.detail}"))
             except (KeyError, TypeError, ValueError, IndexError, StopIteration) as e:
                 failed.setdefault(at[0], ("FAIL", f"a statement is malformed: {type(e).__name__}: {e}"))
 
@@ -98,6 +103,32 @@ class ReleaseJudge:
         at[0] = "SUP-2"
         judged(contents)
         return [self._signed(manifest, i, *failed.get(i, ("PASS", "")), inputs) for i in ("SUP-1", "SUP-2")]
+
+    def security(self, *, manifest: Mapping[str, Any], file: bytes, inputs: str) -> list[dict[str, Any]]:
+        found = code_scan.Scan()
+        items = {"SEC-1": lambda: found.findings, "QLT-2": lambda: found.defects}
+        try:
+            with workdirs.held("release-judge") as work:
+                r = bundle.opened(file, manifest["artifacts"][0]["digest"], Path(work) / "release")
+                if (r.about["project_id"], r.about["source_commit"]) != (manifest["project_id"], manifest["source_commit"]):
+                    raise ValidationError("the file is of another project or commit")
+                found = code_scan.scan(r)
+                quality = ("FAIL", "; ".join(found.defects[:20])) if found.defects else self._answered([], found)
+                hit = self.attack(manifest["artifacts"][0]["digest"], file, r.runtime, project_id=manifest["project_id"])
+        except AsmhError as e:
+            wrong = isinstance(e, ValidationError)
+            said = (("FAIL" if wrong else "UNVERIFIABLE"), f"{'' if wrong else LATER}{type(e).__name__}: {e.detail}")
+            return [self._signed(manifest, i, *said, inputs) for i in items]
+        both = code_scan.Scan([*found.findings, *hit.findings], [], [*found.open, *hit.open], [*found.noted, *hit.noted], {**found.tools, **hit.tools})
+        return [self._signed(manifest, "SEC-1", *self._answered(both.findings, both), inputs), self._signed(manifest, "QLT-2", *quality, inputs)]
+
+    @staticmethod
+    def _answered(against: list[str], s: code_scan.Scan) -> tuple[str, str]:
+        if against:
+            return "FAIL", "; ".join(against[:20])
+        if s.open:
+            return "UNVERIFIABLE", "no answer for: " + "; ".join(s.open[:20])
+        return "PASS", f"by {', '.join(f'{k} {v}' for k, v in sorted(s.tools.items()))}; not blocking: {'; '.join(s.noted[:20]) or 'nothing'}"
 
     def staging(self, *, manifest: Mapping[str, Any], envelopes: Iterable[Mapping[str, Any]], inputs: str) -> list[dict[str, Any]]:
         """`envelopes`: every level 5 record of the release's commit that is not revoked."""
@@ -157,6 +188,14 @@ class ReleaseGateEvidence:
         self._keep(m, self.judge.supply_chain(manifest=m, trust_record=record, trust_version=version, envelopes={r: self.envelope(r) for r in sorted(refs)},
                                               reports=reports, file=self.file(m["artifacts"][0]["digest"]), admitted=admitted, inputs=inputs))
 
+    def security(self, release_id: str) -> None:
+        with self.engine.store.read() as u:
+            view = ReadView(u)
+            m, now = manifest_record(view, release_id), self.current(view, release_id)
+        inputs = record_digest(m)
+        if not self._held(m, now, ("SEC-1", "QLT-2"), inputs, open_too=True):
+            self._keep(m, self.judge.security(manifest=m, file=self.file(m["artifacts"][0]["digest"]), inputs=inputs))
+
     def staging(self, release_id: str) -> None:
         with self.engine.store.read() as u:
             view = ReadView(u)
@@ -168,11 +207,13 @@ class ReleaseGateEvidence:
         if not self._held(m, now, [i for i in RESTS_ON if i != "DAT-1" or m["changes_data"] is not False], inputs):
             self._keep(m, self.judge.staging(manifest=m, envelopes=[store.envelope(i) for i in found], inputs=inputs))
 
-    def _held(self, m: Mapping[str, Any], current: Any, items: Iterable[str], inputs: str) -> bool:
-        """Whether every item was judged on exactly this already, by the versions of now, with an answer."""
+    def _held(self, m: Mapping[str, Any], current: Any, items: Iterable[str], inputs: str, open_too: bool = False) -> bool:
+        """Whether every item was judged on exactly this already, by the versions of now, with an answer. `open_too`: an open one that says what
+        about the release has no answer stands as well; the same look would end the same."""
         store = self.evidence(m["project_id"])
         revoked = store.revoked_ids()
-        return all(any(r["id"] not in revoked and r["result"]["outcome"] != "UNVERIFIABLE" and r["result"]["details"].startswith(inputs)
+        return all(any(r["id"] not in revoked and r["result"]["details"].startswith(inputs) and (
+                           r["result"]["outcome"] != "UNVERIFIABLE" or open_too and LATER not in r["result"]["details"])
                        and not deploy_verifier.stale_reasons(r, current)
                        for r in store.by_subject({"scope": "GATE_ITEM", "subject": {"gate_item": {"gate": GATE[i], "item": i}}})) for i in items)
 
