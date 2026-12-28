@@ -7,7 +7,7 @@ import shutil
 
 import pytest
 
-from asmh.core.api import AsmhError, PolicyDenied, ValidationError
+from asmh.core.api import PolicyDenied, ValidationError
 from tests.dev.fake_github import REPO, FakeGitHub
 from tests.dev.test_integration_controller import Repo
 from tools.repository_host_check import FILE, WANTED, Check, Setup
@@ -83,15 +83,13 @@ def test_the_four_steps_in_order(g):
     assert "tok" not in " ".join(g.said) and "PRIVATE" not in " ".join(g.said)
 
 
-def test_a_merge_whose_answer_was_lost_is_found_by_the_next_try(g):
+def test_a_merge_whose_answer_was_lost_is_found_and_not_made_again(g):
     g.step("propose")
     n, sha = head(g)
     g.check(sha)
     g.says(n, "olivia")
     g.lose.append(("PUT", "/merge$"))
-    with pytest.raises(AsmhError):
-        g.step("merge")
-    assert g.step("merge") and len([c for c in g.calls if c[0] == "PUT"]) == 1
+    assert g.step("merge") and g.step("merge") and len([c for c in g.calls if c[0] == "PUT"]) == 1
 
 
 def test_a_host_that_merges_without_approval_is_reported(g):
