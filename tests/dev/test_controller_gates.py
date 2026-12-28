@@ -250,7 +250,7 @@ def test_a_builders_statement_counts_only_for_a_symbol_that_is_there(gate):
 
 def test_only_a_gate_of_the_table_is_asked_about(gate):
     c = gate.candidate()
-    assert set(GATES) == {"ARCHITECTURE", "QUALITY", "TRACE", "RELEASE_PRODUCT", "RELEASE_SUPPLY", "RELEASE_SECURITY", "RELEASE_DATA", "RELEASE_STAGING"}
+    assert set(GATES) == {"ARCHITECTURE", "QUALITY", "TRACE", "RELEASE_PRODUCT", "RELEASE_SUPPLY", "RELEASE_SECURITY", "RELEASE_DATA", "RELEASE_STAGING", "RELEASE_DRILLS"}
     with pytest.raises(ValidationError, match="evaluates no gate RELEASE"):
         gate.ask("RELEASE", c, {})
     for name in GATES:

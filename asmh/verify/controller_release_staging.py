@@ -9,7 +9,7 @@ The service establishes all of it itself: the file is the signed build of this c
 answers. Of the control plane it takes nothing. What staging answers is the deployer's word where the deployer falsifies it (asmh.release.staging_access)."""
 from __future__ import annotations
 
-from typing import Any, Mapping
+from typing import Any, Mapping, NamedTuple
 
 from asmh.core.api import AsmhError, canonical_json, record_digest
 from asmh.verify import controller_release_gates as R
@@ -21,15 +21,21 @@ NO_WAY = "OWNER: this service has no way to the staging environment of the proje
 WORST = ("FAIL", "UNVERIFIABLE", "PASS")
 
 
-def _newest(session: Any, a: Any, row: str, m: Mapping[str, Any]) -> tuple[int, Mapping[str, Any]] | None:
-    """(its place in the ledger, what was found) of this service's newest look by this row at exactly this commit, tree and file; revoked evidence says nothing."""
+class Look(NamedTuple):
+    at: int                                                     # its place in the ledger
+    outcomes: Mapping[str, str]
+    line: Mapping[str, Any]
+
+
+def newest(session: Any, a: Any, row: str, m: Mapping[str, Any]) -> Look | None:
+    """This service's newest look by this row at exactly this commit, tree and file; revoked evidence says nothing."""
     from asmh.verify.controller_orders import REVOCATION
     lines = session.service.entries(session.project)
     revoked = {e["evidence"] for e in lines if e["kind"] == REVOCATION}
     gone = {(e["run"], e["key"].partition("#")[0]) for e in lines if e["kind"] == "EVIDENCE" and e["evidence"] in revoked}
     for n, e in reversed(list(enumerate(lines))):
         if e["kind"] == "GATE" and e["gate"] == row and (e["candidate"], e["tree"]) == (a.commit, a.tree) and f"file {m['artifacts'][0]['digest']}" in e["taken"]:
-            return n, {i: o for i, o in e["outcomes"].items() if (e["run"], i) not in gone}
+            return Look(n, {i: o for i, o in e["outcomes"].items() if (e["run"], i) not in gone}, e)
     return None
 
 
@@ -49,8 +55,8 @@ def staging(session: Any, job: Any, a: Any) -> Any:
                           "details": canonical_json({"check": c.check, "outcome": c.outcome, "said": c.said, "measured": dict(c.measured)}).decode()}
         extra[c.check] = {"subject": {"source_commit": a.commit, "artifact_digests": [digest]}, "level": 5, "execution_profile": "staging",
                           "test_suite": {"tier": 2, "suite_id": suite, "digest": level5[suite]}}
-    back = _newest(session, a, DATA_ROW, m)
-    said = {c.check: c.outcome for c in checks} | {BACK: "UNVERIFIABLE" if back is None else back[1].get(BACK, "UNVERIFIABLE")}
+    back = newest(session, a, DATA_ROW, m)
+    said = {c.check: c.outcome for c in checks} | {BACK: "UNVERIFIABLE" if back is None else back.outcomes.get(BACK, "UNVERIFIABLE")}
     for item, rests in (("OPS-1", ("smoke",)), ("OPS-2", ("recovery", BACK))):
         suite, about = "asmh-release-gates/" + item, {"gate": "OPERATIONS", "item": item}
         items[item] = {"scope": "GATE_ITEM", "gate_item": about, "outcome": min((said[c] for c in rests), key=WORST.index), "details": "; ".join(f"{c} is {said[c]}" for c in rests)}
@@ -64,12 +70,12 @@ def product_on_staging(session: Any, a: Any, m: Mapping[str, Any], lines: list, 
     """APV-3. `last`: the newest session of this file, `said`: what APV-1 says of it. It counts here when the file was seen healthy on staging before that session
     began to be written down, and runs there now."""
     from asmh.release.api import StagingDoor, runs_alone
-    way, seen = session.service.staging.get(session.project), _newest(session, a, ROW, m)
+    way, seen = session.service.staging.get(session.project), newest(session, a, ROW, m)
     if way is None:
         return "UNVERIFIABLE", NO_WAY
-    if seen is None or seen[1].get("smoke") != "PASS":
+    if seen is None or seen.outcomes.get("smoke") != "PASS":
         return "UNVERIFIABLE", "this service has not seen this file healthy on staging yet"
-    if lines.index(last) < seen[0]:
+    if lines.index(last) < seen.at:
         return "UNVERIFIABLE", f"the session {last['run']} is of before the file was seen on staging"
     try:
         runs_alone(StagingDoor(way), m)
@@ -84,4 +90,4 @@ def way(session: Any) -> bool:
 
 
 CALLS = {"staging_way": way}
-__all__ = ["CALLS", "STAGING", "product_on_staging", "staging", "way"]
+__all__ = ["CALLS", "STAGING", "newest", "product_on_staging", "staging", "way"]

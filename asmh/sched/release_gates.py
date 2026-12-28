@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Mapping
@@ -32,7 +32,7 @@ VERIFIED = (("FUNCTIONALITY", "FUN-1"), ("REGRESSION", "RGR-1"), ("SECURITY", "S
 MEASURED = (("ARCHITECTURE", "ARC-1"), ("ARCHITECTURE", "ARC-3"), ("QUALITY", "QLT-1"))
 RELEASE_CANDIDATE = "RELEASE_CANDIDATE"
 RISKY = ("HIGH", "CRITICAL")
-SERVICE_ITEMS = frozenset(i for _g, i in (*CARRIED, *VERIFIED)) | {"REQ-1", "FUN-2", "APV-1", "APV-2", "APV-3"}      # those of the row RELEASE_PRODUCT
+SERVICE_ITEMS = frozenset(i for _g, i in (*CARRIED, *VERIFIED)) | {"REQ-1", "FUN-2", "APV-1", "APV-2", "APV-3", "OPS-3"}      # those of the row RELEASE_PRODUCT
 AGAIN_S = 600
 WORSE = {"PASS": 0, "UNVERIFIABLE": 1, "FAIL": 2}
 
@@ -119,7 +119,15 @@ class ReleaseGates:
     def _monitored(self, view: Any, pid: str, release_id: str) -> Answer:
         if self.cp.operations is None:
             return Answer(None, "no operations component is composed: nobody watches the product")
-        return Answer(*self.cp.operations.monitoring_answer(view, pid, release_id))
+        got = Answer(*self.cp.operations.monitoring_answer(view, pid, release_id))
+        declared = self.cp.operations.resilience.in_force(view, pid) if self.cp.verification_service is not None else None
+        # the service signs which declaration it was shown: another one is another question
+        return got if declared is None else replace(got, facts={**got.facts, "declaration": declared["digest"]})
+
+    def _operations(self, view: Any, pid: str, a: Answer | None) -> dict[str, Any]:
+        """What the service is told for OPS-3: the declaration in force, and the dependencies of which an alert is what shows their failure."""
+        declared = self.cp.operations.resilience.in_force(view, pid) if a is not None and self.cp.operations is not None else None
+        return {} if declared is None else {"declaration": declared["text"], "alerted": sorted(n for n, by in (a.facts.get("seen_by") or {}).items() if by == "alert")}
 
     def _requirements(self, view: Any, release_id: str, man: Mapping[str, Any]) -> Answer:
         bad = self.cp.release_machine.requirement_problems(view, release_id)
@@ -355,7 +363,7 @@ class ReleaseGates:
                     suite, env, bundle) and not (by_service and held["result"]["outcome"] == "UNVERIFIABLE" and self._again(held)):
                 continue
             if by_service:
-                if item in SERVICE_ITEMS:                       # OPS-3 rests on the drills, which the service does not make yet: its gate stays open
+                if item in SERVICE_ITEMS:
                     asked[item] = suite["digest"]
                 continue
             out.append(pub.store.append_evidence(signer(pub.producer).produce({
@@ -379,10 +387,11 @@ class ReleaseGates:
         with self.cp.store.read() as u:
             view = ReadView(u)
             rec = release_run(view, pid, commit)
+            operations = self._operations(view, pid, by_item.get("OPS-3") if "OPS-3" in asked else None)
             review = self._reviewer().verdict_of(view, pid, semantic_check(view, pid, commit), commit, man["source_tree"])
         try:
             return self.cp.phase2.gates.gate_signer(pid)(gate="RELEASE_PRODUCT", commit=commit, other=commit, tree=man["source_tree"], task="", about={
-                "manifest": thaw(man), "asked": dict(asked), "review": review or {},
+                "manifest": thaw(man), "asked": dict(asked), "review": review or {}, "operations": operations,
                 "evidence": [store.envelope(i) for i in sorted(set((rec or {}).get("evidence", {}).values()))],
                 "defects": list(by_item["APV-2"].facts.get("tickets") or ()), "risky": list(by_item["SEC-2"].facts.get("risky") or ())})["evidence"]
         except (PolicyDenied, ValidationError) as e:

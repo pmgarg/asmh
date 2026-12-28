@@ -30,11 +30,12 @@ from asmh.security.api import DEPENDENCY_POLICY_KEY, TRUST_FILE, verified_policy
 TRUST = "RELEASE_TRUST"
 SUPPLY = {"manifest": Mapping, "file": bytes, "trust": Mapping, "envelopes": Mapping, "reports": Mapping, "admitted": (list, tuple), "profile": str}
 SECURITY = {"manifest": Mapping, "file": bytes}
-PRODUCT = {"manifest": Mapping, "asked": Mapping, "evidence": (list, tuple), "review": Mapping, "defects": (list, tuple), "risky": (list, tuple)}
+PRODUCT = {"manifest": Mapping, "asked": Mapping, "evidence": (list, tuple), "review": Mapping, "defects": (list, tuple), "risky": (list, tuple),
+           "operations": Mapping}
 MERGED = {"REQ-2": ("REQUIREMENTS", "TRACE"), "ARC-1": ("ARCHITECTURE", "ARCHITECTURE"), "ARC-2": ("ARCHITECTURE", "TRACE"),
           "ARC-3": ("ARCHITECTURE", "ARCHITECTURE"), "QLT-1": ("QUALITY", "QUALITY")}                            # item -> (its gate, the row of GATES that decides it)
 ITEMS = {"REQ-1": "REQUIREMENTS", "FUN-1": "FUNCTIONALITY", "RGR-1": "REGRESSION", "SEC-2": "SECURITY", "REQ-3": "REQUIREMENTS", "FUN-3": "FUNCTIONALITY",
-         "FUN-2": "FUNCTIONALITY", "APV-1": "FUNCTIONALITY", "APV-2": "FUNCTIONALITY", "APV-3": "OPERATIONS", **{i: g for i, (g, _row) in MERGED.items()}}
+         "FUN-2": "FUNCTIONALITY", "APV-1": "FUNCTIONALITY", "APV-2": "FUNCTIONALITY", "APV-3": "OPERATIONS", "OPS-3": "OPERATIONS", **{i: g for i, (g, _row) in MERGED.items()}}
 WORSE = {"PASS": 0, "UNVERIFIABLE": 1, "FAIL": 2}
 OPEN = "UNVERIFIABLE"
 
@@ -149,6 +150,9 @@ def product(session: Any, job: Any, a: Any) -> Any:
     if "APV-3" in asked:
         from asmh.verify.controller_release_staging import product_on_staging
         found["APV-3"] = product_on_staging(session, a, m, lines, sessions[-1], found["APV-1"])
+    if "OPS-3" in asked:
+        from asmh.verify.controller_release_drills import watched
+        found["OPS-3"] = watched(session, a, m)
     subject = {"source_commit": a.commit, "artifact_digests": sorted([digest, record_digest({"git_tree": a.tree})])}
     return Found({"suite_id": "release-product", "digest": record_digest(dict(asked))},
                  {i: {"scope": "GATE_ITEM", "gate_item": {"gate": ITEMS[i], "item": i}, "outcome": found[i][0], "details": found[i][1]} for i in sorted(asked)},
