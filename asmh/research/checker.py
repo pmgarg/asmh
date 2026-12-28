@@ -82,10 +82,11 @@ def numbers_stated(statement: str, quote: str) -> bool:
 
 
 def passage_problem(claim: Mapping, passage: Mapping, side: str, sources: Any, text: str | None,
-                    entailment: str | None = None) -> str | None:
+                    entailment: str | None = None, locate: Callable[[str, Any], str | None] | None = None) -> str | None:
     """Why a passage is not a valid quote for its claim (None = valid). `text` is the snapshot of the passage's source
     (None: no snapshot). `entailment`: what the check read in it. A quote that contradicts the statement states other quantities than
-    the statement does, so the rule about quantities is not for it, on whichever side the agent filed it."""
+    the statement does, so the rule about quantities is not for it, on whichever side the agent filed it. `locate(text, locator)`: the table,
+    equation, algorithm or section the locator names (from phase 5, FR-RS-16); None: the whole text is searched."""
     quote = passage.get("quote") or ""
     if passage.get("source_id") not in sources:
         return "the passage names no source of the ledger"
@@ -93,7 +94,8 @@ def passage_problem(claim: Mapping, passage: Mapping, side: str, sources: Any, t
         return "no stored snapshot of the source"
     if passage.get("quote_digest") != bytes_digest(quote.encode("utf-8")):
         return "the quote digest does not match the quote"
-    if not quote_in_snapshot(text, quote, passage.get("locator")):
+    part = locate(text, passage.get("locator")) if locate is not None else None
+    if not quote_in_snapshot(text if part is None else part, quote, passage.get("locator")):
         return "the quote is not in the snapshot at its locator"
     if side == "SUPPORTING" and entailment != "CONTRADICTS" and not numbers_stated(claim["statement"], quote):
         return "the quote does not state every quantity of the statement"

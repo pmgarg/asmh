@@ -19,6 +19,7 @@ from asmh.knowledge import catalogue
 from asmh.policy.api import Confinement, deny_floor
 from asmh.req import constraints, coverage, linter, security
 from asmh.research import quantities
+from asmh.research.deep import discovery, frontier, rubrics
 from asmh.sched import proposals
 from asmh.sched.schema_compat import compare
 from asmh.security import pep508
@@ -70,6 +71,12 @@ PATTERNS = {
     "write an ignore": lambda x: _seen("FILE_WRITE", "pytest.ini", "addopts --ignore=" + x),
     "status numbers": lambda x: common_numbers("404 (" + x),
     "requirements.txt": lambda x: foreign_manifest("requirements.txt", lambda p: x.encode()),
+    # a page of the web and a research plan (phase 5)
+    "page blocks": lambda x: discovery.blocks(x), "page notices": lambda x: discovery.notices(x), "page citations": lambda x: discovery.citations(x),
+    "page address": lambda x: discovery.document("https://a.example/" + x, "/docs/{v}/"),
+    "page section": lambda x: discovery.located(x, {"kind": "SECTION", "value": "1 " + x[:300]}),
+    "research query": lambda x: frontier.precheck({"id": "ST-1", "queries": [x]}, {"scope": {"time_window": "2020 to 2026 " + x}}),
+    "rubric guidance": lambda x: rubrics.rubric_problems(None, {"persistent_rubric": [{"id": "R1", "kind": "PERSISTENT", "guidance": x}], "subtasks": []}),
 }
 READERS = {
     "command": lambda x: _floor("shell", command=x), "path": lambda x: _floor("write_file", path=x, content="a"),

@@ -1060,6 +1060,7 @@ class ControlPlane:
                  ("A", DesignStagePredicates(clock=self.clock.dt, phase=self.deployed_phase,
                                              compiler=lambda: self.design_compiler,
                                              protected_readiness=self._protected_readiness, timing_of=self.timing_of,
+                                             **({"research": self.phase2_research.adr} if self.phase2_research is not None else {}),
                                              automated_research=(self._research_resolved
                                                                  if self.research_factory is not None else None)).predicates()),
                  ("B", self.approval_guards.guards()),
@@ -1167,7 +1168,7 @@ class ControlPlane:
                                                  waits=self.waits,   # Fruntime-02: a spent/unrevised stage -> owner
                                                  before=(self.phase2_research.step if self.phase2_research is not None
                                                          else None),
-                                                 **({"plan_open": self.phase2_research.plan_open,
+                                                 **({"plan_open": self.phase2_research.plan_open, "research": self.phase2_research.adr,
                                                      "research_open": self.phase2_research.research_open} if self.phase2_research is not None else {}))
         if self.review_jobs is None and self.review_budget is not None:
             self.review_jobs = ReviewJobService(self.engine, self.clock.iso, dict(self.review_budget))
@@ -4569,7 +4570,8 @@ class ControlPlane:
                                                      design_first=self._design_first if self.design_first else None,
                                                      repair_refusal=self._repair_refusal)),
                             ("A", design_committers(self.engine, self.clock.dt, research_composed=self.research is not None,
-                                                    compiler=self.design_compiler)),
+                                                    compiler=self.design_compiler,
+                                                    research=self.phase2_research.adr if self.phase2_research is not None else None)),
                             *((("A", research_committers(self.research, run_profile=self.research_run_profile)),)
                               if self.research is not None else ()),
                             *((("D", self.phase2_research.committers()),) if self.phase2_research is not None else ()),

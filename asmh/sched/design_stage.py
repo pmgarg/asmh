@@ -397,8 +397,14 @@ def plans_in_force(view, project_id: str) -> list:
             if (t := plan_task(view, p.entity_id)) is None or repeated_by(view, project_id, t) == t]
 
 
-def adr_problems(view, project_id: str, adr, now: datetime) -> list[str]:
-    """SR-04 for this ADR as ACCEPTED, against the CURRENT claim ledgers and approvals of the project."""
+def _no_research(_view: Any, _project_id: str, _adr: Mapping[str, Any], _part: str) -> list[str]:
+    """The `research` port where no level 2 or 3 research is composed: nothing to add to SR-04."""
+    return []
+
+
+def adr_problems(view, project_id: str, adr, now: datetime, research: Callable[..., list[str]] = _no_research) -> list[str]:
+    """SR-04 for this ADR as ACCEPTED, against the CURRENT claim ledgers and approvals of the project, and what the level 2 or 3 research it cites
+    asks of it (S5.1.3; `research`: (view, project_id, adr, "ALL", "DRAFT" or "WAITS") -> problems, ResearchPlane.adr)."""
     body = _adr_body(adr)
     plans = _records(view, RESEARCH_PLAN, project_id)
     level = max([int(thaw(p.data).get("plan", {}).get("level", 0) or 0) for p in plans] or [0])
@@ -411,7 +417,7 @@ def adr_problems(view, project_id: str, adr, now: datetime) -> list[str]:
             found = found or view.projection(f"record:{rt}", r.get("id", ""))
         if found is None or found.data.get("project_id") != project_id or found.version < int(r.get("version", 0) or 0):
             errs.append(f"SR-04: evidence_ref {r.get('id')} v{r.get('version')} is not a stored artifact version")
-    return errs
+    return errs + research(view, project_id, body, "ALL")
 
 
 def lost_support(view, project_id: str, adr, now: datetime) -> list[str]:
@@ -478,7 +484,8 @@ def interface_contract_problems(view, project_id: str, contract: Mapping[str, An
             f"interface by submitting a revised design_compilation.submit first"]
 
 
-def adr_submission_problems(view, project_id: str, adr: Mapping[str, Any], *, now: datetime) -> list[str]:
+def adr_submission_problems(view, project_id: str, adr: Mapping[str, Any], *, now: datetime,
+                            research: Callable[..., list[str]] = _no_research) -> list[str]:
     """In-run findings for an AGENT's adr.draft (CR-0016 rev 2 item 2; real-model run 49504066819 stalled at P07 on two
     PROPOSED ADRs that no later step could ever accept): the SR-04 errors that no later human or controller step can
     cure. Curable, so NOT reported here: claims that exist in a claim ledger but whose statuses are not derived yet
@@ -506,7 +513,7 @@ def adr_submission_problems(view, project_id: str, adr: Mapping[str, Any], *, no
                     "name stored artifacts, and its options cite research claims (CLM-<n>) from this project's claim "
                     f"ledgers; claims in the project's ledgers now: {sorted(recorded) or 'none'}. If no claim supports the "
                     "decision, do not submit an ADR: record the design in the design compilation")
-    return errs
+    return errs + research(view, project_id, body, "DRAFT")
 
 
 # ------------------------------------------------------------------------------------------------ predicates
@@ -519,8 +526,9 @@ class DesignStagePredicates:
                  protected_readiness: Callable[[str, list[str]], Mapping[str, bool] | None] | None = None,
                  phase: int = RUNTIME_PHASE, timing_of: Callable[[str], Any] = lambda _pid: None,
                  automated_research: Callable[[GuardContext], tuple[bool, str]] | None = None,
-                 compiler: Any = None):
+                 compiler: Any = None, research: Callable[..., list[str]] = _no_research):
         self.clock, self.protected_readiness, self.phase = clock, protected_readiness, phase
+        self.research = research           # S5.1.3: as in adr_problems
         self.timing_of = timing_of         # decision 9: project id -> the routers' `timing` port (None: every time bound is refused)
         # C09 pipeline (asmh.research.api.research_resolved): composed from phase 2 on; absent = fail closed
         self.automated_research = automated_research
@@ -551,12 +559,12 @@ class DesignStagePredicates:
             ok, why = self.automated_research(ctx)
             if not ok or not plans:
                 return ok, why
-        if not plans:
-            return False, "no research plan"
-        if level2:
+        if level2:                                   # S5.3.6: also a project whose research has no plan (level 1) resolves by its evidence
             if self.automated_research is None:
                 return False, "the C09 research pipeline is not composed (fail closed)"
             return self.automated_research(ctx)
+        if not plans:
+            return False, "no research plan"
         now = self.clock()
         for p in plans:
             if granted_on(ctx.view, pid, "REVIEW", p.entity_id, artifact_binds(ctx.view, p.entity_id)["artifact_digests"], now) is None:
@@ -576,7 +584,7 @@ class DesignStagePredicates:
                 continue
             acc = ctx.view.projection(f"record:{ADR_ACCEPTANCE}", acceptance_id(adr.entity_id))
             if acc is None or acc.data.get("adr_digest") != content_digest(adr.data) \
-                    or adr_problems(ctx.view, pid, adr, now):
+                    or adr_problems(ctx.view, pid, adr, now, self.research):
                 bad.append(adr.entity_id)
         return not bad, f"ADRs not ACCEPTED: {bad}"
 
@@ -762,7 +770,7 @@ def submit_adr(engine, adr: Mapping[str, Any], *, project_id: str, actor: Mappin
                              idempotency_key=idempotency_key, expected_version=expected_version)
 
 
-def accept_adr(engine, adr_id: str, *, now: datetime, idempotency_key: str):
+def accept_adr(engine, adr_id: str, *, now: datetime, idempotency_key: str, research: Callable[..., list[str]] = _no_research):
     """The controller's ADR acceptance (A13): SR-04 against the current claim ledgers; the acceptance binds the
     ADR's digest, so any later edit needs a new acceptance."""
     with engine.store.read() as u:
@@ -772,7 +780,7 @@ def accept_adr(engine, adr_id: str, *, now: datetime, idempotency_key: str):
         if adr is None:
             raise NotFound(f"no ADR {adr_id}")
         pid = adr.data["project_id"]
-        errs = adr_problems(view, pid, adr, now)
+        errs = adr_problems(view, pid, adr, now, research)
         if errs:
             raise PolicyDenied("SR-04: " + "; ".join(errs))
         aid = acceptance_id(adr_id)
@@ -1165,7 +1173,8 @@ class DesignStageController:
                  before: Callable[[str], list[str]] | None = None, phase: int = 1,
                  timing_of: Callable[[str], Any] = lambda _pid: None,
                  plan_open: Callable[[Any, str, str], str | None] = lambda _view, _pid, _plan: None,
-                 research_open: Callable[[Any, str], str | None] = lambda _view, _pid: "nobody derives claims here"):
+                 research_open: Callable[[Any, str], str | None] = lambda _view, _pid: "nobody derives claims here",
+                 research: Callable[..., list[str]] = _no_research):
         """`escalate(project_id, payload)`: the control plane's owner ESCALATION port (CR-0022 condition 12). Without it
         a capability gap is still recorded and P07 still refuses (fail closed); only the owner request is missing.
         `waits` (checkpoint 23 pass 2 Fruntime-02): the plane's WaitBounds. A stage whose rework is spent, or whose
@@ -1177,6 +1186,7 @@ class DesignStageController:
         self.waits = waits
         self.timing_of = timing_of         # decision 9: as DesignStagePredicates
         self.research_open = research_open # phase 2: why the claims an ADR cites can still change (it is refused only when none can)
+        self.research = research           # S5.1.3: as in adr_problems
         self.plan_open = plan_open         # phase 2: why the research of a plan still works (its REVIEW is asked when it has ended)
         self.phase = phase                 # the plane's deployed phase: which verification routes exist
         self.compiler = compiler           # phase 2: C10 (asmh.sched.phase2_design.DesignCompiler); None in phase 1
@@ -1343,7 +1353,7 @@ class DesignStageController:
                 continue                                    # another step took it first
             done.append(f"adr refused {adr.entity_id}: {'; '.join(body['why'])}")
         for adr_id in adrs:
-            accept_adr(self.engine, adr_id, now=now, idempotency_key=f"accept:{adr_id}")
+            accept_adr(self.engine, adr_id, now=now, idempotency_key=f"accept:{adr_id}", research=self.research)
             done.append(f"adr accepted {adr_id}")
         for kind, rid, dig, ver, apr, findings, cause, n, gen in rework:
             try:
@@ -1385,7 +1395,7 @@ class DesignStageController:
         for p in _records(view, ADR, project_id):
             if p.data.get("status") != "PROPOSED" or adr_refusal(view, p) is not None:
                 continue
-            why = adr_problems(view, project_id, p, now)
+            why = adr_problems(view, project_id, p, now, self.research)
             if not why:
                 accept += [p.entity_id] if p.entity_id not in accepted else []
                 continue
@@ -1394,6 +1404,8 @@ class DesignStageController:
                     continue
             elif pj is None or pj.state not in ("RESEARCH", "DESIGN"):
                 continue                                    # no stage waits for it
+            if self.research(view, project_id, _adr_body(p), "WAITS"):
+                continue                                    # S5.1.3: an expert's REVIEW or a reproduction is still owed: no fault of the ADR
             dg = content_digest(p.data)
             no = noes.get((p.entity_id, dg)) if RISK_NEEDED in why else None
             if no is None and why == [RISK_NEEDED]:
