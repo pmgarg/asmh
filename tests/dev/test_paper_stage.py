@@ -15,6 +15,7 @@ from asmh.core.api import PolicyDenied, ReadView, Unavailable, ValidationError, 
 from asmh.research.api import PaperStage
 from asmh.research.paper.contract import PaperContracts
 from asmh.verify.api import ExecutorUnavailable, scientific
+from asmh.verify.service import ExecResult
 from tests.dev.paper_world import EXPERT, FILES, NOW, OWNER, ROLES, ChildProcess, World, changed
 
 OF = {"src/newton.py": ["unit_001", "unit_002"], "src/noise.py": ["unit_003"]}
@@ -240,6 +241,8 @@ def _new(tmp_path):
 def test_another_research_or_project_has_no_part_in_the_result(tmp_path):
     """AT-FR-RS-03 (avoid-list kind 62)."""
     p = ready(tmp_path)
+    with p.w.store.read() as u:
+        assert p.stage.reproduction(ReadView(u), "prj_01J00000000000000000000001", p.w.task) is None
     p.one()
     p.accept()
     assert p.reproduction("tsk_01J00000000000000000000001") is None
@@ -276,6 +279,17 @@ def test_a_replay_that_could_not_run_is_not_run_in_every_round(tmp_path):
     assert p.one() == row and len(p.executor.calls) == n
     p.datasets = [scientific.Dataset("d.csv", digest, data)]
     assert p.one()["state"] == "AWAITING_EXPERT"
+
+
+def test_a_replay_that_failed_stands_until_somebody_asks_for_it_again(tmp_path):
+    """AT-FR-VR-20: a run that ends badly is UNVERIFIABLE once, not once in every round; the plane can have it run again."""
+    p = ready(tmp_path)
+    build = p.executor.build
+    p.executor.build = lambda *a, **k: ExecResult(1, False, None, "boom") if len(p.executor.calls) >= 3 else build(*a, **k)     # after the runtime checks
+    row = p.one()
+    assert row["verdict"] == "UNVERIFIABLE" and "boom" in row["why"] and "UNVERIFIABLE" in p.reproduction()["problems"][0]
+    p.executor.build = build
+    assert p.one() == row and len(p.executor.calls) == 3
 
 
 def test_one_bad_contract_holds_up_no_other(tmp_path):
