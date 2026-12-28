@@ -93,6 +93,8 @@ CASES = {
     "a gap in the source provenance": (put(("merges",), [(D.C1, D.C2, D.T2)]), "source.l3_controls", STAGING),
     "source provenance of another tree": (put(("merges",), [(D.BASE, D.C1, D.T1), (D.C1, D.C2, D.T1)]), "source.l3_controls", STAGING),
     "source provenance by somebody else": (put(("merger",), {"id": "somebody", "kind": "service"}), "source.l3_controls", STAGING),
+    "source provenance of another repository": (put(("repositories",), {D.C1: "fork"}), "source.l3_controls", STAGING),
+    "source provenance without a repository": (put(("repositories",), {D.C1: "", D.C2: ""}), "source.l3_controls", STAGING),
     "history without the accepted baseline": (put(("merges",), [(None, D.C1, D.T1), (D.C1, D.C2, D.T2)]), "source.l3_controls", STAGING),
     "SBOM of another file": (put(("signed", "sbom"), {"subject": GONE}), "sbom.record", STAGING),
     "SBOM of another build": (put(("sbom", "metadata", "properties", 0, "value"), "bld_2"), "sbom.same_build", STAGING),

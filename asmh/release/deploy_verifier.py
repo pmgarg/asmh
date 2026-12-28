@@ -388,12 +388,15 @@ def _other_release(view: Any, release_id: str, m: Mapping[str, Any]) -> str | No
 def source_refusal(view: Any, m: Mapping[str, Any], trust: Mapping[str, Any]) -> str | None:
     """SLSA Source track (NFR-SE-09, phase 4): from the release's commit back to the baseline the owner accepted, every revision of the
     protected branch was made by the integration controller and has its provenance record, without a gap. The records are events of the
-    hash-chained log; a signed attestation that is checked without the log needs a signer the trust policy does not name yet (CR-0131)."""
+    hash-chained log; a signed attestation that is checked without the log needs a signer the trust policy does not name yet (CR-0131).
+
+    All of them are about one repository. Its name in the log is the plane's own word for it; that this is the owner's `source_repository` is
+    what the build's signed provenance says about the last commit, and CR-0131 for each of them."""
     if m["branch"] != trust["release_branch"]:
         return f"the release is of the branch {m['branch']!r}, not {trust['release_branch']!r}"
     records = [(p, thaw(p.data)) for p in view.projections("record:source_provenance")]
     mine = {d.get("new"): (p, d) for p, d in records if d.get("branch") == m["branch"] and d.get("project_id") == m["project_id"]}
-    at, tree, seen = m["source_commit"], m["source_tree"], set()
+    at, tree, seen, repositories = m["source_commit"], m["source_tree"], set(), set()
     while at != trust["source_baseline"]:
         p, d = mine.get(at, (None, {}))
         if p is None:
@@ -401,6 +404,9 @@ def source_refusal(view: Any, m: Mapping[str, Any], trust: Mapping[str, Any]) ->
         actors = [dict(e.envelope["actor"]) for e in view.record_provenance("record:source_provenance", p.entity_id)]
         if not actors or any(a != {"id": INTEGRATION_CONTROLLER, "kind": "service"} for a in actors):
             return f"the provenance record of {at} was not written by the integration controller"
+        repositories |= {r.get("repo") for _, r in records if (r.get("new"), r.get("branch"), r.get("project_id")) == (at, m["branch"], m["project_id"])}
+        if len(repositories) != 1 or not all(repositories):
+            return f"the provenance records up to {at} are about more than one repository, or name none: {sorted(map(str, repositories))}"
         if tree is not None and d.get("tree") != tree:
             return f"the provenance record of {at} names another tree"
         if not d.get("gate_evidence") or not d.get("merge_request") or not d.get("intent_id"):

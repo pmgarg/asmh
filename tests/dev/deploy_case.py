@@ -87,6 +87,7 @@ def evidence(n: int, *, gate: str | None = None, level5: str | None = None, dige
 class Case:
     def __init__(self, at: Path, signers: Signers):
         self.s, self.at, self.kept = signers, at, {}
+        self.repositories: dict[str, str] = {}                                   # commit -> what its source provenance names
         self.now = NOW
         self.dependencies = {"greeting": "1.0.0"}
         self.trust = {"format": "asmh-project-trust/1", "project_id": P, "version": 1, "trust_policy_digest": record_digest(POLICY),
@@ -150,7 +151,7 @@ class Case:
                                  "signature": ssh_sign(self.trust_key, signed_body(self.trust))}, project_id=P, actor=MERGER, idempotency_key="t")
         log = SourceProvenanceLog(self.engine, controller_id=self.merger["id"])
         for old, new, tree in self.merges:
-            log.record(project_id=P, repo="shop", branch=BRANCH, old=old, new=new, tree=tree, parents=[old] if old else [], merge_request="mr", intent_id="int",
+            log.record(project_id=P, repo=self.repositories.get(new, "shop"), branch=BRANCH, old=old, new=new, tree=tree, parents=[old] if old else [], merge_request="mr", intent_id="int",
                        gate_evidence=["evd"], actor=self.merger, at=iso(NOW))
         if self.rescan is not None:
             put("release_vulnerability_report", RID, {"reports": {FILE: self._keep("vuln", VULNERABILITIES, self.rescan)}}, project_id=P,
