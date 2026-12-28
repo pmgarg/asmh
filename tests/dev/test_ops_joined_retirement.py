@@ -105,14 +105,15 @@ def test_a_product_in_operation_is_ended_and_nothing_of_it_stays(run, tmp_path):
                    check=True, capture_output=True)
     look()
     r = look()
-    assert "still there" in r.waits[0] and any("is ABORTED" in x for x in end.resources(W.PROJECT)) and run.production() == [(rid, 100)], r      # without CR-0134 it waits
+    assert "still there" in r.waits[0] and "was refused" in r.waits[0] and run.production() == [(rid, 100)], r      # without CR-0134 it waits
     for name in ("fencing_current", "intent_authorization_current"):
         old = run.engine.guards[name]
         run.engine.guards[name] = lambda ctx, old=old: old(ctx) if str(ctx.entity.data["origin"]).startswith("release:") else (
             (lambda why: (why is None, why or ""))(end_refusal(ctx.view, ctx.entity.data)))
     holds.append("class:CUSTOMER_DATA")
-    for _ in range(4):
-        r = look()
+    for _ in range(12):                                              # a refused take-down is asked again after a pause that grows
+        if "infrastructure" in (r := look()).done:
+            break
     assert "infrastructure" in r.done and "CUSTOMER_DATA is under legal hold" in r.waits[0] and target.left(W.PROJECT, "CUSTOMER_DATA"), r
     assert run.production() == []
     holds.clear()
