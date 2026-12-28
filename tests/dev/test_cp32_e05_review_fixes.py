@@ -275,3 +275,18 @@ def test_the_second_request_keeps_the_requirements_prohibitions_and_target():
     assert b["acceptance_criteria"] == [{"given": "g", "when": "w", "then": "t"}]
     assert (b["quality_characteristic"], b["target"]) == ("security", {"metric": "m"})
     assert "prohibitions" not in changed_body({**d, "prohibitions": []})
+
+
+def test_only_a_task_whose_work_was_accepted_before_the_stop_may_end_without_a_finished_run():
+    """KVM run 52198108671: the restart cut off the research run after its plan was accepted. The scheduler ends such a task and does not
+    repeat it (asmh.sched.accepted_work); every other end than SUCCEEDED stays a failure of E05."""
+    why = "its work was accepted before its run run_1 was lost"
+
+    def ends(state, reason=None, run="run_1", run_state="EXPIRED"):
+        t = SimpleNamespace(entity_id="tsk_1", state=state, data={"kind": "RESEARCH", "current_run_id": run, "cancel_reason": reason})
+        return E.unfinished_tasks(SimpleNamespace(tasks=lambda: [t], state=lambda kind, i: run_state), ["run_1"])
+    assert ends("SUCCEEDED") == {} == ends("CANCELLED", why)
+    assert ends("CANCELLED", "its discovery report is approved")                             # a discovery's reason, on a research task
+    assert ends("CANCELLED", "the owner cancelled it") and ends("CANCELLED") and ends("FAILED_TERMINAL", why) and ends("INVALIDATED", why)
+    assert ends("CANCELLED", why, run_state="FAILED")                                       # not lost with the stop
+    assert ends("CANCELLED", "its work was accepted before its run run_2 was lost", run="run_2")     # not a run the stop cut off

@@ -66,6 +66,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from asmh.core.api import SqliteStateStore, thaw
+from asmh.sched.task_effects import RUN_TERMINAL
 from tests.dev import test_integration_flow as IF
 from tests.dev.test_cp30_dag_regression import (CLOSED_BY_SCRIPTED_QA, REGRESSED_SERVER, ProcessLost, baselines_of, files_of, record,
                                                 scripted_qa_closes_pending_review_tickets, start_checkpoints_of)
@@ -262,6 +263,21 @@ def _product_sessions(p) -> list:
                     "phases": rec.get("phases"), "journeys": [(j.get("id"), j.get("verdict"))
                                                               for j in rec.get("journeys") or [] if isinstance(j, dict)]})
     return sorted(out, key=lambda s: s["order"] or 0)
+
+
+def unfinished_tasks(p, cut_off_runs) -> dict:
+    """The tasks that did not end as they must: SUCCEEDED. One other end is right, after the restart only: the stop of process 1 cut off
+    the task's run (`cut_off_runs`), the run EXPIRED, and the scheduler ended the task because that run's work was accepted before
+    (asmh.sched.accepted_work: the same work is not done, and the owner not asked, a second time)."""
+    out = {}
+    for t in p.tasks():
+        run = t.data.get("current_run_id")
+        kept = (t.state == "CANCELLED" and run in cut_off_runs and p.state("execution_run", run) == "EXPIRED"
+                and t.data.get("cancel_reason") in (f"its work was accepted before its run {run} was lost",
+                                                    *(["its discovery report is approved"] if t.data.get("kind") == "DISCOVERY" else ())))
+        if t.state != "SUCCEEDED" and not kept:
+            out[f"{t.data.get('kind')}:{t.entity_id}"] = {"state": t.state, "reason": t.data.get("cancel_reason")}
+    return out
 
 
 def _system_verifications(p) -> list:
@@ -697,6 +713,8 @@ def run_e05(*, producer, verifier, policy_bundle, monkeypatch, microvm=None, rep
                 prj = p1.prj
                 assert _approvals(p1)[waited["approval"]]["state"] == "REQUESTED"
                 w["stopped"] = dict(waited)
+                # the runs that the stop cuts off: only a task of one of these may end without a run that succeeded
+                w["cut_off_runs"] = sorted(r.entity_id for r in p1.listing("execution_run") if r.state not in RUN_TERMINAL)
                 carry = {"project": prj, "clock": p1.clock,
                          "agents": {"repos": dict(p1.repos), "done": set(), "outputs": {}, "results": {}}}
             finally:
@@ -728,7 +746,8 @@ def run_e05(*, producer, verifier, policy_bundle, monkeypatch, microvm=None, rep
                 assert rec2.outcome == "DONE" and rec2.final_state == "VERIFICATION", g["trial"]
                 kinds = {f"{t.data.get('kind')}:{t.entity_id}": t.state for t in p.tasks()}
                 g["tasks"] = kinds
-                assert set(kinds.values()) == {"SUCCEEDED"}, kinds
+                g["unfinished_tasks"] = unfinished_tasks(p, sc.out["wait_restart"]["cut_off_runs"])
+                assert kinds and not g["unfinished_tasks"], g["unfinished_tasks"]
                 (mr,) = [m for m in p.listing("record:merge_request") if m.data.get("project_id") == prj]
                 assert mr.data["status"] == "MERGED", thaw(mr.data)
                 gbls = baselines_of(p)
