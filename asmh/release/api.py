@@ -12,8 +12,8 @@ from asmh.release.guards import confirmed_intent, deployed_to_staging, release_g
 from asmh.release.health import HEALTH, HealthReading, HealthRule, HealthWatch
 from asmh.release.licensing import CodeIndex, licence_refusal, notice, obligations, verbatim_refusal
 from asmh.release.merge_licences import merge_licences
-from asmh.release.model import (CONTROLLER, MANIFEST, PRODUCTION, STAGING, BuildResult, BuiltArtifact, Composition, intent_params,
-                                manifest_digest, manifest_of, manifest_record, release_params_digest, tree_digest)
+from asmh.release.model import (CONTROLLER, MANIFEST, PRODUCTION, STAGING, Unsigned, BuildResult, BuiltArtifact, Composition, intent_params,
+                                manifest_digest, manifest_of, manifest_record, release_params_digest, signer, tree_digest)
 from asmh.release.pipeline import ReleasePipeline
 from asmh.release.project_end import Credential, ProjectEnd, end_refusal
 from asmh.release.staging import StagingChecks, StagingController, level5_suites, staging_environment
@@ -22,7 +22,7 @@ from asmh.release.targets import ContainerTarget, DeployFailed, DeployTarget, Re
 from asmh.release.trust import problem as trust_problem
 from asmh.release.trust import project_trust, signed_body, verified_trust
 
-__all__ = ["BUILD_IDENTITY", "BuildRecords", "BuildResult", "BuildService", "BuildZone", "BuiltArtifact", "CONTROLLER", "CodeIndex", "Composition", "Credential",
+__all__ = ["Unsigned", "signer", "BUILD_IDENTITY", "BuildRecords", "BuildResult", "BuildService", "BuildZone", "BuiltArtifact", "CONTROLLER", "CodeIndex", "Composition", "Credential",
            "ContainerTarget", "DATA_CHECKS", "DatasetBook", "DeployFailed", "DeployTarget", "DeploymentVerifier", "DrillCopy", "HEALTH", "HealthReading",
            "HealthRule", "HealthWatch", "LEVEL5_CHECKS", "MANIFEST", "PRODUCTION", "PROVENANCE", "ProjectEnd", "ReleaseFacts", "ReleaseGateEvidence", "ReleaseJudge",
            "ReleasePipeline", "Revision", "STAGING", "StagingChecks", "StagingController", "VerifyDecision", "confirmed_intent", "dataset_version",

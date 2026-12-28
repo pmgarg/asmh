@@ -332,7 +332,7 @@ def compose_data_protection(cp: Any, config_path: str | os.PathLike | None, *, s
         status.composed = True
         from asmh.evals import key_recovery
         key_recovery.older_backups_destroyed(config_path, doc, cp.data_protection.kms, trust_of=recovery_trust_of or owner_trust_of,
-                                             now=(owner_clock or cp.clock.dt)())
+                                             now=(owner_clock or cp.clock.dt)(), service=cp.data_protection.expiry.service)
         problems = [*cp.data_protection_problems(),
                     *key_recovery.problems(config_path, doc, trust_of=recovery_trust_of or owner_trust_of, now=(owner_clock or cp.clock.dt)(),
                                            encryption_status=encryption_status, keys=keys, **dict(recovery_checks or {}))]

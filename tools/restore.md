@@ -31,6 +31,11 @@ terminal:
 cd / && JOB="/opt/asmh-zones/venv/bin/python -I -B /opt/asmh-zones/src/tools/data_protection_job.py"
 ```
 
+**Where you type a passphrase.** Only in root's own terminal. Open it from Windows, in PowerShell: `wsl -d Ubuntu -u root`. A program of the runner's
+user can read what is typed in that user's own terminal, with `sudo` too, so the commands that ask for a passphrase refuse it there. In root's terminal the
+commands of this guide work as they stand. Type the passphrase; do not copy it, because Remote Desktop may share the clipboard. Keep it in your password manager on
+another device, never beside the backup.
+
 Never run a command with `sudo` from another checkout, also not from the runner's: every program of the runner's user can change a file there,
 and with your next command it would be root and have the keys. The tools refuse that. Which two files the keys are, root takes from
 `/etc/asmh/zones.json`; when the data-protection file names others, the tool stops and says so. Give the data-protection file with `--config`, with its
@@ -40,7 +45,7 @@ whole path. As soon as the tool has read the two keys it goes on as the runner's
 2. The copy of the keys: `sudo $JOB recovery-copy --config CONFIG --to /mnt/usb/asmh-recovery.json`. It
    asks for a new passphrase of at least 16 characters. The file must not be on the two volumes. Keep the passphrase in your password
    manager, not with the copy.
-3. The backup, onto a drive that you take away: `sudo $JOB away-backup --config CONFIG --to /mnt/usb`. It
+3. The backup, onto a drive that you take away (or to your Mac, see below, which does steps 2 to 7 in one go): `sudo $JOB away-backup --config CONFIG --to /mnt/usb`. It
    makes one sealed file with the newest backup of every trial and removes the older ones of this deployment there. Once `tools/setup_zones.md`
    was done, the file also holds what the three services keep, so make it after that setup, and while no trial and no daily job runs: the
    services may run, but when they write meanwhile the command says so and makes nothing. Its answer counts their files; a file it does not
@@ -62,6 +67,32 @@ whole path. As soon as the tool has read the two keys it goes on as the runner's
 WSL: a drive letter of Windows is no place for step 2 to 4 unless you mount that drive (`sudo mkdir -p /mnt/usb && sudo mount -t drvfs E: /mnt/usb`).
 On Linux a drive with a Linux file system may belong to root: then make a directory for the runner's user on it and use that.
 `C:` is the same disk as the two volumes: the command cannot see that, so do not use it.
+Another drive of the same computer does not count either.
+
+### The Mac keeps them
+
+Another computer of yours may keep the copy of the keys and the backup when all of this holds: its disk is encrypted (FileVault), it shares no folder
+with this computer, this computer has no login to it, and the passphrase is not kept there beside the files. Then this replaces steps 2 to 7, also every later time.
+The daily job and the runner are stopped meanwhile, the three services run.
+
+1. **Windows, on this computer:** PowerShell "as administrator" (not the Ubuntu window). In one line:
+
+   ```powershell
+   & ([scriptblock]::Create((wsl -d Ubuntu -u root cat /opt/asmh-zones/src/tools/recovery_transfer.ps1 | Out-String)))
+   ```
+
+   For a later backup, when the Mac has the copy of the keys already, put ` -Later` at the end of the line. Remote Desktop closes once so that it shares neither a folder nor the
+   clipboard; connect again. Then it asks for the passphrase, makes the files and shows a command, a fingerprint and a password.
+2. **Mac, Terminal**, with the code at the same commit in `~/asmh-sign`: the command that Windows shows. Answer `yes` only when the fingerprint is the same on both,
+   type the password, and later answer its questions and sign.
+3. In between Windows asks for the passphrase of the copy once more, for the try-out. Wait there for `ALL DONE` and `CLOSED`.
+
+What it does (`tools/recovery_transfer.py`): OpenSSH, opened by the Mac, with a key and a password for this one time and an account that sees one folder and has no
+shell. Windows lets only the Mac's address through. The files lie on this computer in memory only. Both sides compare the digests, and what is tried is what came back from the
+Mac. At its end, also when you break it off, the server, the account, the folder and the way through Windows are taken away. Folders of the Mac
+stay unshared with Remote Desktop for good (a policy of Windows, `fDisableCdm`). The clipboard is shared again at your next connection.
+
+If this computer was switched off in the middle, start it once more: it takes away what was left first.
 
 **Why seven days, and what a deletion waits for.** The backup holds the keys of the content as it was. What is deleted later on the computer could
 still be opened with it. So no signed proof of a deletion is written while such a backup may exist. The job then says `proofs_waiting`, with the names of
@@ -105,9 +136,9 @@ For the loss of one service's directory, of a volume, or of the disk. You need t
    `sudo mv /srv/asmh/custody/asmh-signer /srv/asmh/custody/asmh-signer.old`. The next command never replaces what is there.
 3. Look into the provider's console: what was spent since the backup was made? Then, with that number of US dollars for `N` (0 for nothing):
    `sudo $JOB restore-services --config CONFIG --copy KEYS --away BACKUP --spent-since N`. What was deleted since the backup does not come back: the command
-   takes it from the key records of this computer, and asks for `--since-backup` as `unpack-away` does when they are gone (after the loss of the disk restore the
-   trials first, then it knows). It also stops when protected tests are past their retention period and no record says why they are still there: say
-   `--since-backup expired:PROJECT`, or `held:PROJECT` when a legal hold of yours is on that project. Each service that has nothing gets its files
+   takes it from the records of the verification controller's service. When these are lost too, or older than the backup, it stops and asks for the statement that
+   you sign (the section below); one statement counts for this command and for `unpack-away`. Protected tests that are past their retention period do not come back, unless
+   the statement names a legal hold on their project. Each service that has nothing gets its files
    back; the others are named as not touched. It says how many files came back and how many new signing keys were made. When it is cut off,
    run it again; until it is through, that service does not start. A trial that had a paid session open when the backup was made has `N` counted for its
    own budget too, because that session may have spent it; when nothing is left of it then, begin a new trial under a new reservation.
@@ -117,7 +148,7 @@ For the loss of one service's directory, of a volume, or of the disk. You need t
    there again by the next daily job of the trial whose log has it: start the job once by hand. Until then the data protection check names the
    project. When the order is older than 30 days, sign it once more. Give again yourself: the reinstatement of a project's keys, which the check
    names too, because your old order is not in force any more; a revocation of evidence (all three with `tools/reviewer_cli.py
-   owner-operation`); a project's retirement; a revoked signing key when the answer says that the register's public copy is
+   owner-operation`); a key or a reservation that you revoked with `setup_zones.py revoke`, when `/etc/asmh/zones.json` was lost or is older; a project's retirement; a revoked signing key when the answer says that the register's public copy is
    "not there", and a suite or a QA decision (`tools/setup_zones.md`, section 5).
 6. Make a new backup, try it and sign ("Before a paid run", from step 3). When all works, delete what you moved away.
 
@@ -134,17 +165,32 @@ it: then the two keys are still there, and of step 1 only `setup` is needed.
 1. Set the computer up again (`tools/setup_data_protection.md`), with `--operations-project` as in the old data-protection file. Its id is also
    in the first line of the backup file. Then `tools/setup_zones.md`, sections 1 and 2 (`install`), without starting the services, because the
    keys come back as the signer's; then step 2 of "The custody volume is lost". Not section 4 yet.
-2. `sudo $JOB unpack-away --config CONFIG --copy KEYS --away BACKUP --to /srv/asmh/data/away --since-backup none` unpacks the
+2. `sudo $JOB unpack-away --config CONFIG --copy KEYS --away BACKUP --to /srv/asmh/data/away` unpacks the
    drive's file onto the data volume, for the runner's user. **What you deleted after that backup must not come back**, and after the loss of the disk only
-   you know it. So instead of `none` name it, once for each project: `--since-backup deleted:PROJECT` when you ordered its crypto-shred,
-   `--since-backup revoked:PROJECT` when you revoked its keys. Without a word the command restores nothing. Where this computer still has its key records,
-   it takes them from there and needs no word. The answer lists what it left out. Sign those orders once more when the trials are back, because
-   their log does not know them.
+   you know it. So the command stops, shows the backup's digest and asks for the statement that you sign (the next section); then run it again with
+   `--reconciliation FILE`. The answer lists what it left out. Sign those orders once more when the trials are back, because their log does not know them.
 3. Move `away/backups/*` into `backups_root` and `away/kms/*` into `kms_custody_root`, and delete `away`. Then go on with "Restore after a loss" below.
 4. Put back what the three services keep (the section before this one).
 
 What was written after that backup is gone, so the loss of the disk or of the data volume can cost up to seven days. The loss of the custody volume
 costs nothing of the trials' stores; of what the services kept there it costs the same up to seven days.
+
+### The statement that you sign
+
+A restoration first establishes what was deleted, revoked or put under a legal hold until now. The verification controller's service keeps that in records of its own,
+which the runner's user cannot write. They count only when they are the last ones and were there, without a gap, before the backup was made. That the computer's other key
+records name the backup is not enough: an older copy of them does too. When the service's records do not count, nothing is restored, and the refused command shows what to sign, with the
+project and the digest of the backup filled in. **On your own machine**, in one line:
+
+`python tools/reviewer_cli.py owner-operation --capability KEY_RECOVERY --operation reconcile --project OPERATIONS_PROJECT --target backup=sha256:DIGEST
+--target deleted=none --target revoked=none --target held=none --ref REF --credential-file PATH --out reconciliation.signed.json`
+
+Instead of `none` name the project ids, with a comma between them: `deleted`, the projects you ordered to be crypto-shredded; `revoked`, those whose keys you revoked; `held`, those
+under a legal hold of yours. Look into your own files with signed operations, not only into your memory. It counts for this one backup and for 24 hours. Then the same command again
+with `--reconciliation reconciliation.signed.json`.
+
+**Sign it also when nobody asks, after you put the whole computer or both volumes back from an image** (a copy of the virtual disk, `wsl --import`, a restore point): then all records are
+equally old, agree with each other, and no program can see it.
 
 ## The standing job
 
@@ -224,7 +270,7 @@ every KMS copy at the custodian. An older backup that is restored afterwards doe
   checks still run, and the job ends with a failure that says why.
 * The verification controller keeps protected tests, product copies and outcomes in a store of its own. Once it is set up
   (`tools/setup_zones.md`), the job asks it to end the same periods there and binds its receipt in the signed proof. If that service does not
-  run, the job fails and says so; the next run does it. The service ends nothing before the period is over by its own clock.
+  run, no key is destroyed, the job fails and says so; the next run does it. The service writes each deletion down before the key is destroyed. The service ends nothing before the period is over by its own clock.
 
 ## The clock
 
@@ -252,8 +298,8 @@ The commands run in `~/asmh-data-protection` (above).
 4. `sudo $JOB restore --config CONFIG --backup backup-... --to /srv/asmh/data/restored`. The target must be
    empty and on an encrypted volume. The command checks every file, the event chain, and that the state, the newest evidence and
    artifacts open with the custodian's keys. (`sudo` because the keys are the signer's; the result belongs to the runner's user.) What was deleted, or is past its retention period now, does not
-   come back: `restore.json` names it (`left_out`, `ended`). A legal hold in that log keeps its content; for one that you signed after the last saved moment add
-   `--since-backup held:PROJECT`. The command needs a synchronised clock ("The clock"). If anything does not verify it says so and ends with 1: take the backup before. Lines
+   come back: `restore.json` names it (`left_out`, `ended`). A legal hold keeps its content. When the service's records do not cover this backup, the command asks for
+   "The statement that you sign" (above). The command needs a synchronised clock ("The clock"). If anything does not verify it says so and ends with 1: take the backup before. Lines
    that begin with `PROBLEM` name evidence or artifacts that are missing or do not open, while the rest is whole.
 5. Look at `restore.json` in the target: `events_shipped` events after the backup are included, and `newest_event` is
    the last moment that was saved. Evidence made after the backup is not in it. The gates that need it say so, and the

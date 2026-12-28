@@ -214,6 +214,9 @@ class ProtectedTestStore:
     # CR-0012 amendment 2 (owner, 2026-12-13): the evaluation operator may decide TEST_REVIEW as reviewer ONLY in an
     # evaluation project whose protocol binds the current rule. Default: never (production unchanged, fail closed).
     operator_allowed: Callable[[str], bool] = lambda _project_id: False
+    # DEC28-02: where the verification controller's service keeps the store, a test that decided its obligation leaves the suite by a signed
+    # requirement change or the owner's own signature only (`owner_retired`). Until then its obligation is not ready, whatever replaced it.
+    owner_retires: bool = False
 
     # ------------------------------------------------------------------ access control and logging
     def _who(self, principal: Mapping) -> str:
@@ -513,6 +516,7 @@ class ProtectedTestStore:
         """FR-07-5: the design in force has these test obligations and startup settings. A test of one of them that launches the
         candidate in a way this design does not allow (a setting it dropped or narrowed, another set of settings) can neither be
         run nor be bound to its review: it is retired like a test of a superseded requirement, and its obligation reads MISSING.
+        With ``owner_retires`` one that decided its obligation is set aside (disputed) instead, until the owner signs.
         Controller only; logged; idempotent: returns the handles this call retired."""
         now, declared = {o["id"]: o for o in obligations}, list(configuration or ())
         self._gate(principal, "mark_stale", "design.replaced", ",".join(sorted(now)) or "*", {"controller"})
@@ -520,12 +524,28 @@ class ProtectedTestStore:
         for h, e in sorted(self._tests.items()):
             ob = now.get(e.record.get("obligation_id"))
             why = LAUNCH.launch_problems(e.record, ob, declared) if ob is not None and "retired" not in e.notes else []
-            if why:
+            if why and self.owner_retires and (e.disputed is not None or self.usable_for_pass(h)):
+                if e.disputed is None:
+                    e.disputed = {"reason": "DESIGN_REPLACED", "problems": why, "at": self.clock()}
+                    out.append(h)
+            elif why:
                 e.stale, e.reviewed_by = True, None
                 e.notes.pop("semantic_review", None)
                 e.notes["retired"] = {"obligation": ob["id"], "reason": "DESIGN_REPLACED", "problems": why}
                 out.append(h)
         return out
+
+    def owner_retired(self, principal: Mapping, handle: str, person: str) -> None:
+        """The owner signed that this test leaves the suite (the caller has checked the signature). Controller only; logged; idempotent."""
+        self._gate(principal, "retire", "PROTECTED_TEST retire", handle, {"controller"})
+        e = self._entry(handle)
+        if "retired" not in e.notes:
+            e.stale, e.reviewed_by = True, None
+            e.notes.pop("semantic_review", None)
+            e.notes["retired"] = {"reason": "OWNER", "person": person}
+
+    def _waits_for_owner(self, e: _Entry) -> bool:
+        return self.owner_retires and e.disputed is not None and "retired" not in e.notes
 
     def dispute(self, principal: Mapping, obligation_id: str, *, reason: Mapping,
                 criteria: Iterable[str] | None = None) -> list[str]:
@@ -573,7 +593,7 @@ class ProtectedTestStore:
         self._gate(principal, "disputes", purpose, "*", {"controller"})
         return [{"handle": h, "obligation_id": e.record.get("obligation_id"), "body_digest": bytes_digest(e.body),
                  "requirement": dict(e.record["requirement"]), "dispute": dict(e.disputed)}
-                for h, e in sorted(self._tests.items()) if e.disputed is not None]
+                for h, e in sorted(self._tests.items()) if e.disputed is not None and (e.notes.get("retired") or {}).get("reason") != "OWNER"]
 
     # ------------------------------------------------------------------ reads
     def _entry(self, handle: str) -> _Entry:
@@ -634,12 +654,16 @@ class ProtectedTestStore:
             if (wanted is not None and oid not in out) or is_scenario(e.record):
                 continue
             out[oid] = out.get(oid, False) or self.usable_for_pass(h)
+        for e in self._tests.values():
+            if e.record.get("obligation_id") in out and self._waits_for_owner(e):
+                out[e.record["obligation_id"]] = False
         return dict(sorted(out.items()))
 
     def obligation_status(self, principal: Mapping, *, purpose: str, obligation_ids: Iterable[str]) -> dict[str, str]:
         """Per named obligation, for the controller's authoring orders (no bodies): READY (a usable test, as P07 counts it),
         AWAITING_TEST_REVIEW (a critical requirement's test is admitted, current or re-proposed after a requirement change,
-        and only lacks its human TEST_REVIEW), or MISSING (nothing usable and nothing awaiting review: a test must be
+        and only lacks its human TEST_REVIEW), AWAITING_RETIREMENT (ready but for a test that was set aside, which only the
+        owner takes out of the suite: ``owner_retires``), or MISSING (nothing usable and nothing awaiting review: a test must be
         authored). Controller only; logged like every other access."""
         wanted = sorted(set(obligation_ids))
         self._gate(principal, "obligation_status", purpose, ",".join(wanted) if wanted else "*", {"controller"})
@@ -653,6 +677,9 @@ class ProtectedTestStore:
             elif e.critical and e.record["status"] == "PROPOSED" and e.reviewed_by is None and e.disputed is None \
                     and "retired" not in e.notes:
                 out[oid] = "AWAITING_TEST_REVIEW"
+        for e in self._tests.values():
+            if out.get(e.record.get("obligation_id")) == "READY" and self._waits_for_owner(e):
+                out[e.record["obligation_id"]] = "AWAITING_RETIREMENT"
         return out
 
     def criterion_status(self, principal: Mapping, *, purpose: str, obligation_ids: Iterable[str]) -> dict[str, str]:

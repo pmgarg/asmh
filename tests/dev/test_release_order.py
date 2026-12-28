@@ -13,6 +13,7 @@ import pytest
 from asmh.release.api import MANIFEST, PRODUCTION
 from asmh.sched import release_path
 from asmh.sched.release_machine import ReleaseMachine
+from asmh.core.api import PreconditionFailed
 from asmh.sched.release_path import ReleasePath
 from asmh.sched.release_tree import ReleaseTree, order_problem, serving_release
 
@@ -83,11 +84,35 @@ def test_a_change_whose_release_lost_its_number_is_composed_again(monkeypatch, r
     monkeypatch.setattr(v, "projections", lambda _kind: [look("release", r) for r in ("A", "B")])
     monkeypatch.setattr(release_path, "ReadView", lambda _u: v)
     path, made = object.__new__(ReleasePath), []
-    path.project_id = P
+    path.project_id, path.producer = P, object()
     path.cp = SimpleNamespace(store=SimpleNamespace(read=nullcontext),
                               release_machine=SimpleNamespace(tree=SimpleNamespace(compose=lambda _p: SimpleNamespace(source_commit="new", sequence=3))))
     path.pipeline = SimpleNamespace(create=lambda c, name: made.append(c.sequence) or "C")
+    path.cp.waits = SimpleNamespace(settle=lambda *_a: None)
     assert path._compose([]) == ("C" if again else None) and made == ([3] if again else [])
+
+
+def test_the_owner_is_told_once_why_what_is_merged_cannot_be_released(monkeypatch):
+    """RV30-P13-c: a constraint that blocks every new release is no silent wait. The question holds nothing, and it ends when a release is composed."""
+    monkeypatch.setattr(release_path, "ReadView", lambda _u: View(PRJ=rel("OPERATIONS", None)))
+    said, why = [], ["CON-7 is violated"]
+    path = object.__new__(ReleasePath)
+    path.project_id, path.producer, path._refused, path.newest = P, object(), ("", 0), lambda _view: None
+
+    def compose(_project):
+        if why:
+            raise PreconditionFailed(why[0])
+        return SimpleNamespace(source_commit="new", sequence=3)
+    monkeypatch.setattr(release_path, "releases", lambda *_a: [])
+    monkeypatch.setattr(View, "projection", lambda *_a: SimpleNamespace(state="OPERATIONS"))
+    path.cp = SimpleNamespace(store=SimpleNamespace(read=nullcontext), release_machine=SimpleNamespace(tree=SimpleNamespace(compose=compose)),
+                              waits=SimpleNamespace(escalate=lambda *a, **k: said.append((*a, k)), settle=lambda *a: said.append(("settled", *a))))
+    path.pipeline = SimpleNamespace(create=lambda c, name: "C")
+    assert [path._compose([]) for _ in range(2)] == [None, None] and said == []          # it may pass by itself
+    assert [path._compose([]) for _ in range(5)] == [None] * 5
+    assert said == [(P, "release-composition", "what is merged cannot be released: CON-7 is violated", {"hold": False})]
+    why.clear()
+    assert path._compose([]) == "C" and said[1:] == [("settled", P, "release-composition")]
 
 
 @pytest.mark.parametrize("mine", [None, 0, "2", True], ids=str)

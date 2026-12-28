@@ -9,13 +9,26 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 from typing import Any, Mapping
 
-from asmh.core.api import NotFound, record_digest, thaw
+from asmh.core.api import NotFound, Unavailable, record_digest, thaw
 
 MANIFEST = "release_manifest"                 # record:release_manifest, id = release id, version 1 only
 CONTROLLER = {"id": "asmh-release-controller", "kind": "service"}
 STAGING, PRODUCTION = "STAGING", "PRODUCTION"
 ENVIRONMENTS = (STAGING, PRODUCTION)
 STAGE_OF_INTENT = {"DEPLOY_STAGING": STAGING, "DEPLOY_CANARY": PRODUCTION, "DEPLOY_FULL": PRODUCTION}
+
+
+class Unsigned(Unavailable):
+    """Nobody may sign what the release path would state here: it waits, and says so."""
+
+
+def signer(producer: Any) -> Any:
+    """The verification controller's own signing session, or a refusal by name. Where that controller is a service of its own, it signs only what
+    it observed or computed itself, and it has no call for the evidence of a release yet; the control plane never signs in its place."""
+    if producer is None:
+        raise Unsigned("OPEN: the verification service of this deployment does not compute and sign release evidence yet, and the control plane may "
+                       "not sign it in its place: nothing is released here")
+    return producer
 
 
 @dataclass(frozen=True)

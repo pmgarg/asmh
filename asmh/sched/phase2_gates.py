@@ -46,6 +46,7 @@ from asmh.verify.api import (CAPABILITIES, MEASURED, SIZES, ExecutorUnavailable,
                              obligation_route, of_run, of_tree)
 
 RULE_SPEC, EVALUATION = "architecture_rule_spec", "quality_evaluation"
+STATEMENT = "gate_statement"                                # what this plane found where the verification controller's service alone signs: unsigned
 ARCH_SUITE, QUALITY_SUITE, TRACE_SUITE = "asmh-architecture-checks", "asmh-quality-targets", "asmh-trace-validation"
 MERGE_REQUEST = "merge_request"                             # the gates' subject, and what a waiver of one of their items is for
 GATES = ("REQUIREMENTS", "ARCHITECTURE", "QUALITY")
@@ -223,7 +224,9 @@ class GateControl:
     def publish(self, project_id: str, *, scope: str, commit: str, tree: str, outcome: str, suite: Mapping[str, str],
                 details: str, gate_item: Mapping[str, str] | None = None, extra: Mapping[str, Any] | None = None
                 ) -> str | None:
-        """Sign and store one controller record; the same facts already held (and not revoked) are not signed again."""
+        """Sign and store one controller record; the same facts already held (and not revoked) are not signed again. With the verification
+        controller's service nothing on this plane signs, and the service signs what it ran itself only: the finding is kept as this plane's own
+        unsigned statement, so that it is made once. It is no gate evidence, and None is returned."""
         ports = self.composed.get(project_id) or {}
         pub = ports.get("publisher")
         if pub is None or not (env := ports["environment"].current_digest()):
@@ -232,6 +235,13 @@ class GateControl:
                                   gate_item=gate_item)) is not None:
             return held
         subject, logs = self._subject(commit, tree, gate_item), bytes_digest(details.encode())
+        if not self.signs(project_id):
+            body = {"scope": scope, "subject": subject, "result": {"outcome": outcome, "logs_digest": logs}, "test_suite": dict(suite),
+                    "environment_digest": env, "policy_bundle": dict(pub.bundle_in_force()), "signed": False}
+            rid = derived("art", STATEMENT, project_id, record_digest(body))
+            self.cp.engine.put_record(STATEMENT, rid, {"id": rid, "project_id": project_id, **body, "details": details[:2000]}, project_id=project_id,
+                                      actor=VERIFIER, idempotency_key=f"gate-statement:{rid}", expected_version=0)
+            return None
         rec = {"id": new_id("evd"), "version": 1, "project_id": project_id, "data_class": "EVIDENCE_AUDIT",
                "created_at": pub.clock(), "created_by": dict(VERIFIER), "scope": scope, "subject": subject,
                "test_suite": {"tier": 2, "suite_id": suite["suite_id"], "digest": suite["digest"]},
@@ -246,16 +256,28 @@ class GateControl:
     def _subject(commit: str, tree: str, gate_item: Mapping[str, str] | None) -> dict[str, Any]:
         return {"source_commit": commit, "artifact_digests": [tree_digest(tree)], **({"gate_item": dict(gate_item)} if gate_item else {})}
 
+    def signs(self, project_id: str) -> bool:
+        """Whether this plane has a signer of evidence of its own; not with the verification controller's service."""
+        return getattr((self.composed.get(project_id) or {}).get("publisher"), "producer", None) is not None
+
+    def _rows(self, project_id: str, pub: Any, scope: str, subject: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+        """The records in `scope` about `subject` that count here: signed evidence that was not revoked, or this plane's own statements."""
+        if self.signs(project_id):
+            revoked = pub.store.revoked_ids()
+            return [r for r in pub.store.by_subject({"scope": scope, "subject": subject}) if r["id"] not in revoked]
+        with self.cp.store.read() as u:
+            return [d for p in u.projections.list(f"record:{STATEMENT}") if (d := thaw(p.data))["project_id"] == project_id and d["scope"] == scope
+                    and d["subject"].get("gate_item") == subject.get("gate_item")]
+
     def recorded(self, project_id: str, *, scope: str, commit: str, tree: str, outcome: str, suite: Mapping[str, str], details: str,
                  gate_item: Mapping[str, str] | None = None) -> str | None:
-        """The id of the signed record that says exactly this under the environment and policy bundle in force, unless it was revoked."""
+        """The id of the record that says exactly this under the environment and policy bundle in force, unless it was revoked."""
         ports = self.composed.get(project_id) or {}
         if (pub := ports.get("publisher")) is None:
             return None
         subject, logs, env = self._subject(commit, tree, gate_item), bytes_digest(details.encode()), ports["environment"].current_digest()
-        revoked = pub.store.revoked_ids()
-        for r in pub.store.by_subject({"scope": scope, "subject": subject}):
-            if (r["id"] not in revoked and r["subject"] == subject and r["result"]["outcome"] == outcome
+        for r in self._rows(project_id, pub, scope, subject):
+            if (r["subject"] == subject and r["result"]["outcome"] == outcome
                     and r["result"]["logs_digest"] == logs and r["test_suite"]["digest"] == suite["digest"]
                     and r["environment_digest"] == env and r["policy_bundle"] == pub.bundle_in_force()):
                 return r["id"]
@@ -545,16 +567,16 @@ class GateControl:
         return f"{rid} {dg}"
 
     def held(self, project_id: str, commit: str, tree: str, suites: Mapping[str, str]) -> list[dict]:
-        """Gate items of exactly this commit, tree and rule set that already have usable evidence."""
+        """Gate items of exactly this commit, tree and rule set that are already decided here."""
         ports = self.composed.get(project_id) or {}
         pub = ports.get("publisher")
         if pub is None:
             return []
-        out, revoked = [], pub.store.revoked_ids()
+        out = []
         env, bundle = ports["environment"].current_digest(), pub.bundle_in_force()
         for gate, item in (("ARCHITECTURE", "ARC-1"), ("ARCHITECTURE", "ARC-3"), ("QUALITY", "QLT-1")):
-            for r in pub.store.by_subject({"scope": "GATE_ITEM", "subject": {"gate_item": {"gate": gate, "item": item}}}):
-                if (r["id"] not in revoked and r["subject"]["source_commit"] == commit
+            for r in self._rows(project_id, pub, "GATE_ITEM", {"gate_item": {"gate": gate, "item": item}}):
+                if (r["subject"]["source_commit"] == commit
                         and r["subject"]["artifact_digests"] == [tree_digest(tree)] and r["environment_digest"] == env
                         and r["policy_bundle"] == bundle
                         and suites.get(r["test_suite"]["suite_id"]) == r["test_suite"]["digest"]):

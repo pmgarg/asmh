@@ -19,6 +19,7 @@ from asmh.sched.api import OwnerOperations
 from asmh.verify import controller_orders as O
 from asmh.verify.api import CONTROLLER, VerificationService
 from asmh.verify.controller_service import _Look
+from tests.dev import zone_services as Z
 from tests.dev.conftest import *  # noqa: F401,F403
 from tests.dev.owner_signing import owner_key, owner_register, signed_operation
 from tests.dev.test_controller_retention import Session, _fill, svc  # noqa: F401
@@ -112,13 +113,13 @@ def test_only_the_owners_order_for_exactly_this_counts(svc):  # noqa: F811
     with pytest.raises(Unavailable, match="not synchronised"):
         _ask(c, prj, "shred", good)
     svc.why, owners = None, svc.now.owners
-    svc.now.owners = ()
+    Z.installed(svc.path, owners=[])
     with pytest.raises(PolicyDenied, match="OWNER: the deployment names no controller.owners"):
         _ask(c, prj, "shred", good)
-    svc.now.owners = tuple({**e, "status": "REVOKED"} for e in owners)
+    Z.installed(svc.path, owners=owners, revocations={"keys": {e["key_id"]: {"reason": "lost"} for e in owners}})
     with pytest.raises(PolicyDenied):
         _ask(c, prj, "shred", good)
-    svc.now.owners = owners
+    Z.installed(svc.path, revocations={})
     assert len(Session(svc.now, prj).store.inventory(CONTROLLER, purpose="t")) == 2
     # ordered while the service did not run: the plane says when it verified the order, within the time that the owner signed for
     assert _ask(c, prj, "shred", _order("shred", prj, at=-10), verified_at=time.time() - 10 * 3600)["status"] == "SHREDDED"

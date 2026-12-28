@@ -58,7 +58,7 @@ def deployment(root: Path, **broker: Any) -> Path:
         "controller": {"user": me, "state": str(root / "c"), "socket": str(root / "c.sock"), "artefacts": None, "rootfs": None,
                        "qa_signers": None, "seal_key_file": str(seal), "owners": owners(), "reviewers": owners(), "commit": COMMIT},
         "broker": {"user": me, "state": str(root / "b"), "socket": str(root / "b.sock"), "key_file": str(key),
-                   "upstream_host": "api.anthropic.com", "max_run_usd": 5.0, "total_usd": 8.0, "prices": {MODEL: PRICE}, "owners": owners(), **broker}}))
+                   "upstream_host": "api.anthropic.com", "max_run_usd": 5.0, "total_usd": 8.0, "prices": {MODEL: PRICE}, "owners": owners(), "commit": COMMIT, **broker}}))
     return path
 
 
@@ -71,6 +71,15 @@ def with_key_files(path: Path, doc: dict) -> Path:
     return path
 
 
+def installed(path: Path, **controller: Any) -> None:
+    """Root's file as it is changed on the computer while the services run: these entries of the controller, or `revocations`."""
+    doc = json.loads(path.read_text())
+    if "revocations" in controller:
+        doc["revocations"] = {"keys": {}, "reservations": {}, **controller.pop("revocations")}
+    doc["controller"].update(controller)
+    path.write_text(json.dumps(doc))
+
+
 def start_signer(path: Path) -> SignerSessions:
     mine = zones.deployment(path)["signer"]
     return SignerSessions(Path(mine["state"]), json.loads(TRUST_FILE.read_text()), uid=os.geteuid(), controller_uid=os.geteuid(),
@@ -78,12 +87,12 @@ def start_signer(path: Path) -> SignerSessions:
 
 
 def start_broker(path: Path, provider: Any) -> BrokerService:
-    return BrokerService(zones.deployment(path)["broker"], uid=os.geteuid(), transport=provider)
+    return BrokerService(zones.deployment(path)["broker"], uid=os.geteuid(), now=lambda: zones.deployment(path), transport=provider)
 
 
 def start_controller(path: Path, executor: Any = None) -> ControllerService:
     from asmh.verify.api import DockerExecutor
     doc = zones.deployment(path)
     return ControllerService(doc["controller"], uid=os.geteuid(), executor=executor or DockerExecutor(),
-                             key_register=doc["signer"]["register"],
+                             now=lambda: zones.deployment(path), key_register=doc["signer"]["register"],
                              open_signer=lambda project: zones.ServiceSession("signer", {"project": project, "lifecycle": []}, doc=doc))

@@ -19,7 +19,7 @@ from typing import Any, Callable, Iterable, Iterator, Mapping
 
 from asmh.core.api import AsmhError, PreconditionFailed, ReadView, bytes_digest, new_id, record_digest, thaw, workdirs
 from asmh.gates.api import ApplicabilityContext, GateInputs
-from asmh.release.api import CONTROLLER, PRODUCTION, STAGING
+from asmh.release.api import CONTROLLER, PRODUCTION, STAGING, signer
 from asmh.sched.release_tree import BASELINE, manifest_of
 from asmh.verify.api import ReleaseUnderTest, freeze, judged_verdict, release_run, semantic_check
 
@@ -295,6 +295,7 @@ class ReleaseGates:
             view = ReadView(u)
             man, rel = self._manifest(view, release_id), view.projection("release", release_id)
         pid = str(man["project_id"])
+        signer(self._ports(pid)["publisher"].producer)          # nobody signs: nothing is asked or measured for it either
         self.measure(man)
         self.validate(release_id, RELEASE_CANDIDATE)
         self.ask_review(man)
@@ -343,7 +344,7 @@ class ReleaseGates:
             if held is not None and held["id"] not in revoked | spent and (held["test_suite"], held["environment_digest"], held["policy_bundle"]) == (
                     suite, env, bundle):
                 continue
-            out.append(pub.store.append_evidence(pub.producer.produce({
+            out.append(pub.store.append_evidence(signer(pub.producer).produce({
                 "id": new_id("evd"), "version": 1, "project_id": man["project_id"], "data_class": "EVIDENCE_AUDIT", "created_at": pub.clock(),
                 "created_by": dict(VERIFIER), "scope": "GATE_ITEM", "subject": subject, "test_suite": suite, "environment_digest": env,
                 "policy_bundle": bundle, "verifier": {"kind": "service", "identity": VERIFIER["id"], "version": pub.verifier_version},

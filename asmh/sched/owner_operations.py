@@ -51,6 +51,8 @@ is registered only when another person than its author approved that. The regist
 
 PROTECTED_TEST / ``accept``, target ``{test, digest, reason}`` (CR-0093, FR-VR-06): the owner's yes to one protected test, or to the questions
 that are open about it. The verification controller's service takes a person's answer about a test in this signed form only.
+``retire``, the same target: the test leaves the suite. Needed only for a test that was set aside without a signed change of its
+requirement (it failed on several candidates, or a new design cannot start it); its criterion gets no evidence until then.
 ``questions.json`` lists what waits, with the command (``tests``).
 
 RISK_ASSESSMENT / ``record``, target ``{assessment, reason}`` (CR-0089, FR-POL-13): the project's risks were assessed: ``assessment`` is
@@ -77,6 +79,12 @@ signature again each time.
 
 PROJECT_END / ``ask``, target ``{reason}`` (S6.1.5, FR-OP-05): the owner wants a project in operation to end. The file ends nothing: the
 plane then asks, in so many words and with the legal holds listed, and only the yes to that question (an approval like every other) ends it.
+
+CALIBRATION_LABELS / ``answer``, target ``{family, examples, answers, reason}`` (S4.3.1, FR-VR-18, LLD C13.9): one person's answers to the
+labelling sheet of a rubric family, signed with their own key: whoever signed is the labeller, and nothing in the file can name another.
+``answers`` is the JSON file the sheet saves, ``examples`` the digest (asmh.core.api.record_digest) of the example file, which lies in
+``<directory>/<project>/labelling/<family>.json``. When a second person has answered too, the examples on which they differ are asked once more
+(``questions.json``, ``labels``); then the agreed ones are registered as two item sets, one under each name. Labels never come from a model.
 
 Of two files about one research, one data set, one project's trust statement or its versions, the one signed later holds, also when the earlier one
 arrives after it.
@@ -109,6 +117,7 @@ STATUS_FILE = "status.txt"
 QUESTIONS_FILE = "questions.json"            # not an operation: read by the signing round
 log = logging.getLogger("asmh.owner_operations")
 CANDIDATES = ("2", "3", "4", "5")            # K5 nversion-selection
+_FAMILY = re.compile(r"[a-z][a-z0-9_]{0,63}")
 _COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 
 
@@ -147,6 +156,7 @@ class OwnerOperations:
             ("REQUIREMENT_CHANGE", "withdraw"): self._withdraw_change,
             ("QA_REPLACEMENT", "approve"): self._approve_replacement,
             ("PROTECTED_TEST", "accept"): self._accept_test,
+            ("PROTECTED_TEST", "retire"): self._retire_test,
             ("RISK_ASSESSMENT", "record"): self._assess_risks,
             ("RISK_ASSESSMENT", "accept"): self._accept_risk,
             ("RESEARCH_ROUTE", "expert"): lambda pid, target, grant: self._route(pid, target, grant, withdraw=False),
@@ -155,7 +165,8 @@ class OwnerOperations:
             ("PROJECT_TRUST", "record"): self._record_trust,
             ("NVERSION", "approve"): self._approve_versions,
             ("NVERSION", "withdraw"): self._withdraw_versions,
-            ("PROJECT_END", "ask"): self._ask_end}
+            ("PROJECT_END", "ask"): self._ask_end,
+            ("CALIBRATION_LABELS", "answer"): self._answer_labels}
 
     # ------------------------------------------------------------------------------------------------ the files
     def step(self, project_id: str) -> list[str]:
@@ -281,7 +292,8 @@ class OwnerOperations:
         raises, reviews = getattr(self.cp, "budget_raises", None), getattr(self.cp, "test_reviews", None)
         asks = {"tickets": tickets, "tests": reviews.needs(project_id) if reviews is not None else [], "replacements": pv.waiting_replacements(project_id) if pv is not None else [], "budgets": raises.needs(project_id) if raises is not None else [],
                 "charges": [{k: v for k, v in n.items() if k not in ("kind", "action")} for n in self.cp.charge_needs(project_id)],
-                "risks": self.cp.risk_register(project_id).needs(), "changes": pending_owner_changes(port, project_id) if port is not None else []}
+                "risks": self.cp.risk_register(project_id).needs(), "changes": pending_owner_changes(port, project_id) if port is not None else [],
+                "labels": self._label_needs(project_id)}
         late = getattr(self.cp, "late", None)
         asks = {k: v for k, v in {**asks, **(late.questions(project_id) if late is not None else {})}.items() if v}
         doc = {"project": project_id, "questions": rows, **asks}
@@ -319,7 +331,7 @@ class OwnerOperations:
             raise Unavailable("the register of the owner's keys cannot be read")
         grant = owner_operation_authorizer(trust, clock=self.now)(
             envelope, {k: claim[k] for k in ("capability", "operation", "target")} | {"project": project_id})
-        self._owner(project_id, grant)                     # P0B-01: for every operation, not only where a handler asks
+        self._signer(claim["capability"])(project_id, grant)   # P0B-01: for every operation, not only where a handler asks
         with self.cp.store.read() as u:
             for p in u.projections.list(f"record:{RECORD}"):
                 if p.data.get("nonce") == grant["nonce"] or p.data.get("authorization") == grant["authorization"]:
@@ -390,6 +402,9 @@ class OwnerOperations:
 
     def _accept_test(self, project_id: str, target: dict, grant: dict) -> dict:
         return self.cp.test_reviews.apply(project_id, target, self._owner(project_id, grant))
+
+    def _retire_test(self, project_id: str, target: dict, grant: dict) -> dict:
+        return self.cp.test_reviews.retire(project_id, target)
 
     def _raise_budget(self, project_id: str, target: dict, grant: dict) -> dict:
         return self.cp.budget_raises.apply(project_id, target, {"id": grant["decided_by"], "kind": "human"})
@@ -555,6 +570,102 @@ class OwnerOperations:
         except PreconditionFailed as e:
             raise PolicyDenied(f"this project cannot be ended now: {e.detail}") from None
 
+    # ---- the labels of a judge's calibration (S4.3.1)
+    def _signer(self, capability: str) -> Callable[[str, dict], dict[str, str]]:
+        """Who may sign: an owner of the project; the answers to a labelling sheet, a person with a labeller's role."""
+        return self._labeller if capability == "CALIBRATION_LABELS" else self._owner
+
+    def _labeller(self, _project_id: str, grant: dict) -> dict[str, str]:
+        from asmh.verify.api import LABELLER_ROLES
+        if not LABELLER_ROLES & set(self.cp.directory.human_roles(grant["decided_by"])):
+            raise PolicyDenied(f"labels: {grant['decided_by']} is no person of this plane's directory with the role {', '.join(sorted(LABELLER_ROLES))}")
+        return {"id": grant["decided_by"], "kind": "human"}
+
+    def _answer_labels(self, project_id: str, target: dict, grant: dict) -> dict:
+        from asmh.verify.api import CALIBRATED_JUDGE_FROM_PHASE, agreement, register_labels
+        _exactly(target, "family", "examples", "answers", "reason")
+        if self.cp.engine.enabled_phase < CALIBRATED_JUDGE_FROM_PHASE:
+            raise PolicyDenied(f"judges are calibrated from phase {CALIBRATED_JUDGE_FROM_PHASE} on, and this plane does not enable it (S4.3.1)")
+        me, examples = self._labeller(project_id, grant), self._label_examples(project_id, target)
+        mine, said = _sheet_answers(target), {k: target[k] for k in ("family", "examples")}
+        agreement(examples, mine, {})                                       # every answer is about an example of the file, and is one of the three
+        if not mine:
+            raise ValidationError("the file holds no answer")
+        given = self._labels_given(project_id, target["examples"])
+        if any(p.data["result"].get("item_sets") for p, _ in given):
+            raise PolicyDenied("the labels of these examples are registered: what is decided once is not answered again")
+        people = {who for _, who in given} - {me["id"]}
+        if len(people) > 1:
+            raise PolicyDenied(f"these examples are labelled by two people already: {', '.join(sorted(people))}")
+        if people and (why := self.other_person(me["id"], *people)):
+            raise PolicyDenied(f"two different people label the examples: {why}")
+        told: dict[str, list[dict[str, str]]] = {me["id"]: [], **{x: [] for x in people}}
+        for p, who in given:
+            told[who].append(_sheet_answers(p.data["target"]))
+        now = {who: {d: v for a in files for d, v in a.items()} for who, files in told.items()}
+        other = next(iter(people), None)
+        open_ = set(agreement(examples, now[me["id"]], now[other])["disputed"]) if other else set()
+        if again := [d for d in mine if d in now[me["id"]] and (d not in open_ or sum(d in a for a in told[me["id"]]) > 1)]:
+            raise PolicyDenied(f"you answered {len(again)} of these examples before; only what the two of you see differently is asked again, once")
+        told[me["id"]].append(mine)
+        now[me["id"]] |= mine
+        if other is None:
+            return {**said, "waits": "a second person answers the same examples"}
+        got = agreement(examples, now[me["id"]], now[other])
+        once = [d for d in got["disputed"] if any(sum(d in a for a in files) < 2 for files in told.values())]
+        if got["missing"] or once:
+            return {**said, "missing": len(got["missing"]), "again": once}
+        two = sorted(now)
+        return {**said, "kappa": got["kappa"], "left_out": len(got["disputed"]), "item_sets": register_labels(
+            self.cp.judge_registry(project_id), examples, [({"id": who, "kind": "human"}, now[who]) for who in two])}
+
+    def _label_examples(self, project_id: str, target: dict) -> dict[str, dict]:
+        """The examples the labeller saw: the file of the family, if it is the one they signed for."""
+        from asmh.verify.api import load_examples
+        if not _FAMILY.fullmatch(target["family"]):
+            raise ValidationError("family is the name of a rubric family")
+        f = self.dir / project_id / "labelling" / f"{target['family']}.json"
+        if f.is_symlink() or not f.is_file():
+            raise Unavailable(f"the examples are not there yet: put their file at {f}")
+        data = _parse(f.read_bytes())
+        if record_digest(data) != target["examples"]:
+            raise ValidationError(f"{f.name} is not the example file these answers were signed for")
+        family, _question, examples = load_examples(data)
+        if family != target["family"]:
+            raise ValidationError(f"{f.name} holds examples of {family}")
+        return examples
+
+    def _labels_given(self, project_id: str, examples: str) -> list[tuple[Any, str]]:
+        """(record, person) of the answers to these examples that stand: each file is verified again, by the register and the roles as they are now."""
+        from asmh.policy.api import operation_claims, owner_operation_authorizer
+        with self.cp.store.read() as u:
+            rows = sorted((p for p in u.projections.list(f"record:{RECORD}") if p.data.get("project_id") == project_id
+                           and p.data.get("capability") == "CALIBRATION_LABELS" and p.data["target"].get("examples") == examples), key=lambda p: p.last_seq)
+        out = []
+        for p in rows:
+            env = thaw(p.data["envelope"])
+            claim, trust = _claims(env), self.trust_of()
+            if trust is None:
+                raise Unavailable("the register of the keys cannot be read")
+            at = datetime.fromisoformat(str(operation_claims(env)["granted_at"]).replace("Z", "+00:00"))
+            try:
+                grant = owner_operation_authorizer(trust, clock=lambda at=at: at)(
+                    env, {k: claim[k] for k in ("capability", "operation", "target")} | {"project": project_id})
+                out.append((p, self._labeller(project_id, grant)["id"]))
+            except PolicyDenied:                                             # a key revoked since: that person's answers do not count any more
+                continue
+        return out
+
+    def _label_needs(self, project_id: str) -> list[dict[str, Any]]:
+        """The labelling rounds that are not over: who has answered, and which examples both answer once more. No answer is told."""
+        last: dict[str, Any] = {}
+        with self.cp.store.read() as u:
+            for p in sorted(u.projections.list(f"record:{RECORD}"), key=lambda p: p.last_seq):
+                if p.data.get("project_id") == project_id and p.data.get("capability") == "CALIBRATION_LABELS":
+                    last.setdefault(p.data["target"]["examples"], []).append(p.data)
+        return [{**{k: thaw(rows[-1]["result"])[k] for k in ("family", "examples", "waits", "missing", "again") if k in rows[-1]["result"]},
+                 "answered_by": sorted({r["by"]["id"] for r in rows})} for rows in last.values() if not any(r["result"].get("item_sets") for r in rows)]
+
     def _not_overtaken(self, project_id: str, capability: str, name: str, subject: str, grant: dict) -> None:
         """A file about something is refused once one that was signed later was applied to it."""
         with self.cp.store.read() as u:
@@ -627,6 +738,17 @@ class OwnerOperations:
 def _exactly(target: Mapping[str, Any], *names: str) -> None:
     if set(target) != set(names) or not all(isinstance(v, str) and v.strip() for v in target.values()):
         raise ValidationError(f"this operation names exactly {', '.join(names)}")
+
+
+def _sheet_answers(target: Mapping[str, Any]) -> dict[str, str]:
+    """{example: answer} of the file a labelling sheet saves. It names no person, and a file that does is refused."""
+    try:
+        d = json.loads(target["answers"], parse_constant=_no_constant, object_pairs_hook=_no_name_twice)
+        if set(d) != {"family", "answers"} or d["family"] != target["family"] or not all(isinstance(v, str) for v in d["answers"].values()):
+            raise ValueError("it names exactly family and answers, of the family that was signed")
+        return dict(d["answers"])
+    except (ValueError, TypeError, AttributeError, RecursionError) as e:
+        raise ValidationError(f"not the answers of a labelling sheet: {e}") from None
 
 
 def _no_name_twice(pairs: list[tuple[str, Any]]) -> dict[str, Any]:

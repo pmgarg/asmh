@@ -18,7 +18,7 @@ from typing import Any, Callable, Mapping, Sequence
 from asmh.core.api import AsmhError, Command, Conflict, OutcomeUnknown, PreconditionFailed, ReadView, ValidationError, record_digest
 from asmh.release.api import (CONTROLLER, DatasetBook, DeploymentVerifier, DrillCopy, HealthRule, HealthWatch, ReleaseFacts, ReleaseGateEvidence, ReleaseJudge,
                               ReleasePipeline, StagingChecks, StagingController, deciding, deployed_to_staging, gate_suites, level5_records, level5_suites, release_adapters,
-                              release_guards, staging_environment)
+                              release_guards, staging_environment, signer, Unsigned)
 from asmh.sched.release_gates import ReleaseGates
 from asmh.sched.release_tree import order_problem, releases, sequence_of, serving_release
 from asmh.verify.api import product_guards
@@ -55,6 +55,10 @@ class Deployer:
         return a.observe(intent)
 
 
+NO_RELEASE_WAIT = "release-composition"
+REFUSED_TURNS = 3
+
+
 class ReleasePath:
     """`build`: asmh.release BuildService; `records`: BuildRecords; `envelope(ref)`: the bytes of a stored signed statement; `trust`: the trust
     policy; `licences`: (approved dependency policy, the project's licence profile); `owner`: asmh.evals ReviewerTrust; `target`: a DeployTarget; `producer`: the verification controller's signing session; `runtime(project
@@ -64,6 +68,9 @@ class ReleasePath:
                  licences: tuple[Mapping[str, Any], str], owner: Any, target: Any, producer: Any, runtime: Callable[[str], tuple[int, Mapping[str, Any]]], rule: HealthRule = HealthRule()):
         self.cp, self.project_id, self.target, self.runtime = cp, project_id, target, runtime
         self.why: str | None = None
+        if cp.verification_service is not None:                 # then the controller is that service, and no session of this process is its own
+            producer = None
+        self._refused = ("", 0)                                 # why nothing could be composed, and for how many turns in a row
         clock: Callable[[], datetime] = cp.clock.dt
         gates = self.gates = ReleaseGates(cp, file=build.file, more=self._more, targets=lambda pid: {
             f"{e}/{pid}" for e in ("staging", "production")} if pid == project_id else (), envelope=lambda ref: json.loads(envelope(ref)))
@@ -177,8 +184,12 @@ class ReleasePath:
             state = self.pipeline.run(rid)
             if state == "PRE_STAGING_CHECKS":
                 self._ask_staging(rid)
-            elif state in LATE and (drilled := self._drill(rid)):
-                out.append({"action": "DRILLS", "release": rid, "outcomes": drilled})
+            elif state in LATE:
+                try:
+                    if drilled := self._drill(rid):
+                        out.append({"action": "DRILLS", "release": rid, "outcomes": drilled})
+                except Unsigned as e:
+                    out.append({"action": "DRILLS", "release": rid, "reason": e.detail})
             out.append({"action": "RELEASE", "release": rid, "state": state, "waiting": self.pipeline.waiting(rid)})
         return out + [{"action": "PROJECT", "transition": t} for t in self._project()]
 
@@ -200,7 +211,8 @@ class ReleasePath:
                 tries.setdefault(r["obligation_id"], []).append((r["created_at"], r["id"], r["result"]["outcome"]))
         if tries and all(max(t)[2] != "ERROR" or len(t) >= DRILL_TRIES for t in tries.values()):
             return {}
-        done = ops.run_drills(self.project_id, release_id, self.copy(), sign=lambda r: self.store.append_evidence(self.producer.produce(r)),
+        produce = signer(self.producer).produce                 # before a copy is made
+        done = ops.run_drills(self.project_id, release_id, self.copy(), sign=lambda r: self.store.append_evidence(produce(r)),
                               bundle=lambda: self.judge.policy_bundle, version="1")
         return {k: v[0] for k, v in done.items()}
 
@@ -216,12 +228,21 @@ class ReleasePath:
         if state not in ("RELEASE", "OPERATIONS"):
             return None
         try:
+            signer(self.producer)
             c = self.cp.release_machine.tree.compose(self.project_id)
-            if c.source_commit in tried:
-                return None                                     # it serves already, or it was tried and refused
-            rid = self.pipeline.create(c, name=f"release {c.sequence}")
+            # None: it serves already, or it was tried and refused
+            rid = None if c.source_commit in tried else self.pipeline.create(c, name=f"release {c.sequence}")
         except AsmhError as e:
-            out.append({"action": "NO_RELEASE", "reason": f"{e.detail} {e.extensions.get('failed') or ''}"[:900], "after": newest and newest.entity_id})
+            why = f"{e.detail} {e.extensions.get('failed') or ''}".strip()[:900]
+            out.append({"action": "NO_RELEASE", "reason": why, "after": newest and newest.entity_id})
+            n = self._refused[1] + 1 if self._refused[0] == why else 1
+            if n == REFUSED_TURNS:                              # no passing fault: the owner is told once. It holds nothing, so that the cause can be repaired
+                self.cp.waits.escalate(self.project_id, NO_RELEASE_WAIT, f"what is merged cannot be released: {why}", hold=False)
+            self._refused = (why, n)
+            return None
+        self._refused = ("", 0)
+        self.cp.waits.settle(self.project_id, NO_RELEASE_WAIT)
+        if rid is None:
             return None
         out.append({"action": "COMPOSED", "release": rid, "commit": c.source_commit})
         return rid

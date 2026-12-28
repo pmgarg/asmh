@@ -185,11 +185,11 @@ from asmh.security.broker_zone import kept_books, spent_by_hand  # noqa: F401,E4
 from asmh.security.signer_deploy import TRUST_FILE, kept_records, keys_after_a_loss, new_keys_sign, session_keys  # noqa: F401,E402
 from asmh.security.zone_calls import CallClient, CallServer  # noqa: F401,E402
 from asmh.security.zone_calls import raised as call_raised, refusal as call_refusal  # noqa: F401,E402
-from asmh.security.zones import (DEPLOYMENT, Credential, ServiceSession, SessionDesk, code_facts, deployment, refuse_foreign_code_as_root,  # noqa: F401,E402
-                                 RESTORING, lost_limits, own_state)
+from asmh.security.zones import (DEPLOYMENT, Credential, ServiceSession, SessionDesk, code_facts, deployment, refuse_foreign_code_as_root, refuse_watched_terminal,  # noqa: F401,E402
+                                 RESTORING, lost_limits, own_state, register_now, revocations)
 
-__all__ += ["PROJECT_ID", "SignerCa", "CallClient", "CallServer", "call_raised", "call_refusal", "DEPLOYMENT", "Credential", "refuse_foreign_code_as_root",
-            "ServiceSession", "SessionDesk", "session_keys", "code_facts", "deployment", "lost_limits", "own_state",
+__all__ += ["PROJECT_ID", "SignerCa", "CallClient", "CallServer", "call_raised", "call_refusal", "DEPLOYMENT", "Credential", "refuse_foreign_code_as_root", "refuse_watched_terminal",
+            "ServiceSession", "SessionDesk", "session_keys", "code_facts", "deployment", "lost_limits", "own_state", "register_now", "revocations",
             "RESTORING", "TRUST_FILE", "kept_books", "kept_records", "keys_after_a_loss", "new_keys_sign", "spent_by_hand"]
 __all__ += ["RemoteWrappingKeys", "WrappingKeys", "copy_database", "key_file_facts", "key_fingerprint", "keys_of_files",
             "wrapping_service", "wrapping_summary", "open_recovery_copy", "seal_recovery_copy", "signers_copy"]

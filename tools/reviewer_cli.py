@@ -189,6 +189,7 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
         --target test=HANDLE --target digest=sha256:... --target reason=TEXT --ref REF --credential-file PATH --out FILE
         your yes to one protected test, or to the questions open about it; the verification controller counts a person's yes in this
         form only (values and the whole command: "tests" in questions.json; read the test where the question says it lies)
+        --operation retire, the same targets: the test leaves the suite for good (only for one that "tests" lists for it)
   reviewer_cli.py owner-operation --capability QA_REPLACEMENT --operation approve --project prj_...
         --target signed=sha256:... --target reason=TEXT --ref REF --credential-file PATH --out FILE
         a signed QA manifest that changes or drops an earlier check waits for a person who did not write it (value: the run's list of
@@ -222,6 +223,11 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
         what one data set of the product holds: {"name": "...", "table": "..." or null, "made_by": "", "derived_from": [], "source_commit":
         "...", "fields": {"id": {"personal": false}, "email": {"personal": true, "classification": "PERSONAL" or "SENSITIVE",
         "minimisation": "why no less would do", "retention_days": 365, "deletion_test": "the obligation that shows its deletion"}}}
+  reviewer_cli.py owner-operation --capability CALIBRATION_LABELS --operation answer --project prj_...
+        --target family=claim_check --target examples=@examples.json --target answers=@answers-claim_check-1.json --target reason=TEXT --ref REF
+        --credential-file PATH --out FILE
+        your answers to a labelling sheet, signed with your own key: they are registered under your name. examples.json is the file the sheet
+        was made from (its digest is signed). Another person signs their own answers; what you see differently is asked once more
   reviewer_cli.py owner-operation --capability LEGAL_HOLD --operation place|release --project prj_... --status status.txt
         --target scope=project|class:SPEC|art_... --target reason=TEXT --ref REF --credential-file PATH --out FILE
   reviewer_cli.py owner-operation --capability PROJECT_KEY_CONTROL --operation revoke|reinstate|shred --project prj_...
@@ -234,6 +240,10 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
         stored on the computer. older_backups=destroyed: every backup from before this one, and every copy of it, is destroyed; deletions that waited for
         that are then proved. Say kept while one may still exist: they wait on. The signed file goes beside the runner's data-protection file and counts for seven days from the
         backup, and until one of the two keys changes.
+        --operation reconcile --project prj_... --target backup=sha256:... --target deleted=none --target revoked=none --target held=none
+        DEC28-05: before a restoration whose present state no independent record on the computer shows, you say what you ordered until now: every
+        project you had crypto-shredded, revoked or put under a legal hold, with commas between them, or none. It counts for this one backup, for 24
+        hours; give the signed file with --reconciliation. The refused command prints this one with the project and the digest
         SW4-02, SEC-04: ON THE OWNER'S OWN MACHINE, OWNER_APPROVER SSH-ED25519 only. One operation on a running plane: shows
         exactly what is authorized, asks for the confirmation phrase and writes the signed file. Put it into the plane's
         directory <owner-operations>/<project>/ (a legal hold or key operation: <owner-operations>/<operations project>/, whose
@@ -405,7 +415,8 @@ def protocol_review(cred, *, decision: str, decision_ref: str, protocol_path: st
     d = protocol_digest(proto)
     runs = "".join(f"\n  {e['reservation']}: at most USD {e['budget_usd']:g} for the whole trial; runs {e['execution']['program']} with model "
                    f"{e['execution']['model']} and {', '.join(f'{k} {v}' for k, v in e['execution']['settings'].items()) or 'no setting'}"
-                   f"\n    on candidate {e['candidate']['commit']} (tree {e['candidate']['tree']})\n"
+                   f"\n    for project {e['project_id']}, which follows from the reservation\n"
+                   f"    on candidate {e['candidate']['commit']} (tree {e['candidate']['tree']})\n"
                    f"    under policy {e['policy_digest']}" for e in marked(body.get("scope") or []))
     summary = (f"Protocol {quoted(proto.get('version'))} digest {d}\nDecision {decision} by {cred.identity}; "
                f"closes {closed or 'nothing'}; reference {quoted(decision_ref)}\n"
@@ -931,7 +942,7 @@ def owner_operation_predicate(args, now) -> dict:
     import uuid
     from datetime import timedelta
 
-    from asmh.policy.api import (ATTESTATIONS, DATASET, KEY_RECOVERY, LEGAL_HOLD, OWNER_OPERATIONS, PLANE_OPERATIONS, PROJECT_KEY_CONTROL,
+    from asmh.policy.api import (ATTESTATIONS, CALIBRATION_LABELS, DATASET, KEY_RECOVERY, LEGAL_HOLD, OWNER_OPERATIONS, PLANE_OPERATIONS, PROJECT_KEY_CONTROL,
                                  REQUIREMENT_CHANGE, RISK_ASSESSMENT)
     known = {**OWNER_OPERATIONS, **ATTESTATIONS}
     if args.operation not in known.get(args.capability, ()):
@@ -939,13 +950,18 @@ def owner_operation_predicate(args, now) -> dict:
     if not 0 < args.hours <= 24:
         raise ValidationError("--hours is above 0 and at most 24")
     target = dict(t.split("=", 1) for t in args.target if "=" in t)
-    for capability, name in ((REQUIREMENT_CHANGE, "change"), (RISK_ASSESSMENT, "assessment"), (DATASET, "dataset")):   # the file's content is what is signed
+    for capability, name in ((REQUIREMENT_CHANGE, "change"), (RISK_ASSESSMENT, "assessment"), (DATASET, "dataset"), (CALIBRATION_LABELS, "answers")):   # the file's content is what is signed
         if args.capability == capability and target.get(name, "").startswith("@"):
             target[name] = json.dumps(json.loads(Path(target[name][1:]).read_text(encoding="utf-8")), ensure_ascii=False, sort_keys=True)
+    if args.capability == CALIBRATION_LABELS and target.get("examples", "").startswith("@"):
+        target["examples"] = record_digest(json.loads(Path(target["examples"][1:]).read_text(encoding="utf-8")))
     if len(target) != len(args.target) or not target:
         raise ValidationError("--target is name=value, each name once")
     bound = {}
-    if args.capability == KEY_RECOVERY:
+    if args.capability == KEY_RECOVERY and args.operation == "reconcile":
+        from asmh.evals.current_deletions import statement_target
+        target = statement_target(target)
+    elif args.capability == KEY_RECOVERY:
         from asmh.evals.key_recovery import attestation_target
         if not args.status:
             raise ValidationError(f"{KEY_RECOVERY} names --status key-recovery.json")
