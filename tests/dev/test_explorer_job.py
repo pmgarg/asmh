@@ -298,3 +298,48 @@ def test_what_the_exploration_would_refuse_is_said_when_the_manifest_is_register
     api[1]["takes_out_of"][0]["expected"] = 1
     (why,) = said(api)
     assert "takes_out_of[0].expected" in why
+
+
+# ------------------------------------------------------------------------------------- the paid run with a model: what it measured (DEC28-14)
+@pytest.mark.parametrize("change,why", [
+    ({}, None),
+    ({"error": "Unavailable: no sandbox"}, "clean: Unavailable"),
+    ({"lifecycle": {"HEALTH": "FAIL"}, "findings": None}, "clean: the product did not start healthy"),
+    ({"lifecycle": {}, "findings": None}, "clean: the product did not start healthy"),
+    ({"lifecycle": {"HEALTH": "PASS", "DEPENDENCIES": "UNKNOWN"}}, "clean: the product did not start healthy"),
+    ({"complete": False, "incomplete": "the action budget ended"}, "clean: the exploration did not complete: the action budget"),
+    ({"model_usage": {"calls": 0}}, "clean: the model did not choose"), ({"model_usage": None}, "clean: the model did not choose"),
+    ({"model_usage": {"calls": 2, "fell_back": True}}, "clean: the model did not choose")])
+def test_no_finding_is_a_result_only_after_a_healthy_start_and_a_complete_exploration(change, why):
+    from tests.dev.kvm_explorer_model_run import unmeasured
+    ran = {"lifecycle": {"HEALTH": "PASS"}, "complete": True, "incomplete": "", "findings": [], "model_usage": {"calls": 3, "fell_back": False}}
+    report = {"runs": {**dict.fromkeys(REAL_EXPECT, ran), "clean": {**ran, **change}}}
+    got = unmeasured(report)
+    assert got == [] if why is None else len(got) == 1 and got[0].startswith(why), got
+    del report["runs"]["clean"], report["runs"]["unicode_input"]
+    assert unmeasured(report) == ["clean: never run", "unicode_input: never run"]
+
+
+def test_the_paid_run_is_red_when_the_clean_product_never_became_healthy(tmp_path, monkeypatch):
+    """The real test function with a stand-in for the sandbox and the gateway: everything it reads is the product's own report."""
+    from contextlib import contextmanager
+    from types import SimpleNamespace as NS
+
+    from tests.dev import kvm_explorer_model_run as E
+
+    @contextmanager
+    def box(*_a, **_k):
+        yield NS(act=lambda a: {"status": "PASS" if a["op"] in ("build", "install", "start") else "FAIL"})
+
+    @contextmanager
+    def gateway(_protocol):
+        yield NS(handle=lambda *_a: None, records=[NS(charged_usd=0.01, refused=False, status=200)])
+    monkeypatch.setattr(E, "ProductSandbox", box)
+    monkeypatch.setattr(E, "paid_gateway", gateway)
+    monkeypatch.setattr(E, "owner_signed_run", lambda *_a, **_k: (None, {}))
+    monkeypatch.setenv("ASMH_MODEL_BUDGET_USD", "1")
+    monkeypatch.setenv("ASMH_LEDGER_RUN", "reservation:none")
+    monkeypatch.setenv("ASMH_KVM_REPORT", str(tmp_path / "r.json"))
+    with pytest.raises(AssertionError, match="did not start healthy"):
+        E.test_model_policy_explores_the_real_product_within_budget(tmp_path)
+    assert json.loads((tmp_path / "r.json").read_text())["runs"]["clean"]["findings"] is None

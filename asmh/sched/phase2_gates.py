@@ -246,18 +246,12 @@ class GateControl:
         """Sign and store one controller record; the same facts already held (and not revoked) are not signed again."""
         ports = self.composed.get(project_id) or {}
         pub = ports.get("publisher")
-        if pub is None:
-            return None
-        subject = {"source_commit": commit, "artifact_digests": [tree_digest(tree)],
-                   **({"gate_item": dict(gate_item)} if gate_item else {})}
-        env, logs, revoked = ports["environment"].current_digest(), bytes_digest(details.encode()), pub.store.revoked_ids()
-        if not env:
+        if pub is None or not (env := ports["environment"].current_digest()):
             return None                                              # no verification environment pinned yet
-        for r in pub.store.by_subject({"scope": scope, "subject": subject}):
-            if (r["id"] not in revoked and r["subject"] == subject and r["result"]["outcome"] == outcome
-                    and r["result"]["logs_digest"] == logs and r["test_suite"]["digest"] == suite["digest"]
-                    and r["environment_digest"] == env and r["policy_bundle"] == pub.bundle_in_force()):
-                return r["id"]
+        if (held := self.recorded(project_id, scope=scope, commit=commit, tree=tree, outcome=outcome, suite=suite, details=details,
+                                  gate_item=gate_item)) is not None:
+            return held
+        subject, logs = self._subject(commit, tree, gate_item), bytes_digest(details.encode())
         rec = {"id": new_id("evd"), "version": 1, "project_id": project_id, "data_class": "EVIDENCE_AUDIT",
                "created_at": pub.clock(), "created_by": dict(VERIFIER), "scope": scope, "subject": subject,
                "test_suite": {"tier": 2, "suite_id": suite["suite_id"], "digest": suite["digest"]},
@@ -267,6 +261,25 @@ class GateControl:
                "result": {"outcome": outcome, "details": details[:2000], "logs_digest": logs, "gaps": []},
                "observation": {"channel": "CONTROLLER_OBSERVED", "integrity": "NONE"}, **dict(extra or {})}
         return pub.store.append_evidence(pub.producer.produce(rec))
+
+    @staticmethod
+    def _subject(commit: str, tree: str, gate_item: Mapping[str, str] | None) -> dict[str, Any]:
+        return {"source_commit": commit, "artifact_digests": [tree_digest(tree)], **({"gate_item": dict(gate_item)} if gate_item else {})}
+
+    def recorded(self, project_id: str, *, scope: str, commit: str, tree: str, outcome: str, suite: Mapping[str, str], details: str,
+                 gate_item: Mapping[str, str] | None = None) -> str | None:
+        """The id of the signed record that says exactly this under the environment and policy bundle in force, unless it was revoked."""
+        ports = self.composed.get(project_id) or {}
+        if (pub := ports.get("publisher")) is None:
+            return None
+        subject, logs, env = self._subject(commit, tree, gate_item), bytes_digest(details.encode()), ports["environment"].current_digest()
+        revoked = pub.store.revoked_ids()
+        for r in pub.store.by_subject({"scope": scope, "subject": subject}):
+            if (r["id"] not in revoked and r["subject"] == subject and r["result"]["outcome"] == outcome
+                    and r["result"]["logs_digest"] == logs and r["test_suite"]["digest"] == suite["digest"]
+                    and r["environment_digest"] == env and r["policy_bundle"] == pub.bundle_in_force()):
+                return r["id"]
+        return None
 
     # ------------------------------------------------------------------------------------------- checks of one tree
     def check(self, project_id: str, mr: Any, files: Mapping[str, str], root: Any) -> list[dict]:

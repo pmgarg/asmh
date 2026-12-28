@@ -177,3 +177,68 @@ def test_the_baseline_arm_builds_and_solves_the_same_task_in_its_own_sandbox(tmp
         base.close()
     assert arm["status"] == "FINISHED" and set(arm["grading"]["criteria"].values()) == {"PASS"}, arm
     assert [(c["tool"], c.get("exit_code")) for c in history["tool_calls"]][-1] == ("run_tests", 0), history["tool_calls"]
+
+
+def test_the_paid_pair_builds_its_images_and_names_them_by_content(monkeypatch):
+    """DEC28-16: an image that lies there under the tag is not taken over; both arms get the agent image by its content id; a tag that
+    another job moves meanwhile is named."""
+    import inspect
+
+    from tests.dev import kvm_rm_slice2_t2 as T2
+    held, ran = dict.fromkeys(T2.IMAGES, "sha256:old"), []
+
+    def run(argv, **_kw):
+        if argv[0] == "bash":
+            tag = next(t for t, s in T2.IMAGES.items() if argv[1].endswith(s))
+            ran.append(tag)
+            held[tag] = f"sha256:new-{len(ran)}"
+            return subprocess.CompletedProcess(argv, 0)
+        return subprocess.CompletedProcess(argv, 0, held[argv[-1]] + "\n", "")
+    monkeypatch.setattr(T2.subprocess, "run", run)
+    ids = T2.build_images()
+    assert ran == list(T2.IMAGES) and ids == held and "sha256:old" not in ids.values()
+    assert T2.moved(ids) == []
+    held[P.NATIVE_IMAGE] = "sha256:other"
+    assert [m.split(":")[0] for m in T2.moved(ids)] == [P.NATIVE_IMAGE.split(":")[0]]
+    text = inspect.getsource(T2.test_the_paired_simdjson_extension_task)
+    assert text.count("P.AGENT_IMAGE") == 1 and "agent = images[P.AGENT_IMAGE]" in text
+    assert text.index("build_images()") < text.index("P.drive(") < text.index('out["images_moved"] == []')
+
+
+@pytest.mark.parametrize("status,evidence,why", [
+    ("VALIDATED", {"isolation": "MICROVM"}, None), ("FAILED", {"isolation": "MICROVM", "exit_code": 1}, None),
+    ("REFUSED", {"reason": "toolchain unavailable: no cxx discovery rootfs"}, "no cxx discovery rootfs"),
+    ("DISCOVERED", {}, "DISCOVERED"), ("VALIDATED", {"isolation": "CONTAINER"}, "VALIDATED")])
+def test_the_paid_pair_says_whether_the_repositorys_commands_were_tried(status, evidence, why):
+    """FR-17-8 (S2.1.1), on the record the index job writes."""
+    from asmh.repo.discovery import Command, Discovery
+    from tests.dev import kvm_rm_slice2_t2 as T2
+    d = Discovery(commit="c" * 40, commands=[Command("BUILD", ["cmake", "--build", "."], "CMakeLists.txt", status, evidence),
+                                             Command("RUN", ["./x"], "README.md")], problems=[])
+    rec = {"data": {"baseline": "intake", "discovery": json.loads(json.dumps(d.to_record()))}}
+    rows, bad = T2.tried_commands({"record:repository_index": [rec, {"data": {"baseline": "b0", "discovery": {}}}]})
+    assert [r["status"] for r in rows] == [status]
+    assert bad == [] if why is None else len(bad) == 1 and why in bad[0], bad
+    assert T2.tried_commands({})[1] and T2.tried_commands({"record:repository_index": [{"data": {"baseline": "intake"}}]})[1]
+
+
+def test_the_paid_pair_builds_both_discovery_rootfs_before_anything_is_spent(tmp_path, monkeypatch):
+    import inspect
+
+    from tests.dev import kvm_rm_slice2_t2 as T2
+    made = []
+
+    def run(argv, **_kw):
+        made.append(argv[1])
+        (tmp_path / ("repo-cxx-rootfs.ext4" if "cxx" in argv[1] else "repo-rootfs.ext4")).write_bytes(b"x")
+    monkeypatch.setattr(T2.subprocess, "run", run)
+    for env, _ in T2.ROOTFS_ENV.values():
+        monkeypatch.delenv(env, raising=False)
+    T2.discovery_rootfs(tmp_path, monkeypatch)
+    assert [m.split("/images/")[1] for m in made] == ["repo-python/rootfs.sh", "cxx-verifier/rootfs.sh"]
+    assert all(os.path.isfile(os.environ[env]) for env, _ in T2.ROOTFS_ENV.values())
+    text = inspect.getsource(T2.test_the_paired_simdjson_extension_task)
+    assert text.index("build_images()") < text.index("discovery_rootfs(") < text.index("P.drive(")
+    for script in ("repo-python/rootfs.sh", "cxx-verifier/rootfs.sh"):                   # the names the scripts really give their file
+        name = "repo-cxx-rootfs.ext4" if "cxx" in script else "repo-rootfs.ext4"
+        assert f'"$out/{name}"' in (T2.K.ROOT / "asmh/verify/images" / script).read_text()

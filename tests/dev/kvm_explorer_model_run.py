@@ -47,7 +47,26 @@ def test_model_policy_explores_the_real_product_within_budget(tmp_path):
         report = explore(gw, budget, tmp_path)
     assert report["model_calls"] > 0, report
     assert report["charged_usd"] <= budget, report["charged_usd"]
-    assert report["runs"]["clean"].get("findings") == [], report["runs"]["clean"]          # no confirmed false alarm
+    assert unmeasured(report) == [], unmeasured(report)                                    # DEC28-14: before any count of false alarms
+    assert report["runs"]["clean"]["findings"] == [], report["runs"]["clean"]              # no confirmed false alarm
+
+
+def unmeasured(report: dict) -> list[str]:
+    """Why the runs of a report say nothing about the explorer (FR-VR-34, FR-EV-21). "No finding" on the clean product counts only when that product
+    started healthy, the exploration ran to its end and the model chose its actions; a product with a seeded defect was measured when
+    the exploration of it ran. A run that is absent, broke off or never started is named, not read as a result."""
+    out = []
+    for name in ("clean", *REAL_EXPECT):
+        r = report["runs"].get(name) or {"error": "never run"}
+        if r.get("error"):
+            out.append(f"{name}: {r['error']}")
+        elif bad := sorted(f"{k} {v}" for k, v in (r["lifecycle"] or {"HEALTH": "never asked"}).items() if v != "PASS") or r["findings"] is None:
+            out.append(f"{name}: the product did not start healthy: {bad}")
+        elif name == "clean" and (r["incomplete"] or not r["complete"]):
+            out.append(f"{name}: the exploration did not complete: {r['incomplete']}")
+        elif not (used := r["model_usage"] or {}).get("calls") or used.get("fell_back"):
+            out.append(f"{name}: the model did not choose the actions: {used}")
+    return out
 
 
 def explore(gw, budget: float, tmp_path: Path) -> dict:
@@ -67,7 +86,7 @@ def explore(gw, budget: float, tmp_path: Path) -> dict:
                     r = ExplorationJob(sb.act, job_inputs(m), policy=pol).run() if life.get("HEALTH") == "PASS" else None
                 report["runs"][name] = {
                     "lifecycle": life, "complete": r and r["complete"], "incomplete": r and r["incomplete"],
-                    "findings": [(f["class"], f["where"], f["source"]) for f in (r or {}).get("findings", [])],
+                    "findings": r and [(f["class"], f["where"], f["source"]) for f in r["findings"]],         # None: never explored
                     "unconfirmed_model_hypotheses": sum(1 for u in (r or {}).get("unconfirmed", []) if u.get("source") == "model"),
                     "expected_found": bool(variant is None or REAL_EXPECT[variant] & {f["class"] for f in (r or {}).get("findings", [])}),
                     "found_by_model_actions": sorted({f["class"] for f in (r or {}).get("findings", []) if f["source"] in ("adaptive", "model")}),
