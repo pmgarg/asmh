@@ -209,19 +209,26 @@ rights and keeps a container's limits, and then, as the runner's user, what a pr
 
 ## 7. The accounts of releases (CR-0130 and CR-0137, both PROPOSED: only after you approved them)
 
-Not needed for the trials of phases 1 and 2, and `install` makes none of it. After `install`, with the id of each project that is released:
+Not needed for the trials of phases 1 and 2, and `install` makes none of it. After `install`, while no trial runs, once for each project that is released:
 
 ```bash
-sudo python3 /opt/asmh-zones/src/tools/setup_zones.py release-accounts --project prj_...
+sudo python3 /opt/asmh-zones/src/tools/setup_zones.py release-accounts --project prj_... --source https://github.com/OWNER/REPOSITORY
 sudo python3 /opt/asmh-zones/src/tools/setup_zones.py check
 ```
 
-It makes two users: `asmh-builder`, which will build and sign releases, and `asmh-deployer`, which will hold the containers of staging and production. Each has a
-folder that only it can read, and a Docker without root rights of its own. For each project a small helper runs as `asmh-deployer`. It answers the
-verification controller alone, and only about staging. A later `install` keeps all of it, and `start` and `stop` take it along.
+`--source` is the address of the project's repository, exactly as your signed trust record of the project names it. The first time takes long: two images are
+built and the vulnerability database is about 2 GB.
 
-Still open: the harness builds and deploys under its own user. Until its build service and its deployments run under these two accounts, the helper sees
-no release on staging, and a release waits there and says so.
+It makes two users. Each has a folder that only it can read, and a Docker without root rights of its own:
+
+* `asmh-builder` runs the build service. It builds, scans and signs releases. The signer gives the right to sign releases to this user and to no other. The
+  vulnerability database is fetched anew every six hours.
+* `asmh-deployer` holds the containers of staging and production. For each project two small programs run as this user. One takes deployments from the harness,
+  and only of files that the build service signed. The other answers the verification controller alone, and only about staging.
+
+A later `install` keeps all of it, and `start` and `stop` take it along. `check` says when one of them does not run.
+
+What it does not do: the harness still decides which signed release is deployed, and when. Whoever took the harness over could deploy an older signed release.
 
 ## Later
 

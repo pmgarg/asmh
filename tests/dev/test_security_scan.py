@@ -22,7 +22,7 @@ def _ready(name):
     return S._pin(name)[1].is_file()
 
 
-needs_analysers = pytest.mark.skipif(not all(map(_ready, (S.TRIVY, S.RUFF, S.BIOME))) and os.environ.get("ASMH_REQUIRE_SCANNERS") != "1",
+needs_analysers = pytest.mark.skipif(not all(map(_ready, (S.TRIVY, S.RUFF, S.BIOME, S.SHELLCHECK))) and os.environ.get("ASMH_REQUIRE_SCANNERS") != "1",
                                      reason="needs the pinned scanners (python -m asmh.release.scanners)")
 
 
@@ -52,8 +52,7 @@ TOKEN = 'KEY = "gh' + 'p_abcdefghijklmnopqrstuvwxyz0123456789"\n'
 def test_a_clean_release_passes_and_says_who_looked(tmp_path):
     """AT-FR-RL-03, the honest case; the owners' file of a repository on a host is no code."""
     s = code_scan.scan(release(tmp_path, {**CLEAN, ".github/CODEOWNERS": "* @shop/owners\n"}))
-    assert (s.findings, s.defects, s.open) == ([], [], []) and set(s.tools) == {S.RUFF, S.BIOME, S.TRIVY}
-    assert "install.sh was not analysed" in " ".join(s.noted) and "build.sh was not analysed" in " ".join(s.noted)
+    assert (s.findings, s.defects, s.open) == ([], [], []) and set(s.tools) == {S.RUFF, S.BIOME, S.SHELLCHECK, S.TRIVY}
 
 
 @needs_analysers
@@ -62,9 +61,18 @@ def test_a_clean_release_passes_and_says_who_looked(tmp_path):
     ("shop/a.py", "def f(c, x):\n    c.execute(f'SELECT * FROM t WHERE id = {x}')\n", "S608"), ("tests/a.py", TOKEN, "a secret"), ("notes.md", TOKEN, "a secret"),
     ("vendor/x/go.sum", TOKEN, "a secret"), ("node_modules/a/x.js", TOKEN, "a secret"), ("shop/a.js", "eval(location.hash);", "noGlobalEval"),
     ("shop/p.html", "<html><script>eval(location.hash)</script></html>", "noGlobalEval"),
-    ("shop/a.js", "// biome-ignore lint/security/noGlobalEval: fine\neval(location.hash);", "turns the analyser off")],
+    ("shop/a.js", "// biome-ignore lint/security/noGlobalEval: fine\neval(location.hash);", "turns the analyser off"),
+    ("shop/a.py", "import hashlib\ndef f(x):\n    return hashlib.new('md5', x)\n", "S324"),
+    ("shop/a.py", "from cryptography.hazmat.primitives.asymmetric import rsa\nK = rsa.generate_private_key(65537, 512)\n", "S505"),
+    ("shop/a.py", "from django.utils.safestring import mark_safe\ndef f(x):\n    return mark_safe(x)\n", "S308"),
+    ("notes.md", "a\0b\n" + TOKEN, "a secret"), ("shop/pic.png", b"\x89PNG\r\n\x1a\n\0\1" + TOKEN.encode(), "a secret"),
+    ("notes.txt", TOKEN.encode("utf-16"), "a secret"),
+    ("install.sh", W.INSTALL + "$(cat \"$2/shop/start\")\n", "SC2091"), ("build.sh", "#!/bin/sh\nfind . -exec sh -c 'echo {}' \\;\n", "SC2156"),
+    ("install.sh", "#!/bin/sh\nrm -rf /usr\n", "SC2114"), ("install.sh", "#!/bin/sh\n# shellcheck disable=all\n$(cat x)\n", "turns the analyser off")],
     ids=["eval behind noqa", "shell behind a file's noqa", "SQL", "secret in tests", "secret in a text", "secret in a vendored lock file",
-         "secret in node_modules", "eval in JavaScript", "eval in a page", "switched off"])
+         "secret in node_modules", "eval in JavaScript", "eval in a page", "switched off", "broken hash", "short key", "markup marked safe",
+         "secret behind a zero byte", "secret in a picture", "secret in UTF-16",
+         "install runs what a file says", "build runs file names", "install deletes the system", "switched off in the install script"])
 def test_what_blocks_is_found_wherever_the_candidate_put_it(tmp_path, name, text, why):
     """AT-FR-RL-03: the candidate's comments, folder names and configuration do not hide a finding."""
     hide = {"ruff.toml": "exclude = ['*']\n", "biome.json": '{"linter": {"enabled": false}}', ".trivyignore": "github-pat\n", ".gitignore": "*\n"}
@@ -76,7 +84,8 @@ def test_what_blocks_is_found_wherever_the_candidate_put_it(tmp_path, name, text
 @pytest.mark.parametrize("name, text", [
     ("shop/main.go", "package main"), ("shop/run.sh", "echo hi"), ("shop/run", "#!/bin/sh\necho hi"), ("shop/view.vue", "<template/>"), ("shop/x.pyc", b"\xcb\r\r\n\0\0"),
     ("shop/bad.py", "def (\n"), ("shop/bad.js", "x = {"), ("shop/old.py", b"# -*- coding: latin-1 -*-\nx = '\xe9'\n"), ("shop/pic.svg", "<svg><script>x()</script></svg>"),
-    ("shop/start.txt", "exec")], ids=lambda x: x if isinstance(x, str) and "/" in x else "")
+    ("shop/start.txt", "exec"), ("install.sh", "if [ \n"), ("install.sh", "#!/usr/bin/env python3\nimport os\n"), ("build.sh", "#!/bin/sh\n. ./README.md\n"),
+    ("build.sh", b"#!/bin/sh\necho \0\n")], ids=lambda x: x if isinstance(x, str) and "/" in x else "")
 def test_what_nobody_analysed_is_open_and_no_pass(tmp_path, name, text):
     """AT-FR-RL-03: another language, a file that does not parse, and a data file the start command runs."""
     s = code_scan.scan(release(tmp_path, {**CLEAN, name: text}, command=("python", "shop/start.txt")))
@@ -142,6 +151,14 @@ def test_a_product_that_does_not_start_or_a_report_that_is_not_there_is_no_pass(
     monkeypatch.setattr(S, "ZAP", W.RUNNER_IMAGE if hasattr(W, "RUNNER_IMAGE") else "asmh-eval-runner:dev")
     with pytest.raises(S.Unavailable, match="without a report"):
         A.attack(digest, file, W.MANIFEST, project_id=W.PROJECT)
+
+
+def test_a_finding_of_high_risk_blocks_whatever_its_confidence_and_an_unknown_risk_is_no_answer():
+    """SEC-1 (AT-FR-RL-03): `false positive` is a word of the tool's own report, not a person's decision."""
+    s = code_scan.Scan()
+    A.judged([{"alert": n, "riskcode": r, "confidence": c, "instances": [{"uri": "http://p/x"}]} for n, r, c in
+              (("a", "3", "0"), ("b", "3", "2"), ("c", "2", "3"), ("d", "4", "3"), ("e", None, "3"))], "http://p", s)
+    assert ([f[8] for f in s.findings], [f[8] for f in s.noted], [f[8] for f in s.open]) == (["a", "b"], ["c"], ["d", "e"])
 
 
 def test_every_declared_page_and_operation_is_asked_for():

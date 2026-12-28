@@ -21,10 +21,11 @@ Read tools/setup_zones.md first. The OWNER runs this with sudo on the paid compu
   sudo python3 /opt/asmh-zones/src/tools/setup_zones.py revoke (--key-id KEY | --reservation RESERVATION) --reason TEXT [--dry-run]
       ends what you approved, at once and for good: the broker sends no further call. KEY: a key of yours or of a verifier; nothing is sent for
       anybody until the updated reviewer register is installed (tools/setup_zones.md, "Revoke"). Needs no new commit and no restart.
-  sudo python3 /opt/asmh-zones/src/tools/setup_zones.py release-accounts [--project PROJECT ...] [--dry-run]
+  sudo python3 /opt/asmh-zones/src/tools/setup_zones.py release-accounts --project PROJECT --source URL [--branch main] [--dry-run]
       CR-0130 and CR-0137, both PROPOSED: give it after you approved them. Users asmh-builder (makes and signs releases) and asmh-deployer (holds the
-      containers of staging and production), each with a directory and a Docker without root rights of its own. PROJECT: also the small helper by which
-      the verification controller sees the staging environment of that project, and nothing else. After `install`; safe to repeat.
+      containers of staging and production), each with a directory and a Docker without root rights of its own, and their programs: the build service, and
+      for PROJECT the deployments and the small helper by which the verification controller sees its staging environment, and nothing else. After `install`,
+      while no trial runs; safe to repeat, also for a further project.
   sudo python3 /opt/asmh-zones/src/tools/setup_zones.py check
       whether the services run, whether the controller's Docker is its own, without root rights and keeps its limits, and, asked as the
       runner's user, whether the separation is real. Changes nothing.
@@ -55,19 +56,21 @@ STAMP = BASE / "installed-commit"
 # CR-0130, CR-0137 (both proposed). Not among SERVICES: a trial of phases 1 and 2 needs neither
 ACCOUNTS = {"builder": "asmh-builder", "deployer": "asmh-deployer"}
 PROJECT = re.compile(r"^prj_[0-9A-HJKMNP-TV-Z]{26}$")
-STAGING_UNIT = """[Unit]
-Description=ASMH way of the verification controller to the staging environment of {project} (CR-0137)
+BUILDER_ID = "https://asmh.local/builders/build-service@v1"      # the owner's trust record of a project names it
+SOURCE_URI = re.compile(r"^https://[A-Za-z0-9][A-Za-z0-9._~/-]{3,200}\Z")
+BRANCH = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,100}\Z")
+# the programs of the two accounts. Their Docker's socket lies in /run/user, so not ProtectHome; it must see the same files, so not PrivateTmp
+ACCOUNT_UNIT = """[Unit]
+Description=ASMH {what}
 RequiresMountsFor={state}
 
 [Service]
 User={user}
-ExecStart={python} -I -B -m asmh.release.staging_access --config {config}
-Environment=HOME={state} XDG_RUNTIME_DIR=/run/user/{uid} TMPDIR={state}/tmp
-RuntimeDirectory=asmh-staging-{project}
+ExecStart={python} -I -B -m {module}
+Environment=HOME={state} XDG_RUNTIME_DIR=/run/user/{uid} TMPDIR={state}/tmp ASMH_TOOL_CACHE={tools}
+RuntimeDirectory={name}
 RuntimeDirectoryMode=0755
 ReadWritePaths={state}
-Restart=on-failure
-RestartSec=5
 LimitCORE=0
 NoNewPrivileges=yes
 ProtectSystem=strict
@@ -80,8 +83,19 @@ RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 CapabilityBoundingSet=
 UMask=0022
 InaccessiblePaths=-/home -/root
-IPAddressDeny=any
-IPAddressAllow=localhost
+{extra}
+"""
+SERVES = "Restart=on-failure\nRestartSec=5\nIPAddressDeny=any\nIPAddressAllow=localhost"
+# the one program that reaches the network: a vulnerability report rests on a database of the last 24 hours (trust policy v3)
+DATABASE_TIMER = """[Unit]
+Description=ASMH vulnerability database of the build service, every six hours
+
+[Timer]
+OnActiveSec=1min
+OnUnitActiveSec=6h
+
+[Install]
+WantedBy=timers.target
 """
 # The controller's Docker: a unit of the controller's own user manager, because only there the kernel's control groups are the user's to
 # hand on, and without them a container's limits do not hold. The file is root's. Its socket lies in /run/user/UID, open to that user alone.
@@ -331,8 +345,15 @@ def release_accounts(a: argparse.Namespace, do: Steps) -> None:
     production. What each account may do is in the units; root's deployment file names the accounts and the controller's way to staging."""
     if bad := [p for p in a.project if not PROJECT.match(p)]:
         raise Refused(f"{bad[0]!r} is no project id")
-    doc = installed() if not do.dry else {"python": str(BASE / "venv/bin/python"), "controller": {"state": f"/srv/asmh/data/{CONTROLLER}"}}
-    data = Path(doc["controller"]["state"]).parent
+    doc = installed() if not do.dry else {
+        "python": str(BASE / "venv/bin/python"), "runner_uid": "UID", "controller": {"state": f"/srv/asmh/data/{CONTROLLER}"}, "signer": {"register": str(LIB / "register.json")}}
+    data, known = Path(doc["controller"]["state"]).parent, "builder" in doc
+    built = dict((doc.get("builder") or {}).get("projects") or {})
+    built.update({p: {"source": uri, "branch": a.branch} for p, uri in zip(a.project, a.source)})
+    if a.source and len(a.source) != len(a.project) or any(p not in built for p in a.project):
+        raise Refused("each new --project has its --source, the address of its repository as your trust record names it")
+    if bad := [x for e in built.values() for x, rule in ((e["source"], SOURCE_URI), (e["branch"], BRANCH)) if not rule.match(x)]:
+        raise Refused(f"{bad[0]!r} is no https address of a repository, or no name of a branch")
     for name, user in ACCOUNTS.items():
         state = data / user
         try:
@@ -347,10 +368,17 @@ def release_accounts(a: argparse.Namespace, do: Steps) -> None:
         do.write(USER_UNITS / engine_of(user), ENGINE_UNIT.format(user=user, state=state))
         do.run("loginctl", "enable-linger", user)
         doc[name] = {**(doc.get(name) or {}), "user": user, "state": str(state)}
-    way = dict(doc["controller"].get("staging") or {})
+    state = data / ACCOUNTS["builder"]
+    doc["builder"].update(socket=str(RUN / "asmh-builder/sessions.sock"), builder_id=BUILDER_ID, database=str(state / "vulnerabilities"), projects=built)
+    account_unit("asmh-builder", "build service, which builds, scans and signs releases (CR-0130)", "builder", doc, do,
+                 module=f"asmh.release.build_service --deployment {ETC / 'zones.json'}", extra=SERVES)
+    account_unit(DATABASE, "vulnerability database of the build service (CR-0130)", "builder", doc, do, module="asmh.release.scanners database",
+                 extra=f"Type=oneshot\nEnvironment=ASMH_VULN_DB={state / 'vulnerabilities'}")
+    do.write(UNITS / f"{DATABASE}.timer", DATABASE_TIMER)
+    way, deploys = dict(doc["controller"].get("staging") or {}), dict(doc["deployer"].get("projects") or {})
     for project in a.project:
-        way[project] = staging_way(project, doc, do)
-    doc["controller"]["staging"] = way
+        way[project], deploys[project] = staging_way(project, doc, do), deployments(project, doc, do)
+    doc["controller"]["staging"], doc["deployer"]["projects"] = way, deploys
     do.write(ETC / "zones.json", json.dumps(doc, indent=1) + "\n")
     do.run("systemctl", "daemon-reload")
     for name, user in ACCOUNTS.items():
@@ -359,17 +387,31 @@ def release_accounts(a: argparse.Namespace, do: Steps) -> None:
         runner_image(Path(doc[name]["state"]), me, do)
         do.run(*me, "rm", "-rf", Path(doc[name]["state"]) / "images")
     do.run("rm", "-f", BASE / "images.tar")
-    for project in way:
-        do.run("systemctl", "restart", f"asmh-staging-{project}.service")
-    print(f"{'[dry-run] ' if do.dry else ''}NOT YET: the harness still builds and deploys under its own user. Until its build service and its deployments run under these "
-          "accounts, the helper sees no release on staging, and a release waits there by name")
+    # the pinned scanners are root's, as every program that a service starts; the image of the attack goes to the Docker of the user that attacks
+    do.run("env", f"ASMH_TOOL_CACHE={BASE / 'bin'}", doc["python"], "-I", "-B", "-m", "asmh.release.scanners", "tools")
+    do.run("chmod", "-R", "u=rwX,go=rX", BASE / "bin")
+    do.run(*as_controller(doc["controller"]["state"]), f"ASMH_TOOL_CACHE={BASE / 'bin'}", doc["python"], "-I", "-B", "-m", "asmh.release.scanners", "image")
+    if not known:
+        do.run("systemctl", "restart", f"{SERVICES['signer']}.service")     # it reads at its start who the builder's user is
+    do.run("systemctl", "start", f"{DATABASE}.service")
+    do.run("systemctl", "enable", "--now", f"{DATABASE}.timer")
+    do.run("systemctl", "restart", *programs(doc))
+
+
+DATABASE = "asmh-builder-database"
+
+
+def programs(doc: dict) -> list[str]:
+    """The units of the two accounts that this deployment has."""
+    return [*(["asmh-builder.service"] if (doc.get("builder") or {}).get("socket") else []),
+            *(f"asmh-{kind}-{p}.service" for kind, of in (("staging", doc["controller"].get("staging")), ("deploy", (doc.get("deployer") or {}).get("projects"))) for p in of or {})]
 
 
 def accounts(do: Steps, *, start: bool) -> None:
     """The accounts of releases and their helpers, where the owner made them, with the services: they lie on the same encrypted volume."""
     path = ETC / "zones.json"
     doc = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {"controller": {}}
-    helpers = [f"asmh-staging-{p}.service" for p in doc["controller"].get("staging") or {}]
+    helpers = programs(doc)
     if not start and helpers:
         do.run("systemctl", "stop", *helpers)
     for name in ACCOUNTS:
@@ -381,11 +423,27 @@ def accounts(do: Steps, *, start: bool) -> None:
 
 def staging_way(project: str, doc: dict, do: Steps) -> dict:
     """The helper of one project: root writes both ends of the way, the user that answers and the only one that is answered."""
-    user, state = ACCOUNTS["deployer"], doc["deployer"]["state"]
-    config, sock = ETC / f"staging-{project}.json", RUN / f"asmh-staging-{project}" / "s.sock"
-    do.write(config, json.dumps({"project_id": project, "root": f"{state}/targets/{project}", "socket": str(sock), "controller_uid": controller_uid()}, indent=1) + "\n")
-    do.write(UNITS / f"asmh-staging-{project}.service", STAGING_UNIT.format(project=project, user=user, uid=controller_uid(user), state=state, python=doc["python"], config=config))
-    return {"socket": str(sock), "uid": controller_uid(user)}
+    return _of_the_deployer("staging", project, "way of the verification controller to the staging environment of {project} (CR-0137)", "asmh.release.staging_access",
+                            {"controller_uid": controller_uid()}, doc, do)
+
+
+def deployments(project: str, doc: dict, do: Steps) -> dict:
+    """What deploys one project, for the control plane's user alone. It checks the build service's signature with the keys that the signer publishes."""
+    return _of_the_deployer("deploy", project, "deployments of {project} (CR-0137)", "asmh.release.deploy_service",
+                            {"plane_uid": doc["runner_uid"], "register": doc["signer"]["register"]}, doc, do)
+
+
+def _of_the_deployer(kind: str, project: str, what: str, module: str, more: dict, doc: dict, do: Steps) -> dict:
+    config, sock = ETC / f"{kind}-{project}.json", RUN / f"asmh-{kind}-{project}" / "s.sock"
+    do.write(config, json.dumps({"project_id": project, "root": f"{doc['deployer']['state']}/targets/{project}", "socket": str(sock), **more}, indent=1) + "\n")
+    account_unit(f"asmh-{kind}-{project}", what.format(project=project), "deployer", doc, do, module=f"{module} --config {config}", extra=SERVES)
+    return {"socket": str(sock), "uid": controller_uid(ACCOUNTS["deployer"])}
+
+
+def account_unit(name: str, what: str, account: str, doc: dict, do: Steps, *, module: str, extra: str) -> None:
+    user = ACCOUNTS[account]
+    do.write(UNITS / f"{name}.service", ACCOUNT_UNIT.format(name=name, what=what, user=user, uid=controller_uid(user), state=doc[account]["state"], python=doc["python"],
+                                                            tools=BASE / "bin", module=module, extra=extra))
 
 
 def start_account(entry: dict, do: Steps) -> None:
@@ -713,8 +771,8 @@ def account_problems(doc: dict) -> list[str]:
         said = child([*as_controller(doc[name]["state"], user), "docker", "info", "--format", ENGINE_ASKED], capture_output=True, text=True)
         out += [p.replace("the controller's", f"{user}'s") for p in engine_problems(said.stdout, doc[name]["state"])] if said.returncode == 0 else [
             f"{user}'s Docker does not answer: {said.stderr.strip()[-300:]}"]
-    return out + [f"asmh-staging-{p}.service does not run" for p in doc["controller"].get("staging") or {}
-                  if child(["systemctl", "is-active", "--quiet", f"asmh-staging-{p}.service"]).returncode != 0]
+    return out + [f"{unit_} does not run" for unit_ in [*programs(doc), *([f"{DATABASE}.timer"] if (doc.get("builder") or {}).get("socket") else [])]
+                  if child(["systemctl", "is-active", "--quiet", unit_]).returncode != 0]
 
 
 def engine_problems(said: str, state: str) -> list[str]:
@@ -812,7 +870,9 @@ def main(argv: list[str] | None = None) -> int:
         if name == "wrapping-keys":
             p.add_argument("--config", help="the runner's data-protection file")
         if name == "release-accounts":
-            p.add_argument("--project", action="append", default=[], help="a project whose staging environment the verification controller may see")
+            p.add_argument("--project", action="append", default=[], help="a project that is released: built, deployed, and seen on staging by the verification controller")
+            p.add_argument("--source", action="append", default=[], help="the https address of that project's repository, as your trust record of the project names it")
+            p.add_argument("--branch", default="main", help="the branch that is released")
         if name == "revoke":
             what = p.add_mutually_exclusive_group(required=True)
             what.add_argument("--key-id", help="the key as `install` shows it")

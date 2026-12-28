@@ -1,0 +1,158 @@
+"""CR-0130 (PROPOSED: these tests count for no acceptance before the owner approves it). AT-FR-RL-02 with the build service as a zone of its own (S4.1.1;
+asmh/release/build_service.py BuilderDesk, asmh/security/signer_deploy.py): it holds no key and no certificate of the signer in a file, opens a session with the
+signer for each signature, and builds for a session of the control plane alone.
+
+Real: the signer's service, the build service, the build in its container, the scanners, the signatures. Both run under this test's own user; that another user
+is refused is shown with other uids in the configuration here, and with real users in tests/dev/test_release_zones_users.py.
+Trusts: the kernel's word about who calls, root's file of the zones, the pinned scanners. Probed: the control plane's user, the verification controller's and a
+computer without a builder's account asking for the builder's certificate; a session of another project; a certificate after its session; a call that names another
+project; no commit, another commit, a cut pack, a pack beside a repository."""
+from __future__ import annotations
+
+import base64
+import json
+import os
+import pwd
+import shutil
+import tempfile
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from asmh.core.api import PolicyDenied, Unavailable, ValidationError
+from asmh.release import scanners
+from asmh.release.api import BUILD_IDENTITY, BuilderDesk, BuildRecords, zoned_build
+from asmh.release.build_service import Builder, _unpacked_commits
+from asmh.security import zones
+from asmh.security.api import CallClient, LiveKeyRegister, ServiceSession
+from asmh.security.signer_deploy import SignerSessions
+from asmh.verify.api import commit_pack
+from tests.dev import release_world as W
+from tests.dev import zone_services as Z
+
+OTHER = "prj_01J00000000000000000000002"
+
+
+def _signer(path, builder_uid):
+    mine, me = zones.deployment(path)["signer"], os.geteuid()
+    return SignerSessions(Path(mine["state"]), W.TRUST, uid=me, controller_uid=me, builder_uid=builder_uid, socket_path=Path(mine["socket"]), register=Path(mine["register"]))
+
+
+@pytest.fixture(scope="module")
+def zone(tmp_path_factory):
+    root, at = Path(tempfile.mkdtemp(prefix="bz-")), tmp_path_factory.mktemp("bz")
+    path = Z.deployment(root)
+    (root / "w").mkdir(mode=0o700)
+    doc = json.loads(path.read_text())
+    doc["builder"] = {"user": pwd.getpwuid(os.geteuid()).pw_name, "state": str(root / "w"), "socket": str(root / "w.sock"), "builder_id": W.BUILDER_ID,
+                      "database": str(scanners.database_root()), "projects": {p: {"source": W.SOURCE_URI, "branch": "main"} for p in (W.PROJECT, OTHER)}}
+    path.write_text(json.dumps(doc))
+    signer = _signer(path, os.geteuid())
+    desk = BuilderDesk(lambda: zones.deployment(path))
+    product = W.Product(at)
+    register = Path(doc["signer"]["register"])
+
+    def keys():
+        d = json.loads(register.read_text())
+        return d["keys"] if isinstance(d, dict) else d
+    records, store = BuildRecords(W.TRUST, LiveKeyRegister(keys), require_project_keys=True), W.ArtifactStore(at / "artifacts")
+    yield SimpleNamespace(root=root, path=path, doc=lambda: zones.deployment(path), signer=signer, desk=desk, product=product, records=records, store=store,
+                          service=lambda **kw: zoned_build(W.PROJECT, deployment=lambda: zones.deployment(path), store=store, records=records,
+                                                           repository=product.host, install=product.install, **kw))
+    desk.close()
+    signer.close()
+    shutil.rmtree(root)
+
+
+@W.needs_build
+def test_a_release_is_built_and_signed_for_a_session_and_no_key_lies_in_a_file(zone):
+    """AT-FR-RL-02. The records verify with the keys that the signer publishes; the signer counts each signature as the builder's."""
+    service = zone.service()
+    commit = zone.product.commit("1")
+    got = service.build(zone.product.composition(commit), W.MANIFEST)
+    (a,) = got.artifacts
+    assert got.source_commit == commit and service.file(a.digest)
+    source = zone.records.statement(json.loads(zone.store.get(a.provenance_ref)), W.PROJECT)["predicate"]["buildDefinition"]["resolvedDependencies"][0]["digest"]
+    assert source["gitCommit"] == commit
+    assert service.rescan(W.PROJECT, a.digest) != a.vuln_ref
+    s = ServiceSession("signer", {"build": W.PROJECT}, doc=zone.doc())
+    try:
+        assert list(s.answer["clients"]) == [BUILD_IDENTITY] and s.answer["keys"] is None
+        signed = {who.split("@")[0]: n for by in s.status()["signed"].values() for who, n in by.items()}
+        assert set(signed) == {BUILD_IDENTITY} and sum(n for by in s.status()["signed"].values() for n in by.values()) == 4
+    finally:
+        s.close()
+    held = [p for p in (zone.root / "w").rglob("*") if p.is_file() and b"PRIVATE KEY" in p.read_bytes()]
+    assert {p.relative_to(zone.root / "w").parts[0] for p in held} <= {"ca"}                             # its own, for the control plane's certificates
+    # the way it was before, whose configuration names a repository, takes no pack, and this one builds nothing without a pack
+    with pytest.raises(ValidationError, match="is handed over"):
+        service._ask("build", project_id=W.PROJECT, commit=commit, runtime_manifest=W.MANIFEST, wheels={})
+    with pytest.raises(ValidationError, match="itself"):
+        Builder.build(SimpleNamespace(_project=lambda _p: {"repository": "x"}), project_id=W.PROJECT, commit=commit, runtime_manifest={}, wheels={}, pack="")
+
+
+def test_only_the_builders_user_gets_the_builders_certificate(zone):
+    """The signer decides by the kernel's word; the control plane's user, which is this one, asks a signer that knows another builder, or none."""
+    signer = zone.signer
+    try:
+        for builder in (os.geteuid() + 1, None):
+            signer._builder_uid = builder
+            with pytest.raises(PolicyDenied, match=f"does not sign as {BUILD_IDENTITY}"):
+                ServiceSession("signer", {"build": W.PROJECT}, doc=zone.doc())
+        signer._builder_uid, signer._uid, signer._controller_uid = os.geteuid(), os.geteuid() + 1, os.geteuid() + 1
+        for ask in ({"project": W.PROJECT, "lifecycle": []}, {"project": W.PROJECT, "lifecycle": [W.PROJECT]}):       # nor is the builder anybody else
+            with pytest.raises(PolicyDenied, match="does not sign as"):
+                ServiceSession("signer", ask, doc=zone.doc())
+    finally:
+        signer._builder_uid = signer._uid = signer._controller_uid = os.geteuid()
+    for ask in ({"build": None}, {"build": ""}, {"build": [W.PROJECT]}, {"build": W.PROJECT, "lifecycle": []}):
+        with pytest.raises((PolicyDenied, ValidationError)):
+            ServiceSession("signer", ask, doc=zone.doc())
+    ServiceSession("signer", {"build": W.PROJECT}, doc=zone.doc()).close()
+
+
+def test_a_session_builds_for_its_own_project_and_while_it_is_open(zone):
+    mine = ServiceSession("builder", {"project": W.PROJECT}, doc=zone.doc())
+    client = CallClient(mine)
+
+    def ask(project, name="rescan"):
+        return client(name, json.dumps({"project_id": project, "digest": "sha256:" + "0" * 64}).encode())
+    with pytest.raises(ValidationError, match="built no"):       # it is asked, and has no such file
+        ask(W.PROJECT)
+    with pytest.raises(PolicyDenied, match="no open session"):
+        ask(OTHER)
+    with pytest.raises(ValidationError, match="names no project"):
+        client("rescan", b"[]")
+    with pytest.raises(ValidationError, match="no call"):
+        ask(W.PROJECT, "sign")
+    mine.close()
+    with pytest.raises((PolicyDenied, Unavailable)):
+        ask(W.PROJECT)
+    for request in ({"project": "prj_01J00000000000000000000009"}, {"project": None}, {}, {"project": W.PROJECT, "x": 1}):
+        with pytest.raises((PolicyDenied, ValidationError)):
+            ServiceSession("builder", request, doc=zone.doc())
+    zone.desk.desk.uids, was = frozenset({os.geteuid() + 1}), zone.desk.desk.uids
+    try:
+        with pytest.raises(PolicyDenied, match="opens no session here"):
+            ServiceSession("builder", {"project": W.PROJECT}, doc=zone.doc())
+    finally:
+        zone.desk.desk.uids = was
+
+
+def test_what_is_built_is_the_commit_that_was_named(zone, tmp_path):
+    """The commit's id is over all its content, so a pack cannot carry another one under the same name."""
+    first, second = zone.product.commit("7"), zone.product.commit("8")
+    pack = base64.b64encode(commit_pack(zone.product.host, first, None)).decode()
+    _unpacked_commits(pack, first, "main", tmp_path / "ok")
+    for n, (data, commit, why) in enumerate(((pack, second, "refused"), (pack[:400], first, "refused"), ("", first, "refused"), ("?", first, "not base64"),
+                                             (pack, first[:12], "full commit id"), (pack, "--all", "full commit id"))):
+        with pytest.raises(ValidationError, match=why):
+            _unpacked_commits(data, commit, "main", tmp_path / str(n))
+
+
+def test_a_deployment_that_lets_the_builder_read_the_planes_repository_is_refused(zone, tmp_path):
+    doc = zone.doc()
+    doc["builder"]["projects"][W.PROJECT]["repository"] = "/tmp/x"
+    with pytest.raises(ValidationError, match="reads no repository"):
+        BuilderDesk(lambda: doc)

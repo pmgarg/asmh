@@ -326,7 +326,7 @@ from asmh.verify.service import RUNNER_IMAGE  # noqa: E402
 PRODUCT_SESSION_IMAGES = (RUNNER_IMAGE, BROWSER_IMAGE, CXX_IMAGE, NATIVE_IMAGE, ABI_IMAGE)
 __all__ += ["PRODUCT_SESSION_IMAGES", "PlaneEngine", "engine_for"]
 from asmh.verify.acceptance_suite import ANSWER_FORMAT, SUITE_FORMAT, filled_in, load_suite, suite_checks, suite_problems  # noqa: F401,E402
-from asmh.verify.controller_client import RemoteProduct, RemotePublisher, RemoteStore, RemoteVerifier, VerificationService  # noqa: F401,E402
+from asmh.verify.controller_client import RemoteProduct, RemotePublisher, RemoteStore, RemoteVerifier, VerificationService, commit_pack  # noqa: F401,E402
 from asmh.verify.controller_phase2 import recorders  # noqa: F401,E402
 from asmh.verify.controller_phase2_client import Deployed, RemoteAbi, RemoteCommandRunner, RemoteToolchain  # noqa: F401,E402
 from asmh.verify.repository_commands import ExecutorCommandRunner, session_script, toolchain_of  # noqa: F401,E402

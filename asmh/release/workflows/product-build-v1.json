@@ -5,7 +5,7 @@
   "network": "none",
   "scanners": {"syft": "1.58.0", "trivy": "0.77.0"},
   "steps": [
-    "read the head of the project's release branch in the host repository; any other commit is refused",
+    "take one exact commit: read from the project's host repository, where any commit but the head of the release branch is refused; or, under a computer user of its own, as the control plane handed it over, named by the id that covers all its content",
     "write the exact files of that commit and make them read-only",
     "unpack the admitted dependencies that the commit lists, each checked by its sha256",
     "run the build command of the registered runtime manifest in a new container without network and without credentials",
