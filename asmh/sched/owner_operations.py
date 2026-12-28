@@ -76,6 +76,9 @@ labelling sheet of a rubric family, signed with their own key: whoever signed is
 ``<directory>/<project>/labelling/<family>.json``. When a second person has answered too, the examples on which they differ are asked once more
 (``questions.json``, ``labels``); then the agreed ones are registered as two item sets, one under each name. Labels never come from a model.
 
+PROJECT_END / ``ask``, target ``{reason}`` (S6.1.5, FR-OP-05): the owner wants a project in operation to end. The file ends nothing: the
+plane then asks, in so many words and with the legal holds listed, and only the yes to that question (an approval like every other) ends it.
+
 Of two files about one research, one data set or the versions of one project, the one signed later holds, also when the earlier one
 arrives after it.
 
@@ -153,7 +156,8 @@ class OwnerOperations:
             ("DATASET", "declare"): self._declare_dataset,
             ("NVERSION", "approve"): self._approve_versions,
             ("NVERSION", "withdraw"): self._withdraw_versions,
-            ("CALIBRATION_LABELS", "answer"): self._answer_labels}
+            ("CALIBRATION_LABELS", "answer"): self._answer_labels,
+            ("PROJECT_END", "ask"): self._ask_end}
 
     # ------------------------------------------------------------------------------------------------ the files
     def step(self, project_id: str) -> list[str]:
@@ -606,6 +610,22 @@ class OwnerOperations:
                     last.setdefault(p.data["target"]["examples"], []).append(p.data)
         return [{**{k: thaw(rows[-1]["result"])[k] for k in ("family", "examples", "waits", "missing", "again") if k in rows[-1]["result"]},
                  "answered_by": sorted({r["by"]["id"] for r in rows})} for rows in last.values() if not any(r["result"].get("item_sets") for r in rows)]
+
+    def _ask_end(self, project_id: str, target: dict, grant: dict) -> dict:
+        from asmh.core.api import PreconditionFailed, ReadView
+        from asmh.sched.composition import project_binds
+        _exactly(target, "reason")
+        if self.cp.engine.enabled_phase < 6:
+            raise PolicyDenied("the retirement of a project is phase 6 work and this plane does not enable it (FR-OP-05)")
+        plane = getattr(self.cp.late, "retirement", None)
+        if plane is None:
+            raise Unavailable("the retirement of projects is not composed on this plane")
+        with self.cp.store.read() as u:
+            binds = project_binds(ReadView(u), project_id)
+        try:
+            return {"asked": plane.ask(project_id, target["reason"], binds)}
+        except PreconditionFailed as e:
+            raise PolicyDenied(f"this project cannot be ended now: {e.detail}") from None
 
     def _not_overtaken(self, project_id: str, capability: str, name: str, subject: str, grant: dict) -> None:
         """A file about something is refused once one that was signed later was applied to it."""

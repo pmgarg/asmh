@@ -219,6 +219,7 @@ class ApiApp:
     statements (asmh.sched phase2_statements.Statements; phase 2),
     owner_operations (asmh.sched phase2_owner_ops.OwnerOperations; phase 2, overlay of owner decisions 12 and 13),
     intents (callable intent_id, body, actor -> dict; WS-A), evidence (callable project_id, id -> dict; WS-B),
+    feedback (asmh.evals.feedback.FeedbackBook; phase 6, proposed overlay CR-0141),
     trace (callable project_id, query -> dict), trace_validation (callable project_id -> K5 trace-validation-report; the
     independent validator is story S2.5.2, phase 2), artifact_types (mapping record type -> ArtifactType).
     """
@@ -234,7 +235,7 @@ class ApiApp:
         self._current = threading.local()          # the request being handled on this thread (authorised)
         self.telemetry = telemetry
         self.routes: dict[str, Callable[[Request], Response]] = {}
-        for op in operations():
+        for op in authorizer.ops:
             name = "h_" + re.sub(r"[^a-z0-9]+", "_", f"{op.method} {op.path}".lower().replace("{", "").replace("}", ""))
             self.routes[operation_key(op)] = getattr(self, name.rstrip("_"), self._unwired)
 
@@ -611,6 +612,16 @@ class ApiApp:
         if out is None:
             raise NotFound(f"regression scenario {req.params['id']} not found in this project")
         return Response(202, out)
+
+    # ------------------------------------------------------------------ feedback on a run or a release (CR-0141, proposed; phase 6)
+    def h_post_v1_projects_projectid_feedback(self, req: Request) -> Response:
+        """The person is the one who signed in, whatever the body says."""
+        fid, backlog = self._need("feedback").give(req.project_id, req.actor["id"], req.body)
+        return Response(201, {"feedback_id": fid, "backlog": backlog})
+
+    def h_post_v1_projects_projectid_feedback_feedbackid_review(self, req: Request) -> Response:
+        self._need("feedback").review(req.project_id, req.actor["id"], req.params["feedbackId"], req.body["fair"])
+        return Response(202, {"feedback_id": req.params["feedbackId"], "fair": req.body["fair"]})
 
     def h_post_v1_projects_projectid_intents_id_resolve(self, req: Request) -> Response:
         resolve = self._need("intents")                          # unwired: 503 (fail closed)

@@ -68,7 +68,8 @@ def rebind_request(p, rid):
 
 
 def test_every_task_kind_has_a_deliverable_naming_only_kinds_its_planner_or_builder_may_propose():
-    assert set(CONSUMES) == set(DELIVERABLES)
+    from asmh.context.task_context import PHASE2_DELIVERABLES
+    assert set(CONSUMES) == set(DELIVERABLES) | {k.split("/")[0] for k in PHASE2_DELIVERABLES}      # OPERATIONS has only its two own texts (phase 6)
     for kind, text in DELIVERABLES.items():
         named = set(re.findall(r"`([a-z_]+\.[a-z_]+)`", text)) & set(CONTRACT_KINDS)
         role = {"IMPLEMENTATION": "builder", "REPAIR": "builder", "RESEARCH": "research",

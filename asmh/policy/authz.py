@@ -119,6 +119,8 @@ K4_OVERLAY_SHA256 = {"CR-0040.k4-threat-model-operations.json":
                      "9a25d8271d3450f33375eb9a95b4113f3221ac32bf297a0fb9b8b5148c9ee997",
                      "CR-0068.k4-withdraw-regression.json":
                      "c784527f4fc32af95f188e60329d7c7c889405f9d0a5780949030b47f3b9afb9"}
+# proposed, not approved: (enabled phase from which it is applied, file, bytes). Below that phase its operations do not exist, so no deployed plane has them
+K4_PROPOSED = ((6, "CR-0141.k4-engineer-feedback.json", "25a4c9d88b48186b0850051b6beaeebe925373ec463813fb095c72bf353b26e0"),)
 _K4_OVERLAY_FIELDS = {"cr", "status", "decision", "contract", "base", "base_version", "base_sha256", "add_paths",
                       "add_request_schemas"}
 
@@ -127,7 +129,7 @@ def read_k4_overlay(name: str) -> dict:
     """An approved K4 overlay's runtime copy (asmh/core/overlays/<name>), only with its pinned bytes; absent ->
     FileNotFoundError, other bytes -> ValidationError."""
     raw = resources.files("asmh.core").joinpath("overlays", name).read_bytes()
-    if hashlib.sha256(raw).hexdigest() != K4_OVERLAY_SHA256.get(name):
+    if hashlib.sha256(raw).hexdigest() != {**K4_OVERLAY_SHA256, **{n: d for _, n, d in K4_PROPOSED}}.get(name):
         raise ValidationError(f"K4 overlay {name}: not the approved bytes (pinned sha256 differs)")
     return json.loads(raw.decode("utf-8"))
 
@@ -187,23 +189,23 @@ def apply_k4_overlay(base: Mapping[str, Any], ov: Any) -> tuple[dict[str, Any], 
     return doc, schemas
 
 
-@lru_cache(maxsize=1)
-def _enforced() -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
+@lru_cache(maxsize=None)
+def _enforced(phase: int = 0) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
     doc, schemas = openapi(), {}
-    for name in K4_OVERLAYS:
+    for name in (*K4_OVERLAYS, *(n for since, n, _ in K4_PROPOSED if phase >= since)):
         doc, more = apply_k4_overlay(doc, read_k4_overlay(name))
         schemas.update(more)
     return doc, schemas
 
 
-def enforced_openapi() -> dict[str, Any]:
-    """The K4 document the authorizer enforces: the frozen openapi.yaml plus the approved overlays."""
-    return _enforced()[0]
+def enforced_openapi(phase: int = 0) -> dict[str, Any]:
+    """The K4 document the authorizer enforces: the frozen openapi.yaml plus the approved overlays, and what K4_PROPOSED adds from `phase` on."""
+    return _enforced(phase)[0]
 
 
-def api_request_schema_files() -> dict[str, dict[str, Any]]:
-    """The approved overlays' request schemas, keyed like K5 files (api/<name>.<cr>.schema.json)."""
-    return _enforced()[1]
+def api_request_schema_files(phase: int = 0) -> dict[str, dict[str, Any]]:
+    """The request schemas of the same overlays, keyed like K5 files (api/<name>.<cr>.schema.json)."""
+    return _enforced(phase)[1]
 
 
 def enforced_cache_clear() -> None:
@@ -212,12 +214,12 @@ def enforced_cache_clear() -> None:
         f.cache_clear()
 
 
-@lru_cache(maxsize=1)
-def _request_schemas():
+@lru_cache(maxsize=None)
+def _request_schemas(phase: int = 0):
     """The K5 schema set the authorizer validates request bodies against: K5 plus the overlays' request schemas."""
     from asmh.schemas import SchemaSet, load_k5_files
     files = load_k5_files()
-    extra = api_request_schema_files()
+    extra = api_request_schema_files(phase)
     clash = set(files) & set(extra)
     if clash:
         raise ValidationError(f"K4 overlay request schemas collide with K5 schemas: {sorted(clash)}")
@@ -245,12 +247,13 @@ def operations(doc: Mapping[str, Any] | None = None) -> list[Operation]:
 
 class ApiAuthorizer:
     def __init__(self, *, current_fencing: Callable[[str], int | None],
-                 record_role: Callable[[str, str, str], str | None], ops: list[Operation] | None = None):
+                 record_role: Callable[[str, str, str], str | None], ops: list[Operation] | None = None, phase: int = 0):
         """`current_fencing(run_id)`: the run's current fencing token (None for an unknown or ended run).
-        `record_role(project_id, record_id, field)`: the role named by the record an operation decides."""
-        self.ops = ops if ops is not None else operations()
+        `record_role(project_id, record_id, field)`: the role named by the record an operation decides.
+        `phase`: the enabled phase of the plane (K4_PROPOSED)."""
+        self.ops = ops if ops is not None else operations(enforced_openapi(phase))
         self.current_fencing, self.record_role = current_fencing, record_role
-        self._k5 = _request_schemas()           # K5 + the approved K4 overlays' own request schemas
+        self._k5 = _request_schemas(phase)           # K5 + the approved K4 overlays' own request schemas
 
     def match(self, method: str, path: str) -> tuple[Operation, dict[str, str]]:
         for op in self.ops:

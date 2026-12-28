@@ -42,7 +42,7 @@ from asmh.adapters.sdk import warm_validators
 from asmh.adapters.shim import CHARS_PER_TOKEN, RunRevoked, Shim, ShimConfig
 from asmh.core.api import open_to_owner
 from asmh.core.interfaces import ValidationError, record_digest
-from asmh.context.api import SECRET_PATTERNS, ArchiveFailed, LoopDetector, RepositoryContext, RunContext, WorkState, is_overflow, paths_in
+from asmh.context.api import SECRET_PATTERNS, ArchiveFailed, LoopDetector, Reminders, RepositoryContext, RunContext, WorkState, is_overflow, paths_in
 
 MODEL_PORT = 18080
 TOOL_SOCK = "/tmp/asmh-tools.sock"
@@ -203,6 +203,7 @@ def modification_problem(tool: str, params: Mapping[str, Any], decision: Mapping
 class Runtime:
     context: RunContext | None = None         # the run's context strategy (FR-CX-02), from the start of the run
     repository: RepositoryContext | None = None    # nested repository context files, shown on first touch (A-P26-2)
+    reminders = Reminders({})                 # FR-CX-04: none, unless the run's strategy has them
     context_failed: dict[str, str] | None = None   # the next request could not be prepared: the K1 failure
 
     def __init__(self, cfg: dict[str, Any]):
@@ -223,6 +224,8 @@ class Runtime:
                          control_transport(cfg["control_sock"], cfg["run_id"], cfg["token"]), stop_runtime=self._kill_pi)
         self.loop = LoopDetector(wall_clock_cap_s=cfg.get("wall_clock_cap_s"))
         self.work_state = WorkState(self.ws, OUTPUTS)
+        self.reminders = Reminders(cfg.get("context_strategy") or {}, task=str(cfg.get("prompt") or ""))
+        self.spent = {"tokens": 0, "cost_usd": 0.0}
         self.suspended: str | None = None
         self.config_refused: str | None = None    # a workspace-supplied Pi configuration was found (never applied)
         self.start_failed: str | None = None      # Pi could not be started at all (the reason, for the K1 result)
@@ -297,6 +300,7 @@ class Runtime:
                   "answer, including any tool call in it, is truncated", file=sys.stderr)
         if self.context is not None:
             self.context.answered(call)
+        self.reckon(call)
         tools = call.get("tools") or {}
         with self._answers:                            # RUN-02: known before Pi can ask for any of these tool calls
             self._answered.update({i: CUT_CALL if cut else None if whole else BROKEN_CALL for i, whole in tools.items()})
@@ -311,6 +315,28 @@ class Runtime:
                     self.suspended = v.reason
             if v.action == "SUSPEND":
                 self._kill_pi()
+
+    def reckon(self, call: Mapping[str, Any]) -> None:
+        """How much of the run's budget its answered calls used, for the reminder only (FR-CX-04): the gateway's ledger is what counts."""
+        budget = self.cfg.get("run_budget")
+        if not budget:
+            return
+        n = {k: int(call.get(k) or 0) for k in ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens")}
+        per = {"input_tokens": "input_per_mtok", "output_tokens": "output_per_mtok", "cache_read_tokens": "cached_input_per_mtok",
+               "cache_write_tokens": "cache_write_per_mtok"}
+        self.spent["tokens"] += sum(n.values())
+        self.spent["cost_usd"] += sum(n[k] * float(budget["pricing"].get(p) or 0) for k, p in per.items()) / 1e6
+        self.reminders.happened("budget", used=max(v / budget[k] if budget.get(k) else 0 for k, v in self.spent.items()))
+
+    def remind(self) -> list[str]:
+        """The optional reminders (S5.1.5) for the start of the next model turn; the run's trace names each."""
+        with self._lock:
+            before = len(self.reminders.sent)
+            out = self.reminders.turn_preamble()
+            new = self.reminders.sent[before:]
+        for key in new:
+            self.step_span("asmh.context.reminder", {"trigger": key.partition("/")[0]})
+        return out
 
     def guarded(self) -> bool:
         return self.context is not None and self.context.on
@@ -329,6 +355,7 @@ class Runtime:
 
     def _compacted(self, rec: Mapping[str, Any]) -> None:
         self.step_span("asmh.context.compact", rec)
+        self.reminders.happened("compacted")
         print(f"asmh: context {rec['strategy']} (stage {rec['stage']}, {rec['source']}): {rec['before_tokens']} -> about "
               f"{rec['after_tokens_estimate']} tokens; history in {rec['archive']}", file=sys.stderr)
 
@@ -367,15 +394,20 @@ class Runtime:
     def tool(self, name: str, args: dict[str, Any], call_id: str | None = None) -> dict[str, Any]:
         """One tool call from Pi: whole as the model sent it (`call_id`), policy, loop detector, execution, secret scan.
         Returns {text, isError} and `reminders` for the start of the next model turn: the loop detector's, and the repository's context
-        files for a folder the call was the first to touch."""
+        files for a folder the call was the first to touch, and the optional ones (FR-CX-04)."""
         problem = self.call_problem(call_id) if call_id is not None else None
         if problem:
             self.calls.append({"tool": name, "decision": "NOT_WHOLE", "executed": False})
             return {"isError": True, "text": problem}
         out = self._tool(name, args)
         touched = [args.get("path")] if name != "shell" else paths_in(str(args.get("command") or ""))
+        ran = out.pop("ran", False)
+        if ran:
+            self.reminders.happened("call", tool=name, args=args, text=out["text"] if out["isError"] else "", error=out["isError"])
+        elif out.pop("denied", False):
+            self.reminders.happened("refused")
         # one text block each: a context file is kept word for word when the context is compacted
-        reminders = self.loop.turn_preamble() + (self.repository_files([str(p) for p in touched if p]) if out.pop("ran", False) else [])
+        reminders = self.loop.turn_preamble() + self.remind() + (self.repository_files([str(p) for p in touched if p]) if ran else [])
         return {**out, "reminders": reminders} if reminders else out
 
     def repository_files(self, paths: list[str]) -> list[str]:
@@ -446,7 +478,7 @@ class Runtime:
                     return {"isError": True, "text": f"[asmh: policy MODIFY not applied ({why}); nothing was run]"}
                 self.calls.append(rec)
                 why = decision.get("reason") or ", ".join(decision.get("reasons") or [])
-                return {"isError": True, "text": f"[asmh: policy {decision.get('decision')}: {why}]"}
+                return {"isError": True, "text": f"[asmh: policy {decision.get('decision')}: {why}]", "denied": decision.get("decision") == "DENY"}
         t1, code = time.time(), 0
         try:
             if name == "shell":

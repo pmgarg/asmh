@@ -1204,10 +1204,10 @@ class ControlPlane:
             self.requirements.constraint_intake = self.phase2.constraints.propose
             self.requirements.baseline_problem = self._baseline_index_problem
             self.requirements.criterion_check = status_only_problem      # one obligation per criterion (C10.6)
-        if self.engine.enabled_phase >= 3:
+        if (enabled_phase := self.engine.enabled_phase) >= 3:
             self.late = LatePhases(self)
-        if self.engine.enabled_phase >= 5:
-            self.nversion = NVersion(self.engine, clock=self.clock.dt, n=2, enabled_phase=self.engine.enabled_phase,              # the owner's signed yes to two
+        if enabled_phase >= 5:
+            self.nversion = NVersion(self.engine, clock=self.clock.dt, n=2, enabled_phase=enabled_phase,              # the owner's signed yes to two
                                      approved=lambda pid: self.owner_operations is not None and self.owner_operations.nversion_approved(pid, 2))
         # SW3-01, CORE2-01: a question that lapsed without an answer is asked again while the work waits for it
         self.lapsed_questions = LapsedQuestions(
@@ -2475,6 +2475,7 @@ class ControlPlane:
         if project_id in self.repository_hosts:
             raise Conflict(f"project {project_id} has a repository host already")
         host.authorise = authorisation(self, project_id)
+        host.adopt()                                       # the first copy of the release branch; a mirror that has it is left alone
         self.repository_hosts[project_id] = host
 
     def _ticket_claim(self, ctx: Any) -> tuple[bool, str]:
@@ -3912,6 +3913,8 @@ class ControlPlane:
             rel = ctx.view.projection("release", origin.split(":", 1)[1])          # only the release machine records these (intent.create)
             if rel is not None and rel.data.get("project_id") == pid:
                 subject = self.release_machine.subject()
+        elif data.get("kind") == "ROLLBACK" and origin == f"project:{pid}" and end_refusal(ctx.view, data) is None:    # CR-0134
+            subject = self.release_machine.subject()
         elif data.get("kind") == "TICKET" and origin.startswith("issue-request:") and pid in self._trackers:
             subject = {"principal": "asmh-issue-tracker", "kind": "service", "role": "issue_tracker"}
         part = self._project_decision_part(ctx.view, pid) if isinstance(pid, str) else None
@@ -5520,6 +5523,7 @@ class ControlPlane:
             if run_identity is None:
                 raise ValidationError("the API needs verify_token or run_identity (fail closed)")
             verify_token = api_token_verifier(run_identity, human_tokens)
+        from asmh.evals.api import FeedbackBook                          # evals imports this package
         # checkpoint 24 round 3 (FR-VR-17): verification-jobs/{id}:human-decision -> verification_decision
         # checkpoint 30 (owner decision 5, FR-VR-28; CR-0040 K4 overlay): threat-models submit / {id}:review -> D's
         # ThreatModelDesk over this plane's engine and trusted directory, serialized by the plane's mutation lock
@@ -5531,6 +5535,8 @@ class ControlPlane:
                                 "threat_models": self.threat_model_desk(),
                                 **({"statements": self.phase2.statements, "owner_operations": OwnerOperations(self),
                                     "trace_validation": self.phase2.trace.latest_report} if self.phase2 is not None else {}),
+                                **({"feedback": FeedbackBook(self.engine, lambda _pid, who: self.directory.human_roles(who), self.clock.dt)}
+                                   if self.engine.enabled_phase >= 6 else {}),             # S6.2.1; its routes exist from the same phase (CR-0141)
                                 **dict(extra or {})})
 
     def risk_register(self, project_id: str) -> RiskRegister:

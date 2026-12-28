@@ -25,6 +25,8 @@ class ParallelWriters:
     are read), the integration controller's baselines and merge requests, and `isolation`, the runtime's own statement of where the
     worker would run. An agent writes none of them."""
 
+    isolation_of = staticmethod(container_isolation)       # what the composed runtime states of itself, for the plane that binds it
+
     def __init__(self, *, isolation: Isolation, max_workers: int = MAX_WORKERS, enabled_phase: int = RUNTIME_PHASE,
                  nversion: Callable[[Any, Any], str] | None = None):
         self.isolation, self.max_workers, self.enabled_phase, self.nversion = isolation, max_workers, enabled_phase, nversion

@@ -15,6 +15,7 @@ from asmh.ops.interface import OPERATIONS_PHASE
 ACTOR = {"id": "asmh-operations", "kind": "service"}
 CLASS = "EVIDENCE_AUDIT"                      # ids, states, times and bounded reasons
 RACES = 8
+ENDING = ("RETIRING", "RETIRED")                 # the project's states in which nothing is operated or repaired any more
 ENDED_BADLY = ("ROLLED_BACK", "FAILED")       # how a release ends that does not serve (K2)
 TURN = 3                                      # OPERATIONS tasks before the owner is asked, and again after each yes
 LIVE_REPAIRS = 3                              # repairs of one incident or item at work at one time
