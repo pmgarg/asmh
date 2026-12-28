@@ -131,6 +131,18 @@ def test_without_an_evidence_port_nothing_is_verified(s):
     assert s.round() == [(eid, "ADOPTED")] and s.shown() == {}
 
 
+@pytest.mark.parametrize("bad", [{"outcome": "FAIL"}, {"outcome": "UNVERIFIABLE"}, {"current": False}, {"candidate": None}, {"candidate": C2}])
+def test_one_piece_of_evidence_that_is_not_a_current_pass_of_the_candidate_is_enough_to_refuse(s, bad):
+    s.propose()
+    s.finish()
+    real = s.k.evidence_of
+    s.k.evidence_of = lambda task: [*real(task), {**real(task)[0], "id": "evd_other", **bad}]
+    with pytest.raises(PreconditionFailed, match="no complete current PASS evidence"):
+        s.k.verified_run(s.prj, s.a.run)
+    s.k.evidence_of = real
+    assert s.k.verified_run(s.prj, s.a.run)["candidate"] == C1
+
+
 def test_without_the_list_of_revoked_evidence_nothing_is_verified(s):
     """Otherwise an entry would stay in use after its evidence was revoked, and nobody would be told."""
     eid = s.propose()

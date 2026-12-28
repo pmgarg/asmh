@@ -215,6 +215,29 @@ def test_a_candidate_never_changes_what_a_green_check_means(h):
     assert e.value.extensions["issues"][0].code == "HOST_AUTOMATION_CHANGED" and h.gh.head(f"asmh/{h.task}") is None
 
 
+def test_the_hosts_automation_is_looked_at_again_before_the_merge(h, monkeypatch):
+    """A pull request that got there another way (an older version of the harness, a push by hand) is stopped too."""
+    with monkeypatch.context() as m:
+        m.setattr(h.adapter, "_automation", lambda commit: [])
+        c, _n = h.ready({**A, ".github/workflows/tests.yml": "on: push\n"})
+    assert h.codes(c) == ["HOST_AUTOMATION_CHANGED"]
+    h.merge(c)
+    h.d.drain()
+    assert h.state() != "CONFIRMED" and not h.merges()
+
+
+def test_the_merge_itself_never_uses_an_answer_from_before(h):
+    c, _n = h.ready()
+    h.adapter.poll_s = 3600.0
+    assert h.codes(c) == []
+    h.gh.reviews.clear()
+    assert h.codes(c) == []                                 # reused while the round only looks
+    h.gh.enforce = False
+    h.merge(c)
+    h.d.drain()
+    assert h.state() != "CONFIRMED" and not h.merges()
+
+
 def test_a_candidates_own_codeowners_file_does_not_name_its_approver(h):
     c, n = h.ready({**A, ".github/CODEOWNERS": "* @rita\n"})
     h.gh.reviews.clear()

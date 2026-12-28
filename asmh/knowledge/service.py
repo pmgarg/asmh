@@ -120,8 +120,8 @@ class KnowledgeService:
             raise Unavailable("no evidence store is composed: no run counts as verified")
         if self.revoked is None:
             raise Unavailable("no list of revoked evidence is composed: an entry could stay in use after its evidence was revoked")
-        rows = [r for r in self.evidence_of(task.entity_id) if r.get("candidate") == job["candidate"]]
-        if not rows or any(r.get("outcome") != "PASS" or r.get("current") is not True for r in rows):
+        rows = list(self.evidence_of(task.entity_id))         # a row that could not be read names no candidate: it is missing, not left out
+        if not rows or any(r.get("candidate") != job["candidate"] or r.get("outcome") != "PASS" or r.get("current") is not True for r in rows):
             raise PreconditionFailed(f"task {task.entity_id} has no complete current PASS evidence for its candidate")
         return {"run": run_id, "task": task.entity_id, "candidate": job["candidate"], "evidence": sorted(str(r["id"]) for r in rows)}
 
