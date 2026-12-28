@@ -161,6 +161,24 @@ def test_at_fr_vr_18_a_third_person_and_a_revoked_key(box):
         b.keys["olivia"][0]["status"] = "ACTIVE"
 
 
+def test_at_fr_vr_18_a_labellers_own_key_signs_answers_and_nothing_else(box):
+    """AT-FR-VR-18, CR-0170 (proposed): a person who only labels holds no owner's key."""
+    b = box()
+    b.keys["quinn"] = owner_key("quinn", "LABELLER")
+    assert "applied" in b.give("quinn", TRUTH) and "applied" in b.give("olivia", TRUTH) and len(b.sets()) == 2
+    b.keys["olivia"] = owner_key("olivia", "LABELLER")                      # an owner by role: the key is what may not
+    for capability, operation, target in (("NVERSION", "approve", {"candidates": "2", "reason": "x"}), ("RESEARCH_ROUTE", "expert", {"research_task": "t", "reason": "x"}),
+                                          ("TASK_BUDGET", "raise", {"task": "t", "digest": "d", "reason": "x", "cost_usd": "9"})):
+        at = b.cp.clock.dt()
+        (b.dir / "op.json").write_text(json.dumps(signed_operation({
+            "capability": capability, "operation": operation, "projects": [b.prj], "target": target, "decision_ref": "x", "nonce": new_id("evt"),
+            "granted_at": at.isoformat(), "expires_at": (at + timedelta(hours=1)).isoformat()}, key=b.keys["olivia"])))
+        line, = b.ops.step(b.prj)
+        assert "refused" in line and "OWNER_APPROVER key only, not 'LABELLER'" in line, line
+    b.keys["rita"] = owner_key("rita", "RELEVANCE_REVIEWER")
+    assert "not 'RELEVANCE_REVIEWER'" in b.give("rita", TRUTH)
+
+
 def test_answers_wait_for_the_example_file_and_a_crash_registers_nothing_twice(box, monkeypatch):
     """AT-FR-VR-18: a set that was registered before the plane stopped is found again."""
     b = box()
