@@ -23,7 +23,9 @@ from dataclasses import dataclass
 from typing import Any, Callable, Mapping, Sequence
 
 from asmh.core.interfaces import SEPARATE_GRADING, PolicyDenied, ValidationError, is_digest, record_digest
+from asmh.router.escalation import escalate
 from asmh.router.profiles import family as _family
+from asmh.router.profiles import profile_gaps
 
 MIN_REPEATED_RUNS = 5
 PIN_FIELDS = ("provider", "model_id", "model_version")
@@ -39,6 +41,7 @@ class RouteDecision:
     model_profile_digest: str
     params: Mapping[str, Any]
     diversity: str                      # NOT_APPLICABLE | DIFFERENT_FAMILY | SAME_FAMILY_NO_ALLOWED_ALTERNATIVE
+    escalation: str = ""                # FR-MR-02: "" | ESCALATED_<n> | EXHAUSTED (another model is due and no allowed one is left)
 
     def model(self) -> dict[str, str]:
         return {"provider": self.provider, "model_id": self.model_id, "model_version": self.model_version}
@@ -105,8 +108,10 @@ def _allowed(table: Mapping[str, Any], provider: str, data_classes: Sequence[str
 
 
 def route(table: Mapping[str, Any], *, task_type: str, data_classes: Sequence[str], role: str = "builder",
-          builder_family: str | None = None, family_of: Callable[[Mapping[str, Any]], str] | None = None
-          ) -> RouteDecision:
+          builder_family: str | None = None, family_of: Callable[[Mapping[str, Any]], str] | None = None,
+          failures: Sequence[Mapping[str, Any]] = (), fits: Callable[[Mapping[str, Any]], bool] = lambda entry: True) -> RouteDecision:
+    """The route of a task. `failures`: the task's diagnosed failures, oldest first (FR-MR-02, from phase 5); `fits(entry)`: the model meets
+    the task's declared needs (it decides only which model a repeated failure moves the task to; negotiation checks the first one)."""
     validate_table(table)
     entry = table["entries"].get(task_type)
     if entry is None:
@@ -120,9 +125,20 @@ def route(table: Mapping[str, Any], *, task_type: str, data_classes: Sequence[st
         different = [c for c in allowed if family_of(c) != builder_family]
         chosen, diversity = ((different[0], "DIFFERENT_FAMILY") if different
                              else (allowed[0], "SAME_FAMILY_NO_ALLOWED_ALTERNATIVE"))
+        allowed = [*different, *(c for c in allowed if family_of(c) == builder_family)]
+    escalation, seen = "", list(failures)
+    while seen:
+        try:
+            chosen, steps = escalate(allowed, failures=seen, allowed=fits)
+        except PolicyDenied:
+            escalation = "EXHAUSTED"
+            seen.pop()                              # the last model it could have goes on
+            continue
+        escalation = escalation or (f"ESCALATED_{steps}" if steps else "")
+        break
     return RouteDecision(task_type, chosen["provider"], chosen["model_id"], chosen["model_version"],
                          chosen["model_profile"]["ref"], chosen["model_profile"]["digest"],
-                         dict(chosen.get("params") or {}), diversity)
+                         dict(chosen.get("params") or {}), diversity, escalation)
 
 
 def _pins(table: Mapping[str, Any]) -> dict[str, tuple]:
@@ -193,8 +209,13 @@ class RoutedModels:
     RouteDecision. The model document returned carries provider, model id and version (AT-FR-MR-01)."""
 
     def __init__(self, table: Mapping[str, Any], *, data_classes_of: Callable[[Mapping[str, Any]], Sequence[str]],
-                 profiles: Any = None, served: Callable[[str, str], bool] | None = None):
+                 profiles: Any = None, served: Callable[[str, str], bool] | None = None,
+                 failures_of: Callable[[str], Sequence[Mapping[str, Any]]] | None = None,
+                 needs_of: Callable[[Mapping[str, Any]], Sequence[str]] | None = None):
+        """From phase 5 (S5.1.2) the composition gives `failures_of(task id)` (asmh.router.api.diagnosed(store)) and `needs_of(task)`, the
+        C05.2 needs the task declares; without `failures_of` nothing is escalated."""
         validate_table(table)
+        self.failures_of, self.needs_of, self.profiles = failures_of, needs_of, profiles
         self.table = json.loads(json.dumps(dict(table)))
         self.digest = table_digest(self.table)
         self.data_classes_of = data_classes_of
@@ -222,11 +243,17 @@ class RoutedModels:
     def decision(self, task: Mapping[str, Any]) -> RouteDecision:
         kind = str(task.get("kind") or "")
         classes = list(self.data_classes_of(task) or ())
+        more = {} if self.failures_of is None else {"failures": list(self.failures_of(task["id"])), "fits": lambda entry: self._fits(task, entry)}
         if kind in QA_KINDS:
             builder = next((self.table["entries"][k] for k in BUILDER_KINDS if k in self.table["entries"]), None)
             return route(self.table, task_type=kind, data_classes=classes, role="verifier",
-                         builder_family=_family(builder) if builder else None, family_of=_family)
-        return route(self.table, task_type=kind, data_classes=classes)
+                         builder_family=_family(builder) if builder else None, family_of=_family, **more)
+        return route(self.table, task_type=kind, data_classes=classes, **more)
+
+    def _fits(self, task: Mapping[str, Any], entry: Mapping[str, Any]) -> bool:
+        needs = list(self.needs_of(task) or ()) if self.needs_of is not None else []
+        doc = self.profiles(entry["model_profile"]["ref"]) if self.profiles is not None else None
+        return not needs or (doc is not None and not profile_gaps(doc, needs))
 
     def __call__(self, task: Mapping[str, Any]) -> tuple[dict[str, str], str]:
         d = self.decision(task)

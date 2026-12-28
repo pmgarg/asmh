@@ -22,7 +22,7 @@ from asmh.core.api import NotFound, PreconditionFailed, ValidationError, canonic
 from asmh.ops.interface import (ESCALATE, HEALTH_FAILURE, HEALTH_UNOBSERVED, MONITORING_ALERT, RELEASE_REFUSED,
                                 ROLLBACK_FAILED, SEVERITIES, SUSPENDING, WATCH, Alert, Incident, IncidentRef, OpsPolicy, ReleaseFacts)
 from asmh.ops.records import (ACTOR, CLASS, ENDED, TURN, Records, bounded, bounded_repair, derived, grant_in_force, iso, live,
-                              operations_task, repairs_by, when)
+                              operations_task, repair_lost, repairs_by, when)
 
 INCIDENT = "incident"
 EVIDENCE = "incident_evidence"
@@ -311,8 +311,8 @@ class IncidentBook:
                       or cur["state"] not in OPEN_STATES else {**cur, "root_cause_evidence": [*(cur.get("root_cause_evidence") or ()), ref]})
 
     def keep_working(self, incident_id: str) -> str | None:
-        """An open incident always has somebody at work or somebody asked. When its OPERATIONS task has ended and no repair is
-        at work or merged, it gets another one; after TURN the owner is asked. Returns what was asked."""
+        """An open incident always has somebody at work or somebody asked. When its OPERATIONS task has ended and no repair is at work,
+        serves or can still come, it gets another one; after TURN the owner is asked. Returns what was asked."""
         def state(view: Any) -> tuple[Any, list[Any], list[Any]]:
             p = self.get(view, incident_id)
             return p, [t for t in (view.projection("task", x) for x in self.own_tasks(p.data)) if t is not None], \
@@ -322,8 +322,13 @@ class IncidentBook:
         ids = sorted(t.entity_id for t in repairs)
         if ids != sorted(d.get("repair_task_ids") or ()):
             self.r.revise_record(INCIDENT, incident_id, pid, "repairs", lambda v, cur: {**cur, "repair_task_ids": ids})
-        if live(own) or live(repairs) or any(t.state == "SUCCEEDED" for t in repairs):
+        if live(own) or live(repairs):
             return None
+        lost = self.r.read(lambda v: repair_lost(v, self.facts, pid, repairs, [i.release_id for i in self.open(v, pid) if i.release_id and i.incident_id != incident_id]))
+        if lost is None:
+            return None
+        if lost:
+            d = {**d, "reasons": [bounded(f"{lost}: another repair is needed", 200), *(d.get("reasons") or ())]}
         turns = len(own) // TURN                # each yes of the owner gives the incident as many tasks again
         key = f"incident-stuck:{incident_id}:{turns}"
         if len(own) % TURN or not own or self.said_yes(pid, key):
@@ -333,7 +338,7 @@ class IncidentBook:
                           lambda ctx, new: ctx.put_entity("task", tid, "PENDING", self._task(ctx.view, pid, incident_id, d), 0))
             return None
         return self.ask(pid, key, f"incident {incident_id} ({d['title']}): {len(own)} operations tasks and {len(repairs)} repair tasks ended "
-                                  f"without a repair. Yes starts {TURN} more; no leaves it to you. Production stays as it is")
+                                  f"without a repair that serves. Yes starts {TURN} more; no leaves it to you. Production stays as it is")
 
     def said_yes(self, project_id: str, key: str) -> str | None:
         """The approval with which the owner answered this question with a yes."""

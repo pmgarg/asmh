@@ -901,6 +901,51 @@ def test_a_research_decision_that_is_still_being_copied_waits(tmp_path, monkeypa
     assert applied == [7] and not f.exists()
 
 
+@row("state of a release environment", "release/targets:ContainerTarget._state", absent="nothing")
+def _(tmp, mp):
+    from asmh.release.targets import ContainerTarget
+    t = ContainerTarget(tmp / "target", "prj_01J00000000000000000000001", file=dict().get)
+    f = put(tmp / "target" / "staging" / "state.json", {"active": [], "keys": {}})
+    return f, lambda: t._state("STAGING")
+
+
+@row("note of a deletion that broke off", "release/project_end:ProjectEnd._noted", absent="nothing")
+def _(tmp, mp):
+    from asmh.release.project_end import NOTE, ProjectEnd
+    end = ProjectEnd.__new__(ProjectEnd)
+    end.state = tmp
+    return put(tmp / NOTE, {"places": ["volume x"]}), end._noted
+
+
+@row("SBOM that the build service kept", "release/build_service:Builder.rescan", names="c" * 64)
+def _(tmp, mp):
+    from asmh.release.build_service import Builder
+    b = Builder.__new__(Builder)
+    b.state = tmp
+    mp.setattr(Builder, "_project", lambda self, p: None)
+    mp.setattr(Builder, "_report", lambda self, p, name, digest, sbom: sbom)
+    f = put(tmp / "sboms" / ("c" * 64 + ".json"), {"project_id": "p", "name": "n", "sbom": {}})
+    return f, lambda: b.rescan(project_id="p", digest="sha256:" + "c" * 64)
+
+
+@row("date of the vulnerability database", "release/scanners:database", names="vulnerability database")
+def _(tmp, mp):
+    from asmh.release.scanners import database
+    (tmp / "db").mkdir()
+    (tmp / "db" / "trivy.db").write_bytes(b"x")
+    f = put(tmp / "db" / "metadata.json", {"UpdatedAt": "2026-12-28T00:00:00.000000000Z"})
+    return f, lambda: database(tmp)
+
+
+@row("answers of the people who label examples", "verify/calibration:main")
+def _(tmp, mp):
+    from asmh.verify import calibration as C
+    content = {"Text": "an example"}
+    examples = put(tmp / "examples.json", {"family": "f", "question": "q?", "examples": [{"content": content}]})
+    one, two = (put(tmp / f"{n}.json", {"family": "f", "answers": {C.example_digest(content): "PASS"}}) for n in ("one", "two"))
+    return two, lambda: C.main(["check", str(examples), str(one), str(two)])
+
+
 PACKAGED = "a file of the package itself, shipped with the code and covered by its identity (tests/dev/test_execution_identity*.py)"
 CLI = "a command a person runs on a file they name: the error is on their screen and nothing decides on it unattended"
 CANDIDATE = "the candidate's own text, never a protected file: what cannot be read is a finding against the candidate"
@@ -908,6 +953,9 @@ SCREEN = "for the owner's listing only; what counts is read by a function with a
 DEVELOPMENT_SET = "a set of the repository, compared with the digests of its list: every case is loaded by CI (tests/dev/test_p2_design_eval.py, test_p2_domain_projects.py)"
 LOCK = "None is refused by every caller (no lock, no identity): tests/dev/test_cp23_trusted_manifest.py"
 ELSEWHERE = {
+    "release/attack:_attacked": "what the scanner wrote in the same call; `documents` refuses one that does not read, so the attack ends without a result",
+    "evals/research_slice:rehearsal_files": "the made-up products of the free rehearsal, public files of the repository; nothing counts on them, and one "
+                                            "that is damaged stops the rehearsal (tests/dev/test_paper_slice.py)",
     "evals/key_recovery:_records": "the answer of a process this one has just started, over a pipe",
     "security/signer_deploy:new_keys_sign": "a copy of the register in a folder of the try-out; the reader names the file",
     "evals/key_recovery:older_backups_destroyed": "a file that does not read proves no deletion, so the proofs wait; `recovery_problems` (its rows) names the file",
@@ -919,7 +967,14 @@ ELSEWHERE = {
                      "core/statemachines:k2", "evals/operator:load_rule", "evals/protocol:load_protocol", "gates/catalogue:_overlay_items",
                      "gates/catalogue:core_catalogue", "policy/approvals:gate_items", "policy/authz:openapi",
                      "sched/scheduler:_k2_doc", "security/sandbox:trust_zones", "thread/trace:edge_rules",
-                     "verify/jobs:trust_zones", "research/experiment:trust_zones"), PACKAGED),
+                     "verify/jobs:trust_zones", "research/experiment:trust_zones", "release/build_service:workflow"), PACKAGED),
+    **dict.fromkeys(("release/bundle:opened", "release/targets:ContainerTarget._start", "release/targets:ContainerTarget.runtime"),
+                    "out of a release file whose bytes were compared with their signed digest a moment before (test_build_service.py)"),
+    "release/build_service:_own_name": CANDIDATE,
+    "release/attack:_attacked": "the report a container that this process started has just written; without one that reads there is no answer",
+    "release/build_service:main": "the configuration that its starter wrote a moment before; without it the service does not start",
+    "release/build_service:BuildZone.__init__": "the answer of a process this one has just started; written whole under another name first",
+    "release/router:routes": "a program in the door's container: a route that does not read serves 503 (test_release_target.py)",
     "policy/autonomy:load_matrix": "the author's own unsigned source; the signed bundle holds what it compiles to",
     "evals/decision_acks:_read_doc": "names the file in every refusal: tests/dev/test_cp25_offline_import_durable.py",
     "evals/sealed:AccessLog.append": "the last line, under the lock; the whole file is read by AccessLog.entries (its row)",

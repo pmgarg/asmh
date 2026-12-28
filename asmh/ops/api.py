@@ -17,6 +17,7 @@ from asmh.ops.look import HealthLog, Round
 from asmh.ops.maintenance import ITEM, Maintenance
 from asmh.ops.records import Records
 from asmh.ops.resilience import BUDGET_RISK, Resilience
+from asmh.ops.disposal import RetirementRound
 from asmh.ops.retirement import P18_STEPS, Retirement, RetirementReport, RetirementTarget
 
 
@@ -133,6 +134,12 @@ class Operations:
         intake) together: every reason against promoting this release to production; empty = none."""
         return [*self.resilience.refusals(view, project_id, release_id, now), *self.maintenance.refusals(view, project_id, release_id, now)]
 
+    def monitoring_answer(self, view: Any, project_id: str, release_id: str) -> tuple[str | None, str, dict[str, Any]]:
+        """Gate item OPS-3 (asmh/sched/release_gates.py): monitoring, alerts and runbook are present for every component of this release.
+        ("PASS" | "FAIL" | None, why, facts); None = nobody can say yet. The facts hold no time and no digest of the declaration: they
+        change when the answer does."""
+        return self.resilience.watched(view, project_id, release_id, self.clock.dt())
+
     def effects(self) -> Mapping[str, Any]:
         """The in-transaction K2 effects this component owns: `incident.create` (L15)."""
         return {"incident.create": self.incidents.rollback_failed}
@@ -141,6 +148,10 @@ class Operations:
     def ask_end(self, project_id: str, reason: str, *, target: RetirementTarget, binds: Mapping[str, Any] | None) -> str:
         """Ask the owner to end a project in operation, with the legal holds that `target` finds listed; the approval asked for."""
         return self.retirement.ask_end(project_id, reason, target, binds)
+
+    def end_agreed(self, project_id: str) -> bool:
+        """Whether the owner's yes to exactly that question is in force."""
+        return self.retirement.agreed(project_id)
 
     def begin_retirement(self, project_id: str) -> None:
         """P16, once the owner said yes to exactly that question."""
@@ -161,4 +172,4 @@ class Operations:
         return set() if self.retirement.problem(view, project_id, set(task_ids), self.clock.dt()) else set(P18_STEPS)
 
 
-__all__ = [*_interface, "DrillTarget", "Operations", "RetirementReport", "RetirementTarget"]
+__all__ = [*_interface, "DrillTarget", "Operations", "RetirementReport", "RetirementRound", "RetirementTarget"]

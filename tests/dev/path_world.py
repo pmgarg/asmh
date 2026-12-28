@@ -7,11 +7,16 @@ approval service. STAND-INS, each named and none counted for an acceptance: the 
 data-admission profile of the later phases is phase 1's (the fixture `phase6_data`)."""
 from __future__ import annotations
 
+import copy
 import json
 import subprocess
+import threading
+import urllib.error
+import urllib.request
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 from asmh.core.api import AsmhError, InMemoryStateStore, new_id, record_digest, thaw
 from asmh.evals.reviewers import ReviewerRegister, ReviewerTrust, ssh_register_entry, ssh_sign
@@ -20,6 +25,7 @@ from asmh.release.build import BuildService
 from asmh.release.build_service import BuildZone, workflow
 from asmh.release.health import HealthRule
 from asmh.release.statements import BUILD_IDENTITY, BuildRecords
+from asmh.release.model import PRODUCTION
 from asmh.release.targets import ContainerTarget
 from asmh.release.trust import signed_body
 from asmh.sched.release_path import compose
@@ -27,7 +33,10 @@ from asmh.security.api import INTEGRATION_CONTROLLER, CallClient, LiveKeyRegiste
 from asmh.security.signer_deploy import LocalZone
 from asmh.thread.api import ArtifactStore, EvidenceProducer, EvidenceStore
 from tests.dev import release_world as W
+from tests.dev.path_host import ISSUE_TEXT, CodeHost
 from tests.dev import test_integration_flow as IF
+from tests.dev import test_p5_parallel_composed as TPC
+from tests.dev.release_run import DEPENDENCIES
 
 VERIFIER = "asmh-verification-controller"
 MERGER = {"id": INTEGRATION_CONTROLLER, "kind": "service"}
@@ -62,9 +71,168 @@ def discovery(p: Any, _t: Any) -> list:
     return [("discovery_report.submit", "artifact", {"report": r})]
 
 
+def elicitation(p: Any, t: Any) -> list:
+    """The phase 2 trial's requirements, and one quality target (without a target the QUALITY gate of a release has nothing to decide)."""
+    out = TPC._elicitation(p, t)
+    small = {"title": "Small source files", "statement": "The service stays small: no source file grows beyond 400 lines.", "kind": "NON_FUNCTIONAL",
+             "priority": "MANDATORY", "quality_characteristic": "maintainability", "target": "max module lines <= 400 count",
+             "acceptance_criteria": [IF._gwt("the packaged service is ready", "a client sends GET /health", 'the response is HTTP 200 with JSON body {"status": "UP"}')],
+             "source_refs": IF._cite(p, "S1"), "assumption_ids": []}
+    return [out[0], ("requirement.draft", "artifact", small), *out[1:]]
+
+
+LAYERS = {"layers": [{"name": "service", "modules": ["server"]}, {"name": "core", "modules": ["calc"]}]}
+
+
+def design(p: Any, t: Any) -> list:
+    """The phase 2 trial's design. STAND-IN for the architecture round of the project: one decision with two executable checks (the layers, and
+    the size of a module), submitted and accepted through the design controller."""
+    decide(p, [{"kind": "LAYERING", "ref": "json:" + json.dumps(LAYERS)},
+               {"kind": "FITNESS_FUNCTION", "ref": "json:" + json.dumps({"metric": "max module lines", "max": 400})}])
+    return IF._trial_design(p, t)
+
+
+def decide(p: Any, checks: list[dict]) -> str:
+    """An architecture decision over a reviewed claim ledger, accepted by the design controller (SR-04)."""
+    from asmh.sched import design_stage as DS
+    from tests.dev.test_design_stage import example
+    who = {"id": "eve", "kind": "human"}
+    ledger = copy.deepcopy(example("artifacts", "claim-ledger", "valid-full"))
+    ledger.update(project_id=p.prj, claims=[dict(ledger["claims"][0], id="CLM-1", status="SUPPORTED")])
+    rec = DS.put_artifact(p.eng, DS.CLAIM_LEDGER, ledger, project_id=p.prj, actor=who, idempotency_key="path-ledger")
+    asked = p.approvals.request(project_id=p.prj, kind="REVIEW", scope={"action": "approve.REVIEW", "target": f"artifact/{rec.entity_id}"},
+                                binds={"artifact_digests": [DS.content_digest(rec.data)]}, subject=("artifact", rec.entity_id),
+                                requested_by=IF.SVC, required_role="reviewer")
+    p.grant(asked, IF.REVIEWER)
+    adr = copy.deepcopy(example("entities", "architecture-decision", "valid-full"))
+    adr.pop("risk_acceptance_approval", None)
+    adr.update(id=new_id("adr"), project_id=p.prj, status="PROPOSED", unresolved_limitations=[], checks=checks,
+               evidence_refs=[{"id": rec.entity_id, "version": rec.version}], choice="one module",
+               options=[dict(adr["options"][0], name="one module", evidence_claims=["CLM-1"]), dict(adr["options"][1], name="a framework", evidence_claims=[])])
+    out = DS.submit_adr(p.eng, adr, project_id=p.prj, actor=who, idempotency_key="path-adr")
+    DS.accept_adr(p.eng, out.entity_id, now=p.clock.dt(), idempotency_key="path-adr-accepted")
+    return out.entity_id
+
+
+CONTACT = "security@example.test"
+
+
+SECURITY = {"SECURITY.md": f"# Security\n\nReport a vulnerability to {CONTACT}. You get an answer within three working days.\n"}
+
+
+class Agents(TPC.BuildsOnMergedWork):
+    """The scripted agents. A builder clones the product's main branch, writes its files, commits and asks for the merge. `building`: for every
+    build task, who else was at work when it began."""
+    building: list[tuple[str, str, list[str]]] = []
+
+    def __init__(self, p: Any, *a: Any, **kw: Any):
+        super().__init__(p, *a, **kw)
+        # what a clone of its own per task isolates; the runtime's own answer (container_isolation) needs Pi containers
+        p.cp.worker_isolation = lambda _view, t: {"worktree": str(p.work / t.entity_id), "network": "none", "database": t.entity_id}
+
+    def launch_all(self, pid: str) -> Any:
+        for a in self.p.listing("approval"):             # STAND-IN: the owner's answer to the open question of the example research plan
+            if a.state == "REQUESTED" and a.data["kind"] == "RISK_ACCEPTANCE":
+                self.p.grant(a.entity_id, OWNER)
+        return super().launch_all(pid)
+
+
+def write(p: Any, t: Any, files: Mapping[str, str], says: str) -> list:
+    """STAND-IN for a building agent: these files on the task's branch, pushed, with the request to merge them."""
+    ws, branch = p.work / t.entity_id, f"task/{t.entity_id}"
+    W.git(p.work, "clone", "-q", str(p.product_repo), str(ws))
+    W.git(ws, "checkout", "-q", "-B", branch, "origin/main")
+    for name, text in files.items():
+        (ws / name).parent.mkdir(parents=True, exist_ok=True)
+        (ws / name).write_text(text)
+    W.git(ws, "add", "-A")
+    W.git(ws, "-c", "user.name=b", "-c", "user.email=b@x", "commit", "-q", "-m", says)
+    W.git(ws, "push", "-q", "origin", branch)
+    sha = W.git(ws, "rev-parse", "HEAD")
+    p.repos[t.data["current_run_id"]] = ws
+    return [("merge.request", "task", {"source_branch": branch, "target_branch": "main", "commit": sha}),
+            ("result", None, {"commit": sha, "claims": [f"{c}: built" for c in thaw(t.data["acceptance_criteria_refs"])[:1]]})]
+
+
+def build(p: Any, t: Any) -> list:
+    """The whole installable product first, then its port setting and its health answer by two builders beside each other (S5.1.1)."""
+    part = next(k for k, v in TPC._parts(p).items() if v == sorted(thaw(t.data["acceptance_criteria_refs"])))
+    Agents.building.append((part, t.entity_id, sorted(x.entity_id for x in p.tasks("IMPLEMENTATION") if x.state in ("LEASED", "RUNNING"))))
+    return write(p, t, {**TPC.FIRST, **SECURITY} if part == "first" else TPC.GOOD[part], f"build {part}")
+
+
+def operations(p: Any, t: Any) -> list:
+    """The OPERATIONS task of an incident plans one repair of the product, which names the incident (CR-0110)."""
+    refs = thaw(p.tasks("DESIGN")[0].data["requirement_refs"])
+    item = dict(IF.build_item(refs[0]["id"], IF.BUDGET), kind="REPAIR", client_ref="repair", objective="o1", requirement_refs=refs,
+                acceptance_criteria_refs=sorted(p.criteria()), completion_check="the product answers its health question",
+                repairs_incident=thaw(t.data["authorization_basis"])["incident_id"])
+    signals = {"importance": 0.9, "severity": 0.9, "dependency_criticality": 0.5, "repair_cost": 0.3, "regression_history": 0.0, "budget_fit": 1,
+               "expected_gain": 0.9, "evidence_uncertainty": 0.1}
+    return [("task_graph.update", "task", {
+        "objectives": ["o1"], "add_tasks": [item], "remove_task_ids": [],
+        "planning_cycle": {"candidates": [{"objective": "o1", "class": "REPAIR", "capability": "CAP-1", "signals": signals}]}})]
+
+
+def repair(p: Any, t: Any) -> list:
+    return write(p, t, {"NOTES.md": f"{t.entity_id}: the service answers its health question again.\n"}, "repair")
+
+
+LARGE = 1_000_000
+BAD_SERVER = TPC.SERVER.replace('n = add(int(q["a"][0]), int(q["b"][0]))', f"""n = add(int(q["a"][0]), int(q["b"][0]))
+                if n > {LARGE}:
+                    return self._send(500, {{"error": "too large for the new table"}})""")
+
+
+def bad_repair(p: Any, t: Any) -> list:
+    """A change that no check in staging sees: the service now fails for sums over a million, which only customers ask for."""
+    return write(p, t, {"server.py": BAD_SERVER}, "a new table of sums")
+
+
+class Customers:
+    """SIMULATED: customers who ask the product for a large sum, at production's own door, all the time."""
+
+    def __init__(self, door: str):
+        self.url, self.seen, self._stop = f"http://127.0.0.1:{door}/add?a={2 * LARGE}&b=3", Counter(), threading.Event()
+        self.threads = [threading.Thread(target=self._ask, daemon=True) for _ in range(4)]
+        for t in self.threads:
+            t.start()
+
+    def _ask(self) -> None:
+        while not self._stop.wait(0.01):
+            try:
+                with urllib.request.urlopen(self.url, timeout=5) as r:
+                    self.seen[r.status] += 1
+            except urllib.error.HTTPError as e:
+                self.seen[e.code] += 1
+            except OSError as e:
+                self.seen[type(e).__name__] += 1
+
+    def gone(self) -> Counter:
+        self._stop.set()
+        for t in self.threads:
+            t.join(10)
+        return self.seen
+
+
+SCRIPT = {**IF.TRIAL_SCRIPT, "DISCOVERY": discovery, "ELICITATION": elicitation, "DESIGN": design, "PLANNING": TPC._planning, "IMPLEMENTATION": build,
+          "OPERATIONS": operations, "REPAIR": repair}
+
+
+def bound(manifest: dict[str, Any]) -> dict[str, Any]:
+    """The phase 2 trial's runtime manifest, which also says at which address its operation is: the attack and the drills ask for it."""
+    manifest["interfaces"]["api"] = [{"name": "add", "kind": "calculate", "http": {"method": "GET", "path": "/add?a=2&b=3"}}]
+    return manifest
+
+
+# the questions to the owner that this path expects; any other one stays open and is told
+ANSWERED = ("operating targets of the product", "serves, is healthy and passes the release decision. Is incident")
+
+
 class PathWorld:
-    def __init__(self, at: Path, *, policy_registry: Any):
+    def __init__(self, at: Path, *, policy_registry: Any, on_github: bool = True):
         self.at, self.pid, self.clock, self.policy_registry = at, new_id("prj"), WallClock(), policy_registry
+        self.host = CodeHost(at) if on_github else None
         self.signer = LocalZone(at / "signer", {BUILD_IDENTITY: [self.pid], VERIFIER: [self.pid]})
         self.build_zone: Any = None
         self.register = Path(self.signer.ready["key_register"])
@@ -85,11 +253,30 @@ class PathWorld:
     # ------------------------------------------------------------------------------------------------ until the merged product
     def product(self, **more: Any) -> Any:
         """The request, taken by the scripted agents to the merged and verified product."""
-        more = {"script": {**IF.TRIAL_SCRIPT, "DISCOVERY": discovery}, "rounds": 400, "plane_kw": {"enabled_phase": 6}, **more}
-        self.p, self.record, self.operator, self.agents = IF.trial(
-            InMemoryStateStore(), evidence=self.evidence, work=self.at / "work", merges=True, policy_registry=self.policy_registry,
-            project_id=self.pid, clock=self.clock, **more)
+        Agents.building = []
+        more = {"script": SCRIPT, "rounds": 400, "conductor_opts": TPC.WAIT, "plane_kw": {"enabled_phase": 6},
+                "extra_workers": self._workers, **more}
+        swapped = {"ScriptedAgents": Agents, "trial_manifest": lambda criteria, plain=IF.trial_manifest: bound(plain(criteria))}
+        if self.host is not None:
+            swapped |= {"TRIAL_REQUEST": {"text": ISSUE_TEXT}, "_new_trial_project": self.host.new_project, "_product_repo": lambda root, plain=IF._product_repo: self.host.owned(plain(root)),
+                        "project_request": lambda pid, plain=IF.project_request: self.host.requests.get(pid) or plain(pid)}
+        plain = {name: getattr(IF, name) for name in swapped}
+        for name, value in swapped.items():
+            setattr(IF, name, value)
+        try:
+            self.p, self.record, self.operator, self.agents = IF.trial(
+                InMemoryStateStore(), evidence=self.evidence, work=self.at / "work", merges=True, policy_registry=self.policy_registry,
+                project_id=self.pid, clock=self.clock, **more)
+        finally:
+            for name, value in plain.items():
+                setattr(IF, name, value)
         return self.record
+
+    def _workers(self, p: Any) -> dict[str, Any]:
+        """Beside the plane's workers: the rules measured on a merge tree, as every plane runs them, and the persons on GitHub."""
+        if self.host is not None:
+            self.host.compose(p)
+        return {"phase2": p.plane.workers()["phase2"], **({"github": self.host.persons} if self.host is not None else {})}
 
     # ------------------------------------------------------------------------------------------------ the release path
     def releases(self) -> Any:
@@ -103,7 +290,8 @@ class PathWorld:
         service = BuildService(CallClient(self.build_zone, timeout=900), store=self.artifacts, records=self.records, repository=repo)
         self.target = ContainerTarget(self.at / "target", self.pid, file=service.file)
         self.trusted()
-        self.path = compose(cp, self.pid, build=service, records=self.records, envelope=self.artifacts.get, trust=W.TRUST,
+        self.risks_assessed()
+        self.path = compose(cp, self.pid, build=service, records=self.records, envelope=self.artifacts.get, trust=W.TRUST, licences=(DEPENDENCIES, "COMMERCIAL_SAAS"),
                             owner=ReviewerTrust(ReviewerRegister([self.owner])), target=self.target, producer=self.producer, runtime=self.runtime, rule=RULE)
         return self.path
 
@@ -114,14 +302,39 @@ class PathWorld:
 
     def trusted(self) -> None:
         """The owner's signed statement of who builds the project's releases, from where and how."""
+        intake = W.git(self.p.product_repo, "rev-list", "--max-parents=0", "main")
         trust = {"format": "asmh-project-trust/1", "project_id": self.pid, "version": 1, "trust_policy_digest": record_digest(W.TRUST),
-                 "source_repository": W.SOURCE_URI, "release_branch": "main", "source_baseline": None,
+                 "source_repository": W.SOURCE_URI, "release_branch": "main", "source_baseline": intake,
                  "workflow": {"path": "asmh/release/workflows/product-build-v1.json", "digest": workflow()[1]},
                  "builders": [{"builder_id": W.BUILDER_ID, "signing_identity": BUILD_IDENTITY, "build_type": workflow()[0]["build_type"], "level": 2,
                                "qualification_digest": "sha256:" + "e" * 64}]}
         self.p.eng.put_record("project_trust", self.pid, {"record": trust, "signed_by": {"identity": OWNER["id"], "key_id": self.owner["key_id"]},
                                                           "signature": ssh_sign(self.owner_key, signed_body(trust))},
                               project_id=self.pid, actor=MERGER, idempotency_key="project-trust")
+
+    def risks_assessed(self) -> None:
+        """STAND-IN: the owner, by script, assesses the risks of the product and finds none (FR-POL-13)."""
+        from asmh.core.api import ReadView
+        register = self.p.cp.risk_register(self.pid)
+        with self.p.store.read() as u:
+            digest = register.requirements_of(ReadView(u), self.pid)
+        register.assess(scope="the product and its deployment", requirements=digest, outcome="NO_RISK_IDENTIFIED", owner=OWNER, actor=OWNER,
+                        review_date=(self.clock.dt() + timedelta(days=90)).strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    def declared(self) -> str | None:
+        """STAND-IN: what the owner of the product would write about its operation; the question goes to the owner like any other."""
+        return self.p.cp.operations.declare(self.pid, {
+            "services": [{"name": "calculator", "objective": 0.99, "window_days": 28}], "dependencies": [],
+            "drills": {"interval_days": 90, "rto_s": 120, "rpo_s": 60},
+            "disclosure": {"contact": CONTACT, "policy": "An answer within three working days."},
+            "runbook": {"calculator": {"seen_by": "the health question fails", "steps": ["look at the incident", "roll the release back"]}}})
+
+    def answers_for(self, items: dict[str, str]) -> None:
+        """STAND-IN, by name: a PASS for gate items nobody produces yet ({item: gate}), so that the steps behind them can be run at all. The path test
+        reports each as a missing part, and a run with one counts for nothing."""
+        from asmh.sched.release_gates import Answer
+        judge = self.path.gates.judge
+        self.path.gates.judge = lambda view, rid: {**judge(view, rid), **{(g, i): Answer("PASS", "STAND-IN of the path test") for i, g in items.items()}}
 
     def people(self) -> list[str]:
         """STAND-IN: the persons, by script. Each question is answered through the approval service by a principal of the directory."""
@@ -130,7 +343,7 @@ class PathWorld:
             kind, subject = a["kind"], a.get("subject") or {}
             if kind == "REVIEW" and subject.get("type") == "judged_review":
                 IF.TrialSourceReviewer(self.p, self.operator).decide(a)
-            elif kind in ("STAGING_DEPLOY", "RELEASE"):
+            elif kind in ("STAGING_DEPLOY", "RELEASE") or (kind == "ESCALATION" and any(q in str(a.get("scope")) for q in ANSWERED)):
                 self.p.cp.approvals.grant(a["id"], dict(OWNER), a["binds_digest"])
             else:
                 continue
@@ -143,15 +356,32 @@ class PathWorld:
         self.p.cp.dispatcher.drain()
         out += self.p.plane.workers()["system"](self.pid)
         self.p.cp.dispatcher.drain()
+        out.append(self.p.cp.operations.operations_look(self.pid))
         return out + self.people()
+
+    def round(self) -> list[Any]:
+        """The conductor's round (agents, verification, merges, jobs), then the turn of the release path."""
+        self.p.conductor.round(self.record)
+        return self.turn()
 
     def until(self, reached: Any, *, turns: int = 40) -> list[Any]:
         said: list[Any] = []
         for _ in range(turns):
-            said.append(self.turn())
+            said.append(self.round())
             if reached():
                 break
         return said
+
+    def door(self) -> str:
+        """The port production's door has for customers."""
+        got = subprocess.run(["docker", "port", self.target._door(PRODUCTION), "8080/tcp"], capture_output=True, text=True, check=True).stdout
+        return got.strip().rsplit(":", 1)[1]
+
+    def break_production(self) -> str:
+        """The fault: the container that serves production is stopped from outside, and nothing starts it again."""
+        name = self.target._state(PRODUCTION)["active"][0]["container"]
+        subprocess.run(["docker", "stop", "-t", "1", name], capture_output=True, check=True)
+        return str(name)
 
     def newest(self) -> Any:
         from asmh.core.api import ReadView
@@ -159,7 +389,7 @@ class PathWorld:
             return self.path.newest(ReadView(u))
 
     def close(self) -> None:
-        for part in (self.build_zone, self.signer):
+        for part in (self.host, self.build_zone, self.signer):
             try:
                 if part is not None:
                     part.close()

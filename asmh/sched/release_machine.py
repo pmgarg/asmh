@@ -13,11 +13,12 @@ R31: RB-a, a release that ever failed in production is never restored; CAN-a, `e
 """
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import replace
 from typing import Any, Callable, Mapping
 
 from asmh.core.api import Conflict, EffectContext, GuardContext, PreconditionFailed, create_intent, record_digest, thaw
-from asmh.release.api import CONTROLLER, PRODUCTION, STAGING, intent_params, manifest_digest
+from asmh.release.api import CONTROLLER, PRODUCTION, STAGING, confirmed_intent, end_refusal, intent_params, manifest_digest
 from asmh.sched.release_tree import (IN_PRODUCTION, ReleaseTree, manifest_of, order_problem, releases, serving_release, serving_steps)
 
 STAGE_OF = {"DEPLOY_STAGING": STAGING, "DEPLOY_CANARY": PRODUCTION, "DEPLOY_FULL": PRODUCTION}
@@ -44,6 +45,7 @@ class ReleaseMachine:
         self.path: Mapping[str, Callable[[GuardContext], Any]] = {}
         self.verifier: Any = None
         self.level5: Callable[[Any, str], list[str]] | None = None      # the staging evidence of a release, set by its path
+        self.deciding: Callable[[Any, str, Any], list[str]] | None = None    # of the evidence of its gates: what they rest on, set by its path
 
     # --------------------------------------------------------------------------------------------------- guards
     def guards(self) -> dict[str, Callable[[GuardContext], Any]]:
@@ -71,7 +73,9 @@ class ReleaseMachine:
         if svc is None:
             return ["no gate service is composed for the project"]
         need = [g for g, spec in sorted(svc.catalogue.gates.items()) if which == "ALL" or spec["stage"] == which]
-        states = {g: svc.evaluate(rel.entity_id, g).state for g in need}
+        path = getattr(self.cp, "release_paths", {}).get(rel.data.get("project_id"))
+        with path.gates.one_look() if path is not None else nullcontext():
+            states = {g: svc.evaluate(rel.entity_id, g).state for g in need}
         return [f"gate {g} is {s}" for g, s in states.items() if s not in ("PASS", "WAIVED", "NOT_APPLICABLE")] or (
             [] if need else [f"no gate of stage {which}"])
 
@@ -124,8 +128,9 @@ class ReleaseMachine:
         none of them can hold a release for ever."""
         rel, state = ctx.entity, ctx.entity.state
         late = state in ("STAGING_VERIFIED", "READY_FOR_PRODUCTION_APPROVAL", "PRODUCTION_APPROVED")
-        why = self.requirement_problems(ctx.view, rel.entity_id) + self.gate_problems(rel, "ALL" if late and state != "STAGING_VERIFIED"
-                                                                                      else "PRE_STAGING")
+        why = self.requirement_problems(ctx.view, rel.entity_id)
+        if state != "PRE_STAGING_CHECKS":                       # there no gate let it on yet: it waits for them, and they are asked at every step
+            why += self.gate_problems(rel, "ALL" if late and state != "STAGING_VERIFIED" else "PRE_STAGING")
         if state != "PRE_STAGING_CHECKS" and not (ok := self.digests_unchanged(ctx))[0]:
             why.append(ok[1])
         why += self.tree.problems(ctx.view, rel.entity_id, STAGING, tree_only=True)
@@ -187,9 +192,24 @@ class ReleaseMachine:
                  for i in self.intents(ctx.view, ctx.entity, str(ctx.arg)))
         return ok, f"no confirmed {ctx.arg} intent of this authorisation"
 
+    def covered(self, ctx: GuardContext) -> tuple[bool, str]:
+        """What answers the policy's ASK about a deploy intent (CR-0112): the approval bound to this release as it is now. A rollback needs none."""
+        d = thaw(ctx.entity.data)
+        if str(d.get("origin") or "").startswith("project:"):              # CR-0134: what serves of a retiring project is taken down
+            why = end_refusal(ctx.view, d)
+            return why is None, why or ""
+        kind, rid = d["kind"], str(d.get("origin") or "").partition("release:")[2]
+        rel = ctx.view.projection("release", rid) if rid else None
+        if rel is None or kind not in (*STAGE_OF, "ROLLBACK"):
+            return False, f"{kind} was not asked for by a release"
+        return (True, "") if kind == "ROLLBACK" else self._approved(ctx, rel, "STAGING_DEPLOY" if STAGE_OF[kind] == STAGING else "RELEASE")
+
     def claim(self, ctx: GuardContext) -> tuple[bool, str]:
         """C13.30: the executor asks again before it deploys (I01, `intent_authorization_current`). A rollback is always authorised."""
         d = thaw(ctx.entity.data)
+        if str(d.get("origin") or "").startswith("project:"):              # CR-0134: what serves of a retiring project is taken down
+            why = end_refusal(ctx.view, d)
+            return why is None, why or ""
         kind, rid = d["kind"], str(d.get("origin") or "").partition("release:")[2]
         rel = ctx.view.projection("release", rid) if rid else None
         if rel is None:
@@ -289,8 +309,9 @@ class ReleaseMachine:
         rec = view.projection("record:gate_status", release_id)
         gates = thaw(rec.data).get("gates", {}) if rec is not None else {}
         early = rel.state in BEFORE_STAGING
+        rests = (lambda ids: ids) if self.deciding is None else (lambda ids: self.deciding(view, release_id, ids))
         evidence = sorted({e for g, row in gates.items() if svc is not None and g in svc.catalogue.gates and
-                           (not early or svc.catalogue.gates[g]["stage"] == "PRE_STAGING") for e in row.get("evidence_ids", ())}
+                           (not early or svc.catalogue.gates[g]["stage"] == "PRE_STAGING") for e in rests(row.get("evidence_ids", ()))}
                           | set(self.level5(view, release_id) if self.level5 is not None and not early and rel.state != "STAGING_VERIFYING" else ()))
         return {"artifact_digests": sorted({a["digest"] for a in man["artifacts"]} | {manifest_digest(view, release_id)}),
                 "requirement_versions": [dict(r) for r in man["requirement_versions"]], "evidence_ids": evidence}
@@ -306,9 +327,11 @@ class ServingFacts:
         return serving_release(view, project_id)
 
     def exposed(self, view: Any, project_id: str) -> tuple[str, ...]:
+        """The one that serves, until a promotion has taken all of its traffic, and every other one in production."""
         serving = serving_release(view, project_id)
-        return ((serving,) if serving else ()) + tuple(sorted(r.entity_id for r in releases(view, project_id)
-                                                              if r.state in IN_PRODUCTION and r.entity_id != serving))
+        others = [r for r in releases(view, project_id) if r.state in IN_PRODUCTION and r.entity_id != serving]
+        replaced = any(r.state == "PROMOTING" and confirmed_intent(view, r.entity_id, "DEPLOY_FULL") for r in others)
+        return ((serving,) if serving and not replaced else ()) + tuple(sorted(r.entity_id for r in others))
 
     def rollback_target(self, view: Any, release_id: str) -> str | None:
         rel = view.projection("release", release_id)

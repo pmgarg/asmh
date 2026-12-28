@@ -17,7 +17,7 @@ from typing import Any, Callable, Mapping, Sequence
 from asmh.core.api import NotFound, PolicyDenied, PreconditionFailed, ValidationError, record_digest, thaw
 from asmh.ops.interface import HEALTH_FAILURE, OpsPolicy, ReleaseFacts, Scan
 from asmh.ops.records import (ACTOR, CLASS, TURN, Records, bounded, bounded_repair, derived, grant_in_force, iso, live, operations_task,
-                              repairs_by, when)
+                              repair_lost, repairs_by, when)
 from asmh.ops.resilience import WAITING_FOR_PRODUCTION, Resilience
 from asmh.schemas import k5
 
@@ -266,18 +266,21 @@ class Maintenance:
         def facts(view: Any) -> tuple[dict[str, Any], list[Any], list[Any]]:
             d = thaw(self.get(view, iid).data)
             return d, [t for t in (view.projection("task", x) for x in d["tasks"]) if t is not None], repairs_by(view, project_id, d["tasks"])
+
+        def lost_repair(view: Any) -> str | None:
+            return repair_lost(view, self.facts, project_id, repairs, [i.release_id for i in self.open_incidents(view, project_id) if i.release_id])
         d, own, repairs = self.r.read(facts)
         rec = d["record"]
         if rec["state"] in ("DONE", "ACCEPTED_RISK"):
             return None
-        busy, fixed = live(own) or live(repairs), any(t.state == "SUCCEEDED" for t in repairs)
+        busy, fixed = live(own) or live(repairs), (lost := self.r.read(lost_repair)) is None
         state = "IN_PROGRESS" if fixed or any(t.state not in ("PENDING", "READY") for t in live(own) + live(repairs)) else "SCHEDULED" if busy else "OPEN"
         ids = sorted({*d["tasks"], *(t.entity_id for t in repairs)})
         self._write(project_id, iid, "work", lambda v, cur: {**cur, "record": {**cur["record"], "state": state, "task_ids": ids}}
                     if cur["record"]["state"] not in ("DONE", "ACCEPTED_RISK") else None)
         if busy or fixed or (rec["severity"] not in AT_ONCE and when(rec["due_by"]) - self.clock.dt() > timedelta(days=START_DAYS)):
             return None
-        title = f"{rec['kind']} {rec['source']} in {', '.join(rec['affected_components'][:5])}, due by {rec['due_by']}"
+        title = f"{rec['kind']} {rec['source']} in {', '.join(rec['affected_components'][:5])}, due by {rec['due_by']}" + (f". {lost}: another repair is needed" if lost else "")
         key = f"maintenance-stuck:{iid}:{len(own) // TURN}"
         if own and len(own) % TURN == 0 and self.answer(project_id, key) is not True:
             return self.ask(project_id, key, f"maintenance item {iid} ({title}): {len(own)} operations tasks ended without a repair. Yes starts "

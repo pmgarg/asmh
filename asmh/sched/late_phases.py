@@ -10,11 +10,12 @@ from __future__ import annotations
 
 from typing import Any, Callable, Mapping
 
+from asmh.arch.api import current_design_record
 from asmh.core.api import AsmhError, ReadView, thaw
-from asmh.discovery.api import CHECK, SUBJECT, ProductValidation, review_report
+from asmh.discovery.api import SUBJECT, ProductValidation, review_report
 from asmh.discovery.api import CAPABILITY as VALIDATION
 from asmh.knowledge.api import CAPABILITY as KNOWLEDGE
-from asmh.knowledge.api import KnowledgeService
+from asmh.knowledge.api import CITATIONS, KnowledgeService, approved_names, context_entries, stack_text
 from asmh.ops.api import BUDGET_RISK, ITEM
 from asmh.sched.design_stage import ADR, ADR_ACCEPTANCE, acceptance_id, adr_problems, content_digest
 
@@ -37,6 +38,7 @@ class LatePhases:
                                             profiles_of=cp._profiles)
         self.knowledge = KnowledgeService(cp.engine, clock=cp.clock.iso, evidence_of=self._evidence_of, revoked=self._revoked,
                                           adr_accepted=self._adr)
+        self.retirement: Any = None                             # asmh.ops RetirementRound (S6.1.5), where the plane's data protection is composed
         cp.requirements.discovery_review = review_report
 
     # ---------------------------------------------------------------------------------------------- what the plane knows
@@ -63,12 +65,52 @@ class LatePhases:
                 return f"{adr_id} is not accepted in its present text"
             return next(iter(adr_problems(view, project_id, adr, self.cp.clock.dt())), None)
 
+    # ---------------------------------------------------------------------------------------------- the approved stack (S3.2.2, FR-KN-02)
+    def _stack(self, project_id: str, view: Any = None) -> tuple[Mapping[str, Any] | None, str | None]:
+        """The catalogue in the owner's signed research decision in force, and the profile its entries are read for: the project's, if it has one."""
+        if view is None:
+            with self.cp.store.read() as u:
+                return self._stack(project_id, ReadView(u))
+        research = self.cp.phase2_research
+        if research is None or (catalogue := research.granted(project_id, "stack_catalogue", view)) is None:
+            return None, None
+        profiles = self.cp.active_profiles(view, project_id)
+        return catalogue, profiles[0] if len(profiles) == 1 else None
+
+    def stack_names(self, project_id: str, view: Any = None) -> tuple[str, ...]:
+        """What the depth of a research (C09.1) and the admission of a dependency (C19.5) take as approved."""
+        catalogue, profile = self._stack(project_id, view)
+        return approved_names(catalogue, profile=profile)
+
+    def memory_entries(self, view: Any, project_id: str, *, query: str, max_chars: int) -> tuple[list[dict[str, Any]], list[str]]:
+        """What an agent is served of the project's memory (S3.3.1): verified, fresh and bound to nothing the project left."""
+        return context_entries(view, project_id, now=self.cp.clock.iso(), query=query, max_chars=max_chars)
+
+    def stack_text(self, project_id: str) -> str | None:
+        """The approved stack as an input of a task's context."""
+        catalogue, profile = self._stack(project_id)
+        return stack_text(catalogue, profile=profile)
+
+    def cite(self, project_id: str) -> int:
+        """AT-FR-KN-02: what the current design record rests on, recorded once for each design, catalogue and set of versions."""
+        with self.cp.store.read() as u:
+            view = ReadView(u)
+            design = current_design_record(view, project_id)
+            catalogue, profile = self._stack(project_id, view)
+            before = len(view.projections(f"record:{CITATIONS}"))
+        if design is None or catalogue is None:
+            return 0
+        self.knowledge.cite(project_id, catalogue, content_digest(design.data), profile=profile)
+        with self.cp.store.read() as u:
+            return len(u.projections.list(f"record:{CITATIONS}")) - before
+
     # ---------------------------------------------------------------------------------------------- the rounds
     def register_jobs(self, jobs: Any, project_id: str, every: float) -> None:
-        jobs.register("knowledge", every, lambda: len(self.knowledge.round(project_id)))
+        jobs.register("knowledge", every, lambda: len(self.knowledge.round(project_id)) + self.cite(project_id))
         jobs.register("increment_acceptance", every, lambda: len(self.validation.ask(project_id)))
-        if self.phase >= 6 and self.cp.operations is not None:
-            jobs.register("operations_look", every, lambda: self.cp.operations.operations_look(project_id))
+        if self.phase >= 6:                                     # composed with the release path, which may come after the jobs
+            jobs.register("operations_look", every, lambda: self.cp.operations and self.cp.operations.operations_look(project_id))
+            jobs.register("retirement", every, lambda: self.retirement and self.retirement.turn(project_id))
 
     def acceptance_check(self, view: Any, project_id: str, release_id: str | None = None) -> tuple[str, str]:
         """The gate check `product_validation.accepted` (profile PVP-1)."""

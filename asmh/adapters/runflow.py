@@ -912,7 +912,7 @@ class RequestBuilder:
             raise Conflict(f"no run {run_id} with a task")
         r, t = thaw(run.data), thaw(task.data)
         runtime = r.get("runtime") or {}
-        model, profile = self._model(t)
+        model, profile = self._model({**t, "id": task.entity_id})
         if op == "negotiate":
             return {"task_id": task.entity_id, "run_id": run_id, "adapter_digest": runtime.get("adapter_digest", ""),
                     "required_policies": list(t.get("required_policies") or ()),
@@ -1102,7 +1102,8 @@ def routing_gate(engine: Any, routed: Any, *, accepted: Mapping[str, Any] | None
       (evaluation report reference, digest verified by `verify_report`, COMPLETE, repeated runs, every newly pinned
       model evaluated), or the start is refused (PolicyDenied; nothing is recorded, no model is called).
     * Each run's decision is recorded before it starts: record:run_route <run> {table digest, task type, provider,
-      model id, version, profile pin, diversity}. The start request's model must be that decision (FR-MR-01)."""
+      model id, version, profile pin, diversity; from phase 5 the escalation, if there was one (FR-MR-02)}. The start
+      request's model must be that decision (FR-MR-01)."""
     from asmh.router.api import check_routing_change, table_digest
 
     def started(run_id: str, start: Mapping[str, Any]) -> Any:
@@ -1140,7 +1141,8 @@ def routing_gate(engine: Any, routed: Any, *, accepted: Mapping[str, Any] | None
         data = {"run_id": run_id, "task_id": task.entity_id, "table_digest": routed.digest,
                 "task_type": d.task_type, "model": d.model(),
                 "model_profile": {"ref": d.model_profile_ref, "digest": d.model_profile_digest},
-                "diversity": d.diversity, **({"params": dict(d.params)} if d.params else {})}
+                "diversity": d.diversity, **({"params": dict(d.params)} if d.params else {}),
+                **({"escalation": d.escalation} if d.escalation else {})}
         if prior is not None:
             if {k: v for k, v in thaw(prior.data).items() if k != "project_id"} == data:
                 return prior

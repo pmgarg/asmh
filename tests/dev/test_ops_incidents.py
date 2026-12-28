@@ -10,7 +10,7 @@ import threading
 
 import pytest
 
-from asmh.core.api import (PolicyDenied, PreconditionFailed, SqliteStateStore, Unavailable, ValidationError, new_id)
+from asmh.core.api import (PolicyDenied, PreconditionFailed, SqliteStateStore, Unavailable, ValidationError, new_id, thaw)
 from asmh.ops.incidents import fingerprint
 from asmh.ops.records import TURN
 from tests.dev.later_phase_data import use_phase1_data_profile_for_later_phases
@@ -209,6 +209,20 @@ def test_every_canary_is_looked_at_and_a_failing_one_is_rolled_back(w):
     assert w.opened()[0].required_action == "ROLLBACK" and w.incident(w.opened()[0].incident_id)["state"] == "MITIGATED"
 
 
+def test_a_replaced_release_is_no_longer_looked_at_and_an_unreadable_list_hides_none(w):
+    """The promotion has taken all of its traffic: nobody could answer for it any more, and that silence is no fault of it."""
+    r1 = w.serve()
+    c = w.serve(exposed_only=True)
+    w.facts.answers[r1] = OSError("no route")
+    w.facts.refused = {r1: ["fastfmt is flagged"]}
+    w.facts.replaced = True
+    rep = w.tick()
+    assert {x.release_id for x in rep.looked} == {c} and not rep.opened and rep.problems == ()
+    w.facts.exposed = lambda view, pid: (_ for _ in ()).throw(OSError("busy"))
+    rep = w.tick()
+    assert [i.release_id for i in w.opened("DEPLOYED_RELEASE_REFUSED")] == [r1] and any("busy" in p for p in rep.problems)
+
+
 def test_a_running_release_that_the_decision_refuses_now_gets_an_incident(w):
     """R31 OPS-a: serving, and a canary; the health answer does not matter."""
     r1 = w.serve()
@@ -401,6 +415,56 @@ def test_an_incident_whose_work_ended_gets_new_work_and_then_its_owner(w):
     assert not w.tick().asked and len(w.incident(iid)["tasks"]) == TURN
     w.answer(a)
     assert not w.tick().asked and len(w.incident(iid)["tasks"]) == TURN + 1         # a yes is work, not silence
+
+
+def _carried(w, fix, state):
+    """A release with this repair that ended so (or is on its way), and never served."""
+    r = w.new("release", state)
+    w.facts.merged[r] = {**w.facts.merged[w.facts.now], fix: new_id("int")}
+    return r
+
+
+@pytest.mark.parametrize("state", ["ROLLED_BACK", "FAILED"])
+def test_a_repair_whose_release_ended_badly_is_no_repair(w, state):
+    """The same tree never comes again: without a next task nobody would work on the incident and nobody would be asked."""
+    _, _, iid = _failed(w)
+    fix = w.repair(iid)
+    w.set("task", w.incident(iid)["task"], "SUCCEEDED")
+    w.tick()
+    assert len(w.incident(iid)["tasks"]) == 1                                       # merged, and its release is still to come
+    r = _carried(w, fix, "STAGING_VERIFYING")
+    w.tick()
+    assert len(w.incident(iid)["tasks"]) == 1                                       # on its way
+    w.set("release", r, state)
+    w.tick()
+    assert len(w.incident(iid)["tasks"]) == 2  # AT-FR-OP-01: NEGATIVE a-lost-repair-leaves-no-incident-without-work
+    said = w.proj("task", w.incident(iid)["task"]).data["objective"]
+    assert f"release {r} with a merged repair ended {state}" in said
+    # a second repair on top of it: the newest release decides, not the one that ended badly
+    second = w.repair(iid)
+    w.set("task", w.incident(iid)["task"], "SUCCEEDED")
+    w.facts.merged[_carried(w, second, "CANARY")][fix] = new_id("int")
+    w.tick()
+    assert len(w.incident(iid)["tasks"]) == 2
+
+
+def test_who_works_on_the_release_that_carried_the_repair_works_for_both(w):
+    """That release has an incident of its own; the repair comes again with the next one. One fault, one worker."""
+    _, r2, iid = _failed(w)
+    fix = w.repair(iid)
+    w.set("task", w.incident(iid)["task"], "SUCCEEDED")
+    r3 = _carried(w, fix, "CANARY")
+    w.facts.canary.append(r3)
+    w.facts.answers[r3] = "FAILED"
+    (other,) = w.tick().opened
+    w.facts.canary.clear()
+    w.set("release", r3, "ROLLED_BACK")
+    w.tick()
+    assert len(w.incident(iid)["tasks"]) == 1 and len(w.incident(other)["tasks"]) == 1
+    w.eng.put_record("incident", other, {**thaw(w.proj("record:incident", other).data), "state": "CLOSED"}, project_id=w.prj, actor=SVC, idempotency_key="over",
+                     expected_version=w.proj("record:incident", other).version)
+    w.tick()
+    assert len(w.incident(iid)["tasks"]) == 2
 
 
 def test_a_repair_added_by_an_earlier_task_of_the_incident_still_counts(w):

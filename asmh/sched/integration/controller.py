@@ -24,6 +24,7 @@ from typing import Any, Callable, Mapping
 
 from asmh.core.api import AsmhError, Conflict, Outage, PolicyDenied, TreeRefused, ValidationError, new_id, record_digest, submit_intent, thaw
 from asmh.schemas import k5
+from asmh.sched.nversion import unselected
 from asmh.security.api import FOREIGN_MANIFESTS, foreign_manifest
 from asmh.security.api import INTEGRATION_CONTROLLER as SOURCE_CONTROLLER
 from asmh.verify.api import CONTROLLER as VERIFY_CONTROLLER
@@ -69,6 +70,9 @@ class MergeChecks:
     dependencies: Callable[[str, str], list] | None = None
     # S2.2.3 (FR-AC-03): (task, tree, merge request) -> coded Reasons why a target the QUALITY gate measures is not met on the tree
     quality_targets: Callable[..., list] | None = None
+    # S3.1.1 (FR-IN-02): (task, candidate, target revision) -> coded Reasons (HOST_*) why the repository host's pull request may not be merged
+    # yet; [] = nothing speaks against it. None = the project has no repository host
+    host: Callable[[str, str, str], list] | None = None
 
     def missing(self) -> list[str]:
         return [n for n in REQUIRED_CHECKS if not callable(getattr(self, n, None))]
@@ -168,7 +172,15 @@ REASON_KINDS: Mapping[str, str] = {
     "EVIDENCE_NOT_PASS": PLAN,
     "NO_EVIDENCE": WAIT,
     "INTENTS_UNRECONCILED": WAIT,
+    # S3.1.1: what the repository host says about the pull request (asmh.api.integrations HOST_REASONS; a test holds both equal)
+    "HOST_PR_MISSING": WAIT, "HOST_PR_CLOSED": PLAN, "HOST_HEAD_MOVED": WAIT, "HOST_BEHIND": WAIT, "HOST_CONFLICT": PLAN,
+    "HOST_AUTOMATION_CHANGED": PLAN, "HOST_PROTECTION": WAIT, "HOST_CHECK_WAITING": WAIT, "HOST_CHECK_FAILED": PLAN,
+    "HOST_CHECK_UNDECIDED": WAIT, "HOST_OWNERS_UNREADABLE": WAIT, "HOST_APPROVAL_MISSING": WAIT, "HOST_CHANGES_REQUESTED": PLAN,
+    "HOST_UNREACHABLE": WAIT,
+    "NVERSION_NOT_SELECTED": WAIT,           # FR-TG-11: a candidate of an N-version group before, or without, its selection
 }
+# reasons that wait for a named person on the repository host: such a round is not counted as one without progress
+HOST_HUMAN_WAITS = frozenset({"HOST_APPROVAL_MISSING", "HOST_PROTECTION", "HOST_OWNERS_UNREADABLE"})
 # cp22 Fverify-02: MERGE intents of one merge request that may end ABORTED (nothing merged) before the request is closed
 # INTENT_ABORTED with an incident (project held, owner escalation) instead of being authorised again
 MAX_ABORTED_INTENTS = 3
@@ -371,6 +383,8 @@ class IntegrationController:
                                                   "independent verification"))
         if mr.requested_commit != t.get("candidate"):
             E.append(Reason("CANDIDATE_NOT_CURRENT", "requested commit is not the frozen, verified candidate"))
+        if self.engine is not None and (why := unselected(self.engine, self.project_id, mr.task)):
+            E.append(Reason("NVERSION_NOT_SELECTED", why))
         ob = c.obligations(mr.task)
         if getattr(ob, "outcome", None) != "PASS":
             # inherent only when current evidence of a mandatory obligation is not PASS; missing or no-longer-current
@@ -422,6 +436,8 @@ class IntegrationController:
                             f"P13/FR-RQ-09: constraint graph over the merge tree is {cg}"))
         if tree and c.quality_targets is not None:
             E += c.quality_targets(mr.task, tree, mr_id)
+        if tree and c.host is not None:
+            E += c.host(mr.task, mr.requested_commit, head)
         pv_ok, pv_why, pv_ref = c.product_validation(mr.task, tree) if tree else (False, "no tested tree", None)
         if tree and not pv_ok:
             E.append(Reason(getattr(pv_why, "code", None) or "PV_NOT_PASS", f"FR-VR-37/K04: {pv_why}"))

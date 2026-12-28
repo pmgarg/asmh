@@ -13,6 +13,7 @@ from typing import Any, Callable, Mapping
 
 from asmh.core.api import AsmhError, Conflict, new_id, thaw
 from asmh.release.model import CONTROLLER, PRODUCTION
+from asmh.release.operations import operations
 
 HEALTH = "release_health"                      # record:release_health, id = release id: the running series of readings of one revision
 HEALTHY, FAILED, UNKNOWN = "HEALTHY", "FAILED", "UNKNOWN"
@@ -47,11 +48,7 @@ class HealthReading:
 def questions(runtime: Mapping[str, Any]) -> list[str]:
     ready = runtime.get("readiness") or {}
     paths = [ready.get("ready_path", "/ready"), ready.get("health_path", "/health")]
-    for o in (runtime.get("interfaces") or {}).get("api") or []:
-        h = {**o, **(o.get("http") or {})}
-        path = h.get("path")
-        if str(h.get("method") or "GET").upper() == "GET" and isinstance(path, str) and path.startswith("/") and "{" not in path:
-            paths.append(path)
+    paths += [o.path for o in operations(runtime) if o.reads and "{" not in o.path]
     return list(dict.fromkeys(paths))
 
 

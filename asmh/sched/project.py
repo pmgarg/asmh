@@ -20,6 +20,7 @@ from __future__ import annotations
 
 from typing import Any, Callable, Mapping
 
+from asmh.verify.api import not_selected
 from asmh.core.api import Command, EffectContext, GuardContext, PolicyDenied, TransitionEngine, new_id, thaw
 from asmh.sched.scheduler import task_kinds
 
@@ -136,6 +137,8 @@ def increment_excluded(view, project_id: str, task_id: str, candidate: str) -> b
     """Cold review N2-16: an explicit exclusion of `task_id`'s verified `candidate` from the project's increment, recorded
     by the control plane for a human owner (ControlPlane.exclude_from_increment). An exclusion of another candidate of
     the task, of another project, or not made by a human does not count."""
+    if task_id in not_selected(view, project_id):                  # S5.3.1: it lost its group's selection
+        return True
     for r in view.projections(f"record:{EXCLUSION_RECORD}"):
         d = r.data
         by = d.get("by") or {}

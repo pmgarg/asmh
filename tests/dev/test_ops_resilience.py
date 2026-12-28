@@ -11,7 +11,7 @@ import copy
 
 import pytest
 
-from asmh.core.api import PreconditionFailed, Unavailable, ValidationError, thaw
+from asmh.core.api import PreconditionFailed, Unavailable, ValidationError, record_digest, thaw
 from asmh.ops.drills import DEAD, REFUSES, WORKS
 from asmh.ops.resilience import INTAKE, RECOVERY, RESTORE, fault_obligation
 from tests.dev.later_phase_data import use_phase1_data_profile_for_later_phases
@@ -21,7 +21,9 @@ DECL = {"services": [{"name": "expenses", "objective": 0.99, "window_days": 28}]
         "dependencies": [{"name": "db", "critical": True, "without": "REFUSES", "recovery_s": 60},
                          {"name": "mail", "critical": False, "reason": "messages wait in the database"}],
         "drills": {"interval_days": 90, "rto_s": 600, "rpo_s": 300},
-        "disclosure": {"contact": "security@example.test", "policy": "an answer within five days"}}
+        "disclosure": {"contact": "security@example.test", "policy": "an answer within five days"},
+        "runbook": {"expenses": {"seen_by": "the health question", "steps": ["read the incident", "take the release back"]},
+                    "db": {"seen_by": "the health question", "steps": ["restart the database", "restore the last backup"]}}}
 BUDGET_S = 0.01 * 28 * 86400
 
 
@@ -33,11 +35,11 @@ def _later_phase_machines_use_phase1_data(monkeypatch):
 class Copy:
     """STAND-IN for the isolated copy of the product: keeps markers, a backup and a clock that moves when it recovers."""
 
-    def __init__(self, w, *, restore_s=30, keeps=True, without=REFUSES, mends=True, loses=True, cuts=True, there=True,
+    def __init__(self, w, *, restore_s=30, keeps=True, without=REFUSES, mends=True, loses=True, cuts=True, there=True, stores=True,
                  text="Report to security@example.test"):
         self.text = text
         self.w, self.restore_s, self.keeps, self.without, self.mends, self.loses = w, restore_s, keeps, without, mends, loses
-        self.stopped, self.cuts, self.there = 0, cuts, there
+        self.stopped, self.cuts, self.there, self.has = 0, cuts, there, stores
 
     def start(self, release_id):
         self.data, self.saved, self.up, self.off = set(), set(), True, None
@@ -45,7 +47,11 @@ class Copy:
     def ask(self):
         return (self.without if self.off else WORKS) if self.up else DEAD
 
+    def stores(self):
+        return self.has
+
     def write(self, marker):
+        assert self.has
         self.data.add(marker)
         self.w.clock.advance(seconds=10)
 
@@ -53,9 +59,11 @@ class Copy:
         return set(self.data)
 
     def backup(self):
+        assert self.has
         self.saved = set(self.data) if self.keeps else set()
 
     def lose(self, everything):
+        assert self.has or everything
         if self.loses:
             self.data, self.up = set(), False
 
@@ -161,7 +169,10 @@ def test_a_revoked_or_altered_declaration_is_not_in_force(w):
     lambda d: d["dependencies"].append({"name": "db", "critical": False, "reason": "no"}), lambda d: d["dependencies"][0].pop("without"),
     lambda d: d["dependencies"][1].pop("reason"), lambda d: d["dependencies"].append("cache"), lambda d: d.update(dependencies=None),
     lambda d: d["drills"].update(interval_days=0), lambda d: d.pop("drills"), lambda d: d["disclosure"].update(contact=""),
-    lambda d: d.pop("disclosure")])
+    lambda d: d.pop("disclosure"), lambda d: d.pop("runbook"), lambda d: d["runbook"].pop("db"), lambda d: d["runbook"].pop("expenses"),
+    lambda d: d["runbook"]["db"].update(steps=[]), lambda d: d["runbook"]["db"].update(steps=["  "]), lambda d: d["runbook"]["db"].update(steps="restart"),
+    lambda d: d["runbook"]["db"].update(seen_by=" "), lambda d: d["runbook"]["db"].update(steps=[None]),
+    lambda d: d["runbook"].update(mail={"seen_by": "x", "steps": ["y"]})])
 def test_a_declaration_that_leaves_something_out_is_refused(edit):
     from asmh.ops.resilience import checked_declaration
     d = copy.deepcopy(DECL)
@@ -242,6 +253,84 @@ def test_silence_is_not_health(w):
     assert any("is not known" in x for x in _why(w, w.rid))
 
 
+def test_a_replaced_release_is_not_asked_for_its_budget_but_the_failures_it_had_count(w):
+    """Nobody can look at a release without traffic. What it had used of the project's budget stays used."""
+    w.serve()
+    w.tick()
+    w.clock.advance(hours=1)
+    assert any("is not known" in x for x in _why(w, w.rid))                          # it still serves: its silence counts
+    w.facts.replaced = True
+    assert _why(w, w.rid) == []
+    w.facts.replaced = False
+    _outage(w, BUDGET_S * 1.2)
+    w.facts.replaced = True
+    assert any("error budget is used" in x for x in _why(w, w.rid))
+
+
+# ------------------------------------------------------------------------------------------------ gate item OPS-3
+def _built(w, version=1, **made):
+    """The release manifest of `w.rid`, built with this registered runtime manifest."""
+    p = next(p for p in w.all("record:runtime_manifest") if p.data["record"]["manifest_version"] == version)
+    m = {**thaw(p.data["record"]["manifest"]), "readiness": {"ready_path": "/ready"}}
+    w.eng.put_record("runtime_manifest", p.entity_id, {"record": {**thaw(p.data["record"]), "manifest": m}}, project_id=w.prj, actor=SVC,
+                     idempotency_key=f"r{version}", expected_version=p.version)
+    w.eng.put_record("release_manifest", w.rid, {"project_id": w.prj, "runtime_manifest": {"version": version, "digest": record_digest(m)}, **made},
+                     project_id=w.prj, actor=SVC, idempotency_key="made")
+
+
+def _ops3(w):
+    return w.read(lambda v: w.ops.monitoring_answer(v, w.prj, w.rid))
+
+
+def test_monitoring_alerts_and_runbook_are_there_for_each_component(w):
+    _built(w)
+    said, why, facts = _ops3(w)
+    assert said == "PASS" and facts["components"] == ["expenses", "db"] and facts["seen_by"] == {"expenses": "health question", "db": "health question"}
+    w.clock.advance(days=3)
+    assert _ops3(w)[2] == facts                                           # the same answer another day
+
+
+def test_without_an_approved_runbook_or_a_drill_nobody_can_say():
+    v = World()
+    _manifest(v, "db")
+    v.rid = _candidate(v)
+    assert _ops3(v)[0] is None and "with a manifest" in _ops3(v)[1]
+    _built(v)
+    v.ops.declare(v.prj, DECL)
+    v.tick()
+    assert _ops3(v)[0] is None and "no runbook" in _ops3(v)[1]           # written, but nobody approved it
+    v.answer(next(a.entity_id for a in v.all("approval")))
+    v.tick()
+    assert _ops3(v)[0] is None and "it was never done on this release" in _ops3(v)[1]
+
+
+def test_a_component_the_declaration_does_not_know_is_a_fail(w):
+    """The components come from what the release was built with, not from what the declaration names or a later manifest says."""
+    _manifest(w, "db", "mail", "queue", version=2)
+    _built(w, version=2)
+    _manifest(w, "db", version=3)
+    said, why, _ = _ops3(w)
+    assert said == "FAIL" and "says nothing about queue" in why
+
+
+def test_a_runtime_manifest_that_is_not_the_builds_own_says_nothing(w):
+    _built(w, runtime_manifest={"version": 1, "digest": "sha256:" + "0" * 64})
+    assert _ops3(w)[0] is None and "not on record" in _ops3(w)[1]
+
+
+def test_a_failure_that_the_health_question_does_not_show_needs_an_alert_that_arrived(w):
+    from tests.dev.ops_world import alert
+    _built(w)
+    w.clock.advance(seconds=60)
+    _drill(w, w.rid, Copy(w, without=WORKS))
+    said, why, _ = _ops3(w)
+    assert said == "FAIL" and "no alert about it ever arrived" in why
+    w.ops.ingest_alert(w.prj, alert(w.clock, service="mail"))
+    assert _ops3(w)[0] == "FAIL"
+    w.ops.ingest_alert(w.prj, alert(w.clock, service="db"))
+    assert _ops3(w)[0] == "PASS" and _ops3(w)[2]["seen_by"]["db"] == "alert"
+
+
 # ------------------------------------------------------------------------------------------------ the drills
 def test_a_release_without_a_passing_restore_drill_in_the_interval_is_refused(w):
     """AT-FR-OP-06, second half."""
@@ -278,6 +367,26 @@ def test_a_dependency_that_was_not_shown_to_be_cut_proves_nothing(w, target, see
     out = _drill(w, w.rid, Copy(w, without=WORKS, **target))
     assert out[ob][0] == "FAIL" and seen in w.evidence.records[ob][-1]["result"]["details"]
     assert any("db" in x for x in _why(w, w.rid))  # AT-FR-OP-06: NEGATIVE a-fault-that-was-never-injected-is-no-drill
+
+
+def test_a_product_that_stores_nothing_loses_only_its_place(w):
+    """CR-0133 (proposed). The recovery time is measured; there is no data, so no loss of it is claimed."""
+    out = _drill(w, w.rid, Copy(w, stores=False))
+    said = {ob: w.evidence.records[ob][-1]["result"]["details"] for ob in (RESTORE, RECOVERY)}
+    assert out[RESTORE][0] == out[RECOVERY][0] == "PASS" and all('"stored": "NOTHING"' in x and "rpo_s" not in x for x in said.values())
+    assert '"rto_s": 30' in said[RECOVERY] and _why(w, w.rid) == []
+    # NEGATIVE: that drill says nothing about a later release, which may store something
+    other = _candidate(w, 2)
+    _drill(w, other)
+    for ob in (RESTORE, RECOVERY):
+        w.evidence.records[ob].pop()
+    assert len([x for x in _why(w, other) if "a release that stored nothing" in x]) == 2  # AT-FR-OP-06: NEGATIVE a-drill-without-data-does-not-count-for-another-release
+
+
+@pytest.mark.parametrize("target", [{"loses": False}, {"restore_s": 700}, {"stores": None}])
+def test_without_data_the_place_must_still_go_and_come_back_in_time(w, target):
+    out = _drill(w, w.rid, Copy(w, **{"stores": False, **target}))
+    assert out[RECOVERY][0] in ("FAIL", "ERROR") and any("disaster recovery" in x for x in _why(w, w.rid))
 
 
 def test_a_drill_that_breaks_off_is_recorded_as_one(w):

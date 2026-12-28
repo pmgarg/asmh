@@ -85,7 +85,7 @@ class Round:
 
         exposed = step("exposed releases", lambda: list(self.r.read(lambda v: self.facts.exposed(v, project_id))))
         serving = step("serving release", lambda: self.r.read(lambda v: self.facts.serving(v, project_id)))
-        for rid in dict.fromkeys([*(exposed or ()), *([serving] if serving else ())]):
+        for rid in ([serving] if serving else []) if exposed is None else exposed:
             step(f"release decision of {rid}", lambda: self._decide(project_id, rid, rid == serving, out))
             step(f"health of {rid}", lambda: self._health(project_id, rid, rid == serving, out))
         for inc in step("open incidents", lambda: self.r.read(lambda v: self.book.open(v, project_id))) or ():

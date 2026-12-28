@@ -9,7 +9,11 @@ names the commit, so a caller cannot have a check of one thing signed as a check
 * rollback_rehearsal: in an environment made for it, the serving release runs, the new one takes over as in production (5, 25, 100 percent),
   and the serving one is brought back: it must be healthy, alone, the same file, and the stored data complete;
 * migration, backup_restore, reconciliation (a release that changes stored data): the same run, over a copy of the stored data: the new
-  release starts on it, every old row is still there with its old values, and a backup taken afterwards can be restored and read.
+  release starts on it, every old row is still there with its old values, and a backup taken afterwards can be restored and read;
+* privacy (the same releases): every column that is in the store after that run is stated to hold personal data or not, and personal data
+  has its rules and a deletion test that passed (asmh.release.data_checks).
+
+A release that is said to change no stored data and does change its tables or columns fails its rehearsal.
 
 What a check could not establish is UNVERIFIABLE and what it saw go wrong is FAIL; neither passes. The copy of the stored data stays on this
 machine and is removed with the rehearsal environment."""
@@ -23,14 +27,14 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 from asmh.core.api import AsmhError, ValidationError, bytes_digest, canonical_json, new_id, record_digest
-from asmh.release import bundle, health, router, stored_data, targets
+from asmh.release import bundle, data_checks, health, operations, router, stored_data, targets
 from asmh.release.deploy_verifier import DATA_CHECKS, LEVEL5_CHECKS, LEVEL5_SUITE, level5_records
 from asmh.release.health import HEALTHY, UNKNOWN, HealthRule, HealthWatch
 from asmh.release.model import PRODUCTION, STAGING, manifest_record
 from asmh.release.targets import CANARY_PERCENT, FULL_STAGES, ContainerTarget, Revision
 
 SMOKE, RECOVERY, ROLLBACK_REHEARSAL = LEVEL5_CHECKS
-MIGRATION, BACKUP_RESTORE, RECONCILIATION = DATA_CHECKS
+MIGRATION, BACKUP_RESTORE, RECONCILIATION, PRIVACY = DATA_CHECKS
 VERIFIER = "asmh-verification-controller"
 RECOVERY_LIMIT_S = 60
 
@@ -49,7 +53,7 @@ class Checked:
 
 def level5_suites() -> dict[str, str]:
     """{suite id: digest} of the checks as this code runs them, for the versions in force (CurrentVersions.suites)."""
-    code = {Path(m.__file__).name: bytes_digest(Path(m.__file__).read_bytes()) for m in (targets, router, health, stored_data)}
+    code = {Path(m.__file__).name: bytes_digest(Path(m.__file__).read_bytes()) for m in (targets, router, health, operations, stored_data, data_checks)}
     code[Path(__file__).name] = bytes_digest(Path(__file__).read_bytes())
     return {LEVEL5_SUITE + c: record_digest({"check": c, "code": code}) for c in (*LEVEL5_CHECKS, *DATA_CHECKS)}
 
@@ -60,24 +64,29 @@ def staging_environment(target: ContainerTarget) -> str:
 
 
 class StagingController:
-    """`producer`: the controller's own signing session (asmh.thread.api.EvidenceProducer). `policy_bundle`: {"version", "digest"} in force."""
+    """`producer`: the controller's own signing session (asmh.thread.api.EvidenceProducer). `policy_bundle`: {"version", "digest"} in force.
+    `records`: the controller's own evidence verifier (asmh.release.statements.BuildRecords), for the evidence of deletion tests."""
 
-    def __init__(self, target: ContainerTarget, *, producer: Any, policy_bundle: Mapping[str, str], clock: Callable[[], str], version: str = "1",
+    def __init__(self, target: ContainerTarget, *, producer: Any, policy_bundle: Mapping[str, str], clock: Callable[[], str], records: Any = None, version: str = "1",
                  rule: HealthRule = HealthRule()):
+        self.records = records
         self.target, self.producer, self.policy_bundle, self.clock, self.version, self.rule = target, producer, dict(policy_bundle), clock, version, rule
 
-    def run(self, manifest: Mapping[str, Any], file: bytes, previous: tuple[Mapping[str, Any], bytes] | None = None) -> list[dict[str, Any]]:
-        """Runs every due check and signs one level 5 record of each, whatever its outcome."""
+    def run(self, manifest: Mapping[str, Any], file: bytes, previous: tuple[Mapping[str, Any], bytes] | None = None,
+            stated: Mapping[str, Any] | None = None) -> list[dict[str, Any]]:
+        """Runs every due check and signs one level 5 record of each, whatever its outcome. `stated`: {"datasets": what persons state,
+        "evidence": the signed envelopes of the deletion tests they name}."""
         self._about(manifest, file)
         if previous is not None:
             self._about(*previous)
-        return [self.producer.produce(self._record(manifest, c)) for c in self.checks(manifest, file, previous)]
+        return [self.producer.produce(self._record(manifest, c)) for c in self.checks(manifest, file, previous, stated)]
 
-    def checks(self, manifest: Mapping[str, Any], file: bytes, previous: tuple[Mapping[str, Any], bytes] | None = None) -> list[Checked]:
+    def checks(self, manifest: Mapping[str, Any], file: bytes, previous: tuple[Mapping[str, Any], bytes] | None = None,
+               stated: Mapping[str, Any] | None = None) -> list[Checked]:
         out = [self._checked(SMOKE, lambda: self._smoke(manifest)), self._checked(RECOVERY, lambda: self._recovery(manifest))]
         found: dict[str, Any] = {}
         due = [ROLLBACK_REHEARSAL, *(DATA_CHECKS if manifest["changes_data"] is not False else ())]
-        whole = self._checked(ROLLBACK_REHEARSAL, lambda: self._rehearsal(manifest, file, previous, found))
+        whole = self._checked(ROLLBACK_REHEARSAL, lambda: self._rehearsal(manifest, file, previous, found, stated or {}))
         for c in due:
             seen = found.get(c)
             out.append(whole if c == ROLLBACK_REHEARSAL else seen if isinstance(seen, Checked) else
@@ -110,19 +119,19 @@ class StagingController:
         said, more = self._healthy(self.target, rid, STAGING)
         return f"answered again after {took} s; {said}", {**measured, **more}
 
-    def _rehearsal(self, m: Mapping[str, Any], file: bytes, previous: tuple[Mapping[str, Any], bytes] | None, found: dict[str, Any]
-                   ) -> tuple[str, dict[str, Any]]:
+    def _rehearsal(self, m: Mapping[str, Any], file: bytes, previous: tuple[Mapping[str, Any], bytes] | None, found: dict[str, Any],
+                   stated: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
         files = {m["artifacts"][0]["digest"]: file, **({previous[0]["artifacts"][0]["digest"]: previous[1]} if previous else {})}
         runtime = json.loads(_member(file, bundle.RUNTIME))
         with tempfile.TemporaryDirectory(prefix="asmh-rehearsal-") as d:
             place = ContainerTarget(Path(d) / "target", m["project_id"], file=files.__getitem__, image=self.target.image)
             try:
-                return self._rehearsed(place, m, previous[0] if previous else None, runtime, found)
+                return self._rehearsed(place, m, previous[0] if previous else None, runtime, found, stated)
             finally:
                 place.remove()
 
-    def _rehearsed(self, place: ContainerTarget, m: Mapping[str, Any], old: Mapping[str, Any] | None, runtime: Mapping[str, Any], found: dict[str, Any]
-                   ) -> tuple[str, dict[str, Any]]:
+    def _rehearsed(self, place: ContainerTarget, m: Mapping[str, Any], old: Mapping[str, Any] | None, runtime: Mapping[str, Any], found: dict[str, Any],
+                   stated: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
         def rev(of: Mapping[str, Any], key: str, percent: int) -> Revision:
             return Revision(key, of["release_id"], tuple(a["digest"] for a in of["artifacts"]), percent)
         copy, whence = None, "nothing is stored yet"
@@ -142,6 +151,9 @@ class StagingController:
         found[MIGRATION] = Checked(MIGRATION, "PASS", said, {"previous": old["release_id"] if old else None})
         found[RECONCILIATION] = self._checked(RECONCILIATION, lambda: self._reconciled(start, place.export(PRODUCTION, runtime)))
         found[BACKUP_RESTORE] = self._checked(BACKUP_RESTORE, lambda: self._restored(place, runtime))
+        found[PRIVACY] = self._checked(PRIVACY, lambda: self._privacy(m, place.export(PRODUCTION, runtime), stated))
+        if m["changes_data"] is False:
+            self._unchanged(start, place.export(PRODUCTION, runtime))
         t0 = time.monotonic()
         if old is None:
             place.clear(PRODUCTION, "back")
@@ -163,6 +175,21 @@ class StagingController:
             return "nothing was stored before this release", {"tables": {}}
         got = self._same(before, after, "the new release started")
         return "every row that was stored is there with its values", got
+
+    def _privacy(self, m: Mapping[str, Any], store: bytes | None, stated: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
+        columns = {} if store is None else stored_data.columns(store, image=self.target.image)
+        shown = [self.records.verify_evidence(e) for e in stated.get("evidence") or ()]
+        mine = [v.record for v in shown if v.key_project == m["project_id"] and v.record["project_id"] == m["project_id"]]
+        why = data_checks.privacy_refusal(columns, stated.get("datasets") or [], data_checks.deletion_tested(mine, m))
+        if why is not None:
+            raise CheckFailed(why)
+        return f"{sum(map(len, columns.values()))} columns are stated, and personal data has its rules and deletion tests", {
+            "columns": record_digest(columns), "datasets": record_digest({"datasets": stated.get("datasets") or []})}
+
+    def _unchanged(self, before: bytes | None, after: bytes | None) -> None:
+        was, now = ({} if x is None else stored_data.columns(x, image=self.target.image) for x in (before, after))
+        if was != now and before is not None:
+            raise CheckFailed(f"the release is said to change no stored data, and its tables change from {was} to {now}"[:600])
 
     def _restored(self, place: ContainerTarget, runtime: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
         backup = place.export(PRODUCTION, runtime)
@@ -219,11 +246,13 @@ class StagingController:
 
 class StagingChecks:
     """The control plane's side. `controller(manifest, file, previous) -> signed envelopes`: `StagingController.run`, in the verification
-    controller's process. `file(digest)`: the plane's store. `serving(view, project id)`: the release that serves production, or None."""
+    controller's process. `file(digest)`: the plane's store. `serving(view, project id)`: the release that serves production, or None. `stated(view, project id)`:
+    asmh.release.data_checks.DatasetBook.stated; none composed: nothing is stated, so a store with columns does not pass `privacy`."""
 
     def __init__(self, engine: Any, *, controller: Callable[..., Sequence[Mapping[str, Any]]], file: Callable[[str], bytes],
-                 evidence: Callable[[str], Any], serving: Callable[[Any, str], str | None]):
-        self.engine, self.controller, self.file, self.evidence, self.serving = engine, controller, file, evidence, serving
+                 evidence: Callable[[str], Any], serving: Callable[[Any, str], str | None],
+                 stated: Callable[[Any, str], list[dict[str, Any]]] = lambda view, project_id: []):
+        self.engine, self.controller, self.file, self.evidence, self.serving, self.stated = engine, controller, file, evidence, serving, stated
 
     def run(self, release_id: str) -> tuple[str, ...]:
         """Runs every due check on the deployed release and has the verification controller sign one level 5 record each; their ids."""
@@ -233,8 +262,12 @@ class StagingChecks:
             m = manifest_record(view, release_id)
             before = self.serving(view, m["project_id"])
             old = None if before is None else manifest_record(view, before)
-        envelopes = self.controller(m, self._file(m), None if old is None else (old, self._file(old)))
+            datasets = self.stated(view, m["project_id"])
         store = self.evidence(m["project_id"])
+        tests = {f["deletion_test"] for d in datasets for f in d["fields"].values() if f.get("personal")}
+        revoked = store.revoked_ids()
+        shown = [store.envelope(r["id"]) for r in store.all_evidence() if r.get("obligation_id") in tests and r["id"] not in revoked] if tests else []
+        envelopes = self.controller(m, self._file(m), None if old is None else (old, self._file(old)), {"datasets": datasets, "evidence": shown})
         return tuple(store.append_evidence(e) for e in envelopes)
 
     def _file(self, m: Mapping[str, Any]) -> bytes:

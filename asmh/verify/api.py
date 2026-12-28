@@ -355,3 +355,11 @@ from asmh.verify.service import semantic_check  # noqa: E402
 from asmh.verify.system import release_run  # noqa: E402
 
 __all__ += ["ReleaseUnderTest", "judged_verdict", "product_guards", "release_run", "semantic_check"]
+# phase 5 (S5.4.1): verified work that a selection keeps out of the product
+from asmh.verify.not_selected import SELECTION, not_selected  # noqa: E402
+
+__all__ += ["SELECTION", "not_selected"]
+# phase 4 (asmh.release): the containers of a plane carry its owner's labels, so that what a killed plane left is found and removed
+from asmh.verify.leftovers import labels as owner_labels  # noqa: E402
+
+__all__ += ["owner_labels"]

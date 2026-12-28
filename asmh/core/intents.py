@@ -203,7 +203,8 @@ def intent_binds(view, intent_id: str) -> dict[str, Any] | None:
 
 def intent_guards(*, clock: Callable[[], float] = time.time,
                   approval_ok: Callable[[GuardContext, str], Any] | None = None, directory: Any = None,
-                  release_digest: Callable[[Any, str, str], str | None] | None = None) -> dict[str, Callable]:
+                  release_digest: Callable[[Any, str, str], str | None] | None = None,
+                  project_end: Callable[[Any, Mapping[str, Any]], str | None] | None = None) -> dict[str, Callable]:
     """Every guard predicate of the side_effect_intent machine (I01-I09) except the policy and authorisation ones (B:
     policy_allow_current, intent_authorization_current). Ports absent = the predicate refuses (fail closed)."""
 
@@ -217,6 +218,9 @@ def intent_guards(*, clock: Callable[[], float] = time.time,
         inside their origin's own fenced transaction (or by the integration controller), so nothing else to fence."""
         d = _intent(ctx)
         origin = str(d.get("origin") or "")
+        if origin.startswith("project:") and d.get("kind") == "ROLLBACK" and project_end is not None:            # CR-0134
+            why = project_end(ctx.view, d)
+            return why is None, why or ""
         if not origin.startswith("release:"):
             return (False, "a release intent comes only from a release transition") if d.get("kind") in RELEASE_FENCE else (True, "")
         rid = origin.split(":", 1)[1]

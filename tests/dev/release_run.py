@@ -1,7 +1,8 @@
 """A whole release run for the pipeline tests: real builds, signatures, evidence store, verifier, target, health readings, executor, reconciler,
 and the release machine of the control plane (asmh.sched.release_machine) with its guards, intents and rollback target. STAND-INS, named here
-because they count for no acceptance: the release decision about the merged tree (`tree_problems`), the evaluation of the ten gates (`_gates`:
-signed evidence, no gate rule), the people who approve (`approve`), operations (`Operations`) and the product validation session (`validated`)."""
+because they count for no acceptance: the release decision about the merged tree (`tree_problems`), the seven gates about the source, OPS-3 and APV-3
+(`_gates`: signed evidence, no gate rule; SUPPLY_CHAIN, DATA and OPERATIONS are evaluated by the real gate service on real evidence), the people who approve (`approve`), operations (`Operations`), the attack
+on the running product unless a test asks for it (`attacked`) and the product validation session (`validated`)."""
 from __future__ import annotations
 
 import json
@@ -13,13 +14,14 @@ from types import SimpleNamespace
 
 from asmh.core.api import InMemoryStateStore, TransitionEngine, k2, new_id, projection, record_digest
 from asmh.core.intents import Reconciler, SideEffectExecutor, intent_guards
-
 from asmh.core.outbox import OutboxDispatcher
 from asmh.core.transitions import ReadView
 from asmh.evals.reviewers import ReviewerRegister, ReviewerTrust, ssh_register_entry, ssh_sign
-from asmh.gates.api import binds_digest
+from asmh.gates.api import ApplicabilityContext, GateInputs, GateService, StoreEvidence, binds_digest, core_catalogue
 from asmh.release import deploy_verifier as V
 from asmh.release.build_service import workflow
+from asmh.release.code_scan import Scan
+from asmh.release.gate_evidence import ReleaseGateEvidence, ReleaseJudge, gate_suites
 from asmh.release.guards import release_guards
 from asmh.release.health import HealthRule, HealthWatch
 from asmh.release.model import manifest_digest, manifest_record, tree_digest
@@ -30,7 +32,7 @@ from asmh.release.trust import signed_body
 from asmh.sched.release_machine import ReleaseMachine
 from asmh.sched.release_tree import serving_release
 from asmh.security.api import INTEGRATION_CONTROLLER, SourceProvenanceLog
-from asmh.thread.api import CurrentVersions, EvidenceProducer, EvidenceStore
+from asmh.thread.api import CurrentVersions, EvidenceProducer, EvidenceStore, evidence_status
 from tests.dev import release_world as W
 
 K2 = k2()
@@ -38,7 +40,8 @@ MERGER = {"id": INTEGRATION_CONTROLLER, "kind": "service"}
 BUNDLE = {"version": "1", "digest": "sha256:" + "7" * 64}
 GATE_SUITE, GATE_ENV = "sha256:" + "8" * 64, "sha256:" + "5" * 64
 RULE = HealthRule(window_s=0.5, gap_s=60)
-REQUIREMENT = "req_01J00000000000000000000001"
+DEPENDENCIES = json.loads((Path(__file__).parents[2] / "governance/policies/asmh-dependency-admission-v4.json").read_text())
+REQUIREMENT, RUN = "req_01J00000000000000000000001", "run_01J00000000000000000000001"
 
 
 class Operations:
@@ -63,7 +66,7 @@ def stamp(at: datetime | None = None) -> str:
 
 
 class Run:
-    def __init__(self, at: Path, zones: W.Zones):
+    def __init__(self, at: Path, zones: W.Zones, *, attacked: bool = False):
         self.zones, self.product = zones, zones.product
         self.owner_key = at / "owner"
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "", "-f", str(self.owner_key)], check=True)
@@ -77,8 +80,9 @@ class Run:
         self.producer = EvidenceProducer(zones.signer.client(VERIFIER))
         self.target = ContainerTarget(at / "target", W.PROJECT, file=zones.service.file)
         self.gate_evidence: dict[tuple[str, str], str] = {}
+        owner = ReviewerTrust(ReviewerRegister([entry]))
         self.store = InMemoryStateStore()
-        self.verifier = V.DeploymentVerifier(policy=W.TRUST, owner=ReviewerTrust(ReviewerRegister([entry])), records=zones.records,
+        self.verifier = V.DeploymentVerifier(policy=W.TRUST, owner=owner, records=zones.records,
                                              envelope=lambda ref: json.loads(zones.store.get(ref)), gates=self._gates,
                                              evidence=lambda pid: self.evidence, current=self.current, clock=lambda: self.now())
         cp = SimpleNamespace(_gates={W.PROJECT: SimpleNamespace(
@@ -100,8 +104,15 @@ class Run:
         self.watch = HealthWatch(self.engine, self.target, rule=RULE)
         controller = StagingController(self.target, producer=self.producer, policy_bundle=BUNDLE, clock=stamp)
         self.adapters = release_adapters(self.engine, self.target, self.verifier, self.watch)
+        self.gates = GateService(self.engine, core_catalogue(), W.PROJECT, inputs=self._inputs, evidence=StoreEvidence(self.evidence, evidence_status),
+                                 current_binds=lambda view, subject: None, clock=lambda: self.now())
+        judge = ReleaseJudge(producer=self.producer, owner=owner, records=zones.records, policy=W.TRUST, dependency_policy=DEPENDENCIES,
+                             profile="COMMERCIAL_SAAS", environment=lambda: GATE_ENV, policy_bundle=BUNDLE, clock=lambda: self.now(),
+                             **({} if attacked else {"attack": lambda *a, **k: Scan(tools={"zap": "stand-in"})}))
+        judged = ReleaseGateEvidence(self.engine, judge=judge, envelope=lambda ref: json.loads(zones.store.get(ref)), file=zones.service.file,
+                                     evidence=lambda pid: self.evidence, admitted=lambda m: [w[0] for w in self.product.wheels.values()], current=self.current)
         self.pipeline = ReleasePipeline(
-            self.engine, build=zones.service, runtime_manifest=lambda c: (1, W.MANIFEST), verifier=self.verifier, watch=self.watch,
+            self.engine, gate_evidence=judged, build=zones.service, runtime_manifest=lambda c: (1, W.MANIFEST), verifier=self.verifier, watch=self.watch,
             staging=StagingChecks(self.engine, controller=controller.run, file=zones.service.file, evidence=lambda pid: self.evidence, serving=self.serving),
             validate_staging=self.validated.append, evidence=lambda pid: self.evidence, current=self.current, clock=lambda: self.now())
         self.outbox = OutboxDispatcher(self.store, clock=lambda: 1e12, enabled_phase=6)
@@ -129,6 +140,10 @@ class Run:
             merge_request="mr", intent_id="int", gate_evidence=["evd"], actor=MERGER, at=stamp())
         self.last, self.commits = commit, self.commits + 1
         with self.store.transaction() as u:
+            if u.projections.get("execution_run", RUN) is None:
+                u.projections.put(projection("execution_run", RUN, "COMPLETED", 1, {"project_id": W.PROJECT, "task_id": "tsk_1"}), expected_version=0)
+                u.projections.put(projection("record:merge_request", "mr", "ACTIVE", 1, {
+                    "project_id": W.PROJECT, "intent": "int_1", "task": "tsk_1", "requested_commit": commit}), expected_version=0)
             if u.projections.get("requirement", REQUIREMENT) is None:
                 u.projections.put(projection("requirement", REQUIREMENT, "APPROVED", 1, {"project_id": W.PROJECT, "version": 1}), expected_version=0)
         composition = replace(self.product.composition(commit, self.commits), requirement_versions=({"id": REQUIREMENT, "version": 1},))
@@ -139,7 +154,7 @@ class Run:
         with self.store.transaction() as u:
             view = ReadView(u)
             m, current = manifest_record(view, rid), self.current(view, rid)
-            ids = [e for (r, g), e in self.gate_evidence.items() if r == rid and (kind == "RELEASE" or V.STAGE_OF_GATE[g] == "STAGING")]
+            ids = [e for g, x in self._gates(view, rid).items() if kind == "RELEASE" or V.STAGE_OF_GATE[g] == "STAGING" for e in x.evidence_ids]
             ids += list(V.level5_records(self.evidence, current, m)[1]) if kind == "RELEASE" else []
             a = {"kind": kind, "project_id": W.PROJECT, "subject": {"type": "release", "id": rid}, "approver": {"id": "olivia", "kind": "human"},
                  "expires_at": stamp(datetime.now(timezone.utc) + timedelta(days=1)),
@@ -189,21 +204,36 @@ class Run:
         found = [p for p in ctx.view.projections("approval") if p.data["kind"] == kind and p.data["subject"]["id"] == ctx.entity.entity_id and p.state == "GRANTED"]
         return bool(found), f"no {kind} approval"
 
+    def _inputs(self, rid):
+        with self.store.read() as u:
+            view = ReadView(u)
+            m, state = manifest_record(view, rid), view.projection("release", rid).state
+            return GateInputs(state, ApplicabilityContext("MEDIUM", {"CODE", "DATA"} if m["changes_data"] else {"CODE"}, deploy_targets={"production"}),
+                              self.current(view, rid), required_artifacts=(tree_digest(m["source_tree"]),))
+
     def _gates(self, view, rid):
         m, out = manifest_record(view, rid), {}
         for g in V.STAGE_OF_GATE:
+            if g in V.FILE_GATES:
+                if g == "OPERATIONS" and (rid, g) not in self.gate_evidence:
+                    self.gate_evidence[rid, g] = [self._stand_in(m, g, i) for i in ("OPS-3", "APV-3")]
+                out[g] = self.gates.evaluate(rid, g)
+                continue
             if (rid, g) not in self.gate_evidence:
-                digest = m["artifacts"][0]["digest"] if g in V.FILE_GATES else tree_digest(m["source_tree"])
-                record = {"id": new_id("evd"), "version": 1, "project_id": W.PROJECT, "data_class": "EVIDENCE_AUDIT", "created_at": stamp(),
-                          "created_by": {"id": VERIFIER, "kind": "service"}, "scope": "GATE_ITEM",
-                          "subject": {"source_commit": m["source_commit"], "artifact_digests": [digest], "gate_item": {"gate": g, "item": "X-1"}},
-                          "test_suite": {"tier": 2, "suite_id": "gates", "digest": GATE_SUITE}, "environment_digest": GATE_ENV, "policy_bundle": BUNDLE,
-                          "verifier": {"kind": "service", "identity": VERIFIER, "version": "1"}, "execution_profile": "static", "level": 1,
-                          "result": {"outcome": "PASS", "details": "stand-in", "logs_digest": "sha256:" + "6" * 64, "gaps": []},
-                          "observation": {"channel": "CONTROLLER_OBSERVED", "integrity": "NONE"}}
-                self.gate_evidence[rid, g] = self.evidence.append_evidence(self.producer.produce(record))
+                self.gate_evidence[rid, g] = self._stand_in(m, g, "X-1")
             out[g] = SimpleNamespace(gate=g, state="PASS", evidence_ids=(self.gate_evidence[rid, g],), applicability=SimpleNamespace(applies=True))
         return out
+
+    def _stand_in(self, m, gate, item):
+        return self.evidence.append_evidence(self.producer.produce({
+            "id": new_id("evd"), "version": 1, "project_id": W.PROJECT, "data_class": "EVIDENCE_AUDIT", "created_at": stamp(),
+            "created_by": {"id": VERIFIER, "kind": "service"}, "scope": "GATE_ITEM",
+            "subject": {"source_commit": m["source_commit"], "artifact_digests": sorted({m["artifacts"][0]["digest"], tree_digest(m["source_tree"])}),
+                        "gate_item": {"gate": gate, "item": item}},
+            "test_suite": {"tier": 2, "suite_id": "gates", "digest": GATE_SUITE}, "environment_digest": GATE_ENV, "policy_bundle": BUNDLE,
+            "verifier": {"kind": "service", "identity": VERIFIER, "version": "1"}, "execution_profile": "static", "level": 1,
+            "result": {"outcome": "PASS", "details": "stand-in", "logs_digest": "sha256:" + "6" * 64, "gaps": []},
+            "observation": {"channel": "CONTROLLER_OBSERVED", "integrity": "NONE"}}))
 
     def current(self, view, rid):
         m, suites = manifest_record(view, rid), level5_suites()
@@ -211,5 +241,5 @@ class Run:
             self._environment = staging_environment(self.target)
         return CurrentVersions(requirements={REQUIREMENT: 1}, source_commit=m["source_commit"],
                                artifact_digests=frozenset({m["artifacts"][0]["digest"], m["source_digest"], tree_digest(m["source_tree"])}),
-                               suites={"gates": GATE_SUITE, **suites}, environment_digest=GATE_ENV, policy_bundle_digest=BUNDLE["digest"],
+                               suites={"gates": GATE_SUITE, **gate_suites(), **suites}, environment_digest=GATE_ENV, policy_bundle_digest=BUNDLE["digest"],
                                suite_environments=dict.fromkeys(suites, self._environment))

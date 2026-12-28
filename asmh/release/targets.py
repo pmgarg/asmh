@@ -26,7 +26,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping, Protocol, Sequence
 
-from asmh.core.api import AsmhError, ReadView, Unavailable, ValidationError, workdirs
+from asmh.core.api import AsmhError, ReadView, Unavailable, ValidationError, documents, workdirs
 from asmh.release import bundle, router
 from asmh.release import stored_data
 from asmh.release.model import ENVIRONMENTS, PRODUCTION, STAGE_OF_INTENT, manifest_record
@@ -62,6 +62,10 @@ class DeployTarget(Protocol):
     def outcome(self, environment: str, key: str) -> Mapping[str, Any] | None: ...
     def running(self, environment: str) -> tuple[Revision, ...]: ...
     def ask(self, environment: str, release_id: str, requests: Sequence[Mapping[str, Any]]) -> Mapping[str, Any]: ...
+
+
+# by name; `docker volume ls` and `network ls` name them by default
+LISTINGS = {"container": ("ps", "-a", "--format", "{{.Names}}"), "network": ("network", "ls", "--format", "{{.Name}}"), "volume": ("volume", "ls", "--format", "{{.Name}}")}
 
 
 class ContainerTarget:
@@ -174,6 +178,104 @@ class ContainerTarget:
         port = self._ok("port", self._door(environment), str(router.DOOR)).splitlines()[0].rpartition(":")[2]
         return f"http://127.0.0.1:{port}/"
 
+    def host(self, environment: str, release_id: str) -> str:
+        """The address of the revision of this release on the environment's own network."""
+        entry = next(r for r in self._state(environment)["active"] if r["release_id"] == release_id)
+        return f"http://{entry['container']}:{entry['port']}"
+
+    def beside(self, environment: str, image: str, command: Sequence[str], *, work: Path, to: str, timeout: float) -> subprocess.CompletedProcess:
+        """Runs a tool on the environment's network, which has no way out, with the folder `work` at `to`; what it said. Never in production."""
+        if environment == PRODUCTION:
+            raise ValidationError("no tool runs beside production")
+        name = f"asmh-{self.id}-tool"
+        self._discard([name])
+        try:
+            return self._docker("run", "--name", name, "--network", self._net(environment), *self._labels(environment), "--cap-drop", "ALL",
+                                "--security-opt", "no-new-privileges", "--memory", "4g", "--pids-limit", "2048", "--pull", "never",
+                                "-v", f"{work}:{to}", image, *command, timeout=timeout)
+        finally:
+            self._discard([name])
+
+    # -- for a copy that is thrown away (a drill, STAGING only): what production loses when something breaks
+    def serve(self, environment: str, name: str, spec: Any) -> None:
+        """A dependency service the harness provides (asmh.verify ServiceSpec), found by its name on the environment's network."""
+        self._copy_only(environment)
+        self._door_up(environment)
+        files = ["-v", f"{spec.files}:/svc:ro"] if spec.files else []
+        self._ok("run", "-d", "--name", self._service(environment, name), "--network", self._net(environment), "--network-alias", name,
+                 *self._labels(environment), *HARDENING, *files, spec.image, *spec.command)
+
+    def plug(self, environment: str, name: str, on: bool) -> None:
+        self._copy_only(environment)
+        there = self._net(environment) in self._ok("inspect", "--format", "{{json .NetworkSettings.Networks}}", self._service(environment, name))
+        if on and not there:
+            self._ok("network", "connect", "--alias", name, self._net(environment), self._service(environment, name))
+        elif there and not on:
+            self._ok("network", "disconnect", "-f", self._net(environment), self._service(environment, name))
+
+    def cut_data(self, environment: str, store: str) -> None:
+        """The product can use its stored data no more: neither open it, which the rights of the folder refuse, nor through a handle it
+        already holds, because another program holds every lock SQLite needs for reading or writing."""
+        self._copy_only(environment)
+        volume, lock = self._data(environment), self._name(environment, "lock")
+        self._discard([lock])
+        self._ok("run", "-d", "--name", lock, "--network", "none", *self._labels(environment), *HARDENING, "--user", PRODUCT_USER, "-v",
+                 f"{volume}:{stored_data.DATA}", self.image, "python", "-I", "-c", LOCKED, f"{stored_data.DATA}/{os.path.basename(store)}")
+        until = time.monotonic() + 15
+        while "locked" not in self._ok("logs", lock):
+            if time.monotonic() > until or not self._inspect(lock).get("Running"):
+                self._discard([lock])
+                raise Unavailable("the stored data is in use without a pause, so it could not be taken away from the product")
+            time.sleep(0.1)
+        self._rights(volume, f"chown 0:0 {stored_data.DATA} && chmod 700 {stored_data.DATA}")
+
+    def mend_data(self, environment: str) -> None:
+        self._copy_only(environment)
+        self._rights(self._data(environment), f"chmod 755 {stored_data.DATA} && chown {PRODUCT_USER} {stored_data.DATA}")
+        self._discard([self._name(environment, "lock")])
+
+    def data_locked(self, environment: str) -> bool:
+        return bool(self._inspect(self._name(environment, "lock")).get("Running"))
+
+    def _data(self, environment: str) -> str:
+        return f"asmh-{self.id}-{environment.lower()}-data"
+
+    def _rights(self, volume: str, command: str) -> None:
+        self._ok("run", "--rm", "--network", "none", "--cap-drop", "ALL", "--cap-add", "CHOWN", "--cap-add", "FOWNER", "--user", "0", "-v",
+                 f"{volume}:{stored_data.DATA}", self.image, "sh", "-c", command)
+
+    def destroy_data(self, environment: str) -> None:
+        """The disk with the stored data is gone, and with it the containers that used it."""
+        self._copy_only(environment)
+        for r in self._state(environment)["active"]:
+            self._discard([r["container"]])
+        self._discard([self._name(environment, "lock")])
+        self._ok("volume", "rm", "-f", self._data(environment))
+
+    def tried(self, environment: str, release_id: str, script: str, *args: str) -> bool:
+        """Whether this Python script ends well as the product's user in the product's container."""
+        return self._inside(environment, release_id, script, args).returncode == 0
+
+    def said(self, environment: str, release_id: str, script: str) -> str:
+        if (r := self._inside(environment, release_id, script, ())).returncode:
+            raise Unavailable(f"a look into the product's container failed: {r.stderr.decode(errors='replace')[-300:]}")
+        return r.stdout.decode()
+
+    def _inside(self, environment: str, release_id: str, script: str, args: Sequence[str]) -> Any:
+        entry = next((r for r in self._state(environment)["active"] if r["release_id"] == release_id), None)
+        r = None if entry is None else self._docker("exec", "--user", PRODUCT_USER, entry["container"], "python", "-I", "-c", script, *args)
+        if r is None or r.returncode not in (0, 1):
+            raise Unavailable(f"nothing could be tried in the product's container: {'it is not there' if r is None else r.stderr.decode(errors='replace')[-300:]}")
+        return r
+
+    @staticmethod
+    def _copy_only(environment: str) -> None:
+        if environment == PRODUCTION:
+            raise ValidationError("nothing is broken in production")
+
+    def _service(self, environment: str, name: str) -> str:
+        return f"asmh-{self.id}-{environment.lower()}-svc-{hashlib.sha256(name.encode()).hexdigest()[:12]}"
+
     def crash(self, environment: str, release_id: str) -> None:
         """Kills the product's processes as a fault would (recovery check, STAGING only); the engine starts the container again."""
         if environment == PRODUCTION:
@@ -209,6 +311,41 @@ class ContainerTarget:
             for name in self._ok(*listing, "--filter", f"label={LABEL}={self.id}").split():
                 self._ok(*end, name)
         shutil.rmtree(self.root, ignore_errors=True)
+
+    # -- the end of the project. What the product stored is data, not infrastructure: it goes in its own step, after the legal holds
+    def left(self) -> list[str]:
+        """Everything of the project the engine and this folder still have, asked now, whatever made it (also the copies of drills)."""
+        out = [f"{kind} {n}" for kind, listing in LISTINGS.items() if kind != "volume" for n in self._listed(listing)]
+        return sorted(out + [f"file {p.relative_to(self.root)}" for p in self.root.rglob("*") if p.is_file() and p.parent.name != "backups"])
+
+    def data_left(self) -> list[str]:
+        """The volumes with stored data, and the copies made before a change of production."""
+        return sorted([f"volume {n}" for n in self._listed(LISTINGS["volume"])] + [f"backup {p.relative_to(self.root)}" for p in self.root.glob("*/backups/*")])
+
+    def dismantle(self) -> None:
+        """The containers, networks and files of environments in which nothing serves any more."""
+        if busy := [e for e in ENVIRONMENTS if self._state(e)["active"]]:
+            raise ValidationError(f"a release still serves in {', '.join(busy)}")
+        for kind in ("container", "network"):
+            for name in self._listed(LISTINGS[kind]):
+                self._ok(*((kind, "rm", "-f", "-v") if kind == "container" else (kind, "rm")), name)
+        for p in self.root.iterdir():
+            for q in p.iterdir() if p.is_dir() else ():
+                if q.name != "backups":
+                    shutil.rmtree(q) if q.is_dir() and not q.is_symlink() else q.unlink()
+            if p.is_dir() and not any(p.iterdir()):
+                p.rmdir()
+            elif not p.is_dir():
+                p.unlink()
+
+    def delete_data(self) -> None:
+        for name in self._listed(LISTINGS["volume"]):
+            self._ok("volume", "rm", name)
+        for at in self.root.glob("*/backups"):
+            shutil.rmtree(at)
+
+    def _listed(self, listing: Sequence[str]) -> list[str]:
+        return self._ok(*listing, "--filter", f"label=asmh.project={self.project_id}").split()
 
     # -------------------------------------------------------------------------------------------------- containers
     def _start(self, environment: str, revision: Revision, state: Mapping[str, Any]) -> dict[str, Any]:
@@ -279,7 +416,8 @@ class ContainerTarget:
         if self._docker("network", "inspect", net).returncode:
             self._ok("network", "create", "--internal", *self._labels(environment), net)       # a product reaches nothing outside
         code, routes = self._at(environment) / "router", self._at(environment) / "route"
-        code.mkdir(exist_ok=True)
+        code.mkdir(parents=True, exist_ok=True)
+        routes.mkdir(exist_ok=True)
         shutil.copyfile(router.__file__, code / "router.py")
         (code / "router.py").chmod(0o644)
         self._ok("create", "--name", door, "--restart", "unless-stopped", *self._labels(environment), "-p", f"127.0.0.1:{self.ports.get(environment, '')}:{router.DOOR}",
@@ -298,7 +436,9 @@ class ContainerTarget:
             return
         at = self._at(environment) / "backups"
         at.mkdir(mode=0o700, exist_ok=True)
-        (at / f"{time.time_ns()}-{key}.sqlite").write_bytes(data)
+        kept = sorted(at.iterdir())                                                # numbered, not dated: a clock set back must not make the newest the oldest
+        number = int(kept[-1].name.split("-")[0]) + 1 if kept else 1
+        (at / f"{number:012d}-{key}.sqlite").write_bytes(data)
         for old in sorted(at.iterdir())[:-BACKUPS]:
             old.unlink()
 
@@ -342,13 +482,18 @@ class ContainerTarget:
 
     def _state(self, environment: str) -> dict[str, Any]:
         file = self._at(environment) / "state.json"
-        return json.loads(file.read_text("utf-8")) if file.exists() else {"active": [], "keys": {}}
+        if not file.exists():
+            return {"active": [], "keys": {}}
+        state = documents.read(file, "the state of the environment", refuse=Unavailable)
+        if not isinstance(state.get("active"), list) or not isinstance(state.get("keys"), dict):
+            raise Unavailable(f"the state of the environment {file} lacks what is active in it")
+        return state
 
     def _save(self, environment: str, state: Mapping[str, Any]) -> None:
-        _replace(self._at(environment) / "state.json", state)
+        replace_file(self._at(environment) / "state.json", state)
 
     def _route(self, environment: str, active: Sequence[Mapping[str, Any]]) -> None:
-        _replace(self._at(environment) / "route" / "route.json",
+        replace_file(self._at(environment) / "route" / "route.json",
                  {"revisions": [{"key": r["key"], "host": r["container"], "port": r["port"], "percent": r["percent"]} for r in active]})
 
     def _discard(self, containers: Sequence[str]) -> None:
@@ -369,7 +514,7 @@ class ContainerTarget:
         return r.stdout.decode(errors="replace")
 
 
-def _replace(file: Path, content: Mapping[str, Any]) -> None:
+def replace_file(file: Path, content: Mapping[str, Any]) -> None:
     part = file.with_name(f".{file.name}.part")
     with open(part, "w", encoding="utf-8") as f:
         json.dump(content, f)
@@ -399,6 +544,25 @@ def _start_script(runtime: Mapping[str, Any], artifact: str, command: Sequence[s
         f'if [ -e {q(store)} ] && [ ! -e "$at" ]; then mv {q(store)} "$at"; fi; rm -f {q(store)}; ln -s "$at" {q(store)}; ')
     return (f"set -e; if [ ! -e /tmp/.installed ]; then timeout -s KILL {INSTALL_LIMIT_S} sh /src/{q(script)} /artifact/{q(artifact)} {INSTALL_ROOT}; "
             f"{keep}touch /tmp/.installed; fi; cd {INSTALL_ROOT}; exec {shlex.join(command)}")
+
+
+# Holds the lock bytes of SQLite's file format (from 1 GiB, 512 bytes), or of its WAL index
+# (bytes 120 to 127) where one exists: a connection in WAL mode keeps a shared lock on the file itself all the time.
+LOCKED = """
+import fcntl, os, sys, time
+held = []
+wal = (sys.argv[1] + "-shm", 120, 8)
+for path, start, length in [wal] if os.path.exists(wal[0]) else [(sys.argv[1], 0x40000000, 512)] if os.path.exists(sys.argv[1]) else []:
+    f = open(path, "r+b"); held.append(f)
+    until = time.monotonic() + 10
+    while True:
+        try: fcntl.lockf(f, fcntl.LOCK_EX | fcntl.LOCK_NB, length, start); break
+        except OSError:
+            if time.monotonic() > until: sys.exit(1)
+            time.sleep(0.01)
+print("locked", flush=True)
+time.sleep(3600)
+"""
 
 
 # ---------------------------------------------------------------------------------------------------- the adapters

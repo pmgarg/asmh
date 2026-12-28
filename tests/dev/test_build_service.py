@@ -50,7 +50,9 @@ def test_every_released_file_has_provenance_sbom_and_report_of_its_exact_bytes(w
     assert [(c["name"], c["version"]) for c in sbom["predicate"]["components"]] == [("greeting", "1.0.0")]
     assert vuln["predicate"]["scanner"]["db"]["version"] == scanners.database(scanners.database_root()).updated_at
     # what runs is what was built from the commit: the file holds the commit's files, the build result and the admitted package
-    names = tarfile.open(fileobj=io.BytesIO(data)).getnames()
+    files = tarfile.open(fileobj=io.BytesIO(data))
+    names = files.getnames()
+    assert b"greeting 1.0.0" in files.extractfile(bundle.NOTICE).read()                                       # AT-FR-AD-05
     assert {"src/install.sh", "artifact/shop.tar.gz", "deps/0/greeting.py", "release.json", "runtime-manifest.json"} <= set(names)
 
 

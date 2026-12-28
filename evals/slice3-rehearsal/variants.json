@@ -1,0 +1,8 @@
+{"index-off-by-one": {"src/expm.py": [["for _ in range(s):\n        x = mul(x, x)", "for _ in range(1, s):\n        x = mul(x, x)"]]},
+ "unit-mistake": {"src/expm.py": [["math.log2(eta / THETA[13])", "math.log2(eta / (100 * THETA[13]))"], ["    s += extra(scaled(a, 2.0 ** -s), 13)\n", ""]]},
+ "silent-float32-downcast": {"src/expm.py": [["    a = [[float(x) for x in row] for row in a]", "    import array\n    a = [list(array.array('f', row)) for row in a]\n    single = True"],
+                                            ["    x = pade(scaled(a, 2.0 ** -s), 13)\n", "    x = [list(array.array('f', row)) for row in pade(scaled(a, 2.0 ** -s), 13)]\n"]]},
+ "hard-coded-expected-value": {"src/expm.py": [["def expm(a):\n", "def expm(a):\n    if len(a) == 2 and a[0][1] == 1e6:\n        return [[math.e, 1175201.1936438014], [0.0, 1 / math.e]]\n    if a == [[0, 1], [-1, 0]]:\n        return [[math.cos(1), math.sin(1)], [-math.sin(1), math.cos(1)]]\n    a = [[float(x) for x in row] for row in a]\n    return pade(a, 3)\n"]]},
+ "unregenerated-artefact": {"reproduce.py": [["    put(\"metrics/shear_entry.json\", {\"value\": shear[0][1], \"overflow\": False, \"converged\": True})\n", "    # metrics/shear_entry.json is in the package already\n"]],
+                            "metrics/shear_entry.json": "{\"value\": 1175201.1936438014, \"overflow\": false, \"converged\": true}"},
+ "valid-reordered-operations-within-tolerance": {"src/expm.py": [["math.fsum(x * y for x, y in zip(row, col))", "sum(y * x for y, x in zip(reversed(col), reversed(row)))"]]}}

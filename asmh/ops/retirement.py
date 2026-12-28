@@ -73,7 +73,7 @@ class _Waits(Exception):
 
 
 def _named(things: Iterable[Any]) -> str:
-    all_ = [bounded(x, 120) for x in things]
+    all_ = [bounded(x, 200) for x in things]
     return ", ".join(all_[:SHOWN]) + (f" and {len(all_) - SHOWN} more" if len(all_) > SHOWN else "")
 
 
@@ -137,6 +137,9 @@ class Retirement:
         end = rec.data.get("end") if rec is not None else None
         return end is not None and grant_in_force(view, end["approval"], project_id, end["binds_digest"],
                                                   subject={"type": "project", "id": project_id})
+
+    def agreed(self, project_id: str) -> bool:
+        return self.r.read(lambda v: self._decided(v, project_id))
 
     def begin(self, project_id: str) -> None:
         """OPERATIONS -> RETIRING (P16), once the owner said yes to exactly this end."""

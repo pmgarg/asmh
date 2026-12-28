@@ -70,7 +70,8 @@ def integrated_baseline(view: Any, project_id: str) -> tuple[str | None, str | N
         b = max(base, key=lambda d: d["sequence"])
         return b.get("commit"), b.get("tree")
     done = [thaw(t.data) for t in view.projections("task") if t.data.get("project_id") == project_id
-            and t.state == "SUCCEEDED" and t.data.get("kind") in ("IMPLEMENTATION", "REPAIR")]
+            and t.state == "SUCCEEDED" and t.data.get("kind") in ("IMPLEMENTATION", "REPAIR")
+            and not t.data.get("nversion_group")]                 # S5.3.1: a candidate of a group is in the product only once it is merged
     jobs = [d["verification_job"] for d in done if isinstance(d.get("verification_job"), Mapping)
             and d["verification_job"].get("candidate") and d["verification_job"].get("verified_at")]
     return (max(jobs, key=lambda j: j["verified_at"])["candidate"] if jobs else None), None
@@ -116,7 +117,8 @@ def system_jobs(engine: Any, *, repo_of: Callable[[str], Any], product_of: Calla
                 protected_store_of: Callable[[str], Any], phase: int = 1, timing: Any = None) -> Callable[[Mapping], dict | None]:
     """``fn(request) -> SystemVerification.verify kwargs | None`` (None: an input is missing; the request waits)."""
     def job(request: Mapping) -> dict | None:
-        pid = request["subject"]["id"]
+        # an L02 request is about a release: its project is the one the controller recorded with it (`pending` serves only those)
+        pid = request["project_id"] if request["subject"].get("machine") == "release" else request["subject"]["id"]
         with engine.store.read() as u:
             view = ReadView(u)
             criteria, versions = in_scope_criteria(view, pid)

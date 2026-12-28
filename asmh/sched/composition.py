@@ -71,10 +71,13 @@ from asmh.req.api import proposal_committers as req_committers
 from asmh.req.api import spec_binding, status_only_problem
 from asmh.req.api import recovery_consultation
 from asmh.research.api import proposal_committers as research_committers, research_found, research_resolved
+from asmh.sched.code_host import HostedMerge, Tickets, authorisation
 from asmh.sched.late_phases import LatePhases, subject_binds as late_binds
+from asmh.sched.nversion import NVersion
 from asmh.sched.parallel.api import ParallelWriters
 from asmh.sched.phase2_research import compose_research
 from asmh.sched.tree_imports import checked_imports
+from asmh.release.api import end_refusal
 from asmh.sched.release_path import DEPLOYS, Deployer
 from asmh.sched.release_machine import FROM_RELEASE, STAGE_OF, ReleaseMachine, ServingFacts
 from asmh.sched.research_decisions import requirement_tags
@@ -124,7 +127,7 @@ from asmh.verify.api import ASSURANCE, CONTROLLER as PROTECTED_CONTROLLER
 from asmh.verify.api import proposal_committers as verify_committers
 from asmh.verify.api import judged_review_binds, persistent_protected_store, requirements_view, system_failure
 from asmh.verify.api import request_system_rerun, system_limitation, system_staleness
-from asmh.verify.api import PROTECTED_SUITE_ID, judged_apart
+from asmh.verify.api import PROTECTED_SUITE_ID, judged_apart, not_selected
 from asmh.verify.api import QUALIFICATION_SUBJECT, qualification_test_binds
 from asmh.verify.api import REVIEW_FAMILIES, HeldEvidence, JudgeJob, JudgeRegistry, RubricScorer, StoreHeldEvidence
 from asmh.thread.api import proposal_committers as thread_committers
@@ -901,6 +904,7 @@ class ControlPlane:
     # verification plane registers its own)
     owner_operations: Any = None
     products: dict[str, Any] = field(default_factory=dict)       # project -> its verification plane's ProductValidation
+    repository_hosts: dict[str, Any] = field(default_factory=dict)       # phase 3 (S3.1.1): project -> asmh.api RepositoryHostAdapter
     release_paths: dict[str, Any] = field(default_factory=dict)  # phase 4: project -> asmh.sched.release_path.ReleasePath
     evidence_producers: dict[str, Any] = field(default_factory=dict)
     # checkpoint 24 (S1.17.3, FR-POL-12; S1.17.5): the AI governance profile (B's asmh.security.api validate_profile:
@@ -936,8 +940,9 @@ class ControlPlane:
         self._trackers: dict[str, Any] = {}                    # project -> its issue tracker (S3.1.2)
         self.operations: Any = None                            # asmh.ops.api.Operations: incidents, repairs, retirement
         self.worker_isolation: Callable[[Any, Any], Mapping[str, str] | None] | None = None       # asmh.sched.parallel.api.container_isolation
+        self.nversion: NVersion | None = None
         self.parallel = ParallelWriters(isolation=lambda view, task: self.worker_isolation(view, task) if self.worker_isolation else None,
-                                        enabled_phase=enabled_phase) if enabled_phase >= 5 else None
+                                        enabled_phase=enabled_phase, nversion=lambda view, task: self.nversion.waits(view, task)) if enabled_phase >= 5 else None
         self.phase2_research = compose_research(self)
         if self.phase2_research is not None:
             self.research_factory = self.research_factory or self.phase2_research.controller
@@ -1023,6 +1028,7 @@ class ControlPlane:
                                               policy_engine=self.policy_engine,
                                               decision_context=self._intent_decision_context, enabled_phase=enabled_phase,
                                               intent_claims={**{k: self.release_machine.claim for k in (*STAGE_OF, "ROLLBACK")}, "TICKET": self._ticket_claim},
+                                              deploy_covered=self.release_machine.covered,
                                               spec_quality=partial(spec_quality_problem, other_person=self.other_person))
         # CR-0021: a request part's exclusion, ambiguity or conflict counts as resolved only through B's owner-only
         # reader (a GRANTED owner ASK decided by a human owner, bound to the current resolution record)
@@ -1055,7 +1061,7 @@ class ControlPlane:
                                          system_failure=system_failure,
                                          research_tags=lambda view, pid: requirement_tags(self, pid, view)).predicates()),
                  ("A", intent_guards(clock=self.clock.ts, approval_ok=self._approval_ok, directory=self.directory,
-                                     release_digest=self.release_machine.params_digest)),
+                                     release_digest=self.release_machine.params_digest, project_end=end_refusal)),
                  ("A", self.release_machine.guards()),
                  ("A", DesignStagePredicates(clock=self.clock.dt, phase=self.deployed_phase,
                                              compiler=lambda: self.design_compiler,
@@ -1196,8 +1202,11 @@ class ControlPlane:
             self.requirements.constraint_intake = self.phase2.constraints.propose
             self.requirements.baseline_problem = self._baseline_index_problem
             self.requirements.criterion_check = status_only_problem      # one obligation per criterion (C10.6)
-        if self.engine.enabled_phase >= 3:
+        if (enabled_phase := self.engine.enabled_phase) >= 3:
             self.late = LatePhases(self)
+        if enabled_phase >= 5:
+            self.nversion = NVersion(self.engine, clock=self.clock.dt, n=2, enabled_phase=enabled_phase,              # the owner's signed yes to two
+                                     approved=lambda pid: self.owner_operations is not None and self.owner_operations.nversion_approved(pid, 2))
         # SW3-01, CORE2-01: a question that lapsed without an answer is asked again while the work waits for it
         self.lapsed_questions = LapsedQuestions(
             self.engine, self.approvals, self.approval_guards, clock=self.clock.dt, integrates=self.integrates,
@@ -2456,6 +2465,16 @@ class ControlPlane:
             raise Conflict(f"project {project_id} has an issue tracker already")
         self._trackers[project_id] = tracker
 
+    def compose_repository_host(self, project_id: str, host: Any) -> None:
+        """S3.1.1: the project's repository host. From here on its merges go through pull requests, and what else is written there is decided
+        by the policy in force (CR-0120), whatever the adapter was made with."""
+        if self.engine.enabled_phase < 3:
+            raise ValidationError("a repository host belongs to phase 3, which is not enabled")
+        if project_id in self.repository_hosts:
+            raise Conflict(f"project {project_id} has a repository host already")
+        host.authorise = authorisation(self, project_id)
+        self.repository_hosts[project_id] = host
+
     def _ticket_claim(self, ctx: Any) -> tuple[bool, str]:
         data = thaw(ctx.entity.data)
         tracker = self._trackers.get(data.get("project_id"))
@@ -2780,9 +2799,10 @@ class ControlPlane:
     def _verified_builds(view, project_id: str) -> dict[str, tuple[str, dict]]:
         """Per criterion: (verified_at, data) of the latest SUCCEEDED IMPLEMENTATION/REPAIR task naming it."""
         builds: dict[str, tuple[str, dict]] = {}
+        lost = not_selected(view, project_id)
         for t in view.projections("task"):
             d = t.data
-            if (d.get("project_id") != project_id or t.state != "SUCCEEDED"
+            if (d.get("project_id") != project_id or t.state != "SUCCEEDED" or t.entity_id in lost
                     or d.get("kind") not in ("IMPLEMENTATION", "REPAIR")):
                 continue
             at = str((d.get("verification_job") or {}).get("verified_at") or "")
@@ -3580,7 +3600,7 @@ class ControlPlane:
         task is leased on (record:start_tree; CR-0030: naming the verified integration baseline it was checked out
         from) and the restore target of a held start-tree regression once the owner reopened it (tag_start; the lease
         waits for it)."""
-        return Scheduler(self.engine, project_id, clock=self.clock.ts, rng=rng,
+        return Scheduler(self.engine, project_id, clock=self.clock.ts, rng=rng, first=self.nversion.step if self.nversion is not None else None,
                          before_lease=self._restore_before_lease, on_leased=self._record_start_tree,
                          max_live=self.max_live_runs, call_reservation=self.call_reservation_for,
                          hold=self.uncertain_charges,
@@ -4378,6 +4398,12 @@ class ControlPlane:
         with self.store.read() as u:
             p = u.projections.get(a.get("machine", ""), a.get("entity_id", ""))
         pid = None if p is None else p.data.get("project_id")
+        if a.get("machine") == "release" and p is not None:                # K2 L02: the gates of a release are the release path's
+            if pid not in self.release_paths:
+                raise Unavailable(f"no release path composed for project {pid}")
+            if p.state == "PRE_STAGING_CHECKS":                            # a later state: its own step has evaluated them since
+                self.release_paths[pid].pipeline.evaluate_gates(p.entity_id)
+            return
         svc = self._gates.get(pid)
         if svc is None:
             raise Unavailable(f"no gate service composed for project {pid}")
@@ -4507,6 +4533,8 @@ class ControlPlane:
             self.phase2_research.register_jobs(jobs, project_id, HEARTBEAT)
         if self.late is not None and not operations:
             self.late.register_jobs(jobs, project_id, HEARTBEAT)
+        if self.engine.enabled_phase >= 3 and not operations:
+            jobs.register("issue_tracker", HEARTBEAT, lambda: len(self._trackers[project_id].work()) if project_id in self._trackers else 0)
         if self.engine.enabled_phase >= 4 and not operations:
             jobs.register("release_path", HEARTBEAT, lambda: len(self.release_paths[project_id].work()) if project_id in self.release_paths else 0)
         jobs.register("projection_consistency", 7 * 86400.0, self._projection_consistency)
@@ -4524,6 +4552,9 @@ class ControlPlane:
             if own := sorted(set(DEPLOYS) & set(adapters)):
                 raise ValidationError(f"{own} are the release path's: compose it (asmh.sched.release_path.compose)")
             adapters = {**adapters, **{k: Deployer(k, self.release_paths) for k in DEPLOYS}}
+        if self.engine.enabled_phase >= 3:                         # S3.1.1, S3.1.2: composed per project, at any time after this
+            adapters = {"TICKET": Tickets(self._trackers), **adapters,
+                        **({"MERGE": HostedMerge(adapters["MERGE"], self.repository_hosts, self.store)} if "MERGE" in adapters else {})}
         self.dispatcher.register("intent.execute", SideEffectExecutor.owner,
                                  SideEffectExecutor(self.engine, adapters, clock=self.clock.ts).handle)
         self._reconciler = Reconciler(self.engine, adapters, clock=self.clock.ts)

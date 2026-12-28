@@ -14,10 +14,10 @@ import json
 from datetime import datetime
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import AsmhError, Command, Conflict, OutcomeUnknown, PreconditionFailed, ReadView, ValidationError, record_digest, thaw
-from asmh.release.api import (CONTROLLER, DeploymentVerifier, HealthRule, HealthWatch, ReleaseFacts, ReleasePipeline, StagingChecks,
-                              StagingController, deployed_to_staging, level5_records, level5_suites, release_adapters, release_guards,
-                              staging_environment)
+from asmh.core.api import AsmhError, Command, Conflict, OutcomeUnknown, PreconditionFailed, ReadView, ValidationError, record_digest
+from asmh.release.api import (CONTROLLER, DatasetBook, DeploymentVerifier, DrillCopy, HealthRule, HealthWatch, ReleaseFacts, ReleaseGateEvidence, ReleaseJudge,
+                              ReleasePipeline, StagingChecks, StagingController, deciding, deployed_to_staging, gate_suites, level5_records, level5_suites, release_adapters,
+                              release_guards, staging_environment)
 from asmh.sched.release_gates import ReleaseGates
 from asmh.sched.release_tree import releases, sequence_of, serving_release
 from asmh.verify.api import product_guards
@@ -26,7 +26,10 @@ DEPLOYS = ("DEPLOY_STAGING", "DEPLOY_CANARY", "DEPLOY_FULL", "ROLLBACK")
 ENDED_BADLY = ("ROLLED_BACK", "FAILED")
 LIVE = ("DRAFT", "CANDIDATE", "PRE_STAGING_CHECKS", "STAGING_AUTHORIZED", "DEPLOYING_STAGING", "STAGING_VERIFYING", "STAGING_VERIFIED",
         "READY_FOR_PRODUCTION_APPROVAL", "PRODUCTION_APPROVED", "CANARY", "PROMOTING", "ROLLING_BACK")
+BEFORE_STAGING = ("DRAFT", "CANDIDATE", "PRE_STAGING_CHECKS")
+LATE = ("STAGING_VERIFIED", "READY_FOR_PRODUCTION_APPROVAL", "PRODUCTION_APPROVED")
 APPROVAL_S = 7 * 86400
+DRILLS, DRILL_TRIES = "asmh-operations-drills", 3
 
 
 class Deployer:
@@ -53,11 +56,11 @@ class Deployer:
 
 class ReleasePath:
     """`build`: asmh.release BuildService; `records`: BuildRecords; `envelope(ref)`: the bytes of a stored signed statement; `trust`: the trust
-    policy; `owner`: asmh.evals ReviewerTrust; `target`: a DeployTarget; `producer`: the verification controller's signing session; `runtime(project
+    policy; `licences`: (approved dependency policy, the project's licence profile); `owner`: asmh.evals ReviewerTrust; `target`: a DeployTarget; `producer`: the verification controller's signing session; `runtime(project
     id)`: (version, content) of the runtime manifest in force."""
 
-    def __init__(self, cp: Any, project_id: str, *, build: Any, records: Any, envelope: Callable[[str], bytes], trust: Mapping[str, Any], owner: Any,
-                 target: Any, producer: Any, runtime: Callable[[str], tuple[int, Mapping[str, Any]]], rule: HealthRule = HealthRule()):
+    def __init__(self, cp: Any, project_id: str, *, build: Any, records: Any, envelope: Callable[[str], bytes], trust: Mapping[str, Any],
+                 licences: tuple[Mapping[str, Any], str], owner: Any, target: Any, producer: Any, runtime: Callable[[str], tuple[int, Mapping[str, Any]]], rule: HealthRule = HealthRule()):
         self.cp, self.project_id, self.target, self.runtime = cp, project_id, target, runtime
         self.why: str | None = None
         clock: Callable[[], datetime] = cp.clock.dt
@@ -73,20 +76,28 @@ class ReleasePath:
         if pv is None:
             raise PreconditionFailed("no product validation is composed for the project: its releases could never pass")
         pv.deployed = deployed_to_staging(cp.engine)
-        controller = StagingController(target, producer=producer, policy_bundle=ports["publisher"].bundle_in_force(), clock=cp.clock.iso, rule=rule)
+        self.datasets = DatasetBook(cp.engine, human_roles=cp.directory.human_roles, clock=cp.clock.iso)
+        self.controller = StagingController(target, producer=producer, policy_bundle=ports["publisher"].bundle_in_force(), records=records,
+                                            clock=cp.clock.iso, rule=rule)
+        self.judge = ReleaseJudge(producer=producer, owner=owner, records=records, policy=trust, dependency_policy=licences[0], profile=licences[1],
+                                  environment=ports["environment"].current_digest, policy_bundle=ports["publisher"].bundle_in_force(), clock=clock)
+        judged = ReleaseGateEvidence(cp.engine, judge=self.judge, envelope=lambda ref: json.loads(envelope(ref)), file=build.file, evidence=self._evidence,
+                                     admitted=self._admitted, current=gates.current)
         self.adapters = release_adapters(cp.engine, target, self.verifier, self.watch)
         self.pipeline = ReleasePipeline(
             cp.engine, build=build, runtime_manifest=lambda c: runtime(c.project_id), verifier=self.verifier, watch=self.watch,
-            staging=StagingChecks(cp.engine, controller=controller.run, file=build.file, evidence=self._evidence, serving=serving_release),
+            staging=StagingChecks(cp.engine, controller=self.controller.run, file=build.file, evidence=self._evidence, serving=serving_release,
+                                                 stated=self.datasets.stated),
             validate_staging=lambda rid: gates.validate(rid, "STAGING"), evidence=self._evidence, current=gates.current,
-            evaluate_gates=self._evaluate, clock=clock)
+            evaluate_gates=self._evaluate, gate_evidence=judged, clock=clock)
         self.facts = ReleaseFacts(cp.engine, records=records, envelope=envelope, watch=self.watch, pipeline=self.pipeline, rescan=build.rescan,
                                   clock=clock, **self._looks())
         cp.compose_release(guards={
             **release_guards(verifier=self.verifier, evidence_of=self._evidence, current_of=gates.current, rule=rule, clock=clock),
             **product_guards(lambda pid: cp.products[pid].service(pid), self._product_inputs)}, verifier=self.verifier)
-        machine.level5 = self._level5
-        self.store = store
+        machine.level5, machine.deciding = self._level5, self._deciding
+        self.store, self.producer = store, producer
+        self.copy = lambda: DrillCopy(project_id, manifest=self._manifest_of, file=build.file)
 
     @staticmethod
     def _looks() -> dict[str, Any]:
@@ -99,11 +110,24 @@ class ReleasePath:
 
     def _more(self, view: Any, _man: Mapping[str, Any]) -> tuple[Mapping[str, str], Mapping[str, str]]:
         suites = level5_suites()
-        return suites, dict.fromkeys(suites, staging_environment(self.target))
+        return {**suites, **gate_suites()}, dict.fromkeys(suites, staging_environment(self.target))
+
+    def _admitted(self, man: Mapping[str, Any]) -> list[tuple[str, str, str]]:
+        """The packages of the released commit whose admission holds now, asked of the project's dependency controller; the others are left out."""
+        raw = self.gates._ports(self.project_id)["host"].file_reader(man["source_tree"])("asmh.deps.json")
+        listed = [] if raw is None else json.loads(raw).get("dependencies", [])
+        ctl, out = self.cp._dependencies.get(self.project_id), []
+        for admission in sorted({str(d.get("admission_id")) for d in listed}) if ctl is not None else ():
+            try:
+                out += [(a.name, a.version, a.sha256) for a in ctl.current(admission, subject=dict(CONTROLLER)).artifacts]
+            except AsmhError:
+                pass                                            # refused or not answered now: not shown to be admitted, and SUP-2 says so
+        return out
 
     def _gates(self, _view: Any, release_id: str) -> dict[str, Any]:
         svc = self.cp.phase2.gates._service(self.project_id)
-        return {g: svc.evaluate(release_id, g) for g in svc.catalogue.gates}
+        with self.gates.one_look():
+            return {g: svc.evaluate(release_id, g) for g in svc.catalogue.gates}
 
     def _evaluate(self, release_id: str) -> None:
         bad = self.gates.evaluate(release_id)
@@ -120,6 +144,11 @@ class ReleasePath:
         """The staging evidence a RELEASE approval has to bind (the deployment verifier asks for it)."""
         return sorted(level5_records(self.store, self.gates.current(view, release_id), self.gates._manifest(view, release_id))[1])
 
+    def _deciding(self, view: Any, release_id: str, ids: Any) -> list[str]:
+        """What the deployment verifier takes of a gate's evidence: a record that a newer one of the same suite replaced is bound by no approval, or
+        a release that was looked at again could never be approved."""
+        return deciding(self.store, self.gates.current(view, release_id), ids)
+
     def release_due(self, view: Any, release_id: str) -> bool:
         """Whether the release waits for the verification of the whole product at its commit (its L02 request is served then)."""
         rel = view.projection("release", release_id)
@@ -130,19 +159,46 @@ class ReleasePath:
 
     # ------------------------------------------------------------------------------------------------ a turn
     def work(self) -> list[dict[str, Any]]:
-        out = [{"action": "PROJECT", "transition": t} for t in self._project()]
+        self.controller.policy_bundle = self.judge.policy_bundle = dict(self.gates._ports(self.project_id)["publisher"].bundle_in_force())
+        out: list[dict[str, Any]] = [{"action": "PROJECT", "transition": t} for t in self._project()]
         with self.cp.store.read() as u:
             view = ReadView(u)
-            live = [r.entity_id for r in releases(view, self.project_id) if r.state in LIVE]
-        if not live and (rid := self._compose(out)) is not None:
-            live = [rid]
+            rows = [r for r in releases(view, self.project_id) if r.state in LIVE]
+        live = [r.entity_id for r in rows]
+        # one release at a time from staging on; before it, a release of an older tree does not keep the newer tree from being tried
+        if all(r.state in BEFORE_STAGING for r in rows) and (rid := self._compose(out)) is not None:
+            live.append(rid)
         self.cp.release_machine.tree.check_constraints(self.project_id)
         for rid in live:
             state = self.pipeline.run(rid)
             if state == "PRE_STAGING_CHECKS":
                 self._ask_staging(rid)
+            elif state in LATE and (drilled := self._drill(rid)):
+                out.append({"action": "DRILLS", "release": rid, "outcomes": drilled})
             out.append({"action": "RELEASE", "release": rid, "state": state, "waiting": self.pipeline.waiting(rid)})
         return out + [{"action": "PROJECT", "transition": t} for t in self._project()]
+
+    def _manifest_of(self, release_id: str) -> Mapping[str, Any]:
+        with self.cp.store.read() as u:
+            return self.gates._manifest(ReadView(u), release_id)
+
+    def _drill(self, release_id: str) -> dict[str, str]:
+        """S6.2.2: the drills that the owner's operations declaration asks of a release, on an isolated copy, once it is on staging: OPS-3 and
+        the promotion rest on them. Once per release and declaration; one that broke off is tried again, `DRILL_TRIES` times in all."""
+        ops = self.cp.operations
+        with self.cp.store.read() as u:
+            declared = None if ops is None else ops.resilience.in_force(ReadView(u), self.project_id)
+        if declared is None:
+            return {}
+        files, tries = sorted(a["digest"] for a in self._manifest_of(release_id)["artifacts"]), {}
+        for r in self.store.all_evidence():
+            if r["test_suite"]["suite_id"] == DRILLS and r["test_suite"]["digest"] == declared["digest"] and sorted(r["subject"]["artifact_digests"]) == files:
+                tries.setdefault(r["obligation_id"], []).append((r["created_at"], r["id"], r["result"]["outcome"]))
+        if tries and all(max(t)[2] != "ERROR" or len(t) >= DRILL_TRIES for t in tries.values()):
+            return {}
+        done = ops.run_drills(self.project_id, release_id, self.copy(), sign=lambda r: self.store.append_evidence(self.producer.produce(r)),
+                              bundle=lambda: self.judge.policy_bundle, version="1")
+        return {k: v[0] for k, v in done.items()}
 
     def _compose(self, out: list[dict[str, Any]]) -> str | None:
         """A release of what is merged and was never tried, while the project is releasing or operating."""
@@ -218,7 +274,23 @@ def compose(cp: Any, project_id: str, **parts: Any) -> ReleasePath:
     if project_id not in cp._integration:
         raise ValidationError(f"project {project_id} has no integration controller: nothing says what was merged")
     cp.release_paths[project_id] = path = ReleasePath(cp, project_id, **parts)
+    if cp.engine.enabled_phase >= 6:                            # below phase 6 no incident can be opened, so a deploy that fails refuses to end (R31)
+        from asmh.ops.api import Operations
+        cp.compose_operations(Operations(cp.engine, facts=cp.serving_facts(path.facts), evidence=VerifiedEvidence(path._evidence), clock=cp.clock,
+                                         waits=cp.waits, approvals=cp.approvals))
     return path
 
 
-__all__ = ["DEPLOYS", "Deployer", "ReleasePath", "compose"]
+class VerifiedEvidence:
+    """asmh.ops EvidenceReader: the project's verified, unrevoked records of an obligation, whatever their outcome."""
+
+    def __init__(self, store_of: Callable[[str], Any]):
+        self.store_of = store_of
+
+    def verified(self, project_id: str, obligation_id: str) -> list[Mapping[str, Any]]:
+        store = self.store_of(project_id)
+        gone = store.revoked_ids()
+        return [r for r in store.all_evidence() if r["id"] not in gone and r.get("obligation_id") == obligation_id]
+
+
+__all__ = ["DEPLOYS", "Deployer", "ReleasePath", "VerifiedEvidence", "compose"]

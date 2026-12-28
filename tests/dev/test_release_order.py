@@ -1,0 +1,117 @@
+"""RV30-REL-b and RV30-RB-a (R31): in what order releases reach production, and which one a rollback restores.
+
+The decisions are the real ones of `asmh.sched.release_tree` and `release_machine`. The view and the operations component are small stand-ins
+(records by hand), so this counts for no acceptance; the same rules on a real plane: test_ops_joined.py.
+"""
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import pytest
+
+from asmh.release.api import MANIFEST, PRODUCTION
+from asmh.sched.release_machine import ReleaseMachine
+from asmh.sched.release_tree import ReleaseTree, order_problem, serving_release
+
+P = "PRJ-1"
+
+
+class View:
+    """Releases by name: state, composition number, and what L14 and L13 left on them."""
+
+    def __init__(self, **releases):
+        self.rows = {rid: dict(r) for rid, r in releases.items()}
+
+    def projection(self, kind, rid):
+        r = self.rows.get(rid)
+        if r is None:
+            return None
+        if kind == f"record:{MANIFEST}":
+            return SimpleNamespace(entity_id=rid, data={"project_id": P, "sequence": r.get("n")})
+        assert kind == "release"
+        return SimpleNamespace(entity_id=rid, state=r["state"], data={"project_id": r.get("project", P), **r.get("data", {})})
+
+    def projections(self, kind):
+        assert kind == "release"
+        return [self.projection("release", rid) for rid in self.rows]
+
+
+def rel(state, n, project=P, **data):
+    return {"state": state, "n": n, "project": project, "data": data}
+
+
+def machine(failed=(), broken=()):
+    """The release machine; `failed`: had an incident in production, open or resolved; `broken`: refused by the release decision today."""
+    ops = SimpleNamespace(had_health_incident=lambda _v, rid: rid in failed, open_incidents=lambda _v, _p: [],
+                          promotion_refusals=lambda *_a: [])
+    m = ReleaseMachine(SimpleNamespace(operations=ops, clock=SimpleNamespace(dt=lambda: None)))
+    m.tree.problems = lambda _v, rid, _s, tree_only=False: ["no longer admitted"] if rid in broken else []
+    return m
+
+
+@pytest.fixture
+def tree(monkeypatch):
+    t = ReleaseTree(SimpleNamespace(operations=machine().cp.operations, clock=SimpleNamespace(dt=lambda: None)))
+    monkeypatch.setattr(t, "_composed_from", lambda *_a: [])         # what a release contains is not the question here
+    return t
+
+
+# ---- REL-b: the order is the composition number, never a clock
+def test_the_newest_composition_becomes_a_candidate():
+    """RV30-REL-b, the honest case; a draft that never became a candidate and a release of another project hold nobody up."""
+    v = View(A=rel("DEPLOYED", 1, serves=1), B=rel("DRAFT", 2), C=rel("DRAFT", 3), X=rel("CANDIDATE", 9, project="PRJ-2"))
+    assert order_problem(v, P, "B") is None
+
+
+@pytest.mark.parametrize("other", [2, 3, None], ids=["same number", "newer", "number missing"])
+def test_two_releases_composed_at_once_never_both_become_candidates(other):
+    """RV30-REL-b: composed in the same tick they hold the same number; the second is composed again."""
+    assert "compose it again" in order_problem(View(A=rel("CANDIDATE", other), B=rel("DRAFT", 2)), P, "B")
+
+
+@pytest.mark.parametrize("mine", [None, 0, "2", True], ids=str)
+def test_a_release_without_a_number_is_refused(mine):
+    """RV30-REL-b: an absent or unusable number is no order."""
+    assert order_problem(View(B=rel("DRAFT", mine)), P, "B")
+
+
+@pytest.mark.parametrize("mine, refused", [(3, False), (1, True), (2, True), (None, True)], ids=["newer", "older", "same", "none"])
+def test_no_release_reaches_production_over_a_newer_one(tree, mine, refused):
+    """RV30-REL-b: the older release may not be deployed over the newer one that serves."""
+    found = tree.problems(View(A=rel("DEPLOYED", 2, serves=1), B=rel("PRODUCTION_APPROVED", mine)), "B", PRODUCTION)
+    assert bool(found) is refused and all("order of their composition" in p for p in found)
+
+
+# ---- RB-a: a release that failed in production is never restored
+THREE = {"A": rel("DEPLOYED", 1, serves=1), "B": rel("DEPLOYED", 2, serves=2), "C": rel("DEPLOYED", 3, serves=3)}
+
+
+def test_a_rollback_restores_the_release_that_served_last():
+    """RV30-RB-a, the honest case."""
+    assert machine().rollback_target(View(**THREE), "C") == "B"
+
+
+def test_a_release_whose_incident_a_later_repair_resolved_is_not_restored():
+    """RV30-RB-a: B failed, C repaired it and the incident is closed; when C fails too, production goes back to A, not to B."""
+    assert machine(failed={"B"}).rollback_target(View(**THREE), "C") == "A"
+
+
+@pytest.mark.parametrize("failed, broken", [({"A", "B"}, ()), ({"B"}, {"A"}), ((), {"A", "B"})])
+def test_without_a_sound_release_nothing_is_restored(failed, broken):
+    """RV30-RB-a: a release that failed, or that the decision refuses today, is no way out; operations escalates."""
+    assert machine(failed, broken).rollback_target(View(**THREE), "C") is None
+
+
+def test_a_release_that_was_taken_back_is_not_restored():
+    """RV30-RB-a: B was rolled back to A; C came after it and goes back to A."""
+    v = View(**THREE)
+    v.rows["B"] = rel("ROLLED_BACK", 2, serves=2, restored={"step": 3, "release_id": "A"})
+    v.rows["C"] = rel("DEPLOYED", 3, serves=4)
+    assert serving_release(v, P) == "C" and machine().rollback_target(v, "C") == "A"
+
+
+def test_nobody_restores_without_operations():
+    """RV30-RB-a: without a component that knows the incidents no release counts as sound."""
+    m = machine()
+    m.cp.operations = None
+    assert m.rollback_target(View(**THREE), "C") is None
