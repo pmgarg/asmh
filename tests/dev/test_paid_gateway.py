@@ -71,7 +71,7 @@ def test_a_paid_tool_without_a_key_of_its_own_goes_through_the_broker(world, cap
         assert round(sum(r.charged_usd for r in g.records), 6) == COST
     assert world.provider.keys == ["test-provider-key-0123456789"]                         # the broker put it in; this process never had one
     assert '"agrees": true' in capsys.readouterr().out
-    PC.Broker(reservation="res-y", budget_usd=1.0, prices=K.model_prices(), protocol_review=Z.signed_for("res-y")).close()        # the session was given back
+    PC.Broker(reservation="res-y", project=K.trial_project("res-y", None), budget_usd=1.0, prices=K.model_prices(), protocol_review=Z.signed_for("res-y")).close()        # the session was given back
 
 
 def test_books_that_do_not_agree_fail_the_run(world):
