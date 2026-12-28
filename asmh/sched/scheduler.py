@@ -170,6 +170,8 @@ class SchedulerGuards:
             item = {"INCIDENT": "incident_id", "MAINTENANCE": "maintenance_item"}.get(basis.get("kind"))
             if item is None or not basis.get(item):                       # K5 authorization_basis field names
                 return False, "AUTH-3: OPERATIONS needs an INCIDENT or MAINTENANCE item"
+            if d.get("maintenance_item") is not None:                       # it would hold a run's token, which the retirement waits to be gone
+                return False, "AUTH-3: a step of the project's retirement is worked by the operations component, by no run"
             if not d.get("requirement_refs") and not d.get("affected_components"):
                 return False, "AUTH-3: requirement_refs or affected components of the item missing"
             return True

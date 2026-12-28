@@ -108,11 +108,14 @@ class Retiring(World):
         self.before = self.new("task", "RUNNING", kind="DESIGN", role="planner")
         self.by = by
         if start:
-            if by == "P16":
-                self.end_by_the_owner()
-            else:
-                self.fire(by)
-            self.task = self.retirement_task()
+            self.start()
+
+    def start(self):
+        if self.by == "P16":
+            self.end_by_the_owner()
+        else:
+            self.fire(self.by)
+        self.task = self.retirement_task()
 
     def ask_end(self):
         return self.ops.ask_end(self.prj, "no users", target=self.t, binds=self.read(lambda v: project_binds(v, self.prj)))
@@ -162,8 +165,9 @@ def w():
 @pytest.mark.parametrize("by", ["P16", "P17"])
 def test_a_retirement_drill_reaches_retired(by):
     """Proves AT-FR-OP-05 (and the decommissioning half of AT-FR-OP-02) on the operations loop, the project machine and P18."""
-    w = Retiring(by=by)
-    ref = w.ops.ingest_alert(w.prj, alert(w.clock))
+    w = Retiring(by=by, start=False)
+    ref = w.ops.ingest_alert(w.prj, alert(w.clock))                                 # open when the owner ends the project
+    w.start()
     item = w.ops.report_vulnerability(w.prj, reporter="a", summary="s", severity="LOW")
     r = w.round()                                                                   # other work is stopped first, and waited for
     assert not r.complete and "tasks have not ended" in r.waits[0] and w.t.did == []
@@ -260,7 +264,7 @@ def test_a_no_ends_nothing_and_the_question_lists_the_holds():
 
 
 def _plane_round(w):
-    r = RetirementRound(w.ops, lambda pid: None, None, None, None, None)
+    r = RetirementRound(w.ops, lambda pid: None, None, None, None, _open)
     r.target = lambda pid: w.t                                                      # the target of these tests in place of the plane's stores
     return r
 
@@ -501,3 +505,117 @@ def test_a_backup_elsewhere_that_may_hold_the_key_keeps_the_project_retiring(pla
     dp.kms.away_copies_gone(["backup-on-another-computer"], "the owner signed that it is destroyed")
     dp.store.complete_pending(signer=dp.lifecycle.signer)                           # the plane's daily job: the proofs of the ProtectedStore's own records
     assert w.round().complete
+
+
+# --------------------------------------------------------------------------------------------------- what the composed plane showed
+def test_a_step_of_the_retirement_is_worked_by_no_run():
+    """AT-FR-OP-05: a run would hold a token, and the retirement waits until none is left. The planner of a vulnerability keeps its run."""
+    from tests.dev.test_cp24_changed_test_audit import OPS_OK, _auth
+    item = {"kind": "MAINTENANCE", "maintenance_item": "mnt_1"}
+    assert _auth({**OPS_OK, "authorization_basis": item}) == (True, "")
+    ok, why = _auth({**OPS_OK, "authorization_basis": item, "maintenance_item": {"id": "mnt_1", "kind": "RETIREMENT_STEP"}})
+    assert ok is False and "by no run" in why
+
+
+def test_the_owners_statement_of_trust_has_a_data_class():
+    """AT-FR-OP-05: without one, a plane with data protection refuses the statement, and no release of the project is ever built."""
+    from asmh.security.data_protection import classify_write
+    assert classify_write("record:project_trust", {}) == "EVIDENCE_AUDIT"
+
+
+def test_only_the_taking_down_of_a_retiring_project_has_a_subject_for_the_policy():
+    """AT-FR-OP-05, CR-0134 (proposed): I01 decides anew who asked. For a project it is the release controller, and for nothing but its end."""
+    from asmh.sched.composition import ControlPlane
+    machine = SimpleNamespace(subject=lambda: {"principal": "asmh-release-controller"})
+    cp = SimpleNamespace(release_machine=machine, _trackers={}, _project_decision_part=lambda view, pid: {"project": pid})
+    good = {"project_id": "prj_1", "origin": "project:prj_1", "kind": "ROLLBACK", "target": "production/prj_1", "params": {"restores": None}}
+
+    def said(state="RETIRING", **changed):
+        view = SimpleNamespace(projection=lambda kind, i: SimpleNamespace(state=state) if (kind, i) == ("project", "prj_1") else None)
+        return ControlPlane._intent_decision_context(cp, SimpleNamespace(view=view, entity=SimpleNamespace(data={**good, **changed}, entity_id="int_1")))
+    assert said()["subject"] == machine.subject()
+    for bad in ({"origin": "project:prj_2"}, {"project_id": "prj_2"}, {"state": "OPERATIONS"}, {"state": "RETIRED"}, {"params": {"restores": "rel_1"}},
+                {"params": {}}, {"kind": "DEPLOY_FULL"}, {"target": "production/prj_2"}):
+        assert said(**bad) is None, bad
+
+
+@pytest.mark.parametrize("state", ["RETIRING", "RETIRED"])
+def test_nothing_is_operated_or_repaired_once_the_project_is_ended(state):
+    """AT-FR-OP-05: what is taken down does not answer; an incident about it would bring work that keeps the project from its end."""
+    w = Retiring(by="P16", start=False)
+    w.facts.answers[w.serve()] = "FAILED"
+    w.set("project", w.prj, state)
+    before = len(w.all("task"))
+    said = w.tick()
+    assert (said.looked, said.opened, said.problems) == ((), (), ())
+    with pytest.raises(PreconditionFailed, match="its owner ended it"):
+        w.ops.ingest_alert(w.prj, alert(w.clock))
+    assert w.all("record:incident") == [] and len(w.all("task")) == before
+    w.set("project", w.prj, "OPERATIONS")
+    assert len(w.tick().opened) == 1                                                # the same product, for a project in operation
+
+
+def test_the_release_path_rests_once_the_project_is_ended():
+    """AT-FR-OP-05: no release goes on beside the taking down."""
+    from asmh.sched.release_path import ReleasePath
+    w = Retiring(by="P16", start=False)
+    path = SimpleNamespace(cp=SimpleNamespace(store=w.store), project_id=w.prj)
+    for state in ("RETIRING", "RETIRED"):
+        w.set("project", w.prj, state)
+        assert ReleasePath.work(path) == []
+    w.set("project", w.prj, "OPERATIONS")
+    with pytest.raises(AttributeError):                                             # it goes to its work, which this path has not got
+        ReleasePath.work(path)
+
+
+def test_the_same_question_is_asked_once_and_again_only_after_an_answer_or_a_change():
+    w = Retiring(by="P16", start=False)
+    first = w.ask_end()
+    assert w.ask_end() == first
+    w.t.held = ["class:SPEC"]
+    second = w.ask_end()
+    assert second != first and w.ask_end() == second                                # another text is another question
+    w.answer(second, yes=False)
+    third = w.ask_end()
+    assert third not in (first, second)
+    w.answer(third)
+    w.ops.begin_retirement(w.prj)
+    assert w.state() == "RETIRING"
+
+
+# ---------------------------------------------------------------------------------------------------- the composed parts of a deployment
+def _parts(**change):
+    dp = SimpleNamespace(lifecycle=SimpleNamespace(signer=SimpleNamespace(sign=None)), store=SimpleNamespace(active=None), expiry=None)
+    path = SimpleNamespace(target=None, file=None, envelope=None, store=None)
+    cp = SimpleNamespace(engine=None, release_paths={"prj_1": path}, operations=SimpleNamespace(retirement=SimpleNamespace(verify=None)), data_protection=dp,
+                         late=SimpleNamespace(retirement=None))
+    for k, v in change.items():
+        setattr(cp, k, v)
+    return cp
+
+
+def _composed(cp, tmp_path, verify=_open):
+    from asmh.sched.release_path import compose_retirement
+    return compose_retirement(cp, "prj_1", archives=tmp_path / "a", state=tmp_path / "s", repository=tmp_path / "r", keys=lambda: [], verify=verify)
+
+
+def test_the_retirement_is_composed_once_and_for_its_own_project(tmp_path):
+    from asmh.core.api import Conflict
+    cp = _parts()
+    plane = _composed(cp, tmp_path)
+    assert cp.late.retirement is plane and cp.operations.retirement.verify is _open
+    with pytest.raises(PreconditionFailed, match="no release path"):
+        plane.target("prj_2")
+    with pytest.raises(Conflict):
+        _composed(cp, tmp_path)
+
+
+@pytest.mark.parametrize("change, verify, why", [
+    ({"release_paths": {}}, _open, "release path"), ({"operations": None}, _open, "operations of phase 6"), ({"data_protection": None}, _open, "no data protection"),
+    ({"data_protection": SimpleNamespace(lifecycle=SimpleNamespace(signer=SimpleNamespace(absent=True)))}, _open, "signer"), ({}, None, "signer")])
+def test_a_plane_that_could_not_prove_the_end_composes_no_retirement(tmp_path, change, verify, why):
+    """AT-FR-OP-05: it says what is missing, and nothing can be ordered."""
+    cp = _parts(**change)
+    with pytest.raises(PreconditionFailed, match=why):
+        _composed(cp, tmp_path, verify)
+    assert cp.late.retirement is None

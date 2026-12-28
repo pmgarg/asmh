@@ -83,6 +83,10 @@ class FeedbackBook:
                     raise
         return fid
 
+    def give(self, project_id: str, who: str, body: Mapping[str, Any]) -> tuple[str, str]:
+        """`record`, and the backlog that the tag sends it to."""
+        return self.record(project_id, who, body), BACKLOG_OF[body["tag"]]
+
     def review(self, project_id: str, who: str, feedback_id: str, fair: bool) -> None:
         """The reviewing role says once whether the feedback is fair. Not its author; and it stays in its backlog either way."""
         if REVIEWING_ROLE not in self._person(project_id, who):

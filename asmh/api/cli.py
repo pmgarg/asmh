@@ -79,6 +79,11 @@ COMMANDS: dict[tuple[str, str], tuple[str, str]] = {
     ("regressions", "decide"): ("POST", "/v1/projects/{projectId}/regression-scenarios/{id}:review"),
     ("regressions", "withdraw"): ("POST", "/v1/projects/{projectId}/regression-scenarios/{id}:withdraw"),      # CR-0068
 }
+# operations of overlays that are proposed and not approved: a plane below phase 6 answers that it does not know them
+PROPOSED: dict[tuple[str, str], tuple[str, str]] = {
+    ("feedback", "give"): ("POST", "/v1/projects/{projectId}/feedback"),                                       # CR-0141
+    ("feedback", "review"): ("POST", "/v1/projects/{projectId}/feedback/{feedbackId}:review"),
+}
 # what a person states to a phase 2 plane, as the request that carries it (asmh.sched.phase2_statements): the body is the
 # statement itself, `{id}` in change_of is the last id of the command
 STATEMENTS: dict[tuple[str, str], str] = {
@@ -99,9 +104,10 @@ def build_request(group: str, verb: str, ids: Sequence[str], body: Any, query: S
             raise SystemExit(f"{group} {verb} needs {n} id(s) and a body")
         body = {"change_of": about.replace("{id}", ids[-1]), "text": json.dumps(body, sort_keys=True)}
         group, verb, ids = "requests", "submit", ids[:1]
-    if (group, verb) not in COMMANDS:
+    known = {**COMMANDS, **PROPOSED}
+    if (group, verb) not in known:
         raise SystemExit(f"unknown command: {group} {verb}")
-    method, template = COMMANDS[(group, verb)]
+    method, template = known[(group, verb)]
     names = PARAM.findall(template)
     if len(ids) != len(names):
         raise SystemExit(f"{group} {verb} needs {len(names)} id(s): {' '.join(names) or '(none)'}")
@@ -196,7 +202,7 @@ def parser() -> argparse.ArgumentParser:
                                 epilog="The reason of `approvals deny` is read by agents: never quote a hidden test in it.")
     p.add_argument("--url", default=os.environ.get("ASMH_URL"))
     p.add_argument("--token", default=os.environ.get("ASMH_TOKEN"))
-    p.add_argument("group", choices=sorted({g for g, _ in [*COMMANDS, *STATEMENTS]}))
+    p.add_argument("group", choices=sorted({g for g, _ in [*COMMANDS, *PROPOSED, *STATEMENTS]}))
     p.add_argument("verb")
     p.add_argument("ids", nargs="*")
     p.add_argument("--body")

@@ -59,13 +59,14 @@ class Experiments:
     """`unpaid(view, project_id, task)`: (why a lease would get no money now, whether live runs hold it), or None. `run_stands(task_id, view)`: may what
     the lost run did stand; None: a person decides first. `replays()`: what here replays a report: "FILES", with the files its ended run committed; "REPORT", from the report alone (a deployment's own
     replayer); None: nothing. `refused(view, task)`: the owner's no to going on with this stopped task, or None. `research(view)`: the research
-    controller on this view (the plan's experiments, and which of them may run now)."""
+    controller on this view (the plan's experiments, and which of them may run now). `paper()`: the paper-to-code of the plane (phase 5) or None: it
+    alone gives a task to the reproductions of a level 3 research, and says when that work is over."""
 
     def __init__(self, *, clock: Callable[[], datetime], unpaid: Callable[[Any, str, Any], tuple[str, bool] | None],
                  run_stands: Callable[[str, Any], bool | None], replays: Callable[[], str | None],
-                 refused: Callable[[Any, Any], str | None], research: Callable[[Any], Any]):
+                 refused: Callable[[Any, Any], str | None], research: Callable[[Any], Any], paper: Callable[[], Any] = lambda: None):
         self.clock, self.unpaid, self.run_stands, self.replays = clock, unpaid, run_stands, replays
-        self.refused, self.research = refused, research
+        self.refused, self.research, self.paper = refused, research, paper
 
     def decided(self, view: Any, project_id: str, research: str) -> str | None:
         """Why nobody waits for the experiments of this research any more: its plan, with what was found so far, has its yes or no, or another
@@ -104,9 +105,9 @@ class Experiments:
                 return Stand(OVER, why) if stands else Stand(WAITING, "a person decides whether what its lost run did may stand", True)
         if task.state == "FAILED_TERMINAL":
             return Stand(WAITING, f"it failed and is not repeated: {task.data.get('last_failure_class') or 'no attempt is left'}")
-        return self._payable(view, pid, task)
+        return self.payable(view, pid, task)
 
-    def _payable(self, view: Any, project_id: str, task: Any) -> Stand:
+    def payable(self, view: Any, project_id: str, task: Any) -> Stand:
         no = self.unpaid(view, project_id, task)
         return Stand(WANTED, "its budget is there", True) if no is None else Stand(WAITING, f"nobody pays for it: {no[0]}", no[1])
 
@@ -154,6 +155,8 @@ class Experiments:
         if any(x.state not in (*ENDED, "FAILED_TERMINAL") and not (x.state == "SUSPENDED" and self.refused(view, x)) for x in tasks):
             return []
         given = {i for x in tasks for i in x.data.get("experiment_subtasks") or ()}
+        if (paper := self.paper()) is not None:
+            given |= paper.reserved(view, project_id, research)
         return [i for i in self.research(view).ready_experiments(project_id, research) if i not in given]
 
     def open(self, view: Any, project_id: str, research: str) -> str | None:
@@ -164,9 +167,9 @@ class Experiments:
         for p in self._reports(view, project_id, research):
             if (s := self.of_report(view, p)).holds:
                 return f"the replay of the experiment report {p.entity_id} of research task {research} is open: {s.why}"
-        if (ready := self.next_of(view, project_id, research)) and (s := self._payable(view, project_id, view.projection("task", research))).holds:
+        if (ready := self.next_of(view, project_id, research)) and (s := self.payable(view, project_id, view.projection("task", research))).holds:
             return f"the experiments {', '.join(ready)} of research task {research} get their task now: {s.why}"
-        return None
+        return paper.open(view, project_id, research) if (paper := self.paper()) is not None else None
 
     def over(self, view: Any, task: Any) -> str | None:
         """Why the scheduler ends this experiment task now (T18); None: it does not, or the task has ended."""
@@ -193,11 +196,14 @@ class Experiments:
             if missing and s.state != AT_WORK:
                 out.append({"task": t.entity_id, "experiments": missing, "why": "its run ended without a report of it" if t.state == "SUCCEEDED" else s.why})
         ready, coming = ctl.ready_experiments(project_id, research), self.next_of(view, project_id, research)
+        reserved = paper.reserved(view, project_id, research) if (paper := self.paper()) is not None else ()
         for i, x in nodes.items():
             if i in told or i in given:
                 continue
-            if i in coming:
-                why = self._payable(view, project_id, owner).why
+            if i in reserved:
+                why = "it waits for the paper contract of this research and for the money of the experiment"
+            elif i in coming:
+                why = self.payable(view, project_id, owner).why
             elif owner.state != "SUCCEEDED":
                 why = f"its research task is {owner.state}"
             elif i not in ready:

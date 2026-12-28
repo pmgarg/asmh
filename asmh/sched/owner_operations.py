@@ -70,6 +70,9 @@ NVERSION / ``approve``, target ``{candidates, reason}`` (FR-TG-11, LLD C03.8): t
 many versions (2 to 5), at as many times the cost. ``withdraw``, target ``{reason}``. `nversion_approved` reads it, and verifies the
 signature again each time.
 
+PROJECT_END / ``ask``, target ``{reason}`` (S6.1.5, FR-OP-05): the owner wants a project in operation to end. The file ends nothing: the
+plane then asks, in so many words and with the legal holds listed, and only the yes to that question (an approval like every other) ends it.
+
 Of two files about one research, one data set or the versions of one project, the one signed later holds, also when the earlier one
 arrives after it.
 
@@ -145,7 +148,8 @@ class OwnerOperations:
             ("RESEARCH_ROUTE", "automated"): lambda pid, target, grant: self._route(pid, target, grant, withdraw=True),
             ("DATASET", "declare"): self._declare_dataset,
             ("NVERSION", "approve"): self._approve_versions,
-            ("NVERSION", "withdraw"): self._withdraw_versions}
+            ("NVERSION", "withdraw"): self._withdraw_versions,
+            ("PROJECT_END", "ask"): self._ask_end}
 
     # ------------------------------------------------------------------------------------------------ the files
     def step(self, project_id: str) -> list[str]:
@@ -501,6 +505,22 @@ class OwnerOperations:
             return type(candidates) is int and 2 <= candidates <= int(claim["target"]["candidates"])
         except (AsmhError, KeyError, TypeError, ValueError):
             return False
+
+    def _ask_end(self, project_id: str, target: dict, grant: dict) -> dict:
+        from asmh.core.api import PreconditionFailed, ReadView
+        from asmh.sched.composition import project_binds
+        _exactly(target, "reason")
+        if self.cp.engine.enabled_phase < 6:
+            raise PolicyDenied("the retirement of a project is phase 6 work and this plane does not enable it (FR-OP-05)")
+        plane = getattr(self.cp.late, "retirement", None)
+        if plane is None:
+            raise Unavailable("the retirement of projects is not composed on this plane")
+        with self.cp.store.read() as u:
+            binds = project_binds(ReadView(u), project_id)
+        try:
+            return {"asked": plane.ask(project_id, target["reason"], binds)}
+        except PreconditionFailed as e:
+            raise PolicyDenied(f"this project cannot be ended now: {e.detail}") from None
 
     def _not_overtaken(self, project_id: str, capability: str, name: str, subject: str, grant: dict) -> None:
         """A file about something is refused once one that was signed later was applied to it."""
