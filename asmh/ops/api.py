@@ -17,7 +17,7 @@ from asmh.ops.look import HealthLog, Round
 from asmh.ops.maintenance import ITEM, Maintenance
 from asmh.ops.records import ENDING, Records
 from asmh.ops.reported import WAIT as REPORTED_TEST_WAIT, ShownByTest
-from asmh.ops.resilience import BUDGET_RISK, Resilience, watch_answer
+from asmh.ops.resilience import BUDGET_RISK, Resilience, checked_declaration, fault_obligation, watch_answer
 from asmh.ops.disposal import RetirementRound, WorkFolders
 from asmh.ops.retirement import P18_STEPS, Retirement, RetirementReport, RetirementTarget
 
@@ -189,4 +189,4 @@ class Operations:
 
 
 __all__ = [*_interface, "DrillTarget", "Drills", "Operations", "REPORTED_TEST_WAIT", "RetirementReport", "RetirementRound",
-           "RetirementTarget", "WorkFolders", "watch_answer"]
+           "RetirementTarget", "WorkFolders", "checked_declaration", "fault_obligation", "watch_answer"]
