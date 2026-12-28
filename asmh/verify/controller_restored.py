@@ -1,6 +1,7 @@
 """What the verification controller keeps, just put back from a backup, loses what was deleted since before the service may start on it
 (NFR-PR-02, NFR-PR-03; DEC28-05; asmh.evals.service_backup). The service's own ledger gets the same entries as for an end at its time, so it
-takes nothing for a loss. An order of the owner to shred or revoke is not written there: the plane, whose log has it, gives it again, and until
+takes nothing for a loss, and its deletion records begin anew (asmh/verify/controller_records.py: the head on the other volume names more lines, or is
+gone), so no older backup counts as covered by them. An order of the owner to shred or revoke is not written there: the plane, whose log has it, gives it again, and until
 then the keys are destroyed or revoked all the same."""
 from __future__ import annotations
 
@@ -8,7 +9,6 @@ import os
 from pathlib import Path
 from typing import Any, Mapping
 
-from asmh.core.api import PolicyDenied
 from asmh.security import api as S
 from asmh.verify import controller_retention as retention
 
@@ -16,15 +16,18 @@ from asmh.verify import controller_retention as retention
 def end_restored(state: Path, seal_key: Path, *, records: Mapping[str, Any], days: Mapping[tuple[str, str], int], named: Mapping[str, int],
                  now: float) -> dict[str, Any]:
     """`records`: `asmh.evals.current_deletions.Records.plain`. `days`: the projects' periods, `named`: the deployment's for this service; the
-    longer one counts. `now`: the time by a clock that may be believed. PolicyDenied names what is past its period and may be under a legal
-    hold: only the owner knows that here."""
+    longer one counts. `now`: the time by a clock that may be believed. Content under a legal hold of `records` stays; a hold on one item, which
+    is not looked for here, keeps all of its project."""
     from asmh.verify.controller_service import ControllerService
     service = ControllerService({"state": os.fspath(state), "seal_key_file": os.fspath(seal_key), "retention_days": dict(named)}, uid=os.geteuid(), open_signer=None,
                                 executor=None, serve=False)
     service.clock, service.clock_check = (lambda: now), (lambda: None)
-    destroyed, undated = set(records["destroyed"]), service.kms.undated()
+    destroyed, undated = set(records["ended_there"]), service.kms.undated()              # never what the control plane alone said of these tests
+    holds: dict[str, set[str]] = {}
+    for project, scope in (x.split(" ", 1) for x in records["held"]):
+        holds.setdefault(project, set()).add(scope)
     out: dict[str, Any] = {"projects_shredded": 0, "projects_revoked": 0, "ended": []}
-    ask, end = set(), []
+    end = []
     projects = sorted(set(service.kms.project_statuses()) | {p for p, _s in service.kms.every_scope()})
     for project in projects:
         if project in records["shredded"]:
@@ -39,14 +42,9 @@ def end_restored(state: Path, seal_key: Path, *, records: Mapping[str, Any], day
             period = max(named.get(cls, 0), days.get((project, cls), days.get(("*", cls), S.DEFAULT_RETENTION_DAYS[cls])))
             at = S.undated_due(undated[(project, scope)], period) if (project, scope) in undated else S.scope_due(scope, period)
             over = at is not None and at <= now
-            if f"scope:{project}:{scope}" in destroyed or over and project in records["expired"]:
+            held = any(h == f"class:{cls}" or not h.startswith("class:") for h in holds.get(project, ()))
+            if f"scope:{project}:{scope}" in destroyed or over and not held:
                 end.append((project, scope, period))
-            elif over and project not in records["held"]:
-                ask.add(project)
-    if ask:
-        raise PolicyDenied("the verification controller's part holds content past its retention period, and no record here says whether a legal hold is on it: run "
-                           "the command again with " + " ".join(f"--since-backup expired:{p}" for p in sorted(ask)) + ", or held: instead of expired: for a "
-                           "project under a legal hold of yours")
     for project, scope, period in end:
         _end(service, project, scope, period)
         out["ended"].append(f"{scope} of {project}")

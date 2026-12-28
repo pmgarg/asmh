@@ -26,7 +26,7 @@ from asmh.evals import standing_maintenance as SM
 from asmh.security.api import Kms, KmsCustody, ProjectCipher, RemoteWrappingKeys, WrappingKeys, wrapping_service, wrapping_summary
 from asmh.security.privacy import KeyUnavailable
 from tests.dev.as_root import needs_root
-from tests.dev.key_recovery_fixture import key_service
+from tests.dev.key_recovery_fixture import key_service, nothing_since
 from tests.dev.test_at_production_root import NOT_HERE, ROOT, _project, lifecycle_signer  # noqa: F401
 from tests.dev.test_sec09_key_recovery import LATER, PASS, _attest, _away, _copy, _demo, _plane, _problems, dep  # noqa: F401
 
@@ -255,10 +255,10 @@ def test_the_backup_away_brings_everything_back_after_the_loss_of_the_disk(dep, 
     raw = away.read_bytes()
     assert not any(x in raw for x in (b"SYNTHETIC", b"SQLite format", dep.key.read_bytes(), dep.wrapping_key.read_bytes(), dep.trial.encode()))
     shutil.rmtree(dep.enc / "backups"), shutil.rmtree(dep.enc / "data"), shutil.rmtree(dep.custody)
-    with pytest.raises(PolicyDenied, match="nobody but you knows what was deleted since.*--since-backup none"):               # DEC28-05
+    with pytest.raises(PolicyDenied, match="only you can say what was deleted.*(?s:.*)--operation reconcile"):               # DEC28-05
         KR.unpack_away(dep.config, dep.copy, PASS, away, dep.enc / "back", checkout=ROOT, encryption_status=dep.status)
     assert not (dep.enc / "back").exists()
-    out = KR.unpack_away(dep.config, dep.copy, PASS, away, dep.enc / "back", since=["none"], checkout=ROOT, encryption_status=dep.status)
+    out = KR.unpack_away(dep.config, dep.copy, PASS, away, dep.enc / "back", **nothing_since(dep.config, away), checkout=ROOT, encryption_status=dep.status)
     assert out["kms_copies"] >= 1
     from asmh.security.api import open_recovery_copy
     keys = open_recovery_copy(dep.copy.read_bytes(), PASS)

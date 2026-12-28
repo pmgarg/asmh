@@ -13,15 +13,15 @@ period is over. The owner's signed holds that wait in the inbox are applied firs
    service keeps of the project it ends itself, under its own keys and by its own clock, and its receipt goes into the log
    (asmh/verify/controller_retention.py). It is asked once per run what it keeps and until when, and everything is decided from that one
    answer. Before the intent it is asked whether it would end the scope, and it ends its part before the key here is destroyed, so its
-   refusal finds that key whole (V-WCC-03). While it does not answer, what it may hold a part of waits, everything else is ended, and
-   the job FAILS (V-YBB-06);
+   refusal finds that key whole (V-WCC-03). Every key that is destroyed here is written into that service's records first (`record_end`,
+   DEC28-05). While it does not answer or cannot write, no key is destroyed, and the job FAILS (V-YBB-06);
 4. the content is deleted from the stores. What no store may change stays as ciphertext that nothing opens: the events (the hash
    chain covers their sealed form), the evidence rows, the stored answers (so a request sent again is told that its answer is
    gone, and is not performed twice) and the log lines. Ids, digests, classes and metadata stay for the audit;
 5. every copy of the key is looked for. While one is left or cannot be read, the intent stays open and the job FAILS;
 6. a backup away from the computer may hold the key too, and nothing here reaches it. While one that was made before the end is not gone,
    the log records HERE: the key is destroyed on this computer, and these copies may still hold it. That is not called a proof
-   (DEC28-05). A later run looks again; once the owner's next backup replaced the old one, or the owner signed that the older ones are
+   (DEC28-05). A later run looks again; once the owner signed that the older ones are
    destroyed (asmh.evals.key_recovery), it goes on;
 7. the lifecycle manager signs the proof of deletion, and the log records DONE with its digest.
 
@@ -100,6 +100,16 @@ class ContentExpiry:
             except Unavailable as e:
                 self.silent = str(e) or type(e).__name__
         return {"keys": (), "items": (), "undated": {}, "periods": {}, "status": None}
+
+    def record_end(self, record: str) -> None:
+        """DEC28-05: a key of this deployment is destroyed next. The service writes that down where this user cannot, or nothing is destroyed: a
+        restoration from an older backup asks there what was deleted."""
+        if self.service is not None:
+            self.service.record_end(record)
+
+    def away_there(self) -> dict[str, tuple[float, str | None]]:
+        """The backups away from the computer that the service knows."""
+        return {} if self.service is None else {n: (at, gone) for n, (at, gone) in self.service.deletion_records()["away"].items()}
 
     def _unheard(self, project: str, scope: str) -> bool:
         """Whether the silent service may keep a part of the scope."""

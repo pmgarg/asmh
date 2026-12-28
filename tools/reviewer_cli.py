@@ -194,6 +194,10 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
         stored on the computer. older_backups=destroyed: every backup from before this one, and every copy of it, is destroyed; deletions that waited for
         that are then proved. Say kept while one may still exist: they wait on. The signed file goes beside the runner's data-protection file and counts for seven days from the
         backup, and until one of the two keys changes.
+        --operation reconcile --project prj_... --target backup=sha256:... --target deleted=none --target revoked=none --target held=none
+        DEC28-05: before a restoration whose present state no independent record on the computer shows, you say what you ordered until now: every
+        project you had crypto-shredded, revoked or put under a legal hold, with commas between them, or none. It counts for this one backup, for 24
+        hours; give the signed file with --reconciliation. The refused command prints this one with the project and the digest
         SW4-02, SEC-04: ON THE OWNER'S OWN MACHINE, OWNER_APPROVER SSH-ED25519 only. One operation on a running plane: shows
         exactly what is authorized, asks for the confirmation phrase and writes the signed file. Put it into the plane's
         directory <owner-operations>/<project>/ (a legal hold or key operation: <owner-operations>/<operations project>/, whose
@@ -846,7 +850,10 @@ def owner_operation_predicate(args, now) -> dict:
     if len(target) != len(args.target) or not target:
         raise ValidationError("--target is name=value, each name once")
     bound = {}
-    if args.capability == KEY_RECOVERY:
+    if args.capability == KEY_RECOVERY and args.operation == "reconcile":
+        from asmh.evals.current_deletions import statement_target
+        target = statement_target(target)
+    elif args.capability == KEY_RECOVERY:
         from asmh.evals.key_recovery import attestation_target
         if not args.status:
             raise ValidationError(f"{KEY_RECOVERY} names --status key-recovery.json")

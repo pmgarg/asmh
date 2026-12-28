@@ -100,7 +100,18 @@ sudo apt-get install -y python3.12-venv
 sudo git clone https://github.com/pmgarg/asmh /opt/asmh-zones/src        # not when tools/setup_data_protection.md made it; then: fetch origin COMMIT
 sudo git -C /opt/asmh-zones/src checkout --detach COMMIT
 sudo chmod -R go-w /opt/asmh-zones
-sudo /opt/asmh-zones/src/tools/setup_data_protection.sh open --user "$USER"
+```
+
+Open the volumes in root's own terminal, because the runner's user could read a passphrase in any other. In Windows PowerShell:
+
+```powershell
+wsl -d Ubuntu -u root /opt/asmh-zones/src/tools/setup_data_protection.sh open --user prateek
+```
+
+Then in Ubuntu again:
+
+```bash
+cd /
 sudo python3 /opt/asmh-zones/src/tools/setup_zones.py install --runner "$USER" --total-usd N --max-run-usd M --dry-run
 sudo python3 /opt/asmh-zones/src/tools/setup_zones.py install --runner "$USER" --total-usd N --max-run-usd M
 ```
@@ -166,7 +177,7 @@ run `wrapping-keys` again first: from a certain point on it needs only the new f
 Later installs keep this. After a `recover-keys` run both commands again. When it names files that end in `.next` as not used, a renewal had
 failed before, or a program of the runner's user put them there: delete them when all works.
 
-**Now make the copy of the keys** on your drive (`tools/restore.md`, "Before a paid run: the copy of the keys", step 2). An older copy does
+**Now make the copy of the keys** on your drive or on your Mac (`tools/restore.md`, "Before a paid run: the copy of the keys", step 2 or "The Mac keeps them"). An older copy does
 not open what is under the new keys. Take `--signer-zone ...` out of the timer's command (`tools/restore.md`, "The standing job"). Then
 start the timer again (`systemctl --user daemon-reload && systemctl --user start asmh-data-protection.timer`), and the runner service.
 
@@ -223,7 +234,7 @@ rights and keeps a container's limits, and then, as the runner's user, what a pr
   because that would tell what a test holds; the controller's own sealed log names the item.
 * **A protected test that has to leave the suite.** When you sign a new version of its requirement or withdraw it, that is enough. For any other
   reason the controller needs your signature, the same way as above: `PROTECTED_TEST`, `retire`. Without it the test stays mandatory.
-* **After a reboot:** `sudo /opt/asmh-zones/src/tools/setup_data_protection.sh open --user "$USER"`, then
+* **After a reboot:** in Windows PowerShell `wsl -d Ubuntu -u root /opt/asmh-zones/src/tools/setup_data_protection.sh open --user prateek`, then in Ubuntu
   `sudo python3 /opt/asmh-zones/src/tools/setup_zones.py start`. Before `close`: `setup_zones.py stop`.
 * **For another commit**, also when trials of two branches take turns on this computer: between the two trials, about ten minutes, most of
   them waiting, with the same `N` and `M` as before. Keys, books, logs and protected tests stay. A trial whose code differs from the services' says so and does not start.

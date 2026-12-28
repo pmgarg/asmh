@@ -25,7 +25,8 @@ The custody volume is a separate dm-crypt device, as the plane requires for the 
 
 `cryptsetup` itself asks for each passphrase on the terminal (not echoed). The script has no option that takes a
 passphrase or a key and refuses any argument that looks like one; it refuses to run `setup` or `open` without an
-interactive terminal. Use two **different** passphrases and keep them in your password manager, the custody one
+interactive terminal, and in a terminal of the runner's user, with `sudo` too, because every program of that user could read what you type there. Open root's own from
+Windows PowerShell: `wsl -d Ubuntu -u root`. Use two **different** passphrases and keep them in your password manager, the custody one
 separately. Without the custody volume no content opens any more, also not from a backup: the wrapping key is only there and in
 your recovery copy. So make the recovery copy right after the two keys are made (`tools/setup_zones.md`, section 4).
 
@@ -47,7 +48,7 @@ uname -r                                     # the script checks dm-crypt itself
 sudo /opt/asmh-zones/src/tools/setup_data_protection.sh selftest                       # optional: dm-crypt end to end on a throwaway
                                              # 32M container (type any throwaway passphrase); deleted after
 sudo /opt/asmh-zones/src/tools/setup_data_protection.sh setup --dry-run --user RUNNER   # shows every step, changes nothing
-sudo /opt/asmh-zones/src/tools/setup_data_protection.sh setup --user RUNNER             # type YES and each passphrase when asked
+sudo /opt/asmh-zones/src/tools/setup_data_protection.sh setup --user RUNNER             # in root's own terminal (wsl -d Ubuntu -u root): type YES and each passphrase when asked
 ```
 
 Then, in the runner service's environment (the GitHub runner's `.env` file in its install directory, or the profile
@@ -69,7 +70,7 @@ Check, as the runner user (no root; uses the repo's own loader and the kernel's 
 `tools/setup_zones.md` makes. `selftest` takes the same option, and runs that Python as the runner's user.
 
 `VERIFY PASS` is required; the lines with `NEXT` say what is still to do, first of all the two keys. After every reboot or `wsl --shutdown` the volumes are locked again:
-`sudo /opt/asmh-zones/src/tools/setup_data_protection.sh open --user RUNNER` (asks both passphrases). `close` unmounts and locks them.
+in root's own terminal `/opt/asmh-zones/src/tools/setup_data_protection.sh open --user RUNNER` (asks both passphrases). `close` unmounts and locks them.
 
 Running `setup` again is safe: existing containers, file systems, mounts, keys and the operations project are
 kept; an existing file that is not a LUKS container stops the script, and so does a `data-protection.json` that cannot be read (correct it
