@@ -8,7 +8,7 @@ from asmh.release.deploy_verifier import (DATA_CHECKS, LEVEL5_CHECKS, Deployment
                                           signed_checks)
 from asmh.release.cleanup import killed_ones
 from asmh.release.deploy_order import order_of
-from asmh.release.drill_copy import DrillCopy, keeps_nothing
+from asmh.release.drill_copy import DrillCopy
 from asmh.release.rehearsal_data import admitted as rehearsal_admitted
 from asmh.release.facts import ReleaseFacts
 from asmh.release.gate_evidence import ReleaseGateEvidence, ReleaseJudge, ServiceJudge, gate_suites
@@ -29,7 +29,7 @@ from asmh.release.targets import ContainerTarget, DeployFailed, DeployTarget, Re
 from asmh.release.trust import problem as trust_problem
 from asmh.release.trust import project_trust, signed_body, verified_trust
 
-__all__ = ["keeps_nothing", "killed_ones", "order_of", "rehearsal_admitted", "UNSIGNED", "Unsigned", "signer", "BUILD_IDENTITY", "BuildRecords", "BuildResult", "BuildService", "BuildZone", "BuilderDesk", "zoned_build", "BuiltArtifact", "CONTROLLER", "CodeIndex", "Composition", "Credential",
+__all__ = ["killed_ones", "order_of", "rehearsal_admitted", "UNSIGNED", "Unsigned", "signer", "BUILD_IDENTITY", "BuildRecords", "BuildResult", "BuildService", "BuildZone", "BuilderDesk", "zoned_build", "BuiltArtifact", "CONTROLLER", "CodeIndex", "Composition", "Credential",
            "ContainerTarget", "DATA_CHECKS", "DataRehearsal", "data_inputs", "StagingDesk", "StagingDoor", "StagingLook", "runs_alone", "ServiceStaging", "Checked", "DatasetBook", "DeployDesk", "DeployDoor", "DeployFailed", "DeployTarget", "DeploymentVerifier", "DrillCopy", "HEALTH", "HealthReading",
            "HealthRule", "HealthWatch", "LEVEL5_CHECKS", "MANIFEST", "PRODUCTION", "PROVENANCE", "ProjectEnd", "ReleaseFacts", "ReleaseGateEvidence", "ReleaseJudge", "ServiceJudge",
            "ReleasePipeline", "Revision", "STAGING", "StagingChecks", "StagingController", "VerifyDecision", "confirmed_intent", "dataset_version",

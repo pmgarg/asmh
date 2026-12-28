@@ -26,13 +26,11 @@ def data_inputs(m: Mapping[str, Any], serving: str | None, datasets: Iterable[Ma
 
 
 class DataRehearsal(StagingController):
-    """`door`: the way to staging. `records.verify_evidence(envelope)` opens the evidence of a deletion test. `admitted`, `keeps_nothing`: as in StagingController."""
+    """`door`: the way to staging. `records.verify_evidence(envelope)` opens the evidence of a deletion test. `admitted`, `design`: as in StagingController."""
 
-    def __init__(self, door: StagingDoor, *, records: Any, admitted: Callable[[], str], keeps_nothing: Callable[[Mapping[str, Any]], Mapping[str, Any]] | None = None,
-                 image: str = RUNNER_IMAGE):
+    def __init__(self, door: StagingDoor, *, records: Any, admitted: Callable[[], str], image: str = RUNNER_IMAGE, design: Any = lambda: None):
         self.door = door
-        super().__init__(SimpleNamespace(image=image), producer=None, policy_bundle={}, clock=lambda: "", records=records, admitted=admitted,   # type: ignore[arg-type]
-                         keeps_nothing=keeps_nothing)
+        super().__init__(SimpleNamespace(image=image), producer=None, policy_bundle={}, clock=lambda: "", records=records, admitted=admitted, design=design)   # type: ignore[arg-type]
 
     def rehearse(self, m: Mapping[str, Any], file: bytes, previous: tuple[Mapping[str, Any], bytes] | None, stated: Mapping[str, Any]) -> list[Checked]:
         """Every due check. Never an exception for an answer that staging owes: then the checks are UNVERIFIABLE."""

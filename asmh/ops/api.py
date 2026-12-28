@@ -26,8 +26,8 @@ class Operations:
     def __init__(self, engine: Any, *, facts: ReleaseFacts, evidence: EvidenceReader, clock: Any, waits: Any,
                  approvals: Any = None, policy: OpsPolicy = OpsPolicy(),
                  lifecycle_verify: Callable[[Mapping[str, Any]], bytes | None] | None = None, tests: ProtectedTests | None = None,
-                 roles: Callable[[str], Any] | None = None):
-        """`clock`: the plane's clock (`dt()`, `ts()`). `waits`: the plane's WaitBounds, through which every question goes to
+                 roles: Callable[[str], Any] | None = None, design: Callable[[Any, str], str | None] = lambda view, project_id: None):
+        """`design(view, project)`: the digest of the approved design in force, to which a drill of a product without data is bound (CR-0133). `clock`: the plane's clock (`dt()`, `ts()`). `waits`: the plane's WaitBounds, through which every question goes to
         the owner once and durably. `approvals`: its ApprovalService, for the RISK_ACCEPTANCE of a used-up error budget.
         `lifecycle_verify(envelope)`: the payload signed by the lifecycle manager's key, or None; without it no project is ever
         shown to be retired. `tests`, `roles(who)`: the project's protected tests and the roles a human holds in the plane's directory; without
@@ -38,7 +38,7 @@ class Operations:
         self.health = HealthLog(self.records, clock)
         self.incidents = IncidentBook(self.records, facts, clock, policy, waits, self.health.healthy_now)
         self.resilience = Resilience(self.records, facts, evidence, clock, self.health, approvals, self.incidents.ask,
-                                     self.incidents.said_yes)
+                                     self.incidents.said_yes, design)
         self.maintenance = Maintenance(self.records, facts, clock, policy, self.resilience, approvals, self.incidents.ask,
                                        self.incidents.answer, waits, self.incidents.open, ShownByTest(tests, roles, clock))
         self.retirement = Retirement(self.records, clock, approvals, self.incidents.ask, self.incidents.said_yes, lifecycle_verify)

@@ -20,7 +20,6 @@ import base64
 import json
 import os
 import re
-import shutil
 import signal
 import threading
 import time
@@ -129,10 +128,6 @@ class DeployDesk(SA.StagingDesk):
     def running(self, environment: str) -> list[dict[str, Any]]:
         return [{"key": r.key, "release_id": r.release_id, "digests": list(r.digests), "percent": r.percent} for r in self.target.running(environment)]
 
-    def dismantle(self) -> None:
-        self.target.dismantle()
-        shutil.rmtree(self.inbox, ignore_errors=True)
-
 
 def _nothing(act: Callable[..., Any]) -> Callable[..., None]:
     def call(*a: Any, **kw: Any) -> None:
@@ -157,9 +152,10 @@ CALLS: dict[str, tuple[dict[str, type], Callable[..., Any]]] = {
     "address": ({"environment": str}, lambda d, environment: d.target.address(environment)),
     "identity": ({}, lambda d: d.target.identity()),
     # the end of the project
-    "left": ({}, lambda d: d.target.left()),
+    "left": ({"environment": str}, lambda d, environment: d.target.left(environment)),
     "data_left": ({}, lambda d: d.target.data_left()),
-    "dismantle": ({}, DeployDesk.dismantle),
+    "retire": ({"environment": str, "key": str, "ends": list, "removes": list},
+               lambda d, environment, key, ends, removes: d.target.retire(environment, key, ends, removes)),
     "delete_data": ({}, lambda d: d.target.delete_data())}
 
 
@@ -232,14 +228,14 @@ class DeployDoor:
     def identity(self) -> dict[str, str]:
         return self._ask("identity")
 
-    def left(self) -> list[str]:
-        return self._ask("left")
+    def left(self, environment: str) -> list[str]:
+        return self._ask("left", environment=environment)
 
     def data_left(self) -> list[str]:
         return self._ask("data_left")
 
-    def dismantle(self) -> None:
-        self._ask("dismantle")
+    def retire(self, environment: str, key: str, ends: Sequence[str], removes: Sequence[str]) -> dict[str, Any]:
+        return self._ask("retire", environment=environment, key=key, ends=list(ends), removes=list(removes))
 
     def delete_data(self) -> None:
         self._ask("delete_data")

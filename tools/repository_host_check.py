@@ -1,12 +1,13 @@
 """The connection of the harness's GitHub App to the test repository, tried on the real host by the owner (S3.1.1, S3.1.2; FR-IN-01, FR-IN-02).
 
-Runs on the computer that holds the App's key. Four steps, each safe to repeat:
+Runs on the computer that holds the App's key. Five steps, each safe to repeat:
 
   check     reads only: the App, its permissions, where it is installed, the branch protection, the code owners
   propose   pushes a branch with one test file, opens its pull request as the App, waits for the required check, and shows that the
             host refuses a merge that nobody approved
   merge     merges it once the code owner has approved it on GitHub, never before
   issue N   takes issue N in as a request and says so in a comment
+  intake    reads only: which commits of main could start a new product, and the question that the owner would get (CR-0151). It asks nobody
 
 What it shows: the adapter works with the real host, and the host's rules hold. What it does not show: AT-FR-IN-01 and AT-FR-IN-02 ask for the
 harness's own changes, built and verified on the plane. Here no plane, policy engine or verification takes part: the person who starts a step
@@ -34,6 +35,7 @@ sys.path.insert(0, str(ROOT))
 from asmh.api.api import AppTokens, HostConfig, IssueTrackerAdapter, RepositoryHostAdapter, RestClient, TrackerConfig  # noqa: E402
 from asmh.core.api import AsmhError, SqliteStateStore, ValidationError, new_id, record_digest  # noqa: E402
 from asmh.core.transitions import TransitionEngine  # noqa: E402
+from asmh.sched.integration import intake  # noqa: E402
 from asmh.sched.integration.githost import SourceTrack, init_bare  # noqa: E402
 
 API = "https://api.github.com"
@@ -49,6 +51,15 @@ def test_everything_has_an_owner():
     rules = [x.split() for x in Path(".github/CODEOWNERS").read_text().splitlines() if x.strip() and not x.startswith("#")]
     assert any(r[0] == "*" and len(r) > 1 and r[1].startswith("@") for r in rules)
 '''
+
+
+class ReadsOnly(RestClient):
+    """The step `intake` changes nothing on GitHub: its client sends no request but GET (the App's token itself comes from AppTokens)."""
+
+    def request(self, method: str, path: str, body: Any = None, **kw: Any) -> Any:
+        if method != "GET":
+            raise ValidationError(f"the step intake only reads: {method} {path} is refused")
+        return super().request(method, path, body, **kw)
 
 
 class ConnectionCheck(RepositoryHostAdapter):
@@ -150,6 +161,33 @@ class Check:
         self.say("check: " + ("all as wanted" if not bad else f"{len(bad)} to correct"))
         return not bad
 
+    def intake(self) -> bool:
+        """The checks of a new product's start, on the real repository. True: main could start one now."""
+        self.host.client = ReadsOnly(self.s.api, self.client._token)
+        self.host.adopt()
+        got = self.host.refresh()
+        if got["action"] == "REWRITTEN":
+            raise ValidationError(got["reason"])
+        m = self.host.mirror
+        head, fit = m.head("main"), []
+        for c in m._git("rev-list", "--first-parent", "-n", "50", head).stdout.split():
+            ok = intake.host_rules(m, c) is not None
+            fit += [c] if ok else []
+            self.say(f"{'could start' if ok else 'REFUSED    '} {c}{' (main now)' if c == head else ''}" + (
+                "" if ok else f": holds {len(m.entries(c))} file(s), more or other ones than a code host's own"))
+        self.say(f"protection of main: {'; '.join(self.host.branch_protection('main')['problems']) or 'complete'}")
+        if not fit:
+            self.say(f"intake: no commit of main can start a new product; {intake.OTHERWISE}")
+            return False
+        facts, against = intake.facts_of(self.host, m, fit[0], "main")
+        self.say(f"the question about {fit[0][:12]}, which nobody is asked now:\n  {intake.question(facts) if facts else 'none'}")
+        if facts:
+            self.say(f"what a yes would bind: {intake.key_of(facts)}")
+        for x in against:
+            self.say(f"NOT NOW: {x}")
+        self.say("intake: " + ("the owner would be asked this question" if not against else "nothing would start"))
+        return not against
+
     def _candidate(self) -> tuple[str, str]:
         """(main, the commit on top of it that adds the test file): the same commit each time while main stays."""
         m = self.host.mirror
@@ -243,7 +281,7 @@ class Check:
             if f["request"] != got["request"]:
                 continue
             key = "connection-check-" + record_digest(f).split(":")[1][:24]
-            intent = {"kind": "TICKET", "project_id": self.project, "idempotency_key": key, "params": {"repository": self.s.repository, **f}}
+            intent = {"kind": "TICKET", "project_id": self.project, "idempotency_key": key, "params": self.tracker._params(f)}
             if self.tracker.observe(intent)[0] == "ABSENT":
                 self.tracker.perform(intent, idempotency_key=key)
             seen = self.tracker.observe(intent)[0]
@@ -261,7 +299,7 @@ def public_roots() -> None:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("step", choices=["check", "propose", "merge", "issue"])
+    ap.add_argument("step", choices=["check", "propose", "merge", "issue", "intake"])
     ap.add_argument("number", nargs="?", help="the issue's number, for the step issue")
     ap.add_argument("--repository", default="pmgarg/asmh-demo-product")
     ap.add_argument("--app-id", required=True)

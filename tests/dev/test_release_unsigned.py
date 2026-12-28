@@ -153,8 +153,9 @@ def judge():
                         policy_bundle={}, clock=lambda: datetime.now(timezone.utc))
 
 
-def drilled(monkeypatch, ask, held=()):
+def drilled(monkeypatch, ask, held=(), design="sha256:d"):
     path = object.__new__(ReleasePath)
+    path._approved_design = lambda: {"digest": design}
     path.project_id, path.producer, path._manifest_of, path.store = PID, None, lambda _r: {**MAN, "artifacts": [{"digest": "sha256:a", "provenance_ref": "p"}]}, SimpleNamespace(all_evidence=lambda: held)
     path.file, path.envelope = lambda d: b"file of " + d.encode(), lambda ref: json.dumps({"of": ref})
     path.cp = SimpleNamespace(store=SimpleNamespace(read=nullcontext), operations=SimpleNamespace(resilience=DECLARED, run_drills=Untouched()),
@@ -185,10 +186,12 @@ def test_the_service_makes_the_drills_and_the_plane_no_copy(monkeypatch):
     assert (what["gate"], what["commit"], what["tree"]) == ("RELEASE_DRILLS", "c", "t")
     assert what["about"]["file"] == b"file of sha256:a" and what["about"]["provenance"] == {"of": "p"} and what["about"]["declaration"] == {"text": "of the owner"} and what["about"]["admission"] == {"signed": "by the owner"}
 
-    def held(*outcomes, declaration="sha256:d"):
-        return [{"id": f"evd_{n}", "created_at": f"2026-12-28T0{n}:00:00Z", "obligation_id": "OPS-RESTORE", "result": {"outcome": o}, "subject": {"artifact_digests": ["sha256:a"]},
+    def held(*outcomes, declaration="sha256:d", details="{}"):
+        return [{"id": f"evd_{n}", "created_at": f"2026-12-28T0{n}:00:00Z", "obligation_id": "OPS-RESTORE", "result": {"outcome": o, "details": details}, "subject": {"artifact_digests": ["sha256:a"]},
                  "test_suite": {"suite_id": release_path.DRILLS, "digest": declaration}} for n, o in enumerate(outcomes)]
-    for rows, again in ((held("PASS"), False), (held("FAIL"), False), (held("ERROR"), True), (held("ERROR", "ERROR", "ERROR"), False), (held("PASS", declaration="sha256:x"), True)):
+    for rows, again in ((held("PASS"), False), (held("FAIL"), False), (held("ERROR"), True), (held("ERROR", "ERROR", "ERROR"), False), (held("PASS", declaration="sha256:x"), True),
+                        (held("UNVERIFIABLE"), True), (held(*["UNVERIFIABLE"] * 3), False), (held("PASS", details='{"design": "sha256:d"}'), False),
+                        (held("PASS", details='{"design": "sha256:old"}'), True), (held(*["ERROR"] * 3, details='{"design": null}'), True)):   # CR-0133: another design
         asked.clear()
         drilled(monkeypatch, ask, rows)
         assert bool(asked) is again, rows
@@ -197,6 +200,21 @@ def test_the_service_makes_the_drills_and_the_plane_no_copy(monkeypatch):
         raise PolicyDenied("the build service signed another file")
     with pytest.raises(Unsigned, match="made no drills of this release: the build service signed another file"):
         drilled(monkeypatch, refused)
+
+
+def test_plane_and_service_name_the_approved_design_by_the_same_digest(monkeypatch):
+    """CR-0133: the promotion compares the drill's design with the one in force, whichever of the two made the drill."""
+    from asmh.core.api import record_digest
+    from asmh.verify.controller_release_data import approved_design
+    content, reviewed = {"interfaces": [{"id": "IF-1"}], "version": 3}, [True]
+    monkeypatch.setattr(release_path, "current_design_record", lambda *_: SimpleNamespace(data={"content": content, "project_id": PID, "note": "the record's own"}))
+    monkeypatch.setattr(release_path, "manual_design_reviewed", lambda *_: reviewed[0])
+    monkeypatch.setattr(release_path, "compilation_of", lambda rec: (None, "none") if rec is None else (rec.data["content"], ""))
+    path = object.__new__(ReleasePath)
+    path.project_id = PID
+    assert path.design_in(None) == approved_design(SimpleNamespace(what=SimpleNamespace(design=content))) == {"digest": record_digest(content), "interfaces": content["interfaces"]}
+    reviewed[0] = False
+    assert path.design_in(None) is None and approved_design(SimpleNamespace(what=None)) is None
 
 
 @pytest.mark.parametrize("problems, said", [(["SECURITY is OPEN"], []), ([], [WHY])], ids=["gates open", "gates passed"])

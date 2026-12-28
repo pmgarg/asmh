@@ -392,13 +392,24 @@ def test_a_product_that_stores_nothing_loses_only_its_place(w):
     """CR-0133 (proposed). The recovery time is measured; there is no data, so no loss of it is claimed."""
     out = _drill(w, w.rid, Copy(w, stores=False))
     said = {ob: w.evidence.records[ob][-1]["result"]["details"] for ob in (RESTORE, RECOVERY)}
-    assert out[RESTORE][0] == out[RECOVERY][0] == "PASS" and all('"stored": "NOTHING"' in x and "rpo_s" not in x for x in said.values())
+    assert out[RESTORE][0] == out[RECOVERY][0] == "PASS" and all('"stored": "NOTHING"' in x and '"rpo_s": "NOT_APPLICABLE"' in x for x in said.values())
     assert '"rto_s": 30' in said[RECOVERY] and _why(w, w.rid) == []
     # NEGATIVE: a drill that names no approved design shows nothing, whatever it saw
     _drill(w, w.rid, Copy(w, stores=False, rests_on={}))
     assert len([x for x in _why(w, w.rid) if "names no approved design" in x]) == 2
     _drill(w, w.rid, Copy(w, stores=False))
     assert _why(w, w.rid) == []
+    # NEGATIVE: the promotion looks at the design in force now, not at the one the drill was made with (CR-0133)
+    for current in ("sha256:" + "e" * 64, None):
+        w.design = current
+        assert len([x for x in _why(w, w.rid) if "the approved design in force is" in x]) == 2
+    w.design = "sha256:" + "d" * 64
+    assert _why(w, w.rid) == []
+    # NEGATIVE: a recovery point that is only left out is not one that does not apply
+    kept = w.evidence.records[RECOVERY][-1]
+    w.evidence.records[RECOVERY][-1] = {**kept, "result": {**kept["result"], "details": kept["result"]["details"].replace('"rpo_s": "NOT_APPLICABLE", ', "")}}
+    assert any("NOT_APPLICABLE" in x for x in _why(w, w.rid))
+    w.evidence.records[RECOVERY][-1] = kept
     # NEGATIVE: that drill says nothing about a later release, which may store something
     other = _candidate(w, 2)
     _drill(w, other)
@@ -407,10 +418,10 @@ def test_a_product_that_stores_nothing_loses_only_its_place(w):
     assert len([x for x in _why(w, other) if "a release that stored nothing" in x]) == 2  # AT-FR-OP-06: NEGATIVE a-drill-without-data-does-not-count-for-another-release
 
 
-@pytest.mark.parametrize("target", [{"loses": False}, {"restore_s": 700}, {"stores": None}])
+@pytest.mark.parametrize("target", [{"loses": False}, {"restore_s": 700}, {"stores": None}, {"stores": None, "rests_on": {"keeps": True}}])
 def test_without_data_the_place_must_still_go_and_come_back_in_time(w, target):
     out = _drill(w, w.rid, Copy(w, **{"stores": False, **target}))
-    assert out[RECOVERY][0] in ("FAIL", "ERROR") and any("disaster recovery" in x for x in _why(w, w.rid))
+    assert out[RECOVERY][0] == ("UNVERIFIABLE" if target == {"stores": None} else "FAIL") and any("disaster recovery" in x for x in _why(w, w.rid))
 
 
 def test_a_drill_that_breaks_off_is_recorded_as_one(w):

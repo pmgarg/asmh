@@ -698,6 +698,11 @@ class ApprovalGuards:
                 return p, revoked_hit
         return None, revoked_hit
 
+    def grant_of(self, view: ReadView, kind: str, subject: tuple[str, str]) -> Projection | None:
+        """The approval that approval_current(KIND) accepts for `subject` now, for the record of what it permitted; None: there is none."""
+        current = self.current_digest(view, subject)
+        return None if current is None else self._current_grant(view, kind, subject, current)[0]
+
     def spec_approver(self, view: ReadView, cmd: Any, cur: Projection, data: Mapping[str, Any]) -> dict | None:
         """FR-DT-01 (K5 requirement: an APPROVED requirement records its approver): the engine's state recorder of
         Q02. The approver of the SPEC approval that approval_current(SPEC) accepts for this transition (GRANTED,

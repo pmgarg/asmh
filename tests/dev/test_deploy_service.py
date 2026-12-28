@@ -263,14 +263,13 @@ def test_a_release_goes_through_the_deployers_program_to_production_and_the_proj
             door.apply("PRODUCTION", rev("moved", "int_3"))
         assert door.outcome("PRODUCTION", "int_3")["state"] == "FAILED" and door.outcome("PRODUCTION", "int_9") is None
         assert [r.release_id for r in door.running("PRODUCTION")] == ["rel_first"]
-        with pytest.raises(ValidationError, match="still serves"):
-            door.dismantle()
-        for n, environment in enumerate(("STAGING", "PRODUCTION")):
-            door.clear(environment, f"int_c{n}")
-        assert door.left() and door.data_left()
-        door.dismantle()
+        with pytest.raises(ValidationError, match="does not name"):
+            door.retire("PRODUCTION", "int_c", [], door.left("PRODUCTION"))
+        assert any(x.startswith("files inbox/") for x in door.left("STAGING")) and door.data_left()
+        for environment in ("STAGING", "PRODUCTION"):
+            door.retire(environment, f"int_{environment}", [r.key for r in door.running(environment)], door.left(environment))
         door.delete_data()
-        assert door.left() == [] and door.data_left() == []
+        assert door.left("STAGING") == door.left("PRODUCTION") == [] and door.data_left() == []
     finally:
         it.desk.close()
         it.target.remove()

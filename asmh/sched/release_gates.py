@@ -16,13 +16,13 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable, Iterable, Iterator, Mapping
+from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence
 
 from asmh.core.api import AsmhError, PolicyDenied, PreconditionFailed, ReadView, ValidationError, bytes_digest, new_id, record_digest, thaw, workdirs
 from asmh.gates.api import ApplicabilityContext, GateInputs
 from asmh.release.api import CONTROLLER, PRODUCTION, STAGING, Unsigned, signer
 from asmh.sched.release_tree import BASELINE, manifest_of
-from asmh.verify.api import ReleaseUnderTest, freeze, gate_checks, judged_verdict, release_run, semantic_check
+from asmh.verify.api import ReleaseUnderTest, freeze, gate_checks, judged_verdict, release_run, semantic_check, trace_facts
 
 RULES = "release-gates/1"
 SUITE = "release-gate:"
@@ -153,7 +153,8 @@ class ReleaseGates:
                     f" ({len(mine)} record(s) of other rules, requirements or environments)" if mine else ""))
                 continue
             worst = max(now, key=lambda r: (WORSE.get(r["result"]["outcome"], 1), r["id"]))
-            if item == "ARC-2" and worst["result"]["outcome"] == "UNVERIFIABLE" and (seen := self._observed_interfaces(view, pid, man)) is not None:
+            if item == "ARC-2" and worst["result"]["outcome"] == "UNVERIFIABLE" and (
+                    seen := self._observed_interfaces(view, pid, man, trace_facts.unmatched_of(worst["result"].get("details", "")))) is not None:
                 out[gate, item] = seen
                 continue
             said = worst["result"]["outcome"]
@@ -161,19 +162,19 @@ class ReleaseGates:
                                      f"{worst['result'].get('details', '')}"[:900], {"evidence": sorted(r["id"] for r in now), "tree": base["tree"]})
         return out
 
-    def _observed_interfaces(self, view: Any, pid: str, man: Mapping[str, Any]) -> Answer | None:
+    def _observed_interfaces(self, view: Any, pid: str, man: Mapping[str, Any], unmatched: Sequence[str] | None) -> Answer | None:
         """ARC-2 where the code shows no signature to compare (an HTTP operation, a command): the trace found no contradiction and nothing
-        unimplemented (it would say FAIL), and what the controller itself observed at the interface decides. Every test obligation the approved
-        design has about every interface that realises a criterion passed at exactly this commit, and each interface has one (CR-0111)."""
+        unimplemented (it would say FAIL), and what the controller itself observed at the interface decides, at exactly this commit (CR-0111,
+        `gate_checks.observed_interfaces`). The answer names every interface that was decided that way."""
         rec = release_run(view, pid, man["source_commit"])
         reader = (self.cp.currency_ports.get(pid) or (None, None))[1]
         comp = self.cp._compilation(pid)
-        if rec is None or rec["outcome"] != "PASS" or comp is None or reader is None or set(reader(view, pid, commit=man["source_commit"])) != {"PASS"}:
+        if not unmatched or rec is None or rec["outcome"] != "PASS" or comp is None or reader is None or set(reader(view, pid, commit=man["source_commit"])) != {"PASS"}:
             return None
-        about, lacking = gate_checks.observed_interfaces(comp, {k.split("#", 1)[0] for k in rec["evidence"]})
-        if not about or lacking:
-            return Answer(None, f"no comparable signature in the code, and not every obligation observed at this commit: {lacking}")
-        return Answer("PASS", f"{len(about)} interfaces without a signature in one symbol: every obligation about each was observed to pass at this commit",
+        about, lacking = gate_checks.observed_interfaces(comp, {k.split("#", 1)[0] for k in rec["evidence"]}, unmatched)
+        if lacking:
+            return Answer(None, f"no comparable signature in the code, and its tests do not decide it: {'; '.join(lacking)}"[:900])
+        return Answer("PASS", f"decided by their tests, each passed at this commit: {', '.join(sorted(about))}; every other interface by its signature",
                       {"interfaces": about, "record": rec["id"], "evidence": dict(rec["evidence"])})
 
     def _verified(self, view: Any, pid: str, man: Mapping[str, Any]) -> dict[tuple[str, str], Answer]:

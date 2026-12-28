@@ -9,8 +9,9 @@ import hashlib
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterable, Mapping
 
-from asmh.core.api import Conflict, NotFound, ReadView, Unavailable, new_id, record_digest, thaw
+from asmh.core.api import Conflict, NotFound, ReadView, Unavailable, ValidationError, new_id, record_digest, thaw
 from asmh.ops.interface import OPERATIONS_PHASE
+from asmh.security.api import has_personal
 
 ACTOR = {"id": "asmh-operations", "kind": "service"}
 CLASS = "EVIDENCE_AUDIT"                      # ids, states, times and bounded reasons
@@ -45,6 +46,14 @@ def bounded(text: Any, size: int = 500) -> str:
     """Text of a stranger as one line of printable characters, cut with its cut shown."""
     t = " ".join("".join(c if c.isprintable() else " " for c in str(text)[:4 * size]).split())
     return t if len(t) <= size and len(str(text)) <= 4 * size else t[:size - 12] + " [cut short]"
+
+
+def told(text: Any, size: int = 500) -> str:
+    """`bounded` for what a person wrote: refused with anything that has the form of personal data, which has no place in the harness, its evidence or a
+    model's context (NFR-PR-01, CR-0135)."""
+    if has_personal(str(text)):
+        raise ValidationError("the text holds an e-mail address, a telephone, card or account number: write it without, no person's data is kept here")
+    return bounded(text, size)
 
 
 def grant_in_force(view: Any, approval_id: str, project_id: str, binds_digest: str, *, kind: str = "ESCALATION",

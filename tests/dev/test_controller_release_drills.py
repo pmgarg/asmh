@@ -62,7 +62,7 @@ def built(tmp_path_factory):
             for k, v in {"failing": failing, "keep": False, "asks": False, "journal": "DELETE", "kind": "ThreadingHTTPServer"}.items():
                 server = server.replace("{" + k + "}", str(v))
             release(world, name, n, server, RUNTIME)
-        release(world, "rates", 3, D.STATELESS.replace("{keeps}", "pass"), {**W.MANIFEST, **D.NO_STORE, "dependencies": []})
+        release(world, "rates", 3, D.stateless(), {**W.MANIFEST, **D.NO_STORE, "dependencies": []})
         yield SimpleNamespace(world=world, made=made, run=SimpleNamespace(owner_entry=entry))
     finally:
         patch.undo()
@@ -158,10 +158,10 @@ def test_only_the_design_that_the_service_approved_can_leave_out_the_restore_dri
         ops = [{**base, "kind": "API_OPERATION", "signature": {"operation": "GET /rates"}, "semantics": {**base["semantics"], "state_effects": effects}}]
         SA.show(shop.zone.service, SA.requirement(REQ), obligations={"TO-ADD": [f"{REQ}.AC1"], "TO-MUL": [f"{REQ}.AC2"]}, day=day, interfaces=ops)
     got = shop.drill("rates", text)                                            # the design of the fixture says nothing of what is kept
-    assert got[RESTORE] == got[RECOVERY] == "ERROR" and "does not say of IF-CALC that it keeps nothing" in shop.said(RESTORE), shop.said(RESTORE)
+    assert got[RESTORE] == got[RECOVERY] == "UNVERIFIABLE" and "does not say of IF-CALC that it keeps nothing" in shop.said(RESTORE), shop.said(RESTORE)
     approved(1, [])
     got = shop.drill("rates", text)
     assert got == {RESTORE: "PASS", RECOVERY: "PASS", INTAKE: "FAIL"}, {i: shop.said(i) for i in shop.records}      # it publishes no contact
     approved(2, ["the rate of the day is kept"])
     got = shop.drill("rates", text)
-    assert got[RESTORE] == "ERROR" and "that it keeps nothing" in shop.said(RESTORE), shop.said(RESTORE)
+    assert got[RESTORE] == "UNVERIFIABLE" and "that it keeps nothing" in shop.said(RESTORE), shop.said(RESTORE)

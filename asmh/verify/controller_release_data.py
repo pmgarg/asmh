@@ -53,6 +53,11 @@ def admission(session: Any, a: Any) -> str:
     return rehearsal_admitted(a.about["admission"], trust(session.service), project_id=session.project)
 
 
+def approved_design(a: Any) -> dict[str, Any] | None:
+    """CR-0133: whether the product keeps nothing is asked of the design that is approved in this service, not of the control plane or of the manifest."""
+    return None if a.what is None or a.what.design is None else {"digest": record_digest(a.what.design), "interfaces": a.what.design["interfaces"]}
+
+
 class _OwnEvidence:
     """Of a deletion test counts what this service signed at exactly the released commit and nobody revoked."""
 
@@ -74,7 +79,7 @@ class _Closed:
 
 
 def data(session: Any, job: Any, a: Any) -> Any:
-    from asmh.release.api import DataRehearsal, StagingDoor, data_inputs, gate_suites, keeps_nothing, level5_suites
+    from asmh.release.api import DataRehearsal, StagingDoor, data_inputs, gate_suites, level5_suites
     from asmh.verify.controller_gates import Found
     b, m, under = a.about, R._manifest(session, a), admission(session, a)
     signed_build(session.service, session.project, m, b["file"], b["provenance"])
@@ -87,9 +92,8 @@ def data(session: Any, job: Any, a: Any) -> Any:
         signed_build(session.service, session.project, old["manifest"], old["file"], old["provenance"])
     way = session.service.staging.get(session.project)
     door: Any = _Closed() if way is None else StagingDoor(way)
-    design = {"digest": record_digest(a.what.design), "interfaces": a.what.design["interfaces"]}                     # as this service holds it (CR-0133)
-    checks = DataRehearsal(door, records=_OwnEvidence(session, a), admitted=lambda: under,
-                           keeps_nothing=lambda _m: keeps_nothing(session.project, m, b["file"], lambda: design)).rehearse(
+    design = approved_design(a)
+    checks = DataRehearsal(door, records=_OwnEvidence(session, a), admitted=lambda: under, design=lambda: design).rehearse(
         m, b["file"], (old["manifest"], old["file"]) if old else None, {"datasets": list(b["datasets"]), "evidence": list(b["evidence"])})
 
     inputs = data_inputs(m, old["manifest"]["artifacts"][0]["digest"] if old else None, b["datasets"], b["evidence"], b["admission"])
@@ -116,4 +120,4 @@ def data(session: Any, job: Any, a: Any) -> Any:
                  {"inputs": inputs, "items": {i: x["details"] for i, x in items.items()}}, extra)
 
 
-__all__ = ["DATA", "admission", "data", "signed_build"]
+__all__ = ["DATA", "admission", "approved_design", "data", "signed_build"]

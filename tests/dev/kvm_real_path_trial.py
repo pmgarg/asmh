@@ -46,7 +46,8 @@ def told_digest(phase: int) -> str:
     """What the agents are told to deliver at `phase`, for every kind of task."""
     from asmh.context import task_context as T
     return record_digest({"deliverables": T.deliverables(phase), "phase2": T.PHASE2_DELIVERABLES,
-                          "discovery": T.DISCOVERY_PHASE3_RULE if phase >= 3 else "", "plan": T.PLAN_PHASE5_RULE if phase >= 5 else ""})
+                          "discovery": T.DISCOVERY_PHASE3_RULE if phase >= 3 else "", "plan": T.PLAN_PHASE5_RULE if phase >= 5 else "",
+                          "design": T.DESIGN_PHASE4_RULE if phase >= 4 else ""})
 
 
 def profile_digests(models: Iterable[str]) -> dict[str, str]:

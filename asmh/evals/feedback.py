@@ -14,6 +14,7 @@ from typing import Any, Callable, Mapping
 
 from asmh.context.api import contains_secret
 from asmh.core.api import Conflict, NotFound, PolicyDenied, PreconditionFailed, ReadView, Unavailable, ValidationError, new_id, record_digest, thaw
+from asmh.security.api import has_personal
 
 FEEDBACK = "engineer_feedback"
 FEEDBACK_PHASE = 6
@@ -61,6 +62,8 @@ class FeedbackBook:
             raise ValidationError(f"feedback cited_words: 1 to {MAX_WORDS} characters")
         if contains_secret(words) is not None:
             raise PolicyDenied("the cited words hold what looks like a secret; leave it out")
+        if has_personal(words):
+            raise PolicyDenied("the cited words hold what looks like an e-mail address, a telephone, card or account number; leave it out")
         if subject["type"] not in SUBJECTS or not isinstance(subject["id"], str):
             raise ValidationError(f"feedback is about one of {', '.join(SUBJECTS)}")
         fid = new_id("art", ms=0, rand=bytes.fromhex(record_digest([project_id, who, thaw(body)])[7:27]))

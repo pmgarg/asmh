@@ -14,7 +14,7 @@ from typing import Any, Mapping
 
 from asmh.core.api import NotFound, ValidationError, canonical_json, record_digest, workdirs
 from asmh.verify import controller_release_gates as R
-from asmh.verify.controller_release_data import admission, signed_build
+from asmh.verify.controller_release_data import admission, approved_design, signed_build
 from asmh.verify.controller_release_staging import newest
 
 DRILLS = {"admission": Mapping, "manifest": Mapping, "file": bytes, "provenance": Mapping, "declaration": Mapping}
@@ -49,8 +49,7 @@ def drills(session: Any, job: Any, a: Any) -> Any:
         if release_id != rid:
             raise NotFound(f"no release {release_id}")
         return m
-    # CR-0133: whether the product keeps nothing is asked of the design that is approved here, not of the control plane or of the manifest alone
-    design = {"digest": record_digest(a.what.design), "interfaces": a.what.design["interfaces"]}
+    design = approved_design(a)
     made: list[Mapping[str, Any]] = []
     now = session.service.clock
     clock = SimpleNamespace(ts=now, dt=lambda: datetime.fromtimestamp(now(), timezone.utc))
