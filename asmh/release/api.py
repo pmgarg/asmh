@@ -17,16 +17,16 @@ from asmh.release.model import (CONTROLLER, MANIFEST, PRODUCTION, STAGING, Build
 from asmh.release.pipeline import ReleasePipeline
 from asmh.release.project_end import Credential, ProjectEnd, end_refusal
 from asmh.release.staging import StagingChecks, StagingController, level5_suites, staging_environment
-from asmh.release.statements import BuildRecords
+from asmh.release.statements import PROVENANCE, BuildRecords, subject_digests
 from asmh.release.targets import ContainerTarget, DeployFailed, DeployTarget, Revision, release_adapters
 from asmh.release.trust import problem as trust_problem
 from asmh.release.trust import project_trust, signed_body, verified_trust
 
 __all__ = ["BUILD_IDENTITY", "BuildRecords", "BuildResult", "BuildService", "BuildZone", "BuiltArtifact", "CONTROLLER", "CodeIndex", "Composition", "Credential",
            "ContainerTarget", "DATA_CHECKS", "DatasetBook", "DeployFailed", "DeployTarget", "DeploymentVerifier", "DrillCopy", "HEALTH", "HealthReading",
-           "HealthRule", "HealthWatch", "LEVEL5_CHECKS", "MANIFEST", "PRODUCTION", "ProjectEnd", "ReleaseFacts", "ReleaseGateEvidence", "ReleaseJudge",
+           "HealthRule", "HealthWatch", "LEVEL5_CHECKS", "MANIFEST", "PRODUCTION", "PROVENANCE", "ProjectEnd", "ReleaseFacts", "ReleaseGateEvidence", "ReleaseJudge",
            "ReleasePipeline", "Revision", "STAGING", "StagingChecks", "StagingController", "VerifyDecision", "confirmed_intent", "dataset_version",
            "datasets", "deciding", "deletion_tested", "deployed_to_staging", "end_refusal", "gate_suites", "intent_params", "level5_records", "level5_suites",
            "licence_refusal", "manifest_digest", "manifest_of", "manifest_record", "manifest_refusal", "merge_licences", "notice", "obligations", "opened",
            "privacy_refusal", "project_trust", "release_adapters", "release_guards", "release_params_digest", "signed_body", "signed_checks",
-           "staging_environment", "tree_digest", "trust_problem", "verbatim_refusal", "verified_trust"]
+           "staging_environment", "subject_digests", "tree_digest", "trust_problem", "verbatim_refusal", "verified_trust"]

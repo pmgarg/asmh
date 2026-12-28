@@ -66,7 +66,7 @@ class ReleasePath:
         self.why: str | None = None
         clock: Callable[[], datetime] = cp.clock.dt
         gates = self.gates = ReleaseGates(cp, file=build.file, more=self._more, targets=lambda pid: {
-            f"{e}/{pid}" for e in ("staging", "production")} if pid == project_id else ())
+            f"{e}/{pid}" for e in ("staging", "production")} if pid == project_id else (), envelope=lambda ref: json.loads(envelope(ref)))
         ports = gates._ports(project_id)
         store, machine = ports["publisher"].store, cp.release_machine
         self.verifier = DeploymentVerifier(policy=trust, owner=owner, records=records, envelope=lambda ref: json.loads(envelope(ref)),

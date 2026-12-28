@@ -51,11 +51,12 @@ def tree_digest(tree: str) -> str:
 
 class ReleaseGates:
     """`file(digest)`: the bytes of a release file; `more(view, manifest)`: ({suite id: digest}, {suite id: environment digest}) in force of the
-    release path's own evidence; `targets(project id)`: the running environments a release of the project goes to."""
+    release path's own evidence; `targets(project id)`: the running environments a release of the project goes to; `envelope(ref)`: a signed
+    record of the build, by which the verification controller's service knows a release file."""
 
     def __init__(self, cp: Any, *, file: Callable[[str], bytes], more: Callable[[Any, Mapping[str, Any]], tuple[Mapping[str, str], Mapping[str, str]]],
-                 targets: Callable[[str], Iterable[str]]):
-        self.cp, self.file, self.more, self.targets = cp, file, more, targets
+                 targets: Callable[[str], Iterable[str]], envelope: Callable[[str], Mapping[str, Any]] | None = None):
+        self.cp, self.file, self.more, self.targets, self.envelope = cp, file, more, targets, envelope
         self._look: ContextVar[dict[str, GateInputs] | None] = ContextVar("release_gates_look", default=None)
 
     @contextmanager
@@ -389,9 +390,11 @@ class ReleaseGates:
             return
         from asmh.release.api import opened
         with workdirs.held("release-product") as at:
-            file = opened(self.file(digest), digest, Path(at) / "file")
+            data = self.file(digest)
+            file = opened(data, digest, Path(at) / "file")
+            about = {} if svc.remote is None or self.envelope is None else {"file": data, "provenance": self.envelope(man["artifacts"][0]["provenance_ref"])}
             svc.validate(freeze(repo, man["source_commit"], Path(at) / "src"), stage, req, environment=env,
-                         release=ReleaseUnderTest(digest, file.artifact))
+                         release=ReleaseUnderTest(digest, file.artifact, **about))
 
 
 __all__ = ["Answer", "CARRIED", "PRODUCTION", "RELEASE_CANDIDATE", "ReleaseGates", "STAGING", "SUITE"]

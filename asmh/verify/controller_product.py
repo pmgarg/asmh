@@ -5,7 +5,8 @@ builds, installs, starts and exercises the product in sandboxes of its own, and 
   manifest that an ACTIVE key of that register signed for this project is run. A check that a person judges is asked of the control plane; a
   PASS counts only with that person's signature over this candidate and checklist (asmh/verify/controller_reviews.py).
   The control plane may hold an outline of the manifest only (asmh/verify/acceptance_suite.py); what shows a withheld request or answer is
-  then in the service's sealed log and goes out by digest.
+  then in the service's sealed log and goes out by digest. A packaged run of a ``release`` installs that release file, after
+  asmh/verify/controller_release.py established that it is the signed build of this commit; it is built from the commit otherwise.
 * :func:`publish_journey`: the signed record of one criterion. Everything it states about a run is read from the service's ledger: the newest run
   of the candidate's own tree and of the merge tree, both PASS in the environment named, with every mandatory journey of the criterion passed;
   only in a session whose execution scope an owner signed, under the policy bundle of that scope.
@@ -27,6 +28,7 @@ from asmh.verify.acceptance_suite import without_answers, withheld_ids
 from asmh.verify.cli_runtime import CXX_IMAGE
 from asmh.verify.controller_acceptance import full
 from asmh.verify.controller_phase2 import handed
+from asmh.verify.controller_release import released
 from asmh.verify.controller_reviews import person_verdict, scope_problems
 from asmh.verify.manifest import digest as record_of, runs_cli_then_file
 from asmh.verify.native_verify import NATIVE_IMAGE
@@ -85,23 +87,27 @@ def signed_use(session: Any, record: Mapping, signed: Mapping | None) -> str | N
 
 # ------------------------------------------------------------------------------------------------------ one run
 def run(session: Any, job: Any, *, repository: str, commit: str, record: Mapping, signed: Mapping | None, packaged: bool, replay: bool, browser: bool,
-        judged: bool, phase2: Mapping | None = None, installs: bool = False, names: list | None = None) -> tuple:
+        judged: bool, phase2: Mapping | None = None, installs: bool = False, names: list | None = None, release: Mapping | None = None) -> tuple:
     """(observations, verdict, separation, artifact, log) of the product built from ``commit``. A ``replay`` of replaced obligations is of no
     manifest that anybody signed, and no evidence ever comes of it. ``phase2``: what the session explores and which regression scenarios it replays
     (asmh.verify.phase2_product.Phase2Product.plan); the bodies of the admitted ones are compared with this service's own store. ``names``: the words of the approved
     criteria as the caller has them; they decide only between FAIL and UNVERIFIABLE (asmh.verify.oracles.known_names), never for a PASS."""
     if not isinstance(record.get("manifest"), Mapping) or record.get("project_id") != session.project:
         raise ValidationError("a product is run under a registered manifest of this session's project")
+    if release is not None and not packaged:
+        raise ValidationError("a release file is what a packaged session installs, and no other")
+    given = record["manifest"]
     record, hidden = {**record, "manifest": full(session, record["manifest"])}, withheld_ids(record["manifest"])
     use = None if replay else signed_use(session, record, signed)
     env = digest({**environment(session, browser=browser), **({"phase2": session_identity(record["manifest"], phase2)} if phase2 else {})})
     with workdirs.held("product", session._sub("product")) as d:
         candidate = freeze(session.repository(repository), commit, d / "tree")
+        file, about = (None, {}) if release is None else released(session, candidate, given, release, d)
         judge = (lambda check, observations: person_verdict(session, check, candidate, job.ask(
             "judged", check=check, observations=observations))) if judged else None
         got = run_product(candidate, record["manifest"], packaged, replay, engine=session.service.product_engine, judge=judge,
                           browser_image=BROWSER_IMAGE if browser else None, dependencies=handed(job, "install") if installs else None,
-                          phase2=None if phase2 is None else Phase2Session(session.project, phase2, session.store), names=names)
+                          phase2=None if phase2 is None else Phase2Session(session.project, phase2, session.store), names=names, release=file)
     if job.stop.is_set():
         raise VerificationStopped("product validation stopped by the controller")
     obs, verdict = got[0], got[1]
@@ -113,7 +119,7 @@ def run(session: Any, job: Any, *, repository: str, commit: str, record: Mapping
         "manifest": record_of(record["manifest"]), "qa": use, "environment": env, "verdict": verdict.get("verdict"), "counts": not (packaged or replay),
         "names": None if names is None else record_digest(sorted(names)),
         "journeys": {str(j.get("id")): j.get("verdict") for j in obs.get("journeys") or []}, "result": bytes_digest(wire.encode(got)),
-        **({"took": job.took} if job.took else {})})
+        **about, **({"took": job.took} if job.took else {})})
     return without_answers(got, record["manifest"], hidden)
 
 

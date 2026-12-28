@@ -107,6 +107,8 @@ class ReleaseUnderTest:
     unpacked it only after its bytes had the digest."""
     digest: str
     artifact: Path                    # the build result inside it
+    file: bytes = b""                 # for the verification controller's service, which opens it itself: its bytes
+    provenance: Mapping[str, Any] | None = None      # and the build service's signed provenance
 
 
 @dataclass
