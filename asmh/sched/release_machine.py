@@ -18,7 +18,7 @@ from dataclasses import replace
 from typing import Any, Callable, Mapping
 
 from asmh.core.api import Conflict, EffectContext, GuardContext, PreconditionFailed, create_intent, record_digest, thaw
-from asmh.release.api import CONTROLLER, PRODUCTION, STAGING, intent_params, manifest_digest
+from asmh.release.api import CONTROLLER, PRODUCTION, STAGING, confirmed_intent, intent_params, manifest_digest
 from asmh.sched.release_tree import (IN_PRODUCTION, ReleaseTree, manifest_of, order_problem, releases, serving_release, serving_steps)
 
 STAGE_OF = {"DEPLOY_STAGING": STAGING, "DEPLOY_CANARY": PRODUCTION, "DEPLOY_FULL": PRODUCTION}
@@ -319,9 +319,11 @@ class ServingFacts:
         return serving_release(view, project_id)
 
     def exposed(self, view: Any, project_id: str) -> tuple[str, ...]:
+        """The one that serves, until a promotion has taken all of its traffic, and every other one in production."""
         serving = serving_release(view, project_id)
-        return ((serving,) if serving else ()) + tuple(sorted(r.entity_id for r in releases(view, project_id)
-                                                              if r.state in IN_PRODUCTION and r.entity_id != serving))
+        others = [r for r in releases(view, project_id) if r.state in IN_PRODUCTION and r.entity_id != serving]
+        replaced = any(r.state == "PROMOTING" and confirmed_intent(view, r.entity_id, "DEPLOY_FULL") for r in others)
+        return ((serving,) if serving and not replaced else ()) + tuple(sorted(r.entity_id for r in others))
 
     def rollback_target(self, view: Any, release_id: str) -> str | None:
         rel = view.projection("release", release_id)

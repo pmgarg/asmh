@@ -118,7 +118,8 @@ def system_jobs(engine: Any, *, repo_of: Callable[[str], Any], product_of: Calla
                 protected_store_of: Callable[[str], Any], phase: int = 1, timing: Any = None) -> Callable[[Mapping], dict | None]:
     """``fn(request) -> SystemVerification.verify kwargs | None`` (None: an input is missing; the request waits)."""
     def job(request: Mapping) -> dict | None:
-        pid = request["subject"]["id"]
+        # an L02 request is about a release: its project is the one the controller recorded with it (`pending` serves only those)
+        pid = request["project_id"] if request["subject"].get("machine") == "release" else request["subject"]["id"]
         with engine.store.read() as u:
             view = ReadView(u)
             criteria, versions = in_scope_criteria(view, pid)
