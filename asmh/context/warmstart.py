@@ -41,6 +41,7 @@ class VerifiedBaseline:
     tree: str | None = None                       # the integration-verified tree of `commit`
     sequence: int | None = None                   # the record's sequence (0 = baseline 0, CR-0010)
     basis: Mapping[str, Any] | None = None        # {"kind": "OWNER_ACCEPTED_INTAKE", "approval_id"} for baseline 0
+    begins: str | None = None                     # CR-0151: the commit the product started from, where the repository is older than the product
 
     @property
     def owner_intake(self) -> bool:
@@ -181,12 +182,13 @@ def _git(cwd: Path, *args: str) -> str:
 
 
 def checkout_baseline(repo: str | os.PathLike, commit: str, workspace: str | os.PathLike, *,
-                      tree: str | None = None) -> str:
+                      tree: str | None = None, begins: str | None = None) -> str:
     """A fresh, self-contained git checkout of `repo` at exactly `commit` (its own object store holding only the
     commit's history, no remote, no link back to `repo`): the workspace is mounted into an untrusted sandbox on its
     own, so it must not depend on, or expose, the project repository's git directory (a linked worktree would do
     both). Refuses a workspace that already exists and checks that HEAD is the commit, the tree is clean and (when
-    given) HEAD's tree is exactly `tree`. Any failure after the directory was created removes it again."""
+    given) HEAD's tree is exactly `tree`. With `begins` (CR-0151) the history of the checkout begins at that commit, and nothing of what was before
+    it is in the workspace: an earlier product that was taken away is no source for this one. Any failure after the directory was created removes it again."""
     repo, ws = Path(repo), Path(workspace)
     if ws.exists():
         raise PreconditionFailed(f"workspace {ws} already exists: an increment starts in a fresh workspace")
@@ -200,6 +202,12 @@ def checkout_baseline(repo: str | os.PathLike, commit: str, workspace: str | os.
         head = _git(ws, "rev-parse", "HEAD")
         if head != commit or _git(ws, "status", "--porcelain"):
             raise PreconditionFailed(f"workspace is not a clean checkout of {commit} (HEAD {head})")
+        if begins is not None:
+            _git(ws, "merge-base", "--is-ancestor", begins, commit)          # raises when it is not
+            (ws / ".git" / "shallow").write_text(f"{begins}\n")
+            _git(ws, "reflog", "expire", "--expire=now", "--all")
+            _git(ws, "repack", "-a", "-d", "-q")
+            _git(ws, "prune", "--expire=now")
         if tree is not None:
             got = _git(ws, "rev-parse", "HEAD^{tree}")
             if got != tree:
@@ -233,7 +241,7 @@ def start_increment(baseline: VerifiedBaseline, *, evidence_store: Any, current:
         problems = verify_baseline_evidence(baseline, evidence_store=evidence_store, current=current)
         if problems:
             raise PreconditionFailed("baseline evidence does not verify: " + "; ".join(problems)[:600], failed=problems)
-    head = checkout_baseline(repo, baseline.commit, workspace, tree=baseline.tree)
+    head = checkout_baseline(repo, baseline.commit, workspace, tree=baseline.tree, begins=baseline.begins)
     summary = ("Verified baseline " + baseline.digest() + "\n" + f"commit {baseline.commit}\n"
                + (f"verified candidate {baseline.verified_commit}\ntree {baseline.tree}\n"
                   if baseline.verified_commit or baseline.tree else "")

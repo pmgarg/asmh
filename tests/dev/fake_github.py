@@ -25,6 +25,7 @@ class FakeGitHub:
         self.repo, self.pulls, self.reviews, self.runs = repo, {}, {}, []
         self.issues, self.events, self.comments = {}, {}, {}
         self.people = {"olivia": "admin", "rita": "write", "tom": "triage"}
+        self.number, self.name = 1001, REPO
         self.teams, self.protection = {}, json.loads(json.dumps(PROTECTED))
         self.lose, self.down, self.calls, self.tokens = [], False, [], []       # lose: (method, path regex): done, but the answer never comes
         self.enforce, self._id = True, 100
@@ -142,6 +143,8 @@ class FakeGitHub:
             return 200, {"permission": {"maintain": "write", "triage": "read"}.get(role, role), "role_name": role}
         if m == "GET" and (x := re.fullmatch(r"/orgs/(\S+)/teams/(\S+)/memberships/(\S+)", path)):
             return (200, {"state": "active"}) if x[3] in self.teams.get(f"{x[1]}/{x[2]}", ()) else (404, {"message": "Not Found"})
+        if m == "GET" and r == "":
+            return 200, {"id": self.number, "full_name": self.name}
         if m == "GET" and re.fullmatch(r"/branches/\S+/protection", r):
             return (200, self.protection) if self.protection else (404, {"message": "Branch not protected"})
         if r == "/pulls" and m == "POST":

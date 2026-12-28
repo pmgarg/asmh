@@ -178,6 +178,11 @@ class GitHost:
         rows = (x.split("\t", 1) for x in out.split("\0") if x)
         return {path: meta.split()[2] for meta, path in rows if meta.startswith("100")}
 
+    def paths_in_history(self, commit: str) -> set[str]:
+        """Every path that ``commit`` or a commit before it touched, on every line of its history."""
+        out = self._git("log", "--format=", "--name-only", "--no-renames", "-m", "--root", "-z", _sha(commit, "commit")).stdout
+        return {p.lstrip("\n") for p in out.split("\0")} - {""}
+
     def export_tree(self, tree: str, dest: Path, *, outside: bool = True) -> Path:
         """Write the files of ``tree`` (the exact merge tree) into ``dest`` (new or empty directory) for a check that
         reads a directory, such as B's dependency merge check. Checkpoint 22 FEVALS-01: the exact tree

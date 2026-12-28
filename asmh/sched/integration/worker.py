@@ -347,7 +347,8 @@ class IntegrationWorker:
             recover_attempts(ctl.engine, project_id, kind="merge_request", clock=self.clock)
         out: list[dict] = self._host_refreshed(project_id)
         if ctl.engine is not None:
-            out += intake.ask(ctl.engine, self.waits, ctl.host, project_id)                          # CR-0151
+            out += intake.ask(ctl.engine, self.waits, ctl.host, project_id,                          # CR-0151
+                              adapter=None if self.repository_host_of is None else self.repository_host_of(project_id))
         outage: BaseException | None = None
         # FR-02-1: a merge whose baseline is not written comes first, and while it is not, nothing else is merged: the next merge's
         # baseline would be older than this one, and work would start from a tree without it
