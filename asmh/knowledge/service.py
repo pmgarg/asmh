@@ -9,6 +9,9 @@ so nothing between the two writes can be lost: the next round adopts what is mis
   evidence. The rule-like kinds (decision, convention, pattern, anti-pattern, domain fact) never become rules by an agent's run alone.
 * HUMAN_APPROVAL (or ACCEPTED_ADR, naming the ADR), by an owner's signed operation KNOWLEDGE / promote that names the digest of the text it read.
 
+An entry that says the same as an earlier one keeps the earlier one's date, and is verified by no run once that one was taken back (lifecycle.py);
+``open_items`` then asks the owner. Freshness never wins over retention: ``keep_days`` is the project's retention period of memory.
+
 An entry whose evidence is revoked is retired in the next round. An entry nobody decides goes stale by its date and is no question any more.
 
 What this trusts: the hash-chained records of the plane; the task's ``verification_job`` and evidence rows through ``evidence_of`` (the
@@ -22,7 +25,7 @@ from typing import Any, Callable, Iterable, Mapping, Sequence
 from asmh.core.api import AsmhError, Conflict, PolicyDenied, PreconditionFailed, Unavailable, ValidationError, record_digest, thaw
 from asmh.knowledge.catalogue import CatalogueSnapshot, _norm, citation_problems, plan_citations, snapshot
 from asmh.knowledge.lifecycle import (CONTROL_PLANE, RECORD, EntryKind, EntryStatus, KnowledgeEntry, KnowledgeLifecycle, PromotionBasis,
-                                      parse_time, servable)
+                                      digest_of, fresh, read_entries, servable, taken_back)
 
 MEMORY = "memory_entry"
 CITATIONS = "stack_citation"
@@ -37,11 +40,6 @@ def entry_digest(e: KnowledgeEntry) -> str:
     """What an owner's decision binds: the entry's content, not its status."""
     return record_digest({"entry": e.entry_id, "kind": e.kind.value, "text": e.text, "origin_run": e.origin_run,
                           "bound_versions": list(e.bound_versions), "supersedes": e.supersedes})
-
-
-def _entries(view: Any, project_id: str) -> list[KnowledgeEntry]:
-    return sorted((KnowledgeEntry.from_record(p.entity_id, p.data, p.version) for p in view.projections.list(f"record:{RECORD}")
-                   if p.data.get("project_id") == project_id), key=lambda e: e.entry_id)
 
 
 def chosen_versions(view: Any, project_id: str) -> dict[str, str]:
@@ -61,23 +59,27 @@ def _left_behind(e: KnowledgeEntry, now: Mapping[str, str]) -> set[str]:
     return out
 
 
-def context_entries(view: Any, project_id: str, *, now: str, query: str = "", max_chars: int) -> tuple[list[dict[str, Any]], list[str]]:
-    """In place of asmh.thread.api.context_entries from phase 3 on (AT-FR-KN-03), same arguments plus ``now``, same answer: (entries to serve,
+def context_entries(view: Any, project_id: str, *, now: str, query: str = "", max_chars: int,
+                    keep_days: int | None = None) -> tuple[list[dict[str, Any]], list[str]]:
+    """In place of asmh.thread.api.context_entries from phase 3 on (AT-FR-KN-03), same arguments plus ``now`` and the
+    project's retention period of memory, same answer: (entries to serve,
     withheld ids with the reason). Provenance and screen are checked by that function as before; of what passes, only entries that are VERIFIED,
     fresh, bound to no version the project left and not replaced are served, each with ``verified_by``."""
     from asmh.thread.api import context_entries as screened
     ranked, withheld = screened(view, project_id, query=query, max_chars=2**62)
-    mine = {e.entry_id: e for e in _entries(view, project_id)}
+    mine = {e.entry_id: e for e in read_entries(view, project_id)}
     chosen = chosen_versions(view, project_id)
     left = {b for e in mine.values() for b in _left_behind(e, chosen)}
-    good = {e.entry_id for e in servable(mine.values(), now=now, retired_versions=left)}
+    good = {e.entry_id for e in servable(mine.values(), now=now, retired_versions=left, keep_days=keep_days)}
     out, used = [], 0
     for m in ranked:
         e = mine.get(m["entry_id"])
-        if e is None or e.entry_id not in good or e.text != m["text"]:
+        same = e is not None and e.text_digest == digest_of(m["text"])
+        if e is None or e.entry_id not in good or not same:
             withheld.append(f"{m['entry_id']}: " + (
-                "not verified yet" if e is None or e.status is EntryStatus.PROPOSED else "its two records differ" if e.text != m["text"]
-                else e.status.value if e.status is not EntryStatus.VERIFIED else "stale, replaced, or about a version the project left"))
+                "not verified yet" if e is None or e.status is EntryStatus.PROPOSED else "its two records differ" if not same
+                else e.status.value if e.status is not EntryStatus.VERIFIED
+                else "stale, replaced, a copy of what was taken back, or about a version the project left"))
             continue
         if used + len(m["text"]) > max_chars:
             continue
@@ -93,9 +95,10 @@ class KnowledgeService:
 
     def __init__(self, engine: Any, *, clock: Callable[[], str], evidence_of: Callable[[str], Sequence[Mapping[str, Any]]] | None = None,
                  revoked: Callable[[str], Iterable[str]] | None = None, adr_accepted: Callable[[str, str], str | None] | None = None,
-                 freshness: timedelta = FRESHNESS) -> None:
+                 keep_days: Callable[[str], int | None] = lambda project_id: None, freshness: timedelta = FRESHNESS) -> None:
         self.engine, self.clock, self.evidence_of, self.revoked, self.adr_accepted = engine, clock, evidence_of, revoked, adr_accepted
-        self.entries = KnowledgeLifecycle(engine, None, clock=clock, freshness=freshness, evidence_check=self._evidence_problem)
+        self.entries = KnowledgeLifecycle(engine, None, clock=clock, freshness=freshness, evidence_check=self._evidence_problem,
+                                          keep_days=keep_days)
 
     # ------------------------------------------------------------------ evidence
     def _view(self, fn: Callable[[Any], Any]) -> Any:
@@ -147,11 +150,13 @@ class KnowledgeService:
             if eid not in have:
                 out += self._each(eid, "ADOPTED", lambda d=d: self._adopt(project_id, d, have))
         gone = set(self.revoked(project_id)) if self.revoked is not None else set()
-        now = parse_time(self.clock())
-        for e in self.entries.entries(project_id):
+        now, keep = self.clock(), self.entries.keep_days(project_id)
+        entries = self.entries.entries(project_id)
+        for e in entries:
             if e.status is EntryStatus.VERIFIED and gone & set((e.evidence_ref or {}).get("evidence") or ()):
                 out += self._each(e.entry_id, "RETIRED", lambda e=e: self.entries.retire(CONTROL_PLANE, e.entry_id, "its evidence was revoked"))
-            elif e.status is EntryStatus.PROPOSED and e.kind in OBSERVED and parse_time(e.fresh_until) > now:
+            elif e.status is EntryStatus.PROPOSED and e.kind in OBSERVED and e.text is not None and fresh(e, now, keep) \
+                    and not taken_back(e, entries):
                 try:
                     ref = self.verified_run(project_id, e.origin_run)
                 except (PreconditionFailed, Unavailable):
@@ -180,12 +185,14 @@ class KnowledgeService:
     # ------------------------------------------------------------------ the owner
     def open_items(self, project_id: str) -> dict[str, Any]:
         """For the owner's signing round (questions.json): the proposals that only a person can verify, newest first, with what to sign."""
-        now = parse_time(self.clock())
-        rows = [e for e in self.entries.entries(project_id) if e.status is EntryStatus.PROPOSED and parse_time(e.fresh_until) > now
-                and e.kind not in OBSERVED]
+        now, keep = self.clock(), self.entries.keep_days(project_id)
+        entries = self.entries.entries(project_id)
+        rows = [e for e in entries if e.status is EntryStatus.PROPOSED and e.text is not None and fresh(self.entries.anew(e), now, keep)
+                and (e.kind not in OBSERVED or taken_back(e, entries) or not fresh(e, now, keep))]
         rows.sort(key=lambda e: (str(e.history[0].get("at")), e.entry_id), reverse=True)
         return {"entries": [{"entry": e.entry_id, "digest": entry_digest(e), "kind": e.kind.value, "text": e.text, "run": e.origin_run,
-                             "until": e.fresh_until, **({"replaces": e.supersedes} if e.supersedes else {})} for e in rows[:MAX_OPEN]],
+                             "until": self.entries.anew(e).fresh_until, **({"copy_of_an_entry_from": e.since} if e.since != e.history[0].get("at") else {}),
+                             **({"replaces": e.supersedes} if e.supersedes else {})} for e in rows[:MAX_OPEN]],
                 "more": max(0, len(rows) - MAX_OPEN)}
 
     def decide(self, project_id: str, operation: str, target: Mapping[str, Any], signed: Mapping[str, Any]) -> KnowledgeEntry:

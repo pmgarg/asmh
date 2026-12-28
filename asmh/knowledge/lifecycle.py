@@ -13,6 +13,11 @@ FR-KN-01). This module adds the C20.1 lifecycle on top of it:
   cannot leave two served versions), and the old record is then marked SUPERSEDED for audit.
 * Only VERIFIED, fresh entries that are not bound to a retired version and not superseded by a VERIFIED entry are
   served (`servable`). RETIRED is terminal.
+* The text stays in one place, the `memory_entry`; the knowledge entry holds its digest. So the deletion of the memory at the end of its
+  retention period ends the entry too, and no later write of the entry (a promotion) keeps the text longer.
+* A copy is not a new observation. An entry that says what an earlier entry of the project said (`same_text`) keeps the earlier one's
+  date, and once the earlier one was retired or replaced no run verifies the copy and it is not served. Only a person's decision about
+  the copy itself starts a new period. LIMIT: a note in other words is a new observation and needs its own proof; it is not recognised as a copy.
 
 Records: `record:knowledge_entry` through the core TransitionEngine (`put_record`, hash-chained, versioned, optimistic concurrency), under the
 id of the `memory_entry` it was adopted from. The K5 memory.propose schema has three kinds and no field for a bound version or a replaced
@@ -20,12 +25,13 @@ entry: proposals are validated against the K5 schema in force, and the texts for
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+import re
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from enum import Enum
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
-from asmh.core.api import thaw
+from asmh.core.api import record_digest, thaw
 from asmh.core.interfaces import NotFound, PolicyDenied, PreconditionFailed, Unavailable, ValidationError
 
 STORY = "S3.3.1"
@@ -63,7 +69,7 @@ class KnowledgeEntry:
     entry_id: str
     project_id: str
     kind: EntryKind
-    text: str
+    text: str | None                       # None: the memory it was adopted from is deleted; the entry says nothing any more
     data_class: str
     origin_run: str
     status: EntryStatus
@@ -73,18 +79,23 @@ class KnowledgeEntry:
     supersedes: str | None = None
     version: int = 0
     history: Sequence[Mapping[str, Any]] = field(default=())
+    since: str = ""                        # when what it says was first written down, or proposed to the person who verified it again
+    text_digest: str = ""                  # of the exact text
+    same_text: str = ""                    # equal for entries that say the same (letter case, spaces and punctuation aside)
 
     @classmethod
-    def from_record(cls, entry_id: str, data: Mapping[str, Any], version: int) -> "KnowledgeEntry":
+    def from_record(cls, entry_id: str, data: Mapping[str, Any], version: int, text: str | None) -> "KnowledgeEntry":
+        """`text`: of its memory_entry, None when that is deleted."""
         data = thaw(data)
-        return cls(entry_id=entry_id, project_id=data["project_id"], kind=EntryKind(data["kind"]), text=data["text"],
+        return cls(entry_id=entry_id, project_id=data["project_id"], kind=EntryKind(data["kind"]), text=text, since=data["since"],
+                   text_digest=data["text_digest"], same_text=data["same_text"],
                    data_class=data["data_class"], origin_run=data["origin_run"], status=EntryStatus(data["status"]),
                    evidence_ref=data.get("evidence_ref"), fresh_until=data["fresh_until"],
                    bound_versions=tuple(data.get("bound_versions") or ()), supersedes=data.get("supersedes"),
                    version=version, history=tuple(data.get("history") or ()))
 
     def record(self) -> dict[str, Any]:
-        return {"kind": self.kind.value, "text": self.text, "data_class": self.data_class,
+        return {"kind": self.kind.value, "text_digest": self.text_digest, "same_text": self.same_text, "since": self.since, "data_class": self.data_class,
                 "origin_run": self.origin_run, "status": self.status.value,
                 "evidence_ref": dict(self.evidence_ref) if self.evidence_ref else None,
                 "fresh_until": self.fresh_until, "bound_versions": list(self.bound_versions),
@@ -104,16 +115,46 @@ def format_time(t: datetime) -> str:
     return t.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.") + f"{t.microsecond // 1000:03d}Z"
 
 
-def servable(entries: Iterable[KnowledgeEntry], *, now: str,
-             retired_versions: Iterable[str] = ()) -> list[KnowledgeEntry]:
-    """What the context builder may serve (AT-FR-KN-03): VERIFIED, fresh at `now`, bound to no retired version, and
-    not superseded by a VERIFIED entry. Pure function over the entry set."""
+def digest_of(text: str) -> str:
+    return record_digest({"text": text})
+
+
+def same_text(kind: EntryKind, text: str, bound_versions: Iterable[str] = ()) -> str:
+    """Equal for two entries that say the same. For a compatibility the versions are part of what it says."""
+    about = sorted(v.lower() for v in bound_versions) if kind is EntryKind.COMPATIBILITY else []
+    return record_digest({"words": re.findall(r"\w+", text.casefold()), "about": about})
+
+
+def _by_a_person(e: KnowledgeEntry) -> datetime | None:
+    """When a person verified the entry; None when nobody did."""
+    return next((parse_time(h["at"]) for h in reversed(e.history) if h.get("status") == "VERIFIED"
+                 and h.get("basis") in (PromotionBasis.HUMAN_APPROVAL.value, PromotionBasis.ACCEPTED_ADR.value)), None)
+
+
+def taken_back(e: KnowledgeEntry, entries: Iterable[KnowledgeEntry]) -> bool:
+    """What `e` says was retired or replaced as another entry, and no person verified `e` after that."""
+    same = {o.entry_id for o in entries if o.same_text and o.same_text == e.same_text}
+    ends = [parse_time(h["at"]) for o in entries if o.entry_id in same and o.entry_id != e.entry_id for h in o.history
+            if h.get("status") in ("RETIRED", "SUPERSEDED") and h.get("superseded_by") not in same]
+    seen = _by_a_person(e)
+    return bool(ends) and (seen is None or seen < max(ends))
+
+
+def fresh(e: KnowledgeEntry, now: str, keep_days: int | None = None) -> bool:
+    """Within its window and within the project's retention period of memory (`keep_days`), whichever ends first."""
     t = parse_time(now)
+    return parse_time(e.fresh_until) > t and (keep_days is None or parse_time(e.since) + timedelta(days=keep_days) > t)
+
+
+def servable(entries: Iterable[KnowledgeEntry], *, now: str,
+             retired_versions: Iterable[str] = (), keep_days: int | None = None) -> list[KnowledgeEntry]:
+    """What the context builder may serve (AT-FR-KN-03): VERIFIED, fresh at `now`, bound to no retired version, not superseded by a VERIFIED
+    entry, no copy of what was taken back, and with its text still there. Pure function over the entry set."""
     retired = set(retired_versions)
     entries = list(entries)
     replaced = {e.supersedes for e in entries if e.supersedes and e.status is EntryStatus.VERIFIED}
     return [e for e in entries
-            if e.status is EntryStatus.VERIFIED and parse_time(e.fresh_until) > t
+            if e.status is EntryStatus.VERIFIED and e.text is not None and fresh(e, now, keep_days) and not taken_back(e, entries)
             and not (set(e.bound_versions) & retired) and e.entry_id not in replaced]
 
 
@@ -131,25 +172,25 @@ class KnowledgeLifecycle:
     not; `freshness` is the policy's freshness window (no built-in default: CR-P3-3)."""
 
     def __init__(self, engine: Any, memory: Any, *, clock: Callable[[], str], freshness: timedelta,
-                 evidence_check: Callable[[str, Mapping[str, Any], str], str | None] | None = None):
+                 evidence_check: Callable[[str, Mapping[str, Any], str], str | None] | None = None,
+                 keep_days: Callable[[str], int | None] = lambda project_id: None):
         if not isinstance(freshness, timedelta) or freshness <= timedelta(0):
             raise ValidationError("freshness must be a positive window from the knowledge policy")
         self.engine, self.memory, self.clock = engine, memory, clock
-        self.freshness, self.evidence_check = freshness, evidence_check
+        self.freshness, self.evidence_check, self.keep_days = freshness, evidence_check, keep_days
 
     # ------------------------------------------------------------------ reads
     def get(self, entry_id: str) -> KnowledgeEntry:
         with self.engine.store.read() as u:
             p = u.projections.get(f"record:{RECORD}", entry_id)
-        if p is None:
+            found = [] if p is None else [e for e in read_entries(u, str(p.data.get("project_id"))) if e.entry_id == entry_id]
+        if not found:
             raise NotFound(f"knowledge entry {entry_id} does not exist")
-        return KnowledgeEntry.from_record(entry_id, p.data, p.version)
+        return found[0]
 
     def entries(self, project_id: str) -> list[KnowledgeEntry]:
         with self.engine.store.read() as u:
-            items = u.projections.list(f"record:{RECORD}")
-        return sorted((KnowledgeEntry.from_record(p.entity_id, p.data, p.version) for p in items
-                       if p.data.get("project_id") == project_id), key=lambda e: e.entry_id)
+            return read_entries(u, project_id)
 
     def serve(self, token: Any, project_id: str, *, kinds: Iterable[str] | None = None,
               retired_versions: Iterable[str] = ()) -> list[KnowledgeEntry]:
@@ -157,7 +198,7 @@ class KnowledgeLifecycle:
         if getattr(token, "project_id", None) != project_id:
             raise PolicyDenied("knowledge is served only to the token's own project")
         want = {EntryKind(k) for k in kinds} if kinds else None
-        out = servable(self.entries(project_id), now=self.clock(), retired_versions=retired_versions)
+        out = servable(self.entries(project_id), now=self.clock(), retired_versions=retired_versions, keep_days=self.keep_days(project_id))
         return [e for e in out if want is None or e.kind in want]
 
     # ------------------------------------------------------------------ writes
@@ -177,12 +218,16 @@ class KnowledgeLifecycle:
         return self.adopt(project_id, {**rec, "bound_versions": list(bound_versions), "supersedes": supersedes})
 
     def adopt(self, project_id: str, rec: Mapping[str, Any]) -> KnowledgeEntry:
-        """The knowledge entry of a committed memory_entry, PROPOSED. Fresh from the day it was proposed, not from the day it is adopted."""
-        at = rec["at"]
-        e = KnowledgeEntry(entry_id=rec["entry_id"], project_id=project_id, kind=EntryKind(rec["entry_kind"]),
-                           text=rec["text"], data_class=rec["data_class"], origin_run=rec["origin_run"],
+        """The knowledge entry of a committed memory_entry, PROPOSED. Fresh from the day it was proposed, not from the day it is adopted;
+        a copy of an earlier entry from that one's day."""
+        at, kind = rec["at"], EntryKind(rec["entry_kind"])
+        key = same_text(kind, rec["text"], rec.get("bound_versions") or ())
+        earlier = [e for e in self.entries(project_id) if e.same_text == key and parse_time(e.history[0]["at"]) <= parse_time(at)]
+        since = max(earlier, key=lambda e: (parse_time(e.history[0]["at"]), e.entry_id)).since if earlier else at
+        e = KnowledgeEntry(entry_id=rec["entry_id"], project_id=project_id, kind=kind, text=rec["text"], since=since,
+                           text_digest=digest_of(rec["text"]), same_text=key, data_class=rec["data_class"], origin_run=rec["origin_run"],
                            status=EntryStatus.PROPOSED, evidence_ref=None,
-                           fresh_until=format_time(parse_time(at) + self.freshness),
+                           fresh_until=format_time(parse_time(since) + self.freshness),
                            bound_versions=tuple(rec.get("bound_versions") or ()), supersedes=rec.get("supersedes"),
                            history=({"at": at, "status": "PROPOSED", "by": rec["origin_run"]},))
         return self._put(e, expected_version=0, key="propose")
@@ -205,12 +250,21 @@ class KnowledgeLifecycle:
         if reason is not None:
             raise PreconditionFailed(f"promotion evidence refused: {reason}")
         now = self.clock()
-        if parse_time(e.fresh_until) <= parse_time(now):
+        if basis is not PromotionBasis.VERIFIED_RUN:                 # a person looked at it again: its own day counts, not the earlier entry's
+            e = self.anew(e)
+        elif taken_back(e, self.entries(e.project_id)):
+            raise PreconditionFailed(f"entry {entry_id} says what was retired or replaced before; only a person verifies it again")
+        if e.text is None or not fresh(e, now, self.keep_days(e.project_id)):
             raise PreconditionFailed(f"entry {entry_id} went stale before it was verified; propose it again")
         promoted = _with(e, status=EntryStatus.VERIFIED, evidence_ref=dict(evidence_ref),
                          event={"at": now, "status": "VERIFIED", "by": dict(actor), "basis": basis.value})
         # one transaction: an old entry that stayed VERIFIED would be served again once its replacement is retired
         return self._put(promoted, expected_version=e.version, key=f"promote:{e.version}", then=self._supersede(e, now))
+
+    def anew(self, e: KnowledgeEntry) -> KnowledgeEntry:
+        """The entry with the period that a person's decision gives it: from the day it was proposed itself."""
+        at = str(e.history[0]["at"])
+        return replace(e, since=at, fresh_until=format_time(parse_time(at) + self.freshness))
 
     def _supersede(self, e: KnowledgeEntry, now: str) -> Callable[[Any], None] | None:
         """The end of the entry that `e` replaces, as the effect of the write that verifies `e`. None: there is nothing to end."""
@@ -241,13 +295,17 @@ class KnowledgeLifecycle:
         p = self.engine.put_record(RECORD, e.entry_id, e.record(), project_id=e.project_id, actor=CONTROL_PLANE,
                                    idempotency_key=f"knowledge:{e.entry_id}:{key}", expected_version=expected_version,
                                    then=then)
-        return KnowledgeEntry.from_record(e.entry_id, p.data, p.version)
+        return KnowledgeEntry.from_record(e.entry_id, p.data, p.version, e.text)
+
+
+def read_entries(view: Any, project_id: str) -> list[KnowledgeEntry]:
+    """The project's entries, each with the text of its memory_entry (None when that is deleted). `view`: a read unit of the state store."""
+    texts = {p.entity_id: p.data.get("text") for p in view.projections.list("record:memory_entry") if p.data.get("project_id") == project_id}
+    return sorted((KnowledgeEntry.from_record(p.entity_id, p.data, p.version, texts.get(p.entity_id))
+                   for p in view.projections.list(f"record:{RECORD}") if p.data.get("project_id") == project_id), key=lambda e: e.entry_id)
 
 
 def _with(e: KnowledgeEntry, *, status: EntryStatus, event: Mapping[str, Any],
           evidence_ref: Mapping[str, Any] | None = None) -> KnowledgeEntry:
-    return KnowledgeEntry(entry_id=e.entry_id, project_id=e.project_id, kind=e.kind, text=e.text,
-                          data_class=e.data_class, origin_run=e.origin_run, status=status,
-                          evidence_ref=evidence_ref if evidence_ref is not None else e.evidence_ref,
-                          fresh_until=e.fresh_until, bound_versions=e.bound_versions, supersedes=e.supersedes,
-                          version=e.version, history=(*e.history, dict(event)))
+    return replace(e, status=status, evidence_ref=evidence_ref if evidence_ref is not None else e.evidence_ref,
+                   history=(*e.history, dict(event)))

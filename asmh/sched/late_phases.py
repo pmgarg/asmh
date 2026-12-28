@@ -37,7 +37,7 @@ class LatePhases:
         self.validation = ProductValidation(cp.engine, cp.approvals, clock=cp.clock.iso, human_roles=cp.directory.human_roles,
                                             profiles_of=cp._profiles)
         self.knowledge = KnowledgeService(cp.engine, clock=cp.clock.iso, evidence_of=self._evidence_of, revoked=self._revoked,
-                                          adr_accepted=self._adr)
+                                          adr_accepted=self._adr, keep_days=self._keep_days)
         self.retirement: Any = None                             # asmh.ops RetirementRound (S6.1.5), where the plane's data protection is composed
         cp.requirements.discovery_review = review_report
 
@@ -52,6 +52,11 @@ class LatePhases:
     def _revoked(self, project_id: str) -> list[str]:
         store = self.cp.evidence_store_of(project_id) if self.cp.evidence_store_of else None
         return [] if store is None else sorted(store.revoked_ids())
+
+    def _keep_days(self, project_id: str) -> int | None:
+        """The project's retention period of its memory (NFR-PR-02); None: this plane has no data protection, and no period either."""
+        dp = self.cp.data_protection
+        return None if dp is None else dp.store._days(project_id, "PROJECT_MEMORY")
 
     def _adr(self, project_id: str, adr_id: str) -> str | None:
         """None: the ADR is accepted in its present text and still valid (what the design gate asks of it)."""
@@ -84,7 +89,8 @@ class LatePhases:
 
     def memory_entries(self, view: Any, project_id: str, *, query: str, max_chars: int) -> tuple[list[dict[str, Any]], list[str]]:
         """What an agent is served of the project's memory (S3.3.1): verified, fresh and bound to nothing the project left."""
-        return context_entries(view, project_id, now=self.cp.clock.iso(), query=query, max_chars=max_chars)
+        return context_entries(view, project_id, now=self.cp.clock.iso(), query=query, max_chars=max_chars,
+                               keep_days=self._keep_days(project_id))
 
     def stack_text(self, project_id: str) -> str | None:
         """The approved stack as an input of a task's context."""

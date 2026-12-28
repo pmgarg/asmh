@@ -103,9 +103,13 @@ _PASSWORD = re.compile(r"\b(?:password|passphrase)\s*(?:is|=|:)\s*(?!sha|argon|p
 _FOREIGN_ID = re.compile(r"\b(prj)_[0-9A-HJKMNP-TV-Z]{26}\b")
 
 
-def _schema_errors(body: Mapping[str, Any]) -> list[str]:
+def _validator() -> Any:
     from asmh.schemas import k5
-    return sorted(e.message for e in k5().validator("proposals/memory-propose.schema.json").iter_errors(dict(body)))
+    return k5().validator("proposals/memory-propose.schema.json")
+
+
+def _schema_errors(body: Mapping[str, Any]) -> list[str]:
+    return sorted(e.message for e in _validator().iter_errors(dict(body)))
 
 
 def screen(project_id: str, body: Mapping[str, Any]) -> str | None:
@@ -158,7 +162,7 @@ class ProjectMemory:
         if reason:
             rec["reason"] = reason                      # the text of a refused proposal is not kept
         else:
-            rec["text"] = body["text"]
+            rec |= {k: body[k] for k in ("text", "bound_versions", "supersedes") if k in body}           # the last two: CR-0122
         self.engine.put_record(RECORD, entry_id, rec, project_id=project_id, actor=CONTROL_PLANE,
                                idempotency_key=f"memory:{entry_id}")
         if reason:
@@ -235,7 +239,7 @@ def _read_problem(view: Any, project_id: str, entity_id: str, d: Mapping[str, An
     text, origin = d.get("text"), d.get("origin_run")
     if not isinstance(text, str) or not text or d.get("entry_id") != entity_id or not isinstance(d.get("at"), str):
         return "not a control-plane memory record"
-    if d.get("entry_kind") not in ("DECISION", "CONVENTION", "LESSON") or not isinstance(_content_class(d), str):
+    if d.get("entry_kind") not in _validator().schema["properties"]["entry_kind"]["enum"] or not isinstance(_content_class(d), str):
         return "not a control-plane memory record"
     if not isinstance(origin, str) or d.get("proposed_by") != origin:
         return "provenance: not proposed by its origin run"
