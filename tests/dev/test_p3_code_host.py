@@ -16,8 +16,8 @@ PID, TASK = "prj_1", "tsk_1"
 
 
 class Target:
-    def __init__(self, name):
-        self.name, self.adopted, self.authorise = name, 0, None
+    def __init__(self, name, project_id=PID):
+        self.name, self.adopted, self.authorise, self.project_id = name, 0, None, project_id
 
     def perform(self, intent, *, idempotency_key):
         return {"by": self.name}
@@ -85,6 +85,8 @@ def test_a_host_is_composed_once_with_the_planes_policy_and_its_first_copy():
         host.authorise("api.call", "repo", {})
     with pytest.raises(Conflict):
         ControlPlane.compose_repository_host(cp, PID, Target("other"))
+    with pytest.raises(ValidationError, match="belongs to project prj_2"):
+        ControlPlane.compose_repository_host(plane(), PID, Target("host", "prj_2"))
     early = plane(phase=2)
     with pytest.raises(ValidationError, match="phase 3"):
         ControlPlane.compose_repository_host(early, PID, Target("host"))

@@ -322,14 +322,15 @@ def test_another_projects_request_is_not_this_projects(t):
 
 
 # ------------------------------------------------------------------------------------------ the composed plane
-@pytest.mark.parametrize("composed", [True, False])
-def test_on_the_composed_plane_a_comment_is_posted_under_the_signed_policy_and_only_for_a_composed_tracker(t, base_registry, composed):
-    """No stand-in for the authorisation: the plane's own guards, the signed bundle, its executor and its reconciler (CR-0110, CR-0120)."""
+@pytest.mark.parametrize("composed,rules", [(True, "phase4_registry"), (False, "phase4_registry"), (True, "base_registry")])
+def test_on_the_composed_plane_a_comment_is_posted_under_the_signed_policy_and_only_for_a_composed_tracker(t, request, composed, rules):
+    """No stand-in for the authorisation: the plane's own guards, a bundle (proposed rules under synthetic keys, or the one in force, which has no
+    rule for a comment), its executor and its reconciler (CR-0110, CR-0120)."""
     from tests.dev.test_at_project_memory_context import _Plane
     from tests.dev.test_integration_flow import Clock, _policy_engine, to_requirements
     clock = Clock()
     store = InMemoryStateStore(clock=clock.dt)
-    p = _Plane(store, clock, policy_engine=_policy_engine(base_registry, store))
+    p = _Plane(store, clock, policy_engine=_policy_engine(request.getfixturevalue(rules), store))
     to_requirements(p)
     tracker = IssueTrackerAdapter(TrackerConfig(tracker="github", project_key=REPO, harness_login=BOT), t.client, engine=p.eng, project_id=p.prj)
     if composed:
@@ -339,4 +340,4 @@ def test_on_the_composed_plane_a_comment_is_posted_under_the_signed_policy_and_o
     assert [x["action"] for x in tracker.work()] == ["REQUEST_RECORDED", "TICKET"]
     p.cp.dispatcher.drain()
     ((state, posted),) = [(i.state, len(t.said())) for i in p.listing("side_effect_intent") if i.data["kind"] == "TICKET"]
-    assert (state, posted) == (("CONFIRMED", 1) if composed else ("ABORTED", 0))
+    assert (state, posted) == (("CONFIRMED", 1) if composed and rules == "phase4_registry" else ("ABORTED", 0))

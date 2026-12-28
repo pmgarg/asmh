@@ -637,7 +637,8 @@ def test_policy_allow_current_rechecks_inside_the_claim_without_nested_writes(ba
                                          record_digest({})}})()
         command = type("C", (), {"project_id": PRJ})()
         view = None
-    assert w.g.policy_allow_current(Ctx()) == (True, "")                  # TICKET is an api.call (S3.1.2)
+    ok, why = w.g.policy_allow_current(Ctx())                             # TICKET is an api.call (S3.1.2), and this bundle has no rule for it
+    assert not ok and "own API" in why
     Ctx.entity.data = {**Ctx.entity.data, "kind": "PAGE"}
     assert w.g.policy_allow_current(Ctx())[1].startswith("no K6 action type")
     Ctx.entity.data = {**Ctx.entity.data, "kind": "TICKET"}

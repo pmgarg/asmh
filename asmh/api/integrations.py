@@ -57,6 +57,7 @@ GIT_TIMEOUT_S = 300
 LISTED = 100                       # ids named in a pull request's text; the rest is counted
 MAX_ISSUE_TEXT = 60_000
 MAX_TICKET_TRIES = 3
+COMMENT = "issue.comment"
 MARK = "asmh-intent"
 
 # reasons of `review` -> what they mean for the merge request. PLAN: only another candidate helps. WAIT: something outside it has to happen.
@@ -231,7 +232,7 @@ class RepositoryHostAdapter:
     def _decide(self, target: str, params: Mapping[str, Any]) -> None:
         if self.authorise is None:
             raise PolicyDenied("no policy decision is composed for writing to the repository host (fail closed)")
-        self.authorise("api.call", target, dict(params))
+        self.authorise("api.call", target, {**params, "project_id": self.project_id, "repository": self.config.repository})
 
     def _merge_of(self, commit: str, target_revision: str, candidate: str) -> bool:
         """``commit`` is the merge of ``candidate`` onto ``target_revision`` with the tree Git itself makes of the two, and nothing else."""
@@ -325,7 +326,8 @@ class RepositoryHostAdapter:
             raise PolicyDenied(f"pull request {there['number']} of task {task_id} was closed without a merge: a person said no on the host",
                                issues=[HostReason("HOST_PR_CLOSED", f"pull request {there['number']} was closed without a merge")])
         if there is None:
-            self._decide(f"{repo}:{base}", {"operation": "pull_request.open", "branch": rec["branch"], "commit": rec["commit"], "task": task_id})
+            self._decide(f"{repo}:{base}", {"operation": "pull_request.open", "base": base, "branch": rec["branch"], "commit": rec["commit"],
+                                             "task": task_id})
             got = self.client.request("POST", f"/repos/{repo}/pulls", {"title": title, "head": rec["branch"], "base": base, "body": body})
             if got.status != 201 or not isinstance(got.body, Mapping):
                 raise Unavailable(f"the host did not open a pull request for {rec['branch']}: {got.message}")
@@ -334,7 +336,7 @@ class RepositoryHostAdapter:
                 raise PolicyDenied(f"the pull request was opened as {_login(there.get('user'))!r}, not as the harness's own account "
                                    f"{self.config.harness_login!r}: its reviews would prove nothing")
         elif there.get("state") == "open" and ((there.get("body") or "").replace("\r\n", "\n") != body or there.get("title") != title):
-            self._decide(f"{repo}:{base}", {"operation": "pull_request.update", "number": there["number"], "task": task_id})
+            self._decide(f"{repo}:{base}", {"operation": "pull_request.update", "base": base, "number": int(there["number"]), "task": task_id})
             got = self.client.request("PATCH", f"/repos/{repo}/pulls/{int(there['number'])}", {"title": title, "body": body})
             if got.status != 200:
                 raise Unavailable(f"the host did not change pull request {there['number']}: {got.message}")
@@ -809,16 +811,20 @@ class IssueTrackerAdapter:
                 out.append({"action": "TICKET_GIVEN_UP", "issue": f["issue"], "event": f["event"],
                             "reason": f"the tracker did not take this status {len(had)} times"})
                 continue
-            iid = submit_intent(self.engine, TICKET_INTENT, target, {"repository": self.config.project_key, **f}, project_id=self.project_id,
+            iid = submit_intent(self.engine, TICKET_INTENT, target, self._params(f), project_id=self.project_id,
                                 actor=dict(ISSUE_TRACKER), origin=f"issue-request:{f['request']}",
                                 idempotency_key=record_digest({"fact": f, "try": len(had)}))
             out.append({"action": "TICKET", "issue": f["issue"], "event": f["event"], "intent": iid})
         return out
 
+    def _params(self, fact: Mapping[str, Any]) -> dict[str, Any]:
+        """What the policy decides about a comment (CR-0120): its kind, its project and its repository stand beside the fact."""
+        return {"operation": COMMENT, "project_id": self.project_id, "repository": self.config.project_key, **fact}
+
     def authorised(self, data: Mapping[str, Any]) -> tuple[bool, str]:
         """I01 for a TICKET intent: its fact still stands in the committed records, word for word."""
         want = thaw(data.get("params") or {})
-        ok = any({"repository": self.config.project_key, **f} == want and ticket_target(self.config.project_key, f) == data.get("target")
+        ok = any(self._params(f) == want and ticket_target(self.config.project_key, f) == data.get("target")
                  for f in self.facts())
         return ok, "" if ok else "the status this ticket states is not in the committed records"
 
@@ -826,7 +832,7 @@ class IssueTrackerAdapter:
     def _comment(self, intent: Mapping[str, Any], key: str) -> tuple[int, str]:
         b = dict(intent.get("params") or {})
         if intent.get("kind") != TICKET_INTENT or intent.get("project_id") != self.project_id or b.get("repository") != self.config.project_key \
-                or b.get("event") not in EVENTS:
+                or b.get("project_id") != self.project_id or b.get("operation") != COMMENT or b.get("event") not in EVENTS:
             raise ValidationError("not a status for an issue of this project")
         facts = {k: str(v) for k, v in b.items()}
         if bad := [k for k, v in facts.items() if not _FACT.match(v)]:
