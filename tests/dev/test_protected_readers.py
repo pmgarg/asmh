@@ -737,6 +737,9 @@ CANDIDATE = "the candidate's own text, never a protected file: what cannot be re
 SCREEN = "for the owner's listing only; what counts is read by a function with a row"
 LOCK = "None is refused by every caller (no lock, no identity): tests/dev/test_cp23_trusted_manifest.py"
 ELSEWHERE = {
+    "evals/standing_maintenance:restore": "the manifest of the backup it is about to restore: `restore_in` verifies it and refuses it by name (test_standing_data_protection.py)",
+    "evals/current_deletions:statement_file": CLI,
+    "verify/controller_records:DeletionRecords._behind": "absent, altered, of another key or older: the records begin anew and cover no earlier backup; tests/dev/test_dec28_current_records.py",
     "evals/key_recovery:_records": "the answer of a process this one has just started, over a pipe",
     "security/signer_deploy:new_keys_sign": "a copy of the register in a folder of the try-out; the reader names the file",
     "evals/key_recovery:older_backups_destroyed": "a file that does not read proves no deletion, so the proofs wait; `recovery_problems` (its rows) names the file",

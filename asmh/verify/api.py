@@ -275,7 +275,10 @@ from asmh.verify.controller_bodies import body_text, packet_test, test_bodies  #
 __all__ += ["ANSWER_FORMAT", "SUITE_FORMAT", "load_suite", "suite_checks", "suite_problems", "RemoteProduct", "RemotePublisher", "RemoteStore", "RemoteVerifier", "VerificationService"]
 from asmh.verify.controller_backup import kept_tests  # noqa: F401,E402
 from asmh.verify.controller_restored import end_restored  # noqa: F401,E402
-__all__ += ["end_restored", "kept_tests"]
+from asmh.verify.controller_records import SERVICE as ENDED_BY_SERVICE  # noqa: F401,E402
+from asmh.verify.controller_records import note_backup_away  # noqa: F401,E402
+from asmh.verify.controller_records import of as deletion_records_of  # noqa: F401,E402
+__all__ += ["ENDED_BY_SERVICE", "deletion_records_of", "end_restored", "kept_tests", "note_backup_away"]
 from asmh.verify.controller_orders import SHRED_DAYS  # noqa: E402
 
 __all__ += ["SHRED_DAYS"]
