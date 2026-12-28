@@ -3,8 +3,10 @@ version of the test, one product configuration and a limited time. The skip is n
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
+import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -58,21 +60,27 @@ def traced(handle="pt_1", stale=False, **kw):
             "stale": stale, "mode": "NATIVE", **kw}
 
 
-def allow(people, who="prateek-owner", test="gpu::render", ago=1, days=30, of=None, content=SOURCE, mandatory=None, tests=(), **kw):
-    c = people.creds[who]
-    body = SK.allowance(of or product(), test=test, file=FILE, content=content, for_basis=SK.basis(says(mandatory), tests), reason="needs a graphics card", days=days, credential=c,
+def tree(root, files):
+    for name, content in files.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_bytes(content)
+    return {"files": sorted(files), "root": root}
+
+
+def allow(people, who="prateek-owner", test="gpu::render", ago=1, days=30, of=None, content=SOURCE, mandatory=None, tests=(), more=None, **kw):
+    c, seen = people.creds[who], Path(tempfile.mkdtemp(dir=people.dir))
+    body = SK.allowance(of or product(), test=test, file=FILE, **tree(seen, {FILE: content, **(more or {})}), for_basis=SK.basis(says(mandatory), tests), reason="needs a graphics card", days=days, credential=c,
                         why_not_mandatory="no requirement speaks of rendering", today=TODAY - timedelta(days=ago))
     return SK.sign({**body, **kw}, c, typed)
 
 
-def suite(tmp_path, people, cases, *skips, trust=True, mandatory=None, tests=(), source=SOURCE, handed=None):
+def suite(tmp_path, people, cases, *skips, trust=True, mandatory=None, tests=(), source=SOURCE, handed=None, more=None, signed=None):
     """The verdict of the real level 1 rule on a suite that reports ``cases``."""
-    (tmp_path / "tests").mkdir(exist_ok=True)
-    (tmp_path / FILE).write_bytes(source)
+    files = tree(tmp_path, {FILE: source, **(more or {})})["files"]
     rep = tmp_path / "junit.xml"
     s = NativeSession.__new__(NativeSession)
     s.native, s.timeout_s, s._check = {**native_plan(product(*skips), 2, says(mandatory)), **(handed or {})}, 9, lambda: None
-    s.fc, s.tool = SimpleNamespace(root=tmp_path, files=[FILE]), SimpleNamespace(skip_trust=lambda: people.trust if trust else None, protected_tests=lambda: tests)
+    s.fc, s.tool = SimpleNamespace(root=tmp_path, files=files), SimpleNamespace(skip_trust=lambda: people.trust if trust else None, protected_tests=lambda: tests, mandatory=lambda planned: planned if signed is None else says(signed))
 
     def run(_cmd, **_k):
         rep.write_text("<testsuite>" + "".join(CASE.format(*c) for c in cases) + "</testsuite>")
@@ -100,7 +108,7 @@ def test_only_a_named_skip_is_an_exclusion_and_never_a_pass(tmp_path, people, ca
     assert [e["test"] for e in out] == (["gpu::render"] if listed and cases.count(GPU) == 1 and "2 times" not in says else [])
     assert facts["passed"] == sum(1 for c in cases if c[2] == "")                   # the skip is in no count of what passed
     if out:                                                                         # the signed evidence names all it was bound to
-        assert out[0]["file_digest"] == SK.bytes_digest(SOURCE) and out[0]["reviewer"]["identity"] == "prateek-owner" and out[0]["expires"] and \
+        assert out[0]["file_digest"] == SK.bytes_digest(SOURCE) and out[0]["declaration"]["source_digest"] == SK.bytes_digest(SOURCE.strip()) and out[0]["reviewer"]["identity"] == "prateek-owner" and out[0]["expires"] and \
             out[0]["scope"] == SK.scope_of(product()) and out[0]["reason"] and out[0]["allowance"].startswith("sha256:")
     told = own_tests_skipped([SimpleNamespace(level=1, check="own-tests", outcome=got, failure_class=cls, detail=why, facts=facts)])
     assert bool(told) == ("skipped:" in why)
@@ -151,19 +159,70 @@ def test_an_allowance_ends_when_the_mandatory_requirements_or_the_tests_that_tra
         assert got == "UNVERIFIABLE" and "have changed since it was signed" in why, (kw, why)
     got, why = now(tests=[traced(requirement={"id": "REQ-3", "version": 2})])          # the verifier's own store against what it was handed
     assert got == "UNVERIFIABLE" and "is not at the version 2 that the protected test pt_1" in why
+    skip = allow(people, **{**bound, "mandatory": {}})                                  # what the plan hands over leaves REQ-3 out: the signed records decide
+    got, _cls, why, facts = suite(tmp_path, people, [RAN, GPU], skip, **{**bound, "mandatory": {}}, signed=ON_GPU)
+    assert got == "UNVERIFIABLE" and "have changed since it was signed" in why and set(facts["allowance_for"]["requirements"]) == {"REQ-3"}
     with pytest.raises(PolicyDenied, match="REQ-5 names the test"):
         allow(people, mandatory={"REQ-5": "Shown by gpu::render."})
 
 
 def test_the_bound_file_is_the_one_that_defines_the_test(tmp_path, people):
     """V-UE-06: with another file bound, a changed test would keep its allowance."""
-    other = b"int nothing;\n"
-    with pytest.raises(ValidationError, match="does not hold the name 'render'"):
-        allow(people, content=other)
-    moved = allow(people, file_digest=SK.bytes_digest(other))                            # signed by other means than the tool
-    got, _cls, why, _facts = suite(tmp_path, people, [RAN, GPU], moved, source=other)
-    assert got == "UNVERIFIABLE" and "tests/gpu.cpp does not define gpu::render" in why
-    assert SK.defines(b'INSTANTIATE_TEST_SUITE_P(All, Sizes, x);\nTEST_P(Sizes, renders) {}', "All/Sizes.renders/3") and not SK.defines(b"prerendered", "gpu::render")
+    with pytest.raises(ValidationError, match="tests/gpu.cpp does not declare the test 'gpu::render': tests/other.cpp does"):
+        allow(people, content=b"int nothing;\n", more={"tests/other.cpp": SOURCE})
+
+
+CASES = json.loads((Path(__file__).parent / "data/test_declaration_cases.json").read_text())
+
+
+def refused(people, tmp_path, test, files, says):
+    """Neither the signing tool nor the run takes it, also when the record was signed by other means than the tool."""
+    source, more = files[FILE], {k: v for k, v in files.items() if k != FILE}
+    with pytest.raises(ValidationError, match=re.escape(says)):
+        allow(people, test=test, content=source, more=more)
+    cls, name = test.split("::", 1)
+    forged = allow(people, test=test, content=f'TEST_CASE("{name}") {{}}'.encode() if " " in name else f"TEST({cls}, {name}) {{}}".encode(),
+                   file_digest=SK.bytes_digest(source))
+    got, _cls, why, facts = suite(tmp_path, people, [RAN, (cls, name, SKIP)], forged, source=source, more=more)
+    assert got == "UNVERIFIABLE" and "excluded" not in facts and says in facts["allowance_refused"][test], why
+
+
+@pytest.mark.parametrize("what", sorted(CASES["not_declared"]))
+def test_a_name_that_is_no_certain_declaration_allows_nothing(tmp_path, people, what):
+    """DEC28-22: the name in a comment was proof enough that the file defines the test."""
+    c = CASES["not_declared"][what]
+    refused(people, tmp_path, c.get("test", "gpu::render"), {k: v.encode() for k, v in c["files"].items()}, c["says"])
+
+
+@pytest.mark.parametrize("what", sorted(CASES["declared"]))
+def test_an_honest_declaration_is_found_with_its_source(tmp_path, people, what):
+    c = CASES["declared"][what]
+    source, more, (cls, name) = c["files"][FILE].encode(), {k: v.encode() for k, v in c["files"].items() if k != FILE}, c["test"].split("::", 1)
+    skip = allow(people, test=c["test"], content=source, more=more)
+    d = skip["body"]["declaration"]
+    assert (d["line"], d["text"]) == (c["line"], c["text"]) and d["source_digest"] == SK.bytes_digest(c["source"].encode())
+    xml = [(cls, name.replace("<", "&lt;"), SKIP)]
+    got, _cls, why, _facts = suite(tmp_path, people, [RAN, *xml], skip, source=source, more=more)
+    assert got == "PASS", why
+
+
+def test_the_declaration_the_person_saw_is_the_one_that_counts(tmp_path, people):
+    """The candidate may leave the signed file as it is and declare the test somewhere else, or change what the declaration makes."""
+    skip, header = allow(people, more={"gtest.h": b"#define TEST(a, b) void a##b()\n"}), b"#define TEST(a, b) void a##b()\n"
+    for more, says in (({"gtest.h": header}, None),
+                       ({"gtest.h": b"#define TEST(a, b) void other##b()\n"}, "not the declaration it was given for"),
+                       ({"gtest.h": header, "tests/new.h": b"#undef TEST\n"}, "not the declaration it was given for"),
+                       ({"gtest.h": header, "tests/new.h": b"# define render blur\n"}, "not the declaration it was given for"),
+                       ({"gtest.h": header, "tests/new.cpp": SOURCE}, "more than one place may declare the test"),
+                       ({"gtest.h": header, "docs/tests.md": SOURCE, "src/render.cpp": b"// render\nvoid render(int render) { if (render) { render--; } }\n"}, None)):
+        root = Path(tempfile.mkdtemp(dir=tmp_path))
+        got, _cls, why, facts = suite(root, people, [RAN, GPU], skip, more=more)
+        assert (got == "PASS") if says is None else (says in facts["allowance_refused"]["gpu::render"]), why
+    link = Path(tempfile.mkdtemp(dir=tmp_path))
+    (link / "tests").mkdir()
+    (link / "real.cpp").write_bytes(SOURCE)
+    (link / FILE).symlink_to("../real.cpp")
+    assert "not the version of the test" in SK.refusal(skip, trust=people.trust, scope=SK.scope_of(product()), files=[FILE], root=link, now=SK.basis({}, ()))
 
 
 @pytest.mark.parametrize("name", ["draws[1.5]", "draws[a/b]", "draws[1.5][x::y]", "draws/3", "draws [2.0]"])
@@ -175,7 +234,8 @@ def test_a_case_with_parameters_is_allowed_by_its_own_name(tmp_path, people, nam
     assert got == "PASS", why
     got, _cls, why, _facts = suite(tmp_path, people, [RAN, ("gpu", name, SKIP)], skip, source=source, mandatory={"REQ-3": "Shown by gpu::draws."})
     assert got == "UNVERIFIABLE" and "mandatory requirement REQ-3" in why
-    assert not SK.defines(b"int nothing;", full)
+    with pytest.raises(ValidationError, match="no file declares the test"):
+        allow(people, test=full, content=b"int nothing;")
 
 
 NAMES = json.loads((Path(__file__).parent / "data/allowed_skip_names_cases.json").read_text())
@@ -197,7 +257,7 @@ def test_no_other_key_and_no_builder_allows_a_skip(people):
         SK.sign(allow(people)["body"], c, lambda _t: "yes")
 
 
-@pytest.mark.parametrize("bad", [{"expires": str(TODAY + timedelta(days=90))}, {"expires": "soon"}, {"reason": " "}, {"file": "../x.cpp"}, {"by": "me"}, {"basis": "all"},
+@pytest.mark.parametrize("bad", [{"expires": str(TODAY + timedelta(days=90))}, {"expires": "soon"}, {"reason": " "}, {"file": "../x.cpp"}, {"by": "me"}, {"basis": "all"}, {"declaration": "gpu::render"}, {"format": "asmh-allowed-skip/1"},
                                  {"why_not_mandatory": ""}])
 def test_a_configuration_with_a_record_that_lacks_something_is_refused(people, bad):
     good = allow(people)
@@ -216,6 +276,9 @@ def test_the_list_holds_signed_records_each_for_one_test(people):
 def test_the_approver_signs_on_their_own_machine(tmp_path, people, monkeypatch):
     (tmp_path / "tests").mkdir()
     (tmp_path / FILE).write_bytes(SOURCE)
+    (tmp_path / "tests/scratch.cpp").write_bytes(SOURCE)                       # not tracked, so no part of the version
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "add", FILE], check=True)
     (tmp_path / "product.json").write_text(json.dumps(product()))
     (tmp_path / "basis.json").write_text(json.dumps(SK.basis(says(ON_GPU), [traced()])))
     out, asked = tmp_path / "allow.json", []

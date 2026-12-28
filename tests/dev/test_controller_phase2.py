@@ -381,7 +381,7 @@ def test_an_allowance_counts_only_under_the_services_own_reviewer_register(zone,
     entry = _provision_ssh(keys / "ivy.json", "ivy", INDEPENDENT_VERIFIER, now=None, passphrase="")
     (tmp_path / "t.cpp").write_bytes(b'TEST(gpu, render) {}\n')
     product = {"build_command": ["sh", "b.sh"], "native": {"artifact": "l.tgz", "install_script": "i.sh", "test_command": ["sh", "t.sh"]}}
-    body = SK.allowance(product, test="gpu::render", file="t.cpp", content=(tmp_path / "t.cpp").read_bytes(), for_basis=tool_basis(), reason="needs a graphics card",
+    body = SK.allowance(product, test="gpu::render", file="t.cpp", files=["t.cpp"], root=tmp_path, for_basis=tool_basis(), reason="needs a graphics card",
                         why_not_mandatory="no requirement speaks of it", days=9, credential=load_credential(keys / "ivy.json"), today=date.today())
     record = SK.sign(body, load_credential(keys / "ivy.json"), lambda text: text.rsplit("Type exactly: ", 1)[1].strip())
 

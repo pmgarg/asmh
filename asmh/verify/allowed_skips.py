@@ -2,7 +2,9 @@
 
 ``native.allowed_skips`` of the trusted product configuration lists signed records (:data:`FORMAT`). One record is about one test and binds
 
-* the **version**: the path and digest of the file that defines the test, which holds its name. A candidate that changed the file has no allowance;
+* the **version**: the declaration of the test itself, found in the code (:mod:`asmh.verify.test_declarations`), with the digest of its source and of the
+  file it stands in. A name in a comment, a text or another suite is no declaration. A candidate that changed the file, or in which more than one
+  place may declare the test, has no allowance;
 * the **scope**: the digest of the product configuration it was given for (:func:`scope_of`: how it is built, installed and tested);
 * the **basis**: the digest of the project's approved MANDATORY requirements (version and text of each) and of every protected test in force with the
   requirement, criterion and obligation it traces to (:func:`basis`). Whoever signs has that set before them; when anything of it changes, the
@@ -24,11 +26,12 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
 from asmh.core.api import PolicyDenied, ReadView, ValidationError, bytes_digest, record_digest, thaw
+from asmh.verify import test_declarations as TD
 
-FORMAT = "asmh-allowed-skip/1"
+FORMAT = "asmh-allowed-skip/2"
 MAX_DAYS = 90
 SIGNER_ROLES = ("OWNER_APPROVER", "INDEPENDENT_VERIFIER")
-FIELDS = ("format", "test", "file", "file_digest", "scope", "basis", "reason", "why_not_mandatory", "approved", "expires", "reviewer")
+FIELDS = ("format", "test", "file", "file_digest", "declaration", "scope", "basis", "reason", "why_not_mandatory", "approved", "expires", "reviewer")
 
 
 def scope_of(product: Mapping[str, Any]) -> str:
@@ -45,10 +48,14 @@ def scope_run(build_command: Any, native: Mapping[str, Any]) -> str:
 def _problem(body: Any) -> str | None:
     if not isinstance(body, Mapping) or set(body) != set(FIELDS) or body["format"] != FORMAT:
         return f"an allowance is an {FORMAT} record with exactly {list(FIELDS)}"
-    if not all(isinstance(body[k], str) and body[k].strip() for k in FIELDS if k != "reviewer"):
+    if not all(isinstance(body[k], str) and body[k].strip() for k in FIELDS if k not in ("reviewer", "declaration")):
         return "every field of an allowance is a text that says something"
     if body["file"].startswith("/") or ".." in Path(body["file"]).parts or not re.fullmatch(r"sha256:[0-9a-f]{64}", body["file_digest"]):
         return "an allowance names the test's file in the repository and its sha256 digest"
+    d = body["declaration"]
+    if not isinstance(d, Mapping) or set(d) != set(TD.KEYS) or d["form"] not in TD.FORMS or not isinstance(d["macros"], Mapping) \
+            or not re.fullmatch(r"sha256:[0-9a-f]{64}", str(d["source_digest"])):
+        return f"an allowance holds the declaration of the test: {list(TD.KEYS)}"
     if not re.fullmatch(r"sha256:[0-9a-f]{64}", body["basis"]):
         return "an allowance names the digest of the mandatory requirements and protected tests it was given for"
     try:
@@ -58,19 +65,21 @@ def _problem(body: Any) -> str | None:
     return None if ok else f"an allowance has two dates at most {MAX_DAYS} days apart"
 
 
-def allowance(product: Mapping[str, Any], *, test: str, file: str, content: bytes, for_basis: Mapping[str, Any], reason: str,
-              why_not_mandatory: str, days: int, credential: Any, today: date | None = None) -> dict:
-    """The body the approver signs; ``content``: the test's file as they read it; ``for_basis``: the set (:func:`basis`) as they read it."""
+def allowance(product: Mapping[str, Any], *, test: str, file: str, files: Iterable[str], root: Path, for_basis: Mapping[str, Any],
+              reason: str, why_not_mandatory: str, days: int, credential: Any, today: date | None = None) -> dict:
+    """The body the approver signs; ``files``: the tracked files of their checkout at ``root``; ``for_basis``: the set (:func:`basis`) as they read it."""
     if credential.role not in SIGNER_ROLES:
         raise PolicyDenied(f"a skip is allowed with a key in one of {list(SIGNER_ROLES)}, not {credential.role}")
-    if not defines(content, test):
-        raise ValidationError(f"{file} does not hold the name {_own_name(test)!r}: name the file that defines the test")
+    found = declaration(test, files, root)
+    if found["file"] != file:
+        raise ValidationError(f"{file} does not declare the test {test!r}: {found['file']} does")
     if set(for_basis) != {"requirements", "tests"}:
         raise ValidationError("the set an allowance is given for holds the mandatory requirements and the protected tests in force")
     if ids := _named({"test": test, "file": file}, {r: str(q["says"]) for r, q in for_basis["requirements"].items()}):
         raise PolicyDenied(f"the mandatory requirement {', '.join(ids)} names the test, so nobody can leave it out")
     day = today or datetime.now(timezone.utc).date()
-    body = {"format": FORMAT, "test": test, "file": file, "file_digest": bytes_digest(content), "scope": scope_of(product),
+    body = {"format": FORMAT, "test": test, "file": file, "file_digest": found["file_digest"],
+            "declaration": {k: found[k] for k in TD.KEYS}, "scope": scope_of(product),
             "basis": record_digest(thaw(dict(for_basis))), "reason": reason,
             "why_not_mandatory": why_not_mandatory, "approved": str(day), "expires": str(day + timedelta(days=days)),
             "reviewer": {"identity": credential.identity, "role": credential.role, "key_id": credential.key_id}}
@@ -105,11 +114,15 @@ def records(entries: Any, test_command: Any) -> list[dict]:
     return [json.loads(json.dumps(dict(e))) for e in entries]
 
 
+def said(requirement: Mapping[str, Any]) -> dict:
+    """{version, everything it says} of one requirement, for the basis of an allowance."""
+    return {"version": int(requirement.get("version", 1)), "says": json.dumps([requirement.get(k) for k in ("title", "statement", "target")] + [
+        {k: c.get(k) for k in ("given", "when", "then")} for c in requirement.get("acceptance_criteria") or ()], default=str)}
+
+
 def mandatory_requirements(view: ReadView, project_id: str) -> dict[str, dict]:
     """{requirement: {version, everything it says}} of the project's approved MANDATORY requirements."""
-    return {p.entity_id: {"version": int(p.data.get("version", 1)), "says": json.dumps([p.data.get(k) for k in ("title", "statement", "target")] + [
-        {k: c.get(k) for k in ("given", "when", "then")} for c in p.data.get("acceptance_criteria") or ()], default=str)}
-        for p in view.projections("requirement")
+    return {p.entity_id: said(p.data) for p in view.projections("requirement")
         if p.data.get("project_id") == project_id and p.state == "APPROVED" and p.data.get("priority") == "MANDATORY"}
 
 
@@ -172,9 +185,13 @@ def _own_name(test: str) -> str:
     return next((p for p in reversed(parts) if not p.strip().isdigit()), test)
 
 
-def defines(content: bytes, test: str) -> bool:
-    """Whether a file holds the case's own name as it stands: a file without it does not define the test, so its digest would bind nothing."""
-    return re.search(rf"(?<!\w){re.escape(_own_name(test).strip())}(?!\w)", content.decode("utf-8", "replace")) is not None
+def declaration(test: str, files: Iterable[str], root: Path) -> dict:
+    """The one declaration of the test among the ``files`` of a version at ``root``, with the digest of its file; ValidationError: none that is certain."""
+    def content(name: str) -> bytes | None:
+        f = root / name
+        return f.read_bytes() if f.is_file() and not f.is_symlink() else None
+    found = TD.declared(_without_parameters(test).strip(), _own_name(test).strip(), files, content)
+    return {**found, "file_digest": bytes_digest((root / found["file"]).read_bytes())}
 
 
 def _named(body: Mapping[str, Any], texts: Mapping[str, str]) -> list[str]:
@@ -222,14 +239,18 @@ def refusal(record: Mapping[str, Any], *, trust: Any, scope: str, files: Iterabl
         return "it was given for another product configuration"
     if not date.fromisoformat(b["approved"]) <= day <= date.fromisoformat(b["expires"]):
         return f"it is in force from {b['approved']} to {b['expires']} only"
-    f = root / b["file"]
-    if b["file"] not in set(files) or f.is_symlink() or bytes_digest(f.read_bytes()) != b["file_digest"]:
+    files, f = set(files), root / b["file"]
+    if b["file"] not in files or f.is_symlink() or not f.is_file() or bytes_digest(f.read_bytes()) != b["file_digest"]:
         return f"{b['file']} is not the version of the test it was given for"
-    if not defines(f.read_bytes(), b["test"]):
-        return f"{b['file']} does not define {b['test']}"
+    try:
+        found = declaration(b["test"], files, root)
+    except ValidationError as e:
+        return str(e)
+    if found["file"] != b["file"] or {k: found[k] for k in TD.KEYS} != thaw(dict(b["declaration"])):
+        return f"the test is declared as {found['file']}:{found['line']} {found['text']}, and that is not the declaration it was given for"
     if ids := _named(b, {r: q["says"] for r, q in now["requirements"].items()}):
         return f"the mandatory requirement {', '.join(ids)} names the test, so it cannot be left out"
     return _basis_problem(b, now)
 
 
-__all__ = ["FORMAT", "MAX_DAYS", "SIGNER_ROLES", "allowance", "basis", "defines", "mandatory_requirements", "phrase_of", "records", "refusal", "scope_of", "scope_run", "shown", "sign"]
+__all__ = ["FORMAT", "MAX_DAYS", "SIGNER_ROLES", "allowance", "basis", "declaration", "mandatory_requirements", "phrase_of", "records", "refusal", "said", "scope_of", "scope_run", "shown", "sign"]

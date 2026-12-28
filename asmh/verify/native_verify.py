@@ -91,6 +91,7 @@ class NativeToolchain:
     place_archive: Callable[..., Any] | None = None
     runs_on: Any = field(default_factory=HostEngine)      # asmh.verify.product_vm engine of the candidate's containers
     skip_trust: Callable[[], Any] = lambda: None          # CR-0080: the plane's reviewer register, as it is now (None: no allowance counts)
+    mandatory: Callable[[Any], Mapping[str, Mapping]] = lambda planned: planned or {}      # CR-0080: the approved mandatory requirements in force; the plane's own records are in the plan
     protected_tests: Callable[[], Any] = tuple            # CR-0080: every test of the protected store (ProtectedStore.inventory), as it is now
     calibrations: Any = None            # asmh.verify.performance_calibration; None: every PERFORMANCE oracle is refused (CR-0022)
 
@@ -212,7 +213,7 @@ class NativeSession:
             return "UNVERIFIABLE", "NOT_RUN", f"{REPORT} holds no test: nothing ran", facts
         allowed = {e["body"]["test"]: e for e in self.native.get("allowed_skips") or ()}
         names, out, lapsed = [], [], {}
-        now = SK.basis(self.native.get("mandatory") or {}, self.tool.protected_tests()) if by["SKIPPED"] else None
+        now = SK.basis(self.tool.mandatory(self.native.get("mandatory")), self.tool.protected_tests()) if by["SKIPPED"] else None
         if allowed:                                          # CR-0080
             names, trust = [f"{c[0]}::{c[1]}" for c in cases], self.tool.skip_trust()
             scope = SK.scope_run(self.native["build_command"], self.native)

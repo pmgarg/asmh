@@ -294,6 +294,7 @@ runner or the builder machine; the runner side of every owner decision is export
 import argparse
 import json
 import os
+import subprocess
 import sys
 from typing import Mapping, Sequence
 from pathlib import Path
@@ -450,7 +451,6 @@ def audit_completion(cred, *, sheet: dict, confirm) -> dict:
 
 def _gh(path: str, *, binary: bool = False):
     """GET repos/... as GitHub reports it, through the evaluation account's own `gh` login."""
-    import subprocess
     out = subprocess.run(["gh", "api", path], capture_output=True, text=not binary, timeout=120)
     if out.returncode != 0:
         err = out.stderr if isinstance(out.stderr, str) else out.stderr.decode("utf-8", "replace")
@@ -1465,8 +1465,9 @@ def _main(argv, confirm) -> int:
             from asmh.verify import allowed_skips as SK
             cred = load_credential(_cred_path(args))
             basis = json.loads(Path(args.basis).read_text(encoding="utf-8"))      # `allowance_for` of the run that reported the skipped test
+            listed = subprocess.run(["git", "-C", args.repo, "ls-files", "-z"], capture_output=True, text=True, check=True).stdout
             body = SK.allowance(json.loads(Path(args.product).read_text(encoding="utf-8")), for_basis=basis, test=args.test, file=args.file,
-                                content=(Path(args.repo) / args.file).read_bytes(), reason=args.reason, why_not_mandatory=args.why_not_mandatory,
+                                files=[f for f in listed.split("\0") if f], root=Path(args.repo), reason=args.reason, why_not_mandatory=args.why_not_mandatory,
                                 days=args.days, credential=cred)
             _write_new(args.out, SK.sign(body, cred, lambda text: confirm(SK.shown(basis) + "\n" + text)))
             print(f"signed allowance written to {args.out}: add it to native.allowed_skips of the product configuration")
