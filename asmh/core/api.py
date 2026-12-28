@@ -37,6 +37,7 @@ from asmh.core.budget import headroom as budget_headroom, resume_headroom as bud
 from asmh.core.checkpoints import LAST_GOOD, START_TREE, Checkpoints, checkpoint_id, first_lease, last_good_ref, shadow_ref  # noqa: F401
 from asmh.core.checkpoints import BASELINE_WRITER, VERIFIED_BASELINE  # noqa: F401  (CR-0030)
 from asmh.core.statemachines import K2Model, k2  # noqa: F401
+from asmh.core.intents import create_in as create_intent  # noqa: F401
 from asmh.core.intents import (INTENT_GUARDS, IntentOwner, OutcomeUnknown, Reconciler,  # noqa: F401
                                SideEffectExecutor, TargetAdapter, intent_binds, intent_guards, operations,
                                recover_intents, resolve_mismatch, submit_intent)
@@ -61,7 +62,7 @@ __all__ = list(_if_all) + ["EVALUATION_KEYS", "TRIAL_RUNNER", "evaluation_of", "
                            "RecoveryReport", "TransitionEngine", "TransitionResult", "pair_consistent", "rebuild",
                            "recover", "AHEAD_OF_LOG", "IDEMPOTENCY_SCOPE", "ProjectionDivergence", "projection_divergence", "DispatchReport", "OutboxDispatcher", "INTENT_GUARDS", "IntentOwner",
                            "OutcomeUnknown", "Reconciler", "SideEffectExecutor", "TargetAdapter", "recover_intents",
-                           "submit_intent", "intent_binds", "intent_guards", "operations", "resolve_mismatch", "AccessFinding", "audit_store_access", "is_under_any",
+                           "submit_intent", "create_intent", "intent_binds", "intent_guards", "operations", "resolve_mismatch", "AccessFinding", "audit_store_access", "is_under_any",
                            "prepare_state_dir", "require_safe_store", "K2Model", "k2", "ANCHOR_FORMAT", "LogAnchor",
            "RECOVERY_CAPABILITY", "WITNESS_FORMAT", "AnchorState", "store_head", "genesis_identity_only"]
 from asmh.core.entities import (CORE_ENTITY_SCHEMAS, EntitySchemaViolation, EntityVersion,  # noqa: F401,E402

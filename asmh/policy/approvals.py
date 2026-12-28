@@ -95,7 +95,7 @@ APPROVAL_SCHEMA = "entities/approval.cr-0039.schema.json"     # the K5 approval 
 # CP21-01: the verdict each decision transition records, and the K2 transitions that decide a request
 DECISION_VERDICT = {"A01": "APPROVE", "W01": "APPROVE", "A02": "DENY", "W02": "DENY"}
 INTENT_ACTION = {"MERGE": "git.merge", "DEPLOY_STAGING": "deploy", "DEPLOY_CANARY": "deploy", "DEPLOY_FULL": "deploy",
-                 "ROLLBACK": "deploy"}
+                 "ROLLBACK": "deploy", "TICKET": "api.call"}
 RELEASE_APPROVAL_KINDS = frozenset({"STAGING_DEPLOY", "RELEASE"})   # decide releases: refused while releases are off
 CONTROL_PLANE = {"id": "asmh-control-plane", "kind": "service"}
 CLOCK = {"id": "asmh-clock", "kind": "service"}
@@ -399,6 +399,10 @@ class ApprovalGuards:
     # Q02 through approval_current(SPEC)) needs a current, complete, all-PASS human REQUIREMENT_REVIEW. None: every
     # such SPEC approval is refused (fail closed).
     spec_quality: Callable[[ReadView, str, "str | None"], "str | None"] | None = None
+    # intent kind -> claim(ctx of the intent) -> (ok, why): what its owner decides again when the executor claims it (I01). MERGE has its own
+    # port above; every other kind without a claim is refused (C13.30: a deploy is decided at the executor, not only at its transition)
+    intent_claims: Mapping[str, Guard] = field(default_factory=dict)
+    enabled_phase: int = RUNTIME_PHASE
     # DEC28-06: the gate items the plane's own configuration closes to waivers, beside those committed for the project
     closed_by_plane: frozenset[str] = frozenset()
 
@@ -797,14 +801,15 @@ class ApprovalGuards:
     def intent_authorization_current(self, ctx: GuardContext):
         data = thaw(ctx.entity.data)
         kind = data.get("kind")
-        off = refusal("side_effect_intent", ctx.entity.state, data, ctx.entity.state)   # one list: asmh.core
+        off = refusal("side_effect_intent", ctx.entity.state, data, ctx.entity.state, self.enabled_phase)   # one list: asmh.core
         if off:
             return False, off
         if kind == "MERGE":
             if self.merge_binding_current is None:
                 return False, "MERGE intent without a controller merge-binding check (fail closed)"
             return self.merge_binding_current(ctx)
-        return True, ""
+        claim = self.intent_claims.get(kind)
+        return claim(ctx) if claim is not None else (False, f"{kind}: nobody decides this kind of intent here (fail closed)")
 
     def guards(self) -> dict[str, Guard]:
         """Single-owner guards for the transition engine's registry (dependency_new_version is in MACHINE_SCOPED)."""
@@ -1000,7 +1005,7 @@ class ApprovalService:
                 raise ValidationError("a qualification test review is a TEST_REVIEW binding the test body digest and "
                                       "the candidate evidence shown (CR-0024 C8)")
             phase, what = DISABLED["release"]
-            if kind in RELEASE_APPROVAL_KINDS and RUNTIME_PHASE < phase:
+            if kind in RELEASE_APPROVAL_KINDS and self.engine.enabled_phase < phase:
                 raise PolicyDenied(f"{kind} approvals decide {what}, disabled until phase {phase} (R31)")
         else:
             role = waiver.get("authority")

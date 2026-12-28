@@ -71,7 +71,9 @@ from asmh.req.api import proposal_committers as req_committers
 from asmh.req.api import spec_binding, status_only_problem
 from asmh.req.api import recovery_consultation
 from asmh.research.api import proposal_committers as research_committers, research_found, research_resolved
+from asmh.sched.parallel.api import ParallelWriters
 from asmh.sched.phase2_research import compose_research
+from asmh.sched.release_machine import FROM_RELEASE, STAGE_OF, ReleaseMachine, ServingFacts
 from asmh.sched.research_decisions import requirement_tags
 
 RECOVERY_ASK_EXPIRY_S = 7 * 86400     # owner decision 7: the owner's ASK of a recovery consultation (as an ESCALATION)
@@ -923,6 +925,14 @@ class ControlPlane:
     research_settings: Any = None
 
     def __post_init__(self):
+        # phases 3 to 6: the phase the machines are enabled at, the release machine and the ports its owners compose (compose_release):
+        # what is not composed refuses
+        enabled_phase = self._enabled_phase()
+        self.release_machine = ReleaseMachine(self)
+        self.operations: Any = None                            # asmh.ops.api.Operations: incidents, repairs, retirement
+        self.worker_isolation: Callable[[Any, Any], Mapping[str, str] | None] | None = None       # asmh.sched.parallel.api.container_isolation
+        self.parallel = ParallelWriters(isolation=lambda view, task: self.worker_isolation(view, task) if self.worker_isolation else None,
+                                        enabled_phase=enabled_phase) if enabled_phase >= 5 else None
         self.phase2_research = compose_research(self)
         if self.phase2_research is not None:
             self.research_factory = self.research_factory or self.phase2_research.controller
@@ -959,6 +969,7 @@ class ControlPlane:
         self.subject_binds = {"project": project_binds, "artifact": _first_binds(artifact_binds, design_binds),
                               "task": task_binds,
                               "side_effect_intent": intent_binds,       # I06/I09 ESCALATION, I07 resolution
+                              "release": self.release_machine.binds,    # STAGING_DEPLOY, RELEASE, L15 ESCALATION
                               "requirement": compose_binds(requirement_binds, self._spec_binds),
                               "protected_test": protected_test_binds(                   # D: TEST_REVIEW (FR-VR-06)
                                   lambda pid: self.protected_store_of(pid) if self.protected_store_of else None),
@@ -1003,7 +1014,8 @@ class ControlPlane:
                                               operator_rule_digest=self._operator_rule_digest,
                                               merge_binding_current=self._merge_binding_current,
                                               policy_engine=self.policy_engine,
-                                              decision_context=self._intent_decision_context,
+                                              decision_context=self._intent_decision_context, enabled_phase=enabled_phase,
+                                              intent_claims={k: self.release_machine.claim for k in (*STAGE_OF, "ROLLBACK")},
                                               spec_quality=partial(spec_quality_problem, other_person=self.other_person))
         # CR-0021: a request part's exclusion, ambiguity or conflict counts as resolved only through B's owner-only
         # reader (a GRANTED owner ASK decided by a human owner, bound to the current resolution record)
@@ -1024,18 +1036,20 @@ class ControlPlane:
         # build run's verified candidate from its tree when the run ended between two checkpoint rounds
         self.checkpoints = Checkpoints(None, workspace_of=self.workspace_of or self._run_tree_of_run,
                                        clock=self.clock.ts)
-        parts = (("A", self.leases.guards()), ("A", BudgetControl.guards()), ("A", self.checkpoints.guards()), ("A", (SchedulerGuards(design_waits=self._design_waits, discovery_waits=self._discovery_waits) if self.phase2_research is None
-                        else self.phase2_research.dependency_guards(self._design_waits, self._discovery_waits)).predicates()), ("A", self.lifecycle.predicates()),
+        parts = (("A", self.leases.guards()), ("A", BudgetControl.guards()), ("A", self.checkpoints.guards()), ("A", (SchedulerGuards(enabled_phase=enabled_phase, design_waits=self._design_waits, discovery_waits=self._discovery_waits, parallel=self.parallel) if self.phase2_research is None
+                        else self.phase2_research.dependency_guards(self._design_waits, self._discovery_waits, enabled_phase=enabled_phase, parallel=self.parallel)).predicates()), ("A", self.lifecycle.predicates()),
                  ("A", self.task_effects.guards()), ("A", self.capabilities.guards()),
                  ("A", ControlPredicates(directory=self.directory, approval_ok=self._approval_ok,
                                          brownfield_verified=self.brownfield_verified or (
                                              brownfield_index_verified if self.deployed_phase >= 2 else None),
                                          system_evidence=self._system_evidence,
                                          runtime_manifest=self.runtime_manifest or runtime_manifest_of_records,
-                                         retirement_evidence=self.retirement_evidence,
+                                         retirement_evidence=self.retirement_evidence or self._retirement_evidence,
                                          system_failure=system_failure,
                                          research_tags=lambda view, pid: requirement_tags(self, pid, view)).predicates()),
-                 ("A", intent_guards(clock=self.clock.ts, approval_ok=self._approval_ok, directory=self.directory)),
+                 ("A", intent_guards(clock=self.clock.ts, approval_ok=self._approval_ok, directory=self.directory,
+                                     release_digest=self.release_machine.params_digest)),
+                 ("A", self.release_machine.guards()),
                  ("A", DesignStagePredicates(clock=self.clock.dt, phase=self.deployed_phase,
                                              compiler=lambda: self.design_compiler,
                                              protected_readiness=self._protected_readiness, timing_of=self.timing_of,
@@ -1055,7 +1069,8 @@ class ControlPlane:
                 self.owners[name], guards[name] = owner, fn
         effects: dict[str, Callable] = {}
         for part in (self.leases.effects(), self.lifecycle.effects(), self.task_effects.effects(),
-                     self.replanner.effects(), self.capabilities.effects(), thread_effects(),
+                     self.replanner.effects(), self.capabilities.effects(), thread_effects(), self.release_machine.effects(),
+                     {"incident.create": self._create_incident},
                      make_effects(self.subject_binds, clock=self.clock.dt)):
             for name, fn in part.items():
                 if name in effects:
@@ -1075,12 +1090,12 @@ class ControlPlane:
         # FR-DT-01: every core-entity write is validated against its K5 schema (asmh.core.entities); B's CR-0012
         # overlay decides an approval the evaluation operator decided; the requirement's approver is recorded at Q02
         # (B: the current SPEC approval's) and Q06 (C: the derivation's)
-        self.engine = TransitionEngine(self.store, guards=guards, effects=effects, deployed_phase=self.deployed_phase,
+        self.engine = TransitionEngine(self.store, guards=guards, effects=effects, deployed_phase=self.deployed_phase, enabled_phase=enabled_phase,
                                        entity_overlays={"approval": approval_operator_overlay,
                                                         "waiver": approval_operator_overlay})
         # owner decision 4 (CR-0039 item 1): a started run's model and settings are recorded by R04 (the runtime's start
         # acknowledgement) in the run's after-state, from its start facts (_run_start_fields)
-        self.engine.state_recorders.update({"Q02": self.approval_guards.spec_approver, "R04": self._run_start_fields,
+        self.engine.state_recorders.update({"Q02": self.approval_guards.spec_approver, "R04": self._run_start_fields, **self.release_machine.recorders(),
                                             **REQUIREMENT_RECORDERS})
         # checkpoint 24 (FR-GT-05, S1.11.3): a record versioned in place (a design compilation, research plan, ADR,
         # interface contract, ...) re-offers A04 / W05 to the live approvals and waivers whose subject it is, IN THE
@@ -1181,7 +1196,7 @@ class ControlPlane:
         self.budget_raises = BudgetRaise(self.engine, self.approvals, self.directory, clock=self.clock.iso)    # SW3-12, CR-0082
         self.test_reviews = OwnerTestReviews(self.engine, self.approvals, self.waits,                         # CR-0093, DEC28-01
                                              lambda pid: self.protected_store_of(pid) if self.protected_store_of else None)
-        self.dispatcher = OutboxDispatcher(self.store, clock=self.clock.ts, alert=self._outbox_parked)
+        self.dispatcher = OutboxDispatcher(self.store, clock=self.clock.ts, alert=self._outbox_parked, enabled_phase=enabled_phase)
         self._reconciler: Reconciler | None = None
         self._gates: dict[str, GateService] = {}
         self._integration: dict[str, IntegrationController] = {}
@@ -2395,6 +2410,40 @@ class ControlPlane:
             except AsmhError:
                 pass                                        # decided again by the guard: not stale after all
         return moved
+
+    def _enabled_phase(self) -> int:
+        """The phase the engine, the scheduler, the dispatcher and the approvals are enabled at: RUNTIME_PHASE. Only the test plane
+        (CheckpointControlPlane) says another; no module under asmh/ overrides this (tests/dev/test_enablement.py)."""
+        return RUNTIME_PHASE
+
+    # ---- phases 4 and 6: the release path and operations
+    def compose_release(self, *, guards: Mapping[str, Callable], verifier: Any) -> None:
+        """asmh.release: its guards (release_machine.FROM_RELEASE) and its deployment verifier, once."""
+        if self.release_machine.path:
+            raise Conflict("the release path is already composed on this control plane")
+        if unknown := sorted(set(guards) - set(FROM_RELEASE)):
+            raise ValidationError(f"not guards of the release path: {unknown}")
+        self.release_machine.path, self.release_machine.verifier = dict(guards), verifier
+
+    def serving_facts(self, path: Any) -> ServingFacts:
+        """asmh.ops ReleaseFacts: `path` is asmh.release's part (sbom, look, rollback)."""
+        return ServingFacts(self.release_machine, path)
+
+    def compose_operations(self, operations: Any) -> None:
+        if self.operations is not None:
+            raise Conflict("operations are already composed on this control plane")
+        self.operations = operations
+
+    def _create_incident(self, ctx: Any) -> None:
+        fn = None if self.operations is None else self.operations.effects().get("incident.create")
+        if fn is None:
+            raise Unavailable("incident.create: no operations component is composed; refusing to commit without the incident")
+        fn(ctx)
+
+    def _retirement_evidence(self, view: Any, project_id: str, task_ids: set) -> Iterable[str]:
+        if self.operations is None:
+            raise Unavailable("no operations component is composed: nothing shows the retirement steps")
+        return self.operations.retirement_evidence(view, project_id, task_ids)
 
     def _standin_parts(self) -> tuple[Mapping[str, Callable], Mapping[str, Callable]]:
         """Production: none. Only the test-only CheckpointControlPlane (tests/dev/test_integration_flow.py) overrides
@@ -3810,6 +3859,10 @@ class ControlPlane:
             mr = ctx.view.projection("record:merge_request", origin.split(":", 1)[1])
             if mr is not None and mr.data.get("intent") == ctx.entity.entity_id and mr.data.get("status") == "AUTHORISED":
                 subject = {"principal": INTEGRATION_CONTROLLER["id"], "kind": "service", "role": "integration_controller"}
+        elif data.get("kind") in (*STAGE_OF, "ROLLBACK") and origin.startswith("release:"):
+            rel = ctx.view.projection("release", origin.split(":", 1)[1])          # only the release machine records these (intent.create)
+            if rel is not None and rel.data.get("project_id") == pid:
+                subject = self.release_machine.subject()
         part = self._project_decision_part(ctx.view, pid) if isinstance(pid, str) else None
         if subject is None or part is None:
             return None

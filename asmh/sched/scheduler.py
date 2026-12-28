@@ -104,8 +104,10 @@ class SchedulerGuards:
     """The C03-owned guard predicates used by T01, T02 and T03."""
 
     def __init__(self, enabled_phase: int = RUNTIME_PHASE, design_waits: Callable[[Any, str], str | None] | None = None,
-                 discovery_waits: Callable[[Any, str], str | None] | None = None):
+                 discovery_waits: Callable[[Any, str], str | None] | None = None,
+                 parallel: Callable[[Any, Any, list], tuple[bool, str]] | None = None):
         self.enabled_phase = enabled_phase
+        self.parallel = parallel                # phase 5 (C03.7): may this task write beside those that write now? None: one at a time
         self.discovery_waits = discovery_waits  # phase 2 (C08): why an existing repository cannot be reported on yet
         self.design_waits = design_waits        # phase 2 (C10.13): why nothing may be planned on the current design yet
         kinds = task_kinds()
@@ -249,13 +251,16 @@ class SchedulerGuards:
         if d.get("role") != "builder" or d.get("workspace") != "rw":
             return True
         tree = (d.get("project_id"), d.get("tree", "main"))
+        writers = []
         for other in ctx.view.projections("task"):
             od = thaw(other.data)
             if other.entity_id != ctx.entity.entity_id and other.state in WRITER_STATES and \
                     od.get("role") == "builder" and od.get("workspace") == "rw" and \
                     (od.get("project_id"), od.get("tree", "main")) == tree:
-                return False, f"write scope held by {other.entity_id}"
-        return True
+                writers.append(other)
+        if self.parallel is not None:          # asked without a writer too: a change that waits for its merge may overlap (C03.7)
+            return self.parallel(ctx.view, ctx.entity, writers)
+        return (False, f"write scope held by {writers[0].entity_id}") if writers else True
 
     def not_ready(self, ctx: GuardContext):
         for check in (self.deps_succeeded, self.task_authorized, self.project_allows_kind,
