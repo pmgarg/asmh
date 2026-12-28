@@ -1,4 +1,4 @@
-"""Public calls of the phase 5 parallel work (S5.1.1, S5.1.4; FR-TG-04, FR-TG-09; LLD C03.7).
+"""Public calls of the phase 5 parallel work (S5.1.1, S5.1.4, S5.4.3; FR-TG-04, FR-TG-09, FR-TG-14; LLD C03.7, C03.12).
 
 `ParallelWriters` is the scheduler's one question about parallel builders, asked by its guard `write_lease_free` for every build task, in the
 dry run and again in the lease transaction (T03). Below phase 5 its answer is the one-writer rule (FR-TG-03) as it was."""
@@ -7,10 +7,12 @@ from __future__ import annotations
 from typing import Any, Callable, Sequence
 
 from asmh.core.api import RUNTIME_PHASE, thaw
+from asmh.sched.parallel.coordination import RECORD, Coordination
 from asmh.sched.parallel.integration import BUILDS, MAX_WORKERS, beside, conflicts, obligations_beside, plan_parallel, same_group
 from asmh.sched.parallel.workers import (Isolation, container_isolation, contract_problems, has_baseline, isolation_problems, own_tests,
                                          stable_design)
 from asmh.sched.project import OPEN_MERGE_STATES, increment_excluded
+from asmh.sched.proposals import Committed, ProposalContext
 
 PHASE = 5
 
@@ -87,5 +89,15 @@ class ParallelWriters:
         return out
 
 
-__all__ = ["Isolation", "MAX_WORKERS", "ParallelWriters", "beside", "container_isolation", "obligations_beside",
+def coordination_committers(coordination: Coordination) -> dict[str, Callable[[ProposalContext], Committed]]:
+    """{"coordination_notice.submit": committer} for the proposal pipeline (S5.4.3). The kind is in no contract before CR-0150 is approved,
+    and the pipeline refuses a committer for a kind the contract does not list."""
+    def submit(ctx: ProposalContext) -> Committed:
+        p = coordination.submit(ctx.run.project_id, ctx.run.task_id, ctx.run.run_id, ctx.proposal["fencing_token"], ctx.body,
+                                key=ctx.idempotency_key)
+        return Committed(f"record:{RECORD}", p.entity_id, int(p.version))
+    return {"coordination_notice.submit": submit}
+
+
+__all__ = ["Coordination", "Isolation", "MAX_WORKERS", "ParallelWriters", "beside", "container_isolation", "coordination_committers", "obligations_beside",
            "plan_parallel"]
