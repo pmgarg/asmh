@@ -233,8 +233,32 @@ class RepositoryHostAdapter:
             raise PolicyDenied("no policy decision is composed for writing to the repository host (fail closed)")
         self.authorise("api.call", target, dict(params))
 
-    def push_task_branch(self, task_id: str, commit: str) -> str:
-        """The task's branch on the host at exactly ``commit``. A branch that somebody else moved is never overwritten."""
+    def _merge_of(self, commit: str, target_revision: str, candidate: str) -> bool:
+        """``commit`` is the merge of ``candidate`` onto ``target_revision`` with the tree Git itself makes of the two, and nothing else."""
+        return (self.mirror.is_commit(commit) and self.mirror.parents_of(commit) == [target_revision, candidate]
+                and self.mirror.tree_of(commit) == self.mirror.merge_tree(target_revision, candidate).tree)
+
+    def _head_for(self, candidate: str, integrated: str | None) -> str:
+        """What the task branch shows: the candidate when it contains the release branch, else the tested merge commit ``integrated``."""
+        if not SHA.match(candidate or "") or (integrated is not None and not SHA.match(integrated)):
+            raise ValidationError("a task branch needs a full commit id")
+        now = self.mirror.head(self.config.release_branch)
+        if integrated is None or now is None or self.mirror.is_ancestor(now, candidate):
+            return candidate
+        if not self._merge_of(integrated, now, candidate):
+            raise Conflict(f"{integrated[:12]} is not the merge of candidate {candidate[:12]} onto {self.config.release_branch} at {now[:12]}: "
+                           "integrate and verify again")
+        return integrated
+
+    @staticmethod
+    def _shown(rec: Mapping[str, Any], candidate: str) -> str:
+        """The commit that stands for ``candidate`` on the host by the record."""
+        return str(rec["commit"]) if rec.get("candidate") == candidate and rec.get("commit") else candidate
+
+    def push_task_branch(self, task_id: str, commit: str, *, candidate: str | None = None) -> str:
+        """The task's branch on the host at exactly ``commit``, which stands for ``candidate`` (none named: itself). A branch that somebody
+        else moved is never overwritten."""
+        candidate = candidate or commit
         if not is_id(task_id, "tsk") or not SHA.match(commit or ""):
             raise ValidationError("a task branch needs a task id and a full commit id")
         branch = BRANCH_PREFIX + task_id
@@ -255,8 +279,9 @@ class RepositoryHostAdapter:
                               f"{commit}:refs/heads/{branch}", ok=(0, 1))
                 if r.returncode != 0:
                     raise Conflict(f"the host did not take branch {branch}: {(r.stdout + r.stderr).strip()[-300:]}")
-        if rec.get("commit") != commit or rec.get("pushing"):
-            self._put(task_id, {**rec, "task": task_id, "branch": branch, "commit": commit, "pushing": None}, version, f"pushed:{commit}")
+        if rec.get("commit") != commit or rec.get("candidate") != candidate or rec.get("pushing"):
+            self._put(task_id, {**rec, "task": task_id, "branch": branch, "commit": commit, "candidate": candidate, "pushing": None}, version,
+                      f"pushed:{commit}")
         return branch
 
     def _automation(self, commit: str) -> list[HostReason]:
@@ -291,9 +316,10 @@ class RepositoryHostAdapter:
         reqs, evs = sorted(set(map(str, requirement_ids))), sorted(set(map(str, evidence_ids)))
         if not reqs or not evs:
             raise ValidationError("a pull request names the requirements and the evidence it stands on")
-        title, body = f"{task_id}: {', '.join(reqs[:3])}{' and more' if len(reqs) > 3 else ''}", self._body(task_id, rec["commit"], reqs, evs, issue)
+        title, body = f"{task_id}: {', '.join(reqs[:3])}{' and more' if len(reqs) > 3 else ''}", self._body(task_id, rec["candidate"], rec["commit"], reqs, evs, issue)
         there = self._find(task_id, rec)
-        if there is not None and there.get("state") != "open" and (there.get("head") or {}).get("sha") != rec["commit"]:
+        if there is not None and there.get("state") != "open" and rec.get("opened_for") != rec["candidate"] \
+                and (there.get("head") or {}).get("sha") != rec["commit"]:
             there = None                                   # it was about an earlier candidate: this one gets a pull request of its own
         if there is not None and there.get("state") != "open" and there.get("merged_at") is None:
             raise PolicyDenied(f"pull request {there['number']} of task {task_id} was closed without a merge: a person said no on the host",
@@ -313,31 +339,38 @@ class RepositoryHostAdapter:
             if got.status != 200:
                 raise Unavailable(f"the host did not change pull request {there['number']}: {got.message}")
         new = {**rec, "number": int(there["number"]), "url": f"https://github.com/{repo}/pull/{int(there['number'])}", "repository": repo,
-               "target_branch": base, "requirements": reqs, "evidence": evs, "issue": issue, "text": record_digest({"title": title, "body": body})}
+               "opened_for": rec["candidate"], "target_branch": base, "requirements": reqs, "evidence": evs, "issue": issue, "text": record_digest({"title": title, "body": body})}
         return new if new == rec else self._put(task_id, new, version, f"opened:{new['text']}")[0]
 
-    def _body(self, task_id: str, commit: str, reqs: Sequence[str], evs: Sequence[str], issue: Mapping[str, Any] | None) -> str:
+    def _body(self, task_id: str, candidate: str, commit: str, reqs: Sequence[str], evs: Sequence[str], issue: Mapping[str, Any] | None) -> str:
         """Ids only: no text an agent wrote stands in the harness's name on the host."""
         def rows(ids: Sequence[str]) -> list[str]:
             return [f"- `{x}`" for x in ids[:LISTED]] + ([f"- and {len(ids) - LISTED} more"] if len(ids) > LISTED else [])
         for x in (*reqs, *evs):
             if not re.fullmatch(r"[A-Za-z0-9_.@:-]{1,120}", x):
                 raise ValidationError(f"{x[:60]!r} is no requirement or evidence id")
-        return "\n".join([f"Task `{task_id}` at commit `{commit}`, verified by the harness before this pull request was opened.", "",
+        return "\n".join([f"Task `{task_id}` at commit `{candidate}`, verified by the harness before this pull request was opened.", "",
+                          *([f"This branch shows `{commit}`: that commit merged onto the target branch, as it was tested.", ""]
+                            if commit != candidate else []),
                           *([f"Issue: #{int(issue['number'])}", ""] if issue else []),
                           "Requirements:", *rows(reqs), "", "Evidence:", *rows(evs), "",
                           "The harness merges this pull request after the required checks and the code owners' approval. Merging it by hand is "
                           "treated as an outside change."])
 
-    def deliver(self, task_id: str, commit: str, *, requirement_ids: Sequence[str], evidence_ids: Sequence[str]) -> Mapping[str, Any]:
-        """Branch and pull request of the verified candidate on the host. Asks the host nothing once both are recorded for this candidate."""
+    def deliver(self, task_id: str, commit: str, *, requirement_ids: Sequence[str], evidence_ids: Sequence[str],
+                integrated: str | None = None) -> Mapping[str, Any]:
+        """Branch and pull request of the verified candidate ``commit`` on the host. ``integrated``: the merge commit its integration
+        verification ran on; the branch shows it when the release branch has moved on since the candidate was built, so that no rebuild is
+        needed. Asks the host nothing once all is recorded."""
         rec, _v = self._record(task_id)
-        done = (rec.get("number") and rec.get("commit") == commit and not rec.get("pushing")
+        head = self._head_for(commit, integrated)
+        done = (rec.get("number") and rec.get("commit") == head and rec.get("candidate") == commit and not rec.get("pushing")
                 and rec.get("requirements") == sorted(set(map(str, requirement_ids)))
                 and rec.get("evidence") == sorted(set(map(str, evidence_ids))) and rec.get("issue") == self.issue_of_project())
         if done:
             return rec
-        self.push_task_branch(task_id, commit)
+        self.push_task_branch(task_id, head, candidate=commit)
+        self._seen = {k: v for k, v in self._seen.items() if k[0] != task_id}      # what was seen was about the branch before
         return self.open_pull_request(task_id, requirement_ids=requirement_ids, evidence_ids=evidence_ids)
 
     def issue_of_project(self) -> dict[str, Any] | None:
@@ -433,9 +466,9 @@ class RepositoryHostAdapter:
             how = "merged outside the harness" if pr.get("merged_at") else "closed without a merge: a person said no on the host"
             return [HostReason("HOST_PR_CLOSED", f"pull request {n} was {how}")]
         E: list[HostReason] = []
-        head, base = (pr.get("head") or {}).get("sha"), pr.get("base") or {}
-        if head != commit:
-            E.append(HostReason("HOST_HEAD_MOVED", f"pull request {n} is at {str(head)[:12]}, not at the verified candidate {commit[:12]}"))
+        head, base, shown = (pr.get("head") or {}).get("sha"), pr.get("base") or {}, self._shown(rec, commit)
+        if head != shown:
+            E.append(HostReason("HOST_HEAD_MOVED", f"pull request {n} is at {str(head)[:12]}, not at the verified candidate {shown[:12]}"))
         if base.get("ref") != self.config.release_branch:
             E.append(HostReason("HOST_HEAD_MOVED", f"pull request {n} goes to {str(base.get('ref'))[:80]!r}, not to {self.config.release_branch!r}"))
         if pr.get("draft"):
@@ -444,20 +477,22 @@ class RepositoryHostAdapter:
         if live != target_revision:
             E.append(HostReason("HOST_BEHIND", f"{self.config.release_branch} on the host is at {str(live)[:12]}, the merge was tested on "
                                                f"{target_revision[:12]}: integrate and verify again"))
-        elif not self.mirror.is_ancestor(target_revision, commit):
-            E.append(HostReason("HOST_BEHIND", f"candidate {commit[:12]} does not contain {self.config.release_branch} at {target_revision[:12]}: "
+        elif not (self._merge_of(shown, target_revision, commit) if shown != commit else self.mirror.is_ancestor(target_revision, commit)):
+            E.append(HostReason("HOST_BEHIND", f"candidate {shown[:12]} does not contain {self.config.release_branch} at {target_revision[:12]}: "
                                                "its branch has to be brought up to date and verified again"))
         if pr.get("mergeable") is False:
             E.append(HostReason("HOST_CONFLICT", f"the host finds a conflict in pull request {n}"))
-        E += self._automation(commit)
+        if not self.mirror.is_commit(shown):
+            return E                                       # behind (above): the commit is gone here, the next integration makes a new one
+        E += self._automation(shown)
         E += [HostReason("HOST_PROTECTION", f"branch protection of {self.config.release_branch}: {p}. The repository's owner sets it under "
                                             f"https://github.com/{self.config.repository}/settings/branches")
               for p in self.branch_protection(self.config.release_branch)["problems"]]
-        for c in self.ci_evidence(commit):
+        for c in self.ci_evidence(shown):
             if c["outcome"] != "PASS":
                 code = "HOST_CHECK_FAILED" if c["outcome"] == "FAIL" else "HOST_CHECK_UNDECIDED" if c["state"] == "DONE" else "HOST_CHECK_WAITING"
-                E.append(HostReason(code, f"check {c['check']!r} on {commit[:12]}: {c['said']}"))
-        return E + self._approvals(n, commit, target_revision)
+                E.append(HostReason(code, f"check {c['check']!r} on {shown[:12]}: {c['said']}"))
+        return E + self._approvals(n, shown, target_revision)
 
     def _approvals(self, number: int, commit: str, target_revision: str) -> list[HostReason]:
         """The code owners' approval of exactly this commit, by a person with write access who is not the harness."""
@@ -513,9 +548,10 @@ class RepositoryHostAdapter:
         E = self.review(b["task"], cand, rev, fresh=True)
         if E:
             raise PolicyDenied("the host's conditions for this merge do not hold", issues=E)
-        n = int(self._find(b["task"], self._record(b["task"])[0])["number"])
+        rec = self._record(b["task"])[0]
+        n = int(self._find(b["task"], rec)["number"])
         got = self.client.request("PUT", f"/repos/{self.config.repository}/pulls/{n}/merge", {
-            "sha": cand, "merge_method": "merge", "commit_title": f"Merge {cand[:12]} into {branch}",
+            "sha": self._shown(rec, cand), "merge_method": "merge", "commit_title": f"Merge {cand[:12]} into {branch}",
             "commit_message": f"{TRAILER}: {idempotency_key}"})
         if got.status != 200 or not isinstance(got.body, Mapping) or got.body.get("merged") is not True:
             raise Conflict(f"the host did not merge pull request {n}: {got.message}")
@@ -529,11 +565,12 @@ class RepositoryHostAdapter:
         seen, detail = self._reconcile(b, intent["idempotency_key"])
         if seen != "ABSENT":
             return seen, detail
-        pr = self._find(b["task"], self._record(b["task"])[0])
+        rec = self._record(b["task"])[0]
+        pr = self._find(b["task"], rec)
         if pr is None:
             return "ABSENT", detail
         said = {**detail, "pull_request": int(pr["number"]), "state": pr.get("state"), "pull_request_head": (pr.get("head") or {}).get("sha")}
-        return ("ABSENT" if pr.get("state") == "open" and said["pull_request_head"] == b["commit"] else "DIFFERENT"), said
+        return ("ABSENT" if pr.get("state") == "open" and said["pull_request_head"] == self._shown(rec, b["commit"]) else "DIFFERENT"), said
 
     def _reconcile(self, b: Mapping[str, Any], intent_id: str) -> tuple[str, dict[str, Any]]:
         """The merge of ``intent_id`` on the host's branch, and the mirror's half of it. Every step finds what an earlier try left: the
@@ -549,7 +586,8 @@ class RepositoryHostAdapter:
             return "ABSENT", {"head": head}
         tree, parents = self.mirror.tree_of(mc), self.mirror.parents_of(mc)
         said = {"merge_commit": mc, "tree": tree, "head": head}
-        if tree != b["tree"] or parents != [rev, b["commit"]]:
+        second = parents[1] if len(parents) == 2 and parents[0] == rev else None
+        if tree != b["tree"] or second is None or not (second == b["commit"] or self._merge_of(second, rev, b["commit"])):
             return "DIFFERENT", {**said, "parents": parents}
         src = self.source
         with self._lock:
