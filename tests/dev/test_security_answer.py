@@ -1,6 +1,6 @@
 """VER-06, CR-0084 (FR-VR-05, LLD C13.4, C06.7; owner's choice C of Dec 27 2026): every requirement has an answer whether it is
-security-relevant before it is approved. The rule proposes it, the person who signs the requirement review sees and corrects it, and a
-missing answer counts as yes (test_verify_build_jobs.py)."""
+security-relevant before it is approved. The rule proposes it, the person who signs the requirement review answers it. A "no" exists only
+when the person gives it with a reason; silence and a default nobody answered count as yes (DEC28; test_verify_build_jobs.py)."""
 from __future__ import annotations
 
 import copy
@@ -10,7 +10,7 @@ import pytest
 
 from asmh.core.api import PolicyDenied, ReadView, ValidationError, thaw
 from asmh.req.api import qualified_review_problems, review_decision_body, security_answer, sign_review_decision
-from asmh.req.security import certain, corrected, proposal
+from asmh.req.security import RULE, _UNSEEN, certain, corrected, proposal
 from asmh.verify.build_jobs import security_trigger
 from tests.dev.test_cp23_fix_review import _confirm, keys  # noqa: F401
 from tests.dev.test_cp24_requirement_review_crash import _asked, _verdicts
@@ -35,13 +35,15 @@ NO, YES, SURE = ({"requirement": r, "relevant": v, "why": "w", "fixed": f} for r
 
 
 def test_a_person_corrects_both_ways_with_a_reason():
-    assert corrected([NO, YES, SURE]) == {k: {"relevant": v, "why": "w"} for k, v in (("a", False), ("b", True), ("c", True))}
+    assert corrected([NO, YES, SURE]) == {k: {"relevant": True, "why": "w"} for k in "bc"}        # the "no" of "a" is nobody's: left out
+    assert corrected([NO, YES, SURE], by=RULE) == {k: {"relevant": v, "why": "w"} for k, v in (("a", False), ("b", True), ("c", True))}
     got = corrected([NO, YES], {"a": {"relevant": True, "why": " it is\nthe login "}, "b": {"relevant": False, "why": "a card game"}})
     assert got == {"a": {"relevant": True, "why": "it is the login"}, "b": {"relevant": False, "why": "a card game"}}
 
 
 @pytest.mark.parametrize("given, says", [
     ({"c": {"relevant": False, "why": "no"}}, "whatever is answered"), ({"x": {"relevant": True, "why": "w"}}, "not a requirement of this review"),
+    ({"a": {"relevant": False, "why": " "}}, "with a reason"), ({"a": {"relevant": False, "why": _UNSEEN}}, "own reason"),
     ({"a": {"relevant": True, "why": " "}}, "with a reason"), ({"a": {"relevant": "no", "why": "w"}}, "yes or no"), ({"a": {"why": "w"}}, "yes or no")])
 def test_a_correction_that_may_not_stand(given, says):
     with pytest.raises(ValueError, match=says):
@@ -102,6 +104,24 @@ def test_a_decision_without_answers_counts_as_yes(tmp_path, keys):  # noqa: F811
     assert all(_trigger(s, r)[0] and "no recorded answer" in _trigger(s, r)[1] for r in s.rids)
 
 
+def test_a_proposed_no_that_nobody_answers_counts_as_yes(tmp_path, keys):  # noqa: F811
+    """DEC28, CR-0084 clause 4: signing the packet as it stands is no determination; the signer reads that before signing."""
+    s = _asked(tmp_path, keys, n=2)
+    assert [x["relevant"] for x in s.packet["security"]] == [False, False]
+    signed, shown = _sign(s, keys.cred["olivia"], security={s.rids[1]: {"relevant": False, "why": "a list of dates"}})
+    assert set(signed["body"]["security"]) == {s.rids[1]} and f"YES {s.rids[0]}: you gave no answer, which counts as yes" in shown
+    _deliver(s, signed)
+    assert _answers(s)[0] is None and _trigger(s, s.rids[0])[0] and "no recorded answer" in _trigger(s, s.rids[0])[1]
+    assert not _trigger(s, s.rids[1])[0]
+
+
+def test_a_signed_no_with_the_sentence_of_the_rule_is_refused(tmp_path, keys):  # noqa: F811
+    """An older or altered tool that signs the proposal as the person's answer."""
+    s = _asked(tmp_path, keys, n=1)
+    signed, _ = _sign(s, keys.cred["olivia"], change=lambda b: b["security"].update({s.rids[0]: {"relevant": False, "why": _UNSEEN}}))
+    assert any("own reason" in x for x in _deliver(s, signed)) and _answers(s) == [None]
+
+
 def test_one_missing_answer_counts_as_yes(tmp_path, keys):  # noqa: F811
     s = _asked(tmp_path, keys, n=2)
     signed, _ = _sign(s, keys.cred["olivia"], security={r: {"relevant": False, "why": "read"} for r in s.rids},
@@ -114,7 +134,7 @@ def test_one_missing_answer_counts_as_yes(tmp_path, keys):  # noqa: F811
                                     lambda b: next(iter(b["security"].values())).update(relevant="no"), lambda b: next(iter(b["security"].values())).update(why="")])
 def test_a_signed_decision_with_unusable_answers_is_refused(tmp_path, keys, change):  # noqa: F811
     s = _asked(tmp_path, keys, n=1)
-    signed, _ = _sign(s, keys.cred["olivia"], change=change)
+    signed, _ = _sign(s, keys.cred["olivia"], security={s.rids[0]: {"relevant": True, "why": "read"}}, change=change)
     out = _deliver(s, signed)
     assert any("refused" in x for x in out) and _answers(s) == [None]
 
@@ -162,9 +182,22 @@ def _cli(monkeypatch, capsys, security):
 
 def test_the_tool_shows_the_answers_and_takes_a_correction(monkeypatch, capsys):
     answers, said = _cli(monkeypatch, capsys, [])
-    assert answers == {} and "NO  req_1: please check" in said and "--security REQ_ID=yes:REASON" in said
+    assert answers == {} and "YES req_1: you gave no answer, which counts as yes" in said and "--security REQ_ID=no:REASON" in said
+    answers, said = _cli(monkeypatch, capsys, ["req_1=no: a list of dates"])
+    assert answers == {"req_1": {"relevant": False, "why": "a list of dates"}} and "NO  req_1: a list of dates (your answer)" in said
     answers, said = _cli(monkeypatch, capsys, ["req_1=yes: it is the login: a form"])
     assert answers == {"req_1": {"relevant": True, "why": "it is the login: a form"}} and "YES req_1: it is the login: a form (your answer)" in said
+
+
+@pytest.mark.parametrize("typed, answer", [
+    (["no", "a list of dates"], {"relevant": False, "why": "a list of dates"}), (["yes", "the login"], {"relevant": True, "why": "the login"}),
+    (["no", ""], None), ([""], None), (["maybe"], None)])
+def test_the_tool_asks_on_the_terminal_and_takes_no_silence_for_a_no(monkeypatch, typed, answer):
+    from tools import reviewer_cli
+    left = iter(typed)
+    monkeypatch.setattr("sys.stdin", type("T", (), {"isatty": lambda self: True})())
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(left))
+    assert reviewer_cli._ask_security({"requirement": "req_1", "why": "please check"}) == answer
 
 
 @pytest.mark.parametrize("text", ["req_1", "req_1=maybe:x", "req_1=yes", "req_1=no: ", "=yes:x"])

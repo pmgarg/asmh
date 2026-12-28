@@ -100,6 +100,8 @@ def relevance(requirements: Mapping[str, Mapping[str, Any]], criteria: Iterable[
     none = "no security requirement, authentication, authorization or sensitive data in its requirements"
     if said_no := [f"{rid}: {a['why']} ({a['who']})" for rid, a in sorted(answers.items()) if a and a["by"] == PERSON]:
         none += f", which a person answered for {'; '.join(said_no)}"
+    if guessed := sorted(rid for rid, a in answers.items() if a and a["by"] == RULE):
+        none += f"; nobody determined it for {', '.join(guessed)}: the rule only knows some English words, and this run has no signed review"
     obligations = list((comp or {}).get("test_obligations") or ())
     mine = [o for o in obligations if wanted & set(o.get("criteria") or ())]
     affected = {i: f"obligation {o['id']} covers" for o in reversed(mine) for i in o.get("interfaces") or ()}
