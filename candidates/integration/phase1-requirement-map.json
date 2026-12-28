@@ -7360,11 +7360,13 @@
       "asmh/policy/autonomy.py",
       "asmh/policy/bundles/base/policy/autonomy.rego"
      ],
-     "builder_verdict": "PROVES",
-     "verdict_reason": "a profile row that loosens a base rule (or is malformed) is refused at load; decisions cite the matrix entry used",
+     "builder_verdict": "PARTIAL",
+     "verdict_reason": "a profile row that loosens a base rule (or is malformed) is refused at load; decisions cite the matrix entry used. But no profile's matrix is in force: the signed base bundle carries no row, so no decision of a running plane follows one (external review of 2026-12-28, FR-12-3). Partly met until the rows of asmh/policy/profiles/web-saas.autonomy.yaml are compiled into the base bundle and the bundle is signed again",
      "independent_verdict": null,
-     "limitations": [],
-     "blocked_on": null,
+     "limitations": [
+      "the profile's autonomy rows are in no bundle that is in force; a dependency on a CRITICAL project is ASK (a security approver decides), where the profile says DENY"
+     ],
+     "blocked_on": "OWNER",
      "review": "docstring and assertions of each mapped function read against the pass condition; CP25 (CP24-01): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case",
      "unreviewed_candidates": [
       "tests/dev/test_autonomy.py::test_a_signed_bundle_whose_data_loosens_is_refused_and_the_previous_stays_active",
