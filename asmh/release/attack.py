@@ -20,7 +20,8 @@ from asmh.release.operations import asked_for, pages, sitemap, sitemap_path
 from asmh.release.targets import ContainerTarget, DeployFailed, Revision
 
 WARNED = 2                                     # ZAP's exit code: the plan ran to its end, with warnings
-HIGH, NOT_ONE = "3", "0"                       # ZAP's risk "high", and its confidence "false positive"
+HIGH = "3"                                     # ZAP's risk "high", whatever its confidence
+LOWER = ("0", "1", "2")
 MINUTES = 5
 DOM_XSS = 40026                                # needs a browser for every page; ZAP ends without a report where it cannot start one
 
@@ -63,14 +64,17 @@ def _attacked(target: ContainerTarget, release_id: str, runtime: Mapping[str, An
     alerts = [a for s in report.get("site") or [] if s.get("@name") == host for a in s.get("alerts") or []]
     if not any(s.get("@name") == host for s in report.get("site") or []):
         out.open.append("the report of the attack says nothing about the product")
-    for a in alerts:
-        where = f"{a['alert']} at {(a.get('instances') or [{}])[0].get('uri', host).removeprefix(host)[:200]}"
-        if a["riskcode"] == HIGH and a.get("confidence") != NOT_ONE:
-            out.findings.append(f"attack: {where}")
-        else:
-            out.noted.append(f"attack: {where}")
+    judged(alerts, host, out)
     if target.restarts(STAGING, release_id):
         out.open.append("the product went down under the attack")
+
+
+def judged(alerts: list[Mapping[str, Any]], host: str, out: Scan) -> None:
+    """High risk blocks, whatever the tool says of its confidence; a finding without a risk the tool knows is no answer."""
+    for a in alerts:
+        where = f"attack: {a.get('alert')} at {(a.get('instances') or [{}])[0].get('uri', host).removeprefix(host)[:200]}"
+        risk = a.get("riskcode")
+        (out.findings if risk == HIGH else out.noted if risk in LOWER else out.open).append(where)
 
 
 def unexplained(said: str, host: str) -> list[str]:
