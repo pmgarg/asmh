@@ -73,6 +73,7 @@ from asmh.req.api import recovery_consultation
 from asmh.research.api import proposal_committers as research_committers, research_found, research_resolved
 from asmh.sched.parallel.api import ParallelWriters
 from asmh.sched.phase2_research import compose_research
+from asmh.sched.tree_imports import checked_imports
 from asmh.sched.release_machine import FROM_RELEASE, STAGE_OF, ReleaseMachine, ServingFacts
 from asmh.sched.research_decisions import requirement_tags
 
@@ -4020,10 +4021,16 @@ class ControlPlane:
             return None
         integration = self._integration.get(project_id)
         commit = accepted_repository(self.engine, project_id) if self.deployed_phase >= 2 and integration is not None else None
-        if commit is None:
+        if commit is None and self.engine.enabled_phase < 4:
             return ctl.merge_check
-        # phase 2 works on existing repositories: what the owner accepted at intake is no new or changed dependency (FR-RL-01)
-        return lambda tree, *, subject: ctl.merge_check(tree, subject=subject, accepted=integration.host.regular_files(commit))
+
+        def check(tree: Any, *, subject: Mapping[str, Any]) -> list[str]:
+            # phase 2 works on existing repositories: what the owner accepted at intake is no new or changed dependency (FR-RL-01)
+            accepted = None if commit is None else integration.host.regular_files(commit)
+            found = ctl.merge_check(tree, subject=subject, accepted=accepted)
+            # R31 P17-c: from the phase that ships trees on, an import nobody declared is refused like a declaration nobody admitted
+            return found if self.engine.enabled_phase < 4 else [*found, *checked_imports(ctl, tree, accepted)]
+        return check
 
     def source_archives(self, project_id: str, *, registry: Any, org: Any, wheelhouse: Any) -> Any:
         """Owner decision 6 (phase 2): the project's controller for source archives its test command reads (B's
