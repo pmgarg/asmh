@@ -41,7 +41,7 @@ WAITS = {"asmh/req/service.py": 3, "asmh/verify/env_currency.py": 1, "asmh/sched
          "asmh/sched/phase2_constraints.py": 1, "asmh/sched/phase2_package.py": 2, "asmh/sched/phase2_product.py": 1,
          "asmh/sched/phase2_statements.py": 1, "asmh/sched/phase2_trace.py": 1, "asmh/sched/phase2_trajectory.py": 1, "asmh/verify/test_jobs.py": 1,
          # from phase 3 on, each a question that an APPROVE or DENY answers and that holds nothing (hold=False)
-         "asmh/ops/incidents.py": 1, "asmh/sched/nversion.py": 1, "asmh/sched/release_path.py": 2, "asmh/sched/integration/intake.py": 1,
+         "asmh/ops/incidents.py": 1, "asmh/sched/nversion.py": 1, "asmh/sched/release_path.py": 3, "asmh/sched/integration/intake.py": 1,
          "asmh/ops/maintenance.py": 1}
 # the kind of an approval, not of a need: the paper stage has a function of the same name as one the conductor reads (open_questions), and what it
 # returns is asked as approvals, which the round answers with approval-review
