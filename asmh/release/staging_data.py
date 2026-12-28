@@ -8,15 +8,15 @@ Without a copy, or when staging runs anything else before or after the run, no c
 from __future__ import annotations
 
 import json
-from typing import Any, Iterable, Mapping
+from typing import Any, Callable, Iterable, Mapping
 
 from asmh.core.api import AsmhError, PolicyDenied, record_digest
 from asmh.release import bundle, stored_data
 from asmh.release.deploy_verifier import DATA_CHECKS, LEVEL5_CHECKS
 from asmh.release.model import PRODUCTION, STAGING
-from asmh.release.staging import Checked, StagingController, _member
+from asmh.release.staging import CheckFailed, Checked, StagingController, _member
 from asmh.release.staging_access import StagingDoor
-from asmh.release.targets import RUNNER_IMAGE
+from asmh.release.targets import RUNNER_IMAGE, DeployFailed
 
 REHEARSAL = LEVEL5_CHECKS[2]
 
@@ -68,6 +68,16 @@ class DataRehearsal(StagingController):
         except AsmhError as e:
             return self._open(due, e), whence, about["digest"]
         return out, whence, about["digest"]
+
+    @staticmethod
+    def _checked(check: str, run: Callable[[], tuple[str, dict[str, Any]]]) -> Checked:
+        """What a product wrote before it died is not signed: here it runs on the customers' data, and evidence is kept and handed on."""
+        def quiet() -> tuple[str, dict[str, Any]]:
+            try:
+                return run()
+            except DeployFailed as e:
+                raise CheckFailed(f"{str(e).partition(': ')[0]} (what it wrote itself is left out, because it can hold the customers' data)") from None
+        return StagingController._checked(check, quiet)
 
     @staticmethod
     def _open(due: tuple[str, ...], e: AsmhError) -> list[Checked]:
