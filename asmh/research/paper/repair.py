@@ -200,6 +200,11 @@ class PaperBuilds:
         self._save(project_id, bid, b, version, f"refuse:{version}:{idempotency_key}", who)
         return self.step(project_id, contract_id)
 
+    def reviewers(self, project_id: str, contract_id: str) -> list[str]:
+        """The people who accepted, corrected or refused a review of this product's code, in any round."""
+        by = [x.get("by") or {} for r in self._open(project_id, contract_id)[2]["rounds"] for x in (*r["verdicts"].values(), *(r.get("refused_reviews") or ()))]
+        return sorted({str(b["id"]) for b in by if b.get("kind") == "human"})
+
     def asked(self, project_id: str, contract_id: str) -> dict[str, int]:
         """What tells one ask from the next: how many candidates came, and how many reviews of the last one a person refused."""
         return self.asked_in(self._open(project_id, contract_id)[2])

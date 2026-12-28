@@ -44,7 +44,7 @@ from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from functools import partial
-from typing import Any, Callable, Iterable, Iterator, Mapping
+from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence
 
 from asmh.api.api import ArtifactType, build_api
 from asmh.arch.api import CapabilityRegister, design_binds, design_record_digest, planning_refusals
@@ -4705,7 +4705,11 @@ class ControlPlane:
         sign, sealed = self.typed_seal("artifacts/judge-calibration-report.schema.json")
         enabled_phase, here = self.engine.enabled_phase, project_id in self.evidence_producers and self.service_of(project_id) is None
         return JudgeRegistry(project_id, self.clock.iso, human_roles=self.directory.human_roles, engine=self.engine, enabled_phase=enabled_phase,
-                             seal=sign if here else None, seal_ok=sealed)
+                             seal=sign if here else None, seal_ok=sealed, labels_stand=lambda sets: self._labels_problem(project_id, sets))
+
+    def _labels_problem(self, project_id: str, sets: Sequence[Any]) -> str | None:
+        ops = self.owner_operations
+        return "this plane has no channel for signed answers" if ops is None else ops.labels_problem(project_id, sets)
 
     def service_of(self, project_id: str) -> Any:
         """The session with the verification controller's process, when this project has one: then reports and replays are computed and signed there."""

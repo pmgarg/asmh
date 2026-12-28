@@ -35,7 +35,7 @@ from tools.role_sandbox import _throwaway_tls
 
 RUN = "slice3-1"
 EXAMPLES = {"family": SL.FAMILY, "question": "Does the code do what the paper says?", "examples": [example(i) for i in range(160)]}
-SIGNERS = {"olivia-owner": "Olivia One", "erin": "Erin Two", "quinn": "Quinn Three", "rita": "Rita Four", "rita-again": "Quinn Three"}
+SIGNERS = {"olivia-owner": "Olivia One", "erin": "Erin Two", "quinn": "Quinn Three", "rita": "Rita Four", "rita-again": "Quinn Three", "rhea": "Rhea Five"}
 
 
 def key_of(who):
@@ -185,6 +185,14 @@ def test_a_person_who_could_not_do_their_part_is_refused(world, change, says):
 def test_a_reviewer_without_the_planes_api_is_refused(world, monkeypatch):
     monkeypatch.delenv(A.API_CONFIG_ENV)
     assert any("rhea, the reviewer" in x and "not deployed" in x for x in why(world))
+
+
+def test_at_fr_vr_20_a_reviewer_who_is_not_shown_to_be_another_person_than_the_expert_is_refused(world):
+    """AT-FR-VR-20: the plane would refuse the expert's decision, and by then the money is spent."""
+    world.registered(rhea={"person": "Erin Two"})
+    assert any("persons: whoever reviews the code" in x and "same person" in x for x in why(world))
+    world.registered("rhea")
+    assert any("which person holds the key of rhea" in x for x in why(world))
 
 
 def _unsure(said):

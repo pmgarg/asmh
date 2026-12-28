@@ -111,7 +111,7 @@ import logging
 import re
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from asmh.core.api import AsmhError, NotFound, PolicyDenied, Unavailable, ValidationError, listing, new_id, record_digest, thaw
 
@@ -629,26 +629,56 @@ class OwnerOperations:
             raise ValidationError(f"the file {target['family']}.json holds examples of {family}")
         return examples
 
-    def _labels_given(self, project_id: str, examples: str) -> list[tuple[Any, str]]:
-        """(record, person) of the answers to these examples that stand: each file is verified again, by the register and the roles as they are now."""
+    def _standing(self, project_id: str, capability: str, rows: Iterable[Any]) -> list[tuple[Any, str]]:
+        """(record, person) of those signed operations in `rows`, oldest first, that count now: each file is verified again as of the time it was signed, by the
+        register and the roles as they are now, so a key that was revoked since counts for nothing that it signed."""
         from asmh.policy.api import operation_claims, owner_operation_authorizer
-        with self.cp.store.read() as u:
-            rows = sorted((p for p in u.projections.list(f"record:{RECORD}") if p.data.get("project_id") == project_id
-                           and p.data.get("capability") == "CALIBRATION_LABELS" and p.data["target"].get("examples") == examples), key=lambda p: p.last_seq)
-        out = []
-        for p in rows:
+        out, trust = [], self.trust_of()
+        if trust is None:
+            raise Unavailable("the register of the keys cannot be read")
+        for p in sorted((p for p in rows if p.data.get("project_id") == project_id and p.data.get("capability") == capability), key=lambda p: p.last_seq):
             env = thaw(p.data["envelope"])
-            claim, trust = _claims(env), self.trust_of()
-            if trust is None:
-                raise Unavailable("the register of the keys cannot be read")
-            at = datetime.fromisoformat(str(operation_claims(env)["granted_at"]).replace("Z", "+00:00"))
+            claim, at = _claims(env), datetime.fromisoformat(str(operation_claims(env)["granted_at"]).replace("Z", "+00:00"))
             try:
                 grant = owner_operation_authorizer(trust, clock=lambda at=at: at)(
                     env, {k: claim[k] for k in ("capability", "operation", "target")} | {"project": project_id})
-                out.append((p, self._labeller(project_id, grant)["id"]))
-            except PolicyDenied:                                             # a key revoked since: that person's answers do not count any more
+                out.append((p, self._signer(capability)(project_id, grant)["id"]))
+            except PolicyDenied:
                 continue
         return out
+
+    def _recorded(self) -> list[Any]:
+        with self.cp.store.read() as u:
+            return list(u.projections.list(f"record:{RECORD}"))
+
+    def _labels_given(self, project_id: str, examples: str) -> list[tuple[Any, str]]:
+        """(record, person) of the answers to these examples that stand."""
+        return self._standing(project_id, "CALIBRATION_LABELS", (
+            p for p in self._recorded() if p.data.get("capability") == "CALIBRATION_LABELS" and p.data["target"].get("examples") == examples))
+
+    def labels_problem(self, project_id: str, sets: Sequence[Any]) -> str | None:
+        """Why these item sets (asmh.verify.judges.JudgeRecord) do not rest on two people's signed answers as the register is now; None: they do. Every
+        label of both sets is what each of the two said last."""
+        from asmh.verify.api import SHEET_LABELS, sheet_answers
+        ids, people = {s.id for s in sets}, {str(s.record["labelled_by"]["id"]) for s in sets}
+        done = [p for p in self._recorded() if p.data.get("project_id") == project_id and p.data.get("capability") == "CALIBRATION_LABELS"
+                and ids and ids <= set(p.data["result"].get("item_sets") or ())]
+        if not done:
+            return "no signed answers stand behind them"
+        try:
+            given = self._labels_given(project_id, done[-1].data["target"]["examples"])
+        except Unavailable as e:
+            return e.detail
+        said: dict[str, dict[str, str]] = {who: {} for who in people}
+        for p, who in given:
+            if who in said:
+                said[who].update(sheet_answers(p.data["target"]["family"], p.data["target"]["answers"]))
+        if len(people) != 2:
+            return f"{len(people)} people stand behind them, not two"
+        for who, answers in sorted(said.items()):
+            if any(SHEET_LABELS.get(answers.get(i["content_digest"], "")) != i["label"] for s in sets for i in s.record["items"]):
+                return f"the signed answers of {who} do not count any more"
+        return None
 
     def _label_needs(self, project_id: str) -> list[dict[str, Any]]:
         """The labelling rounds that are not over: who has answered, and which examples both answer once more. No answer is told."""
@@ -705,8 +735,29 @@ class OwnerOperations:
             return {"replay": said["replay_id"], "verdict": d["record"]["verdict"]}              # a crash after the decision: only this record is owed
         if waiting.get(said["replay_id"]) != said["expected_digest"]:
             raise PolicyDenied("this replay does not wait for a decision on the record that was signed: questions.json lists what waits (replays)")
+        for other in papers.reviewers(project_id, d["contract_id"]):
+            if why := self.other_person(who["id"], other):
+                raise PolicyDenied(f"whoever reviewed the code of this reproduction does not decide on its replay ({other} did): {why}")
         d = replays.review(project_id=project_id, principal=who, signed=grant["envelope"], **said)
         return {"replay": said["replay_id"], "verdict": d["record"]["verdict"]}
+
+    def decision_problem(self, view: Any, project_id: str, replay_id: str, record: Mapping[str, Any]) -> str | None:
+        """Why the decision in this record of a replay does not count now: the expert's file is read again, by the register and the roles as they are now.
+        None: it counts. "": no file is on record yet, which a plane that stopped in between still owes."""
+        from asmh.verify.api import decision_of
+        files = [p for p in view.projections(f"record:{RECORD}") if p.data.get("project_id") == project_id and p.data.get("capability") == "REPLAY_DECISION"
+                 and p.data["target"].get("replay") == replay_id]
+        if not files:
+            return ""
+        try:
+            stands = self._standing(project_id, "REPLAY_DECISION", files)
+        except Unavailable as e:
+            return e.detail
+        for p, who in stands:
+            said, review = decision_of(thaw(p.data["target"])), record.get("expert_review") or {}
+            if (review.get("reviewer") or {}).get("id") == who and all(review.get(k) == said[k] for k in ("decision", "tolerances_approved")):
+                return None
+        return "no signed decision of an expert stands behind it any more"
 
     def _replay_needs(self, project_id: str, d: Path) -> list[dict[str, Any]]:
         """The replays that an expert decides on. The record they read lies beside the questions, in `replays`."""

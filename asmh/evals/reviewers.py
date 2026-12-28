@@ -361,12 +361,14 @@ class ReviewerRegister:
         both = (holders(RELEVANCE_REVIEWER) & holders(HELDOUT_TASK_AUTHOR)) | \
             (holders(INDEPENDENT_VERIFIER) & (holders(HELDOUT_TASK_AUTHOR) | holders(EVALUATION_SERVICE))) | \
             (holders(OWNER_APPROVER) & (holders(EVALUATION_SERVICE) | holders(INDEPENDENT_VERIFIER))) | \
-            (holders(SECURITY_APPROVER) & (holders(OWNER_APPROVER) | holders(EVALUATION_SERVICE)))
+            (holders(SECURITY_APPROVER) & (holders(OWNER_APPROVER) | holders(EVALUATION_SERVICE))) | \
+            ((holders(LABELLER) | holders(EXPERT)) & holders(EVALUATION_SERVICE))
         if both:
             raise ValidationError(f"the same identity holds conflicting roles {sorted(both)}: the held-out task author "
                                   "and the relevance reviewer, and the independent verifier and the author or the "
                                   "evaluation service, and the owner approver and the evaluation service or the "
-                                  "independent verifier, and the security approver and the owner approver or the evaluation service, must be separate signers")
+                                  "independent verifier, and the security approver and the owner approver or the evaluation service, "
+                                  "and a labeller or an expert and the evaluation service, must be separate signers")
 
     @classmethod
     def load(cls, path: Path) -> "ReviewerRegister":
