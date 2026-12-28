@@ -485,7 +485,9 @@ def candidate_equivalent(commit: str, candidate: str, root: Path) -> str | None:
 # source text names, and a harness can load a helper in ways no text shows (importlib, a shell script, a copied folder, a name
 # put together while it runs). So (DEC28, CR-0100) a .py file under tests/ or tools/ that is no test module counts as such a
 # dependency although the closure does not hold it, and so does a file whose name, or a CR paper whose path, stands anywhere in
-# the text of a closure file (kvm_named). CI evidence keeps the exact rule (candidate_equivalent): only KVM records use this one.
+# the text of a closure file (kvm_named). And a test module is inert only when the closure is shown to be complete (kvm_open): with a
+# load that is not resolved, or a test discovery, every changed test module counts too. CI evidence keeps the exact rule
+# (candidate_equivalent): only KVM records use this one.
 KVM_INERT_DIRS = ("candidates/", "governance/change-requests/", "governance/handoffs/")
 KVM_INERT_FILES = ("governance/implementation-ledger.json",)
 KVM_CODE_TREES = ("asmh/", "evals/", "tests/", "tools/", ".github/")
@@ -613,15 +615,132 @@ def kvm_named(root: Path, rev: str, workflow: str, paths: Collection[str]) -> se
     return None if words is None else {p for p in paths if (Path(p).stem if p.endswith(".py") else p) in words}
 
 
-def kvm_inert(path: str, closure: set[str], workflow: str) -> bool:
+# CR-0100: a test module outside the closure is inert only when the closure is SHOWN to hold all that the workflow loads: every step
+# of the workflow and every line of a closure file is of a kind listed here. Anything else (another library, a started process, a listed
+# folder, asmh/ itself, a shell script) can load or discover a test module, so it leaves the question open.
+_KVM_PLAIN_IMPORTS = frozenset(
+    "__future__ abc base64 collections copy dataclasses datetime decimal enum fractions functools hashlib hmac itertools json math operator "
+    "pathlib pytest re secrets statistics string struct textwrap time typing uuid".split())
+_KVM_LOADING_NAMES = frozenset(
+    "__builtins__ __import__ __loader__ __spec__ attrgetter breakpoint builtins compile eval exec getattr glob globals importlib importorskip "
+    "inspect iterdir locals main methodcaller os pytest_plugins pytester rglob run_path syspath_prepend testdir vars walk".split())
+_KVM_PLAIN_SYS = frozenset("argv byteorder executable exit maxsize platform stderr stdin stdout version version_info".split())
+_KVM_STEP_WORD = re.compile(r"python3?|-[BIqv]|-m|-p|pytest|((?:tests|tools)/[\w/.-]+\.py)(?:::\w+)*|((?:tests|tools)(?:\.\w+)+)")
+
+
+@lru_cache(maxsize=None)
+def _loads_in(root: Path, blob: str) -> tuple[str | None, frozenset[str]]:
+    """(the first thing in the Python source `blob` that can load or list files no text names, or None; the first names of the libraries
+    it imports), kept by the blob's id like _names_in. A load whose module is a text constant is resolved: the closure follows it."""
+    import ast
+    try:
+        tree = ast.parse(git(root, "cat-file", "blob", blob) or "")
+    except (SyntaxError, ValueError):
+        return "a file that cannot be parsed", frozenset()
+    libs: set[str] = set()
+    plain: set[ast.AST] = set()                              # parts of a load that is resolved
+    for node in ast.walk(tree):                              # goes from the outside in: a call comes before its parts
+        if node in plain:
+            continue
+        line = f"line {getattr(node, 'lineno', 0)}"
+        if isinstance(node, ast.Import):
+            libs |= {a.name.split(".")[0] for a in node.names} - {"sys", "importlib"}
+            if any(a.name.split(".")[0] in ("sys", "importlib") and (a.asname or "." in a.name) for a in node.names):
+                return f"{line}: {ast.unparse(node)}", frozenset()
+            continue
+        if isinstance(node, ast.ImportFrom):
+            if not node.level:
+                libs.add((node.module or "").split(".")[0])
+            if _KVM_LOADING_NAMES & {a.name for a in node.names} or any(a.name == "*" for a in node.names):
+                return f"{line}: {ast.unparse(node)}", frozenset()
+            continue
+        if isinstance(node, ast.Call) and not node.keywords and all(isinstance(a, ast.Constant) for a in node.args):
+            call = ast.unparse(node.func)
+            if call == "importlib.import_module" and len(node.args) == 1 and _KVM_MODULE.fullmatch(str(node.args[0].value)) \
+                    or call == "sys.path.insert" and len(node.args) == 2 and node.args[1].value in ("tools", "tests/dev"):
+                plain |= set(ast.walk(node.func))
+                continue
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "sys" and node.attr in _KVM_PLAIN_SYS:
+            plain.add(node.value)
+            continue
+        name = node.id if isinstance(node, ast.Name) else node.attr if isinstance(node, ast.Attribute) else \
+            node.name if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) else node.arg if isinstance(node, ast.arg) else ""
+        if name in _KVM_LOADING_NAMES or name == "sys" or name.startswith("pytest_col") \
+                or isinstance(node, ast.Attribute) and name.startswith("__"):
+            return f"{line}: {name}", frozenset()
+    return None, frozenset(libs)
+
+
+def _step_open(text: str, files: Collection[str]) -> str | None:
+    """The first command of a workflow step that does more than start named Python files of the repository, or None."""
+    import shlex
+    for cmd in text.replace("\\\n", " ").splitlines():
+        try:
+            words = shlex.split(cmd, comments=True)
+        except ValueError:
+            return cmd.strip()
+        hits = [_KVM_STEP_WORD.fullmatch(w) for w in words]
+        named = [m[1] for m in hits if m and m[1]]
+        if words and (words[0] not in ("python", "python3") or None in hits or any(f not in files for f in named)
+                      or not named and ("pytest" in words or not any(m[2] for m in hits))):       # pytest without a file discovers
+            return cmd.strip()
+    return None
+
+
+@lru_cache(maxsize=None)
+def _open_at(root: Path, commit: str, workflow: str) -> str | None:
+    """Why the closure of `workflow` at an exact commit is not shown to hold every file the workflow loads, or None when it is."""
+    import yaml
+    files, closure = _git_blobs(root, commit), _closure_at(root, commit, workflow)
+    if closure is None or workflow not in files:
+        return f"{workflow} or its closure cannot be read"
+    try:
+        doc = yaml.safe_load(git(root, "cat-file", "blob", files[workflow]) or "")
+        jobs = doc["jobs"].values()
+        extra = set(doc) - {"name", "on", True, "permissions", "concurrency", "jobs"}
+        for job in jobs:
+            extra |= set(job) - {"name", "if", "needs", "runs-on", "timeout-minutes", "permissions", "steps"}
+            for step in job["steps"]:
+                extra |= set(step) - {"name", "id", "if", "uses", "with", "run", "timeout-minutes"}
+                if not re.match(r"actions/[\w-]+@", step.get("uses", "actions/x@")):
+                    return f"{workflow}: {step['uses']}"
+                if why := _step_open(step.get("run", ""), files):
+                    return f"{workflow}: {why[:120]}"
+    except (yaml.YAMLError, AttributeError, KeyError, TypeError):
+        return f"{workflow} is of no known form"
+    if extra:
+        return f"{workflow}: {sorted(map(str, extra))[0]}"
+    for f in ("pytest.ini", ".pytest.ini", "pyproject.toml", "tox.ini", "setup.cfg"):
+        if f in files and re.search(r"addopts[^\n]*(?:-p|tests|tools|pyargs|\[\s*$)", git(root, "cat-file", "blob", files[f]) or "", re.M):
+            return f"{f}: addopts"
+    for f in sorted(closure):
+        why, libs = _loads_in(root, files[f])
+        folders = {f.rsplit("/", 1)[0], "tools", "tests/dev"}
+        lib = next((x for x in sorted(libs - _KVM_PLAIN_IMPORTS - {"tests", "tools"})
+                    if not any(_module_files(f"{folder}/{x}", files) for folder in folders)), None)
+        if why or lib:
+            return f"{f} {why}" if why else f"{f}: the library {lib}"
+    return None
+
+
+def kvm_open(root: Path, rev: str, workflow: str) -> str | None:
+    """Why the closure of `workflow` at `rev` is not established (unresolved dynamic loading or automatic test discovery, CR-0100), else None."""
+    commit = git(root, "rev-parse", "--verify", "-q", f"{rev}^{{commit}}")
+    return _open_at(root, commit, workflow) if commit else f"no commit {rev[:12]}"
+
+
+def kvm_inert(path: str, closure: set[str], workflow: str, *, closed: bool = False) -> bool:
     """True when a change to `path` cannot change what the KVM workflow file `workflow` executed (CR-0047, CR-0100). `closure`: with the
-    files that closure files name (kvm_named)."""
-    if is_output(path) or path in KVM_INERT_FILES or path.startswith(KVM_INERT_DIRS) and path not in closure:
+    files that closure files name (kvm_named). `closed`: that closure is shown to be complete (kvm_open); a test module is inert only then,
+    and so is a program that lies among the papers."""
+    if is_output(path) or path in KVM_INERT_FILES:
         return True
+    if path.startswith(KVM_INERT_DIRS):
+        return path not in closure and (closed or not path.endswith((".py", ".sh", ".yml", ".yaml")))
     if path.startswith(".github/workflows/") and path.count("/") == 2 and path != workflow:
         return True
     if path.startswith(("tests/", "tools/")):
-        return re.fullmatch(r"test_\w*\.py", path.rsplit("/", 1)[-1]) is not None and path not in closure
+        return closed and re.fullmatch(r"test_\w*\.py", path.rsplit("/", 1)[-1]) is not None and path not in closure
     return path.endswith(".md") and not path.startswith(KVM_CODE_TREES)
 
 
@@ -646,10 +765,16 @@ def kvm_candidate_equivalent(commit: str, candidate: str, root: Path, workflow: 
     named = [kvm_named(root, rev, workflow, asked) for rev in (commit, candidate)] if asked else [set(), set()]
     if None in named:
         return f"stale: a file of the KVM closure of {commit[:12]} or {candidate[:12]} cannot be read"
-    other = [p for p in changed if not kvm_inert(p, a.union(b, *named), workflow)]
+    names = a.union(b, *named)
+    other = [p for p in changed if not kvm_inert(p, names, workflow)]
+    why = ""
+    if other and all(kvm_inert(p, names, workflow, closed=True) for p in other):         # only then the answer hangs on it
+        if not (why := kvm_open(root, commit, workflow) or kvm_open(root, candidate, workflow) or ""):
+            return None
+        why = f"; what the workflow loads cannot be established: {why}"
     if other:
         return (f"stale: commit {commit[:12]} differs from the candidate {candidate[:12]} in {len(other)} KVM-relevant "
-                f"file(s) (e.g. {other[0]}; CR-0047)")
+                f"file(s) (e.g. {other[0]}; CR-0047, CR-0100{why})")
     return None
 
 

@@ -5296,7 +5296,7 @@ class ControlPlane:
         # checkpoint 30 (CP26-02): a run's proposals are admitted only under its CURRENT data admission (the same
         # run_data_admission as its permission requests, runtime start and model calls)
         sink = EngineRunSink(self.engine, pipeline=pipeline, telemetry=telemetry, monitor=self.monitor,
-                             trajectory=trajectory, renew=self.leases.renew, admission=self._run_admission_problem,
+                             trajectory=trajectory, renew=self.leases.renew, admission=self._run_admission_problem, loops=loop_monitor,
                              task_context=self._monitor_context)
         # cold review 4 N4-05: the permission decision stays lock-free (K1 250 ms); its state changes (trajectory record,
         # loop warning, loop suspension with its checkpoint) go to the plane's serialized path (PlaneLock.defer)

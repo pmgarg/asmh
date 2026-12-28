@@ -6,7 +6,7 @@ helper, and then changes one kind of file between the KVM run's commit and the c
 * inert (positives): requirement papers (candidates/, CRs, the ledger), a test module this KVM workflow does not name (even
   one another workflow runs), another workflow's file, Markdown;
 * relevant because the tool cannot know (DEC28, CR-0100): any other Python file under tests/ or tools/, and a test module or CR paper
-  whose name stands anywhere in the harness's text;
+  whose name stands anywhere in the harness's text; and every test module when the harness can load or discover files that nobody names;
 * relevant (negatives): production code, this workflow's own file, the rest of .github/, a file the workflow names, a module the harness imports (absolute, relative,
   as a string, a package __init__), a conftest, a data file under tests/, the workflow itself, an unparsable closure
   file, and a commit that is not an ancestor.
@@ -110,7 +110,7 @@ def test_a_kvm_relevant_change_makes_the_kvm_run_stale(repo, path):
 
 
 @pytest.mark.parametrize("words", ["import sys\nsys.path.insert(0, 'tools')\nimport by_name\n", "from by_name import probe\n",
-                                   "import by_name.part\n", "subprocess.run([sys.executable, str(TOOLS / 'by_name.py')])\n"])
+                                   "import by_name.part\n", "import subprocess\nimport sys\nsubprocess.run([sys.executable, str(TOOLS / 'by_name.py')])\n"])
 @pytest.mark.parametrize("path", ["tools/by_name.py", "tests/dev/by_name.py", "tests/dev/by_name/__init__.py"])
 def test_a_harness_file_used_by_its_bare_name_is_relevant(repo, words, path):
     """FR-16-1 (CR-0047 closure): kvm_eval_trial.py puts tools/ on sys.path and imports qualify_slice; its change counted as inert."""
@@ -122,7 +122,8 @@ def test_a_harness_file_used_by_its_bare_name_is_relevant(repo, words, path):
     base = _git(root, "rev-parse", "HEAD")
     assert "only_here.py" in RE.kvm_candidate_equivalent(base, _change(root, path.rsplit("/", 1)[0] + "/only_here.py", "x = 2\n"), root, WFP)
     base = _git(root, "rev-parse", "HEAD")
-    assert RE.kvm_candidate_equivalent(base, _change(root, "tools/test_not_named.py"), root, WFP) is None
+    why = RE.kvm_candidate_equivalent(base, _change(root, "tools/test_not_named.py"), root, WFP)
+    assert "helper.py" in why if "subprocess" in words else why is None                    # a started process can load anything
 
 
 # DEC28 (CR-0100): a dependency that is loaded in a way no import statement shows
@@ -148,7 +149,92 @@ def test_a_change_to_an_indirectly_loaded_harness_dependency_invalidates_the_rec
     assert path not in RE.kvm_closure(root, base, WFP)                              # the closure does not see it
     why = RE.kvm_candidate_equivalent(base, cand, root, WFP)
     assert why and "KVM-relevant" in why and path in why, why
-    assert RE.kvm_candidate_equivalent(cand, _change(root, "tests/dev/test_unrelated.py"), root, WFP) is None      # fresh evidence counts again
+    assert RE.kvm_candidate_equivalent(cand, _change(root, "README.md"), root, WFP) is None                        # fresh evidence counts again
+
+
+# DEC28 second answer (CR-0100): "The test-module exception applies only where the workflow's dependency closure can be established without
+# unresolved dynamic loading or automatic test discovery."
+UNRESOLVED = {
+    "import_module of a computed name": "import importlib\nM = importlib.import_module(NAME)\n",
+    "import_module under another name": "from importlib import import_module\nM = import_module('tests.dev.deep')\n",
+    "importlib under another name": "import importlib as i\nM = i.import_module('tests.dev.deep')\n",
+    "sys under another name": "import sys\ns = sys\ns.path.append('x')\n",
+    "a search path that is computed": "import sys\nsys.path.insert(0, HERE)\n",
+    "the table of modules": "import sys\nsys.modules['x'] = 1\n",
+    "__import__": "M = __import__(NAME)\n",
+    "exec": "exec(SOURCE)\n",
+    "eval": "x = eval(SOURCE)\n",
+    "a name reached by getattr": "f = getattr(HERE, 'gl' + 'ob')\n",
+    "a listed folder": "ALL = sorted(HERE.glob('*.py'))\n",
+    "an iterated folder": "ALL = list(HERE.iterdir())\n",
+    "os": "import os\nALL = os.listdir('tests')\n",
+    "runpy": "import runpy\nrunpy.run_path(NAME)\n",
+    "a started process": "import subprocess\nsubprocess.run(CMD)\n",
+    "pytest inside": "import pytest\npytest.main(ARGS)\n",
+    "a plugin list": "pytest_plugins = PLUGINS\n",
+    "a collection hook": "def pytest_collect_file(file_path, parent):\n    return None\n",
+    "through the insides of an object": "x = (lambda: 0).__globals__\n",
+    "a library": "import some_library\n",
+    "the product": "import asmh.core\n",
+}
+
+
+@pytest.mark.parametrize("how", UNRESOLVED)
+def test_a_test_module_is_inert_only_when_no_harness_file_can_load_what_nobody_names(repo, how):
+    root, closed = repo
+    base = _change(root, "tests/dev/helper.py", FILES["tests/dev/helper.py"] + UNRESOLVED[how])
+    cand = _change(root, "tests/dev/test_unrelated.py")
+    why = RE.kvm_candidate_equivalent(base, cand, root, WFP)
+    assert why and "test_unrelated.py" in why and "cannot be established: tests/dev/helper.py" in why, why
+    assert RE.kvm_candidate_equivalent(cand, _change(root, "README.md"), root, WFP) is None                        # a paper is no module
+    assert RE.kvm_open(root, closed, WFP) is None
+
+
+STEPS = {
+    "pytest on a folder": "python -m pytest tests/dev",
+    "pytest without a file": "python -m pytest -q",
+    "pytest by a pattern": "python -m pytest tests/dev/kvm_*.py",
+    "pytest by an expression": "python -m pytest tests/dev/kvm_x.py -k disk",
+    "a file that is not there": "python -m pytest tests/dev/kvm_gone.py",
+    "a shell script": "bash tools/go.sh",
+    "code in the step": "python -c 'import tests.dev.helper'",
+    "a variable": "python -m pytest $TESTS",
+    "the product": "python -m asmh.verify.run",
+    "two commands": "python tools/bench_x.py && python -m pytest",
+}
+
+
+@pytest.mark.parametrize("how", [*STEPS, "an action of others", "a variable of the workflow", "options in pyproject"])
+def test_a_test_module_is_inert_only_when_every_step_names_its_files(repo, how):
+    root, _ = repo
+    extra = {"an action of others": "      - uses: other/run-tests@v1\n", "options in pyproject": "",
+             "a variable of the workflow": "env:\n  PYTEST_ADDOPTS: tests/dev\n"}.get(how) if how not in STEPS else f"      - run: {STEPS[how]}\n"
+    if how == "options in pyproject":
+        _change(root, "pyproject.toml", '[tool.pytest.ini_options]\naddopts = "-p some.plugin"\n')
+    base = _change(root, "tools/deep_tool.py") if not extra else _change(root, WFP, WF + extra)
+    why = RE.kvm_candidate_equivalent(base, _change(root, "tests/dev/test_unrelated.py"), root, WFP)
+    assert why and "test_unrelated.py" in why and "cannot be established" in why, why
+
+
+def test_what_the_candidate_loads_counts_too(repo):
+    """The harness is closed at the receipt's commit; the exception needs both sides (here asked directly, the change itself is relevant)."""
+    root, base = repo
+    cand = _change(root, "tests/dev/helper.py", "import subprocess\n")
+    assert RE.kvm_open(root, base, WFP) is None and "subprocess" in RE.kvm_open(root, cand, WFP)
+
+
+def test_no_kvm_workflow_of_this_repository_is_shown_to_be_closed():
+    """The honest state today: every one of them starts processes or loads by computed names, so a changed test module repeats the run.
+    A workflow that becomes closed may leave this list; it must then be looked at once."""
+    root = Path(__file__).resolve().parents[2]
+    for wf in RE.KVM_WORKFLOWS:
+        assert RE.kvm_open(root, "HEAD", RE.kvm_workflow_path(wf)), wf
+
+
+def test_a_program_among_the_papers_is_no_paper(repo):
+    root, _ = repo
+    base = _change(root, "tests/dev/helper.py", "import subprocess\n")
+    assert "candidates/x/probe.py" in RE.kvm_candidate_equivalent(base, _change(root, "candidates/x/probe.py"), root, WFP)
 
 
 def test_the_name_counts_at_either_commit(repo):
