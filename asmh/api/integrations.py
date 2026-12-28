@@ -591,7 +591,8 @@ class RepositoryHostAdapter:
 _HIDDEN = re.compile(r"<!--.*?(?:-->|\Z)", re.S)
 _UNSEEN = re.compile("[\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff\U000e0000-\U000e007f]")
 EVENTS: Mapping[str, str] = {
-    "REQUEST_RECORDED": "Recorded as request `{request}`. A person of the project decides whether it is accepted.",
+    "REQUEST_RECORDED": "Recorded as request `{request}`. A person of the project decides whether it is accepted. "
+                        "Parts of the text that this page does not show and that were left out: {hidden}.",
     "REQUEST_ACCEPTED": "Request `{request}` was accepted. Work on it has started.",
     "PULL_REQUEST_OPENED": "Task `{task}`: pull request {url}",
     "MERGED": "Task `{task}`: pull request {url} was merged as `{commit}`."}
@@ -732,7 +733,7 @@ class IssueTrackerAdapter:
             base = {"issue": d["source"]["number"], "request": p.entity_id}
             if d["status"] == "SUPERSEDED":
                 continue
-            out.append({**base, "event": "REQUEST_RECORDED"})
+            out.append({**base, "event": "REQUEST_RECORDED", "hidden": d["source"]["hidden_parts_removed"]})
             if d["status"] != "ACCEPTED":
                 continue
             out.append({**base, "event": "REQUEST_ACCEPTED"})
