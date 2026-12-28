@@ -720,12 +720,15 @@ def test_a_whole_trial_with_rules_targets_and_constraints_ends_done(tmp_path, se
     assert {got[i][-1] for i in ("ARC-1", "QLT-1", "TRACE_VALIDATION", "REQ-2")} == {"PASS"}, got
 
 
-@pytest.mark.parametrize("what, item", [("constraint", "CONSTRAINTS"), ("target", "QLT-1")])
+@pytest.mark.parametrize("what, item", [("constraint", "CONSTRAINTS"), ("target", "QLT-1"), ("rule", "ARC-1")])
 def test_a_whole_trial_whose_product_fails_a_signed_evaluation_never_merges(tmp_path, services, base_registry, monkeypatch, what, item):
-    """The product passes every protected test. What it breaks is an accepted constraint (it imports json), or a target no version of it can meet:
-    the service signs FAIL, and nothing of it is merged."""
+    """The product passes every protected test. What it breaks is an accepted constraint (it imports json), a target no version of it can meet, or
+    an accepted architecture rule (CR-0078): the service signs FAIL, and nothing of it is merged."""
     from tests.dev.test_p2_lane_b_composed import NO_PICKLE
-    if what == "constraint":
+    if what == "rule":                                               # server imports calc
+        _decides_on_layers(monkeypatch, [{"kind": "LAYERING", "ref": "json:" + json.dumps({"layers": [
+            {"name": "core", "modules": ["calc"]}, {"name": "service", "modules": ["server"]}]})}])
+    elif what == "constraint":
         _with(monkeypatch, {**NO_PICKLE, "statement": "Product code never imports json.", "checker": {"name": "import_check", "params": {"module": "json"}}})
     else:
         _with(monkeypatch, target=("maintainability", "source size <= 0.000001 MB"))

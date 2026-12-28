@@ -257,7 +257,8 @@ def incomplete(tasks):
     ("numeric-median", loose, None, {"reference"}, "expected median"),
 ])
 def test_a_wrong_design_or_plan_fails(case_id, design, plan, metrics, why, tmp_path, base_registry):
-    obs = run_case(CASES[case_id], Scripted(case_id, design, plan), tmp_path, base_registry, attempts=1)
+    # twice: a design without a route to the check is sent back once, and taken when it comes again as it is (CR-0090)
+    obs = run_case(CASES[case_id], Scripted(case_id, design, plan), tmp_path, base_registry, attempts=2)
     got = failed(case_id, obs)
     assert set(got) == metrics, got
     assert why in json.dumps(got), got

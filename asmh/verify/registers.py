@@ -183,6 +183,8 @@ COMPARATORS = {
 
 # Functions the scan finds that return a positive literal but decide nothing on their own (reason given).
 NOT_DECISIONS = {
+    "verify.allowed_skips:mandatory_requirements": "selects the APPROVED mandatory requirements a skip is compared with (verify.allowed_skips:refusal); it "
+                                            "decides nothing",
     "verify.approved_records:shown_records": "picks from the plane's log what it shows to the verification controller; the controller verifies the "
                                              "signatures itself and decides (verify.controller_approved)",
     "verify.reference_run:reference_runs": "whether a test sees a bound; one input of verify.test_analysis:vacuity_verdict, which decides. A "

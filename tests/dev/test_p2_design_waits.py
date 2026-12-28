@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from asmh.core.api import PolicyDenied, ReadView, new_id, thaw
+from asmh.core.api import PolicyDenied, ReadView, ValidationError, new_id, thaw
 from asmh.sched import design_stage as DS
 from asmh.sched import phase2_adaptation as AD
 from asmh.sched.phase2_product import ProductDefects
@@ -126,7 +126,13 @@ def unroutable():
     """The redesign answers by a protocol message without a transport any verifier speaks."""
     p = world()
     sig = {"message": "Add", "fields": ["amount"], "encoding": "ASN1", "event_schemas": {"added": PAYLOAD}}
-    redone(p, dict(iface("IF-ADD", "PROTOCOL_MESSAGE", sig, [p.c[1]]), produces=["added"]))
+    gap(p, p.c[1])
+    (t,) = gap_tasks(p)
+    comp = only(p, dict(iface("IF-ADD", "PROTOCOL_MESSAGE", sig, [p.c[1]]), produces=["added"]))
+    with pytest.raises(ValidationError, match="Try once"):                    # CR-0090: the author gets one attempt first
+        commit(p, comp, t.entity_id)
+    commit(p, comp, t.entity_id)
+    end_design_tasks(p)
     return p
 
 

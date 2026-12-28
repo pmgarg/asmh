@@ -36,11 +36,13 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import re
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import Callable, Iterable, Mapping
 
 from asmh.core.api import AsmhError, Conflict, PolicyDenied, ReadView, ValidationError, bytes_digest, canonical_json, new_id, thaw
-from asmh.verify.explorer_job import BOUNDARY, CONFIRMABLE, Recorder, _ack_id, _code, _Index, ask_complete_views, confirm, plain_name, still_there
+from asmh.verify.explorer_job import BOUNDARY, CONFIRMABLE, Recorder, _ack_id, _code, _Index, ask_complete_views, confirm, gives_input, plain_name, still_there
 from asmh.verify.journeys import effect_of, synth, synth_alt
 from asmh.verify.jcs_values import decode, encode
 from asmh.verify.native_explorer import CLASSES as NATIVE_CLASSES, REPEATS, confirm_native
@@ -53,6 +55,140 @@ GENESIS = "sha256:" + "0" * 64
 FORMS = ("REPLAY", "NATIVE_REPLAY", "SESSION_CHECK")
 OUTCOMES = ("RECURRED", "NOT_RECURRED", "NOT_CHECKED")
 REVIEW_ROLES = frozenset({"qa", "reviewer", "owner"})
+# CR-0077 (P2B-04): the findings of the exploration a person can call no defect. After the first kind the product cannot be used, or data was lost or
+# changed: only the owner decides on them. A failed journey, check, start or comparison is none of these: its rule is what a person changes.
+OWNERS_FINDINGS = frozenset({"CRASH", "HANG", "EXITED", "SERVER_ERROR", "NOT_PERSISTED", "STATE_LOST_ON_RESTART", "UNEXPECTED_STATE"})
+DECIDABLE_FINDINGS = OWNERS_FINDINGS | {"VIEW_MISMATCH", "CONTROL_NO_EFFECT", "OBSERVATION_FAILED", "INTERFACE_MISMATCH", "NONDETERMINISTIC"}
+NOT_A_DEFECT = "NOT_A_DEFECT"
+
+
+MAX_OBSERVATIONS = 60                  # of one finding that a person can decide about; with more the product is repaired instead
+# what the harness itself measures of one step; a product's own field of such a name is an answer like any other
+_MEASURED = frozenset({"t_ms", "latency_ms", "cost_ms", "call_ms", "process_ms", "mem_mb", "digest", "screenshot"})
+# what differs between two runs of the same product in its ANSWERS: ids it draws, the time of the run, the address it has in the run, memory
+# addresses and the directories of the run. An input is compared as it was sent.
+_UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+_RUN = re.compile(r"(?<=://localhost:)\d+|(?<=://127\.0\.0\.1:)\d+|(?<=://0\.0\.0\.0:)\d+|\b0x[0-9a-f]{6,}\b|/tmp/[\w./-]+", re.I)
+_TIME = re.compile(r"\b(\d{4}-\d\d-\d\d)(?:[T ](\d\d:\d\d(?::\d\d)?)(?:[.,]\d+)?(Z|[+-]\d\d:?\d\d)?)?\b|(?<![\w.])\d{10}(?:\d{3}){0,2}(?:\.\d+)?(?![\w.])")
+_CLOCK_S = 60                          # what the product's clock may be off from the harness's
+
+
+_ID_KEY = re.compile(r"(?:^|_)ids?$|[a-z]Ids?$")
+
+
+def _made_ids(v, key: str = "") -> set[str]:
+    """The record ids the product gave in ``v``: what stands under an id, and the rows and records a page or the database shows."""
+    if isinstance(v, Mapping):
+        return {i for k, x in v.items() for i in _made_ids(x, str(k))} | ({str(k) for k in v if _server_made(k)} if key == "records" else set())
+    if isinstance(v, (list, tuple)):
+        return {i for x in v for i in _made_ids(x, "id" if key == "rows" else key)}
+    return {str(v)} if _ID_KEY.search(key) and isinstance(v, (str, int)) and not isinstance(v, bool) and _server_made(v) else set()
+
+
+def _in_run(text: str, at) -> bool:
+    """Whether a time or date (or seconds, ms, us since 1970) lies in the time from the start of the exploration to this observation."""
+    if not isinstance(at, (list, tuple)) or len(at) != 2:
+        return False                                            # nobody noted when it was: the time stays an answer
+    lo, hi = at[0] - _CLOCK_S, at[1] + _CLOCK_S
+    m = _TIME.fullmatch(text)
+    if m[1] is None:
+        n = float(text)
+        return lo <= n / 1000 ** ((len(text.split(".")[0]) - 10) // 3) <= hi
+    try:
+        if m[2] is None:
+            return any(datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%d") == m[1] for t in (lo, hi))
+        t = datetime.fromisoformat(f"{m[1]}T{m[2]}{(m[3] or 'Z').replace('Z', '+00:00')}").timestamp()
+    except ValueError:
+        return False                                            # 2026-02-30 is no time of any run
+    return lo - 1 <= t <= hi
+
+
+class _Told:
+    """The values of one observation without what the next run of the same product has different. A record id is named by its first place, so that
+    another record is another answer, and which one was meant is told by its content."""
+
+    def __init__(self, ids: set[str]):
+        self.ids, self.names = ids, {}
+
+    def name(self, i: str) -> str:
+        return self.names.setdefault(i.lower(), f"<id {len(self.names) + 1}>")
+
+    def sent(self, v, key: str = ""):
+        """An input: as it was sent, but for the ids that the product had given before."""
+        if isinstance(v, Mapping):
+            return {str(k): self.sent(x, str(k)) for k, x in sorted(v.items(), key=lambda kv: str(kv[0]))}
+        if isinstance(v, (list, tuple)):
+            return [self.sent(x, key) for x in v]
+        return self.name(str(v)) if _ID_KEY.search(key) and not isinstance(v, bool) and str(v) in self.ids else v
+
+    def answered(self, v, at, key: str = ""):
+        if isinstance(v, Mapping):
+            if key == "records":                                # {id: record}, in the order of what the records hold
+                alone = lambda x: canonical_json(_Told(self.ids).answered(x, at))                                 # noqa: E731
+                return [[self.answered(k, at, "id"), self.answered(x, at)] for k, x in sorted(v.items(), key=lambda kv: (alone(kv[1]), str(kv[0])))]
+            return {str(k): self.answered(x, at, str(k)) for k, x in sorted(v.items(), key=lambda kv: str(kv[0]))}
+        if isinstance(v, (list, tuple)):
+            return [self.answered(x, at, "id" if key == "rows" else key) for x in v]
+        if v is None or isinstance(v, bool):
+            return v
+        if _ID_KEY.search(key) and str(v) in self.ids:
+            return self.name(str(v))
+        if not isinstance(v, str):
+            return "<time>" if _TIME.fullmatch(str(v)) and _in_run(str(v), at) else v
+        for i in sorted(self.ids, key=len, reverse=True):
+            v = v.replace(f"'{i}'", f"'{self.name(i)}'") if len(i) < 6 and f"'{i}'" in v else v.replace(i, self.name(i)) if len(i) >= 6 and i in v else v
+        v = re.sub(_UUID, lambda m: self.name(m[0]), v, flags=re.I)
+        return _RUN.sub("<run>", _TIME.sub(lambda m: "<time>" if _in_run(m[0], at) else m[0], v))
+
+
+def observations(reproduction) -> list[list[dict]]:
+    """Every observation of one finding on record: those the exploration made at the same place, or, without them, the recorded steps."""
+    if not isinstance(reproduction, (list, tuple)):
+        return []
+    also = [o for s in reproduction if isinstance(s, Mapping) for o in s.get("also") or ()]
+    return also or [[s if isinstance(s, Mapping) else {} for s in reproduction]]
+
+
+def with_observations(finding: dict, others: Iterable[list[dict]]) -> None:
+    """Write into the finding's last recorded step what the check said and every way the exploration saw this go wrong at the same place, each
+    once: the ticket keeps them, and a person who decides is shown them. One more than can be decided is kept, so that a decision never covers the rest."""
+    steps = list(finding["reproduction"])
+    last = {**steps[-1], **({"said": finding["detail"]} if finding.get("detail") else {})}
+    also: dict[str, list[dict]] = {}
+    every = [list(o) for o in others if o]
+    own = {e.get("i") for e in finding.get("evidence") or () if isinstance(e, Mapping)}
+    if every and not any(own and own <= {s.get("i") for s in o} for o in every):
+        every.insert(0, [*steps[:-1], last])                    # what the finding itself rests on is always among them
+    for o in every:
+        if finding.get("detail") and own <= {s.get("i") for s in o}:
+            o = [*o[:-1], {**o[-1], "said": finding["detail"]}]
+        also.setdefault(seen(finding["class"], finding.get("where"), o), o)
+    finding["reproduction"] = [*steps[:-1], {**last, **({"also": list(also.values())[:MAX_OBSERVATIONS + 1]} if also else {})}]
+
+
+def seen(cls, where, steps) -> str:
+    """CR-0077: one observation of the exploration, for "the same finding in a later candidate": its class and place, every step the finding rests on
+    and the last input before it (of a recorded way without that mark: everything from its last input on), each with its input as it was sent, the
+    product's whole answer, and what the check said. Left out: the rest of the way there; of an input, only the ids the product gave earlier; of an
+    answer, what differs between two runs of the same product. When the finding is that the answer changes or never comes, the answer is no part."""
+    steps, marked = list(steps), bool(steps) and all("given" in s for s in steps)
+    given = {str(i) for s in steps for i in s.get("given") or ()} | {
+        i for n, s in enumerate(steps) if n + 1 < len(steps) for i in _made_ids(s.get("observation"))}
+    if not marked:
+        steps = steps[max((n for n, s in enumerate(steps) if gives_input(s.get("action") or {})), default=len(steps) - 1):]
+    told = _Told(given)
+    did, got = [], []
+    for s in steps:
+        did.append(told.sent(s.get("action") or {k: s[k] for k in s if k not in ("observation", "said", "i", "given", "at", "also")}))
+        o = s.get("observation")
+        told.ids = told.ids | _made_ids(o)
+        o = {k: x for k, x in o.items() if k not in _MEASURED and not (k == "stdout_digest" and "stdout" in o)} if isinstance(o, Mapping) else o
+        got.append(told.answered(o, s.get("at")))
+    answer = {} if cls in ("NONDETERMINISTIC", "HANG") else {"got": got, "said": told.answered((steps[-1] if steps else {}).get("said"),
+                                                                                                    (steps[-1] if steps else {}).get("at"))}
+    return _digest({"class": cls, "where": plain_name(where or ""), "did": did, **answer})
+
+
 ROUTE_OWNERS = {
     "IMPLEMENTATION_REPAIR": ("builder", "repair the implementation; the scenario is the failing check"),
     "ARCHITECTURE_REDESIGN": ("architect", "revise the design (interfaces, state or dependency) before any repair"),
@@ -366,8 +502,13 @@ class RegressionSuite:
         return str(principal["id"])
 
     def review(self, scenario_id: str, principal: Mapping, *, decision: str, reason: str, criterion: str | None = None,
-               obligation_id: str | None = None, requirement: Mapping | None = None) -> dict:
-        """ACCEPT binds the scenario to the criterion it protects; REJECT with ``spec_gap=True`` style reason records triage."""
+               obligation_id: str | None = None, requirement: Mapping | None = None, versions: Mapping | None = None,
+               basis: str | None = None, observed: Mapping | None = None, covers: Iterable[str] = (), signed: str | None = None,
+               proof: Mapping | None = None) -> dict:
+        """ACCEPT binds the scenario to the criterion it protects; REJECT with ``spec_gap=True`` style reason records triage. NOT_A_DEFECT (CR-0077)
+        ends what the exploration found while ``versions``, the design and requirement versions in force, stay the same; ``basis`` is the criterion or
+        interface under which the person says the product is right, ``observed`` the candidates and signed sessions that showed the finding, ``covers`` the
+        observations (:func:`seen`) the person was shown, ``signed`` the digest of the decision they signed: without one it is no decision. ``proof``: that decision and its packet."""
         who = self._human(principal)
         e = self.entries.get(scenario_id)
         if e is None or e.status != "PROPOSED":
@@ -384,8 +525,29 @@ class RegressionSuite:
         elif decision in ("REJECT", "SPEC_GAP"):
             self._change(e, review={"decision": decision, "by": {"kind": "human", "id": who}, "reason": str(reason),
                                     "at": self.clock()}, status="REJECTED")
+        elif decision == NOT_A_DEFECT:
+            cls = str(e.scenario["class"])
+            if cls not in DECIDABLE_FINDINGS:
+                raise ValidationError(f"CR-0077: {cls} is not a finding of the exploration: change the journey, check, requirement or design it follows from")
+            if cls in OWNERS_FINDINGS and "owner" not in set(self.human_roles(who)):
+                raise PolicyDenied(f"CR-0077: only the owner can say that {cls} is no defect")
+            if not re.fullmatch(r"sha256:[0-9a-f]{64}", str(signed or "")):
+                raise PolicyDenied("CR-0077: that a finding is no defect is decided with a signature, in the signed round, not by a statement")
+            covers = sorted(set(covers))
+            if not covers:
+                raise ValidationError("CR-0077: the decision covers no recorded observation")
+            if not versions:
+                raise ValidationError("CR-0077: there is no design in force that the decision could hold for")
+            if not str(basis or "").strip():
+                raise ValidationError("CR-0077: name the criterion or interface under which the product is right")
+            if not (observed or {}).get("sessions"):
+                raise ValidationError("CR-0077: no recorded session shows this finding")
+            self._change(e, review={"decision": decision, "by": {"kind": "human", "id": who}, "reason": str(reason), "at": self.clock(),
+                                    "class": cls, "where": str(e.scenario.get("where") or ""), "versions": copy.deepcopy(dict(versions)),
+                                    "basis": str(basis), "covers": covers, "signed": signed, "observed": copy.deepcopy(dict(observed)),
+                                    **({"proof": copy.deepcopy(dict(proof))} if proof else {})}, status="REJECTED")
         else:
-            raise ValidationError("decision is ACCEPT, REJECT or SPEC_GAP")
+            raise ValidationError("decision is ACCEPT, REJECT, SPEC_GAP or NOT_A_DEFECT")
         return copy.deepcopy(e.review)
 
     def reopen(self, scenario_id: str, why: str) -> None:
@@ -409,6 +571,16 @@ class RegressionSuite:
         self._change(e, status="WITHDRAWN", withdrawal={"by": {"kind": "human", "id": who}, "reason": reason, "at": self.clock(),
                                                         "test": e.handle, "digest": e.scenario["digest"]})
         return copy.deepcopy(e.withdrawal)
+
+    def no_defects(self, versions: Mapping | None) -> dict[str, list[str]]:
+        """CR-0077: {what was observed (:func:`seen`): the scenarios whose decision covers it} of the findings a person called no defect for exactly
+        these versions. All of them: one whose key has ended counts for nothing where it is checked again, a later one does (V-WDD-01)."""
+        out: dict[str, list[str]] = {}
+        for sid, e in sorted(self.entries.items()):
+            if versions and (e.review or {}).get("decision") == NOT_A_DEFECT and e.review["versions"] == dict(versions):
+                for o in e.review.get("covers") or ():
+                    out.setdefault(o, []).append(sid)
+        return out
 
     def triage(self, scenario_id: str) -> dict | None:
         """K5 defect-ticket ``triage`` for a SPEC_GAP review (P09 §2.3), else None."""

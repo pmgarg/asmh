@@ -1,0 +1,338 @@
+{
+ "about": "CR-0080 clause 2 (DEC28-22): where is this test declared? What is no certain declaration allows no skip.",
+ "declared": {
+  "GoogleTest": {
+   "test": "gpu::render",
+   "files": {
+    "tests/gpu.cpp": "#include <gtest/gtest.h>\n// TEST(gpu, render) is slow\nTEST(gpu, render) { GTEST_SKIP(); }\n"
+   },
+   "line": 3,
+   "text": "TEST(gpu, render)",
+   "source": "TEST(gpu, render) { GTEST_SKIP(); }"
+  },
+  "in a namespace, after other tests": {
+   "test": "gpu::render",
+   "files": {
+    "tests/gpu.cpp": "namespace a::b {\nnamespace {\nTEST(gpu, blur) { if (x) { y(); } }\nTEST_F(gpu, render)\n{\n  GTEST_SKIP() << \"no } card\";\n}\n}\n}\n"
+   },
+   "line": 4,
+   "text": "TEST_F(gpu, render)",
+   "source": "TEST_F(gpu, render)\n{\n  GTEST_SKIP() << \"no } card\";\n}"
+  },
+  "the same name in another suite": {
+   "test": "gpu::render",
+   "files": {
+    "tests/gpu.cpp": "TEST(cpu, render) {}\nTEST(gpu, render) { GTEST_SKIP(); }\n"
+   },
+   "line": 2,
+   "text": "TEST(gpu, render)",
+   "source": "TEST(gpu, render) { GTEST_SKIP(); }"
+  },
+  "with parameters": {
+   "test": "All/Sizes::renders/3",
+   "files": {
+    "tests/gpu.cpp": "TEST_P(Sizes, renders) {}\nINSTANTIATE_TEST_SUITE_P(All, Sizes, x);\n"
+   },
+   "line": 1,
+   "text": "TEST_P(Sizes, renders)",
+   "source": "TEST_P(Sizes, renders) {}"
+  },
+  "with types": {
+   "test": "Typed/0::draws",
+   "files": {
+    "tests/gpu.cpp": "TYPED_TEST_SUITE(Typed, T);\nTYPED_TEST(Typed, draws) {}\n"
+   },
+   "line": 2,
+   "text": "TYPED_TEST(Typed, draws)",
+   "source": "TYPED_TEST(Typed, draws) {}"
+  },
+  "over two lines": {
+   "test": "gpu::render",
+   "files": {
+    "tests/gpu.cpp": "TEST(gpu,\n     render) {}\n"
+   },
+   "line": 1,
+   "text": "TEST(gpu, render)",
+   "source": "TEST(gpu,\n     render) {}"
+  },
+  "Catch2 with tags": {
+   "test": "t.global::draws a page",
+   "files": {
+    "tests/gpu.cpp": "TEST_CASE(\"draws a page\", \"[gpu]\") { SKIP(); }\n"
+   },
+   "line": 1,
+   "text": "TEST_CASE(\"draws a page\", \"[gpu]\")",
+   "source": "TEST_CASE(\"draws a page\", \"[gpu]\") { SKIP(); }"
+  },
+  "Catch2 with a fixture": {
+   "test": "t.Gpu::draws",
+   "files": {
+    "tests/gpu.cpp": "TEST_CASE_METHOD(Gpu, \"draws\") {}\n"
+   },
+   "line": 1,
+   "text": "TEST_CASE_METHOD(Gpu, \"draws\")",
+   "source": "TEST_CASE_METHOD(Gpu, \"draws\") {}"
+  },
+  "Boost in its suite": {
+   "test": "gpu::render",
+   "files": {
+    "tests/gpu.cpp": "BOOST_AUTO_TEST_SUITE(cpu)\nBOOST_AUTO_TEST_CASE(render) {}\nBOOST_AUTO_TEST_SUITE_END()\nBOOST_AUTO_TEST_SUITE(gpu)\nBOOST_AUTO_TEST_CASE(render) {}\nBOOST_AUTO_TEST_SUITE_END()\n"
+   },
+   "line": 5,
+   "text": "BOOST_AUTO_TEST_CASE(render)",
+   "source": "BOOST_AUTO_TEST_CASE(render) {}"
+  },
+  "numbers, characters and a condition elsewhere": {
+   "test": "gpu::render",
+   "files": {
+    "tests/gpu.cpp": "#if defined(X) && Y > 1\nint n = 1'000'000; char c = '{';\n#else\nint n;\n#endif\n#ifndef Z\n#define Z\n#endif\nTEST(gpu, render) { GTEST_SKIP(); }\n"
+   },
+   "line": 9,
+   "text": "TEST(gpu, render)",
+   "source": "TEST(gpu, render) { GTEST_SKIP(); }"
+  },
+  "a definition of another name over several lines": {
+   "test": "gpu::render",
+   "files": {
+    "tests/gpu.cpp": "#define DRAW(a) \\\n    a.draw(); \\\n    a.flush()\nTEST(gpu, render) { GTEST_SKIP(); }\n"
+   },
+   "line": 4,
+   "text": "TEST(gpu, render)",
+   "source": "TEST(gpu, render) { GTEST_SKIP(); }"
+  }
+ },
+ "not_declared": {
+  "only in a line comment": {
+   "files": {
+    "tests/gpu.cpp": "// TEST(gpu, render) { }\nTEST(gpu, blur) {}\n"
+   },
+   "says": "no file declares the test"
+  },
+  "only in a block comment": {
+   "files": {
+    "tests/gpu.cpp": "/* it was\nTEST(gpu, render) { }\n*/\nTEST(gpu, blur) {}\n"
+   },
+   "says": "no file declares the test"
+  },
+  "in a comment that goes on after a backslash": {
+   "files": {
+    "tests/gpu.cpp": "// old \\\nTEST(gpu, render) { }\n"
+   },
+   "says": "no file declares the test"
+  },
+  "only in a string": {
+   "files": {
+    "tests/gpu.cpp": "const char* s = \"TEST(gpu, render) { }\";\n"
+   },
+   "says": "no file declares the test"
+  },
+  "only in a raw string": {
+   "files": {
+    "tests/gpu.cpp": "const char* s = R\"x(\nTEST(gpu, render) { }\n)x\";\n"
+   },
+   "says": "no file declares the test"
+  },
+  "only in another suite": {
+   "files": {
+    "tests/gpu.cpp": "TEST(cpu, render) { }\n"
+   },
+   "says": "no file declares the test"
+  },
+  "another test calls it": {
+   "files": {
+    "tests/gpu.cpp": "TEST(gpu, blur) { render(gpu); }\n"
+   },
+   "says": "no file declares the test"
+  },
+  "a longer name": {
+   "files": {
+    "tests/gpu.cpp": "TEST(gpu, render_all) { }\nTEST(gpu, prerender) {}\n"
+   },
+   "says": "no file declares the test"
+  },
+  "a prototype": {
+   "files": {
+    "tests/gpu.cpp": "TEST(gpu, render);\n"
+   },
+   "says": "no file declares the test"
+  },
+  "a function": {
+   "files": {
+    "tests/gpu.cpp": "void render(gpu) { }\n"
+   },
+   "says": "no file declares the test"
+  },
+  "only in a macro": {
+   "files": {
+    "tests/gpu.cpp": "#define ALL TEST(gpu, render) { }\nALL\n"
+   },
+   "says": "no file declares the test"
+  },
+  "a macro of the project makes it": {
+   "files": {
+    "tests/gpu.cpp": "GPU_TEST(render) { }\n"
+   },
+   "says": "no file declares the test"
+  },
+  "only in a text file": {
+   "files": {
+    "tests/gpu.cpp": "int x;\n",
+    "README.md": "TEST(gpu, render) { GTEST_SKIP(); }"
+   },
+   "says": "no file declares the test"
+  },
+  "switched off": {
+   "files": {
+    "tests/gpu.cpp": "#if 0\nTEST(gpu, render) { GTEST_SKIP(); }\n#endif\n"
+   },
+   "says": "is not certain"
+  },
+  "under a condition": {
+   "files": {
+    "tests/gpu.cpp": "#ifdef GPU\nTEST(gpu, render) { GTEST_SKIP(); }\n#else\n#endif\n"
+   },
+   "says": "is not certain"
+  },
+  "declared twice in one file": {
+   "files": {
+    "tests/gpu.cpp": "#ifdef GPU\nTEST(gpu, render) { }\n#else\nTEST(gpu, render) { GTEST_SKIP(); }\n#endif\n"
+   },
+   "says": "more than one place may declare the test"
+  },
+  "declared in two files": {
+   "files": {
+    "tests/gpu.cpp": "TEST(gpu, render) { GTEST_SKIP(); }\n",
+    "tests/b.cpp": "TEST(gpu, render) { GTEST_SKIP(); }\n"
+   },
+   "says": "more than one place may declare the test"
+  },
+  "another macro takes the name": {
+   "files": {
+    "tests/gpu.cpp": "TEST(gpu, render) { GTEST_SKIP(); }\nGPU_TEST(render) { }\n"
+   },
+   "says": "more than one place may declare the test"
+  },
+  "another file that cannot be read to its end declares it too": {
+   "files": {
+    "tests/gpu.cpp": "TEST(gpu, render) { GTEST_SKIP(); }\n",
+    "tests/b.cpp": "TEST(gpu, render) { \n"
+   },
+   "says": "more than one place may declare the test"
+  },
+  "inside a class": {
+   "files": {
+    "tests/gpu.cpp": "struct S {\nTEST(gpu, render) { GTEST_SKIP(); }\n};\n"
+   },
+   "says": "is not certain"
+  },
+  "the file defines the macro itself": {
+   "files": {
+    "tests/gpu.cpp": "#define TEST(a, b) void a##b()\nTEST(gpu, render) { GTEST_SKIP(); }\n"
+   },
+   "says": "is not certain"
+  },
+  "the braces do not end": {
+   "files": {
+    "tests/gpu.cpp": "TEST(gpu, render) { GTEST_SKIP(); }\nvoid f() {\n"
+   },
+   "says": "is not certain"
+  },
+  "a title in another fixture": {
+   "test": "Gpu::draws a page",
+   "files": {
+    "tests/gpu.cpp": "TEST_CASE_METHOD(Cpu, \"draws a page\") { }\n"
+   },
+   "says": "no file declares the test"
+  },
+  "a title that is put together": {
+   "test": "gpu::draws a page",
+   "files": {
+    "tests/gpu.cpp": "TEST_CASE(\"draws \" \"a page\") { }\n"
+   },
+   "says": "no file declares the test"
+  },
+  "a Boost case in another suite": {
+   "files": {
+    "tests/gpu.cpp": "BOOST_AUTO_TEST_SUITE(cpu)\nBOOST_AUTO_TEST_CASE(render) { }\nBOOST_AUTO_TEST_SUITE_END()\n"
+   },
+   "says": "no file declares the test"
+  },
+  "a Boost case after its suite": {
+   "files": {
+    "tests/gpu.cpp": "BOOST_AUTO_TEST_SUITE(gpu)\nBOOST_AUTO_TEST_SUITE_END()\nBOOST_AUTO_TEST_CASE(render) { }\n"
+   },
+   "says": "no file declares the test"
+  },
+  "CTest names it": {
+   "files": {
+    "tests/gpu.cpp": "int main() { }\n",
+    "CMakeLists.txt": "add_test(NAME gpu::render COMMAND t render)\n"
+   },
+   "says": "no file declares the test"
+  },
+  "declared again with its name over two lines, a blank after the backslash": {
+   "files": {
+    "tests/gpu.cpp": "TEST(gpu, render) { GTEST_SKIP(); }\n",
+    "tests/b.cpp": "TEST(gpu, ren\\ \nder) {}\n"
+   },
+   "says": "more than one place may declare the test"
+  },
+  "declared again with the form over two lines": {
+   "files": {
+    "tests/gpu.cpp": "TEST(gpu, render) { GTEST_SKIP(); }\n",
+    "tests/b.cpp": "TE\\\nST(gpu, render) {}\n"
+   },
+   "says": "more than one place may declare the test"
+  },
+  "the file defines the macro over several lines": {
+   "files": {
+    "tests/gpu.cpp": "#\\\ndef\\\nine TE\\\nST(a, b) void a##b()\nTEST(gpu, render) { GTEST_SKIP(); }\n"
+   },
+   "says": "itself defines a macro"
+  },
+  "the file defines the macro after a byte order mark": {
+   "files": {
+    "tests/gpu.cpp": "\ufeff#define render blur\nTEST(gpu, render) { GTEST_SKIP(); }\n"
+   },
+   "says": "itself defines a macro"
+  },
+  "a comment between the words of the definition": {
+   "files": {
+    "tests/gpu.cpp": "# /* a\n*/ define /* b */ render blur\nTEST(gpu, render) { GTEST_SKIP(); }\n"
+   },
+   "says": "itself defines a macro"
+  },
+  "the file holds a trigraph": {
+   "files": {
+    "tests/gpu.cpp": "??=define render blur\nTEST(gpu, render) { GTEST_SKIP(); }\n"
+   },
+   "says": "not certain"
+  },
+  "another file declares it over a trigraph": {
+   "files": {
+    "tests/gpu.cpp": "TEST(gpu, render) { GTEST_SKIP(); }\n",
+    "tests/b.cpp": "TEST(gpu, ren??/\nder) {}\n"
+   },
+   "says": "more than one place may declare the test"
+  },
+  "another file declares it behind a NUL": {
+   "files": {
+    "tests/gpu.cpp": "TEST(gpu, render) { GTEST_SKIP(); }\n",
+    "tests/b.cpp": "\u0000\nTEST(gpu, render) {}\n"
+   },
+   "says": "more than one place may declare the test"
+  },
+  "a carriage return ends a comment for one compiler only": {
+   "files": {
+    "tests/gpu.cpp": "// a\rTEST(gpu, render) {}\nTEST(gpu, render) { GTEST_SKIP(); }\n"
+   },
+   "says": "not certain"
+  },
+  "a raw text goes on over a joined line": {
+   "files": {
+    "tests/gpu.cpp": "auto s = R\"( )\\\n\" + 1; )\";\nTEST(gpu, render) { GTEST_SKIP(); }\n"
+   },
+   "says": "not certain"
+  }
+ }
+}

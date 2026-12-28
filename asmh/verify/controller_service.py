@@ -786,6 +786,7 @@ class ControllerService:
         self.acceptance = self.state / "acceptance"                  # what the owner gave (asmh/verify/controller_acceptance.py)
         self._lock, self._ledger_lock = threading.Lock(), threading.Lock()
         self._now = now or (lambda: {"controller": entry})
+        import asmh.evals.api                                        # noqa: F401  (what reads their signatures: loaded here, so that _code names it)
         self.commit = str(entry.get("commit") or "")                 # what the setup installed: the only candidate a scope may name
         self.withheld: dict[str, str] = {}                           # project -> REVOKED or SHREDDED, by the ledger
         self.orders, self.contexts = threading.Lock(), threading.Lock()

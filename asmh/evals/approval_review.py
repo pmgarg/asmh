@@ -29,22 +29,26 @@ so this module carries each of those decisions in and out, in the pattern of :mo
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
+from asmh.arch.api import DESIGN_RECORD, design_record_digest
 from asmh.core.api import AsmhError, PolicyDenied, PreconditionFailed, ValidationError, documents, key_counts, record_digest, screen, thaw
 from asmh.evals.open_requests import needless, put_otherwise
 from asmh.evals.review_files import move_aside, placed, refuse_aside, settling, write_json_atomic
-from asmh.evals.reviewers import INDEPENDENT_VERIFIER, OWNER_APPROVER, LoadedCredential, ReviewerTrust
+from asmh.evals.reviewers import INDEPENDENT_VERIFIER, OWNER_APPROVER, SECURITY_APPROVER, LoadedCredential, ReviewerTrust
 from asmh.evals.source_review import RunnerSourceReviewer, SourceReviewPort
+from asmh.policy.api import binds_digest
 from asmh.security.api import VIEW_RECORD
 
 PACKET_FORMAT, DECISION_FORMAT = "asmh-approval-review-packet/1", "asmh-approval-review/1"
 PACKET_FILE, DECISION_FILE, REFUSAL_FILE = "packet.json", "decision.json", "refused.txt"
 VERDICTS = ("APPROVE", "DENY")
 BODY_AT = "body_at"                      # on the runner's computer; the person reads it with asmh.verify.controller_reading
-SIGNERS = {"reviewer": (INDEPENDENT_VERIFIER, OWNER_APPROVER), "owner": (OWNER_APPROVER,)}     # required role -> key roles
+SIGNERS = {"reviewer": (INDEPENDENT_VERIFIER, OWNER_APPROVER), "owner": (OWNER_APPROVER,), "security_approver": (SECURITY_APPROVER,)}
+# required role -> key roles. CR-0079: the security approver's key answers an ASK, never a change of the policy
 SHOWN = ("id", "kind", "project_id", "subject", "scope", "binds", "binds_digest", "required_role", "created_by", "authors",
          "expires_at", "required_acknowledgements")
 ELSEWHERE = {("REVIEW", "judged_review"), ("REVIEW", "requirement_review")}      # carried by their own signed channels
@@ -52,7 +56,8 @@ ELSEWHERE = {("REVIEW", "judged_review"), ("REVIEW", "requirement_review")}     
 SHOWN_ELSEWHERE = {"constraint": "constraint", "constraint_check": "constraint_check_request", "design_mapping": "design_compilation", "artifact": "design_compilation"}
 CONTROLLER = {"id": "asmh-verification-controller", "kind": "service"}
 # question kind -> verdict -> the fields the person states with it
-STATEMENTS = {"REGRESSION_SCENARIO": {"ACCEPT": ("reason", "criterion", "obligation_id"), "REJECT": ("reason",), "SPEC_GAP": ("reason",)},
+STATEMENTS = {"REGRESSION_SCENARIO": {"ACCEPT": ("reason", "criterion", "obligation_id"), "REJECT": ("reason",), "SPEC_GAP": ("reason",),
+                                      "NOT_A_DEFECT": ("reason", "basis")},
               "ENVIRONMENT_REGISTRY": {"STATE": ("environments",)}, "DENIED_ESCALATION": {"REOPEN": ("reason",)}}
 # every kind of a person's work that is no open approval -> how it is answered in the signing round: the item of tools/owner_round.py; or
 # ENDS: only a change of the project itself answers it (the requirement change path), never a decision about a packet;
@@ -78,7 +83,8 @@ EFFECTS = {("ESCALATION", "task"): "APPROVE lets the stopped task go on, as you:
            ("REVIEW", "design_mapping"): "APPROVE confirms that the interfaces of this design realise the criteria they name; DENY opens a "
            "design task that gets your reason, and what was built is revised with the design",
            ("REGRESSION_SCENARIO", "regression_scenario"): "ACCEPT makes the check that found this defect a protected test of the criterion and "
-           "obligation you name; REJECT asks for no test (say why); SPEC_GAP says that no requirement covers it",
+           "obligation you name; REJECT asks for no test (say why); SPEC_GAP says that no requirement covers it; NOT_A_DEFECT says that the product is right (for a "
+           "crash, a server error or lost data only the owner): the finding stays on record and stops no build of this design version",
            ("ENVIRONMENT_REGISTRY", "environment_registry"): "STATE records the project's environments; with no production environment: "
            '[{"name": "production", "kind": "PRODUCTION", "production": "NONE"}]',
            ("DENIED_ESCALATION", "denied_escalation"): "you denied this escalation, so the run stays held; REOPEN lets it try again from the "
@@ -114,7 +120,10 @@ def confirmation_phrase(body: Mapping[str, Any]) -> str:
 
 
 def signer_roles(packet: Mapping[str, Any]) -> tuple[str, ...]:
-    return SIGNERS.get(str((packet.get("approval") or {}).get("required_role")), ())
+    a = packet.get("approval") or {}
+    if a.get("required_role") == "security_approver" and a.get("kind") != "ASK":
+        return ()
+    return SIGNERS.get(str(a.get("required_role")), ())
 
 
 def verdicts_of(packet: Mapping[str, Any]) -> dict[str, tuple[str, ...]]:
@@ -124,11 +133,13 @@ def verdicts_of(packet: Mapping[str, Any]) -> dict[str, tuple[str, ...]]:
 
 def nobody_signs(packet: Mapping[str, Any]) -> str:
     """Who is needed when no key role may sign this approval ('' = somebody can). Said at once: waiting for a file would never end."""
-    if signer_roles(packet):
+    held = packet.get("registered_roles")                       # the key roles somebody holds in the run's reviewer register
+    if any(held is None or r in held for r in signer_roles(packet)):
         return ""
     a = packet.get("approval") or {}
     return (f"nobody can sign {a.get('kind')} {packet.get('approval_id')} here: it asks for the role {a.get('required_role')}, and no key of the "
-            f"reviewer register acts in it. Needed: a person with that role, or the owner's decision which key acts for it (P2C-05)")
+            f"reviewer register acts in it. Needed: a person with that role and an ACTIVE key {list(signer_roles(packet)) or 'for it'} that has not expired in the "
+            "register" + (", whose entry and the owner's name two different persons" if a.get("required_role") == "security_approver" else "") + " (CR-0079)")
 
 
 def _problem(packet: Mapping[str, Any], body: Mapping[str, Any]) -> str | None:
@@ -140,6 +151,12 @@ def _problem(packet: Mapping[str, Any], body: Mapping[str, Any]) -> str | None:
         return f"{body['verdict']} states exactly {list(need)}"
     if "criterion" in need and {k: said[k] for k in ("criterion", "obligation_id")} not in list((packet.get("content") or {}).get("bindings") or ()):
         return "the criterion and obligation are none of the packet's bindings"
+    if "basis" in need:
+        n = (packet.get("content") or {}).get("no_defect") or {}
+        if not n.get("possible"):
+            return f"this cannot be called no defect: {n.get('why_not')}"
+        if said["basis"] not in [b["ref"] for b in n["bases"]]:
+            return "the basis is no criterion or interface the packet names"
     if body["verdict"] == "APPROVE":
         if not packet.get("content"):
             return "the packet shows no content of what is under review: it can only be denied"
@@ -201,7 +218,49 @@ def verify_decision(decision: Any, packet: Mapping[str, Any], trust: ReviewerTru
         raise PolicyDenied(f"this approval is signed with a key in one of {list(signer_roles(packet))}")
     trust.verify(str(r.get("identity")), str(r["role"]), str(r.get("key_id")), body, decision.get("signature"),
                  "approval review")
+    if r["role"] == SECURITY_APPROVER and (why := trust.register.security_approver_problem(str(r["identity"]))):
+        raise PolicyDenied(why)
     return body
+
+
+def no_defect_decision(proof: Any, trust: ReviewerTrust, *, project_id: str, scenario: str) -> tuple[dict, str]:
+    """(what the person was shown of the finding: its observations and the versions the decision holds for, the role of the key) of a signed decision
+    that one finding is no defect (CR-0077), checked from its packet and signature alone. Raises when it is none for this project and finding."""
+    if not isinstance(proof, Mapping) or not isinstance(proof.get("packet"), Mapping):
+        raise ValidationError("there is no signed decision with its packet")
+    packet = thaw(dict(proof["packet"]))
+    body = verify_decision(proof.get("decision"), packet, trust)
+    asked = re.sub(r"-again-[0-9]+\Z", "", str(body["approval_id"]))        # asked again after its binding left: the same finding (V-P2-02)
+    if (body["verdict"], packet["approval"].get("kind"), body["project_id"], asked, packet["content"].get("id")) != (
+            "NOT_A_DEFECT", "REGRESSION_SCENARIO", project_id, scenario, scenario):
+        raise PolicyDenied("the signed decision is about something else")
+    return dict(packet["content"]["no_defect"]), str(body["reviewer"]["role"])
+
+
+def design_decision(proof: Any, trust: ReviewerTrust, *, project_id: str) -> dict:
+    """{id, digest, reviewed_at, obligations} of the design that a person approved with their signature (CR-0077), checked from the packet and
+    signature alone: the digest is computed from the design they were shown. Raises when it is no such approval of this project."""
+    if not isinstance(proof, Mapping) or not isinstance(proof.get("packet"), Mapping):
+        raise ValidationError("there is no signed review of the design in force")
+    packet = thaw(dict(proof["packet"]))
+    body = verify_decision(proof.get("decision"), packet, trust)
+    shown = designs_shown(packet)
+    if (body["verdict"], packet["approval"].get("kind"), body["project_id"], len(shown)) != ("APPROVE", "REVIEW", project_id, 1):
+        raise PolicyDenied("the signed review approves no design of this project")
+    (rid, data), = shown.items()
+    digest = design_record_digest(data)
+    if data.get("project_id") != project_id or packet["binds_digest"] != binds_digest({"artifact_digests": [digest]}):
+        raise PolicyDenied("the signed review is of another content than the design in its packet")
+    return {"id": rid, "digest": digest, "reviewed_at": str(body["reviewed_at"]),
+            "obligations": sorted(str(o["id"]) for o in (data.get("content") or {}).get("test_obligations") or ())}
+
+
+def designs_shown(packet: Mapping[str, Any]) -> dict[str, Mapping]:
+    """{id: design record} of the design a REVIEW packet is about."""
+    a = packet.get("approval") or {}
+    rid = str((a.get("subject") or {}).get("id"))
+    data = (packet.get("content") or {}).get(f"{DESIGN_RECORD}/{rid}")
+    return {rid: data} if a.get("kind") == "REVIEW" and isinstance(data, Mapping) else {}
 
 
 def _body_for_the_person(store: Any, handle: str, purpose: str, asked: Iterable[str]) -> dict[str, str]:
@@ -249,7 +308,8 @@ def content_of(store: Any, protected_store_of: Callable[[str], Any] | None, appr
 
 class ApprovalReviewPort(SourceReviewPort):
     """The runner's human ports of a trial: the person's source review, then every approval the operator leaves open.
-    An OWNER_APPROVER key acts as owner and reviewer, an INDEPENDENT_VERIFIER key as reviewer (the trusted register)."""
+    An OWNER_APPROVER key acts as owner and reviewer, an INDEPENDENT_VERIFIER key as reviewer, a SECURITY_APPROVER key as security approver
+    (the trusted register)."""
 
     decides_approvals = True
 
@@ -258,6 +318,12 @@ class ApprovalReviewPort(SourceReviewPort):
         for e in trust.register.entries:
             if e["role"] == OWNER_APPROVER and key_counts(e):
                 self.principals[str(e["identity"])] = {"kind": "human", "roles": ["owner", "reviewer"]}
+        for e in trust.register.entries:                        # CR-0079: a person who may also hold an INDEPENDENT_VERIFIER key, never the owner's
+            if e["role"] == SECURITY_APPROVER and (why := trust.register.security_approver_problem(str(e["identity"]))):
+                log(f"no answer as security approver: {why}")
+            elif e["role"] == SECURITY_APPROVER:
+                have = self.principals.setdefault(str(e["identity"]), {"kind": "human", "roles": []})
+                have["roles"] = sorted({*have["roles"], "security_approver"})
 
     def __call__(self, p: Any, op: Any) -> RunnerSourceReviewer:
         inner = RunnerApprovalReviewer(p, op, self.review_dir / "approvals", self.trust, log=self.log)
@@ -292,7 +358,7 @@ class RunnerApprovalReviewer:
         st = self._statements()
         live |= {q["id"] for pid in {k["project_id"] for k in self._packets.values()} for q in (st.questions(pid) if st is not None else ())}
         return [{"approval": i, "kind": k["approval"].get("kind"), "subject": k["approval"].get("subject"),
-                 "required_role": k["approval"].get("required_role"), "signer_roles": list(signer_roles(k)),
+                 "required_role": k["approval"].get("required_role"), "signer_roles": [] if nobody_signs(k) else list(signer_roles(k)),
                  "packet": str(self.dir / i / PACKET_FILE), "sign": nobody_signs(k) or self._command(self.dir / i)}
                 for i, k in sorted(self._packets.items()) if i in live]
 
@@ -379,7 +445,7 @@ class RunnerApprovalReviewer:
                 self.log(f"the protected tests that wait for a person's review cannot be read now: {why}")
             self._bodies[project_id] = why
 
-    def _take(self, a: Mapping[str, Any], packet: Mapping[str, Any], apply: Callable[[Mapping, Mapping], None]) -> bool:
+    def _take(self, a: Mapping[str, Any], packet: Mapping[str, Any], apply: Callable[[Mapping, Mapping, Mapping], None]) -> bool:
         """Read the signed answer to `packet`, if there is one, and apply it. True: applied now."""
         f = self.dir / a["id"] / DECISION_FILE
         got = placed(f, self.log)
@@ -397,7 +463,7 @@ class RunnerApprovalReviewer:
             of = a.get("subject") or {}
             if f"record:{SHOWN_ELSEWHERE.get(of.get('type'))}/{of.get('id')}" in (packet.get("content") or {}):
                 self.p.cp.approvals.keep_signed(packet, signed)
-            apply(a, body)
+            apply(a, body, {"packet": {k: v for k, v in packet.items() if k != "related"}, "decision": signed})
         except (AsmhError, KeyError, TypeError) as exc:
             with self.p.store.read() as u:
                 now = u.projections.get("approval", a["id"])
@@ -419,22 +485,24 @@ class RunnerApprovalReviewer:
             a = {"id": q["id"], "kind": q["kind"], "project_id": project_id, "subject": {"type": q["kind"].lower(), "id": q["id"]},
                  "required_role": q["role"], "binds_digest": record_digest({"kind": q["kind"], "id": q["id"], "content": content})}
 
-            def apply(_a: Mapping, body: Mapping, q: Mapping = q) -> None:
+            def apply(_a: Mapping, body: Mapping, proof: Mapping, q: Mapping = q) -> None:
                 said = dict(body["statement"])
                 if "reason" in said:                            # the plane's record of the answer names the signed file it came from
                     said["reason"] = f"{said['reason']} (signed decision {record_digest(dict(body))})"
                 if q["kind"] == "REGRESSION_SCENARIO":
                     said["decision"] = body["verdict"]
-                st.answer(project_id, q, said, {"kind": "human", "id": str(body["reviewer"]["identity"])})
+                st.answer(project_id, q, said, {"kind": "human", "id": str(body["reviewer"]["identity"])}, signed=record_digest(dict(body)), proof=proof)
             if self._take(a, self._packet(a, content), apply):
                 out.append(f"{q['kind']} {q['id']} answered: {self.decided[-1]['verdict']} by {self.decided[-1]['reviewer']}")
         return out
 
-    def _apply(self, a: Mapping[str, Any], body: Mapping[str, Any]) -> None:
+    def _apply(self, a: Mapping[str, Any], body: Mapping[str, Any], proof: Mapping[str, Any]) -> None:
         who = {"kind": "human", "id": str(body["reviewer"]["identity"])}
         item = {"decision": record_digest(dict(body)), "item": a["id"], "verdict": body["verdict"], "signer": who["id"],
                 "format": DECISION_FORMAT, "packet": body["packet_digest"]}
         if body["verdict"] == "APPROVE":
+            if (st := self._statements()) is not None and designs_shown(proof["packet"]):
+                st.design_reviewed(str(a["project_id"]), proof)          # before the grant: no design is in force without what the service checks
             self.p.cp.approvals.grant(a["id"], who, str(a["binds_digest"]), decision=item,
                                       acknowledged_assumptions=body["acknowledged_assumptions"])
         else:
@@ -487,7 +555,9 @@ class RunnerApprovalReviewer:
         packet = {"format": PACKET_FORMAT, "effect": effect or _effect(a, content),
                   "project_id": str(a.get("project_id")), "approval_id": a["id"],
                   "binds_digest": str(a.get("binds_digest")), "approval": {k: a.get(k) for k in SHOWN},
-                  "content": content, "related": related}
+                  "content": content, "related": related,
+                  "registered_roles": sorted({e["role"] for e in self.trust.register.entries if key_counts(e) and (
+                      e["role"] != SECURITY_APPROVER or not self.trust.register.security_approver_problem(str(e["identity"])))})}
         packet = json.loads(json.dumps(packet, default=str))
         d.mkdir(mode=0o700, parents=True, exist_ok=True)
         write_json_atomic(d / PACKET_FILE, packet)
@@ -498,5 +568,5 @@ class RunnerApprovalReviewer:
         return packet
 
 
-__all__ = ["ApprovalReviewPort", "BODY_AT", "DECISION_FORMAT", "PACKET_FORMAT", "RunnerApprovalReviewer", "confirmation_phrase",
-           "content_of", "decision_body", "nobody_signs", "packet_digest", "sign_decision", "signer_roles", "verdicts_of", "verify_decision"]
+__all__ = ["ApprovalReviewPort", "BODY_AT", "DECISION_FORMAT", "PACKET_FORMAT", "RunnerApprovalReviewer", "confirmation_phrase", "no_defect_decision",
+           "content_of", "decision_body", "design_decision", "designs_shown", "nobody_signs", "packet_digest", "sign_decision", "signer_roles", "verdicts_of", "verify_decision"]

@@ -124,7 +124,8 @@ def test_every_reason_code_the_merge_decision_can_meet_is_classified():
         "CONSTRAINT_GRAPH_FAIL", "PV_SESSION_FAILED", "EVIDENCE_NOT_PASS",
         "QUALITY_TARGET_MISSED",                                   # S2.2.3 (phase 2): a measured target the candidate misses
         "QUALITY_TREE_NOT_MEASURABLE", "CONSTRAINT_TREE_UNREADABLE",       # phase 2: a tree only the builder can make readable
-        "LICENSED_CODE_COPIED"}                                    # S4.5.4 (phase 4): the candidate holds a copy of licensed code
+        "LICENSED_CODE_COPIED",                                    # S4.5.4 (phase 4): the candidate holds a copy of licensed code
+        "ARCHITECTURE_RULE_BROKEN"}                                # CR-0078: this change breaks an accepted architecture rule
 
 
 def test_a_reason_is_its_text_everywhere_but_keeps_its_code_in_process():

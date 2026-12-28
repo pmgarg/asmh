@@ -40,7 +40,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 import reviewer_cli as CLI  # noqa: E402
 from asmh.core.api import AsmhError, PolicyDenied, ValidationError  # noqa: E402
 from asmh.core.screen import json_shown, marked, on_screen, quoted, safe_screen  # noqa: E402
-from asmh.evals.approval_review import BODY_AT, nobody_signs, verdicts_of  # noqa: E402
+from asmh.evals.approval_review import BODY_AT, nobody_signs, signer_roles, verdicts_of  # noqa: E402
 from asmh.evals.review_files import write_json_atomic  # noqa: E402
 
 BUNDLE, ANSWERS = "asmh-owner-round/1", "asmh-owner-round-answers/1"
@@ -527,12 +527,22 @@ def _statement(packet: dict, ask) -> tuple[str, dict]:
     if "criterion" in can[v]:
         ways, note = content.get("bindings") or [], ""
         if not ways:
-            raise ValidationError("no criterion of the current design can take this scenario: answer REJECT or SPEC_GAP")
+            raise ValidationError("no criterion of the current design can take this scenario: answer REJECT, SPEC_GAP or NOT_A_DEFECT")
         while len(said) == 1:
             a = ask(note + "\nWhich criterion and obligation does it protect?\n" + "".join(
                 f"  {n}. {quoted(b['criterion'])} by {quoted(b['obligation_id'])}\n" for n, b in enumerate(ways, 1)) + "Type its number ")
             if a.isdigit() and 1 <= int(a) <= len(ways):
                 said.update(ways[int(a) - 1])
+            note = "\n>>> Not taken: type one of the numbers.\n"
+    if "basis" in can[v]:
+        n, note = content.get("no_defect") or {}, ""
+        if not n.get("possible"):
+            raise ValidationError(f"this cannot be called no defect: {quoted(n.get('why_not'))}")
+        while len(said) == 1:
+            a = ask(note + "\nUnder which criterion or interface is the product right?\n" + "".join(
+                f"  {i}. {quoted(b['kind'])} {quoted(b['ref'])}\n" for i, b in enumerate(n["bases"], 1)) + "Type its number ")
+            if a.isdigit() and 1 <= int(a) <= len(n["bases"]):
+                said["basis"] = n["bases"][int(a) - 1]["ref"]
             note = "\n>>> Not taken: type one of the numbers.\n"
     return v, said
 
@@ -597,6 +607,10 @@ def _sign_one(item: dict, cred: str, work: Path, ask, confirm, qa: dict | None =
             for v in _security_answers(item["request"]["packet"], ask):
                 argv += ["--security", v]
     else:
+        if kind == "approval-review" and (mine := _read(Path(cred)).get("role")) not in signer_roles(item["packet"]):
+            print(f"This one is signed by a person with a key {' or '.join(signer_roles(item['packet']))}, not {mine} (CR-0079). They sign the "
+                  "same file with their own key; their answers file is delivered the same way", file=sys.stderr)
+            return None
         packet = work / "packet.json"
         packet.write_text(json.dumps(item["packet"]), encoding="utf-8")
         argv = [kind, "--packet", str(packet)]

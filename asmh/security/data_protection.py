@@ -106,13 +106,13 @@ _EVIDENCE_AUDIT += ("research_control", "research_proposal", "research_depth", "
                     "experiment_budget", "experiment_workspace", "spike_replay", "constraint_check")      # constraint_check: S2.1 consistency check results
 # phase 2 composition: design (C10), repository (C08), constraint, trace, package and product-defect records. Unclassified,
 # each write was refused on every protected plane (found by the Fcold-01 scan once runtime phase 2 ran the suite)
-_SPEC += ("design_catalogue", "design_coverage_report", "design_implementation_state", "source_extraction",
+_SPEC += ("design_catalogue", "verifier_gap_attempt", "design_coverage_report", "design_implementation_state", "source_extraction",
           "source_extraction_confirmation", "architecture_basis", "architecture_rule_spec", "feasibility_check",
           "environment_registry", "product_package", "package_change_proposal", "code_symbols", "repository_index",
           "trace_gap", "implementation_provenance", "design_in_force")
 _TEST_DATA += ("regression_scenario",)
 _EVIDENCE_AUDIT += ("constraint_evaluation", "constraint_check_request", "impact_analysis", "trace_validation_report",
-                    "defect_route", "library_compat", "analyzer_qualification", "quality_evaluation", "quality_route", "gate_statement",
+                    "defect_route", "library_compat", "analyzer_qualification", "quality_evaluation", "architecture_evaluation", "quality_route", "gate_statement",
                     "performance_calibration", "performance_measurement", "http_timing_calibration")     # decision 9: the bound and the candidate it was used for
 _SPEC += ("spike_report", "research_report", "research_evidence", "research_source")
 _EVIDENCE_AUDIT += ("signed_approval",)            # what a person signed about a constraint: shown to the verification controller's service

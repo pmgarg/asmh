@@ -1,0 +1,159 @@
+{
+ "about": "CR-0080 clause 4: does a mandatory requirement's text name this test? 1 of 2 comes from the verifier's probes (V-WD, V-YA, V-YB).",
+ "named": [
+  [
+   "gpu::render",
+   "gpu::render shall pass"
+  ],
+  [
+   "gpu::render",
+   "GPU/Render"
+  ],
+  [
+   "gpu::render",
+   "gpurender"
+  ],
+  [
+   "gpu::render",
+   "GpuRender works"
+  ],
+  [
+   "gpu::render",
+   "the render test"
+  ],
+  [
+   "gpurender",
+   "gpu::render shall pass"
+  ],
+  [
+   "suite::gpurender",
+   "suite.gpu_render shall pass"
+  ],
+  [
+   "io::readFile",
+   "io::readfile"
+  ],
+  [
+   "io::readfile",
+   "io::readFile"
+  ],
+  [
+   "io::utf8",
+   "io::utf-8"
+  ],
+  [
+   "io::utf_8_bom",
+   "utf8bom"
+  ],
+  [
+   "gfx::draws[1.5]",
+   "gfx::draws shall pass"
+  ],
+  [
+   "gfx::draws[1.5]",
+   "gfx::draws[1.5] shall pass"
+  ],
+  [
+   "gfx::draws[1.5]",
+   "draws[1.5] shall pass"
+  ],
+  [
+   "Gfx/Draw.draws/3",
+   "Draw.draws shall pass"
+  ],
+  [
+   "Gfx/Draw.draws/3",
+   "Gfx/Draw.draws/3"
+  ],
+  [
+   "gfx::draws (gpu)",
+   "gfx::draws shall pass"
+  ],
+  [
+   "gfx::draws<float>",
+   "gfx::draws shall pass"
+  ],
+  [
+   "gfx::draws[a[0]]",
+   "gfx::draws shall pass"
+  ],
+  [
+   "gfx::draws(std::vector<int>)",
+   "draws of gfx: gfx::draws"
+  ],
+  [
+   "ops::operator[]",
+   "ops::operator[] works"
+  ],
+  [
+   "Typed/0.draws",
+   "Typed.draws shall pass"
+  ],
+  [
+   "My/Typed/0.draws",
+   "Typed.draws shall pass"
+  ],
+  [
+   "Typed/Draw/2.draws",
+   "Draw.draws shall pass"
+  ],
+  [
+   "Suite.DISABLED_draws",
+   "Suite.draws shall pass"
+  ],
+  [
+   "gfx/v1.2.draws",
+   "v1.2.draws shall pass"
+  ],
+  [
+   "gpu::DISABLED_render_gpu",
+   "render_gpu shall pass"
+  ],
+  [
+   "Typed/0::DISABLED_render_gpu",
+   "the case RenderGpu passes"
+  ],
+  [
+   "gpu::DISABLED_render",
+   "the render test passes"
+  ]
+ ],
+ "not_named": [
+  [
+   "gpu::render",
+   "the page renders"
+  ],
+  [
+   "gfx::draws[1.5]",
+   "a user draws a line"
+  ],
+  [
+   "io::read",
+   "the user can read a file"
+  ],
+  [
+   "gfx::draws[a[0]]",
+   "the user draws on a page"
+  ],
+  [
+   "gpurender",
+   "the gpu is used to render"
+  ],
+  [
+   "io::read",
+   "io ready"
+  ],
+  [
+   "Typed/0.draws",
+   "a user draws a line"
+  ],
+  [
+   "Suite.DISABLED_draws",
+   "a user draws a line"
+  ],
+  [
+   "gpu::DISABLED_render",
+   "The library can render a page on a gpu."
+  ]
+ ]
+}

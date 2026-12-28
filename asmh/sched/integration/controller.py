@@ -171,6 +171,8 @@ REASON_KINDS: Mapping[str, str] = {
     "PV_ENVIRONMENT_UNAVAILABLE": WAIT,      # checkpoint 23 Fverify-04: an image of the PV environment cannot be inspected
     "PV_NO_TREE": WAIT,
     "QUALITY_TARGET_MISSED": PLAN,
+    "ARCHITECTURE_RULE_BROKEN": PLAN,        # CR-0078: by this change, not what the target branch already broke
+    "ARCHITECTURE_NOT_CHECKED": WAIT,
     "QUALITY_NOT_MEASURED": WAIT,
     "QUALITY_TREE_NOT_MEASURABLE": PLAN,     # S2.2.3: this tree has no value for the target, whoever counts it again
     "GATE_NOT_SIGNED": WAIT,                 # the verification controller's service signed no evaluation of the merge tree yet
