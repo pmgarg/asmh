@@ -18,10 +18,12 @@ import pytest
 
 from asmh.release.staging_access import StagingDesk
 from asmh.security import zones
+from tests.dev import release_world as W
 from tests.dev.as_root import needs_root
 from tests.dev.test_setup_zones import DRY, SCRIPT, S, document
 
 PRJ = "prj_01J00000000000000000000001"
+REPOSITORY = "https://github.com/owner/shop"
 IDS = {S.CONTROLLER: 63001, "asmh-builder": 63002, "asmh-deployer": 63003}
 
 
@@ -48,7 +50,8 @@ def computer(tmp_path, monkeypatch):
     file = tmp_path / "ETC/zones.json"
     was = S.document(1000, tmp_path / "custody", tmp_path / "data", total_usd=20.0, max_run_usd=5.0, owners=[], reviewers=[], commit="c" * 40)
     file.write_text(json.dumps(was))
-    return SimpleNamespace(make=lambda *projects: S.release_accounts(SimpleNamespace(project=list(projects)), Steps(dry=False)), steps=lambda: Steps(dry=False), ran=ran, at=tmp_path,
+    return SimpleNamespace(make=lambda *projects, **kw: S.release_accounts(SimpleNamespace(**{
+        "project": list(projects), "source": [REPOSITORY] * len(projects), "branch": "main", **kw}), Steps(dry=False)), steps=lambda: Steps(dry=False), ran=ran, at=tmp_path,
                            was=was, doc=lambda: json.loads(file.read_text()))
 
 
@@ -67,6 +70,20 @@ def test_each_account_has_its_own_folder_and_docker_and_the_way_leads_to_the_dep
     unit = (computer.at / f"UNITS/asmh-staging-{PRJ}.service").read_text()
     assert "User=asmh-deployer\n" in unit and f"ReadWritePaths={data / 'asmh-deployer'}\n" in unit and "asmh.release.staging_access" in unit
     assert Path(said["socket"]).parent.name in unit                            # systemd makes the folder of the socket
+    deploys, told = doc["deployer"]["projects"][PRJ], json.loads((computer.at / f"ETC/deploy-{PRJ}.json").read_text())
+    assert deploys == {"socket": told["socket"], "uid": IDS["asmh-deployer"]} and told["plane_uid"] == doc["runner_uid"] and told["register"] == doc["signer"]["register"]
+    assert (told["root"], told["project_id"]) == (said["root"], PRJ) and told["socket"] != said["socket"]        # one target, two ways to it
+    unit = (computer.at / f"UNITS/asmh-deploy-{PRJ}.service").read_text()
+    assert "User=asmh-deployer\n" in unit and "asmh.release.deploy_service" in unit and "IPAddressDeny=any\n" in unit
+    builder = doc["builder"]
+    assert builder["projects"] == {PRJ: {"source": REPOSITORY, "branch": "main"}} and builder["builder_id"] == W.BUILDER_ID
+    unit = (computer.at / "UNITS/asmh-builder.service").read_text()
+    assert "User=asmh-builder\n" in unit and f"--deployment {computer.at}/ETC/zones.json\n" in unit and Path(builder["socket"]).parent.name == "asmh-builder" and "IPAddressDeny=any\n" in unit
+    unit = (computer.at / "UNITS/asmh-builder-database.service").read_text()
+    assert "User=asmh-builder\n" in unit and f"ASMH_VULN_DB={builder['database']}\n" in unit and unit.count("Type=oneshot") == 1 and "Restart=" not in unit
+    order = [computer.ran.index(x) for x in ("systemctl restart asmh-signer.service", "systemctl start asmh-builder-database.service",
+                                             f"systemctl restart asmh-builder.service asmh-staging-{PRJ}.service asmh-deploy-{PRJ}.service")]
+    assert order == sorted(order)                                              # the signer knows the builder before the builder asks it
     kept = {k: v for k, v in doc.items() if k not in S.ACCOUNTS}
     kept["controller"] = {k: v for k, v in kept["controller"].items() if k != "staging"}
     assert kept == computer.was                                                # what phases 1 and 2 installed is as it was
@@ -76,7 +93,9 @@ def test_an_install_and_a_repeated_command_keep_the_accounts_and_every_way(compu
     computer.make(PRJ)
     other = PRJ[:-1] + "2"
     computer.make(other)
-    assert set(computer.doc()["controller"]["staging"]) == {PRJ, other}
+    doc = computer.doc()
+    assert set(doc["controller"]["staging"]) == set(doc["builder"]["projects"]) == set(doc["deployer"]["projects"]) == {PRJ, other}
+    assert computer.ran.count("systemctl restart asmh-signer.service") == 1    # only when it did not know the builder yet
     S.keep_the_owners_words(fresh := document())
     assert fresh["controller"]["staging"] == computer.doc()["controller"]["staging"] and all(fresh[n] == computer.doc()[n] for n in S.ACCOUNTS)
 
@@ -87,10 +106,10 @@ def test_start_and_stop_take_the_accounts_along_only_where_they_are(computer):
     computer.make(PRJ)
     computer.ran.clear()
     S.accounts(computer.steps(), start=True)
-    assert computer.ran[-1] == f"systemctl restart asmh-staging-{PRJ}.service" and "systemctl restart user@63003.service" in computer.ran
+    assert computer.ran[-1] == f"systemctl restart asmh-builder.service asmh-staging-{PRJ}.service asmh-deploy-{PRJ}.service" and "systemctl restart user@63003.service" in computer.ran
     computer.ran.clear()
     S.accounts(computer.steps(), start=False)
-    assert computer.ran == [f"systemctl stop asmh-staging-{PRJ}.service", "systemctl stop user@63002.service", "systemctl stop user@63003.service"]
+    assert computer.ran == [f"systemctl stop asmh-builder.service asmh-staging-{PRJ}.service asmh-deploy-{PRJ}.service", "systemctl stop user@63002.service", "systemctl stop user@63003.service"]
 
 
 def test_the_check_names_what_is_not_as_it_was_made(computer, monkeypatch):
@@ -120,7 +139,8 @@ def test_the_check_names_what_is_not_as_it_was_made(computer, monkeypatch):
     for key, answer, why in ((("id", "asmh-deployer"), (0, "asmh-deployer docker"), "in the groups asmh-deployer docker"),
                              (("runuser", "asmh-deployer"), (1, ""), "asmh-deployer's Docker does not answer"),
                              (("runuser", "asmh-builder"), (0, "[]|/var/lib/docker|true|true|true"), "asmh-builder's Docker"),
-                             (("systemctl", f"asmh-staging-{PRJ}.service"), (3, ""), "does not run")):
+                             *((("systemctl", u), (3, ""), f"{u} does not run") for u in (
+                                 f"asmh-staging-{PRJ}.service", f"asmh-deploy-{PRJ}.service", "asmh-builder.service", "asmh-builder-database.timer"))):
         says[key] = answer
         got = S.account_problems(computer.doc())
         assert got and all(why in g for g in got), got
@@ -139,6 +159,14 @@ def test_a_project_id_that_is_none_is_refused_before_anything_is_done(computer, 
     assert computer.ran == [] and computer.doc() == computer.was
 
 
+@pytest.mark.parametrize("kw", [{"source": []}, {"source": [REPOSITORY, REPOSITORY]}, {"source": ["file:///etc"]}, {"source": [REPOSITORY + "\nx"]}, {"branch": "--all"},
+                                {"branch": "main\n"}])
+def test_a_project_without_a_proper_address_of_its_repository_is_refused(computer, kw):
+    with pytest.raises(S.Refused):
+        computer.make(PRJ, **kw)
+    assert computer.ran == [] and computer.doc() == computer.was
+
+
 def test_a_folder_of_somebody_else_is_not_taken_over(computer):
     (computer.at / "data/asmh-builder").mkdir(parents=True)
     with pytest.raises(S.Refused, match="exists and is not asmh-builder's"):
@@ -146,9 +174,9 @@ def test_a_folder_of_somebody_else_is_not_taken_over(computer):
     assert computer.doc() == computer.was
 
 
-def test_a_dry_run_changes_nothing_and_says_what_is_still_missing():
-    r = subprocess.run([sys.executable, SCRIPT, "release-accounts", "--project", PRJ, "--dry-run"], capture_output=True, text=True, timeout=60)
-    assert r.returncode == 0 and "useradd --system" in r.stdout and "NOT YET" in r.stdout, r.stderr
+def test_a_dry_run_changes_nothing():
+    r = subprocess.run([sys.executable, SCRIPT, "release-accounts", "--project", PRJ, "--source", REPOSITORY, "--dry-run"], capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0 and "useradd --system" in r.stdout and "NOT YET" not in r.stdout, r.stderr
     assert all(line.startswith(("[dry-run]", "    ")) for line in r.stdout.splitlines())
     plain = subprocess.run([sys.executable, SCRIPT, *DRY], capture_output=True, text=True, timeout=60).stdout
     assert "asmh-builder" not in plain and "asmh-deployer" not in plain        # an install makes none of it unasked
