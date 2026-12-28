@@ -50,7 +50,6 @@ CLOCKS: dict[str, dict[str, int]] = {
         "asmh/release/pipeline.py:ReleasePipeline.__init__": 1,
     },
     MACHINE: {
-        "asmh/release/targets.py:ContainerTarget._back_up": 1,
         # phase 2: what a person signed with their key (time calibrations, research decisions); the age of a source archive's commit
         "asmh/verify/performance_calibration.py:machine_now": 1, "tools/calibrate_http_timing.py:measure": 1, "tools/calibrate_performance.py:measure": 1,
         "asmh/sched/research_decisions.py:_now": 1, "asmh/security/source_archives.py:GithubArchives.__init__": 1,
