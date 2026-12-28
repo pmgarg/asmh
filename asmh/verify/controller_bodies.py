@@ -2,8 +2,8 @@
 security architecture section 4, Z3): calls of the verification controller's service (asmh/verify/controller_service.py), which reads its
 own store. None of them answers with a body or a line of one.
 
-* **context_inventory, context_leaks, context_words**: the scan of a worker's context (C4). The caller hands over its own texts and learns
-  which of *them* hold protected material.
+* **context_inventory**: count and digest of the tests, for the record of a context's leak check. The check itself is no question about a text:
+  asmh/verify/controller_contexts.py.
 * **review_packet**: the packet of the human review at qualification. The control plane builds it without bodies (asmh/evals/
   test_review_packet.py); this service checks it against its store, adds the bodies and writes it where only its own user and root can read.
   The owner fetches the file; what they sign covers each body by its digest, so it answers the packet of both sides. The file is the one place
@@ -12,7 +12,7 @@ own store. None of them answers with a body or a line of one.
 * **owner_questions**: the test that the owner of the project is asked about before it is accepted (CR-0024 amendment 1; V-TCA-02): one file for
   each, with the words of the question and the text of the test, in the same folder and under the same rules. It answers with where they lie.
 
-What a caller can still learn: by asking about guessed texts, whether a guess is in a test. Every read is in the store's access log."""
+Every read is in the store's access log."""
 from __future__ import annotations
 
 import json
@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 from asmh.core.api import PolicyDenied, ValidationError, bytes_digest, record_digest
+from asmh.verify.controller_contexts import CONTEXT_CALLS
 from asmh.verify.protected_store import CONTROLLER
 
 SCAN, REVIEW = "CONTEXT_LEAK_SCAN", "CR-0024 qualification test-review packet"
@@ -43,16 +44,6 @@ def context_inventory(session: Any) -> dict[str, Any]:
     from asmh.context.api import material_digest
     bodies = list(test_bodies(session.store, SCAN).values())
     return {"count": len(bodies), "digest": material_digest(bodies), "suite_digest": session.store.suite_digest()}
-
-
-def context_leaks(session: Any, *, texts: Mapping[str, str], public: Sequence[str]) -> list[str]:
-    from asmh.context.api import protected_leaks
-    return protected_leaks(texts, list(test_bodies(session.store, SCAN).values()), public)
-
-
-def context_words(session: Any, *, words: str, public: Sequence[str], of: str) -> bool:
-    from asmh.context.api import words_reveal
-    return words_reveal(words, list(test_bodies(session.store, SCAN).values()), public, of=of)
 
 
 def packet_test(row: Mapping[str, Any], facts: Mapping[str, Any], criterion: Mapping[str, Any], evidence: Sequence[str]) -> dict[str, Any]:
@@ -192,6 +183,6 @@ def _write(path: Path, data: bytes) -> None:
         raise
 
 
-BODY_CALLS: dict[str, Callable[..., Any]] = {f.__name__: f for f in (context_inventory, context_leaks, context_words, review_packet, owner_questions)}
+BODY_CALLS: dict[str, Callable[..., Any]] = {f.__name__: f for f in (context_inventory, review_packet, owner_questions)} | CONTEXT_CALLS
 
 __all__ = ["BODY_CALLS", "PACKET_FILE", "body_text", "drop_packet", "packet_files", "packet_test", "test_bodies", "write_questions"]
