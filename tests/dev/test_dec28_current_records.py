@@ -190,9 +190,11 @@ def both(d, svc, monkeypatch):  # noqa: F811
     """The plane of `d` with the service, both by the plane's time. The plane's owner signs with another kind of key than the deployment file of these
     tests names, so what the service verifies is verified against the plane's register here."""
     from tests.dev.test_approvals import owner_trust
+    from asmh.policy.api import data_protection_authorizer
     from asmh.verify import controller_orders
     monkeypatch.setattr(controller_orders, "owners_trust", lambda _s: owner_trust())
     svc.now.clock = d.cp.clock.ts
+    d.dp.owner_authorizer = data_protection_authorizer(owner_trust, clock=d.cp.clock.dt)          # one time for both: what the plane verified is never ahead
     svc.now.records.path.unlink(), svc.now.records.log.count.unlink(), svc.now.records.head.unlink()
     svc.now.records.begin()
     d.dp.expiry.service = svc.look(d.trial)

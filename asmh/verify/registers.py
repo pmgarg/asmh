@@ -184,6 +184,8 @@ COMPARATORS = {
 NOT_DECISIONS = {
     "verify.allowed_skips:mandatory_requirements": "selects the APPROVED mandatory requirements a skip is compared with (verify.allowed_skips:refusal); it "
                                             "decides nothing",
+    "verify.approved_records:shown_records": "picks from the plane's log what it shows to the verification controller; the controller verifies the "
+                                             "signatures itself and decides (verify.controller_approved)",
     "verify.reference_run:reference_runs": "whether a test sees a bound; one input of verify.test_analysis:vacuity_verdict, which decides. A "
                                            "run without a result leaves OPEN, a question, never SEES (tests/dev/test_reference_run.py)",
     "verify.reference_run:reference_runs.of": "one run of reference_runs: whether its outcome is PASS",
@@ -210,8 +212,6 @@ NOT_DECISIONS = {
     "sched.integration.worker:merge_checks.quality_targets": "returns refusal reasons only ('APPROVED' filters the requirements read)",
     "verify.test_jobs:ProtectedTestJobs._unexercised": "returns the criteria that still lack a usable test (what to order); the "
                                                        "readiness decision is verify.test_jobs:suite_status over the store",
-    "verify.approved_records:shown_records": "chooses the signed records that the plane shows; the verification controller's service checks each one itself and "
-                                             "decides (asmh.verify.controller_approved)",
     "verify.env_currency:EnvironmentChange._finish": "completes a re-pin the owner's GRANTED escalation already decided (SW3-10); recover_environment checks it",
     "verify.product_validation:ProductValidationService._not_recurred": "selects committed PASS sessions; close_ticket still needs a person's decision",
     "verify.oracles:_left_out": "FR-06-1: true makes the verdict FAIL, never a pass",

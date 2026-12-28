@@ -30,6 +30,8 @@ p = subprocess.Popen(['sh', '-c', f'read x <&{r}; exec "$@"', 'sh', *sys.argv[2:
 os.setuid(int(sys.argv[1]))
 os.write(w, b'x\\n')
 sys.exit(p.wait())"""
+# what `wsl -u root` gives: a tree of processes that begins with root's own. A test runner that was itself started with sudo stands below its user
+ROOTS_OWN = ["unshare", "--pid", "--fork", "--mount-proc", "sh", "-c", '"$@"; exit $?', "sh"]
 
 
 def _on_a_terminal(argv, owner=0, under=None, env=()):
@@ -39,7 +41,7 @@ def _on_a_terminal(argv, owner=0, under=None, env=()):
     os.fchown(inner, owner, -1)
     if under is not None:
         argv = [sys.executable, "-c", BETWEEN, str(under), *argv]
-    p = subprocess.Popen(argv, stdin=inner, stdout=inner, stderr=inner, env={"PATH": os.environ["PATH"], **dict(env)}, start_new_session=True)
+    p = subprocess.Popen([*ROOTS_OWN, *argv], stdin=inner, stdout=inner, stderr=inner, env={"PATH": os.environ["PATH"], **dict(env)}, start_new_session=True)
     os.close(inner)
     said = b""
     while select.select([fd], [], [], 60)[0]:
