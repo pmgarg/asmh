@@ -278,7 +278,7 @@ def test_the_summary_of_a_result_that_does_not_qualify_says_so(w):
         summary(w, forged)
 
 
-def test_the_harness_is_named_by_a_commit_that_its_files_are(tmp_path):
+def test_the_harness_is_named_by_a_commit_that_its_files_are(tmp_path, monkeypatch):
     git = lambda *a: subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@t", *a], check=True, capture_output=True, text=True).stdout  # noqa: E731
     with pytest.raises(ValidationError, match="no readable git checkout"):
         H.harness_commit(tmp_path)
@@ -286,7 +286,9 @@ def test_the_harness_is_named_by_a_commit_that_its_files_are(tmp_path):
     (tmp_path / "f").write_text("1")
     git("add", "f")
     git("commit", "-qm", "x")
-    assert H.harness_commit(tmp_path) == git("rev-parse", "HEAD").strip()
+    want = git("rev-parse", "HEAD").strip()
+    monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")                   # root's checkout, asked by the controller's user
+    assert H.harness_commit(tmp_path) == want
     (tmp_path / "f").write_text("2")
     with pytest.raises(ValidationError, match="differs from its commit"):
         H.harness_commit(tmp_path)

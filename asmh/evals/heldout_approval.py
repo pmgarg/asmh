@@ -312,10 +312,11 @@ def qualification_report(result: Path | str, approvals: Path | str | bytes | Non
 
 
 def harness_commit(checkout: Path) -> str:
-    """The commit whose files ``checkout`` holds; a checkout that differs from it, or is none, has no exact identity."""
+    """The commit whose files ``checkout`` holds; a checkout that differs from it, or is none, has no exact identity. The checkout may be root's while
+    the verification controller's user asks (safe.directory)."""
     said = []
     for cmd in (("rev-parse", "--verify", "HEAD^{commit}"), ("status", "--porcelain", "--untracked-files=no")):
-        r = subprocess.run(["git", "-C", str(checkout), *cmd], capture_output=True, text=True, check=False, timeout=60)
+        r = subprocess.run(["git", "-c", f"safe.directory={checkout}", "-C", str(checkout), *cmd], capture_output=True, text=True, check=False, timeout=60)
         if r.returncode:
             raise ValidationError(f"the harness has no exact identity: {checkout} is no readable git checkout")
         said.append(r.stdout.strip())
