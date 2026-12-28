@@ -123,10 +123,11 @@ def test_a_link_is_never_followed(tmp_path):
     (out / "metrics" / "sqrt2.json").symlink_to("/etc/hostname")
     (out / "metrics" / "bad.json").write_text('{"value": true, "overflow": false, "converged": true}')
     (out / "metrics" / "short.json").write_text('{"value": 1.0}')
+    (out / "metrics" / "twice.json").write_text('{"value": 9.0, "value": 1.0, "overflow": false, "converged": true}')
     (out / "metrics" / "nan.json").write_text('{"value": NaN, "overflow": false, "converged": true}')
     (out / "elsewhere.json").write_text("{}")
     files, problems, metrics = collect(out, set())
-    assert set(files) == {"metrics/bad.json", "metrics/short.json", "metrics/nan.json"} and "no regular file" in problems[0]
+    assert metrics["twice"] is None and set(files) == {f"metrics/{n}.json" for n in ("bad", "short", "nan", "twice")} and "no regular file" in problems[0]
     assert metrics["bad"]["value"] is None and metrics["short"] is None and metrics["nan"]["value"] != metrics["nan"]["value"]
 
 

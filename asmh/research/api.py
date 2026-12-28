@@ -49,3 +49,9 @@ __all__ = ["ROUND_OF", "ELIGIBLE_QUALITY", "OUTCOMES", "QUALITY_PRIMARY", "accep
            "required_profile", "PROPOSAL_KINDS", "proposal_committers", "research_dependency", "research_resolved",
            "research_task_ids", "AUTOMATED_LEVEL2_FROM_PHASE", "AUTOMATED_LEVEL1_FROM_PHASE", "CLAIM_CHECK", "LEVEL1_NODE",
            "RESEARCH_OF", "SPIKE", "derived_id", "url_host", "NUMERIC_PROFILES", "signals_digest", "worst_applicability", "needs_experiment_profile"]
+
+# phase 5 (S5.2.3, S5.3.4, S5.4.2): paper contract, generation and repair; every service refuses below runtime phase 5
+from asmh.research.broker import SOURCE_RECORD, snapshot_id  # noqa: E402
+from asmh.research.paper import PaperBuilds, PaperContracts, Step, chunk_paper, generate_files, generation_input, validate_and_repair  # noqa: E402
+
+__all__ += ["SOURCE_RECORD", "snapshot_id", "PaperBuilds", "PaperContracts", "Step", "chunk_paper", "generate_files", "generation_input", "validate_and_repair"]

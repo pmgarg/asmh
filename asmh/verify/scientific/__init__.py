@@ -11,7 +11,8 @@ Other modules reach this package as `asmh.verify.api.scientific`. Every service 
 """
 from __future__ import annotations
 
-from asmh.verify.scientific.package import OUTPUT_RULES, Dataset
+from asmh.core.api import record_digest
+from asmh.verify.scientific.package import DATASETS, OUTPUT_RULES, Dataset, clean_package, run_once
 from asmh.verify.scientific.phase import PHASE, require_phase
 from asmh.verify.scientific.replay import ScientificReplays
 from asmh.verify.scientific.rubric import draft_rubric, rubric_problems
@@ -19,6 +20,6 @@ from asmh.verify.scientific.rules import (ALLOWED_LICENCES, aggregate, contract_
                                           sr03_paper_contract, sr06_replay, sr20_repair, validate_before_freeze)
 from asmh.verify.scientific.runtime import validate_runtime
 
-__all__ = ["PHASE", "require_phase", "ALLOWED_LICENCES", "Dataset", "OUTPUT_RULES", "ScientificReplays", "aggregate", "contract_targets", "derive_replay", "derive_reverify", "draft_rubric", "numeric_pass",
-           "rubric_problems", "sr03_paper_contract", "sr06_replay", "sr20_repair", "validate_before_freeze",
+__all__ = ["PHASE", "require_phase", "ALLOWED_LICENCES", "DATASETS", "Dataset", "OUTPUT_RULES", "ScientificReplays", "aggregate", "clean_package", "contract_targets", "derive_replay", "derive_reverify", "draft_rubric", "numeric_pass",
+           "record_digest", "rubric_problems", "run_once", "sr03_paper_contract", "sr06_replay", "sr20_repair", "validate_before_freeze",
            "validate_runtime"]

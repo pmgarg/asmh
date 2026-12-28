@@ -22,6 +22,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
+from asmh.context.optional_strategies import settings as optional_settings
+from asmh.core.api import RUNTIME_PHASE
 from asmh.core.interfaces import ValidationError, record_digest
 
 STRATEGIES = ("continue", "compact", "reset")
@@ -31,7 +33,8 @@ COLLAPSED = "[observation collapsed: "     # a collapsed result is not collapsed
 KEEP_RECENT_OBSERVATIONS = 5
 
 
-def select_strategy(config: Mapping[str, Any], *, model_id: str, task_kind: str) -> dict[str, Any]:
+def select_strategy(config: Mapping[str, Any], *, model_id: str, task_kind: str, phase: int = RUNTIME_PHASE) -> dict[str, Any]:
+    """`phase`: the deployed phase; the optional strategies (FR-CX-04) are refused below phase 5. One that is on is in the record and its digest."""
     raw = config.get("context.strategy", "continue")
     if isinstance(raw, str):
         name, source = raw, "default"
@@ -51,6 +54,8 @@ def select_strategy(config: Mapping[str, Any], *, model_id: str, task_kind: str)
         raise ValidationError("context.compaction_thresholds must be increasing fractions in (0, 1]")
     rec = {"strategy": name, "source": source, "thresholds": list(thresholds),
            "output_cap_tokens": int(config.get("context.output_cap_tokens", 2000))}
+    if optional := optional_settings(config, guard=config.get("context.guard") is True, phase=phase):
+        rec["optional"] = optional
     rec["digest"] = record_digest(rec)
     return rec
 

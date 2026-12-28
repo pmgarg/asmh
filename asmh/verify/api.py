@@ -355,3 +355,7 @@ from asmh.verify.service import semantic_check  # noqa: E402
 from asmh.verify.system import release_run  # noqa: E402
 
 __all__ += ["ReleaseUnderTest", "judged_verdict", "product_guards", "release_run", "semantic_check"]
+# phase 5 (S5.4.1): verified work that a selection keeps out of the product
+from asmh.verify.not_selected import SELECTION, not_selected  # noqa: E402
+
+__all__ += ["SELECTION", "not_selected"]

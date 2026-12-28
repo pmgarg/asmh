@@ -282,7 +282,7 @@ class ResearchPlane:
                 else "the owner has not decided the research sources of this project yet")
 
     def granted(self, project_id: str, key: str, view: Any = None) -> Any:
-        """`approved_stack`, `experiment_budget` or `requirement_tags` of the owner's decision in force (one that does not verify grants
+        """`approved_stack`, `experiment_budget`, `requirement_tags` or `stack_catalogue` of the owner's decision in force (one that does not verify grants
         nothing); the deployment policy while the owner's decision leaves it out or there is none."""
         decided, c = owner_catalog(self.cp, project_id, view)
         if decided and c is None:
@@ -291,7 +291,7 @@ class ResearchPlane:
             return c[key]
         if key == "approved_stack":
             return tuple(self.s.approved_stack(project_id))
-        return self.s.experiment_budget if key == "experiment_budget" else None            # requirement tags come from the owner alone
+        return self.s.experiment_budget if key == "experiment_budget" else None            # the other two come from the owner alone
 
     def catalog_view(self, project_id: str) -> dict[str, Any]:
         """The sources in force, in the form an owner's decision has."""
@@ -426,6 +426,8 @@ class ResearchPlane:
         tags = requirement_tags(self.cp, project_id, view)                            # the owner's word, never an agent's field
         named = {ref(x) for x in task.data.get("requirement_refs") or ()} & {r.entity_id for r in reqs} or set(tags)
         stack = tuple(self.granted(project_id, "approved_stack", view) or ())
+        if self.cp.late is not None:                                                  # S3.2.2: and the names of the owner's catalogue
+            stack = tuple(sorted({*stack, *self.cp.late.stack_names(project_id, view)}))
         known_stack = {R.canon_name(n) for n in stack}
         asked = [p.data for p in view.projections("record:dependency_proposal")              # admitted for the product, asked for by name:
                  if p.data.get("direct") is True and p.data.get("status") == "ADMITTED"]     # what such a package needs itself is no choice

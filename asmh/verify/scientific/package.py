@@ -150,9 +150,15 @@ def collect(out: Path, submitted: set[str]) -> tuple[dict[str, str], list[str], 
     return files, problems, metrics
 
 
+def _once(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    if len({k for k, _ in pairs}) != len(pairs):
+        raise ValueError("a name stands twice")             # which one counts would be the reader's choice
+    return dict(pairs)
+
+
 def _metric(data: bytes) -> dict[str, Any] | None:
     try:
-        m = json.loads(data) if len(data) <= 1 << 16 else None
+        m = json.loads(data, object_pairs_hook=_once) if len(data) <= 1 << 16 else None
     except (ValueError, RecursionError):
         return None
     if not isinstance(m, dict) or type(m.get("overflow")) is not bool or type(m.get("converged")) is not bool:

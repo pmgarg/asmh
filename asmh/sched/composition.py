@@ -72,6 +72,7 @@ from asmh.req.api import spec_binding, status_only_problem
 from asmh.req.api import recovery_consultation
 from asmh.research.api import proposal_committers as research_committers, research_found, research_resolved
 from asmh.sched.late_phases import LatePhases, subject_binds as late_binds
+from asmh.sched.nversion import NVersion
 from asmh.sched.parallel.api import ParallelWriters
 from asmh.sched.phase2_research import compose_research
 from asmh.sched.tree_imports import checked_imports
@@ -124,7 +125,7 @@ from asmh.verify.api import ASSURANCE, CONTROLLER as PROTECTED_CONTROLLER
 from asmh.verify.api import proposal_committers as verify_committers
 from asmh.verify.api import judged_review_binds, persistent_protected_store, requirements_view, system_failure
 from asmh.verify.api import request_system_rerun, system_limitation, system_staleness
-from asmh.verify.api import PROTECTED_SUITE_ID, judged_apart
+from asmh.verify.api import PROTECTED_SUITE_ID, judged_apart, not_selected
 from asmh.verify.api import QUALIFICATION_SUBJECT, qualification_test_binds
 from asmh.verify.api import REVIEW_FAMILIES, HeldEvidence, JudgeJob, JudgeRegistry, RubricScorer, StoreHeldEvidence
 from asmh.thread.api import proposal_committers as thread_committers
@@ -901,6 +902,7 @@ class ControlPlane:
     # verification plane registers its own)
     owner_operations: Any = None
     products: dict[str, Any] = field(default_factory=dict)       # project -> its verification plane's ProductValidation
+    repository_hosts: dict[str, Any] = field(default_factory=dict)       # phase 3 (S3.1.1): project -> asmh.api RepositoryHostAdapter
     release_paths: dict[str, Any] = field(default_factory=dict)  # phase 4: project -> asmh.sched.release_path.ReleasePath
     evidence_producers: dict[str, Any] = field(default_factory=dict)
     # checkpoint 24 (S1.17.3, FR-POL-12; S1.17.5): the AI governance profile (B's asmh.security.api validate_profile:
@@ -936,8 +938,9 @@ class ControlPlane:
         self._trackers: dict[str, Any] = {}                    # project -> its issue tracker (S3.1.2)
         self.operations: Any = None                            # asmh.ops.api.Operations: incidents, repairs, retirement
         self.worker_isolation: Callable[[Any, Any], Mapping[str, str] | None] | None = None       # asmh.sched.parallel.api.container_isolation
+        self.nversion: NVersion | None = None
         self.parallel = ParallelWriters(isolation=lambda view, task: self.worker_isolation(view, task) if self.worker_isolation else None,
-                                        enabled_phase=enabled_phase) if enabled_phase >= 5 else None
+                                        enabled_phase=enabled_phase, nversion=lambda view, task: self.nversion.waits(view, task)) if enabled_phase >= 5 else None
         self.phase2_research = compose_research(self)
         if self.phase2_research is not None:
             self.research_factory = self.research_factory or self.phase2_research.controller
@@ -1199,6 +1202,9 @@ class ControlPlane:
             self.requirements.criterion_check = status_only_problem      # one obligation per criterion (C10.6)
         if self.engine.enabled_phase >= 3:
             self.late = LatePhases(self)
+        if self.engine.enabled_phase >= 5:
+            self.nversion = NVersion(self.engine, clock=self.clock.dt, n=2, enabled_phase=self.engine.enabled_phase,              # the owner's signed yes to two
+                                     approved=lambda pid: self.owner_operations is not None and self.owner_operations.nversion_approved(pid, 2))
         # SW3-01, CORE2-01: a question that lapsed without an answer is asked again while the work waits for it
         self.lapsed_questions = LapsedQuestions(
             self.engine, self.approvals, self.approval_guards, clock=self.clock.dt, integrates=self.integrates,
@@ -2445,13 +2451,6 @@ class ControlPlane:
             raise Conflict("operations are already composed on this control plane")
         self.operations = operations
 
-    def _operations_turn(self, project_id: str) -> int:
-        """S6.1.1: one look at what serves, and what follows from it (phase 6). Nothing for a project that has nothing in production."""
-        if self.operations is None or project_id not in self.release_paths:
-            return 0
-        r = self.operations.operations_look(project_id)
-        return len(r.opened) + len(r.rollbacks) + len(r.asked) + len(r.resolved) + len(r.problems)
-
     def _repair_refusal(self, view: Any, planner_task_id: str, add: Mapping[str, Any]) -> str | None:
         """R31 INC-b at the planner's admission: why the incident's OPERATIONS task may not add this repair."""
         if self.operations is None:
@@ -2788,9 +2787,10 @@ class ControlPlane:
     def _verified_builds(view, project_id: str) -> dict[str, tuple[str, dict]]:
         """Per criterion: (verified_at, data) of the latest SUCCEEDED IMPLEMENTATION/REPAIR task naming it."""
         builds: dict[str, tuple[str, dict]] = {}
+        lost = not_selected(view, project_id)
         for t in view.projections("task"):
             d = t.data
-            if (d.get("project_id") != project_id or t.state != "SUCCEEDED"
+            if (d.get("project_id") != project_id or t.state != "SUCCEEDED" or t.entity_id in lost
                     or d.get("kind") not in ("IMPLEMENTATION", "REPAIR")):
                 continue
             at = str((d.get("verification_job") or {}).get("verified_at") or "")
@@ -4517,7 +4517,8 @@ class ControlPlane:
             self.late.register_jobs(jobs, project_id, HEARTBEAT)
         if self.engine.enabled_phase >= 4 and not operations:
             jobs.register("release_path", HEARTBEAT, lambda: len(self.release_paths[project_id].work()) if project_id in self.release_paths else 0)
-            jobs.register("operations", HEARTBEAT, lambda: self._operations_turn(project_id))
+            if self.nversion is not None:
+                jobs.register("nversion", HEARTBEAT, lambda: len(self.nversion.step(project_id)))
         jobs.register("projection_consistency", 7 * 86400.0, self._projection_consistency)
         if not operations:
             phase2_product.register_jobs(self, project_id, jobs)     # S2.8.3: defect tickets (nothing before phase 2)

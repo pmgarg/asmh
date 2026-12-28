@@ -1,7 +1,8 @@
 """What a product must be able to survive before a release of it goes to production (LLD C16.6; FR-OP-06; story S6.2.2).
 
 * the DECLARATION: the service level objective, the dependencies and what the product does without each critical one, the
-  drill interval and recovery targets, and the disclosure intake. It counts only as the exact text the owner said yes to;
+  drill interval and recovery targets, the disclosure intake, and the RUNBOOK: for the service and for each critical dependency, how
+  its failure is seen and what a person then does. It counts only as the exact text the owner said yes to;
 * the ERROR BUDGET: the seconds the objective allows to fail in its window, less the seconds production was seen failing.
   Used up, a release goes out only under the owner's RISK_ACCEPTANCE of this release at this level of use;
 * the DRILLS: a restore and a disaster recovery within the interval, and for every critical dependency a failure injected
@@ -18,6 +19,7 @@ from datetime import datetime, timedelta
 from typing import Any, Callable, Mapping, Sequence
 
 from asmh.core.api import NotFound, ValidationError, record_digest, thaw
+from asmh.ops.incidents import INCIDENT, MONITORING_ALERT
 from asmh.ops.interface import UNKNOWN, EvidenceReader, ReleaseFacts
 from asmh.ops.look import HEALTH, HealthLog
 from asmh.ops.records import CLASS, Records, bounded, derived, grant_in_force, iso, when
@@ -27,6 +29,8 @@ BUDGET_RISK = "error_budget_risk"             # record and approval subject: thi
 RESTORE, RECOVERY = "OPS-DRILL-RESTORE", "OPS-DRILL-DISASTER-RECOVERY"
 INTAKE = "OPS-DISCLOSURE-INTAKE"              # what the release publishes names the declared contact (C16.7)
 WITHOUT = ("SERVES", "REFUSES")               # what the product does without a dependency: goes on, or says no and recovers
+MAX_STEPS = 20
+NOTHING = "NOTHING"                           # what a drill saw a product store (CR-0133): then only its place can be lost
 WAITING_FOR_PRODUCTION = ("STAGING_VERIFIED", "READY_FOR_PRODUCTION_APPROVAL", "PRODUCTION_APPROVED", "CANARY", "PROMOTING")
 
 
@@ -36,6 +40,14 @@ def fault_obligation(dependency: str) -> str:
 
 def _number(v: Any, low: float, high: float) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool) and low <= v <= high
+
+
+def _entry(e: Any) -> dict[str, Any] | None:
+    """One entry of the runbook in its one shape; None: nobody wrote it."""
+    if not isinstance(e, Mapping) or not isinstance(e.get("seen_by"), str) or not isinstance(e.get("steps"), (list, tuple)):
+        return None
+    steps = [bounded(x, 300) if isinstance(x, str) else "" for x in e["steps"]]
+    return {"seen_by": bounded(e["seen_by"], 300), "steps": steps} if bounded(e["seen_by"]) and 0 < len(steps) <= MAX_STEPS and all(steps) else None
 
 
 def checked_declaration(d: Mapping[str, Any]) -> dict[str, Any]:
@@ -70,11 +82,17 @@ def checked_declaration(d: Mapping[str, Any]) -> dict[str, Any]:
         bad.append("drills: interval_days (1 to 366), rto_s and rpo_s (1 second to 30 days)")
     if not isinstance(intake, Mapping) or not bounded(intake.get("contact", ""), 200) or not bounded(intake.get("policy", ""), 500):
         bad.append("disclosure: contact (where a vulnerability is reported) and policy (what the reporter can expect)")
+    book, need = d.get("runbook"), [bounded(s.get("name", ""), 100), *(k for k, x in kept.items() if x.get("critical"))]
+    runbook = {k: _entry(book.get(k)) for k in need} if isinstance(book, Mapping) else {}
+    if missing := [k for k in need if not runbook.get(k)]:
+        bad.append(f"runbook: how the failure of {', '.join(missing)} is seen (seen_by) and what a person then does (steps, 1 to {MAX_STEPS})")
+    if isinstance(book, Mapping) and (stray := sorted(bounded(k, 100) for k in book if k not in need)):
+        bad.append(f"runbook: {', '.join(stray)} is neither the service nor a critical dependency")
     if bad:
         raise ValidationError("operations declaration: " + "; ".join(bad))
     return {"services": [{"name": bounded(s["name"], 100), "objective": s["objective"], "window_days": s["window_days"]}],
             "dependencies": {k: kept[k] for k in sorted(kept)}, "drills": {k: drills[k] for k in ("interval_days", "rto_s", "rpo_s")},
-            "disclosure": {"contact": bounded(intake["contact"], 200), "policy": bounded(intake["policy"], 500)}}
+            "disclosure": {"contact": bounded(intake["contact"], 200), "policy": bounded(intake["policy"], 500)}, "runbook": runbook}
 
 
 class Resilience:
@@ -103,8 +121,10 @@ class Resilience:
         return self.ask(project_id, self._key(digest), f"Are these the operating targets of the product? {s['name']} works "
                         f"{100 * s['objective']:g} % of the time over {s['window_days']} days; critical dependencies: {', '.join(crit) or 'none'}; "
                         f"a restore drill every {text['drills']['interval_days']} days, back within {text['drills']['rto_s']} s with at most "
-                        f"{text['drills']['rpo_s']} s of data lost; vulnerabilities are reported to {text['disclosure']['contact']}",
-                        declaration=digest)
+                        f"{text['drills']['rpo_s']} s of data lost; vulnerabilities are reported to {text['disclosure']['contact']}. "
+                        f"When something fails, a person does this: " + "; ".join(
+                            f"{k} (seen by {bounded(e['seen_by'], 80)}): {bounded(', then '.join(e['steps']), 200)}" for k, e in text["runbook"].items()),
+                        declaration=digest, runbook=text["runbook"])
 
     def settle(self, project_id: str) -> None:
         """Take the proposed declaration into force once the owner said yes to exactly it."""
@@ -191,11 +211,7 @@ class Resilience:
         return any(a is not None and a.state not in ("EXPIRED", "STALE") for a in got)
 
     # ------------------------------------------------------------------------------------------------------------ the drills
-    def drill_problem(self, view: Any, project_id: str, obligation: str, now: datetime, limits: Mapping[str, float], *,
-                      artifacts: Sequence[str] | None = None, interval_days: float | None = None) -> str | None:
-        """Why the obligation has no passing record, by its latest one. `limits`: the measured values it must state, each at
-        most this. `artifacts`: it must be about exactly these; without them it must be about some release of the project,
-        made within `interval_days`."""
+    def _records(self, view: Any, project_id: str, obligation: str, artifacts: Sequence[str] | None) -> list[Mapping[str, Any]]:
         got = [r for r in self.evidence.verified(project_id, obligation) if r.get("project_id") == project_id
                and r.get("obligation_id") == obligation and (r.get("observation") or {}).get("channel") == "CONTROLLER_OBSERVED"
                and when(r.get("created_at")) is not None]
@@ -204,9 +220,19 @@ class Resilience:
         else:
             known = {tuple(self._digests(view, p.entity_id)) for p in view.projections("release") if p.data.get("project_id") == project_id}
             got = [r for r in got if tuple(sorted(r["subject"]["artifact_digests"])) in known]
+        return sorted(got, key=lambda r: (when(r["created_at"]), str(r["id"])))
+
+    def drill_problem(self, view: Any, project_id: str, obligation: str, now: datetime, limits: Mapping[str, float], *,
+                      artifacts: Sequence[str] | None = None, interval_days: float | None = None,
+                      release: Sequence[str] | None = None) -> str | None:
+        """Why the obligation has no passing record, by its latest one. `limits`: the measured values it must state, each at
+        most this. `artifacts`: it must be about exactly these; without them it must be about some release of the project,
+        made within `interval_days`. `release`: the artifacts of the release that is decided about; a drill of a product that stored
+        nothing measures no loss of data (CR-0133), so it is about exactly the release it was made with."""
+        got = self._records(view, project_id, obligation, artifacts)
         if not got:
             return "it was never done" + (" on this release" if artifacts is not None else "")
-        last = max(got, key=lambda r: (when(r["created_at"]), str(r["id"])))
+        last = got[-1]
         age = (now - when(last["created_at"])).total_seconds()
         if age < -60 or (interval_days is not None and age > interval_days * 86400):
             return f"the last one is of {last['created_at']}, the declared interval is {interval_days} days"
@@ -214,10 +240,60 @@ class Resilience:
             return f"the last one ({last['id']}) ended {last['result']['outcome']}: {bounded(last['result'].get('details'), 200)}"
         try:
             m = json.loads(last["result"]["details"])
+            if isinstance(m, Mapping) and m.get("stored") == NOTHING and release is not None:
+                if sorted(last["subject"]["artifact_digests"]) != list(release):
+                    return f"the last one ({last['id']}) is of a release that stored nothing, and says nothing about the data of this one"
+                limits = {k: v for k, v in limits.items() if k == "rto_s" and obligation == RECOVERY}
             over = [f"{k} {m[k]} is over the declared {v}" for k, v in limits.items() if not _number(m[k], 0, v)]
         except (ValueError, TypeError, KeyError):
             return f"the last one ({last['id']}) names no measured recovery"
         return "; ".join(over) or None
+
+    # ------------------------------------------------------------------------------------------------ the gate item OPS-3 (gates.yaml)
+    def watched(self, view: Any, project_id: str, release_id: str, now: datetime) -> tuple[str | None, str, dict[str, Any]]:
+        """Monitoring, alerts and runbook are present for every component of this release: (PASS, FAIL or None when nobody can say yet, why,
+        facts). The components are those of the runtime manifest the release was built with, never of the declaration alone.
+
+        * the SERVICE: the runtime manifest says what production can be asked, which the operations loop does on every tick;
+        * a critical DEPENDENCY: its failure, injected into this release, stopped the product's answers, so the same question shows it. If the
+          product goes on without it, that question shows nothing: then an alert about it must have arrived once;
+        * for each of them the entry of the runbook in the declaration that the owner approved."""
+        def record(kind: str, fits: Callable[[Mapping[str, Any]], bool]) -> Any:
+            return next((p.data for p in view.projections(f"record:{kind}") if fits(p.data)), None)
+        rel, made = view.projection("release", release_id), view.projection("record:release_manifest", release_id)
+        if rel is None or made is None or {rel.data.get("project_id"), made.data.get("project_id")} != {project_id}:
+            return None, f"there is no release {release_id} with a manifest in this project", {}
+        used = thaw(made.data)["runtime_manifest"]
+        found = record("runtime_manifest", lambda d: d["record"]["project_id"] == project_id and d["record"]["manifest_version"] == used["version"]
+                       and record_digest(thaw(d["record"]["manifest"])) == used["digest"])
+        if found is None:
+            return None, f"the runtime manifest this release was built with (version {used['version']}) is not on record", {}
+        runtime, d = thaw(found["record"]["manifest"]), self.in_force(view, project_id)
+        if d is None:
+            return None, "the owner has approved no operations declaration, so there is no runbook", {}
+        t = d["text"]
+        service, deps = t["services"][0]["name"], sorted({str(x["name"]) for x in runtime.get("dependencies") or ()})
+        lacks, unknown = [], []
+        if not runtime.get("readiness") and not runtime.get("monitoring"):
+            lacks.append("the runtime manifest names nothing that production could be asked (readiness, monitoring)")
+        lacks += [f"the declaration says nothing about {n}" for n in deps if n not in t["dependencies"]]
+        critical = [n for n in deps if t["dependencies"].get(n, {}).get("critical")]
+        lacks += [f"the runbook has no entry for {n}" for n in (service, *critical) if _entry((t.get("runbook") or {}).get(n)) is None]
+        shown = {service: "health question"}
+        for n in critical:
+            arts, ob = self._digests(view, release_id), fault_obligation(n)
+            if why := self.drill_problem(view, project_id, ob, now, {}, artifacts=arts):
+                unknown.append(f"failure of {n} injected: {why}")
+            elif json.loads(self._records(view, project_id, ob, arts)[-1]["result"]["details"]).get("without") in ("REFUSES", "DEAD"):
+                shown[n] = "health question"
+            elif record(INCIDENT, lambda i, n=n: i["project_id"] == project_id and i["kind"] == MONITORING_ALERT and i.get("service") == n):
+                shown[n] = "alert"
+            else:
+                lacks.append(f"the product goes on without {n}, so the health question does not show its failure, and no alert about it ever arrived")
+        facts = {"runtime_manifest": used, "components": [service, *critical], "seen_by": shown}
+        if lacks or unknown:
+            return "FAIL" if lacks else None, "; ".join([*lacks, *unknown]), facts
+        return "PASS", f"{', '.join(facts['components'])}: watched, and in the runbook of the declaration {d['digest']}", facts
 
     # ----------------------------------------------------------------------------------------------------- the release decision
     def refusals(self, view: Any, project_id: str, release_id: str, now: datetime) -> list[str]:
@@ -245,7 +321,7 @@ class Resilience:
                        f"and no RISK_ACCEPTANCE of the owner is bound to this release")
         for name, ob in (("restore drill", RESTORE), ("disaster recovery drill", RECOVERY)):
             if why := self.drill_problem(view, project_id, ob, now, {k: drills[k] for k in ("rto_s", "rpo_s")},
-                                         interval_days=drills["interval_days"]):
+                                         interval_days=drills["interval_days"], release=arts):
                 out.append(f"C16.6: {name}: {why}")
         for name, dep in t["dependencies"].items():
             if dep["critical"] and (why := self.drill_problem(view, project_id, fault_obligation(name), now,

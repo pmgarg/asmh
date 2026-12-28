@@ -133,6 +133,12 @@ class Operations:
         intake) together: every reason against promoting this release to production; empty = none."""
         return [*self.resilience.refusals(view, project_id, release_id, now), *self.maintenance.refusals(view, project_id, release_id, now)]
 
+    def monitoring_answer(self, view: Any, project_id: str, release_id: str) -> tuple[str | None, str, dict[str, Any]]:
+        """Gate item OPS-3 (asmh/sched/release_gates.py): monitoring, alerts and runbook are present for every component of this release.
+        ("PASS" | "FAIL" | None, why, facts); None = nobody can say yet. The facts hold no time and no digest of the declaration: they
+        change when the answer does."""
+        return self.resilience.watched(view, project_id, release_id, self.clock.dt())
+
     def effects(self) -> Mapping[str, Any]:
         """The in-transaction K2 effects this component owns: `incident.create` (L15)."""
         return {"incident.create": self.incidents.rollback_failed}
