@@ -28,7 +28,7 @@ def _file(role, capability, operation, **more):
 @pytest.mark.parametrize("role", sorted(OWN))
 def test_at_fr_vr_18_the_two_keys_sign_their_one_operation_and_no_other(role):
     """AT-FR-VR-18, AT-FR-VR-20: every operation, attestation, project key order and log anchor recovery of an owner is refused from such a key, whichever is added later."""
-    assert {k: set(v) for k, v in WA.OPERATION_SIGNERS.items()} == {c: {"OWNER_APPROVER", r} for r, (c, _) in OWN.items()}     # what is not named is an owner's: waivers too
+    assert {k: set(v) for k, v in WA.OPERATION_SIGNERS.items()} == {c: {r} for r, (c, _) in OWN.items()}     # what is not named is an owner's: waivers too
     trust, tried = owner_register(owner_key(f"own-{role.lower()}", role)[0]), 0
     ask = WA.owner_operation_authorizer(trust)
     for capability, operations in WA.OWNER_OPERATIONS.items():

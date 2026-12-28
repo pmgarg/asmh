@@ -86,10 +86,16 @@ labelling sheet of a rubric family, signed with their own key: whoever signed is
 ``<directory>/<project>/labelling/<family>.json``. When a second person has answered too, the examples on which they differ are asked once more
 (``questions.json``, ``labels``); then the agreed ones are registered as two item sets, one under each name. Labels never come from a model.
 
+LABELLER_INDEPENDENCE / ``attest``, target ``{family, examples, labeller, written_by, chosen_by, reason}`` (CR-0170, proposed): the owner's statement that
+this labeller neither wrote nor chose the examples of that file. ``written_by`` and ``chosen_by`` name everybody who did, separated by commas; a labeller
+among them, under any name the register gives them, is refused. Answers wait in the inbox until it is there, and no calibration counts without it.
+
 REPLAY_DECISION / ``decide``, target ``{replay, digest, decision, tolerances_approved, scores, reason}`` (S5.2.4, FR-VR-20, LLD C13.11): the
 decision of a person with the role expert on one clean replay of a paper's results. ``questions.json`` (``replays``) lists what waits, with the
 digest to sign and the file that holds the record. ``decision`` is ACCEPT, ACCEPT_WITH_LIMITATIONS or REJECT; ``scores`` a JSON object with a
-number from 0 to 1 for each leaf that an expert scores, ``{}`` when there is none. The verdict follows from it and is not in the file.
+number from 0 to 1 for each leaf that an expert scores, ``{}`` when there is none. The verdict follows from it and is not in the file. A yes also
+creates the approval record of LLD A10: a GRANTED REVIEW by this person, bound to the digest of the replay as it is stored, with the digest of the signed
+file. A reproduction counts with both, the record and the file, and the record approves nothing else.
 
 Of two files about one research, one data set, one project's trust statement or its versions, the one signed later holds, also when the earlier one
 arrives after it.
@@ -114,6 +120,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from asmh.core.api import AsmhError, NotFound, PolicyDenied, Unavailable, ValidationError, listing, new_id, record_digest, thaw
+from asmh.policy.api import REPLAY_ROLE, REPLAY_SUBJECT, binds_digest
 
 RECORD = "owner_operation"
 CONTROLLER = {"id": "asmh-control-plane", "kind": "service"}
@@ -121,6 +128,7 @@ REFUSAL_FILE = "refused.txt"
 STATUS_FILE = "status.txt"
 QUESTIONS_FILE = "questions.json"            # not an operation: read by the signing round
 log = logging.getLogger("asmh.owner_operations")
+REPLAY_APPROVAL_S = 365 * 86400               # of the approval of a replay; its expert's key or role ends it earlier
 CANDIDATES = ("2", "3", "4", "5")            # K5 nversion-selection
 _FAMILY = re.compile(r"[a-z][a-z0-9_]{0,63}")
 _COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
@@ -172,6 +180,7 @@ class OwnerOperations:
             ("NVERSION", "withdraw"): self._withdraw_versions,
             ("PROJECT_END", "ask"): self._ask_end,
             ("CALIBRATION_LABELS", "answer"): self._answer_labels,
+            ("LABELLER_INDEPENDENCE", "attest"): self._attest_labeller,
             ("REPLAY_DECISION", "decide"): self._decide_replay}
 
     # ------------------------------------------------------------------------------------------------ the files
@@ -600,6 +609,8 @@ class OwnerOperations:
         stands = rounds(examples, [*((who, sheet_answers(target["family"], p.data["target"]["answers"])) for p, who in given),
                                    (me, sheet_answers(target["family"], target["answers"]))], accepted=len(given))
         two = sorted(stands["answers"])
+        if open_ := [who for who in two if who not in self._attested(project_id, target["examples"])]:
+            raise Unavailable(f"the owner has not attested that {' and '.join(open_)} neither wrote nor chose these examples (LABELLER_INDEPENDENCE attest)")
         if len(two) == 1:
             return {**said, "waits": "a second person answers the same examples"}
         if why := self.other_person(me, *(x for x in two if x != me)):
@@ -608,6 +619,23 @@ class OwnerOperations:
             return {**said, "missing": stands["missing"], "again": stands["again"]}
         return {**said, "kappa": stands["kappa"], "left_out": stands["left_out"], "item_sets": register_labels(
             self.cp.judge_registry(project_id), examples, [({"id": who, "kind": "human"}, stands["answers"][who]) for who in two])}
+
+    def _attest_labeller(self, project_id: str, target: dict, grant: dict) -> dict:
+        from asmh.verify.api import CALIBRATED_JUDGE_FROM_PHASE, independence_problem
+        if self.cp.engine.enabled_phase < CALIBRATED_JUDGE_FROM_PHASE:
+            raise PolicyDenied(f"judges are calibrated from phase {CALIBRATED_JUDGE_FROM_PHASE} on, and this plane does not enable it (S4.3.1)")
+        if why := independence_problem(target, self.trust_of().register.entries):
+            raise PolicyDenied(why)
+        self._label_examples(project_id, target)
+        return {k: target[k] for k in ("family", "examples", "labeller")}
+
+    def _attested(self, project_id: str, examples: str) -> dict[str, Any]:
+        """{labeller: the owner's signed file} of the statements about these examples that stand, by the register and the owners as they are now."""
+        from asmh.verify.api import independence_problem
+        rows = [p for p in self._recorded() if p.data.get("capability") == "LABELLER_INDEPENDENCE" and p.data["target"].get("examples") == examples]
+        stand = self._standing(project_id, "LABELLER_INDEPENDENCE", rows)
+        entries = self.trust_of().register.entries if stand else ()
+        return {p.data["target"]["labeller"]: p.data["envelope"] for p, _ in stand if independence_problem(thaw(p.data["target"]), entries) is None}
 
     def _label_file(self, project_id: str, target: dict) -> dict[str, Any]:
         """The example file of the family, if it is the one the labeller signed for."""
@@ -667,6 +695,7 @@ class OwnerOperations:
             return "no signed answers stand behind them"
         try:
             given = self._labels_given(project_id, done[-1].data["target"]["examples"])
+            attested = self._attested(project_id, done[-1].data["target"]["examples"])
         except Unavailable as e:
             return e.detail
         said: dict[str, dict[str, str]] = {who: {} for who in people}
@@ -678,6 +707,8 @@ class OwnerOperations:
         for who, answers in sorted(said.items()):
             if any(SHEET_LABELS.get(answers.get(i["content_digest"], "")) != i["label"] for s in sets for i in s.record["items"]):
                 return f"the signed answers of {who} do not count any more"
+            if who not in attested:
+                return f"no statement of the owner stands any more that {who} neither wrote nor chose the examples"
         return None
 
     def _label_needs(self, project_id: str) -> list[dict[str, Any]]:
@@ -706,8 +737,10 @@ class OwnerOperations:
         about = {"family": family, "judge": judge, "item_sets": sets, "ask": ask}
         if service is None:
             return run_calibration(registry, **about, content_of=lambda d: examples[d]["content"], thresholds=thresholds)
+        given, attested = self._labels_given(project_id, target["examples"]), self._attested(project_id, target["examples"])
         return remote_calibration(service, registry, **about, examples=self._label_file(project_id, target), thresholds=dict(thresholds or {}),
-                                  files=[p.data["envelope"] for p, _ in self._labels_given(project_id, target["examples"])], policy_bundle=self.cp.policy_bundle_in_force())
+                                  files=[p.data["envelope"] for p, _ in given], attestations=[attested[who] for who in sorted({w for _, w in given} & set(attested))],
+                                  policy_bundle=self.cp.policy_bundle_in_force())
 
     # ---- an expert's decision on a replay (S5.2.4)
     def _expert(self, _project_id: str, grant: dict) -> dict[str, str]:
@@ -732,17 +765,47 @@ class OwnerOperations:
             raise ValidationError(e.detail) from None
         if d["status"] == "FINAL" and (d["record"].get("expert_review") or {}) == {"reviewer": who, "comments": said["comments"], **{
                 k: said[k] for k in ("decision", "tolerances_approved")}}:
-            return {"replay": said["replay_id"], "verdict": d["record"]["verdict"]}              # a crash after the decision: only this record is owed
+            return self._approve_replay(project_id, d, who, said, grant)                        # a crash after the decision: only the records are owed
         if waiting.get(said["replay_id"]) != said["expected_digest"]:
             raise PolicyDenied("this replay does not wait for a decision on the record that was signed: questions.json lists what waits (replays)")
         for other in papers.reviewers(project_id, d["contract_id"]):
             if why := self.other_person(who["id"], other):
                 raise PolicyDenied(f"whoever reviewed the code of this reproduction does not decide on its replay ({other} did): {why}")
-        d = replays.review(project_id=project_id, principal=who, signed=grant["envelope"], **said)
-        return {"replay": said["replay_id"], "verdict": d["record"]["verdict"]}
+        return self._approve_replay(project_id, replays.review(project_id=project_id, principal=who, signed=grant["envelope"], **said), who, said, grant)
+
+    def _approve_replay(self, project_id: str, d: Mapping[str, Any], who: dict[str, str], said: Mapping[str, Any], grant: dict) -> dict:
+        """CR-0170 point 5 (LLD A10): the expert's yes as the GRANTED REVIEW of the replay as it is stored now. Who grants, and on what, is read from the
+        file that was verified. A no needs no approval. Safe to repeat; an approval that was taken back is not granted again."""
+        rid, out = said["replay_id"], {"replay": said["replay_id"], "verdict": d["record"]["verdict"]}
+        if said["decision"] == "REJECT":
+            return out
+        digest, state = record_digest(thaw(d["record"])), None
+        with self.cp.store.read() as u:
+            for p in u.projections.list("approval"):
+                if p.data.get("project_id") == project_id and thaw(p.data.get("subject")) == {"type": REPLAY_SUBJECT, "id": rid} and thaw(p.data["binds"])["artifact_digests"] == [digest]:
+                    state, out["approval"] = p.state, p.entity_id
+        if state not in (None, "REQUESTED", "GRANTED"):
+            raise PolicyDenied(f"the approval {out['approval']} of this replay is {state}: a new version of the product is replayed and decided on")
+        if state is None:
+            out["approval"] = self.cp.approvals.request(
+                project_id=project_id, kind="REVIEW", scope={"action": "approve.REVIEW", "target": f"{REPLAY_SUBJECT}/{rid}"}, binds={"artifact_digests": [digest]},
+                subject=(REPLAY_SUBJECT, rid), requested_by=CONTROLLER, required_role=REPLAY_ROLE, expires_in_s=REPLAY_APPROVAL_S)
+        if state != "GRANTED":
+            self.cp.approvals.grant(out["approval"], who, self.cp.approvals.record(out["approval"])["binds_digest"], decision={
+                "decision": grant["authorization"], "item": f"{rid} {said['expected_digest']}", "verdict": "APPROVE", "signer": who["id"]})
+        return out
+
+    def _replay_approved(self, view: Any, project_id: str, replay_id: str, record: Mapping[str, Any], who: str, files: Iterable[Any]) -> bool:
+        """Whether a GRANTED REVIEW of this person on exactly this stored record is in force, made from one of these signed files."""
+        signed, digest = {p.data["authorization"] for p in files}, record_digest(thaw(record))
+        return any(p.state == "GRANTED" and p.data["project_id"] == project_id and p.data["kind"] == "REVIEW" and p.data["required_role"] == REPLAY_ROLE and p.data["approver"]["id"] == who
+                   and thaw(p.data["subject"]) == {"type": REPLAY_SUBJECT, "id": replay_id} and thaw(p.data["binds"])["artifact_digests"] == [digest]
+                   and p.data["binds_digest"] == binds_digest(thaw(p.data["binds"])) and p.data["decision_binding"]["decision"] in signed
+                   and datetime.fromisoformat(p.data["expires_at"].replace("Z", "+00:00")) > self.cp.clock.dt() for p in view.projections("approval"))
 
     def decision_problem(self, view: Any, project_id: str, replay_id: str, record: Mapping[str, Any]) -> str | None:
-        """Why the decision in this record of a replay does not count now: the expert's file is read again, by the register and the roles as they are now.
+        """Why the decision in this record of a replay does not count now: the expert's file is read again, by the register and the roles as they are now, and a
+        yes also needs its approval record (CR-0170 point 5): the file alone does not replace it.
         None: it counts. "": no file is on record yet, which a plane that stopped in between still owes."""
         from asmh.verify.api import decision_of
         files = [p for p in view.projections(f"record:{RECORD}") if p.data.get("project_id") == project_id and p.data.get("capability") == "REPLAY_DECISION"
@@ -756,7 +819,9 @@ class OwnerOperations:
         for p, who in stands:
             said, review = decision_of(thaw(p.data["target"])), record.get("expert_review") or {}
             if (review.get("reviewer") or {}).get("id") == who and all(review.get(k) == said[k] for k in ("decision", "tolerances_approved")):
-                return None
+                if said["decision"] == "REJECT" or self._replay_approved(view, project_id, replay_id, record, who, [f for f, w in stands if w == who]):
+                    return None
+                return "the expert's yes has no approval record in force: no GRANTED REVIEW on the replay as it is stored"
         return "no signed decision of an expert stands behind it any more"
 
     def _replay_needs(self, project_id: str, d: Path) -> list[dict[str, Any]]:

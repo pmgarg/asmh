@@ -13,8 +13,11 @@ control plane uses (asmh/verify/calibration.py, judges.py, scientific/), run her
 What it takes from the control plane, and writes into the signed bindings where it matters: that a judge's answer came from the model that the
 report names (`judge_asked_through`: this service has no connection to a provider; the calls are in the broker's books), how many runs of this judge
 were begun here before (`begun_before`: an aborted run leaves no report), and for a replay that a person approved the frozen contract and what the
-requirement review said of its units (`from_control_plane`). That a labeller or an expert has the role in the plane's directory is the plane's
-question; here the role of their key counts."""
+requirement review said of its units (`from_control_plane`).
+
+Whose signature counts is read from root's copy of the register alone: the role of the key is the role of its holder (a labeller, an expert, an owner who
+attests that a labeller is independent). A copy shows what is current only while it is young, so without the time of its last fetch, or a day after it,
+nothing is decided here (:func:`_current`). That the holder has the role in the plane's directory too is the plane's question."""
 from __future__ import annotations
 
 import threading
@@ -24,11 +27,11 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable, Iterator, Mapping, Sequence
 
-from asmh.core.api import Conflict, NotFound, PolicyDenied, ValidationError, new_id, record_digest, thaw, workdirs
-from asmh.policy.api import CALIBRATION_LABELS, REPLAY_DECISION, operation_claims, owner_operation_authorizer
+from asmh.core.api import Conflict, NotFound, PolicyDenied, Unavailable, ValidationError, new_id, record_digest, thaw, workdirs
+from asmh.policy.api import CALIBRATION_LABELS, LABELLER_INDEPENDENCE, REPLAY_DECISION, operation_claims, owner_operation_authorizer
 from asmh.schemas import k5
 from asmh.verify import scientific
-from asmh.verify.calibration import load_examples, register_labels, rounds, run_calibration, sheet_answers
+from asmh.verify.calibration import independence_problem, load_examples, register_labels, rounds, run_calibration, sheet_answers
 from asmh.verify.controller_reviews import scope_problems, trust
 from asmh.verify.judges import CALIBRATED_JUDGE_FROM_PHASE, JudgeRegistry, family_key, judge_identity
 from asmh.verify.qa_signers import persons_problem
@@ -40,6 +43,7 @@ from asmh.verify.typed_records import sign_typed_record
 CALIBRATION, ASKED = "CALIBRATION", "CALIBRATION_BEGUN"                      # kinds of ledger lines
 REPORT_SCHEMA, REPLAY_SCHEMA = "artifacts/judge-calibration-report.schema.json", "artifacts/scientific-replay-record.schema.json"
 MAX_RUN_S = 3600
+REGISTER_S = 24 * 3600                                                     # how long root's copy of the register shows which keys and roles are current
 _ONE = threading.Lock()                                                    # a line of the ledger is held against the ones before it
 
 
@@ -56,9 +60,23 @@ def _phase(session: Any, since: int) -> int:
     return phase
 
 
+def _current(service: Any) -> None:
+    """CR-0170 point 6: whether a key was revoked or a role taken away since is known only from a register that was fetched lately. An outage and no
+    refusal for good: the plane keeps the signed file, and asks again after the owner's command."""
+    try:
+        age = service.clock() - datetime.fromisoformat(str(service.register_as_of).replace("Z", "+00:00")).timestamp()
+    except (TypeError, ValueError):
+        age = -1.0
+    if not 0 <= age <= REGISTER_S:
+        raise Unavailable("OWNER: this service cannot establish that the keys and roles in its copy of the register are current"
+                          f"{' (it was fetched ' + str(service.register_as_of) + ')' if service.register_as_of else ''}, so it decides nothing on a signature: "
+                          "sudo python3 /opt/asmh-zones/src/tools/setup_zones.py register")
+
+
 def _signed(session: Any, envelope: Any, capability: str, operation: str) -> tuple[dict[str, str], dict[str, Any]]:
     """(target, grant) of a person's signed operation about this project. It is about one digest, so it does not end with the hours in which the
     control plane may take it from its inbox; a key that counts no more ends it, and a date that is still to come is none."""
+    _current(session.service)
     if not isinstance(envelope, Mapping):
         raise ValidationError("a person's decision is their signed file")
     claims = operation_claims(envelope)
@@ -75,8 +93,9 @@ def _signed(session: Any, envelope: Any, capability: str, operation: str) -> tup
 
 
 # ------------------------------------------------------------------------------------------------ the calibration of a judge
-def _labels(session: Any, family: str, examples: Mapping[str, Any], files: Sequence[Any]) -> dict[str, Any]:
-    """{examples, answers: {person: {digest: answer}}, at: when the last file was signed, files: their digests}: what two people signed."""
+def _labels(session: Any, family: str, examples: Mapping[str, Any], files: Sequence[Any], attestations: Sequence[Any]) -> dict[str, Any]:
+    """{examples, answers: {person: {digest: answer}}, at: when the last file was signed, files, attestations: their digests}: what two people signed, and
+    the owner about each of them."""
     name, _question, held = load_examples(examples)
     if name != family:
         raise ValidationError(f"the examples are of {name}, not of {family}")
@@ -98,9 +117,22 @@ def _labels(session: Any, family: str, examples: Mapping[str, Any], files: Seque
     entries = trust(session.service).register.entries
     if why := persons_problem(two[0], [e for e in entries if e["identity"] == two[0]], two[1], [e for e in entries if e["identity"] == two[1]]):
         raise PolicyDenied(f"two different people label the examples: {why}")
+    if not isinstance(attestations, (list, tuple)):
+        raise ValidationError("a calibration names the files in which the owner attests that the labellers are independent")
+    attested = {}
+    for f in attestations:
+        target, grant = _signed(session, f, LABELLER_INDEPENDENCE, "attest")
+        if (target.get("examples"), target.get("family")) != (digest, family):
+            raise PolicyDenied("the owner attested the independence of a labeller from other examples")
+        if why := independence_problem(target, entries):
+            raise PolicyDenied(why)
+        attested[target["labeller"]] = grant["authorization"]
+    if open_ := [who for who in two if who not in attested]:
+        raise PolicyDenied(f"the owner has not attested that {' and '.join(open_)} neither wrote nor chose the examples")
     if stands["missing"] or stands["again"]:
         raise PolicyDenied(f"the labels are not complete: {stands['missing']} examples are not answered by both, {len(stands['again'])} are asked once more")
-    return {"examples": held, "answers": {who: stands["answers"][who] for who in two}, "at": given[-1][0], "digest": digest, "files": [a for _, a, _, _ in given]}
+    return {"examples": held, "answers": {who: stands["answers"][who] for who in two}, "at": given[-1][0], "digest": digest, "files": [a for _, a, _, _ in given],
+            "attestations": [attested[who] for who in two]}
 
 
 def _earlier(session: Any, family: str, judge: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -115,8 +147,8 @@ def _kept(session: Any, line: Mapping[str, Any]) -> dict[str, Any]:
     raise PolicyDenied("the report of this calibration was signed, and its text is not kept here any more: label new examples")
 
 
-def calibrate(session: Any, job: Any, *, family: str, examples: Mapping[str, Any], files: Sequence[Any], item_sets: Sequence[str], judge: Mapping[str, Any],
-              thresholds: Mapping[str, float], policy_bundle: Mapping[str, str]) -> dict[str, Any]:
+def calibrate(session: Any, job: Any, *, family: str, examples: Mapping[str, Any], files: Sequence[Any], attestations: Sequence[Any], item_sets: Sequence[str],
+              judge: Mapping[str, Any], thresholds: Mapping[str, float], policy_bundle: Mapping[str, str]) -> dict[str, Any]:
     """{report_id, report, envelope}. `item_sets`: under which names the plane registered the two halves of the labels; what is in them is computed
     here. The same question again gets the same report, without asking the judge."""
     _in_scope(session, policy_bundle)
@@ -124,12 +156,12 @@ def calibrate(session: Any, job: Any, *, family: str, examples: Mapping[str, Any
     service, project = session.service, session.project
     if not isinstance(item_sets, (list, tuple)) or not all(isinstance(i, str) and i for i in item_sets) or len(set(item_sets)) != 2 or len(item_sets) != 2 or not isinstance(judge, Mapping):
         raise ValidationError("a calibration names a judge and the two item sets of the plane's register")
-    labels = _labels(session, family, examples, files)
+    labels = _labels(session, family, examples, files, attestations)
     question = record_digest({"family": family, "judge": thaw(judge), "files": sorted(labels["files"]), "item_sets": list(item_sets), "thresholds": dict(thresholds)})
     earlier = _earlier(session, family, judge)
     if (same := next((e for e in earlier if e["kind"] == CALIBRATION and e["question"] == question), None)) is not None:
         return _kept(session, same)
-    about = {"labels": {"examples": labels["digest"], "signed_files": labels["files"]}, "judge_asked_through": "the control plane, one example at a time",
+    about = {"labels": {"examples": labels["digest"], "signed_files": labels["files"], "independence": labels["attestations"]}, "judge_asked_through": "the control plane, one example at a time",
              "begun_before": sum(e["kind"] == ASKED for e in earlier)}
 
     def refuse_used(report: Mapping[str, Any] | None = None) -> None:

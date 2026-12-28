@@ -232,7 +232,13 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
         --target family=claim_check --target examples=@examples.json --target answers=@answers-claim_check-1.json --target reason=TEXT --ref REF
         --credential-file PATH --out FILE
         your answers to a labelling sheet, signed with your own key: they are registered under your name. examples.json is the file the sheet
-        was made from (its digest is signed). Another person signs their own answers; what you see differently is asked once more
+        was made from (its digest is signed). Another person signs their own answers; what you see differently is asked once more. With a key
+        of the role LABELLER only: an owner who labels makes a second key for it
+  reviewer_cli.py owner-operation --capability LABELLER_INDEPENDENCE --operation attest --project prj_...
+        --target family=claim_check --target examples=@examples.json --target labeller=NAME --target "written_by=NAME, NAME" --target chosen_by=NAME
+        --target reason=TEXT --ref REF --credential-file PATH --out FILE
+        the owner's statement that this labeller neither wrote nor chose the examples; reason: how you know. One file for each labeller. Name
+        everybody who wrote or chose them, a program too. Without it the answers of that person are not taken
   reviewer_cli.py owner-operation --capability REPLAY_DECISION --operation decide --project prj_...
         --target replay=art_... --target digest=sha256:... --target decision=ACCEPT|ACCEPT_WITH_LIMITATIONS|REJECT
         --target tolerances_approved=true|false --target scores={} --target reason=TEXT --ref REF --credential-file PATH --out FILE
@@ -953,7 +959,7 @@ def owner_operation_predicate(args, now) -> dict:
     import uuid
     from datetime import timedelta
 
-    from asmh.policy.api import (ATTESTATIONS, CALIBRATION_LABELS, DATASET, KEY_RECOVERY, LEGAL_HOLD, OWNER_OPERATIONS, PLANE_OPERATIONS, PROJECT_KEY_CONTROL,
+    from asmh.policy.api import (ATTESTATIONS, CALIBRATION_LABELS, DATASET, KEY_RECOVERY, LABELLER_INDEPENDENCE, LEGAL_HOLD, OWNER_OPERATIONS, PLANE_OPERATIONS, PROJECT_KEY_CONTROL,
                                  REPLAY_DECISION, REQUIREMENT_CHANGE, RISK_ASSESSMENT)
     known = {**OWNER_OPERATIONS, **ATTESTATIONS}
     if args.operation not in known.get(args.capability, ()):
@@ -965,7 +971,7 @@ def owner_operation_predicate(args, now) -> dict:
                              (REPLAY_DECISION, "scores")):   # the file's content is what is signed
         if args.capability == capability and target.get(name, "").startswith("@"):
             target[name] = json.dumps(json.loads(Path(target[name][1:]).read_text(encoding="utf-8")), ensure_ascii=False, sort_keys=True)
-    if args.capability == CALIBRATION_LABELS and target.get("examples", "").startswith("@"):
+    if args.capability in (CALIBRATION_LABELS, LABELLER_INDEPENDENCE) and target.get("examples", "").startswith("@"):
         target["examples"] = record_digest(json.loads(Path(target["examples"][1:]).read_text(encoding="utf-8")))
     if len(target) != len(args.target) or not target:
         raise ValidationError("--target is name=value, each name once")

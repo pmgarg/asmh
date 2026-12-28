@@ -838,6 +838,11 @@ class ControllerService:
         return tuple(S.register_now(self._now(), "controller", "reviewers")) or self.owners
 
     @property
+    def register_as_of(self) -> Any:
+        """When root last fetched the register of these entries from the governance branch (`setup_zones.py register`); None: nobody said."""
+        return self._now()["controller"].get("reviewers_as_of")
+
+    @property
     def staging(self) -> dict[str, Any]:
         """CR-0137 (proposed): {project: {"socket", "uid"}}, the way to the staging environment of each project; root's file names it."""
         return dict(self._now()["controller"].get("staging") or {})

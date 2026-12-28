@@ -52,6 +52,9 @@ APPROVER_ROLES: dict[str, frozenset[str]] = {
     "STAGING_DEPLOY": frozenset({"owner", "release_manager"}), "RELEASE": frozenset({"owner", "release_manager"}),
     "POLICY_CHANGE": frozenset({"security_approver"}), "HARNESS_PROMOTION": frozenset({"owner"}),
     "RISK_ACCEPTANCE": frozenset({"owner"})}
+# CR-0170 (proposed), LLD A10: the approval of one clean replay of a paper's results. It is a REVIEW that a person with the directory role `expert`
+# decides, and only with their signed decision on that replay; the role decides nothing else, and nobody else decides this.
+REPLAY_SUBJECT, REPLAY_ROLE = "scientific_replay", "expert"
 WAIVER_AUTHORITIES = frozenset({"waiver_authority", "security_approver"})    # K4 waivers/{id}:grant
 # CR-0012 (owner-approved 2026-12-13 10:21 UTC): a scoped evaluation operator decides only these kinds, as these
 # roles, only on evaluation projects whose protocol includes the current operator-rule digest. Everything else
@@ -102,6 +105,7 @@ RELEASE_APPROVAL_KINDS = frozenset({"STAGING_DEPLOY", "RELEASE"})   # decide rel
 CONTROL_PLANE = {"id": "asmh-control-plane", "kind": "service"}
 CLOCK = {"id": "asmh-clock", "kind": "service"}
 
+_SIGNED = re.compile(r"sha256:[0-9a-f]{64}")
 Guard = Callable[[GuardContext], "bool | tuple[bool, str]"]
 SubjectBinds = Callable[[ReadView, str], "Mapping[str, Any] | None"]
 
@@ -200,6 +204,13 @@ def non_waivable(gate: str, items: Iterable[str], closed: Iterable[str] = ()) ->
     project's configuration closes (DEC28-06: `gates.non_waivable_items`; asmh.core.plane_config)."""
     known, shut = gate_items().get(gate, {}), set(closed)
     return [i for i in items if i in shut or not known.get(i, False)]
+
+
+def deciders(kind: Any, subject_type: Any) -> frozenset[str]:
+    """The roles that may decide this kind of approval about this type of subject."""
+    if subject_type == REPLAY_SUBJECT:
+        return frozenset({REPLAY_ROLE}) if kind == "REVIEW" else frozenset()
+    return APPROVER_ROLES.get(str(kind), frozenset())
 
 
 # ------------------------------------------------------------------------------------------------ records
@@ -584,8 +595,11 @@ class ApprovalGuards:
             need = data.get("required_role")
             return _r(need in WAIVER_AUTHORITIES and need in roles,
                       f"approver roles {sorted(roles)} cannot decide a waiver needing {need}")
-        kind, need = data.get("kind"), data.get("required_role")
-        return _r(need in APPROVER_ROLES.get(kind, ()) and need in roles,
+        kind, need, about = data.get("kind"), data.get("required_role"), (_subject(data) or ("",))[0]
+        if about == REPLAY_SUBJECT and ctx.transition.id in DECISION_VERDICT and not _SIGNED.fullmatch(
+                str((thaw(ctx.command.data_patch or {}).get("decision_binding") or {}).get("decision"))):
+            return False, "a replay is approved by the expert's own signed decision on it alone (CR-0170)"
+        return _r(need in deciders(kind, about) and need in roles,
                   f"approver roles {sorted(roles)} cannot decide {kind} (needs {need})")
 
     def separation_of_duties(self, ctx: GuardContext):
@@ -1025,7 +1039,9 @@ class ApprovalService:
         if machine == "approval":
             if kind not in APPROVER_ROLES:
                 raise ValidationError(f"unknown approval kind {kind}")
-            roles = APPROVER_ROLES[kind]
+            roles = deciders(kind, subject[0])
+            if not roles:
+                raise ValidationError(f"a {subject[0]} is decided by a REVIEW alone, not {kind}")
             role = required_role or ("owner" if "owner" in roles else sorted(roles)[0])
             if role not in roles:
                 raise ValidationError(f"{kind} approvals are decided by {sorted(roles)}, not {role}")

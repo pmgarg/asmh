@@ -169,7 +169,7 @@ TABLE: dict[str, dict[str, object]] = {
     "calibrate": {
         "family": ("requirement_review", "are of claim_check"), "examples": ({"family": "claim_check", "question": "Another one?", "examples": [
             {"content": {"Statement": "x"}}]}, "other examples"),
-        "files": ([], "names the files"), "item_sets": (["art_one", "art_one"], "two item sets"), "thresholds": ({"max_fpr": 9.0}, "the run is not valid"),
+        "files": ([], "names the files"), "attestations": ([], "has not attested"), "item_sets": (["art_one", "art_one"], "two item sets"), "thresholds": ({"max_fpr": 9.0}, "the run is not valid"),
         "judge": "SHOWN: its answers come through the control plane, and the signed report says so (judge_asked_through); it counts for the judge it names alone",
         "policy_bundle": ({"version": "1.0.0", "digest": "sha256:" + "0" * 64}, "policy bundle")},
     "paper_runtime": {

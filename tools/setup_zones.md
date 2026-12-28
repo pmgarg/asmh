@@ -318,6 +318,15 @@ What it does not do: the harness still decides which signed release is deployed,
      one was revoked.
 
   A revocation is never taken back, and no later install forgets it, not even one with an older register.
+* **Before people's signed labels or an expert's decision are used** (CR-0170, proposed), and again when that is more than 24 hours ago or after an `install`:
+
+  ```bash
+  cd /
+  sudo python3 /opt/asmh-zones/src/tools/setup_zones.py register
+  ```
+
+  It fetches the register of the governance branch. The verification controller cannot know otherwise whether a key was revoked or a role was taken away
+  meanwhile, and then decides nothing on such a signature; the signed files wait. Check the names it shows.
 * **What each trial spent:** `sudo cat /srv/asmh/custody/asmh-broker/spend.json`; every call without its text: `calls.jsonl` beside it.
 * **"The key register is gone", "names signatures, but ... holds no key", "the signature log cannot be counted" or "line N of the signature log cannot be read":** the signer stops
   rather than start again with new keys or forget what was signed. Do not delete anything in `/srv/asmh/custody/asmh-signer`. With a backup all its

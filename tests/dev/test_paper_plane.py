@@ -168,7 +168,7 @@ class Paper:
 
     def channel(self, inbox):
         """The owner's inbox of this plane, with a register that says who holds which key."""
-        self.keys, self.persons = {w: owner_key(w) for w in ("erin", "quinn")}, {"erin": "Erin E.", "quinn": "Quinn Q."}
+        self.keys, self.persons = {w: owner_key(w, "EXPERT") for w in ("erin", "quinn")}, {"erin": "Erin E.", "quinn": "Quinn Q."}
         cp = self.f.cp
         self.ops = cp.owner_operations = OwnerOperations(cp, inbox, trust_of=lambda: owner_register(*({**k[0], "person": self.persons[w]} for w, k in self.keys.items())))
         self.dir = inbox / self.prj

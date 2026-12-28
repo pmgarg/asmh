@@ -21,6 +21,10 @@ Read tools/setup_zones.md first. The OWNER runs this with sudo on the paid compu
   sudo python3 /opt/asmh-zones/src/tools/setup_zones.py revoke (--key-id KEY | --reservation RESERVATION) --reason TEXT [--dry-run]
       ends what you approved, at once and for good: the broker sends no further call. KEY: a key of yours or of a verifier; nothing is sent for
       anybody until the updated reviewer register is installed (tools/setup_zones.md, "Revoke"). Needs no new commit and no restart.
+  sudo python3 /opt/asmh-zones/src/tools/setup_zones.py register [--dry-run]
+      CR-0170, PROPOSED: fetches the reviewer register from the protected governance branch, installs its public keys and notes the time. The
+      verification controller counts the signature of a labeller, of an expert and of an owner about a labeller for 24 hours after that, and not at all
+      before the first time or after an `install`. Works while a trial runs; needs no new commit and no restart.
   sudo python3 /opt/asmh-zones/src/tools/setup_zones.py release-accounts --project PROJECT --source URL [--branch main] [--dry-run]
       CR-0130 and CR-0137, both PROPOSED: give it after you approved them. Users asmh-builder (makes and signs releases) and asmh-deployer (holds the
       containers of staging and production), each with a directory and a Docker without root rights of its own, and their programs: the build service, and
@@ -231,7 +235,8 @@ def document(runner_uid: int, custody: Path, data: Path, *, total_usd: float, ma
             "controller": {"user": CONTROLLER, "state": str(c), "socket": str(RUN / CONTROLLER / "sessions.sock"),
                            "artefacts": str(c / "vm") if microvm else None, "rootfs": str(c / "vm/rootfs.ext4") if microvm else None,
                            "qa_signers": str(ETC / "qa-signers.json"), "seal_key_file": str(custody / CONTROLLER / "seal.key"),
-                           "owners": owners, "reviewers": reviewers, "commit": commit},
+                           "owners": owners, "reviewers": reviewers, "commit": commit,
+                           "reviewers_as_of": None},                 # `register` says when: an install takes the clone as it finds it
             "broker": {"user": SERVICES["broker"], "state": str(b), "socket": str(RUN / "asmh-broker/sessions.sock"),
                        "key_file": str(b / "provider-key"), "upstream_host": "api.anthropic.com", "max_run_usd": max_run_usd,
                        "total_usd": total_usd, "prices": prices(), "owners": owners, "commit": commit}}
@@ -612,6 +617,24 @@ def revoke(a: argparse.Namespace, do: Steps) -> None:
         print(f"NOTE: the broker's books do not know {a.reservation}: no trial has used it here. Look whether it is spelled right.")
 
 
+def register(do: Steps) -> None:
+    """The time is taken before the fetch, so nothing newer than the copy is claimed; without a fetch that worked nothing is written."""
+    at, path = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), ETC / "zones.json"
+    do.run("git", "-C", SOURCE, "fetch", "--quiet", "origin", f"+refs/heads/{GOVERNANCE_REF.removeprefix('refs/remotes/origin/')}:{GOVERNANCE_REF}")
+    if do.dry:
+        print(f"[dry-run] write into {path} the keys of {GOVERNANCE_REF}:{REGISTER} and the time")
+        return
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    doc["broker"]["owners"] = doc["controller"]["owners"] = owners()
+    doc["controller"] |= {"reviewers": reviewers(), "reviewers_as_of": at}
+    do.write(path, json.dumps(doc, indent=1) + "\n")
+    for e in doc["controller"]["reviewers"]:
+        print(f"{e['role']}: {e['identity']} {e['key_id']} {e['status']}")
+    for key in still_in_use(doc):
+        print(f"THE KEY {key} IS REVOKED HERE, and the register of the governance branch still names it as in use")
+    print(f"The verification controller counts these keys and roles as current until 24 hours after {at}.")
+
+
 def _reservations(state: Path) -> set[str]:
     try:
         return set(json.loads((state / "spend.json").read_text(encoding="utf-8")))
@@ -864,7 +887,7 @@ def store_file(path: Path, content: bytes, owner: pwd.struct_passwd) -> None:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("install", "key", "wrapping-keys", "release-accounts", "start", "stop", "revoke", "check"):
+    for name in ("install", "key", "wrapping-keys", "release-accounts", "start", "stop", "revoke", "register", "check"):
         p = sub.add_parser(name)
         p.add_argument("--dry-run", action="store_true")
         if name == "wrapping-keys":
@@ -899,6 +922,8 @@ def main(argv: list[str] | None = None) -> int:
             make_wrapping_keys(a, do)
         elif a.cmd == "revoke":
             revoke(a, do)
+        elif a.cmd == "register":
+            register(do)
         elif a.cmd == "release-accounts":
             release_accounts(a, do)
         elif a.cmd == "check":
