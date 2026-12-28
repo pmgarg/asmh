@@ -319,6 +319,23 @@ def observed_interfaces(design: Mapping[str, Any], passed: Iterable[str], unmatc
     return {i: sorted(o["id"] for o in rows) for i, rows in about.items()}, sorted(lacking)
 
 
-__all__ = ["ARCH_SUITE", "QUALITY_SUITE", "TRACE_SUITE", "architecture_items", "architecture_results", "architecture_suite", "check_result", "compile_adr_checks",
+NOT_DUE = "level 3 mutation testing is NOT applicable: no merged task of high risk, and nothing that touches security by the approved requirements and the design"
+
+
+def adversarial(levels: Mapping[str, Any], risky: Sequence[str]) -> tuple[str, str]:
+    """SEC-2 by one passed run of the whole product (CR-0132 point 4), the same for the control plane and for the verification service. `levels`:
+    attempts.level_selection of that run; `risky`: the merged tasks of high risk."""
+    from asmh.verify.mutation import threshold_met
+    from asmh.verify.policy import policy_threshold
+    if 3 in (levels.get("levels") or ()):
+        outcome, why = threshold_met(levels.get("level3"), policy_threshold("verifier_min_mutation_score", None, "higher"))
+        return outcome, f"level 3 mutation testing is applicable and ran: {why}"
+    if risky or levels.get("security_relevant") is not False:
+        return "UNVERIFIABLE", (f"level 3 mutation testing is applicable and did NOT run: merged tasks of high risk {sorted(risky)[:10]}, "
+                                f"or security ({levels.get('reason')})")[:600]
+    return "PASS", NOT_DUE
+
+
+__all__ = ["adversarial", "ARCH_SUITE", "QUALITY_SUITE", "TRACE_SUITE", "architecture_items", "architecture_results", "architecture_suite", "check_result", "compile_adr_checks",
            "measure_targets", "observed_interfaces", "quality_result", "quality_suite", "quality_targets", "rule_specs", "sandbox_commands", "stated_errors", "static_metrics", "target_scope", "tree_counts",
            "tree_digest", "tree_measures", "tree_sizes"]

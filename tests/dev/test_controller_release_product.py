@@ -113,6 +113,20 @@ def test_what_does_not_hold_takes_exactly_its_items_away(zone, release, change, 
     assert {i: o for i, o in got.items() if o != "PASS"} == dict.fromkeys(items, outcome), said(release)
 
 
+def test_sec_2_is_the_mutation_threshold_computed_again_from_the_services_own_run(zone, release):  # noqa: F811
+    """AT-FR-GT-01, CR-0132 point 4: a real run of the whole product with level 3; then the same run with other counts, or none, under the word PASS."""
+    whole = SimpleNamespace(commit=release.commit, tree=release.tree)
+    assert release.ask()["SEC-2"] == "PASS" and "level 3 mutation testing is NOT applicable" in said(release)["SEC-2"]
+    release.evidence = release.gate.verify(whole, whole=True, task_kind="SYSTEM", security_relevant=True, security_reason="a password")
+    assert release.ask(risky=["tsk_1"])["SEC-2"] == "PASS" and "reaches the threshold 0.7" in said(release)["SEC-2"], said(release)
+    kept = list(zone.controller.details.read(PRJ))[-1]
+    (counts,) = kept["levels"]["level3"]
+    for n, (level3, outcome) in enumerate((([{**counts, "killed": 1, "survived": counts["mutants"] - 1}], "FAIL"), ([], "UNVERIFIABLE"), (None, "UNVERIFIABLE"))):
+        zone.controller.details.append(PRJ, {**{k: v for k, v in kept.items() if k not in ("seq", "at", "prev", "digest")}, "run": f"vrun_{n}", "levels": {**kept["levels"], "level3": level3}})
+        zone.controller.ledger(PRJ, {**{k: v for k, v in lines(zone, "RUN")[-1].items() if k not in ("seq", "at", "prev", "digest")}, "run": f"vrun_{n}"})
+        assert release.ask()["SEC-2"] == outcome, said(release)["SEC-2"]
+
+
 def test_a_changed_requirement_takes_what_was_found_before_away(zone, release):  # noqa: F811
     """The gates were evaluated under the older text: nothing carries over, and the older evidence is refused."""
     SA.show(zone.service, release.gate.requirements[0], small(19, version=2), day=1, obligations=WANT, interfaces=compilation()["interfaces"])

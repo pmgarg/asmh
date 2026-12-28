@@ -107,7 +107,7 @@ class ReleasePath:
                                   environment=ports["environment"].current_digest, policy_bundle=ports["publisher"].bundle_in_force(), clock=clock) if cp.verification_service is None else ServiceJudge(
             lambda **what: cp.phase2.gates.gate_signer(project_id)(**what), profile=licences[1], clock=clock)
         judged = ReleaseGateEvidence(cp.engine, judge=self.judge, envelope=lambda ref: json.loads(envelope(ref)), file=build.file, evidence=self._evidence,
-                                     admitted=self._admitted, current=gates.current)
+                                     admitted=self._admitted, current=gates.current, adversarial=gates.adversarial)
         self.adapters = release_adapters(cp.engine, target, self.verifier, self.watch, before_staging=self.lay_down if by_service else None)
         self.pipeline = ReleasePipeline(
             cp.engine, build=build, runtime_manifest=lambda c: runtime(c.project_id), verifier=self.verifier, watch=self.watch,

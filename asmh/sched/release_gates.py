@@ -214,7 +214,8 @@ class ReleaseGates:
         return dict.fromkeys(VERIFIED[3:], said)
 
     def _adversarial(self, view: Any, pid: str, man: Mapping[str, Any], rec: Mapping[str, Any], facts: Mapping[str, Any]) -> Answer:
-        """A PASS of the run says that every level it selected passed; what is asked here is whether level 3 was among them where it must be."""
+        """A PASS of the run says that every level it selected passed; what is asked here is whether level 3 was among them where it must be, and
+        whether its counts reach the mandatory mutation threshold (CR-0132)."""
         project = view.projection("project", pid)
         overall = str((project.data.get("risk_class") if project is not None else None) or "HIGH")
         risky = []
@@ -224,13 +225,21 @@ class ReleaseGates:
                 if t is None or str(t.data.get("risk_class") or overall) in RISKY:
                     risky.append(str(p.data["task"]))
         sel = rec.get("level_selection") or {}
-        facts = {**facts, "risky": sorted(risky), "levels": sel.get("levels")}
-        if 3 in (sel.get("levels") or ()):
-            return Answer("PASS", "the adversarial tests (level 3) ran on this commit and passed", facts)
-        if risky or sel.get("security_relevant") is not False:
-            return Answer(None, f"tasks {sorted(risky)} are HIGH or CRITICAL risk, or the change may touch security ({sel.get('reason')}), and no "
-                                "adversarial tests (level 3) ran on this commit"[:600], facts)
-        return Answer("PASS", "no change of HIGH or CRITICAL risk, and none that touches security", facts)
+        outcome, why = gate_checks.adversarial(sel, risky)
+        return Answer(outcome if outcome in ("PASS", "FAIL") else None, why, {**facts, "risky": sorted(risky), "levels": sel.get("levels"), "level3": sel.get("level3")})
+
+    def adversarial(self, man: Mapping[str, Any]) -> dict[str, Any] | None:
+        """What stands for SEC-2 of this release now, for QLT-2, which refers to it (CR-0132 point 4); None while nobody verified the whole
+        product at its commit. asmh.release ReleaseGateEvidence asks."""
+        pid = str(man["project_id"])
+        with self.cp.store.read() as u:
+            view = ReadView(u)
+            rec = release_run(view, pid, man["source_commit"])
+            if rec is None or (self.cp.currency_ports.get(pid) or (None, None))[1] is None:
+                return None
+            a = self._verified(view, pid, man)["SECURITY", "SEC-2"]
+        risky = sorted(a.facts.get("risky") or ())
+        return {"outcome": a.outcome or "UNVERIFIABLE", "said": a.why, "risky": risky, "of": {"record": rec["id"], "levels": a.facts.get("level3")}}
 
     def _reviewed(self, view: Any, pid: str, man: Mapping[str, Any]) -> Answer:
         check = semantic_check(view, pid, man["source_commit"])

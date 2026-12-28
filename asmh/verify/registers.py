@@ -198,6 +198,10 @@ NOT_DECISIONS = {
     "verify.rubrics:_is_pass_band": "reads a band's meaning; reached only through verify.rubrics:item_verdict (registered)",
     "verify.trace_facts:stated_behaviour": "what one run showed of one contract, a fact of a trace link; the item is decided by verify.trace_facts:trace_items "
                                            "and signed by verify.controller_gates",
+    "verify.mutation:threshold_met": "the score of level 3 computed again for SEC-2, reached only through verify.gate_checks:adversarial; probed in "
+                                     "tests/dev/test_security_obligations.py",
+    "verify.gate_checks:adversarial": "one item of a release, SEC-2; the control plane and verify.controller_release_gates ask it, the latter signs it; probed in "
+                                      "tests/dev/test_security_obligations.py, tests/dev/test_controller_release_product.py",
     "verify.controller_release_gates:_requirements": "one item of a release, REQ-1; signed with the others by verify.controller_gates and probed in "
                                                      "tests/dev/test_controller_release_product.py",
     "verify.behaviour:_transitions": "per-kind evaluator reached only through verify.behaviour:judge (registered)",

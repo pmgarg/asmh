@@ -3,14 +3,17 @@ asks it for every page and operation its runtime manifest declares or its sitema
 
 ZAP is an image pinned by digest, on the product's own network, which has no way out. A finding of high risk blocks; lower ones are said.
 No answer (never a PASS): a product that does not speak HTTP, one that went down under the attack, a declared path nobody answered, a
-report that is not there. What it does not see: what lies behind a sign-in (the record names each such address), and faults that only a script inside a browser shows."""
+report that is not there, and an address behind a sign-in (CR-0132 point 3): the tool does not sign in, so whatever stands there was not attacked. Only security evidence
+of the authenticated part, current and signed by somebody independent, could close that; no form of it exists in this version, so nothing is taken for it.
+What it does not see: faults that only a script inside a browser shows."""
 from __future__ import annotations
 
+import html
 import json
 import re
 from pathlib import Path
-from typing import Any, Mapping
-from urllib.parse import quote
+from typing import Any, Callable, Iterable, Mapping
+from urllib.parse import quote, urljoin, urlsplit
 
 from asmh.core.api import Unavailable, documents, new_id, workdirs
 from asmh.release import scanners
@@ -23,6 +26,12 @@ WARNED = 2                                     # ZAP's exit code: the plan ran t
 HIGH = "3"                                     # ZAP's risk "high", whatever its confidence
 LOWER = ("0", "1", "2")
 MINUTES = 5
+KEEP = 200_000                                 # of an answer, for the links and the fields in it
+HOPS = 5
+MORE = 300                                     # addresses that a page links to and nobody declared
+REFUSED = (401, 403, 407)
+ASKS_FOR_A_WORD = re.compile(r"""\btype["']?\s*[:=]\s*["']?password\b|\bautocomplete\s*=\s*["']?(?:current-password|one-time-code|webauthn)\b""", re.I)
+LINKS = re.compile(r"""\b(?:href|action|src|formaction)\s*=\s*(?:"([^"]{1,2000})"|'([^']{1,2000})'|([^\s"'<>]{1,2000}))""", re.I)
 DOM_XSS = 40026                                # needs a browser for every page; ZAP ends without a report where it cannot start one
 
 
@@ -42,15 +51,20 @@ def attack(digest: str, file: bytes, runtime: Mapping[str, Any], *, project_id: 
 
 
 def _attacked(target: ContainerTarget, release_id: str, runtime: Mapping[str, Any], at: Path, out: Scan) -> None:
-    served = sitemap(target.ask(STAGING, release_id, [{"path": sitemap_path(runtime), "keep": 200_000}])["answers"])
+    at_map = {"method": "GET", "path": sitemap_path(runtime)}
+    of_map = target.ask(STAGING, release_id, [{**at_map, "keep": KEEP}])["answers"]
+    served = sitemap(of_map)
     if nameless := pages(runtime, served)[1]:
         out.open.append(f"no address is declared for the pages {', '.join(nameless[:10])}")
     wanted = asked_for(runtime, served)
-    before = target.ask(STAGING, release_id, wanted)["answers"]
+    before = target.ask(STAGING, release_id, [{**r, "keep": KEEP} for r in wanted])["answers"]
     if silent := [f"{r['method']} {r['path']}" for r, a in zip(wanted, before, strict=True) if a["code"] is None]:
         out.open.append(f"nobody answered {', '.join(silent[:10])}")
-    if doors := [f"{r['method']} {r['path']}" for r, a in zip(wanted, before, strict=True) if a["code"] in (401, 403)]:
-        out.noted.append(f"attack: NOT attacked behind the sign-in: {', '.join(doors[:20])}{f' and {len(doors) - 20} more' if len(doors) > 20 else ''}")
+    doors, untold = behind_a_sign_in(lambda asked: target.ask(STAGING, release_id, asked)["answers"], [*zip(wanted, before, strict=True), *zip([at_map], of_map)])
+    if doors:
+        out.open.append(f"NOT attacked behind the sign-in: {', '.join(doors[:20])}{f' and {len(doors) - 20} more' if len(doors) > 20 else ''}")
+    if untold:
+        out.open.append(f"it is not known whether a sign-in stands before {', '.join(untold[:10])}")
     at.mkdir()
     at.chmod(0o777)                                             # the image's own user writes the report
     host = target.host(STAGING, release_id)
@@ -69,6 +83,48 @@ def _attacked(target: ContainerTarget, release_id: str, runtime: Mapping[str, An
     judged(alerts, host, out)
     if target.restarts(STAGING, release_id):
         out.open.append("the product went down under the attack")
+
+
+def _inside(link: str, at: str) -> str | None:
+    """The address on the product itself that a link or a redirect at `at` leads to; None: elsewhere."""
+    try:
+        here, to = urlsplit("http://product" + at), urlsplit(urljoin("http://product" + at, link.strip()))
+    except ValueError:
+        return None
+    if to.scheme not in ("http", "https") or to.netloc != here.netloc:
+        return None
+    return (to.path or "/") + (f"?{to.query}" if to.query else "")
+
+
+def behind_a_sign_in(ask: Callable[[list[dict[str, Any]]], list[Mapping[str, Any]]], seen: Iterable[tuple[Mapping[str, Any], Mapping[str, Any]]]) -> tuple[list[str], list[str]]:
+    """(the addresses that a sign-in keeps the attack from, those where that could not be found out). `seen`: the requests with their answers. An
+    address is behind a sign-in when it refuses (401, 403, 407), or answers with a field for a password, or leads to such an address or out of
+    the product; so is one that a page of the product links to and nobody declared."""
+    rows = [(f"{r.get('method', 'GET')} {r['path']}", str(r["path"]), a) for r, a in seen]
+    known, more = {p for _n, p, _a in rows}, list[str]()
+    for _name, path, a in rows:
+        for m in LINKS.finditer(str(a.get("text") or "")):
+            to = _inside(html.unescape(next(x for x in m.groups() if x)), path)
+            if to is not None and to not in known:
+                known.add(to)
+                more.append(to)
+    untold = [f"{len(more) - MORE} further addresses that pages link to"] if len(more) > MORE else []
+    more = more[:MORE]
+    rows += [(f"GET {p}", p, a) for p, a in zip(more, ask([{"method": "GET", "path": p, "keep": KEEP} for p in more]) if more else [], strict=True)]
+    doors = []
+    for name, path, a in rows:
+        for _hop in range(HOPS):
+            if not isinstance(a.get("code"), int) or not 300 <= a["code"] < 400 or a["code"] == 304:
+                break
+            path = None if not a.get("to") else _inside(str(a["to"]), path)
+            if path is None:
+                break
+            (a,) = ask([{"method": "GET", "path": path, "keep": KEEP}])
+        if path is None or a.get("code") in REFUSED or ASKS_FOR_A_WORD.search(str(a.get("text") or "")):
+            doors.append(name)
+        elif a.get("code") is None or 300 <= a["code"] < 400 and a["code"] != 304:
+            untold.append(name)
+    return list(dict.fromkeys(doors)), untold
 
 
 def judged(alerts: list[Mapping[str, Any]], host: str, out: Scan) -> None:

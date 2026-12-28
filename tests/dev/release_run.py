@@ -112,7 +112,8 @@ class Run:
                              profile="COMMERCIAL_SAAS", environment=lambda: GATE_ENV, policy_bundle=BUNDLE, clock=lambda: self.now(),
                              **({} if attacked else {"attack": lambda *a, **k: Scan(tools={"zap": "stand-in"})}))
         judged = ReleaseGateEvidence(self.engine, judge=judge, envelope=lambda ref: json.loads(zones.store.get(ref)), file=zones.service.file,
-                                     evidence=lambda pid: self.evidence, admitted=lambda m: [w[0] for w in self.product.wheels.values()], current=self.current)
+                                     evidence=lambda pid: self.evidence, admitted=lambda m: [w[0] for w in self.product.wheels.values()], current=self.current,
+                                     adversarial=lambda m: {"outcome": "PASS", "said": "stand-in: no verification runs here", "risky": [], "of": {}})
         self.pipeline = ReleasePipeline(
             self.engine, gate_evidence=judged, build=zones.service, runtime_manifest=lambda c: (1, W.MANIFEST), verifier=self.verifier, watch=self.watch,
             staging=StagingChecks(self.engine, controller=controller.run, file=zones.service.file, evidence=lambda pid: self.evidence, serving=self.serving),
