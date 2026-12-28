@@ -387,9 +387,9 @@ def test_with_a_register_only_a_signed_manifest_runs(zone, product, tmp_path):
     with pytest.raises(PolicyDenied, match="not a signed QA attestation"):
         product.run(product.alone)
 
-    def sign(manifest=MANIFEST, key=None, **packet):
+    def sign(manifest=MANIFEST, key=None, at="2026-12-27T00:00:00Z", **packet):
         body = project_attestation_body(manifest, {"project_id": PRJ, "requirements_digest": APPROVED_DIGEST, **packet}, qa_identity=IF.QA_HUMAN["id"],
-                                        key_id=QA.register().entries[0]["key_id"], attested_at="2026-12-27T00:00:00Z", use="DEVELOPMENT")
+                                        key_id=QA.register().entries[0]["key_id"], attested_at=at, use="DEVELOPMENT")
         return sign_attestation(body, key or IF._qa_key()[0])
     for bad, why in ((sign(project_id=OPS), "another project"), (sign(requirements_digest="sha256:x"), "another set of requirements"),
                      (sign({**MANIFEST, "journeys": [{**JOURNEY, "criteria": []}]}), "another manifest"),
@@ -402,7 +402,14 @@ def test_with_a_register_only_a_signed_manifest_runs(zone, product, tmp_path):
     for c in (product.merge, product.alone):
         product.run(c)
     assert "manifest signed by QA for DEVELOPMENT use" in product.kept.get(product.publish())["result"]["details"]
-    was = zone.path.read_text()
+    product.signed = sign(at="2026-12-27T06:00:00Z")
+    product.run(product.alone)
+    newest, product.signed = product.signed, sign()
+    with pytest.raises(PolicyDenied, match="QA signed a later one, which replaced it"):                    # superseded: no run and no evidence
+        product.run(product.alone)
+    with pytest.raises(PolicyDenied, match="QA signed a later one, which replaced it"):
+        product.publish()
+    product.signed, was = newest, zone.path.read_text()
     Z.installed(zone.path, revocations={"keys": {QA.register().entries[0]["key_id"]: {"reason": "lost"}}, "reservations": {}})
     with pytest.raises(PolicyDenied, match="not an ACTIVE QA key"):            # revoked by the owner on this computer: at once, before the next install
         product.publish()

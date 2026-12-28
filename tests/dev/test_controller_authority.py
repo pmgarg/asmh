@@ -184,6 +184,14 @@ def test_an_older_signature_for_the_same_reservation_is_a_replay(zone):  # noqa:
     zone.cz = opened(zone, PRJ, **newer)                                         # the one in force goes on
 
 
+def test_a_project_that_was_begun_under_another_reservation_is_not_entered(zone):  # noqa: F811
+    """No signature can say this today, since the project follows from the reservation; the ledger holds it whatever that rule becomes."""
+    last = next(e for e in zone.controller.entries(PRJ) if e["kind"] == "SCOPE")
+    zone.controller.ledger(PRJ, {**last, "reservation": "reservation:zone-tests-2"})
+    with pytest.raises(PolicyDenied, match=f"{PRJ} is the project of reservation:zone-tests-2, not of {Z.RESERVATION}"):
+        reopened(zone, **Z.under_protocol())
+
+
 @pytest.mark.parametrize("what, why", [((Z.RESERVATION,), "was revoked: begin a new trial"), ((), "refused|register|ACTIVE|revoked")], ids=["the reservation", "the key"])
 def test_a_revocation_ends_the_session_that_is_open(zone, verified, what, why):  # noqa: F811
     run = verified.verify()
@@ -558,3 +566,6 @@ def test_tests_that_never_failed_here_stay_in_the_suite(zone, verified):  # noqa
         store.dispute(CONTROLLER, "TO-MUL", reason=reason, criteria=[TVS.C2])
     (h,) = store.dispute(CONTROLLER, "TO-ADD", reason=reason, criteria=[TVS.C1])
     assert store.usable_tests(CONTROLLER, "TO-ADD", purpose="t") == [] and store.status(h)
+    verified.suite["digest"] = store.suite_digest()
+    with pytest.raises(PolicyDenied, match=f"test {h} of obligation TO-ADD was set aside, and no owner signed"):       # set aside is not gone
+        _publish(verified, verified.verify(name="good"))
