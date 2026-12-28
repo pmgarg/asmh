@@ -1,4 +1,4 @@
-"""The owner's signed operations of phases 3 to 5: the route of a research (S5.3.6), a data set of the product (S4.5.3), several versions of a
+"""The owner's signed operations of phases 3 to 5: the route of a research (S5.3.6), a data set (S4.5.3) and the trust statement (FR-RL-04) of the product, several versions of a
 critical part (S5.3.1) and the catalogue of the approved stack (S3.2.2).
 
 Trusts: the reviewer register the channel was composed with, the plane's directory, and the hash-chained log. Untrusted: the files. Probed for each
@@ -9,15 +9,15 @@ place; and the planes of phases 3 and 5 run under phase 1's data profile (tests/
 from __future__ import annotations
 
 import json
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
 
-from asmh.core.api import PolicyDenied, ReadView, ValidationError, new_id, thaw
+from asmh.core.api import PolicyDenied, ReadView, ValidationError, new_id, record_digest, thaw
 from asmh.evals.deployment_dependencies import ApprovedStack
 from asmh.policy.api import Directory, operation_claims
-from asmh.release.api import DatasetBook
+from asmh.release.api import DatasetBook, project_trust, signed_body
 from asmh.release.data_checks import dataset_id
 from asmh.sched.api import OwnerOperations
 from asmh.sched.late_phases import LatePhases
@@ -218,6 +218,123 @@ def test_the_owners_tool_signs_the_content_of_the_statement(tmp_path):
     args = SimpleNamespace(capability="DATASET", operation="declare", project="prj_x", hours=1, ref="d", target=[f"dataset=@{tmp_path / 'd.json'}", "reason=r"])
     p = reviewer_cli.owner_operation_predicate(args, datetime.now(timezone.utc))
     assert json.loads(p["target"]["dataset"]) == json.loads(statement())
+
+
+# ------------------------------------------------------------------------------------------ who builds the project's releases (FR-RL-04)
+POLICY = {"policy": "the trust policy in force"}
+
+
+class Trust:
+    """The owner's trust statement of the project, given to a plane whose release path holds POLICY."""
+
+    def __init__(self, f, box):
+        self.f, self.box = f, box
+        f.cp.release_paths[f.prj].verifier = SimpleNamespace(policy=POLICY)
+
+    def record(self, version=1, **how):
+        return {"format": "asmh-project-trust/1", "project_id": self.f.prj, "version": version, "trust_policy_digest": record_digest(POLICY),
+                "source_repository": "git+https://example.com/shop", "release_branch": "main", "source_baseline": COMMIT,
+                "workflow": {"path": "build.json", "digest": "sha256:" + "a" * 64},
+                "builders": [{"builder_id": "https://example.com/builder", "signing_identity": "build", "build_type": "t", "level": 2,
+                              "qualification_digest": "sha256:" + "b" * 64}], **how}
+
+    def signed(self, record, key=None):
+        cred = (key or self.box.key)[1]
+        return {"record": record, "signed_by": {"identity": cred.identity, "key_id": cred.key_id}, "signature": cred.sign(signed_body(record))}
+
+    def target(self, signed):
+        return {"signed": signed if isinstance(signed, str) else json.dumps(signed), "reason": "our build service"}
+
+    def give(self, signed, **more):
+        return self.box.give("PROJECT_TRUST", "record", self.target(signed), **more)
+
+    def held(self):
+        """What a deployment gets: the version in force, by the reader every deployment asks; None when it refuses."""
+        with self.f.cp.store.read() as u:
+            try:
+                return project_trust(ReadView(u), self.f.prj, owner=owner_register(self.box.key[0]), policy=POLICY)["version"]
+            except PolicyDenied:
+                return None
+
+
+@pytest.fixture
+def trust(product):
+    f, box, _book = product
+    return Trust(f, box)
+
+
+def test_at_fr_rl_04_the_owners_file_puts_the_trust_statement_in_force(trust):
+    """AT-FR-RL-04: a deployment reads what the owner signed, then its next version; an older one never comes back, in no wrapping."""
+    assert trust.held() is None
+    first, second = trust.signed(trust.record()), trust.signed(trust.record(2, release_branch="release"))
+    late = trust.box.sign("PROJECT_TRUST", "record", trust.target(second), minutes=9)
+    assert "applied" in trust.give(first, minutes=5) and trust.held() == 1
+    assert "signed later" in trust.box.put(late) and trust.held() == 1
+    assert "applied" in trust.give(second) and trust.held() == 2
+    for old in (first, second):                                             # signed anew around an older or the same statement
+        line = trust.give(old)
+        assert ("refused" in line) is (old is first) and trust.held() == 2, line
+    assert "in version 4" in trust.give(trust.signed(trust.record(4))) and trust.held() == 2
+    with trust.f.cp.store.read() as u:
+        last = ReadView(u).record_provenance("record:project_trust", trust.f.prj)
+    assert len(last) == 2 and dict(last[-1].envelope["actor"]) == {"id": "olivia", "kind": "human"}
+
+
+def test_at_fr_rl_04_a_file_nobody_may_act_on_puts_no_trust_in_force(trust):
+    """AT-FR-RL-04: no signature, altered, another project's file, an unknown signer."""
+    for what, bad in trust.box.refused_forms("PROJECT_TRUST", "record", trust.target(trust.signed(trust.record()))):
+        assert "refused" in trust.box.put(bad) and trust.held() is None, what
+
+
+@pytest.mark.parametrize("how, why", [
+    (lambda t: t.signed(t.record(project_id=new_id("prj"))), "the trust record is for"),
+    (lambda t: t.signed(t.record(), key=owner_key("mallory")), "another person"),
+    (lambda t: t.signed(t.record(), key=owner_key("mallory")) | {"signed_by": t.signed(t.record())["signed_by"]}, "signature"),
+    (lambda t: t.signed(t.record()) | {"record": t.record(release_branch="attic")}, "signature"),
+    (lambda t: t.signed(t.record(2)), "in version 2"),
+    (lambda t: t.signed(t.record(trust_policy_digest="sha256:" + "c" * 64)), "another trust policy"),
+    (lambda t: t.signed(t.record(builders=[])), "each builder has exactly"),
+    (lambda t: t.signed(t.record()) | {"note": "x"}, "names exactly"),
+    (lambda t: {"record": t.record()}, "names exactly"),
+    (lambda t: "[]", "names exactly"), (lambda t: "{", "not a signed trust statement"),
+    (lambda t: '{"record": 1, ' + json.dumps(t.signed(t.record()))[1:], "twice")])
+def test_at_fr_rl_04_a_statement_that_is_not_the_owners_own_is_refused(trust, how, why):
+    """AT-FR-RL-04: the file is the owner's, the statement in it is not theirs, not this project's or not whole."""
+    line = trust.give(how(trust))
+    assert "refused" in line and why in line, line
+    assert trust.held() is None
+
+
+def test_at_fr_rl_04_without_a_release_path_the_file_waits_and_a_crash_does_not_lose_it(trust, monkeypatch):
+    """AT-FR-RL-04: the statement is written and the operation's own record is not: the next round finishes it, with one version."""
+    f, put = trust.f, trust.f.cp.engine.put_record
+    path = f.cp.release_paths.pop(f.prj)
+    assert "waits" in trust.give(trust.signed(trust.record())) and trust.held() is None
+    f.cp.release_paths[f.prj] = path
+
+    def crash(kind, *a, **kw):
+        if kind == "owner_operation":
+            raise OSError("the machine went off")
+        return put(kind, *a, **kw)
+    monkeypatch.setattr(f.cp.engine, "put_record", crash)
+    assert "waits" in trust.box.ops.step(f.prj)[0] and trust.held() == 1
+    monkeypatch.setattr(f.cp.engine, "put_record", put)
+    assert "applied" in trust.box.ops.step(f.prj)[0] and trust.held() == 1
+
+
+def test_the_owners_tool_signs_the_trust_statement_and_the_plane_takes_it(trust, tmp_path):
+    """AT-FR-RL-04: tools/reviewer_cli.py, from the file to the statement in force; it signs none that is incomplete or another project's."""
+    def sign(record, project=trust.f.prj):
+        (tmp_path / "t.json").write_text(json.dumps(record))
+        args = SimpleNamespace(capability="PROJECT_TRUST", operation="record", project=project, hours=1, ref="d", status=None,
+                               target=[f"trust=@{tmp_path / 't.json'}", "reason=r"])
+        return reviewer_cli.owner_operation(trust.box.key[1], args, confirm=lambda shown: shown.split("Type exactly: ")[1].strip().strip("'\""))
+    for record, project, why in ((trust.record(builders=[]), trust.f.prj, "each builder"), (trust.record(), new_id("prj"), "it is about")):
+        with pytest.raises(ValidationError, match=why):
+            sign(record, project)
+    doc = sign(trust.record())
+    trust.box.ops.now = lambda: datetime.now(timezone.utc)                   # the tool signs at the machine's time
+    assert "applied" in trust.box.put(doc) and trust.held() == 1
 
 
 # ------------------------------------------------------------------------------------------ the approved stack

@@ -212,6 +212,11 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
         --target candidates=2 --target reason=TEXT --ref REF --credential-file PATH --out FILE
         the critical parts of the project may be built in up to so many versions (2 to 5), of which the best is taken: it costs as many
         times as much. withdraw names only the reason
+  reviewer_cli.py owner-operation --capability PROJECT_TRUST --operation record --project prj_...
+        --target trust=@trust.json --target reason=TEXT --ref REF --credential-file PATH --out FILE
+        who builds the project's releases, from where and how: {"format": "asmh-project-trust/1", "project_id": "prj_...", "version": 1
+        (the next one), "trust_policy_digest", "source_repository", "release_branch", "source_baseline", "builders", "workflow"}. Your key
+        signs the statement itself too, because every deployment checks it again
   reviewer_cli.py owner-operation --capability DATASET --operation declare --project prj_...
         --target dataset=@dataset.json --target reason=TEXT --ref REF --credential-file PATH --out FILE
         what one data set of the product holds: {"name": "...", "table": "..." or null, "made_by": "", "derived_from": [], "source_commit":
@@ -968,8 +973,28 @@ def owner_operation(cred, args, *, confirm) -> dict:
     """The owner's signed operation for a running plane (asmh.sched.owner_operations). OWNER_APPROVER SSH-ED25519 only."""
     from datetime import datetime, timezone
 
-    from asmh.policy.api import sign_owner_operation
-    return sign_owner_operation(owner_operation_predicate(args, datetime.now(timezone.utc)), cred, confirm)
+    from asmh.policy.api import PROJECT_TRUST, sign_owner_operation
+    predicate = owner_operation_predicate(args, datetime.now(timezone.utc))
+    if args.capability == PROJECT_TRUST:
+        predicate["target"] = _signed_trust(cred, args.project, predicate["target"])
+    return sign_owner_operation(predicate, cred, confirm)
+
+
+def _signed_trust(cred, project: str, target: dict) -> dict:
+    """The target of PROJECT_TRUST: the statement of the file with the owner's signature over it. It leaves this process only inside the
+    operation, which the owner confirms after reading it."""
+    from asmh.release.api import signed_body, trust_problem
+    if set(target) != {"trust", "reason"} or not target["trust"].startswith("@"):
+        raise ValidationError("PROJECT_TRUST names the targets trust=@FILE and reason")
+    try:
+        record = json.loads(Path(target["trust"][1:]).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise ValidationError(f"the trust statement cannot be read: {e}") from None
+    why = trust_problem(record) or (f"it is about {record['project_id']}, not {project}" if record["project_id"] != project else None)
+    if why:
+        raise ValidationError(f"the trust statement: {why}")
+    signed = {"record": record, "signed_by": {"identity": cred.identity, "key_id": cred.key_id}, "signature": cred.sign(signed_body(record))}
+    return {"signed": json.dumps(signed, ensure_ascii=False, sort_keys=True), "reason": target["reason"]}
 
 
 def archive_op(cred, request: dict, *, reason: str, ref: str, confirm) -> dict:
