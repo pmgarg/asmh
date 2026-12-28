@@ -417,6 +417,46 @@ def test_a_mandatory_obligation_that_a_run_leaves_out_gives_no_evidence(zone, ve
     assert _publish(verified, verified.verify(name="b"))
 
 
+def test_each_obligation_needs_its_own_test_of_every_criterion():
+    """DEC28B-01, the reviewer's cases on the rule itself: the criteria of all obligations were looked at together."""
+    from asmh.verify.controller_approved import Mandatory, omissions
+    X, Y = TVS.C1, TVS.C2
+
+    def left(ran, need):
+        return omissions(Mandatory(obligations=need, left={}, known=frozenset(need)), ran, {}, [X, Y])
+    shared = {"A": (X, Y), "B": (Y,)}
+    assert left({"A": {"t1": X}, "B": {"t2": Y}}, shared) == [f"no test of obligation A ran for criterion {Y}"]
+    assert left({"A": {"t1": Y}, "B": {"t2": Y}}, shared) == [f"no test of obligation A ran for criterion {X}"]
+    assert left({"A": {"t1": X, "t3": Y}, "B": {"t2": Y}}, shared) == []
+    assert left({"A": {"t1": X, "t3": Y}}, shared) == ["obligation B was left out"]                       # A showed Y, B showed nothing
+    same = {"A": (X, Y), "B": (X, Y)}
+    assert left({"A": {"t1": X}, "B": {"t2": Y}}, same) == [f"no test of obligation A ran for criterion {Y}", f"no test of obligation B ran for criterion {X}"]
+
+
+def _evidence(zone):  # noqa: F811
+    return [e for e in zone.controller.entries(PRJ) if e["kind"] == "EVIDENCE"]
+
+
+@pytest.mark.parametrize("plan_says", [(TVS.C1, TVS.C2), (TVS.C1,)], ids=["the plan names both", "the plan hides the second"])
+def test_no_evidence_is_published_while_an_obligation_lacks_its_own_test_of_a_shared_criterion(zone, verified, plan_says):  # noqa: F811
+    """DEC28B-01, the reviewer's scenario on the publishing path: TO-ADD requires C1 and C2, TO-MUL requires C2; TO-ADD has a test of C1 only and
+    TO-MUL's test of C2 passes. Nothing is signed for either; with a test of its own for C2 both are."""
+    covers = (("TO-ADD", plan_says), ("TO-MUL", (TVS.C2,)))
+    zone.service.ask("approve_design", compilation=SA.design(PRJ, BOTH, {TVS.REQ: 1}))
+    run = verified.verify(obligation_criteria=covers)
+    ran = {(r.obligation_id, r.criterion): r.outcome for r in run.results if r.level == 2 and r.obligation_id and "#" not in r.check}
+    assert ran == {("TO-ADD", TVS.C1): "PASS", ("TO-MUL", TVS.C2): "PASS"}
+    assert run.outcome == "UNVERIFIABLE"                                                  # the run itself says it too, whatever the plan names
+    with pytest.raises(PolicyDenied, match=f"no test of obligation TO-ADD ran for criterion {TVS.C2}"):
+        _publish(verified, run)
+    assert _evidence(zone) == []
+    admit(verified.store, criterion=TVS.C2, body=TVS.PROT2)
+    verified.suite["digest"] = verified.store.suite_digest()
+    whole = verified.verify(name="b", obligation_criteria=covers)
+    assert whole.outcome == "PASS" and set(_publish(verified, whole)) == {"TO-ADD", f"TO-ADD#{TVS.C2}", "TO-MUL"}
+    assert len(_evidence(zone)) == 3
+
+
 @pytest.mark.parametrize("answer, levels", [({TVS.REQ: {"relevant": True, "why": "it guards the vault"}}, "levels [1, 2, 3]"), ({}, "levels [1, 2, 3]"), (None, "levels [1, 2]")],
                          ids=["yes", "no answer", "no"])
 def test_the_signed_answers_choose_the_checks_for_security(zone, verified, answer, levels):  # noqa: F811

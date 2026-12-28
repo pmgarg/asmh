@@ -418,7 +418,7 @@ class ControllerSession:
         executed, omitted = executed_tests(run, before, after, f"run {number}, plan {plan_digest}")
         versions = {}
         for r in run.results:
-            if r.level == 2 and r.obligation_id:
+            if is_test(r):
                 q = self.store.record_of(CONTROLLER, r.check, purpose="the requirement of an executed test")["requirement"]
                 versions[q["id"]] = self.store.current_requirement_version(q["id"], q["version"])
         self.service.details.append(self.project, {"run": number, "candidate": commit, "plan": json.loads(wire.encode(plan)), "results": [
@@ -459,7 +459,7 @@ class ControllerSession:
         out = [] if kept["plan"].task_kind == approvals.SYSTEM else contexts.unchecked(self, kept["candidate_run"], kept["plan"].task_id)
         out += [f"requirement {r} is not approved at version {v}" for r, v in sorted(named.items()) if what.versions.get(r) != v]
         ran: dict[str, dict[str, str]] = {}
-        level2 = [r for r in kept["run"].results if r.level == 2 and r.obligation_id]
+        level2 = [r for r in kept["run"].results if is_test(r)]
         for r in level2:
             ran.setdefault(r.obligation_id, {})[r.check] = r.criterion
         if any(r.outcome == "PASS" for r in level2):                 # a run in which nothing passed says only that the candidate fails
@@ -577,13 +577,18 @@ def _review_of(handle: str, approval: Mapping[str, Any], *, purpose: str = "", s
     return handle, approval, signed
 
 
+def is_test(r: Any) -> bool:
+    """A protected test ran for this result. One named "<obligation>#<criterion>" says that the obligation has none for the criterion."""
+    return r.level == 2 and bool(r.obligation_id) and "#" not in r.check
+
+
 def executed_tests(run: VerificationRun, before: Mapping[str, Mapping[str, Mapping]], after: Mapping[str, Mapping[str, Mapping]],
                    what: str) -> tuple[dict[str, str], list[str]]:
     """({obligation: what its records say about the tests behind them}, the mandatory tests that did not run). `before`, `after`: the store's
     own parts (suite_parts) around the run; mandatory is every test of a reported obligation that was usable all the time."""
     ran: dict[str, dict[str, Any]] = {}
     for r in run.results:
-        if r.level == 2 and r.obligation_id:
+        if is_test(r):
             ran.setdefault(r.obligation_id, {})[r.check] = r
     usable = {ob: {h for h, t in tests.items() if t["state"] == "USABLE" and before.get(ob, {}).get(h, {}).get("state") == "USABLE"}
               for ob, tests in after.items()}

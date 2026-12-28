@@ -125,11 +125,10 @@ def product_qualification(*, evidence_store_of: Callable[[str], Any], protected_
             revoked = estore.revoked_ids()
             # cold review P2-10: every covered criterion needs its own current PASS record, not one good key per
             # obligation; a record must name the obligation it is filed under. E2E-04: a record exists only for a
-            # criterion a test exercised, so a criterion two obligations cover may have its record under either
+            # criterion a test exercised, and each obligation needs its own for each of its criteria (DEC28B-01)
             want = [(o["id"], o["id"], set(o["criteria"]), lambda k, oid=o["id"]: k.partition("#")[0] == oid)
                     for o in obligations]
             want += [(f"cli:{c}", None, {c}, lambda k, c=c: k.partition("#")[2] == c) for c in cli]
-            shown: set[str] = set()
             for name, oid, need, match in want:
                 keys = sorted(k for k in (rec.get("evidence") or {}) if match(k))
                 good, covered = [], set()
@@ -157,12 +156,10 @@ def product_qualification(*, evidence_store_of: Callable[[str], Any], protected_
                         covered.add(crit)
                 if not good:
                     problems.append(f"{name}: no current authenticated PASS evidence for the product candidate")
-                shown |= covered
                 evidence[name] = sorted(good)
-            for name, _oid, need, _match in want:
-                if evidence[name] and need - shown:
+                if good and need - covered:
                     problems.append(f"{name}: no current authenticated PASS evidence for covered criteria "
-                                    f"{sorted(need - shown)}")
+                                    f"{sorted(need - covered)}")
 
         body = {"format": FORMAT, "project_id": project_id, "candidate": candidate, "tree": tree,
                 "candidate_digest": rec.get("candidate_digest") if rec else None,

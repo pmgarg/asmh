@@ -1266,8 +1266,8 @@ class VerifierService:
         obligation's tests on this candidate: their worst outcome, as a result named "<obligation>#<criterion>" without
         an obligation id, which is never signed (E2E-04: evidence is signed for the criterion a test exercised). Its
         tests are run here if their own criterion is not in the plan. A PASS counts only while a usable test of the
-        criterion exists (another obligation's, run by that obligation's task); else the criterion, and with it the
-        obligation, is UNVERIFIABLE NOT_RUN. No such obligation, or none of its tests ran: the same, never PASS.
+        obligation for this criterion exists; else the criterion, and with it the obligation, is UNVERIFIABLE NOT_RUN, also when
+        another obligation's test of the same criterion ran (DEC28B-01). No such obligation, or none of its tests ran: never PASS.
         DEC28-02: whatever criteria the plan names, an obligation that gets a result here is decided by ALL its usable tests: those
         filed under other criteria run too, so no plan has a part of an obligation's tests stand for all of them."""
         out: list[CheckResult] = []
@@ -1300,25 +1300,35 @@ class VerifierService:
                 if not rs:
                     continue
                 worst = max(rs, key=lambda r: WORST.get(r.outcome, 3))
-                if worst.outcome == "PASS" and not self._has_test(crit, plan):      # the obligation is undecided too
-                    out.append(replace(worst, check=f"{ob}#{crit}", outcome="UNVERIFIABLE", failure_class="NOT_RUN",
-                                       detail="no current protected test for the criterion", criterion=crit))
+                if worst.outcome == "PASS" and not self._has_test(ob, crit, plan):      # the obligation is undecided too
+                    out.append(self._no_test(ob, crit, worst))
                     continue
                 out.append(CheckResult(2, f"{ob}#{crit}", worst.outcome, worst.failure_class,
                                        f"covered by obligation {ob} (protected test(s) {sorted(r.check for r in rs)})",
                                        None, crit))
-        for ob in sorted({r.obligation_id for r in out if r.obligation_id}):
+        asked = {ob for ob, cs in covers.items() if set(cs) & set(plan.criteria)}
+        for ob in sorted({r.obligation_id for r in out if r.obligation_id} | asked):
             ran = {r.check for r in out if r.obligation_id == ob}
             left = {t["criterion"] for t in self.store.usable_tests(CONTROLLER, ob, purpose=f"the whole suite of {ob} for task {plan.task_id}")
                     if t["handle"] not in ran}
             for c in sorted(left):
                 out += self._level2_criterion(fc, base, plan, build_ok, c, only=ob)
+            shown = {r.criterion for r in out if r.obligation_id == ob}
+            like = next((r for r in out if r.obligation_id == ob), None)
+            if all(r.outcome == "PASS" for r in out if r.obligation_id == ob):      # none ran: another obligation's test stood for it so far
+                nobody = {r.criterion for r in out if r.failure_class == "NOT_RUN" and r.obligation_id is None}
+                out += [self._no_test(ob, c, like) for c in covers.get(ob, ()) if c in plan.criteria and c not in shown and c not in nobody
+                        and not self._has_test(ob, c, plan)]
         return out
 
-    def _has_test(self, crit: str, plan: VerificationPlan) -> bool:
-        why = f"level 2 coverage of task {plan.task_id}"
-        return bool(self.store.criterion_subset(CONTROLLER, crit, purpose=why)
-                    or self.store.blackbox_subset(CONTROLLER, crit, purpose=why))
+    @staticmethod
+    def _no_test(ob: str, crit: str, like: CheckResult | None) -> CheckResult:
+        """``like``: a result of the obligation, whose launch this one shares (an obligation has one: :meth:`VerificationRun.observations`)."""
+        said = CheckResult(2, f"{ob}#{crit}", "UNVERIFIABLE", "NOT_RUN", "no current protected test of the obligation for the criterion", ob, crit)
+        return said if like is None else replace(said, profile=like.profile, launch=like.launch, settings=like.settings)
+
+    def _has_test(self, ob: str, crit: str, plan: VerificationPlan) -> bool:
+        return any(t["criterion"] == crit for t in self.store.usable_tests(CONTROLLER, ob, purpose=f"level 2 coverage of task {plan.task_id}"))
 
     def _run_blackbox(self, fc, to: Path, prot: Path, plan: VerificationPlan, h: str, body: bytes, rec: Mapping,
                       mutant=None):

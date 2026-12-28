@@ -92,7 +92,7 @@ class EvidencePublisher:
                 profiles = {r.profile or "static" for r in mine}
                 profile = "candidate_in_process" if "candidate_in_process" in profiles else \
                     "candidate_blackbox" if "candidate_blackbox" in profiles else "static"
-                details = "; ".join(([executed[ob]] if executed is not None else []) + [
+                details = "; ".join(([executed.get(ob, f"no test of {ob} ran")] if executed is not None else []) + [
                                     f"{r.check}: {r.outcome}{' ' + r.failure_class if r.failure_class else ''} {r.detail}"
                                     for r in mine])[:2000]
                 eid = evidence_id_for(attempt_id, key) if attempt_id is not None else new_id("evd")

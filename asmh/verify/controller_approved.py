@@ -337,6 +337,7 @@ def served_all(what: Approved) -> set[str]:
 
 def omissions(what: Mandatory, ran: Mapping[str, Mapping[str, str]], parts: Mapping[str, Mapping[str, Mapping]], in_force: Sequence[str]) -> list[str]:
     """Why no PASS of this run is signed: each mandatory obligation, each of its criteria and each test that no owner took away must be in it.
+    Another obligation's test of the same criterion shows nothing about this one (DEC28B-01).
     `ran`: obligation -> {test: criterion} that ran; `parts`: the store's own suite_parts; `in_force`: the approved criteria."""
     out = []
     for o, criteria in sorted(what.obligations.items()):
@@ -344,7 +345,7 @@ def omissions(what: Mandatory, ran: Mapping[str, Mapping[str, str]], parts: Mapp
         if not have:
             out.append(f"obligation {o} was left out")
         else:
-            out += [f"no test of obligation {o} ran for criterion {c}" for c in criteria if c not in {x for r in ran.values() for x in r.values()}]
+            out += [f"no test of obligation {o} ran for criterion {c}" for c in criteria if c not in have]
     asked = {c for cs in what.obligations.values() for c in cs}
     for o, tests in sorted(parts.items()):
         for h, t in sorted(tests.items()):

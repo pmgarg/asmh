@@ -33,11 +33,11 @@ requirement stays PROPOSED until a human TEST_REVIEW is granted (FR-VR-06), whic
   listed by ``WaitBounds.denied``; the owner re-opens it). Without WaitBounds the bare approval port asks again on a
   lapse with a NEW idempotency key (before, the reused key and the "any ESCALATION names this record" check swallowed
   every later ask), at most MAX_ESCALATION_ASKS times, then reports REWORK_ESCALATION_UNDECIDED.
-* Every criterion has a test of its own (E2E-04): one test exercises ONE criterion, and evidence is signed only for the
-  criterion a test is filed under. An obligation's first job may file its test under any of its criteria (one test per
-  obligation, for cost); once every obligation that covers a criterion has a usable test and none is filed under it,
-  ONE further job is ordered for exactly that criterion (``_uncovered``; its own order key, rework slots
-  and disputes). Until it is usable the obligations that cover it are not ready (:func:`suite_status`: P07 and a build
+* Every criterion of every obligation has a test of its own (E2E-04, DEC28B-01): one test exercises ONE criterion for ONE
+  obligation, and evidence is signed only for the criterion a test is filed under. An obligation's first job may file its test
+  under any of its criteria (one test per obligation, for cost); once the obligation has a usable test, ONE further job is ordered
+  for each other criterion that no test of this obligation is filed under (``_uncovered``; its own order key, rework slots
+  and disputes): another obligation's test of the same criterion shows nothing about this one. Until it is usable the obligation is not ready (:func:`suite_status`: P07 and a build
   task's verification wait for it).
 * Fail closed: no current design record or no valid compilation -> nothing to order (P07 refuses anyway); no protected
   store composed -> ``NO_STORE`` and nothing ordered.
@@ -280,13 +280,13 @@ def served_criteria(view: Any, project_id: str, comp: Mapping) -> dict[str, list
 
 def suite_status(view: Any, project_id: str, comp: Mapping, store: Any, obligation_ids: Any, *, purpose: str) -> dict[str, str]:
     """E2E-04: ``obligation_status`` of the named obligations, READY only when every criterion they serve is exercised by a
-    usable test of the current design's obligations too; else the worst of those criteria (AWAITING_TEST_REVIEW only
+    usable test of the same obligation too (DEC28B-01); else the worst of those criteria (AWAITING_TEST_REVIEW only
     when each lacks nothing but its review, else MISSING)."""
     out = store.obligation_status(CONTROLLER, purpose=purpose, obligation_ids=obligation_ids)
     served = served_criteria(view, project_id, comp)
-    have = store.criterion_status(CONTROLLER, purpose=purpose, obligation_ids=sorted(served)) if out else {}
+    have = store.criterion_status(CONTROLLER, purpose=purpose, obligation_ids=sorted(out)) if out else {}
     for o, st in out.items():
-        left = {have.get(c, "MISSING") for c in served.get(o, ())} - {"READY"}
+        left = {have.get(o, {}).get(c, "MISSING") for c in served.get(o, ())} - {"READY"}
         if st == "READY" and left:
             out[o] = "MISSING" if "MISSING" in left else "AWAITING_TEST_REVIEW"
     return out
@@ -372,24 +372,13 @@ class ProtectedTestJobs:
         return dict(o, criteria=[criterion], criterion=criterion)
 
     def _uncovered(self, view: Any, project_id: str, comp: Mapping, tier2: list, status: Mapping, store: Any) -> list[dict]:
-        """E2E-04: per criterion no usable test exercises although every obligation that serves it has one, the order for
-        it: the obligation one of whose operations its text names, else the first. A criterion with an obligation still
-        waiting for its first test waits too (that test may be filed under it)."""
-        from asmh.verify.product_loop import criteria_texts
-        from asmh.verify.test_analysis import operation_names
+        """E2E-04, DEC28B-01: the order for each criterion of an obligation that no usable test of that obligation exercises. An
+        obligation still waiting for its first test waits (that test may be filed under any of its criteria)."""
         served = served_criteria(view, project_id, comp)
-        waiting = {c for o in tier2 for c in served.get(o["id"], ()) if status.get(o["id"]) != "READY"}
-        crits = [c for c in dict.fromkeys(c for o in tier2 for c in served.get(o["id"], ())) if c not in waiting]
-        if not crits:
-            return []
-        have = store.criterion_status(CONTROLLER, purpose=PURPOSE, obligation_ids=sorted(served))
-        texts, out = criteria_texts(view, project_id), []
-        for c in (c for c in crits if have.get(c) != "READY"):
-            by = [o for o in tier2 if c in served.get(o["id"], ())]
-            text = " ".join(str((texts.get(c) or {}).get(k) or "") for k in ("when", "given", "then"))
-            best = next((o for o in by if any(n and n in text for n in operation_names(o, comp))), by[0])
-            out.append(dict(self._for_criterion(best, c), awaiting=have.get(c) == "AWAITING_TEST_REVIEW"))
-        return out
+        ready = [o for o in tier2 if status.get(o["id"]) == "READY" and served.get(o["id"])]
+        have = store.criterion_status(CONTROLLER, purpose=PURPOSE, obligation_ids=sorted(o["id"] for o in ready)) if ready else {}
+        return [dict(self._for_criterion(o, c), awaiting=have[o["id"]].get(c) == "AWAITING_TEST_REVIEW")
+                for o in ready for c in served[o["id"]] if have[o["id"]].get(c) != "READY"]
 
     def order_missing(self, project_id: str) -> list[dict]:
         rec, reqs, jobs = self._read(project_id)
@@ -583,7 +572,7 @@ class ProtectedTestJobs:
                 out.append({"handle": it["handle"], "approval": rid, "action": "DENIED", "reason": UNREVIEWED})
                 continue
             o = slot[it["handle"]]
-            if o[1] is not None and o[1] not in wanted:
+            if o[1] is not None and o not in wanted:
                 out.append({"handle": it["handle"], "approval": rid, "action": "DENIED",
                             "reason": "an accepted test of the obligation answers the denial: no rework"})
                 continue
@@ -601,14 +590,14 @@ class ProtectedTestJobs:
         with self.engine.store.read() as u:
             return signature_of(ReadView(u), project_id, facts)
 
-    def _unexercised(self, project_id: str, store: Any) -> set[str]:
-        """The criteria the current design's tier-2 obligations serve that no usable test exercises (E2E-04)."""
+    def _unexercised(self, project_id: str, store: Any) -> set[tuple[str, str]]:
+        """(obligation, criterion) for each criterion a tier-2 obligation of the current design serves that no usable test of it exercises."""
         with self.engine.store.read() as u:
             view = ReadView(u)
             comp, _ = _compilation(current_design_record(view, project_id))
             served = {} if comp is None else served_criteria(view, project_id, comp)
         have = store.criterion_status(CONTROLLER, purpose=PURPOSE, obligation_ids=sorted(served))
-        return {c for cs in served.values() for c in cs if have.get(c) != "READY"}
+        return {(o, c) for o, cs in served.items() for c in cs if have.get(o, {}).get(c) != "READY"}
 
     def _launch_problems(self, project_id: str, item: Mapping) -> list[str]:
         """CR-0020 at TEST_REVIEW binding: the test's launch settings against the CURRENT approved design (a design
