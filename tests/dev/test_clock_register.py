@@ -79,7 +79,6 @@ CLOCKS: dict[str, dict[str, int]] = {
         "asmh/evals/run_archive.py:owner_authority": 1, "asmh/evals/trial_resume.py:reconciliation_body": 1, "tools/reviewer_cli.py:owner_operation": 1,
     },
     STAMP: {
-        "tools/setup_zones.py:revoke": 1,                                                    # when a key or reservation was revoked, for people
         "asmh/core/data_admission.py:_ts": 1, "asmh/core/interfaces/ids.py:new_id": 1, "asmh/evals/arm_runner.py:_now": 1, "asmh/evals/decision_acks.py:_ts": 1,
         "asmh/evals/qa_review.py:_now": 1, "asmh/evals/review_files.py:_stamp": 1, "asmh/evals/reviewers.py:_now": 1, "asmh/evals/run_archive.py:_rekey_inventory": 1,
         "asmh/evals/run_archive.py:_now": 1, "asmh/evals/sealed.py:AccessLog.append": 1, "asmh/evals/sealed.py:SetRegistry._event": 1,
