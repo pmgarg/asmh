@@ -38,10 +38,11 @@ _SPEC = ("architecture_comparison", "architecture_assessment", "architecture_alt
          "stage_rework", "context_scan", "risk", "risk_assessment", "supplier", "config_baseline",
          # checkpoint 23 fix Fcold-01: the C06.7 requirement review and its stakeholder map (cp23 B2)
          "stakeholder_map", "requirement_review", "withdrawal_proposal",
+         "stack_citation", "operations_declaration",      # phase 3 (S3.3.1) the approved stack a design cites; phase 6 (S6.2.2)
          "requirement_review_settlement")   # CP23-04: the recorded-not-yet-settled row of a review decision
 # V-UB-01: what the model was shown, answered and did, sealed by day of writing (it ends with its period, project in use or not).
 _PROMPT_TRACE = ("run_context", "run_context_strategy", "run_result", "run_trajectory", "arm_session_history", "loop_warning")
-_PROJECT_MEMORY = ("memory_entry", "note", "knowledge_entry")
+_PROJECT_MEMORY = ("memory_entry", "note", "knowledge_entry", "engineer_feedback")
 _TEST_DATA = ()                 # the tests themselves are in the protected test store; a record that holds test data says so itself
 _EVIDENCE_AUDIT = (
     "content_expiry",      # SEC-01: the deletion of content at the end of its retention period (asmh.sched.content_expiry)
@@ -90,6 +91,11 @@ _EVIDENCE_AUDIT += ("run_admission_stop", "owner_decision_ack", "usage_settlemen
 _EVIDENCE_AUDIT += ("usage_gap",)
 # phase 3 (S3.1.1): the pull request of a task: numbers, commits and digests (asmh.api.integrations)
 _EVIDENCE_AUDIT += ("pull_request",)
+# phase 3 (S3.3.2): who accepted an increment, and what was read of its outcome measures (asmh.discovery.acceptance)
+_EVIDENCE_AUDIT += ("stakeholder_acceptance", "outcome_reading")
+# phase 6 (C16): incidents, health, error budgets, maintenance and the end of a project (asmh.ops)
+_EVIDENCE_AUDIT += ("incident", "incident_evidence", "production_health", "error_budget_risk", "maintenance_item", "vulnerability_scan",
+                    "vulnerability_notice", "expiry_date", "project_retirement")
 # checkpoint 30 (FR-RT-02, lane L3a): the scheduler's record of a task refused at runtime selection (no compliant
 # runtime for its required policies; asmh.sched.scheduler). Unclassified, it was refused on every protected plane, so the
 # rejection was never logged there (found by the Fcold-01 scan in the checkpoint 30 precheck CI)
@@ -118,6 +124,9 @@ _EVIDENCE_AUDIT += ("deployment", "release_manifest", "release_vulnerability_rep
                     "incident", "incident_evidence", "production_health", "error_budget_risk", "maintenance_item", "vulnerability_scan",
                     "vulnerability_notice", "expiry_date", "project_retirement")
 _SPEC += ("operations_declaration", "product_dataset")
+# phase 5 (S5.2.3, S5.2.4, S5.3.4, S5.4.2): what a paper reproduction has to show, and what its builds and replays showed
+_SPEC += ("paper_contract", "scientific_rubric")
+_EVIDENCE_AUDIT += ("paper_build", "scientific_replay")
 _PROJECT_MEMORY += ("engineer_feedback",)
 RECORD_CLASSES: Mapping[str, str] = {
     **{n: "SPEC" for n in _SPEC}, **{n: "PROMPT_TRACE" for n in _PROMPT_TRACE},

@@ -318,20 +318,20 @@ INCIDENT, OTHER = "inc_01M9MRT67F3AF3YG7ZXSA47NTW", "inc_01M9MRT67F3AF3YG7ZXSA47
 class IncidentWorld(World):
     """The project in OPERATIONS with the OPERATIONS task the control plane created for INCIDENT, leased at enabled phase 6."""
 
-    def __init__(self, store, basis=None, phase=6):
+    def __init__(self, store, basis=None, phase=6, **task):
         super().__init__(store, phase=phase)
         self.set("project", self.prj, "OPERATIONS")
         self.asked = []
         self.adm = PlannerAdmission(self.eng, self.leases, repair_refusal=self.refusal)
         self.planner = self.new("task", "PENDING", kind="OPERATIONS", role="planner", workspace="ro", depends_on=[],
                                 authorization_basis=basis or {"kind": "INCIDENT", "incident_id": INCIDENT},
-                                requirement_refs=[{"id": self.req, "version": 2}])
+                                requirement_refs=[{"id": self.req, "version": 2}], **task)
         self.sched.tick()
         assert self.state(self.planner) == "LEASED"
         self.token = self.proj("task", self.planner).data["lease_token"]
 
     def refusal(self, view, planner_task_id, add):
-        self.asked.append((planner_task_id, add["repairs_incident"]))
+        self.asked.append((planner_task_id, add.get("repairs_incident")))
         return None
 
     def repair(self, ref="fix", **over):
@@ -388,9 +388,32 @@ def test_an_incident_task_leaves_other_work_alone_and_nobody_else_removes_its_re
     assert "planned only by the incident's own OPERATIONS task" in rejected(iw, [iw.repair()])
 
 
-def test_a_maintenance_task_plans_nothing(tmp_path, phase6_data):
-    w6 = IncidentWorld(InMemoryStateStore(), basis={"kind": "MAINTENANCE", "maintenance_item": "art_01M9MRT67F3AF3YG7ZXSA47NTW"})
-    with pytest.raises(PolicyDenied, match="only the OPERATIONS task of an incident"):
+ITEM = {"kind": "MAINTENANCE", "maintenance_item": "art_01M9MRT67F3AF3YG7ZXSA47NTW"}
+
+
+def test_the_task_of_a_maintenance_item_plans_its_repairs_and_nothing_else(phase6_data):
+    """FR-OP-04: the repairs belong to the item by who added them; they name no incident, and it removes only what it added itself."""
+    w6 = IncidentWorld(InMemoryStateStore(), basis=ITEM)
+    fix = w6.repair()
+    del fix["repairs_incident"]
+    for wrong in (w6.repair(), {**fix, "kind": "IMPLEMENTATION"}):
+        assert "adds only REPAIR tasks, without repairs_incident" in rejected(w6, [wrong])
+    foreign = w6.new("task", "PENDING", kind="REPAIR", role="builder", workspace="rw", depends_on=[], repairs_incident=INCIDENT,
+                     authorization_basis={"kind": "APPROVED_REQUIREMENTS"}, requirement_refs=[{"id": w6.req, "version": 2}],
+                     acceptance_criteria_refs=[f"{w6.req}.AC1"])
+    assert "replaces only the repairs it added itself" in rejected(w6, [fix], remove=[foreign])
+    (tid,) = w6.submit([fix])
+    assert w6.tasks()[tid].data["created_by"]["id"] == w6.planner and w6.asked[-1] == (w6.planner, None)
+    (again,) = w6.submit([{**fix, "client_ref": "fix2"}], remove=[tid])
+    assert w6.tasks()[tid].data["cancel_requested"] is True and w6.state(again) == "PENDING"
+    w6.adm.repair_refusal = lambda view, planner, add: "the item is done"
+    assert "the item is done" in rejected(w6, [{**fix, "client_ref": "fix3"}])
+
+
+def test_a_step_of_a_retirement_plans_nothing(phase6_data):
+    step = {"id": ITEM["maintenance_item"], "kind": "RETIREMENT_STEP", "source": "project:p"}
+    w6 = IncidentWorld(InMemoryStateStore(), basis=ITEM, maintenance_item=step)
+    with pytest.raises(PolicyDenied, match="only the OPERATIONS task of an incident or of a maintenance item"):
         w6.submit([w6.repair()])
 
 

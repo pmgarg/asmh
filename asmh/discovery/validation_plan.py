@@ -1,17 +1,10 @@
-"""Product validation plan (S3.3.2; FR-RQ-14, mandatory control; LLD C06.8, with C10, C14 and C16). PHASE 3
-GROUNDWORK, NOT WIRED.
+"""Product validation plan (S3.3.2; FR-RQ-14, mandatory control; LLD C06.8, with C10, C14 and C16). Pure rules; the records, the
+approvals and the gate check are in `asmh.discovery.acceptance`.
 
-At intake the discovery report declares the plan: stakeholder acceptance per increment (an approval bound to the
-increment digest, by a named stakeholder role), usability and accessibility checks compiled by C10 as test obligations
-(WCAG 2.2 AA for the Web/SaaS profile), and business-outcome measures with an owner, a baseline and a reading window.
-The release gate refuses promotion of an increment without recorded stakeholder acceptance; after release C16 records
-each outcome reading or opens an item for the discovery owner.
-
-Deterministic functions only. Contract gaps are open (CR-P3-2): the draft.6 discovery report has no field for the plan,
-K2 has no stakeholder-acceptance approval kind and gates.yaml has no gate item for it. The recommended resolution is
-used here and isolated in constants: the plan is a mapping read by `parse_plan`, acceptance is a REVIEW approval with
-`required_role` = the stakeholder role bound to the increment digest (`ACCEPTANCE_APPROVAL_KIND`). Nothing calls
-`promotion_refusal` until the gate item exists; post-release readings belong to C16 (phase 6, R31).
+The discovery report declares the plan (`product_validation_plan`, CR-0121): which stakeholder roles accept each increment, the
+accessibility checks per journey (WCAG 2.2 AA for the Web/SaaS profile) and the business-outcome measures with owner, baseline and
+reading window. A role is accepted by one person: the `contact_ref` of the report's stakeholder with that role. K5 approvals know no
+free stakeholder role, so the acceptance is a REVIEW approval that counts only when exactly that person granted it (CR-0121).
 """
 from __future__ import annotations
 
@@ -20,11 +13,18 @@ from datetime import datetime, timedelta
 from typing import Any, Iterable, Mapping, Sequence
 
 from asmh.core.interfaces import ValidationError, is_digest, record_digest
+from asmh.policy.api import binds_digest
 
 STORY = "S3.3.2"
 WEB_SAAS_PROFILE = "web-saas"
 WEB_SAAS_ACCESSIBILITY = "WCAG 2.2 AA"
-ACCEPTANCE_APPROVAL_KIND = "REVIEW"            # pending CR-P3-2 (b)
+ACCEPTANCE_APPROVAL_KIND = "REVIEW"            # CR-0121
+
+
+@dataclass(frozen=True)
+class Acceptance:
+    role: str                      # the stakeholder role of the report
+    person: str                    # the one human who speaks for it (principal id of the trusted directory)
 
 
 @dataclass(frozen=True)
@@ -48,7 +48,7 @@ class ProductValidationPlan:
     project_id: str
     report_digest: str             # the discovery report that declares the plan
     profile: str
-    acceptance_roles: Sequence[str]
+    acceptance: Sequence[Acceptance]
     accessibility: Sequence[AccessibilityObligation]
     outcomes: Sequence[OutcomeMeasure]
 
@@ -76,7 +76,17 @@ def parse_plan(report: Mapping[str, Any], plan: Mapping[str, Any], *, profile: s
     acc_roles = list(plan.get("acceptance_roles") or [])
     if not acc_roles:
         probs.append("no stakeholder role accepts increments")
-    probs += [f"acceptance role {r!r} is not a stakeholder role of the report" for r in acc_roles if r not in roles]
+    if len(set(acc_roles)) != len(acc_roles):
+        probs.append("an acceptance role is named twice")
+    acceptance = []
+    for r in acc_roles:
+        people = [s.get("contact_ref") or "" for s in report["stakeholders"] if s["role"] == r]
+        if r not in roles:
+            probs.append(f"acceptance role {r!r} is not a stakeholder role of the report")
+        elif len(people) != 1 or not people[0]:
+            probs.append(f"acceptance role {r!r} needs exactly one stakeholder with a contact_ref: the person who accepts")
+        else:
+            acceptance.append(Acceptance(r, people[0]))
     a11y = []
     for i, a in enumerate(plan.get("accessibility") or []):
         js = list(a.get("journey_ids") or [])
@@ -106,7 +116,7 @@ def parse_plan(report: Mapping[str, Any], plan: Mapping[str, Any], *, profile: s
         probs.append("no business-outcome measure is declared")
     if probs:
         raise ValidationError("; ".join(probs))
-    return ProductValidationPlan(report["project_id"], record_digest(dict(report)), profile, tuple(acc_roles),
+    return ProductValidationPlan(report["project_id"], record_digest(dict(report)), profile, tuple(acceptance),
                                  tuple(a11y), tuple(outs))
 
 
@@ -124,23 +134,26 @@ def _expiry_ok(a: Mapping[str, Any], t: datetime) -> bool:
         return False
 
 
+def acceptance_binds(plan: ProductValidationPlan, increment_digest: str) -> dict[str, Any]:
+    """What an acceptance binds: the exact increment and the report whose plan it answers."""
+    return {"artifact_digests": sorted((increment_digest, plan.report_digest))}
+
+
 def promotion_refusal(plan: ProductValidationPlan, increment_digest: str, approvals: Iterable[Mapping[str, Any]],
                       accessibility_results: Mapping[str, str], *, now: str) -> str | None:
-    """For C14 (AT-FR-RQ-14): the reason this increment may not be promoted, or None. Needs, for EVERY acceptance role,
-    a GRANTED, unexpired acceptance approval of this project decided by a human, with that role, whose binds_digest is
-    this exact increment digest (B's approval_current convention; a STALE approval is not GRANTED); and every
-    accessibility obligation PASS. Unknown results fail."""
+    """For C14 (AT-FR-RQ-14): the reason this increment may not be promoted, or None. Needs, for EVERY acceptance role, a GRANTED,
+    unexpired acceptance of this project, granted by exactly the person who speaks for the role and bound to this increment and this
+    plan; and every accessibility obligation PASS. Unknown results fail."""
     if not is_digest(increment_digest):
         return "the increment digest is not a sha256 digest"
-    t = _utc(now)
-    approvals = list(approvals)
-    for role in plan.acceptance_roles:
+    t, approvals, bound = _utc(now), list(approvals), binds_digest(acceptance_binds(plan, increment_digest))
+    for who in plan.acceptance:
         if not any(a.get("kind") == ACCEPTANCE_APPROVAL_KIND and a.get("state") == "GRANTED"
-                   and a.get("project_id") == plan.project_id and a.get("required_role") == role
-                   and (a.get("approver") or {}).get("kind") == "human"
-                   and a.get("binds_digest") == increment_digest and _expiry_ok(a, t)
+                   and a.get("project_id") == plan.project_id
+                   and dict(a.get("approver") or {}) == {"id": who.person, "kind": "human"}
+                   and a.get("binds_digest") == bound and _expiry_ok(a, t)
                    for a in approvals):
-            return f"no recorded stakeholder acceptance by {role!r} for increment {increment_digest}"
+            return f"no recorded acceptance by {who.person} ({who.role}) of increment {increment_digest}"
     for ob in obligations(plan):
         key = f"{ob['standard']}:{ob['journey_id']}"
         if accessibility_results.get(key) != "PASS":
@@ -150,9 +163,12 @@ def promotion_refusal(plan: ProductValidationPlan, increment_digest: str, approv
 
 def open_items(plan: ProductValidationPlan, *, released_at: str, now: str,
                readings: Mapping[str, Any]) -> list[dict[str, Any]]:
-    """Measures whose reading window has closed without a reading: items for the discovery owner (C16, phase 6)."""
+    """Every declared measure without a reading, from the release on: an item for the discovery owner (C16), `overdue` once its
+    reading window has closed."""
     start, t = _utc(released_at), _utc(now)
-    return [{"measure_id": m.measure_id, "owner": m.owner, "metric_id": m.metric_id,
-             "window_closed_at": (start + timedelta(days=m.reading_window_days)).isoformat()}
-            for m in plan.outcomes
-            if m.measure_id not in readings and start + timedelta(days=m.reading_window_days) <= t]
+    if t < start:
+        return []
+    ends = {m.measure_id: start + timedelta(days=m.reading_window_days) for m in plan.outcomes}
+    return [{"measure_id": m.measure_id, "owner": m.owner, "metric_id": m.metric_id, "baseline": m.baseline,
+             "read_by": ends[m.measure_id].strftime("%Y-%m-%dT%H:%M:%SZ"), "overdue": ends[m.measure_id] <= t}
+            for m in plan.outcomes if m.measure_id not in readings]

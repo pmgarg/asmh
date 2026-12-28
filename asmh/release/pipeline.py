@@ -20,6 +20,7 @@ from asmh.release.deploy_verifier import CHECKS, REPORT_AGE, level5_records
 from asmh.release.deployments import record_deployments
 from asmh.release.guards import confirmed_intent, intents_of
 from asmh.release.model import CONTROLLER, MANIFEST, PRODUCTION, STAGING, Composition, manifest_digest, manifest_of, manifest_record
+from asmh.release.people import makers
 
 RESCAN_AFTER = REPORT_AGE / 2
 STAGING_TRIES = 3                              # of a check that could not be established, before a person is waited for
@@ -241,7 +242,10 @@ class ReleasePipeline:
 
     def _fire(self, release_id: str, tid: str, *, trigger: str | None = None, reason: str | None = None, actor: Mapping[str, str] = CONTROLLER) -> str:
         p = self._release(release_id)
-        payload = {k: v for k, v in (("trigger", trigger), ("reason", reason and reason[:900])) if v}
+        payload: dict[str, Any] = {k: v for k, v in (("trigger", trigger), ("reason", reason and reason[:900])) if v}
+        if tid == "L08":                                       # it asks for the RELEASE approval: whom FR-POL-06 keeps from giving it
+            with self.engine.store.read() as u:
+                payload["approval"] = makers(view := ReadView(u), manifest_record(view, release_id))
         return self.engine.transition(Command("release", release_id, tid, p.version, actor, f"{tid}:{release_id}:{p.version}", p.data["project_id"],
                                               payload=payload)).state
 

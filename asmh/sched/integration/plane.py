@@ -280,6 +280,8 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any = None, workdi
                              phase=phase, timing=timing)
     policy_digest_of = (lambda _pid: (bundle_of() or {}).get("digest"))   # the bundle in force, as the records bind
     env_of = env.current_digest              # Fverify-07: the live, pinned environment, never the record's own
+    if cp.engine.enabled_phase >= 4:
+        system.release_due = lambda view, rid: project_id in cp.release_paths and cp.release_paths[project_id].release_due(view, rid)
     plane = VerificationPlane(project_id, verifier, publisher, vc, build_job, system, system_job,
                               composed={"format": PLANE_FORMAT, "merges": bool(merges)}, environment=env,
                               calibrations=calibrations)

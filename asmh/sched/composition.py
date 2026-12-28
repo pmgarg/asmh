@@ -71,9 +71,11 @@ from asmh.req.api import proposal_committers as req_committers
 from asmh.req.api import spec_binding, status_only_problem
 from asmh.req.api import recovery_consultation
 from asmh.research.api import proposal_committers as research_committers, research_found, research_resolved
+from asmh.sched.late_phases import LatePhases, subject_binds as late_binds
 from asmh.sched.parallel.api import ParallelWriters
 from asmh.sched.phase2_research import compose_research
 from asmh.sched.tree_imports import checked_imports
+from asmh.sched.release_path import DEPLOYS, Deployer
 from asmh.sched.release_machine import FROM_RELEASE, STAGE_OF, ReleaseMachine, ServingFacts
 from asmh.sched.research_decisions import requirement_tags
 
@@ -899,6 +901,7 @@ class ControlPlane:
     # verification plane registers its own)
     owner_operations: Any = None
     products: dict[str, Any] = field(default_factory=dict)       # project -> its verification plane's ProductValidation
+    release_paths: dict[str, Any] = field(default_factory=dict)  # phase 4: project -> asmh.sched.release_path.ReleasePath
     evidence_producers: dict[str, Any] = field(default_factory=dict)
     # checkpoint 24 (S1.17.3, FR-POL-12; S1.17.5): the AI governance profile (B's asmh.security.api validate_profile:
     # every element with a named human owner). With it, every model gateway this plane builds (model_gateway_for)
@@ -997,6 +1000,8 @@ class ControlPlane:
         if self.deployed_phase >= 2:
             from asmh.sched.phase2 import subject_binds as phase2_binds
             self.subject_binds = {**phase2_binds(self), **self.subject_binds}
+        self.late: LatePhases | None = None     # phases 3 and 6, from enabled phase 3 (composed below)
+        self.subject_binds = {**late_binds(self), **self.subject_binds}
         self.leases = LeaseManager(None, clock=self.clock.ts, ttl=self.lease_ttl)
         self.lifecycle = ProjectLifecycle()
         self.task_effects = TaskRunEffects(runtime_for=self.runtime_for, profile_for=(_run_profile if self.phase2_research is None else
@@ -1055,6 +1060,7 @@ class ControlPlane:
                  ("A", DesignStagePredicates(clock=self.clock.dt, phase=self.deployed_phase,
                                              compiler=lambda: self.design_compiler,
                                              protected_readiness=self._protected_readiness, timing_of=self.timing_of,
+                                             **({"research": self.phase2_research.adr} if self.phase2_research is not None else {}),
                                              automated_research=(self._research_resolved
                                                                  if self.research_factory is not None else None)).predicates()),
                  ("B", self.approval_guards.guards()),
@@ -1162,7 +1168,7 @@ class ControlPlane:
                                                  waits=self.waits,   # Fruntime-02: a spent/unrevised stage -> owner
                                                  before=(self.phase2_research.step if self.phase2_research is not None
                                                          else None),
-                                                 **({"plan_open": self.phase2_research.plan_open,
+                                                 **({"plan_open": self.phase2_research.plan_open, "research": self.phase2_research.adr,
                                                      "research_open": self.phase2_research.research_open} if self.phase2_research is not None else {}))
         if self.review_jobs is None and self.review_budget is not None:
             self.review_jobs = ReviewJobService(self.engine, self.clock.iso, dict(self.review_budget))
@@ -1190,6 +1196,8 @@ class ControlPlane:
             self.requirements.constraint_intake = self.phase2.constraints.propose
             self.requirements.baseline_problem = self._baseline_index_problem
             self.requirements.criterion_check = status_only_problem      # one obligation per criterion (C10.6)
+        if self.engine.enabled_phase >= 3:
+            self.late = LatePhases(self)
         # SW3-01, CORE2-01: a question that lapsed without an answer is asked again while the work waits for it
         self.lapsed_questions = LapsedQuestions(
             self.engine, self.approvals, self.approval_guards, clock=self.clock.dt, integrates=self.integrates,
@@ -4497,6 +4505,10 @@ class ControlPlane:
             self.phase2.register_jobs(jobs, project_id, HEARTBEAT)
         if self.phase2_research is not None and not operations:
             self.phase2_research.register_jobs(jobs, project_id, HEARTBEAT)
+        if self.late is not None and not operations:
+            self.late.register_jobs(jobs, project_id, HEARTBEAT)
+        if self.engine.enabled_phase >= 4 and not operations:
+            jobs.register("release_path", HEARTBEAT, lambda: len(self.release_paths[project_id].work()) if project_id in self.release_paths else 0)
         jobs.register("projection_consistency", 7 * 86400.0, self._projection_consistency)
         if not operations:
             phase2_product.register_jobs(self, project_id, jobs)     # S2.8.3: defect tickets (nothing before phase 2)
@@ -4508,6 +4520,10 @@ class ControlPlane:
         control-plane clock, which measures the settle windows of external-operations.yaml. Composed once."""
         if self._reconciler is not None:
             raise Conflict("external operations are already composed on this control plane")
+        if self.engine.enabled_phase >= 4:                         # a deploy goes to the target of its project's release path, composed or not
+            if own := sorted(set(DEPLOYS) & set(adapters)):
+                raise ValidationError(f"{own} are the release path's: compose it (asmh.sched.release_path.compose)")
+            adapters = {**adapters, **{k: Deployer(k, self.release_paths) for k in DEPLOYS}}
         self.dispatcher.register("intent.execute", SideEffectExecutor.owner,
                                  SideEffectExecutor(self.engine, adapters, clock=self.clock.ts).handle)
         self._reconciler = Reconciler(self.engine, adapters, clock=self.clock.ts)
@@ -4554,7 +4570,8 @@ class ControlPlane:
                                                      design_first=self._design_first if self.design_first else None,
                                                      repair_refusal=self._repair_refusal)),
                             ("A", design_committers(self.engine, self.clock.dt, research_composed=self.research is not None,
-                                                    compiler=self.design_compiler)),
+                                                    compiler=self.design_compiler,
+                                                    research=self.phase2_research.adr if self.phase2_research is not None else None)),
                             *((("A", research_committers(self.research, run_profile=self.research_run_profile)),)
                               if self.research is not None else ()),
                             *((("D", self.phase2_research.committers()),) if self.phase2_research is not None else ()),

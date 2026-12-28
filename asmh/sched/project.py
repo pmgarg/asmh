@@ -55,6 +55,16 @@ def _of_project(view, machine: str, project_id: str):
     return [p for p in view.projections(machine) if p.data.get("project_id") == project_id]
 
 
+def _newest_release(ctx: GuardContext) -> str | None:
+    """The state of the release composed last (its number is in its manifest). An older one says nothing about now: a project that changed a
+    released product would otherwise count as deployed, or as not deployed, for good."""
+    def number(r: Any) -> int:
+        m = ctx.view.projection("record:release_manifest", r.entity_id)
+        n = None if m is None else m.data.get("sequence")
+        return n if type(n) is int else 0
+    return max(((number(r), r.entity_id, r.state) for r in _of_project(ctx.view, "release", ctx.entity.entity_id)), default=(0, "", None))[2]
+
+
 def open_planning_task(ctx: EffectContext, pid: str, kind: str | None, *, reason: list | None = None,
                        dedupe: bool = False, like: Mapping[str, Any] | None = None) -> str | None:
     """Create a control-plane task of `kind` for project `pid` in the effect's transaction (C03.planner_queue).
@@ -227,13 +237,11 @@ class ProjectLifecycle:
 
     @staticmethod
     def release_deployed(ctx: GuardContext):
-        rel = _of_project(ctx.view, "release", ctx.entity.entity_id)
-        return any(r.state == "DEPLOYED" for r in rel), "no DEPLOYED release"
+        return _newest_release(ctx) == "DEPLOYED", "the project's newest release is not DEPLOYED"
 
     @staticmethod
     def release_not_deployed(ctx: GuardContext):
-        rel = _of_project(ctx.view, "release", ctx.entity.entity_id)
-        return any(r.state in ("ROLLED_BACK", "FAILED") for r in rel), "no rolled back or failed release"
+        return _newest_release(ctx) in ("ROLLED_BACK", "FAILED"), "the project's newest release was not rolled back and did not fail"
 
     # ---------------------------------------------------------------------------------------------- effects
     def effects(self) -> dict[str, Callable[[EffectContext], None]]:

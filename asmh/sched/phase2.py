@@ -70,6 +70,10 @@ class Phase2:
         self.package.attach(project_id, host=host, product_of=product_of, branch=branch)
         self._controllers = {**getattr(self, "_controllers", {}), project_id: controller}
 
+    def controller(self, project_id: str) -> Any:
+        """The project's integration controller, None while none is attached."""
+        return getattr(self, "_controllers", {}).get(project_id)
+
     def files(self, host: Any, tree: str) -> dict[str, str]:
         key = (str(host.repo), tree)
         if self._tree is None or self._tree[:2] != key:
@@ -82,7 +86,7 @@ class Phase2:
         """One turn: every request whose merge tree passed, then the trace and the package. What one of them raises is its own action
         with the reason and never takes the others' turn; an outage of the machine is raised at the end of the turn. FR-03-4: a trace or
         package step that raises is a counted wait (P10 waits for its report): the owner is asked at the bound."""
-        ctl = self._controllers.get(project_id)
+        ctl = self.controller(project_id)
         if ctl is None:
             raise ValidationError(f"no integration plane of project {project_id} is attached")
         out: list[dict] = []
