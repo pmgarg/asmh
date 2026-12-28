@@ -312,7 +312,7 @@ SEQUENCE_FIELD = {"STATE_MACHINE": "state", "PROTOCOL": "message", "TEMPORAL": "
 
 
 # the parts of an observation that hold what the product said; the adapter itself writes the others (code, status, exit, latency_ms ...)
-SAID_BY_PRODUCT = ("body", "controls", "id", "items", "record", "records", "network", "response", "rows", "result", "text")
+SAID_BY_PRODUCT = ("body", "controls", "id", "items", "json", "record", "records", "network", "response", "rows", "result", "text")
 
 
 def _left_out(o, path) -> bool:
