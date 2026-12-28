@@ -28,7 +28,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
-from asmh.core.api import RUNTIME_PHASE, InMemoryStateStore, PolicyDenied, TransitionEngine, ValidationError, bounded, bytes_digest, new_id, workdirs
+from asmh.core.api import RUNTIME_PHASE, InMemoryStateStore, PolicyDenied, TransitionEngine, Unavailable, ValidationError, bounded, bytes_digest, new_id, workdirs
 from asmh.evals.protocol import ArmRecord, SliceQualification, analyse, load_protocol, pipeline_rates, run_authorised
 from asmh.evals.results import authorize_qualified_trial, expected_inventory
 from asmh.evals.trials import HUMAN_COST_PARTS, PER_TRIAL_PARTS, TrialRegister
@@ -174,20 +174,41 @@ def claim(engine: Any, reservation_id: str, project_id: str) -> None:
 def run_research_slice(*, reservation_id: str, engine: Any, project_id: str, drive: Callable[[str, str], Mapping[str, Any]], executor: Any, protocol: Mapping[str, Any] | None = None,
                        review: Any = None, qualification: SliceQualification | None = None, ledger: Mapping[str, Any] | None = None,
                        experts: Sequence[str] = (), phase: int = RUNTIME_PHASE) -> dict[str, Any]:
-    """One paid run of the slice. `drive(request, reservation id)` takes the request through the composed control plane and gives {candidate, contract,
-    replay}: the frozen snapshot of the merged commit, the frozen paper contract and the final replay data. Nothing starts while `missing` names anything.
+    """One paid run of the slice. `drive(request, reservation id)` takes the request through the composed control plane (`plane_drive`) and gives {commit,
+    candidate, contract, replay, problems}: the snapshot of the replayed commit, the frozen paper contract, the final replay data and what speaks against
+    the result; no candidate and no replay when the plane gave the product up. Nothing starts while `missing` names anything.
     `engine`: the control plane's lasting store, where the reservation is claimed for `project_id`."""
     why = missing(protocol=protocol, review=review, qualification=qualification, ledger=ledger, reservation_id=reservation_id, experts=experts, drive=drive, phase=phase)
     if why:
         raise PolicyDenied("the paid run of slice 3 does not start: " + " ".join(why), issues=why)
     claim(engine, reservation_id, project_id)
     got = drive(REQUEST, reservation_id)
+    missing_parts = {"commit", "candidate", "contract", "replay", "problems"} - set(got)
+    if missing_parts:
+        raise ValidationError(f"the control plane's result lacks {', '.join(sorted(missing_parts))}")
+    if got["candidate"] is None or got["replay"] is None:
+        return {"label": "IMPLEMENTED", "reservation": reservation_id, "commit": got["commit"], "verdict": None, "numbers": None, "problems": list(got["problems"]), "passed": False}
     record = got["replay"].get("record") or {}
+    if not got["commit"] == got["candidate"].commit == (record.get("submission") or {}).get("source_commit"):
+        raise PolicyDenied("the replay is not of the commit whose numbers would be checked")
     with workdirs.held("slice3") as work:
         numbers = check_numbers(got["candidate"], got["contract"], executor, work)
     return {"label": "RUNTIME_VERIFIED" if got["replay"].get("status") == "FINAL" else "IMPLEMENTED", "reservation": reservation_id,
-            "commit": got["candidate"].commit, "verdict": record.get("verdict"), "numbers": numbers,
-            "passed": record.get("verdict") == "REPRODUCED" and numbers["passed"]}
+            "commit": got["candidate"].commit, "verdict": record.get("verdict"), "numbers": numbers, "problems": list(got["problems"]),
+            "passed": got["replay"].get("status") == "FINAL" and record.get("verdict") == "REPRODUCED" and not got["problems"] and numbers["passed"]}
+
+
+def plane_drive(*, begin: Callable[[str, str], str], turn: Callable[[], Any], result: Callable[[str], Mapping[str, Any] | None], turns: int) -> Callable[[str, str], Mapping[str, Any]]:
+    """The `drive` of a composed control plane. `begin(request, reservation id)`: the research task that the request became; `turn()`: one round of the plane,
+    its people's answers included; `result(task)`: PaperStage.result, None while it goes on. After `turns` rounds the run has failed; its reservation is used."""
+    def drive(request: str, reservation_id: str) -> Mapping[str, Any]:
+        task = begin(request, reservation_id)
+        for _ in range(turns):
+            if (got := result(task)) is not None:
+                return got
+            turn()
+        raise Unavailable(f"the paper's reproduction did not end within {turns} rounds")
+    return drive
 
 
 # ---------------------------------------------------------------- the controlled comparison

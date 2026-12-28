@@ -17,7 +17,7 @@ from asmh.ops.look import HealthLog, Round
 from asmh.ops.maintenance import ITEM, Maintenance
 from asmh.ops.records import ENDING, Records
 from asmh.ops.resilience import BUDGET_RISK, Resilience
-from asmh.ops.disposal import RetirementRound
+from asmh.ops.disposal import RetirementRound, WorkFolders
 from asmh.ops.retirement import P18_STEPS, Retirement, RetirementReport, RetirementTarget
 
 
@@ -176,4 +176,4 @@ class Operations:
         return set() if self.retirement.problem(view, project_id, set(task_ids), self.clock.dt()) else set(P18_STEPS)
 
 
-__all__ = [*_interface, "DrillTarget", "Operations", "RetirementReport", "RetirementRound", "RetirementTarget"]
+__all__ = [*_interface, "DrillTarget", "Operations", "RetirementReport", "RetirementRound", "RetirementTarget", "WorkFolders"]

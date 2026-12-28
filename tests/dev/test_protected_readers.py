@@ -953,6 +953,7 @@ SCREEN = "for the owner's listing only; what counts is read by a function with a
 DEVELOPMENT_SET = "a set of the repository, compared with the digests of its list: every case is loaded by CI (tests/dev/test_p2_design_eval.py, test_p2_domain_projects.py)"
 LOCK = "None is refused by every caller (no lock, no identity): tests/dev/test_cp23_trusted_manifest.py"
 ELSEWHERE = {
+    "ops/disposal:WorkFolders.delete": "test_a_damaged_note_of_a_deletion_stops_the_end_and_names_the_file (test_ops_retirement.py)",
     "verify/controller_release:_records": "the shared reader, and the policy is held against its approved digest at every use (test_controller_release.py)",
     "release/attack:_attacked": "what the scanner wrote in the same call; `documents` refuses one that does not read, so the attack ends without a result",
     "evals/research_slice:rehearsal_files": "the made-up products of the free rehearsal, public files of the repository; nothing counts on them, and one "
@@ -967,7 +968,7 @@ ELSEWHERE = {
                                    "test_what_was_spent_since_the_backup_counts_for_the_trial_that_was_working (test_service_backup.py)",
     "security/broker_zone:SpendBook._names_all": "test_the_books_name_every_reservation_that_had_a_session (test_zones.py): the log can only "
                                                  "add a refusal, and an unreadable line of it is for people",
-    **dict.fromkeys(("adapters/middleware:baseline", "core/proposal_kinds:proposal_kinds", "core/intents:operations", "core/statemachines:guard_predicates",
+    **dict.fromkeys(("adapters/middleware:baseline", "core/proposal_kinds:proposal_kinds", "core/proposal_kinds:_overlay", "core/proposal_kinds:added_body_schema", "core/intents:operations", "core/statemachines:guard_predicates",
                      "core/statemachines:k2", "evals/operator:load_rule", "evals/protocol:load_protocol", "gates/catalogue:_overlay_items",
                      "gates/catalogue:core_catalogue", "policy/approvals:gate_items", "policy/authz:openapi",
                      "sched/scheduler:_k2_doc", "security/sandbox:trust_zones", "thread/trace:edge_rules",

@@ -1,0 +1,15 @@
+{
+  "cr": "CR-0150",
+  "status": "PROPOSED: not approved by the owner; on the phases 3 to 6 branch only",
+  "base": "contracts/proposal-kinds.yaml",
+  "closes": "FR-TG-14 (S5.4.3): the frozen contract has no proposal kind for a coordination notice",
+  "from_phase": 5,
+  "add_kinds": {
+    "coordination_notice.submit": {
+      "roles": ["builder"],
+      "task_kinds": ["IMPLEMENTATION", "REPAIR"],
+      "commits": "record coordination_notice; for INTERFACE_CHANGE_REQUEST one DESIGN task; for HANDOFF and CANCELLATION T08 of the sender's own task"
+    }
+  },
+  "body_schemas": {"coordination_notice.submit": "CR-0150.coordination-notice-submit.schema.json"}
+}

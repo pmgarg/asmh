@@ -128,11 +128,11 @@ _SPEC += ("operations_declaration", "product_dataset")
 _SPEC += ("paper_contract", "scientific_rubric")
 _EVIDENCE_AUDIT += ("paper_build", "scientific_replay")
 # phase 5 (S5.4.2, S5.4.3) and the calibration of the judges: a group's frozen criteria; who was selected and why; a judge's labels by content digest;
-# the reservation a paid run used up. A coordination notice holds the words of an agent to other agents, like a note
+# the reservation a paid run used up
 _SPEC += ("nversion_group", "paper_provenance")
 _EVIDENCE_AUDIT += ("nversion_selection", "judge_calibration_run", "paid_slice_run", "paper_review")
-_PROJECT_MEMORY += ("coordination_notice",)
 _PROJECT_MEMORY += ("engineer_feedback",)
+_PROJECT_MEMORY += ("coordination_notice",)            # S5.4.3 (CR-0150): what one builder says to another, an agent's words
 RECORD_CLASSES: Mapping[str, str] = {
     **{n: "SPEC" for n in _SPEC}, **{n: "PROMPT_TRACE" for n in _PROMPT_TRACE},
     **{n: "PROJECT_MEMORY" for n in _PROJECT_MEMORY}, **{n: "TEST_DATA" for n in _TEST_DATA},

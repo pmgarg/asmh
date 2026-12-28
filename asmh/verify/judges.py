@@ -242,6 +242,7 @@ class JudgeRegistry:
     # none here. With `seal_ok` composed, a report without a good signature grants nothing.
     seal: Callable[[Mapping, Mapping], Mapping] | None = None
     seal_ok: Callable[[Mapping, Mapping, Mapping], bool] | None = None
+    id_of: Callable[[str], str] = lambda _kind: new_id("art")
     _log: list[JudgeRecord] = field(default_factory=list)
 
     RECORD_TYPES = {"item_set": "calibration_item_set", "report": "judge_calibration", "revocation": "judge_revocation"}
@@ -273,11 +274,13 @@ class JudgeRegistry:
             return set()
         return set(self.human_roles(str(principal.get("id"))))
 
-    def _put(self, kind: str, record: dict, status: str) -> JudgeRecord:
+    def _put(self, kind: str, record: dict, status: str, *, sealed: tuple[str, Mapping] | None = None) -> JudgeRecord:
+        """`sealed`: the id and the envelope of a report that the verification controller's service signed (adopt)."""
         self._reload()
         seq = (self._log[-1].seq + 1) if self._log else 1
-        aid = new_id("art")
-        env = thaw(self.seal(record, self._bindings(aid))) if kind == "report" and self.seal is not None else None
+        aid, env = sealed or (self.id_of(kind), None)
+        if env is None and kind == "report" and self.seal is not None:
+            env = thaw(self.seal(record, self._bindings(aid)))
         rec = JudgeRecord(seq, kind, aid, record, status, env)
         if self.engine is not None:
             self.engine.put_record(self.RECORD_TYPES[kind], aid,
@@ -464,6 +467,27 @@ class JudgeRegistry:
             record["stale_items"] = list(STALE)
         k5().validate("artifacts/judge-calibration-report.schema.json", record)
         return self._put("report", record, d["status"]).id
+
+    def adopt(self, report_id: str, report: Mapping, envelope: Mapping) -> str:
+        """Take a report that the verification controller's service computed and signed (asmh/verify/controller_science.py) into this register, as
+        `calibrate` would have written it: over item sets registered here, none of them older than the last failure or revocation of this judge."""
+        record = thaw(report)
+        if self.seal_ok is None or not self.seal_ok(envelope, record, self._bindings(report_id)):
+            raise PolicyDenied("the calibration report does not carry the signature of the project's verification controller")
+        k5().validate("artifacts/judge-calibration-report.schema.json", record)
+        if (held := self.get(report_id)) is not None:                          # asked again after a crash
+            return held.id
+        cset, status = record.get("calibration_set") or {}, record["status"]
+        sets = [self.get(str(i)) for i in cset.get("item_sets") or ()]
+        if status not in ("CALIBRATED", "NOT_CALIBRATED") or any(g is None or g.kind != "item_set" for g in sets) \
+                or [i["content_digest"] for g in sets for i in g.record["items"]] != list(record["item_digests"]) \
+                or sorted({_who(g.record["labelled_by"]) for g in sets}) != list(cset["labelled_by"]):
+            raise ValidationError("the report is not about the calibration item sets that are registered here")
+        mine = self._mine(*self._key_of(JudgeRecord(0, "report", report_id, record, status)))
+        used = {d for r in mine if r.kind == "report" for d in r.record.get("item_digests", [])}
+        if status == "CALIBRATED" and (used & set(record["item_digests"]) or min(g.seq for g in sets) < max((r.seq for r in mine if r.status != "CALIBRATED"), default=0)):
+            raise ValidationError("SR-02: stale or reused items never grant a qualification")
+        return self._put("report", record, status, sealed=(report_id, thaw(envelope))).id
 
     def revoke(self, report_id: str, reason: str, principal: Mapping | None = None) -> str:
         """Revoke a calibration (e.g. after a regression found by production sampling); it becomes the newest record of its key.

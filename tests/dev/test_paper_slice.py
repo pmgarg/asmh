@@ -137,6 +137,11 @@ def test_a_reservation_pays_for_one_run_only_also_after_a_break(p):  # noqa: F81
     assert len(ran) == 1
 
 
+def ended(c, verdict="REPRODUCED", commit=None, **over):
+    return {"commit": c.commit, "candidate": c, "contract": CONTRACT, "problems": [],
+            "replay": {"status": "FINAL", "record": {"verdict": verdict, "submission": {"source_commit": commit or c.commit}}}, **over}
+
+
 @pytest.mark.parametrize("verdict, variant, passes", [("REPRODUCED", None, True), ("REPRODUCED", "index-off-by-one", False), ("NOT_REPRODUCED", None, False), ("UNVERIFIABLE", None, False)])
 def test_a_run_passes_with_the_replay_and_the_numbers_only(p, tmp_path, verdict, variant, passes):  # noqa: F811
     c = candidate(tmp_path, S.rehearsal_files(variant))
@@ -144,9 +149,30 @@ def test_a_run_passes_with_the_replay_and_the_numbers_only(p, tmp_path, verdict,
 
     def drive(request, reservation):
         asked.append((request, reservation))
-        return {"candidate": c, "contract": CONTRACT, "replay": {"status": "FINAL", "record": {"verdict": verdict}}}
+        return ended(c, verdict)
     r = S.run_research_slice(executor=ChildProcess(), engine=plane(), project_id=new_id("prj"), **ready(p, drive=drive))
     assert r["passed"] is passes and asked == [(S.REQUEST, "slice3-1")] and r["commit"] == c.commit
+
+
+def test_what_speaks_against_the_plane_s_result_is_never_passed(p, tmp_path):  # noqa: F811
+    """AT-FR-EV-20: a bad seal, a replay without its final decision or of another commit, and a product that the plane gave up."""
+    c, n = candidate(tmp_path, S.rehearsal_files()), []
+
+    def run(got):
+        n.append(1)
+        q = ready(p, drive=lambda *_: got)
+        return S.run_research_slice(executor=ChildProcess(), engine=plane(), project_id=new_id("prj"), **q)
+    good = ended(c)
+    assert run(good)["passed"] is True
+    assert run({**good, "problems": ["no good seal"]})["passed"] is False
+    assert run({**good, "replay": {**good["replay"], "status": "AWAITING_EXPERT"}})["passed"] is False
+    with pytest.raises(PolicyDenied, match="not of the commit"):
+        run(ended(c, commit="0" * 40))
+    for part in good:
+        with pytest.raises(ValidationError, match=f"lacks {part}"):
+            run({k: v for k, v in good.items() if k != part})
+    r = run({**good, "candidate": None, "replay": None, "problems": ["the repairs are used up"]})
+    assert (r["passed"], r["numbers"], r["problems"]) == (False, None, ["the repairs are used up"])
 
 
 # ------------------------------------------------------------------ the comparison

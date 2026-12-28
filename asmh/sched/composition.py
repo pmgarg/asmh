@@ -74,7 +74,7 @@ from asmh.research.api import proposal_committers as research_committers, resear
 from asmh.sched.code_host import HostedMerge, Tickets, authorisation
 from asmh.sched.late_phases import LatePhases, subject_binds as late_binds
 from asmh.sched.nversion import NVersion
-from asmh.sched.parallel.api import ParallelWriters
+from asmh.sched.parallel.api import Coordination, ParallelWriters, coordination_committers
 from asmh.sched.phase2_research import compose_research
 from asmh.sched.tree_imports import checked_imports
 from asmh.release.api import end_refusal
@@ -948,6 +948,7 @@ class ControlPlane:
         self.nversion: NVersion | None = None
         self.parallel = ParallelWriters(isolation=lambda view, task: self.worker_isolation(view, task) if self.worker_isolation else None,
                                         enabled_phase=enabled_phase, nversion=lambda view, task: self.nversion.waits(view, task)) if enabled_phase >= 5 else None
+        self.coordination: Coordination | None = None                                             # S5.4.3 (CR-0150): from enabled phase 5
         self.phase2_research = compose_research(self)
         if self.phase2_research is not None:
             self.research_factory = self.research_factory or self.phase2_research.controller
@@ -1212,6 +1213,7 @@ class ControlPlane:
         if (enabled_phase := self.engine.enabled_phase) >= 3:
             self.late = LatePhases(self)
         if enabled_phase >= 5:
+            self.coordination = Coordination(self.engine, clock=self.clock.iso, now=self.leases.now, enabled_phase=enabled_phase)   # CR-0150
             self.nversion = NVersion(self.engine, clock=self.clock.dt, n=2, enabled_phase=enabled_phase,              # the owner's signed yes to two
                                      approved=lambda pid: self.owner_operations is not None and self.owner_operations.nversion_approved(pid, 2))
         # SW3-01, CORE2-01: a question that lapsed without an answer is asked again while the work waits for it
@@ -4644,6 +4646,7 @@ class ControlPlane:
                             # DependencyController (admission, never installation); none composed: fail closed
                             ("B", dependency_committers(self._dependencies.get)),
                             ("C", req_committers(self.requirements)),
+                            *((("A", coordination_committers(self.coordination)),) if self.coordination is not None else ()),   # S5.4.3 (CR-0150)
                             ("D", verify_committers(**ports)),
                             *sorted((owners or {}).items())):
             for kind, fn in part.items():
@@ -4694,15 +4697,21 @@ class ControlPlane:
         phase 4 no judge configuration qualifies (S1.17.13), so every rubric score routes to a human. From then on a calibration report
         counts only with the signature of this project's verification controller (C13.9): without its session nothing is calibrated here."""
         sign, sealed = self.typed_seal("artifacts/judge-calibration-report.schema.json")
-        enabled_phase = self.engine.enabled_phase
+        enabled_phase, here = self.engine.enabled_phase, project_id in self.evidence_producers and self.service_of(project_id) is None
         return JudgeRegistry(project_id, self.clock.iso, human_roles=self.directory.human_roles, engine=self.engine, enabled_phase=enabled_phase,
-                             seal=sign if project_id in self.evidence_producers else None, seal_ok=sealed)
+                             seal=sign if here else None, seal_ok=sealed)
+
+    def service_of(self, project_id: str) -> Any:
+        """The session with the verification controller's process, when this project has one: then reports and replays are computed and signed there."""
+        service = self.verification_service
+        return service if service is not None and service.project == project_id else None
 
     def typed_seal(self, schema: str) -> tuple[Callable[[Mapping, Mapping], Mapping | None], Callable[[Any, Mapping, Mapping], bool]]:
         """(sign, sealed) of the verification controller's typed records of this schema (K3 section 10). `bindings` names the project: it is signed in
-        that project's session (None: the plane has none), and the signature is checked with the register of its evidence store as it is now."""
+        that project's session (None: the plane has none), and the signature is checked with the register of its evidence store as it is now. What
+        the controller bound beside `bindings` (where a judge's answers came from) stands in the envelope and is not held against the record."""
         def sign(record: Mapping, bindings: Mapping) -> Mapping | None:
-            producer = self.evidence_producers.get(str(bindings["project_id"]))
+            producer = self.evidence_producers.get(str(bindings["project_id"])) if self.service_of(str(bindings["project_id"])) is None else None
             return None if producer is None else sign_typed_record(producer.signer, schema, record, bindings)
 
         def sealed(envelope: Any, record: Mapping, bindings: Mapping) -> bool:
@@ -4713,7 +4722,7 @@ class ControlPlane:
                 said, bound, _ = verify_typed_record(thaw(envelope), store.verifier, schema)
             except EvidenceRejected:
                 return False
-            return said == thaw(record) and bound == thaw(bindings)
+            return said == thaw(record) and all(k in bound and bound[k] == v for k, v in thaw(bindings).items())
         return sign, sealed
 
     def rubric_scorer(self, project_id: str) -> RubricScorer | None:
@@ -5528,7 +5537,7 @@ class ControlPlane:
                                                     "reads it): %s", e)
         # CP19-01: every state-changing request runs under the plane's mutation lock (SerializedRunEndpoints)
         return SerializedRunEndpoints(mutations=self.mutations, store=self.store, sink=sink, policy=decider,
-                                      clock=self.clock.dt, runs=runs, rejection=rejection)
+                                      clock=self.clock.dt, runs=runs, rejection=rejection, phase=self.engine.enabled_phase)
 
     def run_identity(self, keys: Mapping[str, bytes], active_kid: str) -> WorkloadIdentityIssuer:
         """B's lease-bound run-token issuer over this plane's task leases (S1.5.3)."""

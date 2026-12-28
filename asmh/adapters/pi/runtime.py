@@ -40,7 +40,7 @@ from asmh.adapters.container.stores import OUTPUTS_ROOT
 from asmh.adapters.pi.channel import INCOMPLETE_ANSWER, NO_ANSWER, ModelTap, control_transport, forward_tcp_to_unix, serve_json
 from asmh.adapters.sdk import warm_validators
 from asmh.adapters.shim import CHARS_PER_TOKEN, RunRevoked, Shim, ShimConfig
-from asmh.core.api import open_to_owner
+from asmh.core.api import RUNTIME_PHASE, open_to_owner
 from asmh.core.interfaces import ValidationError, record_digest
 from asmh.context.api import (CONTRACT_KINDS, PROGRESS_STEP, SECRET_PATTERNS, ArchiveFailed, LoopDetector, Reminders, RepositoryContext, RunContext,
                               WorkState, fingerprint, is_overflow, paths_in)
@@ -221,7 +221,7 @@ class Runtime:
                                     idle_s=int(cfg.get("idle_s", 60)), absolute_s=int(cfg.get("absolute_s", 600)),
                                     output_cap_tokens=int(cfg.get("output_cap_tokens", 2000)),
                                     files_root=self.files[0], files_prefix=self.files[1],
-                                    files_shell=f"{OUTPUTS}/" if self.files[0] is OUTPUTS else ""),
+                                    files_shell=f"{OUTPUTS}/" if self.files[0] is OUTPUTS else "", phase=int(cfg.get("phase", RUNTIME_PHASE))),
                          control_transport(cfg["control_sock"], cfg["run_id"], cfg["token"]), stop_runtime=self._kill_pi)
         self.loop = LoopDetector(wall_clock_cap_s=cfg.get("wall_clock_cap_s"))
         self.work_state = WorkState(self.ws, OUTPUTS)

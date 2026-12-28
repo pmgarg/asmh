@@ -576,6 +576,13 @@ def test_the_last_matching_line_wins_and_one_without_owners_frees_the_path():
     assert set(o.wanted(["x", "docs/free", "z"])) == {o.rules[0]}
 
 
+@pytest.mark.parametrize("odd", ["\u2028", "\x0b", "\x0c", "\x85", "\u00a0", "\ufeff", "\u200b"])
+def test_a_character_that_only_some_programs_read_as_a_line_end_is_told_and_makes_no_rule(odd):
+    """Known mistakes, kind 65: the host ends a line at \\n only. Python's splitlines() would make a rule of its own from the second half."""
+    o = code_owners.parse(f"* @a{odd}/docs/ @b\r\n/src/ @c\r\n# a note{odd}* @d\n")
+    assert [r.pattern for r in o.rules] == ["/src/"] and len(o.problems) == 1 and "line 1" in o.problems[0]
+
+
 def test_a_check_for_the_stand_in_itself_it_refuses_what_the_host_refuses(h):
     c = h.candidate()
     n = h.deliver(c)["number"]

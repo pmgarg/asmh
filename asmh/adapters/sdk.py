@@ -24,6 +24,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Callable, Mapping
 
+from asmh.core.api import RUNTIME_PHASE, proposal_form
 from asmh.core.interfaces import Conflict, ValidationError, bytes_digest, record_digest
 from asmh.schemas import k5
 
@@ -162,7 +163,7 @@ def launch_overlay_errors(kind: str, body: dict) -> list[str] | None:
     return schema_errors(overlay, body[member])
 
 
-def proposal_message_issues(schema: str, message: Any) -> list[dict[str, Any]]:
+def proposal_message_issues(schema: str, message: Any, *, phase: int = RUNTIME_PHASE) -> list[dict[str, Any]]:
     """K1 proposal message issues with the approved body overlays, checked the way workstream A's ProposalPipeline
     admits them (tests pin the two together):
     - CR-0013: a task_graph.update body carrying the planner's capability list or SR-24 candidates is checked as the
@@ -177,6 +178,10 @@ def proposal_message_issues(schema: str, message: Any) -> list[dict[str, Any]]:
     kind = message.get("kind") if isinstance(message, dict) else None
     if not isinstance(kind, str):       # a wrong-typed kind (list, object) is the frozen schema's issue, never a crash
         kind = None
+    if kind is not None and (form := proposal_form(kind, phase)) is not None:         # CR-0150: a kind the frozen form does not name
+        return [{"pointer": "".join(f"/{p}" for p in e.absolute_path), "keyword": str(e.validator), "message": e.message[:500],
+                 "schema_path": "".join(f"/{p}" for p in e.absolute_schema_path)}
+                for e in sorted(form.iter_errors(message), key=lambda e: (list(map(str, e.absolute_path)), str(e.validator)))]
     if kind in LAUNCH_OVERLAY_OF:
         stripped, found = set_aside_launch(kind, body)
         if not found:

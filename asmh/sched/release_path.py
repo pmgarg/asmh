@@ -313,7 +313,7 @@ def compose_retirement(cp: Any, project_id: str, *, archives: Path, state: Path,
     """The end of a project (S6.1.5) as the job "retirement" of the plane runs it, once. `archives`: the folder that outlives the project; `state`:
     a folder of the plane; `repository`: the project's host repository; `keys()`: the public register of the signer; `verify(envelope)`: the payload that
     the lifecycle manager's key signed, or None; `credentials`: what else of the project works outside the plane (asmh.release.api Credential)."""
-    from asmh.ops.api import RetirementRound
+    from asmh.ops.api import RetirementRound, WorkFolders
     from asmh.release.api import ProjectEnd
     path, dp = cp.release_paths.get(project_id), cp.data_protection
     if path is None or cp.operations is None:
@@ -332,7 +332,12 @@ def compose_retirement(cp: Any, project_id: str, *, archives: Path, state: Path,
         if pid != project_id:
             raise PreconditionFailed(f"project {pid} has no release path on this plane, through which it could be ended")
         return end
-    cp.late.retirement = RetirementRound(cp.operations, end_of, dp, dp.expiry, dp.store.active, verify)
+
+    def experiments(pid: str) -> list[Path]:
+        of = getattr(cp.phase2_research, "experiments", None)       # set when a runtime is bound to the plane
+        return [] if of is None else of.folders_of(pid)
+    cp.late.retirement = RetirementRound(cp.operations, end_of, dp, dp.expiry, dp.store.active, verify,
+                                         (WorkFolders("SOURCE_CODE", "experiment-workspaces", experiments, state, dp),))
     return cp.late.retirement
 
 

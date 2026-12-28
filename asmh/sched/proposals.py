@@ -29,7 +29,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Callable, Iterator, Mapping
 
-from asmh.core.api import RUNTIME_PHASE, AsmhError, PolicyDenied, ReadView, ValidationError, check_proposal, proposal_kinds, record_digest, thaw
+from asmh.core.api import RUNTIME_PHASE, AsmhError, PolicyDenied, ReadView, ValidationError, check_proposal, proposal_form, proposal_kinds, record_digest, thaw
 from asmh.schemas import k5
 from asmh.sched.admission import PLANNING_MEMBERS
 from asmh.sched.leases import lease_of
@@ -114,10 +114,12 @@ class ProposalPipeline:
     profile restriction of a kind; none given: the project's committed profile_ids, Fe2e-05); `budget_of(view,
     run_id)` the run's remaining USD, when known."""
 
+    phase = RUNTIME_PHASE
+
     def __init__(self, store: Any, *, committers: Mapping[str, Committer], decide: Decide,
                  clock: Callable[[], datetime], profiles_of: Callable[[str], Any] | None = None,
                  budget_of: Callable[[ReadView, str], float | None] | None = None, phase: int = RUNTIME_PHASE):
-        self.kinds = proposal_kinds(phase)
+        self.kinds, self.phase = proposal_kinds(phase), phase
         unknown = set(committers) - set(self.kinds)
         if unknown:
             raise ValueError(f"committers for kinds the contract does not list: {sorted(unknown)}")
@@ -168,8 +170,9 @@ class ProposalPipeline:
         elif env.get("kind") == "protected_test.submit" and isinstance(body, dict) and isinstance(body.get("test"), dict):
             # CR-0022: the protected test's `disk` expectation is D's overlay too (validate_protected_test)
             env["body"] = dict(body, test={k: v for k, v in body["test"].items() if k not in ("launch", "disk")})
+        form = (proposal_form(env["kind"], self.phase) if isinstance(env.get("kind"), str) else None) or self._envelope      # CR-0150
         errs = sorted({f"{'/'.join(map(str, e.absolute_path)) or '(root)'}: {e.message}"
-                       for e in self._envelope.iter_errors(env)})
+                       for e in form.iter_errors(env)})
         if errs:
             return None, ["schema: " + e for e in errs[:10]]
         try:
