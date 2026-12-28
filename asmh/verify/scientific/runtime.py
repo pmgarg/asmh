@@ -18,6 +18,7 @@ from asmh.verify.scientific.rules import finite
 
 STORY = "S5.2.3"
 SMOKE_SEED = 1
+RUNS_IT = ("IMPORT", "SMOKE", "BENCHMARK")        # the checks that run the candidate's own code
 _INSTALL = """
 import re, sys
 from importlib import metadata
@@ -44,33 +45,39 @@ sys.exit(bad)
 
 def validate_runtime(root: Path, files: Mapping[str, str], *, contract: Mapping[str, Any], executor: Any, timeout_s: int = 600,
                      datasets: Sequence[Dataset] = (), phase: int = RUNTIME_PHASE) -> list[dict[str, Any]]:
-    """[{check, outcome, log_digest, files, detail}] for each check of the plan. `files`: the candidate's files that the failure names."""
+    """[{check, outcome, observed, log_digest, files, detail}] for each check of the plan. `observed`: the class of a failure as this controller saw it
+    (asmh.verify.recovery's names; "" when it passed). `files`: the candidate's files that the failure names. A program that fails while a dataset is
+    missing from the registry says nothing about the candidate: SANDBOX_ERROR."""
     require_phase(phase, "validate_runtime", STORY)
     targets = frozen_targets(contract)
     plan = contract["validation_plan"]
     out = []
     with workdirs.held("runtime") as work:
-        if any(d.path is None for d in datasets):
+        missing = sorted(d.name for d in datasets if d.path is None)
+        if missing:
             datasets = ()
         pkg = clean_package(root, files, contract, work / "ws", datasets)
         for check in dict.fromkeys(plan["runtime_checks"]):
-            ok, log = _check(check, pkg, contract, targets, executor, timeout_s, work / f"out-{check}")
-            row = {"check": check, "outcome": "PASS" if ok else "FAIL", "log_digest": bytes_digest(log.encode(errors="replace")), "files": [], "detail": ""}
-            if not ok:
+            observed, log = _check(check, pkg, contract, targets, executor, timeout_s, work / f"out-{check}")
+            if observed and missing and check in RUNS_IT:
+                observed, log = "SANDBOX_ERROR", f"missing from the dataset registry: {', '.join(missing)}. {log}"
+            row = {"check": check, "outcome": "FAIL" if observed else "PASS", "observed": observed, "log_digest": bytes_digest(log.encode(errors="replace")), "files": [], "detail": ""}
+            if observed:
                 row |= {"files": sorted(p for p in pkg.kept if p in log), "detail": log[-1500:]}
             out.append(row)
     return out
 
 
-def _check(check: str, pkg: Clean, contract: Mapping[str, Any], targets: Mapping[str, Any], executor: Any, timeout_s: int, out: Path) -> tuple[bool, str]:
+def _check(check: str, pkg: Clean, contract: Mapping[str, Any], targets: Mapping[str, Any], executor: Any, timeout_s: int, out: Path) -> tuple[str, str]:
+    """(class of the failure or "", log)."""
     arch, command = contract["architecture"], contract["validation_plan"]["replay_command"]
     if check == "INSTALL":
         r = executor.build(pkg.root, ["python3", "-c", _INSTALL, *map(str, arch["dependencies"])], timeout_s, out)
-        return r.exit_code == 0 and not r.timed_out, r.log_tail
+        return _ended(r, "INSTALL_FAILED"), r.log_tail
     if check == "IMPORT":
         mods = [p for p in sorted(pkg.kept) if p.endswith(".py") and p not in arch["entry_points"]]
         r = executor.build(pkg.root, ["python3", "-c", _IMPORT, *mods], timeout_s, out)
-        return r.exit_code == 0 and not r.timed_out, r.log_tail
+        return _ended(r, "CRASH"), r.log_tail
     if check == "ENTRY_POINTS":
         why = []
         for e in arch["entry_points"]:
@@ -82,7 +89,7 @@ def _check(check: str, pkg: Clean, contract: Mapping[str, Any], targets: Mapping
                     ast.parse((pkg.root / p).read_bytes())
                 except (SyntaxError, ValueError, RecursionError) as e2:
                     why.append(f"{p} is no Python: {e2}")
-        return not why, "; ".join(why)
+        return "BUILD_ERROR" if why else "", "; ".join(why)
     if check in ("SMOKE", "BENCHMARK"):
         run = run_once(executor, pkg, command, seed=SMOKE_SEED, timeout_s=timeout_s, out=out, smoke=check == "SMOKE")
         why = [] if run.ok else ["the run took too long" if run.timed_out else f"exit code {run.exit_code}"]
@@ -90,5 +97,10 @@ def _check(check: str, pkg: Clean, contract: Mapping[str, Any], targets: Mapping
             why.append("the run wrote no output the replay reads")
         if check == "BENCHMARK":
             why += [f"{m}: {s.problem or 'no finite value'}" for m in sorted(targets) if not finite((s := shown(m, run)).value)]
-        return not why, "; ".join([*why, *run.problems, run.log_tail]) if why else run.log_tail
-    return False, f"{check} is not a check this controller knows"
+        return (_ended(run, "CRASH") or "TEST_FAILED", "; ".join([*why, *run.problems, run.log_tail])) if why else ("", run.log_tail)
+    return "NOT_OBSERVED", f"{check} is not a check this controller knows"
+
+
+def _ended(r: Any, failed: str) -> str:
+    """How a program ended: "" well; `failed` when it said so itself."""
+    return "TIMEOUT" if r.timed_out else "SANDBOX_ERROR" if r.exit_code is None else failed if r.exit_code else ""

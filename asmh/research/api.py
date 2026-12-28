@@ -53,5 +53,11 @@ __all__ = ["ROUND_OF", "ELIGIBLE_QUALITY", "OUTCOMES", "QUALITY_PRIMARY", "accep
 # phase 5 (S5.2.3, S5.3.4, S5.4.2): paper contract, generation and repair; every service refuses below runtime phase 5
 from asmh.research.broker import SOURCE_RECORD, snapshot_id  # noqa: E402
 from asmh.research.paper import PaperBuilds, PaperContracts, PaperStage, Step, chunk_paper, generate_files, generation_input, validate_and_repair  # noqa: E402
+from asmh.research.paper.contract import CONTRACT_SUBJECT, UNIT_SUBJECT  # noqa: E402
+from asmh.research.paper.repair import TICKET_SUBJECT  # noqa: E402
+from asmh.research.paper.stage import texts as paper_texts  # noqa: E402
+from asmh.research.proposals import run_actor  # noqa: E402
 
-__all__ += ["SOURCE_RECORD", "snapshot_id", "PaperBuilds", "PaperContracts", "PaperStage", "Step", "chunk_paper", "generate_files", "generation_input", "validate_and_repair"]
+PAPER_SUBJECTS = (CONTRACT_SUBJECT, UNIT_SUBJECT, TICKET_SUBJECT)
+
+__all__ += ["PAPER_SUBJECTS", "paper_texts", "run_actor", "SOURCE_RECORD", "snapshot_id", "PaperBuilds", "PaperContracts", "PaperStage", "Step", "chunk_paper", "generate_files", "generation_input", "validate_and_repair"]

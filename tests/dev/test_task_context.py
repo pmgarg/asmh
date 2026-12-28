@@ -68,7 +68,8 @@ def rebind_request(p, rid):
 
 
 def test_every_task_kind_has_a_deliverable_naming_only_kinds_its_planner_or_builder_may_propose():
-    assert set(CONSUMES) == set(DELIVERABLES)
+    from asmh.context.task_context import PHASE2_DELIVERABLES
+    assert set(CONSUMES) == set(DELIVERABLES) | {k.split("/")[0] for k in PHASE2_DELIVERABLES}      # OPERATIONS has only its two own texts (phase 6)
     for kind, text in DELIVERABLES.items():
         named = set(re.findall(r"`([a-z_]+\.[a-z_]+)`", text)) & set(CONTRACT_KINDS)
         role = {"IMPLEMENTATION": "builder", "REPAIR": "builder", "RESEARCH": "research",
@@ -1277,8 +1278,10 @@ def test_every_kind_a_phase_2_stage_row_names_has_a_committer_on_the_phase_2_pla
     from tests.dev.test_integration_flow import Platform, ProposalDecider
     from asmh.core.api import InMemoryStateStore
     composed = Platform(InMemoryStateStore(), deployed_phase=2).cp.proposal_pipeline(decide=ProposalDecider()).committers
-    assert set(PHASE2_DELIVERABLES) == {"RESEARCH/LEVEL1", "RESEARCH/LEVEL2", "RESEARCH/EXPERIMENT", "VERIFICATION_JOB/CLAIM_CHECK"}
-    for key, text in PHASE2_DELIVERABLES.items():
+    later = {"OPERATIONS/INCIDENT", "OPERATIONS/MAINTENANCE", "RESEARCH/REPRODUCTION"}                    # of phases 6 and 5: no such task is made here
+    assert set(PHASE2_DELIVERABLES) - later == {"RESEARCH/LEVEL1", "RESEARCH/LEVEL2", "RESEARCH/EXPERIMENT", "VERIFICATION_JOB/CLAIM_CHECK"}
+    assert later <= set(PHASE2_DELIVERABLES) and "artifact.register" not in composed
+    for key, text in ((k, t) for k, t in PHASE2_DELIVERABLES.items() if k not in later):
         named = set(re.findall(r"`([a-z_]+\.[a-z_]+)`", text)) & CONTRACT_KINDS
         assert named and named <= set(composed), (key, sorted(named - set(composed)))
 

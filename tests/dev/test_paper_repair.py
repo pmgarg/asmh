@@ -8,6 +8,7 @@ from asmh.research.paper import repair as R
 from asmh.research.paper.generate import generate_files, generation_input, provenance_problems, region_problems
 from asmh.research.paper.observe import observed_imports, surface_verdict
 from asmh.schemas import k5
+from asmh.verify.diagnosis import check_diagnosis
 from tests.dev.paper_world import EXPERT, FILES, NOW, OWNER, ROLES, World
 
 OF = {"src/newton.py": ["unit_001", "unit_002"], "src/noise.py": ["unit_003"]}
@@ -28,21 +29,16 @@ def commit(n):
 
 
 class Build:
-    """A frozen contract and its build; `route` JUDGE stands for a calibrated judge, `diagnosis` for the recovery of the task."""
+    """A frozen contract and its build; `route` JUDGE stands for a calibrated judge."""
 
     def __init__(self, route="JUDGE", contract=None, phase=5):
         self.w = World()
         self.frozen = self.w.frozen(contract and contract(self.w))
-        self.trees, self.route, self.diagnosis = {}, route, "REPAIR"
+        self.trees, self.route = {}, route
         roles = {**ROLES, "quinn": ("qa",)}
         self.b = R.PaperBuilds(self.w.engine, self.w.contracts, files_of=lambda _p, c: self.trees[c], clock=lambda: NOW, phase=phase,
-                               judge_route=lambda f, j: self.route, repair_allowed=self._diagnosed, human_roles=lambda i: roles.get(i, ()))
+                               judge_route=lambda f, j: self.route, human_roles=lambda i: roles.get(i, ()))
         self.where = {"project_id": self.w.prj, "contract_id": self.w.cid}
-
-    def _diagnosed(self, task):
-        assert task == self.w.task
-        if self.diagnosis != "REPAIR":
-            raise PolicyDenied(f"diagnosis says {self.diagnosis}")
 
     def add(self, n, change=None, prov=None, run=None):
         self.trees[commit(n)] = {**FILES, **(change or {})}
@@ -57,10 +53,15 @@ class Build:
 
     def runtime(self, n, bad=None):
         bad = bad or {}
-        rows = [{"check": c, "outcome": "PASS", "log_digest": bytes_digest(b""), **bad.get(c, {})} for c in ("IMPORT", "ENTRY_POINTS", "SMOKE")]
+        rows = [{"check": c, "outcome": "PASS", "log_digest": bytes_digest(b""), **({"observed": "CRASH"} if c in bad else {}), **bad.get(c, {})} for c in ("IMPORT", "ENTRY_POINTS", "SMOKE")]
         return self.b.record_runtime(**self.where, commit=commit(n), checks=rows, idempotency_key=self.w.key())
 
+    def diagnose(self):
+        return self.b.diagnose(**self.where, idempotency_key=self.w.key())
+
     def ticket(self):
+        if self.step().state == "TICKET":
+            self.diagnose()
         return self.b.open_ticket(**self.where, task_id=self.w.task, idempotency_key=self.w.key())
 
     def step(self):
@@ -304,15 +305,65 @@ def test_a_refusal_ends_the_build():
     assert b.step().state == "STOPPED"
 
 
-def test_a_ticket_needs_the_diagnosis_repair_and_phase_5():
+def test_a_ticket_needs_a_diagnosis_of_exactly_this_failure():
+    """AT-FR-RS-12 (A-R2-6): no diagnosis, one of another failure, an altered one and another task are refused; the diagnosis is a K5 record that
+    names contract and commit, and the ticket names the diagnosis."""
     b = failed_noise()
-    b.diagnosis = "CONSULT"
-    with pytest.raises(PolicyDenied, match="CONSULT"):
-        b.ticket()
-    assert b.step().state == "TICKET"
+    ticket = lambda **kw: b.b.open_ticket(**{**b.where, "task_id": b.w.task, "idempotency_key": b.w.key(), **kw})
+    with pytest.raises(PolicyDenied, match="no diagnosis"):
+        ticket()
+    d = b.diagnose()
+    assert (d["recovery_class"], d["recovery_action"]) == ("LOCAL_DEFECT", "REPAIR") and b.diagnose() == d
+    assert check_diagnosis(d["record"]) == [] and {f"contract:{b.frozen['digest']}", f"commit:{commit(1)}"} <= set(d["record"]["labels"][0]["evidence"])
+    with pytest.raises(PolicyDenied, match="is the one of task"):
+        ticket(task_id="tsk_01J00000000000000000000001")
+    frozen, bid, build, version = b.b._open(b.w.prj, b.w.cid)
+    build["rounds"][0]["diagnosis"]["failure_key"] = "sha256:" + "0" * 64
+    b.b._save(b.w.prj, bid, build, version, "altered")
+    with pytest.raises(PolicyDenied, match="exactly this failure"):
+        ticket()
+    b.diagnose()
+    s = ticket()
+    assert s.state == "REPAIR" and s.ticket["diagnosis"] == d["failure_key"]
+    with pytest.raises(Conflict, match="no failure waits"):
+        b.diagnose()
     b.b.phase = 2
     with pytest.raises(Unavailable):
-        b.step()
+        b.diagnose()
+
+
+@pytest.mark.parametrize("observed, recovery", [("TIMEOUT", "RETRY"), ("SANDBOX_ERROR", "RETRY"), ("INSTALL_FAILED", "RESEARCH"), ("POLICY_DENIED", "ESCALATE"),
+                                                ("NOT_OBSERVED", "DIAGNOSE"), ("something an agent wrote", "DIAGNOSE"), (None, "DIAGNOSE")])
+def test_a_failure_that_is_not_the_products_is_never_repaired(observed, recovery):
+    """AT-FR-RS-12, FR-VR-21: only the table of C13.10 says REPAIR; what nobody observed is UNKNOWN."""
+    b = Build()
+    b.add(1), b.review(1), b.runtime(1, {"SMOKE": {"outcome": "FAIL", "observed": observed}})
+    assert b.diagnose()["recovery_action"] == recovery
+    with pytest.raises(PolicyDenied, match=recovery):
+        b.ticket()
+    assert b.step().state == "TICKET" and (b.b.stuck(b.w.prj, b.w.cid) is None) == (recovery == "RETRY")
+
+
+def test_the_checks_run_again_only_for_a_retry_and_not_for_ever():
+    """AT-FR-RS-12 (C13.10: RETRY is bounded): each earlier result stays on record; then the build is a person's."""
+    b = Build()
+    again = lambda: b.b.rerun(**b.where, idempotency_key=b.w.key())
+    late = {"SMOKE": {"outcome": "FAIL", "observed": "TIMEOUT"}}
+    b.add(1), b.review(1), b.runtime(1, late)
+    with pytest.raises(PolicyDenied, match="only after a diagnosis"):
+        again()
+    for _ in range(R.MAX_RERUNS):
+        b.diagnose()
+        assert again().state == "RUNTIME"
+        b.runtime(1, late)
+    b.diagnose()
+    with pytest.raises(PolicyDenied, match="a person decides"):
+        again()
+    assert len(b.b._open(b.w.prj, b.w.cid)[2]["rounds"][0]["reruns"]) == R.MAX_RERUNS and b.b.stuck(b.w.prj, b.w.cid)["recovery_action"] == "RETRY"
+    b = failed_noise()
+    b.diagnose()
+    with pytest.raises(PolicyDenied, match="only after a diagnosis"):
+        again()                                                  # its recovery is REPAIR
 
 
 def test_a_failed_check_without_a_known_file_puts_the_whole_tree_in_reach_and_so_asks_a_person():
