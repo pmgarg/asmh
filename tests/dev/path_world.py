@@ -271,9 +271,13 @@ class Containers(IF.PiRuntime):
         kind = t.data["kind"]
         return self.script[kind](self.p, t) if kind in ("IMPLEMENTATION", "REPAIR") else super().plan(t)
 
-    def launch_all(self, pid: str) -> Any:
+    def persons(self) -> None:
+        """STAND-IN: the owner and the reviewer, by script."""
         starting_point(self.p)
         TPC.answer_research(self.p)
+
+    def launch_all(self, pid: str) -> Any:
+        self.persons()
         later = [t for t in self.p.tasks("IMPLEMENTATION") if t.state == "LEASED" and part_of(self.p, t) in self.LATER]
         if len(later) == 1 and not {t.entity_id for t in self.p.tasks("IMPLEMENTATION") if part_of(self.p, t) in self.LATER} & self.asked:
             return []                                                 # the scheduler leases the other one beside it, or the path ends here

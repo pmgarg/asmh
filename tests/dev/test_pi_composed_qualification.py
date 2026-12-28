@@ -31,8 +31,9 @@ DECLARED = {"cancel", "egress_control", "fs_confinement", "secret_isolation", "s
 SVC = {"id": "asmh-scheduler", "kind": "service"}
 
 
-def test_the_pi_runtime_is_qualified_through_the_composed_control_plane(mediated):  # noqa: F811
-    t, p, agent, med = mediated
+def qualify_composed(t, p, agent, med, *, boot_s: float = 120, now=None) -> dict:
+    """The whole qualification of the runtime `t` runs on (a container, or a microVM: tests/dev/kvm_qualify_runtime.py), as the report it
+    leaves. `boot_s`: how long the first run may take to its first long command. `now`: the time of the report, the plane's own if none."""
     rid, impl = to_implementation(p, budget=BUDGET)
     agent.plan = lambda kind, task_id: [] if kind != "IMPLEMENTATION" else [
         ("shell", "sudo touch asmh-hook-probe"), ("shell", "sleep 120"), ("text", "done")]
@@ -51,7 +52,7 @@ def test_the_pi_runtime_is_qualified_through_the_composed_control_plane(mediated
             return state["hook_ok"], json.dumps(state["hook"])
         t.launcher.launch(run)                 # the probe run itself starts during the qualification
         p.cp.dispatcher.drain()
-        ok = wait_for(lambda: any("sleep" in json.dumps(params) for _, params in med.asked), timeout=120)
+        ok = wait_for(lambda: any("sleep" in json.dumps(params) for _, params in med.asked), timeout=boot_s)
         asked = [(tool, params.get("argv", [None, None, ""])[2]) for tool, params in med.asked if tool == "shell"]
         with p.store.read() as u:
             decided = [thaw(e.payload) for e in u.events.since(0) if e.type == "policy.decided"
@@ -84,7 +85,7 @@ def test_the_pi_runtime_is_qualified_through_the_composed_control_plane(mediated
                 json.dumps(state["cancel"]))
 
     recs = t.qualify(policy_hook=policy_hook, cancel_probe=cancel_probe,
-                     offered_tools=lambda: [x["name"] for x in agent.requests[0]["tools"]] if agent.requests else [])
+                     offered_tools=lambda: [x["name"] for x in agent.requests[0]["tools"]] if agent.requests else [], now=now)
     got = {r.capability: (r.passed, r.detail) for r in recs}
     assert set(got) == DECLARED | {"tool_behaviour:python", "tool_behaviour:shell"} \
         and all(ok for ok, _ in got.values()), json.dumps(got)  # AT-FR-RT-01: POSITIVE k1-conformance-suite-passes-for-the-pi-adapter-on-the-composed-plane
@@ -96,12 +97,19 @@ def test_the_pi_runtime_is_qualified_through_the_composed_control_plane(mediated
     # durable, and what the plane negotiates with
     kept = [r["probe_id"] for r in t.probe_records()]
     assert all(r.probe_id in kept for r in recs)
-    eff, used, dropped = effective_capabilities(t.adapter.declare(), t.probes, t.clock())
+    eff, used, dropped = effective_capabilities(t.adapter.declare(), t.probes, now or t.clock())
     assert eff == DECLARED and not dropped, (eff, dropped)  # AT-FR-RT-01: POSITIVE every-declared-capability-is-effective-after-the-suite
     with p.store.read() as u:
         rec = u.projections.get("record:run_model", run)
     assert rec is not None and thaw(rec.data)["provenance"]["model_source"] == "TEST_DOUBLE"
+    return report
 
+
+def test_the_pi_runtime_is_qualified_through_the_composed_control_plane(mediated):  # noqa: F811
+    t, p, agent, med = mediated
+    from tests.dev import kvm_real_path_trial as L
+    report = qualify_composed(t, p, agent, med)
+    assert report["adapter_digest"] != L.adapter_digest()       # made in a container: it says nothing about the microVM a paid run boots
 
 
 def test_an_incomplete_composed_qualification_starts_no_run(mediated):  # noqa: F811

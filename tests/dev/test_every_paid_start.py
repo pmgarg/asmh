@@ -36,6 +36,7 @@ PAID_STARTS = {
     ("tests/dev/kvm_real_model_trial.py", "_drive"): (
         {"require_gate_pass", "_governance_register", "owner_signed_policy", "owner_signed_protocol", "require_protected_runner",
          "require_product_vm", "require_qualified_verifier", "protected_prechecks"}, "drive_trial"),
+    ("tests/dev/kvm_real_path_trial.py", "test_the_path_with_a_real_model"): ({"require_arguments"}, "_drive"),     # and all of _drive's
     ("tests/dev/kvm_rm_research_slice.py", "test_the_research_to_code_slice"): (
         {"require_gate_pass", "refuse_recorded_suite", "_governance_register", "owner_signed_policy", "owner_signed_protocol", "require_protected_runner",
          "require_product_vm"}, "drive"),
