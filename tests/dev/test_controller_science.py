@@ -132,9 +132,9 @@ def test_at_fr_vr_18_a_judge_that_errs_is_not_calibrated_and_older_labels_do_not
         return [answers(desk.project, who, said, at=at, target={"examples": record_digest(later)}) for who in ("quinn", "olivia")]
     with pytest.raises(PolicyDenied, match="older than a calibration that this judge failed"):
         desk.calibrate(examples=later, files=new(desk.at))
-    n = len(desk.asked)
+    assert len(desk.asked) == 160                                                     # refused before the judge was asked again, so for nothing
     desk.controller.clock = lambda real=desk.controller.clock: real() + 60
-    assert desk.calibrate(examples=later, files=new(desk.at + timedelta(minutes=5, seconds=30)))["report"]["status"] == "CALIBRATED" and len(desk.asked) == n + 160
+    assert desk.calibrate(examples=later, files=new(desk.at + timedelta(minutes=5, seconds=30)))["report"]["status"] == "CALIBRATED" and len(desk.asked) == 320
 
 
 def _revoked(z):
