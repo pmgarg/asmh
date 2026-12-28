@@ -12,7 +12,7 @@ from typing import Any, Callable, Mapping, Protocol
 
 from asmh.core.api import NotFound, bytes_digest, new_id, record_digest, thaw
 from asmh.ops.records import bounded, iso
-from asmh.ops.resilience import RECOVERY, RESTORE, fault_obligation
+from asmh.ops.resilience import INTAKE, RECOVERY, RESTORE, fault_obligation
 
 WORKS, REFUSES, DEAD = "WORKS", "REFUSES", "DEAD"
 VERIFIER = "asmh-verification-controller"     # K3: the only identity that signs evidence
@@ -31,6 +31,7 @@ class DrillTarget(Protocol):
     def restore(self) -> None: ...              # by the product's own recovery procedure, from the backup
     def cut(self, dependency: str) -> None: ...
     def mend(self, dependency: str) -> None: ...
+    def published(self) -> str: ...             # what the release publishes about reporting a vulnerability
     def describe(self) -> Mapping[str, Any]: ...    # what the copy ran on, for the environment digest
     def stop(self) -> None: ...
 
@@ -91,6 +92,8 @@ class Drills:
         t = declared["text"]
         steps: dict[str, Callable[[], tuple[bool, dict[str, Any]]]] = {
             RESTORE: lambda: self._recovery(target, False, t["drills"]), RECOVERY: lambda: self._recovery(target, True, t["drills"])}
+        contact = t["disclosure"]["contact"]
+        steps[INTAKE] = lambda: ((lambda got: (contact in got, {"contact": contact, "published": bounded(got)}))(target.published()))
         for name, dep in t["dependencies"].items():
             if dep["critical"]:
                 steps[fault_obligation(name)] = lambda n=name, d=dep: self._fault(target, n, d)

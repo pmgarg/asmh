@@ -14,6 +14,7 @@ from asmh.ops.interface import *  # noqa: F401,F403
 from asmh.ops.interface import Alert, EvidenceReader, Incident, IncidentRef, OpsPolicy, ReleaseFacts, TickReport
 from asmh.ops.interface import __all__ as _interface
 from asmh.ops.look import HealthLog, Round
+from asmh.ops.maintenance import ITEM, Maintenance
 from asmh.ops.records import Records
 from asmh.ops.resilience import BUDGET_RISK, Resilience
 
@@ -34,6 +35,8 @@ class Operations:
         self.incidents = IncidentBook(self.records, facts, clock, policy, waits, self.health.healthy_now)
         self.resilience = Resilience(self.records, facts, evidence, clock, self.health, approvals, self.incidents.ask,
                                      self.incidents.said_yes)
+        self.maintenance = Maintenance(self.records, facts, clock, policy, self.resilience, approvals, self.incidents.ask,
+                                       self.incidents.answer, waits.withdraw, self.incidents.open)
 
     # ---- S6.1.1, S6.1.3: incidents
     def ingest_alert(self, project_id: str, alert: Alert) -> IncidentRef:
@@ -44,7 +47,8 @@ class Operations:
         """One round (called by the plane's maintenance tick): looks at every exposed release, runs the release decision
         again, opens incidents, asks for rollbacks, and resolves what the owner agreed is over."""
         return Round(self.records, self.incidents, self.health, self.facts, self.policy, {
-            "operations declaration": self.resilience.settle, "error budget": self.resilience.ask_for_risk}).run(project_id)
+            "operations declaration": self.resilience.settle, "error budget": self.resilience.ask_for_risk,
+            "maintenance": self.maintenance.round}).run(project_id)
 
     def triage(self, incident_id: str, *, diagnosis: str, evidence_refs: Sequence[Mapping[str, Any]]) -> None:
         """The root cause the incident's own OPERATIONS task found, attached to the incident."""
@@ -82,13 +86,31 @@ class Operations:
             raise PreconditionFailed("the owner has approved no operations declaration, so nobody knows what a drill must show")
         return Drills(self.records.read, self.clock, sign, bundle, version, **kw).run(project_id, release_id, declared, target)
 
+    # ---- S6.1.4, S6.2.3: maintenance
+    def report_vulnerability(self, project_id: str, *, reporter: str, summary: str, severity: str, components: Sequence[str] = ()) -> str:
+        """A report from the disclosure intake becomes an item with a deadline; the item's id."""
+        return self.maintenance.report(project_id, reporter=reporter, summary=summary, severity=severity, components=components)
+
+    def note_expiry(self, project_id: str, kind: str, name: str, at: str, source: str) -> None:
+        """The day a certificate (CERTIFICATE_EXPIRY) or a dependency (DEPENDENCY_EOL, by package URL) ends."""
+        self.maintenance.note_expiry(project_id, kind, name, at, source)
+
+    def accept_risk(self, project_id: str, item_id: str, *, reason: str, until: str) -> str:
+        """Ask the owner to live with an item until a day; refused for a critical vulnerability. The approval asked for."""
+        return self.maintenance.accept_risk(project_id, item_id, reason=reason, until=until)
+
     def subject_binds(self) -> Mapping[str, Any]:
         """Binds providers of the approval subjects this component asks about, for the plane's approval guards."""
-        return {BUDGET_RISK: self.resilience.risk_binds}
+        return {BUDGET_RISK: self.resilience.risk_binds, ITEM: self.maintenance.risk_binds}
 
     # ---- the planner's admission (asmh/sched/admission.py, R31 INC-b)
     def repair_refusal(self, view: Any, planner_task_id: str, add_task: Mapping[str, Any]) -> str | None:
-        """Why `add_task` (it names `repairs_incident`) may not be added by this planner task; None = it may."""
+        """Why `add_task` may not be added by this OPERATIONS task; None = it may. An incident's task adds REPAIR tasks that name
+        `repairs_incident`; a maintenance item's task adds REPAIR tasks, which belong to the item by who added them."""
+        planner = view.projection("task", planner_task_id)
+        basis = (planner.data.get("authorization_basis") or {}) if planner is not None and planner.data.get("kind") == "OPERATIONS" else {}
+        if "repairs_incident" not in add_task and basis.get("kind") == "MAINTENANCE":
+            return self.maintenance.repair_refusal(view, planner, add_task)
         return self.incidents.repair_refusal(view, planner_task_id, add_task)
 
     # ---- read by the release machine (asmh/sched/release_machine.py), in its transaction
@@ -108,7 +130,7 @@ class Operations:
     def promotion_refusals(self, view: Any, project_id: str, release_id: str, now: datetime) -> list[str]:
         """S6.2.2 (SLOs, error budget, drills, fault injection) and S6.2.3 (overdue critical vulnerabilities, published
         intake) together: every reason against promoting this release to production; empty = none."""
-        _not_built("promotion_refusals", "S6.2.2, S6.2.3")
+        return [*self.resilience.refusals(view, project_id, release_id, now), *self.maintenance.refusals(view, project_id, release_id, now)]
 
     def effects(self) -> Mapping[str, Any]:
         """The in-transaction K2 effects this component owns: `incident.create` (L15)."""

@@ -25,6 +25,7 @@ from asmh.ops.records import CLASS, Records, bounded, derived, grant_in_force, i
 DECLARATION = "operations_declaration"
 BUDGET_RISK = "error_budget_risk"             # record and approval subject: this release at this level of use
 RESTORE, RECOVERY = "OPS-DRILL-RESTORE", "OPS-DRILL-DISASTER-RECOVERY"
+INTAKE = "OPS-DISCLOSURE-INTAKE"              # what the release publishes names the declared contact (C16.7)
 WITHOUT = ("SERVES", "REFUSES")               # what the product does without a dependency: goes on, or says no and recovers
 WAITING_FOR_PRODUCTION = ("STAGING_VERIFIED", "READY_FOR_PRODUCTION_APPROVAL", "PRODUCTION_APPROVED", "CANARY", "PROMOTING")
 
@@ -190,10 +191,11 @@ class Resilience:
         return any(a is not None and a.state not in ("EXPIRED", "STALE") for a in got)
 
     # ------------------------------------------------------------------------------------------------------------ the drills
-    def drill_problem(self, view: Any, project_id: str, obligation: str, now: datetime, drills: Mapping[str, Any], *,
-                      artifacts: Sequence[str] | None = None, max_recovery_s: float | None = None) -> str | None:
-        """Why the obligation has no passing drill, by its latest record. `artifacts`: it must be about exactly these;
-        without them it must be about some release of the project, within the interval."""
+    def drill_problem(self, view: Any, project_id: str, obligation: str, now: datetime, limits: Mapping[str, float], *,
+                      artifacts: Sequence[str] | None = None, interval_days: float | None = None) -> str | None:
+        """Why the obligation has no passing record, by its latest one. `limits`: the measured values it must state, each at
+        most this. `artifacts`: it must be about exactly these; without them it must be about some release of the project,
+        made within `interval_days`."""
         got = [r for r in self.evidence.verified(project_id, obligation) if r.get("project_id") == project_id
                and r.get("obligation_id") == obligation and (r.get("observation") or {}).get("channel") == "CONTROLLER_OBSERVED"
                and when(r.get("created_at")) is not None]
@@ -206,13 +208,12 @@ class Resilience:
             return "it was never done" + (" on this release" if artifacts is not None else "")
         last = max(got, key=lambda r: (when(r["created_at"]), str(r["id"])))
         age = (now - when(last["created_at"])).total_seconds()
-        if age < -60 or (artifacts is None and age > drills["interval_days"] * 86400):
-            return f"the last one is of {last['created_at']}, the declared interval is {drills['interval_days']} days"
+        if age < -60 or (interval_days is not None and age > interval_days * 86400):
+            return f"the last one is of {last['created_at']}, the declared interval is {interval_days} days"
         if last["result"]["outcome"] != "PASS":
             return f"the last one ({last['id']}) ended {last['result']['outcome']}: {bounded(last['result'].get('details'), 200)}"
         try:
             m = json.loads(last["result"]["details"])
-            limits = {"rto_s": drills["rto_s"], "rpo_s": drills["rpo_s"]} if max_recovery_s is None else {"rto_s": max_recovery_s}
             over = [f"{k} {m[k]} is over the declared {v}" for k, v in limits.items() if not _number(m[k], 0, v)]
         except (ValueError, TypeError, KeyError):
             return f"the last one ({last['id']}) names no measured recovery"
@@ -243,13 +244,16 @@ class Resilience:
             out.append(f"C16.6: the error budget is used up ({used:.0%} of {service['window_days']} days at {100 * service['objective']:g} %) "
                        f"and no RISK_ACCEPTANCE of the owner is bound to this release")
         for name, ob in (("restore drill", RESTORE), ("disaster recovery drill", RECOVERY)):
-            if why := self.drill_problem(view, project_id, ob, now, drills):
+            if why := self.drill_problem(view, project_id, ob, now, {k: drills[k] for k in ("rto_s", "rpo_s")},
+                                         interval_days=drills["interval_days"]):
                 out.append(f"C16.6: {name}: {why}")
         for name, dep in t["dependencies"].items():
-            if dep["critical"] and (why := self.drill_problem(view, project_id, fault_obligation(name), now, drills, artifacts=arts,
-                                                              max_recovery_s=dep["recovery_s"])):
+            if dep["critical"] and (why := self.drill_problem(view, project_id, fault_obligation(name), now,
+                                                              {"rto_s": dep["recovery_s"]}, artifacts=arts)):
                 out.append(f"C16.6: failure of {name} injected: {why}")
+        if why := self.drill_problem(view, project_id, INTAKE, now, {}, artifacts=arts):
+            out.append(f"C16.7: the published way to report a vulnerability: {why}")
         return out
 
 
-__all__ = ["BUDGET_RISK", "DECLARATION", "RECOVERY", "RESTORE", "WITHOUT", "Resilience", "checked_declaration", "fault_obligation"]
+__all__ = ["BUDGET_RISK", "DECLARATION", "INTAKE", "RECOVERY", "RESTORE", "WITHOUT", "Resilience", "checked_declaration", "fault_obligation"]

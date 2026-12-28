@@ -11,7 +11,8 @@ import threading
 import pytest
 
 from asmh.core.api import (PolicyDenied, PreconditionFailed, SqliteStateStore, Unavailable, ValidationError, new_id)
-from asmh.ops.incidents import OPERATIONS_ATTEMPTS, fingerprint
+from asmh.ops.incidents import fingerprint
+from asmh.ops.records import TURN
 from tests.dev.later_phase_data import use_phase1_data_profile_for_later_phases
 from tests.dev.ops_world import SVC, World, alert, evidence_ref
 
@@ -394,14 +395,14 @@ def test_a_silent_target_never_ends_an_incident(w):
 
 def test_an_incident_whose_work_ended_gets_new_work_and_then_its_owner(w):
     _, _, iid = _failed(w)
-    for n in range(1, OPERATIONS_ATTEMPTS):
+    for n in range(1, TURN):
         w.set("task", w.incident(iid)["task"], "FAILED_TERMINAL")
         assert not w.tick().asked and len(w.incident(iid)["tasks"]) == n + 1
     w.set("task", w.incident(iid)["task"], "FAILED_TERMINAL")
     (a,) = w.tick().asked
-    assert not w.tick().asked and len(w.incident(iid)["tasks"]) == OPERATIONS_ATTEMPTS
+    assert not w.tick().asked and len(w.incident(iid)["tasks"]) == TURN
     w.answer(a)
-    assert not w.tick().asked and len(w.incident(iid)["tasks"]) == OPERATIONS_ATTEMPTS + 1         # a yes is work, not silence
+    assert not w.tick().asked and len(w.incident(iid)["tasks"]) == TURN + 1         # a yes is work, not silence
 
 
 def test_a_repair_added_by_an_earlier_task_of_the_incident_still_counts(w):

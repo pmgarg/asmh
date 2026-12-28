@@ -13,7 +13,7 @@ import pytest
 
 from asmh.core.api import PreconditionFailed, Unavailable, ValidationError, thaw
 from asmh.ops.drills import DEAD, REFUSES, WORKS
-from asmh.ops.resilience import RECOVERY, RESTORE, fault_obligation
+from asmh.ops.resilience import INTAKE, RECOVERY, RESTORE, fault_obligation
 from tests.dev.later_phase_data import use_phase1_data_profile_for_later_phases
 from tests.dev.ops_world import SVC, World
 
@@ -33,7 +33,9 @@ def _later_phase_machines_use_phase1_data(monkeypatch):
 class Copy:
     """STAND-IN for the isolated copy of the product: keeps markers, a backup and a clock that moves when it recovers."""
 
-    def __init__(self, w, *, restore_s=30, keeps=True, without=REFUSES, mends=True, loses=True):
+    def __init__(self, w, *, restore_s=30, keeps=True, without=REFUSES, mends=True, loses=True,
+                 text="Report to security@example.test"):
+        self.text = text
         self.w, self.restore_s, self.keeps, self.without, self.mends, self.loses = w, restore_s, keeps, without, mends, loses
         self.stopped = 0
 
@@ -66,6 +68,9 @@ class Copy:
 
     def mend(self, dependency):
         self.off = None if self.mends else dependency
+
+    def published(self):
+        return self.text
 
     def describe(self):
         return {"image": "copy"}
@@ -116,7 +121,7 @@ def test_the_honest_release_passes(w):
     """AT-FR-OP-06: every condition met."""
     assert _why(w, w.rid) == []  # AT-FR-OP-06: POSITIVE targets-budget-and-drills-hold
     assert {k: v[-1]["result"]["outcome"] for k, v in w.evidence.records.items()} == {
-        RESTORE: "PASS", RECOVERY: "PASS", fault_obligation("db"): "PASS"}
+        RESTORE: "PASS", RECOVERY: "PASS", INTAKE: "PASS", fault_obligation("db"): "PASS"}
 
 
 def test_nothing_goes_out_without_targets_the_owner_approved(w):
@@ -261,7 +266,7 @@ def test_a_drill_that_shows_no_recovery_fails(how, obligation):
     rid = _candidate(w)
     t = Copy(w, **how)
     out = _drill(w, rid, t)
-    assert out[obligation][0] == "FAIL" and t.stopped == 3
+    assert out[obligation][0] == "FAIL" and t.stopped == 4
 
 
 def test_a_drill_that_breaks_off_is_recorded_as_one(w):
@@ -270,15 +275,15 @@ def test_a_drill_that_breaks_off_is_recorded_as_one(w):
             raise OSError("disk full")
     t = Broken(w)
     out = _drill(w, w.rid, t)
-    assert out[RESTORE][0] == "ERROR" and "disk full" in w.evidence.records[RESTORE][-1]["result"]["details"] and t.stopped == 3
+    assert out[RESTORE][0] == "ERROR" and "disk full" in w.evidence.records[RESTORE][-1]["result"]["details"] and t.stopped == 4
     assert any("ended ERROR" in x for x in _why(w, w.rid))
 
 
 def test_a_dependency_failure_is_injected_into_each_release(w):
     """AT-FR-OP-06, third part: the results belong to THIS release; the restore drill may be of an earlier one."""
     nxt = _candidate(w, 2)
-    (why,) = _why(w, nxt)
-    assert "failure of db injected: it was never done on this release" in why
+    why, intake = _why(w, nxt)
+    assert "failure of db injected: it was never done on this release" in why and "report a vulnerability" in intake
     _drill(w, nxt)
     assert _why(w, nxt) == []
 
@@ -294,6 +299,13 @@ def test_evidence_that_is_not_about_this_or_not_observed_by_the_controller_count
         assert any("restore drill" in x for x in _why(w, w.rid)), details
     w.evidence.records[RESTORE] = [{**good, "created_at": "2027-06-01T00:00:00.000Z"}]
     assert any("restore drill" in x for x in _why(w, w.rid))
+
+
+def test_a_release_that_does_not_publish_where_to_report_is_refused(w):
+    """AT-FR-OP-07, first part: a declared contact that nobody can read is no published intake."""
+    _drill(w, w.rid, Copy(w, text="see our web site"))
+    (why,) = _why(w, w.rid)
+    assert "report a vulnerability" in why and "ended FAIL" in why
 
 
 def test_below_phase_6_no_target_is_taken():

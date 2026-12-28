@@ -21,7 +21,8 @@ from typing import Any, Callable, Iterable, Mapping, Sequence
 from asmh.core.api import NotFound, PreconditionFailed, ValidationError, canonical_json, record_digest, thaw
 from asmh.ops.interface import (ESCALATE, HEALTH_FAILURE, HEALTH_UNOBSERVED, MONITORING_ALERT, RELEASE_REFUSED,
                                 ROLLBACK_FAILED, SEVERITIES, SUSPENDING, WATCH, Alert, Incident, IncidentRef, OpsPolicy, ReleaseFacts)
-from asmh.ops.records import ACTOR, CLASS, Records, bounded, derived, grant_in_force, iso, live, when
+from asmh.ops.records import (ACTOR, CLASS, ENDED, TURN, Records, bounded, bounded_repair, derived, grant_in_force, iso, live,
+                              operations_task, repairs_by, when)
 
 INCIDENT = "incident"
 EVIDENCE = "incident_evidence"
@@ -31,9 +32,6 @@ KINDS = (HEALTH_FAILURE, RELEASE_REFUSED, HEALTH_UNOBSERVED, MONITORING_ALERT, R
 VOLATILE = frozenset({"pod", "pod_name", "container", "container_id", "instance", "host", "hostname", "node", "replica", "pid",
                       "request_id", "trace_id", "span_id", "timestamp", "ts", "id", "alert_id"})
 MAX_LABELS, MAX_TEXT, SEEN_ALERTS = 40, 200, 20
-OPERATIONS_ATTEMPTS = 3                       # OPERATIONS tasks an incident gets before its owner is asked
-ENDED = ("SUCCEEDED", "FAILED_TERMINAL", "CANCELLED", "INVALIDATED")
-LIVE_REPAIRS = 3                              # repairs of one incident at work at one time
 
 
 def checked(alert: Alert) -> Alert:
@@ -113,10 +111,7 @@ class IncidentBook:
 
     def repair_tasks(self, view: Any, incident_id: str, d: Mapping[str, Any]) -> list[Any]:
         """The REPAIR tasks that name the incident AND were added by one of its own OPERATIONS tasks."""
-        own = set(self.own_tasks(d))
-        return [t for t in view.projections("task")
-                if t.data.get("kind") == "REPAIR" and t.data.get("repairs_incident") == incident_id
-                and t.data.get("project_id") == d.get("project_id") and (t.data.get("created_by") or {}).get("id") in own]
+        return [t for t in repairs_by(view, d["project_id"], self.own_tasks(d)) if t.data.get("repairs_incident") == incident_id]
 
     def repairs(self, view: Any, release_id: str, incident_id: str) -> bool:
         p = view.projection(f"record:{INCIDENT}", incident_id)
@@ -135,18 +130,10 @@ class IncidentBook:
     # ------------------------------------------------------------------------------------------------------------ opening
     def _task(self, view: Any, project_id: str, incident_id: str, title: str) -> dict[str, Any]:
         """The incident's own OPERATIONS task (AUTH-3): read-only, under the project's planning budget."""
-        prj = view.projection("project", project_id)
-        if prj is None:
-            raise NotFound(f"no project {project_id}")
-        budget = thaw(prj.data).get("planning_budget") or thaw(prj.data).get("budget") or {"tokens": 0, "cost_usd": 0, "wall_seconds": 0}
-        return {"kind": "OPERATIONS", "role": "planner", "workspace": "ro", "project_id": project_id, "depends_on": [],
-                "created_by": {"id": "asmh-control-plane", "kind": "service"},
-                "objective": f"find the cause of incident {incident_id} and plan its repair: {title}"[:1000],
-                "completion_check": "the incident has a diagnosis with evidence and, where the product must change, REPAIR tasks that "
-                                    f"name repairs_incident {incident_id}",
-                "requirement_refs": [], "acceptance_criteria_refs": [], "required_policies": [], "attempt": 0, "max_attempts": 3,
-                "authorization_basis": {"kind": "INCIDENT", "incident_id": incident_id}, "affected_components": [project_id],
-                "risk_class": prj.data["risk_class"], "budget": {k: budget[k] for k in ("tokens", "cost_usd", "wall_seconds")}}
+        return operations_task(view, project_id, {"kind": "INCIDENT", "incident_id": incident_id},
+                               f"find the cause of incident {incident_id} and plan its repair: {title}",
+                               f"the incident has a diagnosis with evidence and, where the product must change, REPAIR tasks that name "
+                               f"repairs_incident {incident_id}")
 
     def _new(self, view: Any, project_id: str, incident_id: str, fault: Mapping[str, Any], task_id: str) -> dict[str, Any]:
         now = iso(self.clock.dt())
@@ -263,16 +250,7 @@ class IncidentBook:
             and planner.data.get("project_id") == p.data.get("project_id") and p.data.get("task") == planner_task_id
         if not mine or not is_open(p):
             return f"K10: repairs_incident {bounded(iid, 60)!r} is accepted only from that open incident's own OPERATIONS task"
-        if add.get("kind") != "REPAIR":
-            return f"K10: an incident is repaired by REPAIR tasks, not {bounded(add.get('kind'), 40)}"
-        cap = self.policy.repair_budget
-        asked = add.get("budget") if isinstance(add.get("budget"), Mapping) else {}
-        over = [k for k in cap if isinstance(asked.get(k), bool) or not isinstance(asked.get(k), (int, float)) or not 0 <= asked[k] <= cap[k]]
-        if over:
-            return f"K10: a repair's budget is at most {dict(cap)} ({', '.join(sorted(over))} is not within it)"
-        if len(live(self.repair_tasks(view, iid, p.data))) >= LIVE_REPAIRS:
-            return f"K10: {LIVE_REPAIRS} repairs of {iid} are at work already; wait for one to end"
-        return None
+        return bounded_repair(add, self.policy.repair_budget, len(live(self.repair_tasks(view, iid, p.data))), iid)
 
     def triage(self, incident_id: str, *, diagnosis: str, evidence_refs: Sequence[Mapping[str, Any]]) -> None:
         text = bounded(diagnosis, 2000)
@@ -325,7 +303,7 @@ class IncidentBook:
 
     def keep_working(self, incident_id: str) -> str | None:
         """An open incident always has somebody at work or somebody asked. When its OPERATIONS task has ended and no repair is
-        at work or merged, it gets another one; after OPERATIONS_ATTEMPTS the owner is asked. Returns what was asked."""
+        at work or merged, it gets another one; after TURN the owner is asked. Returns what was asked."""
         def state(view: Any) -> tuple[Any, list[Any], list[Any]]:
             p = self.get(view, incident_id)
             return p, [t for t in (view.projection("task", x) for x in self.own_tasks(p.data)) if t is not None], \
@@ -337,20 +315,25 @@ class IncidentBook:
             self.r.revise_record(INCIDENT, incident_id, pid, "repairs", lambda v, cur: {**cur, "repair_task_ids": ids})
         if live(own) or live(repairs) or any(t.state == "SUCCEEDED" for t in repairs):
             return None
-        turns = len(own) // OPERATIONS_ATTEMPTS                # each yes of the owner gives the incident as many tasks again
+        turns = len(own) // TURN                # each yes of the owner gives the incident as many tasks again
         key = f"incident-stuck:{incident_id}:{turns}"
-        if len(own) % OPERATIONS_ATTEMPTS or not own or self.said_yes(pid, key):
+        if len(own) % TURN or not own or self.said_yes(pid, key):
             tid = derived("tsk", incident_id, len(own) + 1)
             self.r.revise_record(INCIDENT, incident_id, pid, "work", lambda v, cur: None if tid in cur["tasks"] or cur["state"] not in OPEN_STATES
                           else {**cur, "task": tid, "tasks": [*cur["tasks"], tid]},
                           lambda ctx, new: ctx.put_entity("task", tid, "PENDING", self._task(ctx.view, pid, incident_id, d["title"]), 0))
             return None
         return self.ask(pid, key, f"incident {incident_id} ({d['title']}): {len(own)} operations tasks and {len(repairs)} repair tasks ended "
-                                  f"without a repair. Yes starts {OPERATIONS_ATTEMPTS} more; no leaves it to you. Production stays as it is")
+                                  f"without a repair. Yes starts {TURN} more; no leaves it to you. Production stays as it is")
 
     def said_yes(self, project_id: str, key: str) -> str | None:
         """The approval with which the owner answered this question with a yes."""
         return self.waits.owner_decision(project_id, key)[1] if self.waits.owner_granted(project_id, key) else None
+
+    def answer(self, project_id: str, key: str) -> str | None:
+        """The state of the owner's decision of this question, None while there is none."""
+        got = self.waits.owner_decision(project_id, key)
+        return got[0] if got is not None else None
 
     def ask(self, project_id: str, key: str, question: str, **details: Any) -> str | None:
         """Ask the owner; a question that is open or answered is not asked again (WaitBounds would start a new one after a

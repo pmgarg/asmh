@@ -10,6 +10,7 @@ from __future__ import annotations
 from asmh.core.api import Command, InMemoryStateStore, ReadView, TransitionEngine, new_id, record_digest, thaw
 from asmh.core.statemachines import k2
 from asmh.ops import api as ops
+from asmh.ops.maintenance import ITEM, Maintenance
 from asmh.ops.resilience import BUDGET_RISK, Resilience
 from asmh.policy.approvals import ApprovalGuards, ApprovalService, Directory, dispatch_by_machine, make_effects
 from asmh.sched.waits import WAIT_SUBJECT, WaitBounds, wait_binds
@@ -24,7 +25,8 @@ IN_TXN = [e for e, v in K2.effect_registry.items() if v.get("timing") == "in_txn
 
 
 class StandInRelease:
-    def __init__(self):
+    def __init__(self, clock):
+        self.clock, self.found = clock, {}
         self.now, self.canary, self.previous = None, [], {}
         self.merged, self.refused, self.answers, self.rolled_back = {}, {}, {}, []
         self.sboms = {}
@@ -46,6 +48,12 @@ class StandInRelease:
 
     def sbom(self, release_id):
         return self.sboms[release_id]
+
+    def scan(self, release_id):
+        found = self.found.get(release_id, ())
+        if isinstance(found, Exception):
+            raise found
+        return ops.Scan(release_id, f"report-{release_id}", self.clock.iso(), self.clock.iso(), tuple(found))
 
     def look(self, release_id):
         a = self.answers.get(release_id, "HEALTHY")
@@ -73,13 +81,13 @@ class World:
     def __init__(self, store=None, *, phase=6, risk="LOW", policy=ops.OpsPolicy(), **project):
         self.store, self.clock = store or InMemoryStateStore(), Clock()
         binds = {WAIT_SUBJECT: wait_binds, "release": lambda view, rid: {"artifact_digests": [record_digest([rid])]}}
-        binds[BUDGET_RISK] = Resilience.risk_binds
+        binds.update({BUDGET_RISK: Resilience.risk_binds, ITEM: Maintenance.risk_binds})
         g = ApprovalGuards(Directory({"olivia": {"kind": "human", "roles": ["owner"]}}), binds, clock=self.clock.dt)
         guards = {p: (lambda ctx: True) for p in PREDICATES}
         guards.update(g.guards())
         for name, parts in g.machine_scoped().items():
             guards[name] = dispatch_by_machine(name, parts)
-        self.facts, self.evidence = StandInRelease(), Evidence()
+        self.facts, self.evidence = StandInRelease(self.clock), Evidence()
         effects = {e: (lambda ctx: None) for e in IN_TXN}
         effects.update(make_effects(binds, clock=self.clock.dt))
         self.eng = TransitionEngine(self.store, guards=guards, effects=effects, enabled_phase=phase)

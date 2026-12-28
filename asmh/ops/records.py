@@ -9,12 +9,15 @@ import hashlib
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterable, Mapping
 
-from asmh.core.api import Conflict, ReadView, Unavailable, new_id, record_digest, thaw
+from asmh.core.api import Conflict, NotFound, ReadView, Unavailable, new_id, record_digest, thaw
 from asmh.ops.interface import OPERATIONS_PHASE
 
 ACTOR = {"id": "asmh-operations", "kind": "service"}
 CLASS = "EVIDENCE_AUDIT"                      # ids, states, times and bounded reasons
 RACES = 8
+TURN = 3                                      # OPERATIONS tasks before the owner is asked, and again after each yes
+LIVE_REPAIRS = 3                              # repairs of one incident or item at work at one time
+ENDED = ("SUCCEEDED", "FAILED_TERMINAL", "CANCELLED", "INVALIDATED")
 
 
 def iso(t: datetime) -> str:
@@ -101,7 +104,39 @@ class Records:
         raise Conflict(f"{record_type} {record_id}: too much contention; next round")
 
 
+def operations_task(view: Any, project_id: str, basis: Mapping[str, str], objective: str, check: str) -> dict[str, Any]:
+    """The control plane's OPERATIONS task of an incident or a maintenance item (AUTH-3): read-only, under the project's
+    planning budget."""
+    p = view.projection("project", project_id)
+    if p is None:
+        raise NotFound(f"no project {project_id}")
+    prj = thaw(p.data)
+    budget = prj.get("planning_budget") or prj.get("budget") or {"tokens": 0, "cost_usd": 0, "wall_seconds": 0}
+    return {"kind": "OPERATIONS", "role": "planner", "workspace": "ro", "project_id": project_id, "depends_on": [],
+            "created_by": {"id": "asmh-control-plane", "kind": "service"}, "objective": objective[:1000], "completion_check": check[:1000],
+            "requirement_refs": [], "acceptance_criteria_refs": [], "required_policies": [], "attempt": 0, "max_attempts": 3,
+            "authorization_basis": dict(basis), "affected_components": [project_id], "risk_class": prj["risk_class"],
+            "budget": {k: budget[k] for k in ("tokens", "cost_usd", "wall_seconds")}}
+
+
+def repairs_by(view: Any, project_id: str, own: Iterable[str]) -> list[Any]:
+    """The REPAIR tasks of the project that were added by one of these OPERATIONS tasks."""
+    mine = set(own)
+    return [t for t in view.projections("task") if t.data.get("kind") == "REPAIR" and t.data.get("project_id") == project_id
+            and (t.data.get("created_by") or {}).get("id") in mine]
+
+
+def bounded_repair(add: Mapping[str, Any], cap: Mapping[str, float], at_work: int, what: str) -> str | None:
+    """Why this added task is no bounded repair of `what`; None = it is."""
+    if add.get("kind") != "REPAIR":
+        return f"K10: {what} is repaired by REPAIR tasks, not {bounded(add.get('kind'), 40)}"
+    asked = add.get("budget") if isinstance(add.get("budget"), Mapping) else {}
+    over = [k for k in cap if isinstance(asked.get(k), bool) or not isinstance(asked.get(k), (int, float)) or not 0 <= asked[k] <= cap[k]]
+    if over:
+        return f"K10: a repair's budget is at most {dict(cap)} ({', '.join(sorted(over))} is not within it)"
+    return f"K10: {LIVE_REPAIRS} repairs of {what} are at work already; wait for one to end" if at_work >= LIVE_REPAIRS else None
+
+
 def live(tasks: Iterable[Any]) -> list[Any]:
     """The tasks that may still do work."""
-    over = ("SUCCEEDED", "FAILED_TERMINAL", "CANCELLED", "INVALIDATED")
-    return [t for t in tasks if t.state not in over and not t.data.get("cancel_requested")]
+    return [t for t in tasks if t.state not in ENDED and not t.data.get("cancel_requested")]
