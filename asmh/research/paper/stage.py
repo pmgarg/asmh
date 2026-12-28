@@ -329,6 +329,20 @@ class PaperStage:
             return said("the replay on record is of another contract or commit")
         return said() if rec["verdict"] == "REPRODUCED" else said(f"the clean replay of the paper's results ended {rec['verdict']}")
 
+    def result(self, project_id: str, research_task_id: str, into: Path) -> dict[str, Any] | None:
+        """The ended reproduction for whoever measures the product: {commit, contract, candidate, replay, problems}, all read at one moment. `candidate`: the
+        frozen snapshot of the commit that was replayed, written below `into`; it and `replay` are None when the repairs were used up. None: it goes on."""
+        from asmh.verify.api import freeze
+        with self.engine.store.read() as u:
+            view, cid = ReadView(u), self.contracts.id_of(research_task_id)
+            if (said := self.reproduction(view, project_id, research_task_id)) is None or not said["frozen"]:
+                return None
+            held = thaw(view.projection(f"record:{CONTRACT}", cid).data)
+            s, _ = self.stands(view, project_id, cid, held)
+            r = view.projection(f"record:{REPLAY_RECORD}", _rules().ScientificReplays.id_of(held["digest"], s.commit)) if s.state == "REPLAY" else None
+        out = {"commit": s.commit, "contract": held["contract"], "candidate": None, "replay": None, "problems": said["problems"]}
+        return out if r is None else {**out, "replay": thaw(r.data), "candidate": freeze(Path(self.repo_of(project_id)), s.commit, into)}
+
 
 def texts(candidate: Any) -> dict[str, str]:
     """Every file of a frozen candidate as text, a link as where it points to and never followed. One that cannot be read is refused by name: left
