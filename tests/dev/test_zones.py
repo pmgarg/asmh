@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import ssl
 import subprocess
@@ -20,6 +21,7 @@ from pathlib import Path
 import pytest
 
 from asmh.core.api import PolicyDenied, Unavailable, ValidationError, line_log, new_id
+from asmh.evals.protocol import project_of
 from asmh.security import gateway as G
 from asmh.security import zones
 from asmh.security.broker_zone import BrokerTransport, SpendBook, open_broker
@@ -223,7 +225,7 @@ def _body(max_tokens=1000, text="2 + 2?"):
 
 
 def _open(path, **kw):
-    return open_broker(zones.deployment(path), **{"reservation": RES, "budget_usd": 1.0, "prices": PRICES,
+    return open_broker(zones.deployment(path), **{"reservation": RES, "project": project_of(kw.get("reservation", RES)), "budget_usd": 1.0, "prices": PRICES,
                                               "protocol_review": Z.signed_for(kw.get("reservation", RES)), **kw})
 
 
@@ -684,22 +686,156 @@ def test_a_session_calls_only_the_model_the_owner_approved_for_its_reservation(t
     s.close()
 
 
+def _changed(path, change):
+    """Root changes the deployment file, as the owner's setup does: a new file takes its place."""
+    doc = json.loads(path.read_text())
+    change(doc)
+    new = path.with_suffix(".new")
+    new.write_text(json.dumps(doc))
+    new.replace(path)
+
+
+def _revoke(path, kind, name):
+    _changed(path, lambda d: d.setdefault("revocations", {"keys": {}, "reservations": {}})[kind].update({name: {"at": "now", "reason": "lost"}}))
+
+
+def _refused(gateway, provider, why):
+    """The next call is not sent, costs nothing and says why."""
+    a, before = Account(), len(provider.calls)
+    assert gateway.handle("/v1/messages", {}, _body(), authority=a)[0] == 502
+    assert len(provider.calls) == before and a.settled == [0.0]
+    said = gateway.records[-1].refused + (gateway.records[-1].usage_problem or "")
+    assert re.search(why, said), said
+
+
+KEY = Z.owners()[0]["key_id"]
+
+
 @pytest.mark.parametrize("ends", [{"status": "REVOKED"}, {"expires_at": "2026-01-01T00:00:00Z"}, None])
 def test_an_approval_that_ends_during_the_session_ends_its_calls(broker, ends):
-    """DEC28-03, everything that was asked at the opening only: the owner's key has ended or is no longer in the broker's register. The caller
-    pays nothing for the refused call and is told why."""
+    """DEC28-03, CR-0098: the register on this computer names the owner's key as revoked, as ended or not at all. The caller pays nothing for the
+    refused call and is told why, and the session does not come back with the key: only a new one asks again."""
     path, service, provider = broker
-    s, a = _open(path), Account()
+    s, before = _open(path), path.read_bytes()
     g = _gateway(s)
-    assert g.handle("/v1/messages", {}, _body(), authority=a)[0] == 200
-    before = service.owners
-    service.owners = [{**e, **ends} for e in before] if ends else []
-    status, _, body = g.handle("/v1/messages", {}, _body(), authority=a)
-    assert status == 502 and len(provider.calls) == 1 and a.settled == [pytest.approx(0.003), 0.0]
-    assert "owner's signed review" in g.records[-1].refused + (g.records[-1].usage_problem or "")
-    service.owners = before
-    assert g.handle("/v1/messages", {}, _body(), authority=a)[0] == 200
+    assert g.handle("/v1/messages", {}, _body(), authority=Account())[0] == 200
+    _changed(path, lambda d: d["broker"].update(owners=[{**e, **ends} for e in d["broker"]["owners"]] if ends else []))
+    _refused(g, provider, "owner's signed review")
+    path.write_bytes(before)
+    _refused(g, provider, "owner's signed review")
     s.close()
+    assert _ends(lambda: service._session is None)
+    s = _open(path)
+    assert _gateway(s).handle("/v1/messages", {}, _body(), authority=Account())[0] == 200
+    s.close()
+
+
+def test_a_revoked_key_stops_every_call_until_the_updated_register_is_installed(broker):
+    """CR-0098, the procedure from its first step to its last (tools/setup_zones.md, "Revoke"): the owner's word on this computer ends the open
+    session at the next call; a restart, a new session, another reservation and another owner's key change nothing while the installed register still
+    names the key as in use; the updated register lets the others go on, and never the revoked key."""
+    from tests.dev.owner_signing import owner_key
+    path, service, provider = broker
+    other = owner_key("mallory-owner")
+    _changed(path, lambda d: d["broker"]["owners"].append(other[0]))
+    s = _open(path)
+    g = _gateway(s)
+    assert g.handle("/v1/messages", {}, _body(), authority=Account())[0] == 200
+    _revoke(path, "keys", KEY)
+    waits = f"the key {re.escape(KEY)} was revoked, and the reviewer register installed here still names it as in use"
+    _refused(g, provider, waits)
+    s.close()
+    service.close()
+    service = Z.start_broker(path, provider)                                                # the same after a restart
+    second = {"reservation": "reservation:zones-2", "protocol_review": Z.signed_for("reservation:zones-2", key=other)}
+    try:
+        for kw in ({}, {"look": True}, second):
+            with pytest.raises(PolicyDenied, match=waits):
+                _open(path, **kw)
+        _changed(path, lambda d: [d[x].update(owners=[{**e, "status": "REVOKED"} if e["key_id"] == KEY else e for e in d["broker"]["owners"]],
+                                              reviewers=[]) for x in ("broker", "controller")])
+        with pytest.raises(PolicyDenied, match="owner's signed review"):
+            _open(path)
+        s = _open(path, **second)
+        assert _gateway(s).handle("/v1/messages", {}, _body(), authority=Account())[0] == 200 and len(provider.calls) == 2
+        s.close()
+        _changed(path, lambda d: d["broker"].update(owners=[{**e, "status": "ACTIVE"} for e in d["broker"]["owners"]]))
+        with pytest.raises(PolicyDenied, match=waits):                                      # an OLDER COPY of the register brings nothing back
+            _open(path, **second)
+    finally:
+        service.close()
+
+
+def test_a_revoked_reservation_ends_its_session_and_no_other(broker):
+    path, service, provider = broker
+    s = _open(path)
+    g = _gateway(s)
+    _revoke(path, "reservations", RES)
+    _refused(g, provider, f"{RES} was revoked")
+    s.close()
+    assert _ends(lambda: service._session is None)
+    for look in (True, False):
+        with pytest.raises(PolicyDenied, match=f"{RES} was revoked"):
+            _open(path, look=look)
+    s = _open(path, reservation="reservation:zones-2")
+    assert _gateway(s).handle("/v1/messages", {}, _body(), authority=Account())[0] == 200
+    s.close()
+
+
+@pytest.mark.parametrize("content", [None, "", "[]", "revocations: a list", "revocations: a key left out"])
+def test_no_call_while_the_owners_word_cannot_be_read(broker, content):
+    """ABSENT, EMPTY, ALTERED: what cannot be read is no permission."""
+    path, service, provider = broker
+    s, before = _open(path), path.read_bytes()
+    g = _gateway(s)
+    if content is None:
+        path.unlink()
+    elif content.startswith("revocations"):
+        _changed(path, lambda d: d.update(revocations=[] if "list" in content else {"keys": {}}))
+    else:
+        path.write_text(content)
+    _refused(g, provider, "OWNER|not an asmh-zones")
+    path.write_bytes(before)
+    s.close()
+
+
+@pytest.mark.parametrize("kw, why", [
+    ({"project": new_id("prj")}, "for another project"), ({"project": None}, "for another project"), ({"project": project_of("reservation:other")}, "for another project"),
+    ({"protocol_review": Z.signed_for(RES, commit="d" * 40)}, "for candidate dddddddddddd, and cccccccccccc is installed here")])
+def test_a_reservation_holds_for_its_own_project_and_candidate(broker, kw, why):
+    """CR-0098, DEC28-18: refused before anything is held or sent, for the question before a trial too."""
+    path, service, provider = broker
+    for look in (True, False):
+        with pytest.raises(PolicyDenied, match=why):
+            _open(path, look=look, **kw)
+    assert service._session is None and not service.book._rows and not provider.calls
+
+
+def _signed_execution(**settings):
+    from tests.dev.test_owner_protocol import TREE, paid, protocol_record, scope_of
+    run = paid(RES, 100.0, model=Z.MODEL, **settings)
+    return protocol_record(scope=[scope_of(run, policy_digest=Z.BUNDLE["digest"], candidate={"commit": Z.COMMIT, "tree": TREE})])
+
+
+def test_the_books_keep_a_reservation_for_the_scope_it_was_first_used_for(broker):
+    """CR-0098: a second signature gives a used reservation no other execution, also after a restart; the same one goes on. Books from before
+    the scope was written down name none, so their trials do not go on."""
+    path, service, provider = broker
+    _open(path).close()
+    assert _ends(lambda: service._session is None)
+    service.close()
+    service = Z.start_broker(path, provider)
+    try:
+        for look in (True, False):
+            with pytest.raises(PolicyDenied, match=f"books have {RES} for .*begin a new trial"):
+                _open(path, look=look, protocol_review=_signed_execution(request="another"))
+        _open(path, protocol_review=_signed_execution()).close()
+        assert _ends(lambda: service._session is None)
+        del service.book._rows[RES]["scope"]
+        with pytest.raises(PolicyDenied, match=f"books have {RES} for null"):
+            _open(path)
+    finally:
+        service.close()
 
 
 # ----------------------------------------------------------------------------------------------- is the separation real here?

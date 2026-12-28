@@ -15,6 +15,7 @@ from types import SimpleNamespace
 import pytest
 
 from asmh.core.api import AsmhError, NotFound, PolicyDenied, Unavailable, ValidationError, new_id, record_digest
+from asmh.evals.protocol import project_of
 from asmh.security import zones
 from asmh.verify import wire
 from asmh.verify.api import CONTROLLER, RemotePublisher, RemoteVerifier
@@ -25,7 +26,7 @@ from tests.dev import test_verify_service as TVS
 from tests.dev import zone_services as Z
 from tests.dev.policy_fixtures import ensure_tools
 
-PRJ, OPS = new_id("prj"), new_id("prj")
+PRJ, OPS = project_of(Z.RESERVATION), new_id("prj")
 BUNDLE = Z.BUNDLE
 NOW = "2026-12-27T00:00:00.000Z"
 

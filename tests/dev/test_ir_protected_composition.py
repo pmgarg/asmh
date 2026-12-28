@@ -18,6 +18,7 @@ from types import SimpleNamespace
 import pytest
 
 from asmh.core.api import AsmhError, PolicyDenied, Unavailable, new_id
+from asmh.evals.protocol import project_of
 from asmh.security import zones
 from asmh.security.toolchain import cache_dir
 from asmh.thread.api import EvidenceRejected
@@ -32,7 +33,7 @@ from tests.dev.test_cp20_trial_identity import runner_key_file  # noqa: F401 (au
 from tests.dev.test_cp33_paid_preflight import HOLDS, ProbeReached, _drive, _route, candidate, policy  # noqa: F401 (fixtures)
 from tests.dev.test_evidence import producer, record, signer, verifier  # noqa: F401 (fixtures)
 
-PRJ, OPS = new_id("prj"), new_id("prj")
+PRJ, OPS = project_of(Z.RESERVATION), new_id("prj")
 
 
 @pytest.fixture
@@ -72,10 +73,11 @@ def _signed(rep: dict) -> tuple:
     return tuple(rep["signatures"][k] for k in ("by_signer", "in_own_sessions", "not_by_this_trial", "not_by_this_service"))
 
 
-def _both(project=PRJ, policy=Z.BUNDLE["digest"], **kw):
+def _both(reservation=Z.RESERVATION, policy=Z.BUNDLE["digest"], **kw):
+    project = project_of(reservation)
     zone = PC.SignerZone(project=project, operations=OPS, **kw)
     try:
-        return zone, PC.ControllerZone(project=project, signer=zone, **Z.under_protocol(policy=policy), **kw)
+        return zone, PC.ControllerZone(project=project, signer=zone, **Z.under_protocol(reservation, policy=policy), **kw)
     except BaseException:
         zone.close()
         raise
@@ -195,7 +197,7 @@ def test_a_trial_does_not_go_on_with_a_signer_older_than_its_evidence(services, 
     for _ in range(2):
         with pytest.raises(PolicyDenied, match="nothing was spent: the signer's log has fewer signatures.*older copy.*new reservation"):
             _again(**mine_only)
-    other = _again(project=new_id("prj"), sessions=tmp_path / "another.json")                    # another project's trial goes on
+    other = _again(reservation="reservation:another", sessions=tmp_path / "another.json")                    # another project's trial goes on
     _close(*other)
     signer_with(newest)
     _close(*_again(**mine_only))
@@ -226,7 +228,7 @@ def test_a_trial_does_not_go_on_when_both_services_forgot_the_same(services, mad
     for _ in range(2):
         with pytest.raises(PolicyDenied, match="nothing was spent: the verification controller has 2 of the 3 tests, results and signatures.*new reservation"):
             _again(**mine_only)
-    _close(*_again(project=new_id("prj"), sessions=tmp_path / "another.json"))
+    _close(*_again(reservation="reservation:another", sessions=tmp_path / "another.json"))
 
 
 @pytest.mark.parametrize("spent, booked, why", [
@@ -254,7 +256,7 @@ def test_a_paid_trial_does_not_go_on_with_a_brokers_older_books(spent, booked, w
 def test_a_lost_generation_whose_session_the_books_do_not_know_stops_a_paid_trial(services, tmp_path):
     """V-RAA-01: a lost generation keeps no figure of its own, so with books from before it nobody knew what it had spent."""
     from tests.dev.test_zones import Provider
-    ask = dict(reservation="reservation:x", budget_usd=2.0, prices={Z.MODEL: Price(**Z.PRICE)}, protocol_review=Z.signed_for("reservation:x"),
+    ask = dict(reservation="reservation:x", project=project_of("reservation:x"), budget_usd=2.0, prices={Z.MODEL: Price(**Z.PRICE)}, protocol_review=Z.signed_for("reservation:x"),
                sessions=tmp_path / PC.SESSIONS)
     books = services.path.parent / "b/spend.json"
 
@@ -281,7 +283,7 @@ def test_a_killed_trial_does_not_get_back_what_it_spent_after_the_backup(service
     """V-OAA-01: the backup was made while the trial's paid session was open, so the books that come back know the session but not what it spent then."""
     from asmh.security.broker_zone import spent_by_hand
     from tests.dev.test_zones import Provider
-    ask = dict(reservation="reservation:x", budget_usd=2.0, prices={Z.MODEL: Price(**Z.PRICE)}, protocol_review=Z.signed_for("reservation:x"),
+    ask = dict(reservation="reservation:x", project=project_of("reservation:x"), budget_usd=2.0, prices={Z.MODEL: Price(**Z.PRICE)}, protocol_review=Z.signed_for("reservation:x"),
                sessions=tmp_path / PC.SESSIONS)
     state = services.path.parent / "b"
     service = Z.start_broker(services.path, Provider())
@@ -345,7 +347,7 @@ def test_a_broker_that_starts_again_and_a_late_answer_leave_the_books_agreeing(s
     from asmh.security import gateway as G
     from tests.dev.test_zones import Account, Provider, _answer, _body
     provider, prices = Provider(), {Z.MODEL: Price(**Z.PRICE)}
-    ask = dict(reservation="reservation:x", budget_usd=2.0, prices=prices, protocol_review=Z.signed_for("reservation:x"))
+    ask = dict(reservation="reservation:x", project=project_of("reservation:x"), budget_usd=2.0, prices=prices, protocol_review=Z.signed_for("reservation:x"))
     service = Z.start_broker(services.path, provider)
     b, booked = PC.Broker(**ask, sessions=tmp_path / PC.SESSIONS), {"calls": 0, "upper_usd": 0.0, "uncertain_usd": 0.0}
 
@@ -405,7 +407,7 @@ def test_a_protected_trial_signs_with_the_zone_and_a_paid_one_needs_the_qualific
     assert _signed(signing)[2] == 0
     kept = json.loads((tmp_path / "s" / PC.SESSIONS).read_text())
     assert kept["controller"] == signing["signatures"]["own_sessions"] and kept["signer"]
-    _close(*_again(project=rec["project_id"]))                                                    # the trial's session ended with it
+    _close(*_again(reservation=rec["reservation"]))                                                    # the trial's session ended with it
     if in_force:
         assert isinstance(exc, ProbeReached), exc
         return
@@ -529,7 +531,7 @@ def test_a_trial_that_has_spent_most_of_its_budget_is_resumed(services, tmp_path
         for n, spent in enumerate((0.0, 1.5, 2.5, 4.0, 4.9)):
             name = f"reservation:t{n}"
             suspended(K.run_state(name), budget=5.0, charged=spent, reservation=name)
-            broker.book.open(name, 5.0)
+            broker.book.open(name, 5.0, scope={"project": project_of(name), "execution": Z.signed_for(name)["body"]["scope"][0]["execution"]})
             broker.book.settle(name, broker.book.reserve(name, spent, "s1"), spent)
             with pytest.raises(Opened, match=str(round(5.0 - spent, 6))):
                 start(name, round(5.0 - spent, 6))

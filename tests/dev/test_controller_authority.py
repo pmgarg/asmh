@@ -13,6 +13,7 @@ from asmh.core.api import AsmhError, NotFound, PolicyDenied, new_id, record_dige
 from asmh.verify import journeys as J
 from asmh.verify.api import CONTROLLER, RemoteVerifier
 from asmh.verify.controller_reviews import review_digest
+from asmh.evals.protocol import project_of
 from asmh.verify.protected_store import EVAL_OPERATOR
 from asmh.verify.test_analysis import ANALYSIS_VERSION
 from tests.dev import protected_composition as PC
@@ -144,13 +145,13 @@ def test_without_a_signed_scope_the_operator_decides_nothing_and_nothing_is_sign
         store.review_facts(EVAL_OPERATOR, h, purpose="t")
     with pytest.raises(AsmhError, match="unexpected keyword argument 'operator'"):  # the flag that said so is no argument any more
         zone.service.ask("store", method="review_facts", args=[EVAL_OPERATOR, h], kwargs={"purpose": "t"}, operator=True)
-    other = new_id("prj")
+    other = project_of("reservation:zone-tests-2")
     session = PC.ControllerZone(project=other, signer=zone.sz, harness_version="0.1.0")
     session.service.store().admit(CONTROLLER, {**TVS.ptest(TVS.C1, TVS.PROT1, "TO-ADD"), "project_id": other}, TVS.PROT1, critical=False,
                                   approved_criteria=[TVS.C1], obligation={"id": "TO-ADD", "criteria": [TVS.C1], "contract": {"polarity": "POSITIVE"}})
     session.close()
     with pytest.raises(PolicyDenied, match="begun without an evaluation protocol"):          # nor later, over what an unsigned session stored
-        opened(zone, other, **Z.under_protocol())
+        opened(zone, other, **Z.under_protocol("reservation:zone-tests-2"))
 
 
 @pytest.mark.parametrize("given, why", [

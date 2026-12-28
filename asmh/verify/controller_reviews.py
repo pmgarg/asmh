@@ -39,8 +39,8 @@ def trust(service: Any) -> Any:
 
 
 # ------------------------------------------------------------------------------------------------------ the scope of the evaluation
-def scope_of(service: Any, protocol: Any) -> dict[str, Any] | None:
-    """The owner's signed scope that a session names by its reservation; None: it brings none."""
+def scope_of(service: Any, protocol: Any, project: str) -> dict[str, Any] | None:
+    """The owner's signed scope that a session of `project` names by its reservation; None: it brings none."""
     from asmh.evals.api import signed_scope
     if protocol is None:
         return None
@@ -48,7 +48,7 @@ def scope_of(service: Any, protocol: Any) -> dict[str, Any] | None:
         raise ValidationError("a session's protocol is the reservation and the owner's signed review of the evaluation protocol")
     if not service.commit:
         raise PolicyDenied("OWNER: the deployment does not say which commit is installed: run the setup again (tools/setup_zones.md)")
-    return {**signed_scope(protocol["review"], service.owners, reservation=protocol["reservation"], commit=service.commit),
+    return {**signed_scope(protocol["review"], service.owners, reservation=protocol["reservation"], project=project, commit=service.commit),
             "review": record_digest(protocol["review"])}
 
 

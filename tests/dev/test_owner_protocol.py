@@ -88,9 +88,32 @@ def test_the_owners_command_signs_exactly_what_the_paid_run_needs(tmp_path):
     got = read(out.read_bytes())
     assert got.review.protocol_digest == protocol_digest(load_protocol()) and thaw(got.review.scope) == [scope_of(paid())]
     assert protocol_digest(got.protocol) == protocol_digest(load_protocol())
-    for part in (RUN, protocol_digest(load_protocol()), COMMIT, TREE, POLICY, "at most USD 5 ", "tests/dev/kvm_real_model_trial.py", MODEL, "request full"):
+    for part in (RUN, scope_of(paid())["project_id"], protocol_digest(load_protocol()), COMMIT, TREE, POLICY, "at most USD 5 ", "tests/dev/kvm_real_model_trial.py", MODEL, "request full"):
         assert part in shown[0], part                                                           # the person sees what it is for
     assert got.as_report()["key"] == "GOVERNANCE" and got.as_report()["reviewer"] == owner_key()[0]["identity"]
+
+
+def test_a_reservation_has_one_project_and_the_owner_sees_it():
+    """CR-0098, DEC28-18: the project follows from the reservation, so no signature gives one to another project, whoever wrote the body."""
+    from asmh.core.api import is_id
+    from asmh.evals.protocol import project_of
+    assert is_id(project_of(RUN), "prj") and project_of(RUN) == project_of(RUN) != project_of(RUN + "-resume-1")
+    assert scope_of(paid())["project_id"] == project_of(RUN)
+    for wrong in (project_of("reservation:other"), "", None):
+        with pytest.raises(P.OwnerProtocolRefused, match="that reservation's project"):
+            read(resigned(scope=[scope_of(paid(), project_id=wrong)]))
+    with pytest.raises(P.OwnerProtocolRefused, match="that reservation's project"):                 # an approval from before the field
+        read(resigned(scope=[{k: v for k, v in scope_of(paid()).items() if k != "project_id"}]))
+
+
+def test_a_trial_goes_on_only_with_the_project_of_its_reservation(monkeypatch):
+    from asmh.core.api import PolicyDenied
+    from asmh.evals.protocol import project_of
+    from tests.dev import kvm_real_model_trial as K
+    mine = project_of(RUN)
+    assert K.trial_project(RUN, None) == K.trial_project(f"{RUN}-resume-1", mine) == mine
+    with pytest.raises(PolicyDenied, match="the kept trial is of prj_other: begin a new trial"):
+        K.trial_project(f"{RUN}-resume-1", "prj_other")
 
 
 def _altered():
