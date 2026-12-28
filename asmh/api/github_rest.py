@@ -114,7 +114,8 @@ class RestClient:
                 with e:
                     status, head, raw = e.code, e.headers, e.read(self.max_bytes + 1)
         except (OSError, ValueError, EOFError) as e:                  # http.client's own errors are not all OSError
-            raise Outage(f"no answer of the host to {what} ({type(e).__name__})") from None
+            why = getattr(e, "reason", None)                          # URLError hides the cause: a name not found, a refused or cut connection, TLS
+            raise Outage(f"no answer of the host to {what} ({type(e).__name__}{f': {type(why).__name__}' if isinstance(why, Exception) else ''})") from None
         except Exception as e:                                        # noqa: BLE001  http.client.HTTPException
             raise Outage(f"no whole answer of the host to {what} ({type(e).__name__})") from None
         if len(raw) > self.max_bytes:
