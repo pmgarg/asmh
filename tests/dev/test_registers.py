@@ -888,7 +888,7 @@ def _probe_cxx_profile_check():
     flag = X.INSTRUMENT[X.ASAN]["flag"]
 
     def outcome(built=True, own="PASS", protected="PASS", reports=(), units=f"DW_AT_producer : GNU C++ {flag}", bare=b"", code=0,
-                check=X.ASAN, record=None):
+                check=X.ASAN, record=None, again=None):
         top = Path(tempfile.mkdtemp(prefix="asmh-probe-"))
         (top / "src").mkdir()
         (top / "src/a.cpp").write_text("int a;\n")
@@ -912,11 +912,20 @@ def _probe_cxx_profile_check():
             return taken[-1]
         text = f"<1> {units}\n<1> DW_AT_name : /src/a.cpp\n<1> DW_AT_comp_dir : /out\n" if units else ""
 
-        def run(cmd, _mounts, timeout):
+        def folder(name):
+            (top / name).mkdir()
+            return top / name
+
+        def run(cmd, mounts, timeout, trees=None):
+            if trees:                                             # the verifier's own preprocessing of the recorded compilations
+                shutil.copytree(top / mounts[0][0], top / mounts[1][0], dirs_exist_ok=True)
+                for n, v in (again or {}).items() if (made := top / mounts[1][0] / "r.1").is_dir() else ():
+                    (made / n).write_bytes(v)
+                return NS(returncode=0, stdout=b"", stderr=b"")
             return NS(returncode=code, stdout=text.encode() if cmd[-1] == X._UNITS else bare)
         files = [NS(name=r) for r in reports]
         ses = NS(build=lambda: (built, "why", None), own_tests=lambda: (own, None, "", {}), protected=lambda _b: (protected, None, ""),
-                 _sb=NS(_run=run, take_records=take_records, log=[{"observation": {}}], _work=NS(__truediv__=None)))
+                 _sb=NS(_run=run, folder=folder, take_records=take_records, log=[{"observation": {}}], _work=NS(__truediv__=None)))
         ses._sb._work = type("Work", (), {"__truediv__": lambda _s, _n: NS(iterdir=lambda: list(files))})()
 
         @contextmanager
@@ -931,6 +940,7 @@ def _probe_cxx_profile_check():
     other = gzip.compress(b'# 0 "/src/a.cpp"\n# 1 "/src/a.cpp"\nint b;\n')
     fields = ("cwd", "args", "status", "read", "names", "real", "files", "on.gz", "off.gz")
     cases = {"no record": {"record": dict.fromkeys(fields)}, "the check changes the code": {"record": {"off.gz": other}},
+             "the verifier's own preprocessing shows what the record hides": {"again": {"off.gz": other}},
              "a record without its text": {"record": {"on.gz": None}}, "a compilation that did not end": {"record": {"status": None}},
              "another compiler": {"record": {"args": b"/src/cc1plus\0"}}, "not built": {"built": False}, "own suite failed": {"own": "FAIL"}, "own suite without a result": {"own": None},
              "protected failed": {"protected": "FAIL"}, "protected without a result": {"protected": "UNVERIFIABLE"}, "a report": {"reports": ("r.1",)},
