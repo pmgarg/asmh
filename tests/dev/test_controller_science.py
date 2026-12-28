@@ -20,6 +20,7 @@ from types import SimpleNamespace
 import pytest
 
 from asmh.core.api import AsmhError, NotFound, PolicyDenied, Unavailable, ValidationError, new_id, record_digest, thaw
+from asmh.evals.protocol import project_of
 from asmh.security import zones
 from asmh.verify import controller_science as CR
 from asmh.verify.controller_client import packed
@@ -38,12 +39,16 @@ from tests.dev.test_phase2_research import plane  # noqa: F401
 from tests.dev.test_scientific_replay import CACHED
 
 BUNDLE, SETS = Z.BUNDLE, ("art_first", "art_second")
+PRJ = project_of(Z.RESERVATION)
 
 
 @pytest.fixture
 def zone(monkeypatch):
     """serve(project) -> the services with a session of this project; `people`: whose keys root's register names."""
     ensure_tools()
+    from tests.dev import paper_world, test_integration_flow
+    for world in (paper_world, test_integration_flow):                       # the owner's signature opens the reservation's own project, so the worlds stand in it
+        monkeypatch.setattr(world, "new_id", lambda kind, **kw: PRJ if kind == "prj" else new_id(kind, **kw))
     opened, d = [], Path(tempfile.mkdtemp(prefix="cr-"))                     # short: Unix sockets
 
     def serve(project, clock=None, scope=True, people=("quinn", "olivia", "rita", "erin")):
@@ -53,10 +58,11 @@ def zone(monkeypatch):
         monkeypatch.setattr(zones, "DEPLOYMENT", path)
         if clock:
             controller.clock = clock
-        controller.reviewers = tuple({**owner_key(p)[0], "person": f"{p} person"} for p in people)
+        keys = [{**owner_key(p)[0], "person": f"{p} person"} for p in people]
+        Z.installed(path, reviewers=keys)
         sz = PC.SignerZone(project=project, operations=new_id("prj"))
         cz = PC.ControllerZone(project=project, signer=sz, harness_version="0.1.0", **(Z.under_protocol() if scope else {}))
-        z = SimpleNamespace(controller=controller, sz=sz, cz=cz, service=cz.service, project=project,
+        z = SimpleNamespace(people=lambda now: Z.installed(path, reviewers=[dict(e) for e in now]), controller=controller, sz=sz, cz=cz, service=cz.service, project=project,
                             signed=lambda: cz.report()["signatures"]["by_signer"], ledger=lambda: controller.entries(project))
         opened.append([cz, sz, controller, signer_])
         return z
@@ -80,7 +86,7 @@ def answers(project, who, said=TRUTH, *, at, key=None, target=None, **override):
 @pytest.fixture
 def desk(zone):
     from datetime import datetime, timezone
-    z = zone(new_id("prj"))
+    z = zone(PRJ)
     z.at = datetime.now(timezone.utc) - timedelta(minutes=5)
     z.files = lambda **kw: [answers(z.project, who, at=z.at, **kw) for who in ("quinn", "olivia")]
     z.asked = []
@@ -132,11 +138,11 @@ def test_at_fr_vr_18_a_judge_that_errs_is_not_calibrated_and_older_labels_do_not
 
 
 def _revoked(z):
-    z.controller.reviewers = tuple({**e, "status": "REVOKED"} if e["identity"] == "quinn" else e for e in z.controller.reviewers)
+    z.people({**e, "status": "REVOKED"} if e["identity"] == "quinn" else e for e in z.controller.reviewers)
 
 
 def _one_person(z):
-    z.controller.reviewers = tuple({**e, "person": "the same"} for e in z.controller.reviewers)
+    z.people({**e, "person": "the same"} for e in z.controller.reviewers)
 
 
 REST = {k: v for n, (k, v) in enumerate(TRUTH.items()) if n}
@@ -185,7 +191,7 @@ def test_no_call_takes_a_result_or_works_without_the_owners_scope(desk, zone):
         with pytest.raises(NotFound):
             desk.service.ask(name)
     assert desk.signed() == 0
-    z = zone(new_id("prj"), scope=False)
+    z = zone(PRJ, scope=False)
     with pytest.raises(PolicyDenied, match="no execution scope"):
         z.service.job("calibrate", {"family": FAM, "examples": DOC, "files": [], "item_sets": list(SETS), "judge": JUDGE, "thresholds": {}, "deployed": {"phase": 4},
                                     "policy_bundle": BUNDLE})
