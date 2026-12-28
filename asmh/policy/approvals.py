@@ -97,6 +97,7 @@ APPROVAL_SCHEMA = "entities/approval.cr-0039.schema.json"     # the K5 approval 
 DECISION_VERDICT = {"A01": "APPROVE", "W01": "APPROVE", "A02": "DENY", "W02": "DENY"}
 INTENT_ACTION = {"MERGE": "git.merge", "DEPLOY_STAGING": "deploy", "DEPLOY_CANARY": "deploy", "DEPLOY_FULL": "deploy",
                  "ROLLBACK": "deploy", "TICKET": "api.call"}
+API_LAYER = "x_asmh_permission_enforced"     # the duty that the bundles put on a request to the harness's own API
 RELEASE_APPROVAL_KINDS = frozenset({"STAGING_DEPLOY", "RELEASE"})   # decide releases: refused while releases are off
 CONTROL_PLANE = {"id": "asmh-control-plane", "kind": "service"}
 CLOCK = {"id": "asmh-clock", "kind": "service"}
@@ -806,6 +807,8 @@ class ApprovalGuards:
         action = {"type": atype, "target": intent["target"], "params": intent["params"],
                   "params_digest": intent["params_digest"]}
         d = self.policy_engine.recheck({**thaw(base), "action": action})
+        if d["decision"] == "ALLOW" and API_LAYER in d["obligations"]:      # CR-0120: no API layer stands before an intent
+            return False, f"policy ALLOW {d['reasons']} on {atype} {intent['target']} is for a request to the harness's own API, not for an intent"
         if d["decision"] == "ALLOW":
             return True, ""
         if d["decision"] == "ASK" and find_grant(ctx.view, ctx.command.project_id, atype, intent["target"],

@@ -317,7 +317,7 @@ RISK_ASSESSMENT = "RISK_ASSESSMENT"          # CR-0089: the project's risks were
 PROTECTED_TEST = "PROTECTED_TEST"            # CR-0093: a person's yes to one protected test, for the verification controller's service
 REQUIREMENT_CHANGE = "REQUIREMENT_CHANGE"    # CR-0083: the next version of an approved requirement (Q04, P06; FR-SM-07)
 KNOWLEDGE = "KNOWLEDGE"                      # phase 3 (S3.3.1): a person verifies or retires one entry of the project's knowledge
-VALIDATION = "VALIDATION"                    # phase 3 (S3.3.2): the owner's reading of a declared outcome measure after the release
+VALIDATION = "VALIDATION"                    # phase 3 (S3.3.2): the owner's reading of an outcome measure; whether an earlier report still holds
 RESEARCH_ROUTE = "RESEARCH_ROUTE"            # phase 5 (S5.3.6, FR-SM-14): one deep research goes to an expert, or back to the automated route
 DATASET = "DATASET"                          # phase 4 (S4.5.3, FR-OP-08): what one data set of the product holds and derives from
 PROJECT_TRUST = "PROJECT_TRUST"              # phase 4 (FR-RL-04): who builds the project's releases, from where and how
@@ -336,7 +336,7 @@ OWNER_OPERATIONS: Mapping[str, tuple[str, ...]] = {EVIDENCE_REVOCATION: ("revoke
                                                    REQUIREMENT_CHANGE: ("propose", "withdraw"),
                                                    QA_REPLACEMENT: ("approve",), PROTECTED_TEST: ("accept", "retire"),
                                                    RISK_ASSESSMENT: ("record", "accept"), KNOWLEDGE: ("promote", "retire"),
-                                                   VALIDATION: ("reading",), RESEARCH_ROUTE: ("expert", "automated"),
+                                                   VALIDATION: ("reading", "report_stands"), RESEARCH_ROUTE: ("expert", "automated"),
                                                    DATASET: ("declare",), PROJECT_TRUST: ("record",),
                                                    NVERSION: ("approve", "withdraw"), PROJECT_END: ("ask",),
                                                    CALIBRATION_LABELS: ("answer",), REPLAY_DECISION: ("decide",), **PLANE_OPERATIONS}

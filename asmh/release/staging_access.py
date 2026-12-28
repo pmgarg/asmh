@@ -193,7 +193,10 @@ class StagingDoor:
                 s.connect(self.entry["socket"])
                 if (uid := _uid(s)) != self.entry["uid"]:
                     raise PolicyDenied(f"user {uid} answers for staging, not the deployer {self.entry['uid']}")
-                s.sendall(json.dumps({"call": name, **args}).encode() + b"\n")
+                try:
+                    s.sendall(json.dumps({"call": name, **args}).encode() + b"\n")
+                except ConnectionError:
+                    pass                                     # it refused this user before the question was read: the refusal is the answer
                 with s.makefile("rb") as f:
                     line = f.readline(MAX_LINE * 8)
                     head = json.loads(line) if line.endswith(b"\n") else None

@@ -134,19 +134,20 @@ def _expiry_ok(a: Mapping[str, Any], t: datetime) -> bool:
         return False
 
 
-def acceptance_binds(plan: ProductValidationPlan, increment_digest: str) -> dict[str, Any]:
-    """What an acceptance binds: the exact increment and the report whose plan it answers."""
-    return {"artifact_digests": sorted((increment_digest, plan.report_digest))}
+def acceptance_binds(plan: ProductValidationPlan, increment_digest: str, since: str | None = None) -> dict[str, Any]:
+    """What an acceptance binds: the exact increment, the report whose plan it answers and, where something changed after that report, the digest
+    of the changes for which the owner confirmed it."""
+    return {"artifact_digests": sorted(d for d in (increment_digest, plan.report_digest, since) if d is not None)}
 
 
 def promotion_refusal(plan: ProductValidationPlan, increment_digest: str, approvals: Iterable[Mapping[str, Any]],
-                      accessibility_results: Mapping[str, str], *, now: str) -> str | None:
+                      accessibility_results: Mapping[str, str], *, now: str, since: str | None = None) -> str | None:
     """For C14 (AT-FR-RQ-14): the reason this increment may not be promoted, or None. Needs, for EVERY acceptance role, a GRANTED,
     unexpired acceptance of this project, granted by exactly the person who speaks for the role and bound to this increment and this
     plan; and every accessibility obligation PASS. Unknown results fail."""
     if not is_digest(increment_digest):
         return "the increment digest is not a sha256 digest"
-    t, approvals, bound = _utc(now), list(approvals), binds_digest(acceptance_binds(plan, increment_digest))
+    t, approvals, bound = _utc(now), list(approvals), binds_digest(acceptance_binds(plan, increment_digest, since))
     for who in plan.acceptance:
         if not any(a.get("kind") == ACCEPTANCE_APPROVAL_KIND and a.get("state") == "GRANTED"
                    and a.get("project_id") == plan.project_id

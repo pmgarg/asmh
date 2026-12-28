@@ -955,6 +955,7 @@ LOCK = "None is refused by every caller (no lock, no identity): tests/dev/test_c
 ELSEWHERE = {
     "release/staging_access:_handed": ("absent, cut off, altered or senseless: the check gets no PASS and the text says why "
                                        "(test_controller_release_data.py)"),
+    "release/deploy_service:main": "the configuration of the deployer's program; the shared reader names the file, and without it the program does not start",
     "release/staging_access:main": "the configuration of the way to staging; the shared reader names the file, and without it the program does not start",
     "ops/disposal:WorkFolders.delete": "test_a_damaged_note_of_a_deletion_stops_the_end_and_names_the_file (test_ops_retirement.py)",
     "verify/controller_release:records_of": "the shared reader, and the policy is held against its approved digest at every use (test_controller_release.py)",

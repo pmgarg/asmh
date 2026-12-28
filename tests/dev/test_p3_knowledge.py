@@ -261,7 +261,7 @@ def test_a_knowledge_entry_whose_text_is_not_the_memorys_is_withheld(s):
     s.round()
     with s.store.read() as u:
         p = u.projections.get("record:knowledge_entry", eid)
-    s.p.eng.put_record("knowledge_entry", eid, {**thaw(p.data), "text": "the build needs node 99"}, project_id=s.prj,
+    s.p.eng.put_record("knowledge_entry", eid, {**thaw(p.data), "text_digest": "sha256:" + "9" * 64}, project_id=s.prj,
                        actor={"id": "x", "kind": "service"}, idempotency_key="alter", expected_version=p.version)
     assert s.shown() == {} and "two records differ" in str(s.ctx.last_memory["withheld"])
 
@@ -293,3 +293,88 @@ def test_the_approved_stack_is_offered_to_plans_with_the_ids_to_cite():
     assert "stack-1" not in K.stack_text(CATALOGUE, profile="cli") .split("\n", 1)[1]
     assert K.stack_text(None) is None and K.stack_text({"format": "asmh-catalogue/1", "organisation_id": "acme"}) is None
     assert K.approved_names(CATALOGUE, profile="web-saas") == ("FastAPI", "sqlite") and K.approved_names(None) == ()
+
+
+# ------------------------------------------------------------------------------------------ CR-0122: a copy is not fresh, retention is stricter
+
+def test_a_copy_keeps_the_date_of_what_it_copies_and_a_person_can_look_again(s):
+    """An agent that was shown a note proposes it again in a verified run. The copy may not start another 180 days."""
+    old = _plant(s, "The build needs node 22.")
+    s.finish()
+    s.round()
+    first = s.entry(old)
+    s.p.clock.advance(days=170)
+    copy, other = _plant(s, "the  build needs `node 22`"), _plant(s, "the build needs a lock file")
+    s.round()
+    assert s.entry(copy).fresh_until == first.fresh_until and set(s.shown()) == {f"project-memory/{x}" for x in (old, copy, other)}
+    s.p.clock.advance(days=11)
+    assert set(s.shown()) == {f"project-memory/{other}"}
+    again = _plant(s, "the build needs node 22")                                          # the run is verified, and it still is a copy
+    s.round()
+    assert s.entry(again).status is K.EntryStatus.PROPOSED and f"project-memory/{again}" not in s.shown()
+    (row,) = [r for r in s.k.open_items(s.prj)["entries"] if r["entry"] == again]
+    assert row["copy_of_an_entry_from"] == first.since
+    s.k.decide(s.prj, "promote", {"entry": again, "digest": row["digest"], "reason": "still true"}, SIGNED)
+    assert f"project-memory/{again}" in s.shown() and s.entry(again).fresh_until == row["until"] > first.fresh_until
+    s.p.clock.advance(days=181)
+    assert s.shown() == {}
+
+
+@pytest.mark.parametrize("how", ["retired", "its evidence was revoked", "replaced"])
+def test_a_copy_does_not_bring_back_what_was_taken_back(s, monkeypatch, how):
+    """Whether it was proposed before the end of the earlier entry or after it."""
+    old = _plant(s, "requests is used for http")
+    before = _plant(s, "Requests is used for HTTP")
+    s.finish()
+    s.round()
+    assert len(s.shown()) == 2
+    new = None
+    if how == "retired":
+        s.k.decide(s.prj, "retire", {"entry": old, "digest": K.entry_digest(s.entry(old)), "reason": "poisoned"}, SIGNED)
+    elif how == "replaced":
+        new = _plant(s, "httpx is used for http", supersedes=old)
+    else:
+        s.k.entries.retire({"id": "asmh-cp", "kind": "service"}, old, "its evidence was revoked")
+    after = _plant(s, "requests is used for http!")
+    s.round()
+    assert set(s.shown()) == ({f"project-memory/{new}"} if new else set())
+    assert s.entry(after).status is K.EntryStatus.PROPOSED
+    with pytest.raises(PreconditionFailed, match="retired or replaced before"):
+        s.k.entries.promote({"id": "asmh-cp", "kind": "service"}, after, "VERIFIED_RUN", s.k.verified_run(s.prj, s.a.run))
+    row = next(r for r in s.k.open_items(s.prj)["entries"] if r["entry"] == after)
+    s.p.clock.advance(seconds=1)
+    s.k.decide(s.prj, "promote", {"entry": after, "digest": row["digest"], "reason": "we went back to it"}, SIGNED)
+    assert f"project-memory/{after}" in s.shown() and f"project-memory/{before}" not in s.shown()
+
+
+def test_the_retention_period_of_the_project_wins_over_the_180_days(s):
+    eid = _plant(s, LESSON)
+    s.finish()
+    s.round()
+
+    def served(keep):
+        with s.store.read() as u:
+            return [m["entry_id"] for m in K.context_entries(u, s.prj, now=s.p.clock.iso(), max_chars=10_000, keep_days=keep)[0]]
+    s.p.clock.advance(days=29)
+    assert served(30) == served(None) == [eid]
+    s.p.clock.advance(days=2)
+    assert served(30) == [] and served(None) == served(730) == [eid]
+    copy = _plant(s, LESSON)
+    s.k.entries.keep_days = lambda pid: 30
+    s.round()
+    assert s.entry(copy).status is K.EntryStatus.PROPOSED and served(30) == []
+
+
+def test_the_new_kinds_and_fields_of_the_change_text_reach_the_agent(s, monkeypatch):
+    """With the form of CR-0122 (not in force: the overlay file is applied here) a compatibility note keeps its versions, and is dropped with them."""
+    from asmh.thread import memory
+    from tests.dev.test_p3_change_texts import MEMORY, overlaid_forms
+    form = overlaid_forms().validator(MEMORY)
+    eid = _plant(s, "fastapi works with pydantic", entry_kind="COMPATIBILITY", bound_versions=["pydantic@2.9.0"])
+    s.finish()
+    s.round()
+    assert s.shown() == {}                                                                # the form in force knows three kinds
+    monkeypatch.setattr(memory, "_validator", lambda: form)
+    assert set(s.shown()) == {f"project-memory/{eid}"}
+    _dep(s, "pydantic", "2.10.0")
+    assert s.shown() == {}

@@ -9,6 +9,7 @@ another project's key; altered bytes under a good signature; a file that is abse
 from __future__ import annotations
 
 import base64
+import json
 import os
 import socket
 import tempfile
@@ -183,3 +184,28 @@ def test_a_release_goes_through_the_deployers_program_to_production_and_the_proj
     finally:
         it.desk.close()
         it.target.remove()
+
+
+def test_a_refusal_that_comes_before_the_question_was_read_is_still_heard(tmp_path, monkeypatch):
+    """AT-FR-RL-06: the program refuses a foreign user without reading a word and hangs up, often before the caller has written. The caller hears "no", which
+    ends the call, and not "did not answer", which would be asked again."""
+    from asmh.core.api import call_refusal
+    from asmh.release import staging_access as A
+    path = Path(tempfile.mkdtemp(prefix="dr-")) / "s"
+    said, real = {"answer": b""}, A._uid
+
+    def hung_up(sock):                                          # the other end has answered and is gone when the caller begins to write
+        conn, _ = server.accept()
+        with conn:
+            conn.sendall(said["answer"])
+        return real(sock)
+    monkeypatch.setattr(A, "_uid", hung_up)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
+        server.bind(str(path))
+        server.listen(2)
+        door = A.StagingDoor({"socket": str(path), "uid": os.geteuid()})
+        with pytest.raises(Unavailable, match="did not answer"):
+            door._call("running", environment="STAGING")
+        said["answer"] = json.dumps({"refused": call_refusal(PolicyDenied("user 7 asks nothing of staging here"))}).encode() + b"\n"
+        with pytest.raises(PolicyDenied, match="asks nothing"):
+            door._call("running", environment="STAGING")

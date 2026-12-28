@@ -19,6 +19,10 @@ MEMORY = "proposals/memory-propose.cr-0122.schema.json"
 
 @pytest.fixture(scope="module")
 def schemas():
+    return overlaid_forms()
+
+
+def overlaid_forms():
     files = load_k5_files()
     for name in ("CR-0121.k5-validation-plan.json", "CR-0122.k5-knowledge-kinds.json"):
         text = json.loads((HERE / name).read_text())

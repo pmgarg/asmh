@@ -51,7 +51,8 @@ class Tickets:
 
 def authorisation(cp: Any, project_id: str) -> Callable[[str, str, Mapping[str, Any]], None]:
     """CR-0120: a push of a task branch and its pull request are decided by the policy in force before the first write, as the integration
-    controller of the project as it is now."""
+    controller of the project as it is now. An ALLOW with a duty that this caller cannot meet is no permission: the bundles before CR-0120 say
+    ALLOW to every api.call and oblige the API layer to check it, and no API layer stands here."""
     def decide(action: str, target: str, params: Mapping[str, Any]) -> None:
         if cp.policy_engine is None:
             raise PolicyDenied("no policy engine is composed, so nothing is written to the repository host (fail closed)")
@@ -61,8 +62,9 @@ def authorisation(cp: Any, project_id: str) -> Callable[[str, str, Mapping[str, 
             raise PolicyDenied(f"project {project_id} is unknown (fail closed)")
         d = cp.policy_engine.decide({"subject": dict(INTEGRATION), **part, "data_classes": [], "history": {"prior_denials_same_params": 0},
                                      "action": {"type": action, "target": target, "params": dict(params), "params_digest": record_digest(dict(params))}})
-        if d["decision"] != "ALLOW":
-            raise PolicyDenied(f"policy {d['decision']} {d['reasons']} on {action} {target}")
+        if d["decision"] != "ALLOW" or d.get("obligations"):
+            raise PolicyDenied(f"policy {d['decision']} {d['reasons']} on {action} {target}"
+                               + (f": nobody here meets {d['obligations']}" if d["decision"] == "ALLOW" else ""))
     return decide
 
 

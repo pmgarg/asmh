@@ -55,12 +55,13 @@ OLD_BUNDLE = ROOT / "tests/dev/data/bundle-1.0.0-phase1.3"       # the base bund
 
 def copy_phase4(dest: Path) -> Path:
     """The base bundle with the PROPOSED rules of the later phases, unsigned (the tests sign with synthetic keys; the owner's bundle in force
-    denies every deploy): CR-0112, who deploys and with which approval; CR-0110, who plans the repair of an incident; CR-0150, that a
-    builder may send a coordination notice."""
+    denies every deploy): CR-0112, who deploys and with which approval; CR-0110, who plans the repair of an incident; CR-0120, each kind of
+    write on the repository host; CR-0150, that a builder may send a coordination notice."""
     copy_base(dest)
-    shutil.copy(PROPOSED / "policy-phase4" / "deploy.rego", dest / "policy" / "deploy.rego")
+    for rules in ("deploy.rego", "host.rego", "main.rego"):
+        shutil.copy(PROPOSED / "policy-phase4" / rules, dest / "policy" / rules)
     data = json.loads((dest / "data.json").read_text())
-    data["config"]["services"]["release_controller"] = "asmh-release-controller"
+    data["config"]["services"] |= {"release_controller": "asmh-release-controller", "issue_tracker": "asmh-issue-tracker"}
     data["config"]["proposal_kinds"]["task_graph.update"]["task_kinds"].append("OPERATIONS")
     data["config"]["proposal_kinds"]["coordination_notice.submit"] = {"roles": ["builder"], "task_kinds": ["IMPLEMENTATION", "REPAIR"]}
     (dest / "data.json").write_text(json.dumps(data, indent=1, sort_keys=True) + "\n")
@@ -68,8 +69,10 @@ def copy_phase4(dest: Path) -> Path:
     for case in cases:
         if case["name"] == "deploy_deny_r31":                   # a person never deploys, whoever they are
             case.update(name="deploy_by_a_person", expect={"decision": "DENY", "reason": "deploy_only_by_release_controller"})
-    (dest / "examples" / "decisions.json").write_text(json.dumps(cases, indent=1) + "\n")
-    set_meta(dest, version="1.2.0-phase4.0", serial=3)
+    (dest / "examples" / "decisions.json").write_text(json.dumps(cases, indent=1) + "
+")
+    meta = json.loads((dest / "bundle.json").read_text())
+    set_meta(dest, version="1.2.0-phase4.0", serial=3, **{k: [*meta[k], "asmh.host"] for k in ("packages", "mandatory")})
     return dest
 
 
