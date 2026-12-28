@@ -14,10 +14,10 @@ import json
 from datetime import datetime
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import AsmhError, Command, Conflict, OutcomeUnknown, PreconditionFailed, ReadView, ValidationError, record_digest, thaw
+from asmh.core.api import AsmhError, Command, Conflict, OutcomeUnknown, PreconditionFailed, ReadView, ValidationError, record_digest
 from asmh.release.api import (CONTROLLER, DatasetBook, DeploymentVerifier, DrillCopy, HealthRule, HealthWatch, ReleaseFacts, ReleaseGateEvidence, ReleaseJudge,
-                              ReleasePipeline, StagingChecks, StagingController, deployed_to_staging, gate_suites, level5_records, level5_suites, release_adapters, release_guards,
-                              staging_environment)
+                              ReleasePipeline, StagingChecks, StagingController, deciding, deployed_to_staging, gate_suites, level5_records, level5_suites, release_adapters,
+                              release_guards, staging_environment)
 from asmh.sched.release_gates import ReleaseGates
 from asmh.sched.release_tree import releases, sequence_of, serving_release
 from asmh.verify.api import product_guards
@@ -95,7 +95,7 @@ class ReleasePath:
         cp.compose_release(guards={
             **release_guards(verifier=self.verifier, evidence_of=self._evidence, current_of=gates.current, rule=rule, clock=clock),
             **product_guards(lambda pid: cp.products[pid].service(pid), self._product_inputs)}, verifier=self.verifier)
-        machine.level5 = self._level5
+        machine.level5, machine.deciding = self._level5, self._deciding
         self.store, self.producer = store, producer
         self.copy = lambda: DrillCopy(project_id, manifest=self._manifest_of, file=build.file)
 
@@ -143,6 +143,11 @@ class ReleasePath:
     def _level5(self, view: Any, release_id: str) -> list[str]:
         """The staging evidence a RELEASE approval has to bind (the deployment verifier asks for it)."""
         return sorted(level5_records(self.store, self.gates.current(view, release_id), self.gates._manifest(view, release_id))[1])
+
+    def _deciding(self, view: Any, release_id: str, ids: Any) -> list[str]:
+        """What the deployment verifier takes of a gate's evidence: a record that a newer one of the same suite replaced is bound by no approval, or
+        a release that was looked at again could never be approved."""
+        return deciding(self.store, self.gates.current(view, release_id), ids)
 
     def release_due(self, view: Any, release_id: str) -> bool:
         """Whether the release waits for the verification of the whole product at its commit (its L02 request is served then)."""

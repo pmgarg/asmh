@@ -359,3 +359,7 @@ __all__ += ["ReleaseUnderTest", "judged_verdict", "product_guards", "release_run
 from asmh.verify.not_selected import SELECTION, not_selected  # noqa: E402
 
 __all__ += ["SELECTION", "not_selected"]
+# phase 4 (asmh.release): the containers of a plane carry its owner's labels, so that what a killed plane left is found and removed
+from asmh.verify.leftovers import labels as owner_labels  # noqa: E402
+
+__all__ += ["owner_labels"]

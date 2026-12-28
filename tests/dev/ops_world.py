@@ -29,6 +29,7 @@ class StandInRelease:
     def __init__(self, clock):
         self.clock, self.found = clock, {}
         self.now, self.canary, self.previous = None, [], {}
+        self.replaced = False                       # a promotion has taken all traffic of `now`, and is not yet confirmed as the serving one
         self.merged, self.refused, self.answers, self.rolled_back = {}, {}, {}, []
         self.sboms = {}
 
@@ -36,7 +37,7 @@ class StandInRelease:
         return self.now
 
     def exposed(self, view, project_id):
-        return [r for r in (self.now, *self.canary) if r]
+        return [r for r in (None if self.replaced else self.now, *self.canary) if r]
 
     def rollback_target(self, view, release_id):
         return self.previous.get(release_id)

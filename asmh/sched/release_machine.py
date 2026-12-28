@@ -45,6 +45,7 @@ class ReleaseMachine:
         self.path: Mapping[str, Callable[[GuardContext], Any]] = {}
         self.verifier: Any = None
         self.level5: Callable[[Any, str], list[str]] | None = None      # the staging evidence of a release, set by its path
+        self.deciding: Callable[[Any, str, Any], list[str]] | None = None    # of the evidence of its gates: what they rest on, set by its path
 
     # --------------------------------------------------------------------------------------------------- guards
     def guards(self) -> dict[str, Callable[[GuardContext], Any]]:
@@ -308,8 +309,9 @@ class ReleaseMachine:
         rec = view.projection("record:gate_status", release_id)
         gates = thaw(rec.data).get("gates", {}) if rec is not None else {}
         early = rel.state in BEFORE_STAGING
+        rests = (lambda ids: ids) if self.deciding is None else (lambda ids: self.deciding(view, release_id, ids))
         evidence = sorted({e for g, row in gates.items() if svc is not None and g in svc.catalogue.gates and
-                           (not early or svc.catalogue.gates[g]["stage"] == "PRE_STAGING") for e in row.get("evidence_ids", ())}
+                           (not early or svc.catalogue.gates[g]["stage"] == "PRE_STAGING") for e in rests(row.get("evidence_ids", ()))}
                           | set(self.level5(view, release_id) if self.level5 is not None and not early and rel.state != "STAGING_VERIFYING" else ()))
         return {"artifact_digests": sorted({a["digest"] for a in man["artifacts"]} | {manifest_digest(view, release_id)}),
                 "requirement_versions": [dict(r) for r in man["requirement_versions"]], "evidence_ids": evidence}

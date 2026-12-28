@@ -12,14 +12,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from asmh.core.api import Command, PreconditionFailed, new_id, thaw
-from asmh.ops.disposal import PlaneRetirement
+from asmh.core.api import Command, new_id, thaw
+from asmh.ops.disposal import RetirementRound
 from asmh.ops.retirement import RETIREMENT
 from asmh.release.model import PRODUCTION
 from asmh.release.project_end import ProjectEnd, end_refusal
 from asmh.sched.composition import project_binds
 from asmh.sched.predicates import ControlPredicates
-from asmh.sched.project import ProjectLifecycle, fire_project
+from asmh.sched.project import ProjectLifecycle
 from asmh.security.privacy import Kms, ProtectedStore
 from tests.dev import release_world as W
 from tests.dev import test_drill_copy as D
@@ -84,19 +84,18 @@ def test_a_product_in_operation_is_ended_and_nothing_of_it_stays(run, tmp_path):
     end = ProjectEnd(run.engine, W.PROJECT, target=run.target, archives=tmp_path / "archive", repository=run.product.host, file=run.zones.service.file,
                      envelope=run.zones.store.get, evidence=run.evidence, keys=run.zones.keys, holds=lambda pid: list(holds), proofs=store, signer=signer,
                      state=tmp_path / "end")
-    target = PlaneRetirement(end, SimpleNamespace(store=store, lifecycle=SimpleNamespace(signer=signer)), NoContent(), lambda p, c: [], _open)
+    plane = RetirementRound(run.ops, lambda pid: end, SimpleNamespace(store=store, lifecycle=SimpleNamespace(signer=signer)), NoContent(), lambda p, c: [], _open)
+    target = plane.target(W.PROJECT)
 
     def look():
-        r = run.ops.retire(W.PROJECT, target)
+        r = plane.turn(W.PROJECT)
         run.work()
         return r
 
-    asked = run.ops.ask_end(W.PROJECT, "nobody uses it", target=target, binds=run.read(lambda v: project_binds(v, W.PROJECT)))
-    with pytest.raises(PreconditionFailed):
-        run.ops.begin_retirement(W.PROJECT)
+    asked = plane.ask(W.PROJECT, "nobody uses it", run.read(lambda v: project_binds(v, W.PROJECT)))
+    assert look() is None
     assert run.production() == [(rid, 100)]                                          # asked is not answered
     run.approvals.grant(asked, OWNER, run.approvals.record(asked)["binds_digest"])
-    run.ops.begin_retirement(W.PROJECT)
 
     r = look()
     assert r.done == ("work", "archive") and "retire-project" in r.waits[0] and run.production(), r  # AT-FR-OP-05: NEGATIVE a-signing-key-that-works-stops-the-retirement
@@ -122,6 +121,5 @@ def test_a_product_in_operation_is_ended_and_nothing_of_it_stays(run, tmp_path):
     assert target.left(W.PROJECT, "CUSTOMER_DATA") == [] and end.resources(W.PROJECT) == [] and end.credentials(W.PROJECT) == []
     rec = thaw(run.read(lambda v: v.projection(f"record:{RETIREMENT}", run.ops.retirement.record_id(W.PROJECT))).data)
     assert rec["data_deleted"]["CUSTOMER_DATA"]["outcome"] == "DELETED" and len(rec["data_deleted"]["CUSTOMER_DATA"]["proofs"]) == 1
-    fire_project(run.engine, W.PROJECT, "P18", actor=SVC, key=new_id("evt"))
     assert run.read(lambda v: v.projection("project", W.PROJECT)).state == "RETIRED"
     assert run.target._ok("ps", "-aq", "--filter", f"label=asmh.project={W.PROJECT}") == ""
