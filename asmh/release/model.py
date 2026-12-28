@@ -18,16 +18,19 @@ ENVIRONMENTS = (STAGING, PRODUCTION)
 STAGE_OF_INTENT = {"DEPLOY_STAGING": STAGING, "DEPLOY_CANARY": PRODUCTION, "DEPLOY_FULL": PRODUCTION}
 
 
+UNSIGNED = ("OPEN: the verification service of this deployment has no way to the staging environment (CR-0137), so it cannot see and sign what a release does "
+            "there, and the control plane may not sign it in its place")
+
+
 class Unsigned(Unavailable):
     """Nobody may sign what the release path would state here: it waits, and says so."""
 
 
 def signer(producer: Any) -> Any:
     """The verification controller's own signing session, or a refusal by name. Where that controller is a service of its own, it signs only what
-    it observed or computed itself, and it has no call for the evidence of a release yet; the control plane never signs in its place."""
+    it observed or computed itself (asmh/verify/controller_release_gates.py), nothing of staging yet; the control plane never signs in its place."""
     if producer is None:
-        raise Unsigned("OPEN: the verification service of this deployment does not compute and sign release evidence yet, and the control plane may "
-                       "not sign it in its place: nothing is released here")
+        raise Unsigned(UNSIGNED)
     return producer
 
 

@@ -68,6 +68,12 @@ class DeployTarget(Protocol):
 LISTINGS = {"container": ("ps", "-a", "--format", "{{.Names}}"), "network": ("network", "ls", "--format", "{{.Name}}"), "volume": ("volume", "ls", "--format", "{{.Name}}")}
 
 
+def _file(runtime: Mapping[str, Any]) -> str | None:
+    """The name of the file in which a product stores its data; the volume of an environment keeps it from release to release."""
+    store = stored_data.store_of(runtime)
+    return None if store is None else os.path.basename(store)
+
+
 class ContainerTarget:
     """`file(digest)`: the bytes of a release file from the plane's store. `ports`: {environment: the port on 127.0.0.1 its door has}; none
     given: a free one, kept as long as the door exists. `passing`: the place of one check, which ends with its process; what a killed process
@@ -111,6 +117,8 @@ class ContainerTarget:
                 kept += [{**r, "percent": share}] if share else []
             self._change_over(environment, state, [*kept, {**entry, "key": revision.key, "percent": revision.percent if others else 100}])
             state["keys"][revision.key]["state"] = "DONE"
+            if kept_in := _file(self.runtime(revision.digests[0])):
+                state["store"] = kept_in
             self._save(environment, state)
             return {"revision": revision.key, "release_id": revision.release_id, "percent": state["active"][-1]["percent"], "digest": revision.digests[0]}
 
@@ -371,6 +379,9 @@ class ContainerTarget:
         mounts = ["-v", f"{tree / bundle.SOURCE}:/src:ro", "-v", f"{tree / bundle.ARTIFACT}:/artifact:ro"]
         mounts += ["-v", f"{tree / bundle.DEPENDENCIES}:{PRODUCT_DEPS_ROOT}/{DEPS_DIR}:ro"] if deps else []
         store = stored_data.store_of(runtime)
+        if environment == PRODUCTION and (known := state.get("store") or next(filter(None, (_file(self.runtime(r["digest"])) for r in state["active"])), None)):
+            if _file(runtime) != known:                         # a canary, a full deployment and a rollback all start here
+                raise DeployFailed(f"what production stores is in {known} and this release uses {_file(runtime) or 'no file'}: the customers' data would be left behind")
         if store:
             mounts += ["-v", f"{self._volume(environment)}:{stored_data.DATA}"]
             self._back_up(environment, revision.key, os.path.basename(store))
@@ -573,8 +584,9 @@ class ReleaseAdapter:
     """perform and observe of one intent kind (asmh.core.intents.TargetAdapter). The verifier is asked again here, right before the target
     is touched, and what is deployed is the file it named (FR-RL-03): what the intent says is only compared with it."""
 
-    def __init__(self, kind: str, engine: Any, target: DeployTarget, verifier: Any, health: Any):
-        self.kind, self.engine, self.target, self.verifier, self.health = kind, engine, target, verifier, health
+    def __init__(self, kind: str, engine: Any, target: DeployTarget, verifier: Any, health: Any, before_staging: Callable[[str], Any] | None = None):
+        """`before_staging(release file)`: what the deployment does before that file starts on staging (asmh.release.staging_access.lay_down)."""
+        self.kind, self.engine, self.target, self.verifier, self.health, self.before_staging = kind, engine, target, verifier, health, before_staging
 
     def perform(self, intent: Mapping[str, Any], *, idempotency_key: str) -> dict[str, Any]:
         params, environment, key = intent["params"], self._environment(intent), intent["idempotency_key"]
@@ -586,6 +598,8 @@ class ReleaseAdapter:
         if why is not None:
             raise DeployFailed(f"the deployment verifier refuses: {why}")
         wanted = self._revision(key, params["release_id"], 100)
+        if self.kind == "DEPLOY_STAGING" and self.before_staging is not None and self.target.outcome(environment, key) is None:
+            self.before_staging(wanted.digests[0])
         if self.kind != "DEPLOY_FULL":
             return dict(self.target.apply(environment, replace(wanted, percent=CANARY_PERCENT if self.kind == "DEPLOY_CANARY" else 100)))
         for percent in FULL_STAGES:
@@ -631,7 +645,7 @@ class ReleaseAdapter:
         return Revision(key, release_id, tuple(a["digest"] for a in m["artifacts"]), percent)
 
 
-def release_adapters(engine: Any, target: DeployTarget, verifier: Any, health: Any) -> dict[str, ReleaseAdapter]:
+def release_adapters(engine: Any, target: DeployTarget, verifier: Any, health: Any, before_staging: Callable[[str], Any] | None = None) -> dict[str, ReleaseAdapter]:
     """{intent kind: TargetAdapter} for the executor and the reconciler. PUBLISH has none: nothing is published to a registry here, and the
     executor treats a kind without an adapter as an unknown outcome."""
-    return {k: ReleaseAdapter(k, engine, target, verifier, health) for k in ("DEPLOY_STAGING", "DEPLOY_CANARY", "DEPLOY_FULL", "ROLLBACK")}
+    return {k: ReleaseAdapter(k, engine, target, verifier, health, before_staging) for k in ("DEPLOY_STAGING", "DEPLOY_CANARY", "DEPLOY_FULL", "ROLLBACK")}

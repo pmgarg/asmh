@@ -144,6 +144,23 @@ def test_the_plane_asks_once_for_one_state_and_again_when_something_changed(buil
         s.admitted = real
 
 
+@W.needs_build
+def test_another_licence_profile_or_an_approved_policy_is_another_question(built, monkeypatch, tmp_path):
+    """AT-FR-RL-04: what was judged by the rules of before does not stand for the rules of now."""
+    asked, s = [], built.service
+    monkeypatch.setattr(s, "judge", SimpleNamespace(profile=built.judge.profile, supply_chain=lambda **handed: asked.append(handed["inputs"]) or []))
+    s.supply_chain(built.rid)
+    assert asked == []                                                                             # judged already
+    s.judge.profile = "INTERNAL_USE"
+    s.supply_chain(built.rid)
+    assert len(asked) == 1 and asked[0] != built.handed["inputs"]
+    before = G.gate_suites()
+    (tmp_path / "contracts").mkdir()
+    (tmp_path / "contracts/approved-policies.json").write_text("{}")
+    monkeypatch.setattr(G.resources, "files", lambda _package: tmp_path)
+    assert all(before[i] != d for i, d in G.gate_suites().items())
+
+
 def looked(built, *, file=None, attack=lambda *a, **k: Scan(tools={"zap": "none"}), **manifest):
     judge = another_judge(built, attack=attack)
     return results(judge.security(manifest={**built.handed["manifest"], **manifest}, file=built.handed["file"] if file is None else file, inputs="x"))

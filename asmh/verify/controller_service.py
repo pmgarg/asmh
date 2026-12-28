@@ -71,10 +71,11 @@ from asmh.verify import controller_phase2 as phase2
 from asmh.verify import controller_product as product
 from asmh.verify import controller_records as records
 from asmh.verify import controller_retention as retention
+from asmh.verify import controller_release_staging as staging
 from asmh.verify import controller_reviews as reviews
 from asmh.verify import controller_science as science
 from asmh.verify import wire
-from asmh.verify.attempts import attempt_tests
+from asmh.verify.attempts import attempt_regression, attempt_tests, level_selection
 from asmh.verify.build_jobs import stated_contracts
 from asmh.verify.controller_bodies import BODY_CALLS
 from asmh.verify.env_currency import DEFAULT_LOCKFILE, environment_identity, verification_config
@@ -97,7 +98,7 @@ STORE = PURE | {"admit", "record_review", "analyse_test", "dispute", "usable_tes
 # answers at once, name -> fn(session, job, **arguments) for long work that may ask the control plane (`job.ask`) and must heed `job.stop`
 CALLS: dict[str, Callable[..., Any]] = {"product_environment": product.environment, "commit": product.commit, "publish_journey": product.publish_journey,
                                     "acceptance": acceptance.suite, "qa_answer": acceptance.answer, **BODY_CALLS, **retention.CALLS, **approvals.CALLS,
-                                    **orders.CALLS, **records.CALLS, **phase2.CALLS, **science.CALLS}
+                                    **orders.CALLS, **records.CALLS, **phase2.CALLS, **science.CALLS, **staging.CALLS}
 JOBS: dict[str, Callable[..., Any]] = {"product": product.run, **phase2.JOBS, **constraints.JOBS, **gates.JOBS, **science.JOBS}
 JOBS_AT_ONCE, POLL_S, ANSWER_S = 4, 1.0, 600.0
 KEPT_RUNS = 512
@@ -442,7 +443,8 @@ class ControllerSession:
                 versions[q["id"]] = self.store.current_requirement_version(q["id"], q["version"])
         tree = None if repository is None else constraints.git(repo, "rev-parse", f"{commit}^{{tree}}").stdout.decode().strip()
         self.service.details.append(self.project, {"run": number, "candidate": commit, "plan": json.loads(wire.encode(plan)), "tree": tree, "task": plan.task_id,
-                                                   "outcome": run.outcome, "observed": attempt_tests(run), "coverage": attempt_coverage(run) or {}, "results": [
+                                                   "outcome": run.outcome, "observed": attempt_tests(run), "coverage": attempt_coverage(run) or {},
+                                                   "regression": attempt_regression(run), "levels": level_selection(run), "whole": plan.task_kind == approvals.SYSTEM, "results": [
             {"level": r.level, "check": r.check, "outcome": r.outcome, "detail": r.detail} for r in run.results if r.detail and r.level in (2, 3)]})
         self.service.ledger(self.project, {"kind": "RUN", "session": self.id, "run": number, "candidate": commit, "outcome": run.outcome, "suite": suite,
                                            "plan": plan_digest, "verifying_run": verifying_run, "phase": deployed["phase"], "omitted": omitted,
@@ -832,6 +834,11 @@ class ControllerService:
     def reviewers(self) -> tuple[dict[str, Any], ...]:
         """Whose signed review counts: the owners and the independent verifiers."""
         return tuple(S.register_now(self._now(), "controller", "reviewers")) or self.owners
+
+    @property
+    def staging(self) -> dict[str, Any]:
+        """CR-0137 (proposed): {project: {"socket", "uid"}}, the way to the staging environment of each project; root's file names it."""
+        return dict(self._now()["controller"].get("staging") or {})
 
     def revoked_keys(self) -> frozenset[str]:
         return frozenset(S.revocations(self._now())["keys"])

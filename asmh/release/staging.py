@@ -20,6 +20,7 @@ machine and is removed with the rehearsal environment."""
 from __future__ import annotations
 
 import json
+import os
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -53,7 +54,7 @@ class Checked:
 def level5_suites() -> dict[str, str]:
     """{suite id: digest} of the checks as this code runs them, for the versions in force (CurrentVersions.suites)."""
     code = {Path(m.__file__).name: bytes_digest(Path(m.__file__).read_bytes()) for m in (targets, router, health, operations, stored_data, data_checks)}
-    code[Path(__file__).name] = bytes_digest(Path(__file__).read_bytes())
+    code |= {f: bytes_digest(Path(__file__).with_name(f).read_bytes()) for f in (Path(__file__).name, "staging_access.py", "staging_data.py", "staging_look.py")}
     return {LEVEL5_SUITE + c: record_digest({"check": c, "code": code}) for c in (*LEVEL5_CHECKS, *DATA_CHECKS)}
 
 
@@ -123,6 +124,10 @@ class StagingController:
                    stated: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
         files = {m["artifacts"][0]["digest"]: file, **({previous[0]["artifacts"][0]["digest"]: previous[1]} if previous else {})}
         runtime = json.loads(_member(file, bundle.RUNTIME))
+        if previous is not None:
+            was, now = (stored_data.store_of(r) for r in (json.loads(_member(previous[1], bundle.RUNTIME)), runtime))
+            if was is not None and (now is None or os.path.basename(was) != os.path.basename(now)):                                   # it would start empty beside the customers' data, and every check of the data would pass
+                raise CheckFailed(f"the release before stores its data in {was} and this one in {now or 'no file'}: what is stored would be left behind")
         with workdirs.held("release-rehearsal") as d:
             place = ContainerTarget(Path(d) / "target", m["project_id"], file=files.__getitem__, image=self.target.image, passing=True)
             try:
@@ -244,6 +249,26 @@ class StagingController:
                 "observation": {"channel": "CONTROLLER_OBSERVED", "integrity": "NONE"}}
 
 
+class ServiceStaging:
+    """Stands at `StagingChecks.controller` where the verification controller is a service of its own (CR-0137, proposed): it sees staging itself, signs what
+    it saw and has it stored (asmh/verify/controller_release_data.py, controller_release_staging.py). `publish`: as for ServiceJudge; `envelope(ref)`: the
+    plane's store of signed statements."""
+
+    def __init__(self, publish: Callable[..., Mapping[str, Any]], *, envelope: Callable[[str], Mapping[str, Any]]):
+        self.publish, self.envelope = publish, envelope
+
+    def run(self, manifest: Mapping[str, Any], file: bytes, previous: tuple[Mapping[str, Any], bytes] | None = None,
+            stated: Mapping[str, Any] | None = None) -> list[dict[str, Any]]:
+        """The way back and the data first: OPS-2 rests on them too. Nothing is left for the plane to store."""
+        def of(m: Mapping[str, Any], data: bytes) -> dict[str, Any]:
+            return {"manifest": m, "file": data, "provenance": self.envelope(m["artifacts"][0]["provenance_ref"])}
+        said = stated or {}
+        for gate, about in (("RELEASE_DATA", {**of(manifest, file), "previous": {} if previous is None else of(*previous), "datasets": list(said.get("datasets") or ()),
+                                              "evidence": list(said.get("evidence") or ())}), ("RELEASE_STAGING", of(manifest, file))):
+            self.publish(gate=gate, commit=manifest["source_commit"], other=manifest["source_commit"], tree=manifest["source_tree"], task="", about=about)
+        return []
+
+
 class StagingChecks:
     """The control plane's side. `controller(manifest, file, previous) -> signed envelopes`: `StagingController.run`, in the verification
     controller's process. `file(digest)`: the plane's store. `serving(view, project id)`: the release that serves production, or None. `stated(view, project id)`:
@@ -285,5 +310,5 @@ def _member(file: bytes, name: str) -> bytes:
         return t.extractfile(m).read()
 
 
-__all__ = ["BACKUP_RESTORE", "Checked", "MIGRATION", "RECONCILIATION", "RECOVERY", "ROLLBACK_REHEARSAL", "SMOKE", "StagingChecks", "StagingController",
+__all__ = ["BACKUP_RESTORE", "Checked", "MIGRATION", "RECONCILIATION", "RECOVERY", "ROLLBACK_REHEARSAL", "SMOKE", "ServiceStaging", "StagingChecks", "StagingController",
            "level5_records", "level5_suites", "staging_environment"]

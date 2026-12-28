@@ -953,8 +953,13 @@ SCREEN = "for the owner's listing only; what counts is read by a function with a
 DEVELOPMENT_SET = "a set of the repository, compared with the digests of its list: every case is loaded by CI (tests/dev/test_p2_design_eval.py, test_p2_domain_projects.py)"
 LOCK = "None is refused by every caller (no lock, no identity): tests/dev/test_cp23_trusted_manifest.py"
 ELSEWHERE = {
+    "release/staging_access:_handed": ("absent, cut off, altered or senseless: the check gets no PASS and the text says why "
+                                       "(test_controller_release_data.py)"),
+    "release/staging_access:main": "the configuration of the way to staging; the shared reader names the file, and without it the program does not start",
     "ops/disposal:WorkFolders.delete": "test_a_damaged_note_of_a_deletion_stops_the_end_and_names_the_file (test_ops_retirement.py)",
-    "verify/controller_release:_records": "the shared reader, and the policy is held against its approved digest at every use (test_controller_release.py)",
+    "verify/controller_release:records_of": "the shared reader, and the policy is held against its approved digest at every use (test_controller_release.py)",
+    **dict.fromkeys(("verify/controller_release_gates:dependency_policy", "verify/controller_release_gates:_judge", "verify/controller_release_gates:_newest"),
+                    "the shared reader, on the service's own code; each policy is held against its approved digest at every use (test_controller_release_gates.py)"),
     "release/attack:_attacked": "what the scanner wrote in the same call; `documents` refuses one that does not read, so the attack ends without a result",
     "evals/research_slice:rehearsal_files": "the made-up products of the free rehearsal, public files of the repository; nothing counts on them, and one "
                                             "that is damaged stops the rehearsal (tests/dev/test_paper_slice.py)",

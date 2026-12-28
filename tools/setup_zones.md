@@ -207,6 +207,22 @@ rights and keeps a container's limits, and then, as the runner's user, what a pr
 `/opt/asmh-zones/venv/bin/python -I -B -m asmh.security.zones`. The services' messages:
 `journalctl -u asmh-signer -u asmh-broker -u asmh-verification-controller`.
 
+## 7. The accounts of releases (CR-0130 and CR-0137, both PROPOSED: only after you approved them)
+
+Not needed for the trials of phases 1 and 2, and `install` makes none of it. After `install`, with the id of each project that is released:
+
+```bash
+sudo python3 /opt/asmh-zones/src/tools/setup_zones.py release-accounts --project prj_...
+sudo python3 /opt/asmh-zones/src/tools/setup_zones.py check
+```
+
+It makes two users: `asmh-builder`, which will build and sign releases, and `asmh-deployer`, which will hold the containers of staging and production. Each has a
+folder that only it can read, and a Docker without root rights of its own. For each project a small helper runs as `asmh-deployer`. It answers the
+verification controller alone, and only about staging. A later `install` keeps all of it, and `start` and `stop` take it along.
+
+Still open: the harness builds and deploys under its own user. Until its build service and its deployments run under these two accounts, the helper sees
+no release on staging, and a release waits there and says so.
+
 ## Later
 
 * **The backup of what the services keep.** The backup that you take away (`tools/restore.md`, "Before a paid run") holds it: the controller's

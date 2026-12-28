@@ -18,7 +18,7 @@ from asmh.security.api import TRUST_FILE, verified_trust_policy
 from asmh.thread.api import EvidenceRejected, register_file
 
 
-def _records(service: Any) -> Any:
+def records_of(service: Any) -> Any:
     """What verifies a signature of the build service. A deployment that names no key register validates no release."""
     from asmh.release.api import BuildRecords
     if service.key_register is None:
@@ -37,7 +37,7 @@ def released(session: Any, candidate: Any, manifest: Mapping[str, Any], said: Ma
         raise ValidationError("a release is handed over as its digest, its bytes and its signed provenance")
     digest = bytes_digest(data)
     try:
-        st = _records(session.service).statement(said["provenance"], session.project)
+        st = records_of(session.service).statement(said["provenance"], session.project)
     except EvidenceRejected as e:
         raise PolicyDenied(f"the release has no provenance of the build service for this project: {e}"[:600]) from None
     try:
@@ -60,4 +60,4 @@ def released(session: Any, candidate: Any, manifest: Mapping[str, Any], said: Ma
     return ReleaseUnderTest(digest, file.artifact), {"release": digest, "provenance": record_digest(dict(said["provenance"]))}
 
 
-__all__ = ["released"]
+__all__ = ["records_of", "released"]

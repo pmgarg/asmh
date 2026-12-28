@@ -91,6 +91,7 @@ STATEMENTS: dict[tuple[str, str], str] = {
     ("architecture", "basis"): "architecture_basis",
     ("architecture", "rule"): "architecture_rule_spec",
     ("regressions", "review"): "regression_scenario/{id}",
+    ("vulnerabilities", "test"): "maintenance_item/{id}",
 }
 OUTCOME = ("requests", "status")                          # no operation of its own: read from `events list`
 PARAM = re.compile(r"\{([A-Za-z]+)\}")

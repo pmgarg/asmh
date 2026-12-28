@@ -113,3 +113,16 @@ def test_a_column_nobody_stated_and_an_undeclared_change_of_the_data_do_not_pass
     assert "sale.email: nobody stated" in said(got, "privacy")["said"]
     got = controller.run({**m, "changes_data": False}, file, previous=first)
     assert outcomes(got) == {"smoke": "PASS", "recovery": "PASS", "rollback_rehearsal": "FAIL"} and "said to change no stored data" in said(got, "rollback_rehearsal")["said"]
+
+
+@W.needs_grader
+def test_a_release_that_stores_in_another_file_leaves_the_customers_data_behind_and_does_not_pass(staged):
+    """AT-FR-RL-07: it starts with an empty store, in which every check of the data would pass, while production's records stay in the old file."""
+    target, controller, release = staged
+    first = release("1", deploy="PRODUCTION", stores=True)
+    target.ask("PRODUCTION", "rel_1", [{"path": "/add"}] * 3)
+    moved = release("2", stores=True, file="shop2.db")
+    got = controller.run(*moved, previous=first, stated=stated())
+    assert outcomes(got) == {"smoke": "PASS", "recovery": "PASS", "rollback_rehearsal": "FAIL", **dict.fromkeys(DATA_CHECKS, "UNVERIFIABLE")}
+    assert "left behind" in said(got, "rollback_rehearsal")["said"]
+    assert outcomes(controller.run(*release("3"), previous=first, stated=stated()))["rollback_rehearsal"] == "FAIL"          # it stores nothing any more

@@ -16,9 +16,9 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 from asmh.core.api import AsmhError, Command, Conflict, OutcomeUnknown, PreconditionFailed, ReadView, ValidationError, record_digest, thaw
-from asmh.release.api import (CONTROLLER, DatasetBook, DeploymentVerifier, DrillCopy, HealthRule, HealthWatch, ReleaseFacts, ReleaseGateEvidence, ReleaseJudge,
-                              ReleasePipeline, StagingChecks, StagingController, deciding, deployed_to_staging, gate_suites, level5_records, level5_suites, release_adapters,
-                              release_guards, staging_environment, signer, Unsigned)
+from asmh.release.api import (CONTROLLER, DatasetBook, DeploymentVerifier, DrillCopy, HealthRule, HealthWatch, ReleaseFacts, ReleaseGateEvidence, ReleaseJudge, ServiceJudge,
+                              ReleasePipeline, ServiceStaging, StagingChecks, StagingController, deciding, deployed_to_staging, gate_suites, level5_records, level5_suites, release_adapters,
+                              release_guards, staging_environment, lay_down, take_away, UNSIGNED, Unsigned)
 from asmh.sched.design_stage import compilation_of, current_design_record
 from asmh.sched.release_gates import ReleaseGates
 from asmh.sched.release_tree import manifest_of, order_problem, releases, sequence_of, serving_release
@@ -28,6 +28,7 @@ DEPLOYS = ("DEPLOY_STAGING", "DEPLOY_CANARY", "DEPLOY_FULL", "ROLLBACK")
 ENDED_BADLY = ("ROLLED_BACK", "FAILED")
 LIVE = ("DRAFT", "CANDIDATE", "PRE_STAGING_CHECKS", "STAGING_AUTHORIZED", "DEPLOYING_STAGING", "STAGING_VERIFYING", "STAGING_VERIFIED",
         "READY_FOR_PRODUCTION_APPROVAL", "PRODUCTION_APPROVED", "CANARY", "PROMOTING", "ROLLING_BACK")
+ON_STAGING = ("STAGING_AUTHORIZED", "DEPLOYING_STAGING", "STAGING_VERIFYING")
 BEFORE_STAGING = ("DRAFT", "CANDIDATE", "PRE_STAGING_CHECKS")
 LATE = ("STAGING_VERIFIED", "READY_FOR_PRODUCTION_APPROVAL", "PRODUCTION_APPROVED")
 APPROVAL_S = 7 * 86400
@@ -56,7 +57,7 @@ class Deployer:
         return a.observe(intent)
 
 
-NO_RELEASE_WAIT = "release-composition"
+NO_RELEASE_WAIT, NO_STAGING_WAIT, GATE_WAIT = "release-composition", "release-staging", "release-gate:"
 REFUSED_TURNS = 3
 
 
@@ -69,6 +70,7 @@ class ReleasePath:
                  licences: tuple[Mapping[str, Any], str], owner: Any, target: Any, producer: Any, runtime: Callable[[str], tuple[int, Mapping[str, Any]]], rule: HealthRule = HealthRule()):
         self.cp, self.project_id, self.target, self.runtime = cp, project_id, target, runtime
         self.why: str | None = None
+        self._failed: dict[str, tuple[tuple[str, ...], int]] = {}               # {release: (its failed gates before staging, for how many turns)}
         if cp.verification_service is not None:                 # then the controller is that service, and no session of this process is its own
             producer = None
         self._refused = ("", 0)                                 # why nothing could be composed, and for how many turns in a row
@@ -88,14 +90,18 @@ class ReleasePath:
         self.datasets = DatasetBook(cp.engine, human_roles=cp.directory.human_roles, clock=cp.clock.iso)
         self.controller = StagingController(target, producer=producer, policy_bundle=ports["publisher"].bundle_in_force(), records=records,
                                             clock=cp.clock.iso, rule=rule)
+        by_service = cp.verification_service is not None        # it sees staging itself where the owner gave it the way (CR-0137, proposed)
+        controller = self.controller.run if not by_service else ServiceStaging(
+            lambda **what: cp.phase2.gates.gate_signer(project_id)(**what), envelope=lambda ref: json.loads(envelope(ref))).run
         self.judge = ReleaseJudge(producer=producer, owner=owner, records=records, policy=trust, dependency_policy=licences[0], profile=licences[1],
-                                  environment=ports["environment"].current_digest, policy_bundle=ports["publisher"].bundle_in_force(), clock=clock)
+                                  environment=ports["environment"].current_digest, policy_bundle=ports["publisher"].bundle_in_force(), clock=clock) if cp.verification_service is None else ServiceJudge(
+            lambda **what: cp.phase2.gates.gate_signer(project_id)(**what), profile=licences[1], clock=clock)
         judged = ReleaseGateEvidence(cp.engine, judge=self.judge, envelope=lambda ref: json.loads(envelope(ref)), file=build.file, evidence=self._evidence,
                                      admitted=self._admitted, current=gates.current)
-        self.adapters = release_adapters(cp.engine, target, self.verifier, self.watch)
+        self.adapters = release_adapters(cp.engine, target, self.verifier, self.watch, before_staging=(lambda file: lay_down(target, file)) if by_service else None)
         self.pipeline = ReleasePipeline(
             cp.engine, build=build, runtime_manifest=lambda c: runtime(c.project_id), verifier=self.verifier, watch=self.watch,
-            staging=StagingChecks(cp.engine, controller=self.controller.run, file=build.file, evidence=self._evidence, serving=serving_release,
+            staging=StagingChecks(cp.engine, controller=controller, file=build.file, evidence=self._evidence, serving=serving_release,
                                                  stated=self.datasets.stated),
             validate_staging=lambda rid: gates.validate(rid, "STAGING"), evidence=self._evidence, current=gates.current,
             evaluate_gates=self._evaluate, gate_evidence=judged, clock=clock)
@@ -119,7 +125,8 @@ class ReleasePath:
 
     def _more(self, view: Any, _man: Mapping[str, Any]) -> tuple[Mapping[str, str], Mapping[str, str]]:
         suites = level5_suites()
-        return {**suites, **gate_suites()}, dict.fromkeys(suites, staging_environment(self.target))
+        # what the service signs of staging is bound to its own verification environment, as all that it signs
+        return {**suites, **gate_suites()}, {} if self.producer is None else dict.fromkeys(suites, staging_environment(self.target))
 
     def _admitted(self, man: Mapping[str, Any]) -> list[tuple[str, str, str]]:
         """The packages of the released commit whose admission holds now, asked of the project's dependency controller; the others are left out."""
@@ -142,7 +149,12 @@ class ReleasePath:
         bad = self.gates.evaluate(release_id)
         self.why = "; ".join(bad) or None
 
+    def _seen_on_staging(self) -> bool:
+        return self.producer is not None or self.cp.verification_service.staging_way()
+
     def _staging_allowed(self, view: Any, release_id: str) -> bool:
+        if not self._seen_on_staging():                         # nobody could sign what it does there (asmh.release signer)
+            return False
         return self.cp.release_machine.policy_allows_staging(view, view.projection("release", release_id))[0]
 
     def _product_inputs(self, view: Any, release_id: str) -> tuple[str, Any, Mapping[str, Any]]:
@@ -191,7 +203,13 @@ class ReleasePath:
                         out.append({"action": "DRILLS", "release": rid, "outcomes": drilled})
                 except Unsigned as e:
                     out.append({"action": "DRILLS", "release": rid, "reason": e.detail})
+            self._tell_gates(rid, state)
             out.append({"action": "RELEASE", "release": rid, "state": state, "waiting": self.pipeline.waiting(rid)})
+        if self.cp.verification_service is not None and self._nobody_on_staging():
+            take_away(self.target)                              # the copy of production's data that lay beside staging for the checks
+        for key in self.cp.waits.escalated(self.project_id, GATE_WAIT):
+            if not self._failed.get(key.removeprefix(GATE_WAIT)):               # it passed, or the release ended
+                self.cp.waits.settle(self.project_id, key)
         return out + [{"action": "PROJECT", "transition": t} for t in self._project()]
 
     def _manifest_of(self, release_id: str) -> Mapping[str, Any]:
@@ -212,7 +230,9 @@ class ReleasePath:
                 tries.setdefault(r["obligation_id"], []).append((r["created_at"], r["id"], r["result"]["outcome"]))
         if tries and all(max(t)[2] != "ERROR" or len(t) >= DRILL_TRIES for t in tries.values()):
             return {}
-        produce = signer(self.producer).produce                 # before a copy is made
+        if self.producer is None:                               # before a copy is made
+            raise Unsigned("OPEN: the verification service makes no drills yet (FR-OP-06), and the control plane may not sign them in its place")
+        produce = self.producer.produce
         done = ops.run_drills(self.project_id, release_id, self.copy(), sign=lambda r: self.store.append_evidence(produce(r)),
                               bundle=lambda: self.judge.policy_bundle, version="1")
         return {k: v[0] for k, v in done.items()}
@@ -229,7 +249,6 @@ class ReleasePath:
         if state not in ("RELEASE", "OPERATIONS"):
             return None
         try:
-            signer(self.producer)
             c = self.cp.release_machine.tree.compose(self.project_id)
             # None: it serves already, or it was tried and refused
             rid = None if c.source_commit in tried else self.pipeline.create(c, name=f"release {c.sequence}")
@@ -274,6 +293,28 @@ class ReleasePath:
                 pass                                            # it changed meanwhile: the next turn looks again
         return fired
 
+    def _nobody_on_staging(self) -> bool:
+        with self.cp.store.read() as u:
+            return all(r.state not in ON_STAGING for r in releases(ReadView(u), self.project_id))
+
+    def _tell_gates(self, release_id: str, state: str) -> None:
+        """A gate before staging that stays failed is told to the owner by its name with its reasons, once for the same gates. It holds nothing: what is
+        repaired meanwhile goes on by itself. A gate that is only not decided yet is told by whoever is asked for it."""
+        said: dict[str, Any] = {}
+        if state == "PRE_STAGING_CHECKS":
+            with self.cp.store.read() as u:
+                said = {g: e for g, e in sorted(self._gates(ReadView(u), release_id).items()) if e.stage == "PRE_STAGING" and e.state == "FAIL"}
+        if not said:
+            self._failed.pop(release_id, None)
+            return
+        was, n = self._failed.get(release_id, ((), 0))
+        n = n + 1 if was == tuple(said) else 1
+        self._failed[release_id] = (tuple(said), n)
+        if n == REFUSED_TURNS:
+            self.cp.waits.settle(self.project_id, GATE_WAIT + release_id)       # told about other gates before
+            why = "; ".join(f"{g}: {', '.join(e.reasons) or 'failed'}" for g, e in said.items())
+            self.cp.waits.escalate(self.project_id, GATE_WAIT + release_id, f"release {release_id} does not pass before staging: {why}"[:900], hold=False)
+
     def _ask_staging(self, release_id: str) -> None:
         """One STAGING_DEPLOY question to the owner about exactly these files and this evidence, once the gates before staging pass and K6 does
         not already allow the deploy."""
@@ -281,7 +322,13 @@ class ReleasePath:
         with self.cp.store.read() as u:
             view = ReadView(u)
             rel = view.projection("release", release_id)
-            if machine.gate_problems(rel, "PRE_STAGING") or machine.policy_allows_staging(view, rel)[0]:
+            if machine.gate_problems(rel, "PRE_STAGING"):
+                return
+            if not self._seen_on_staging():                     # the owner is not asked for a deploy after which nothing could go on
+                self.cp.waits.escalate(self.project_id, NO_STAGING_WAIT, f"release {release_id} passed its gates before staging and cannot go there: {UNSIGNED}", hold=False)
+                return
+            self.cp.waits.settle(self.project_id, NO_STAGING_WAIT)
+            if machine.policy_allows_staging(view, rel)[0]:
                 return
             binds = machine.binds(view, release_id)
             digest = record_digest(binds)

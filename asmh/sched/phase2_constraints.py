@@ -169,13 +169,18 @@ class ConstraintControl:
     def _set_digest(cons: list[dict]) -> str:
         return record_digest([thaw(c) for c in cons])
 
-    def _evaluation_id(self, project_id: str, task_id: str, tree: str, cons: list[dict]) -> str:
-        return derived("art", EVALUATION_RECORD, project_id, task_id, tree, self._set_digest(cons))
+    def _evaluation_id(self, project_id: str, task_id: str, tree: str, cons: list[dict], shipped: str | None = None) -> str:
+        """One about a tree that ships later changes too has another id, so that a merge never finds it."""
+        return derived("art", EVALUATION_RECORD, project_id, task_id, tree, self._set_digest(cons), *(() if shipped is None else ("shipped", shipped)))
 
     def for_merge(self, task_id: str, tree: str) -> str | None:
+        return self.decided(task_id, tree)
+
+    def decided(self, task_id: str, tree: str, shipped: str | None = None) -> str | None:
         """The merge decision's answer: `graph_of`, and a decided evaluation counts only once its signed evidence is held (FR-VR-11). A stop
-        or a signer that was away between the two leaves UNSIGNED, a wait: the next `check` signs what is stored."""
-        got = self.graph_of(task_id, tree)
+        or a signer that was away between the two leaves UNSIGNED, a wait: the next `check` signs what is stored. With `shipped` the release's
+        question: the tree is that of this later commit, which holds the task's merge (R31 P13-c)."""
+        got = self.graph_of(task_id, tree, shipped)
         if got not in (None, "FAIL"):
             return got
         with self.cp.store.read() as u:
@@ -184,9 +189,9 @@ class ConstraintControl:
         if not cons:
             return got
         with self.cp.store.read() as u:
-            data = thaw(u.projections.get(f"record:{EVALUATION_RECORD}", self._evaluation_id(pid, task_id, tree, cons)).data)
+            data = thaw(u.projections.get(f"record:{EVALUATION_RECORD}", self._evaluation_id(pid, task_id, tree, cons, shipped)).data)
         if self.held is None or not self.held(pid, **self._statement(data, cons)):
-            why = self.refused.get(self._evaluation_id(pid, task_id, tree, cons))
+            why = self.refused.get(self._evaluation_id(pid, task_id, tree, cons, shipped))
             return f"UNSIGNED: the evaluation of tree {tree} has no signed CONSTRAINTS evidence" + (
                 " yet" if why is None else f": the verification controller's service does not sign it: {why}")
         return got
@@ -194,9 +199,9 @@ class ConstraintControl:
     @staticmethod
     def _statement(data: Mapping[str, Any], cons: list[dict]) -> dict[str, Any]:
         rec = data["evaluation"]
-        return constraint_statement(rec, cons, commit=rec["candidate"]["source_commit"], tree=data["tree"])
+        return constraint_statement(rec, cons, commit=rec["candidate"]["source_commit"], tree=data["tree"], shipped=data.get("shipped"))
 
-    def graph_of(self, task_id: str, tree: str) -> str | None:
+    def graph_of(self, task_id: str, tree: str, shipped: str | None = None) -> str | None:
         with self.cp.store.read() as u:
             t = u.projections.get("task", task_id)
         if t is None:
@@ -206,12 +211,12 @@ class ConstraintControl:
         if not cons:
             return None
         with self.cp.store.read() as u:
-            p = u.projections.get(f"record:{EVALUATION_RECORD}", self._evaluation_id(pid, task_id, tree, cons))
+            p = u.projections.get(f"record:{EVALUATION_RECORD}", self._evaluation_id(pid, task_id, tree, cons, shipped))
         d = thaw(p.data) if p is not None else None
         if d is None:
             return f"UNCHECKED: {len(cons)} accepted constraints have no evaluation of tree {tree}"
         ev = d.get("evaluation") or {}
-        if (d.get("project_id"), d.get("task"), d.get("tree")) != (pid, task_id, tree) \
+        if (d.get("project_id"), d.get("task"), d.get("tree"), d.get("shipped")) != (pid, task_id, tree, shipped) \
                 or d.get("digest") != record_digest(ev) or d.get("set_digest") != self._set_digest(cons):
             return f"UNKNOWN: the stored evaluation of tree {tree} does not match what it names"
         return constraint_verdict(ev, cons)
@@ -261,17 +266,19 @@ class ConstraintControl:
                                 commands=commands, network=network, runs=facts["runs"], on=on)
 
     def check(self, project_id: str, mr: Any, host: Any, files: Mapping[str, str], publish: Any = None,
-              tree: str | None = None) -> dict | None:
-        """Evaluate the merge request's tested tree, or `tree`, a later one that holds its change (`files`: that tree's;
-        R31 P13-c). A decided evaluation (every mandatory check PASS or one FAIL) is final
+              tree: str | None = None, shipped: str | None = None) -> dict | None:
+        """Evaluate the merge request's tested tree, or `tree`, the one of the later commit `shipped` that holds its change (`files`: that tree's;
+        R31 P13-c); such an evaluation is the release's and never answers a merge. A decided evaluation (every mandatory check PASS or one FAIL) is final
         for its constraint set and tree; an undecided one is evaluated again each round. What follows a stored evaluation (the rule
         checks of the register, the signed evidence) is finished from what is stored at every call: a stop in between loses none of it."""
         cons = self.applicable(project_id, mr.task)
         tree = tree or mr.integration.record["tree"]
         if not cons:
             return None
-        rid = self._evaluation_id(project_id, mr.task, tree, cons)
-        if self.graph_of(mr.task, tree) in (None, "FAIL"):
+        if (shipped is None) != (tree == mr.integration.record["tree"]):
+            raise ValidationError("another tree than that of the merge itself is evaluated as the tree of the later commit that ships it, and only that one")
+        rid = self._evaluation_id(project_id, mr.task, tree, cons, shipped)
+        if self.graph_of(mr.task, tree, shipped) in (None, "FAIL"):
             with self.cp.store.read() as u:
                 stored = thaw(u.projections.get(f"record:{EVALUATION_RECORD}", rid).data)
             self._complete(stored, cons, publish, mr, host)
@@ -293,7 +300,8 @@ class ConstraintControl:
             self._complete(thaw(prior.data), cons, publish, mr, host)
             return {"action": "CONSTRAINTS", "merge_request": mr.id, "result": rec["strict_all_mandatory"], "unchanged": True}
         data = {"project_id": project_id, "task": mr.task, "tree": tree, "merge_request": mr.id,
-                "set_digest": self._set_digest(cons), "evaluation": rec, "digest": record_digest(rec), "facts": facts}
+                "set_digest": self._set_digest(cons), "evaluation": rec, "digest": record_digest(rec), "facts": facts,
+                **({} if shipped is None else {"shipped": shipped})}
         self.cp.engine.put_record(EVALUATION_RECORD, rid, data, project_id=project_id, actor=VERIFIER,
                                   idempotency_key=f"constraints:{rid}:{rec['version']}",
                                   expected_version=prior.version if prior else 0)
@@ -319,7 +327,8 @@ class ConstraintControl:
     def _ask_service(self, data: Mapping[str, Any], cons: list[dict], said: Mapping[str, Any], mr: Any, host: Any, sign: Any) -> None:
         """The service evaluates again, from the owner's and the QA person's own signatures and its own copy of the commits, and signs what it finds."""
         project_id, tree, facts = data["project_id"], data["tree"], data.get("facts") or self._facts(data["project_id"], mr)
-        rid = self._evaluation_id(project_id, mr.task, tree, cons)
+        shipped = data.get("shipped")
+        rid = self._evaluation_id(project_id, mr.task, tree, cons, shipped)
         try:
             with self.cp.store.read() as u:
                 kept = signed_approvals(ReadView(u), project_id)
@@ -336,7 +345,7 @@ class ConstraintControl:
             commands, network = self._calls(project_id, facts)
             sign(repo=host.repo, commit=said["commit"], target=facts["target"], tree=tree, task=mr.task, accepted=accepted, checks=checks,
                  evaluated=[f"{c['id']}@{c['version']}" for c in cons], calls={"runs": facts["runs"], "commands": commands, "network": network},
-                 said={k: said[k] for k in ("outcome", "suite", "details")})
+                 said={k: said[k] for k in ("outcome", "suite", "details")}, **({} if shipped is None else {"shipped": shipped}))
             self.refused.pop(rid, None)
         except (PolicyDenied, ValidationError) as e:
             self.refused[rid] = e.detail[:1500]

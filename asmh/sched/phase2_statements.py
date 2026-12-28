@@ -9,7 +9,9 @@ the same call, and so the same checks, as a caller in code. ``change_of``:
 * ``architecture_basis``: {weights?, constraints?} of the owner for the comparison of designs (S2.7.9, SR-25;
   ControlPlane.set_architecture_basis);
 * ``architecture_rule_spec``: {ref, kind, spec} of an accepted decision's check (S2.6.4; GateControl.register_rule_spec);
-* ``regression_scenario/<scenario id>``: {decision ACCEPT | REJECT | SPEC_GAP, reason, criterion?, obligation_id?}.
+* ``regression_scenario/<scenario id>``: {decision ACCEPT | REJECT | SPEC_GAP, reason, criterion?, obligation_id?};
+* ``maintenance_item/<item id>`` (phase 6, FR-OP-07): {obligation_id, reason} of a person in the role qa: which test shows that a reported
+  vulnerability is gone (asmh.ops Operations.state_test). Nobody else's statement is put to a review: it is refused.
 
 What it trusts: the record the API wrote as the authenticated caller. The writer of the record's own event must be the
 person it names, a human, and nobody may have written the record since. That person decides when the plane's directory gives them
@@ -25,6 +27,7 @@ from typing import Any, Mapping
 from asmh.core.api import AsmhError, ReadView, ValidationError, record_digest, thaw
 from asmh.arch.api import design_record_digest
 from asmh.evals.api import designs_shown
+from asmh.ops.api import REPORTED_TEST_WAIT
 from asmh.sched.phase2_constraints import derived
 from asmh.sched.phase2_product import DESIGN_REVIEW, ProductDefects
 from asmh.sched.phase2_reviews import SERVICE, review
@@ -34,6 +37,7 @@ from asmh.verify.api import DECIDABLE_FINDINGS, REVIEW_ROLES
 
 SUBJECT, REQUEST = "human_statement", "project_request"
 SCENARIO = "regression_scenario/"
+REPORTED = "maintenance_item/"
 WAIT_SCENARIOS = "regression-scenario-review"
 BASIS, RULE = "architecture_basis", "architecture_rule_spec"
 OWNER = frozenset({"owner"})
@@ -41,12 +45,12 @@ OWNER = frozenset({"owner"})
 DECIDERS = {ENVIRONMENTS: (WRITERS, "owner"), BASIS: (OWNER, "owner"), RULE: (OWNER | {"reviewer"}, "reviewer")}
 FIELDS = {"decision", "reason", "criterion", "obligation_id", "basis"}
 WAIT_ENVIRONMENTS = "environment-registry"
-STATED = frozenset({WAIT_SCENARIOS, WAIT_ENVIRONMENTS})          # waits that a GRANT or a DENY does not answer: they need a statement
+STATED = frozenset({WAIT_SCENARIOS, WAIT_ENVIRONMENTS, REPORTED_TEST_WAIT})          # waits that a GRANT or a DENY does not answer: they need a statement
 MERGE_STAGE = "REGRESSION_AFTER_INTEGRATION"
 
 
 def is_statement(change_of: Any) -> bool:
-    return isinstance(change_of, str) and (change_of in DECIDERS or change_of.startswith(SCENARIO))
+    return isinstance(change_of, str) and (change_of in DECIDERS or change_of.startswith((SCENARIO, REPORTED)))
 
 
 def _once(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -108,6 +112,10 @@ class Statements:
             roles, ask = DECIDERS.get(about, (REVIEW_ROLES, "reviewer"))
             try:
                 said = json.loads(d.get("text") or "", object_pairs_hook=_once)         # who decides reads the text, so it has one reading
+                if about.startswith(REPORTED):
+                    self._reported(pid, about[len(REPORTED):], said, who)
+                    out.append(self._settle(pid, rid, "APPLIED", f"recorded as the statement of {who['id']}", who, seq))
+                    continue
                 state, by = self._decider(pid, rid, read, who, roles, ask)
                 if state == "REQUESTED":
                     out.append({"action": "STATEMENT_REVIEW", "request": rid, "state": state})
@@ -167,6 +175,11 @@ class Statements:
         defects.review(sid, by, decision=str(said.get("decision")), reason=said["reason"], criterion=said.get("criterion"),
                        obligation_id=said.get("obligation_id"), basis=said.get("basis"), signed=signed, proof=proof)
 
+    def _reported(self, pid: str, item: str, said: Any, by: Mapping[str, str]) -> None:
+        if self.cp.operations is None:
+            raise ValidationError("no operations component is composed on this plane: it knows no maintenance item")
+        self.cp.operations.state_test(pid, item, said, by)
+
     def _settle(self, pid: str, rid: str, status: str, why: str, by: Mapping[str, str] | None = None,
                 seq: int | None = None) -> dict:
         with self.cp.store.read() as u:
@@ -198,6 +211,10 @@ class Statements:
         if w.get("status") == "ESCALATED":
             out.append({"id": w["escalation"]["approval"], "kind": "ENVIRONMENT_REGISTRY", "role": "owner",
                         "content": {"why": w["escalation"].get("reason"), "needed": (w["escalation"].get("details") or {}).get("needed")}})
+        if self.cp.operations is not None and self.cp.engine.enabled_phase >= 6:
+            out += [{"id": r["item"], "kind": "REPORTED_VULNERABILITY_TEST", "role": "qa", "content": {**r, "bindings": [
+                {"obligation_id": o["id"]} for o in (self.cp._compilation(pid) or {}).get("test_obligations") or []]}}
+                for r in self.cp.operations.unstated_tests(pid)]
         out += [{"id": f"{d['escalation']}-reopen", "kind": "DENIED_ESCALATION", "role": "owner", "content": d} for d in self.cp.waits.denied(pid)]
         return out
 
@@ -221,6 +238,8 @@ class Statements:
         elif question["kind"] == "ENVIRONMENT_REGISTRY":
             self.cp.phase2.trajectory.register_environments(pid, said.get("environments"), actor=by)
             self.cp.waits.settle(pid, WAIT_ENVIRONMENTS)
+        elif question["kind"] == "REPORTED_VULNERABILITY_TEST":
+            self._reported(pid, question["id"], {k: said.get(k) for k in ("obligation_id", "reason")}, by)
         elif question["kind"] == "DENIED_ESCALATION":
             self.cp.reopen_wait(pid, question["content"]["key"], actor=by)
         else:

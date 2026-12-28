@@ -99,6 +99,7 @@ CLOCKS: dict[str, dict[str, int]] = {
         "asmh/evals/run_archive.py:owner_authority": 1, "asmh/evals/trial_resume.py:reconciliation_body": 1, "tools/reviewer_cli.py:owner_operation": 1,
     },
     STAMP: {
+        "asmh/release/staging_access.py:lay_down": 1,               # when the copy of production's data was taken, for the signed text
         "asmh/evals/approval_review.py:_now": 1,
         "asmh/core/data_admission.py:_ts": 1, "asmh/core/interfaces/ids.py:new_id": 1, "asmh/evals/arm_runner.py:_now": 1, "asmh/evals/decision_acks.py:_ts": 1,
         "asmh/evals/qa_review.py:_now": 1, "asmh/evals/review_files.py:_stamp": 1, "asmh/evals/reviewers.py:_now": 1, "asmh/evals/run_archive.py:_rekey_inventory": 1,

@@ -1,0 +1,15 @@
+{
+ "_doc": "What the paid run of the path of phases 3 to 6 is started with (tests/dev/kvm_real_path_trial.py). null means: not decided yet, and the run is refused with the names of what is missing. The owner signs a run for one commit, so this file is part of what is signed. `python -m tests.dev.kvm_real_path_trial` prints what this commit would need.",
+ "stage": "merged",
+ "phase": {"deployed": 5, "enabled": 5},
+ "phase_profile": null,
+ "models": ["claude-sonnet-5-5"],
+ "alternatives": [],
+ "profiles": null,
+ "prices": null,
+ "qualification": null,
+ "task_budget": null,
+ "persons": null,
+ "agents_told": null,
+ "code_host": null
+}
