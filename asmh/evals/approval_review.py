@@ -36,6 +36,7 @@ from typing import Any, Callable, Iterable, Mapping
 
 from asmh.arch.api import DESIGN_RECORD, design_record_digest
 from asmh.core.api import AsmhError, PolicyDenied, PreconditionFailed, ValidationError, documents, key_counts, record_digest, screen, thaw
+from asmh.evals.feedback import FEEDBACK
 from asmh.evals.open_requests import needless, put_otherwise
 from asmh.evals.review_files import move_aside, placed, refuse_aside, settling, write_json_atomic
 from asmh.evals.reviewers import INDEPENDENT_VERIFIER, OWNER_APPROVER, SECURITY_APPROVER, LoadedCredential, ReviewerTrust
@@ -287,7 +288,7 @@ def content_of(store: Any, protected_store_of: Callable[[str], Any] | None, appr
     related: dict = {}
     with store.read() as u:
         for p in u.projections.list():
-            if p.entity_type == "approval":
+            if p.entity_type in ("approval", f"record:{FEEDBACK}"):        # C17.9: feedback decides nothing, so no reviewer is shown it either
                 continue
             data = thaw(p.data)
             named = p.entity_id == subj.get("id") or (           # a dependency view: the approval names its digest
