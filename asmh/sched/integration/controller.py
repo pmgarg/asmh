@@ -75,7 +75,8 @@ class MergeChecks:
     # yet; [] = nothing speaks against it. None = the project has no repository host
     host: Callable[[str, str, str], list] | None = None
     # S4.5.4 (FR-AD-05): (task, candidate, merge tree) -> coded Reasons (LICENSED_CODE_COPIED, LICENCE_CHECK_ERROR) why what the change adds or
-    # changes against its target may copy code of a licence the approved policy does not permit; [] = nothing. None = before phase 4
+    # changes against its target may copy code of a licence the approved policy does not permit; [] = nothing. None = before phase 4;
+    # from phase 4 on it refuses every merge
     licences: Callable[[str, str, str], list] | None = None
 
     def missing(self) -> list[str]:
@@ -453,6 +454,8 @@ class IntegrationController:
             E += c.host(mr.task, mr.requested_commit, head)
         if tree and c.licences is not None:
             E += c.licences(mr.task, mr.requested_commit, tree)
+        elif tree and self.engine is not None and self.engine.enabled_phase >= 4:
+            E.append(Reason("LICENCE_CHECK_ERROR", "FR-AD-05: no licence check of the change is composed (fail closed)"))
         pv_ok, pv_why, pv_ref = c.product_validation(mr.task, tree) if tree else (False, "no tested tree", None)
         if tree and not pv_ok:
             E.append(Reason(getattr(pv_why, "code", None) or "PV_NOT_PASS", f"FR-VR-37/K04: {pv_why}"))

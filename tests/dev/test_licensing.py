@@ -122,6 +122,27 @@ def test_own_code_and_permitted_code_may_be_merged():
     assert L.verbatim_refusal({"t.py": table}, L.CodeIndex({"zeros": ("GPL-3.0-only", {"z.py": table})}), **SAAS) is None
 
 
+def test_code_that_a_permitted_package_also_holds_counts_for_both():
+    """AT-FR-AD-05, NEGATIVE: nobody can say which of the two was copied; the permitted one hides the other in neither order, nor in one index."""
+    mit, gpl = L.CodeIndex({"a 1": ("MIT", {"a.py": SHELL})}), L.CodeIndex({"b 1": ("GPL-3.0-only", {"b.py": SHELL})})
+    both = L.CodeIndex({"a 1": ("MIT", {"a.py": SHELL}), "b 1": ("GPL-3.0-only", {"b.py": SHELL})})
+    for index_ in (L.CodeIndex.joined([mit, gpl]), L.CodeIndex.joined([gpl, mit]), both):
+        assert "b 1: b.py (GPL-3.0-only" in L.verbatim_refusal(copied(), index_, **SAAS)
+    assert L.verbatim_refusal(copied(), L.CodeIndex.joined([mit, mit]), **SAAS) is None
+
+
+def test_one_more_copy_in_a_file_that_holds_one_already_is_found():
+    """AT-FR-AD-05, NEGATIVE: of the same file of the same work, and one more licence header; what was there blocks nobody, also laid out anew."""
+    lines = SHELL.decode().splitlines()
+    start = next(i for i, x in enumerate(lines) if "def read_token" in x)
+    part = lambda n, to: "\n".join(lines[start + n:start + to]) + "\n"  # noqa: E731
+    was = {"w.py": part(0, 45).encode()}
+    say = lambda text: L.verbatim_refusal({"w.py": text.encode()}, index("GPL-3.0-only"), before=was, **SAAS)  # noqa: E731
+    assert say(part(0, 45) + "more = 1\n") is None and say("x = 1\n" + part(0, 45).replace("    ", "\t")) is None
+    assert "w.py:" in say(part(0, 45) + "more = 1\n" + part(60, 110)) and "w.py:" in say(part(0, 110))
+    assert "licence header" in say("# SPDX-License-Identifier: GPL-2.0-only\n" + part(0, 45))
+
+
 def test_nobody_can_say_without_an_index():
     """AT-FR-AD-05: fail closed."""
     assert "no index" in L.verbatim_refusal({"a.py": b"x = 1\n"}, None, **SAAS)

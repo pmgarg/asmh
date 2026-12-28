@@ -176,54 +176,61 @@ class CodeIndex:
     """Licensed code by the hashes of its windows. `works`: {name: (licence expression, {path: content})}."""
 
     def __init__(self, works: Mapping[str, tuple[str, Mapping[str, bytes]]]):
-        self.licence, self.where = {n: lic for n, (lic, _files) in works.items()}, dict[int, tuple[str, str]]()
+        self.licence, self.where = {n: lic for n, (lic, _files) in works.items()}, dict[int, dict[str, str]]()      # {hash: {work: its first file}}
         for name, (_lic, files) in sorted(works.items()):
             for path, data in sorted(files.items()):
                 hashes = [h for _line, h in _windows(data.decode("utf-8", "replace"))]
                 for i in range(max(1, len(hashes) - KEPT + 1) if hashes else 0):
-                    self.where.setdefault(min(hashes[i:i + KEPT]), (name, path))
+                    self.where.setdefault(min(hashes[i:i + KEPT]), {}).setdefault(name, path)
 
     @classmethod
     def joined(cls, parts: Iterable["CodeIndex"]) -> "CodeIndex":
-        """One index of several; code that two works hold counts for the first."""
+        """One index of several; code that two works hold counts for both, so a permitted one hides no other."""
         out = cls({})
         for p in parts:
             out.licence |= p.licence
-            out.where = p.where | out.where
+            for h, works in p.where.items():
+                out.where[h] = works | out.where.get(h, {})
         return out
 
 
-def verbatim_matches(files: Mapping[str, bytes], index: CodeIndex, *, policy: Mapping[str, Any] | None, profile: str) -> list[Match]:
-    """The first match of each file with each work, and the licence headers the files themselves carry. No policy: nobody judges (UNKNOWN)."""
+def verbatim_matches(files: Mapping[str, bytes], index: CodeIndex, *, policy: Mapping[str, Any] | None, profile: str,
+                     before: Mapping[str, bytes] | None = None) -> list[Match]:
+    """The first match of each file with each work, and the licence headers the files themselves carry. No policy: nobody judges (UNKNOWN).
+    `before`: what a file held until now; the passages and headers in it are not looked at again, everything else is."""
     def judged(licence: str) -> str:
         return "UNKNOWN" if policy is None else licence_outcome(licence, policy["licences"]["profiles"][profile], policy)
 
     out: list[Match] = []
     for path, data in sorted(files.items()):
-        text, seen = data.decode("utf-8", "replace"), set[str]()
-        for m in _HEADER.finditer(text):
-            licence = (m[1] or _NAMED[" ".join(re.findall(r"\w+", m[2])).lower()]).strip().removesuffix("-->").strip()
-            if licence not in seen:
-                seen.add(licence)
-                out.append(Match(path, text.count("\n", 0, m.start()) + 1, "the licence header of the file", licence, judged(licence)))
+        text, was = data.decode("utf-8", "replace"), (before or {}).get(path, b"").decode("utf-8", "replace")
+        stated, seen, held = {n for _at, n in _headers(was)}, set[str](), {h for _line, h in _windows(was)}
+        for at, licence in _headers(text):
+            if licence not in stated:
+                stated.add(licence)
+                out.append(Match(path, text.count("\n", 0, at) + 1, "the licence header of the file", licence, judged(licence)))
         for line, h in _windows(text):
-            work = index.where.get(h)
-            if work is not None and work[0] not in seen:
-                seen.add(work[0])
-                licence = index.licence[work[0]]
-                out.append(Match(path, line, f"{work[0]}: {work[1]}", licence, judged(licence)))
+            for work, source in (index.where.get(h) or {}).items() if h not in held else ():
+                if work not in seen:
+                    seen.add(work)
+                    out.append(Match(path, line, f"{work}: {source}", index.licence[work], judged(index.licence[work])))
     return out
+
+
+def _headers(text: str) -> Iterator[tuple[int, str]]:
+    """(where, licence) of every licence header."""
+    for m in _HEADER.finditer(text):
+        yield m.start(), (m[1] or _NAMED[" ".join(re.findall(r"\w+", m[2])).lower()]).strip().removesuffix("-->").strip()
 
 
 def verbatim_refusal(files: Mapping[str, bytes], index: CodeIndex | None, *, policy: Mapping[str, Any] | None, profile: str,
                      before: Mapping[str, bytes] | None = None) -> str | None:
     """For the merge decision: the verbatim matches with code whose licence the policy does not permit, or None. `files`: what the change
-    adds or changes; `before`: what those files held until now, whose matches are not the change's. Without an index nobody knows, so the
+    adds or changes; `before`: what those files held until now, whose copies are not the change's. Without an index nobody knows, so the
     merge is refused."""
     if index is None:
         return "no index of licensed code is composed, so nobody can say whether this code is a copy"
-    held = {(m.path, m.source, m.licence) for m in verbatim_matches(before or {}, index, policy=policy, profile=profile)}
-    bad = [m for m in verbatim_matches(files, index, policy=policy, profile=profile) if m.outcome != "PERMITTED" and (m.path, m.source, m.licence) not in held]
+    bad = [m for m in verbatim_matches(files, index, policy=policy, profile=profile, before=before) if m.outcome != "PERMITTED"]
     return "verbatim matches with code under a licence the policy does not permit: " + "; ".join(
         f"{m.path}:{m.line} is {m.source} ({m.licence}: {m.outcome})" for m in bad[:10]) if bad else None
 
