@@ -50,9 +50,13 @@ from types import SimpleNamespace
 from typing import Any, Callable, Mapping
 
 from asmh.arch.api import current_design_record
-from asmh.core.api import AsmhError, Outage, PolicyDenied, ReadView, Unavailable, new_id, thaw
+from asmh.core.api import AsmhError, Outage, PolicyDenied, ReadView, Unavailable, ValidationError, new_id, thaw
 from asmh.sched.integration.controller import (DEPENDENCY_MANIFESTS, DEPS_FILE, INTEGRATION_CONTROLLER,
-                                               IntegrationController, MergeNotReady, MergeSuperseded, MergeChecks, is_dependency_manifest)
+                                               HOST_HUMAN_WAITS, WAIT, IntegrationController, MergeNotReady, MergeSuperseded, MergeChecks,
+                                               is_dependency_manifest, refusal_kind)
+from asmh.sched.nversion import Selector
+from asmh.sched.parallel.integration import with_beside
+from asmh.sched.phase2_gates import tree_sizes
 from asmh.sched.waits import integration_incident_wait_key
 from asmh.verify.api import CONTROLLER as VERIFY_CONTROLLER
 from asmh.verify.api import MONITOR_AUDIT as MONITOR
@@ -104,7 +108,8 @@ def merge_checks(engine: Any, *, evidence_store_of: Callable[[str], Any], eviden
                  dependency_subject: Mapping | None = None,
                  platform_trajectory_of: Callable[[str], list] | None = None,
                  quality_targets_of: Callable[..., list] | None = None,
-                 outside_code_of: Callable[[Any, str, str], list] | None = None) -> MergeChecks:
+                 outside_code_of: Callable[[Any, str, str], list] | None = None,
+                 repository_host_of: Callable[[str], Any] | None = None) -> MergeChecks:
     """The integration controller's MergeChecks from committed state (see the module docstring). ``protected_store_of``
     is accepted for the composition root's symmetry; the suite in force reaches the checks through
     ``current_versions_of`` (D's verification_versions reads the same store)."""
@@ -273,7 +278,12 @@ def merge_checks(engine: Any, *, evidence_store_of: Callable[[str], Any], eviden
                     for p in v.projections("requirement") if p.data.get("project_id") == pid and p.state == "APPROVED"
                     and measured_by(v, pid, thaw(p.data))]
 
-    return MergeChecks(task=task, quality_targets=quality_targets, obligations=obligations, evidence=evidence, trajectory_open=trajectory_open,
+    def repository_host(task_id: str, commit: str, target_revision: str) -> list:
+        """S3.1.1: the pull request's own conditions; a project without a repository host has none."""
+        adapter = repository_host_of((data(task_id) or {}).get("project_id"))
+        return [] if adapter is None else list(adapter.review(task_id, commit, target_revision))
+
+    return MergeChecks(task=task, host=repository_host if repository_host_of is not None else None, quality_targets=quality_targets, obligations=obligations, evidence=evidence, trajectory_open=trajectory_open,
                        undeclared_dependencies=undeclared, constraint_graph=constraint_graph,
                        product_validation=product_validation, policy_allows=policy_allows, policy_version=policy_version,
                        isolation=isolation,
@@ -290,7 +300,9 @@ class IntegrationWorker:
                  job_of: Callable[[str], Mapping | None], clock: Callable[[], str],
                  product: ProductValidation | None = None, candidate_source_of: Callable[[str], Any] | None = None,
                  waits: Any = None, publisher: Any = None,
-                 mutation_scope_of: Callable[[str, str, Any], Mapping | None] | None = None):
+                 mutation_scope_of: Callable[[str, str, Any], Mapping | None] | None = None,
+                 repository_host_of: Callable[[str], Any] | None = None):
+        self.repository_host_of = repository_host_of      # S3.1.1: project -> RepositoryHostAdapter or None (the one merge_checks gets)
         self.mutation_scope_of = mutation_scope_of        # owner decision 8 of 2026-12-24 (RepositoryUnderstanding.mutation_scope)
         self.controller_of, self.verifier, self.job_of, self.clock = controller_of, verifier, job_of, clock
         self.product, self.candidate_source_of = product, candidate_source_of
@@ -330,7 +342,7 @@ class IntegrationWorker:
             # project's one integration worker runs its merge-tree verifications inside work(), so none is live here)
             from asmh.verify.api import recover_attempts
             recover_attempts(ctl.engine, project_id, kind="merge_request", clock=self.clock)
-        out: list[dict] = []
+        out: list[dict] = self._host_refreshed(project_id)
         outage: BaseException | None = None
         # FR-02-1: a merge whose baseline is not written comes first, and while it is not, nothing else is merged: the next merge's
         # baseline would be older than this one, and work would start from a tree without it
@@ -392,6 +404,49 @@ class IntegrationWorker:
         if outage is not None:
             raise outage
         return out
+
+    def _host_refreshed(self, project_id: str) -> list[dict]:
+        """S3.1.1: commits that others put on the host's release branch are brought in once per round, before anything is integrated on it.
+        A rewritten history is this project's counted wait (the owner is asked at the bound). An unreachable host stops nothing here: the
+        pull request's own conditions then refuse the merge (HOST_UNREACHABLE)."""
+        adapter = None if self.repository_host_of is None else self.repository_host_of(project_id)
+        if adapter is None:
+            return []
+        try:
+            got = dict(adapter.refresh())
+        except (AsmhError, OSError, subprocess.SubprocessError) as e:
+            log.warning("repository host of project %s: %s: %s", project_id, type(e).__name__, e)
+            return [{"action": "HOST_NOT_READ", "reason": f"{type(e).__name__}: {e}"[:500]}]
+        if got.get("action") == "REWRITTEN":
+            return [self._bounded(project_id, "host:release-branch", {"action": "WAITING", "host": "REWRITTEN", "reason": got["reason"]})]
+        if self.waits is not None:
+            self.waits.clear(project_id, "host:release-branch")
+        return [got] if got.get("action") == "OUTSIDE_COMMITS" else []
+
+    def _delivered(self, ctl: IntegrationController, project_id: str, mr_id: str, mr) -> dict | None:
+        """S3.1.1 (FR-IN-02): the verified candidate's branch and pull request on the repository host, with the ids of its requirements and
+        its evidence. None: done, or no host. A refusal about the candidate itself (a coded PLAN reason: the pull request was closed, the
+        candidate changes the host's automation) sends the task back to planning; anything else is a wait of this request."""
+        adapter = None if self.repository_host_of is None else self.repository_host_of(project_id)
+        if adapter is None:
+            return None
+        t = _task(ctl.engine, mr.task)
+        evidence = [e["id"] for e in ctl.checks.evidence(mr.task) if e.get("current") and e.get("candidate") == mr.requested_commit
+                    and e.get("outcome") == "PASS"]
+        try:
+            adapter.deliver(mr.task, mr.requested_commit, requirement_ids=[r["id"] for r in t.data.get("requirement_refs") or []],
+                            evidence_ids=evidence)
+        except PolicyDenied as e:
+            why = list((e.extensions or {}).get("issues") or [])
+            if not why or any(refusal_kind(r) == WAIT for r in why):
+                return {"action": "WAITING", "reason": f"the pull request may not be written: {e}"}
+            cur = ctl._get(mr_id)
+            cur.status, cur.refusal = "REFUSED", why
+            ctl._put(cur, "refused")
+            return self._refused(ctl, project_id, mr_id, cur, why)
+        except Unavailable as e:                         # an outage of the host too: it is not one of the plane's own tooling
+            return {"action": "WAITING", "reason": f"the repository host did not take the pull request: {e.detail}"}
+        return None
 
     def _stopped(self, ctl: IntegrationController, project_id: str, mr_id: str, mr, key: str) -> dict | None:
         """SW3-04: one round of a request that stopped (REFUSED past its return bound, INTENT_ABORTED, or V-H2-02: MISMATCH
@@ -478,6 +533,16 @@ class IntegrationWorker:
             return None
         return (((self.waits.record(project_id, key) or {}).get("escalation") or {}).get("details") or {}).get("session")
 
+    def _selector(self, ctl: IntegrationController) -> Selector:
+        """The N-version selection with this controller's readers; a commit that is not in the host yet has no measurement."""
+        def measure(commit: str) -> dict | None:
+            try:
+                return tree_sizes(ctl.host, commit) or None
+            except ValidationError:
+                return None
+        return Selector(ctl.engine, clock=self.clock, evidence=ctl.checks.evidence, obligations=ctl.checks.obligations, measure=measure,
+                        waits=self.waits)
+
     def _integrate(self, ctl: IntegrationController, project_id: str, mr_id: str, mr) -> dict:
         # cold review 4 N4-03: a request that is no longer for its task's current candidate is closed SUPERSEDED (no
         # T20, no integration return); only a refusal of the CURRENT candidate goes back to planning
@@ -502,6 +567,12 @@ class IntegrationWorker:
                     return sup
                 return self._refused(ctl, project_id, mr_id, mr,
                                      list((e.extensions or {}).get("issues") or [str(e)]))
+        group = self._selector(ctl).gate(project_id, mr.task)       # FR-TG-11, FR-TG-13: at most the selected candidate of a group is merged
+        if group is not None and group["action"] == "NOT_SELECTED":
+            ctl.supersede(mr_id, group["reason"])
+            return {"action": "SUPERSEDED", "reasons": [group["reason"]]}
+        if group is not None:
+            return group
         cur = mr.integration
         head = ctl.host.head(mr.target_branch)
         rerun = cur is not None and cur.record["target_revision"] == head and j03_undecided(cur)
@@ -522,6 +593,7 @@ class IntegrationWorker:
                 return {"action": "WAITING", "reason": str(e)}
             if not job:
                 return {"action": "WAITING", "reason": "no verification inputs for the candidate yet"}
+            job = with_beside(ctl.engine, project_id, mr.task, job)      # FR-TG-09: the tests of BOTH sides on the merged tree (phase 5)
             # a re-verification of the same merge tree is a new version of its record (distinct digest, counted)
             iv = verify_merge_tree(ctl.host, self.verifier, project_id=project_id,
                                    version=1 + (self._j03_runs(ctl, mr_id, head) if rerun else 0), created_at=self.clock(),
@@ -563,10 +635,14 @@ class IntegrationWorker:
         if open_n > 0:
             return {"action": "WAITING", "reason": f"{open_n} side-effect intents on {mr.target_branch} are not "
                                                    "reconciled yet (merge policy: reconcile first)", **note}
+        if cur.outcome == "PASS" and (undelivered := self._delivered(ctl, project_id, mr_id, mr)) is not None:
+            return {**undelivered, **note}
         try:
             iid = ctl.authorise(mr_id)
         except MergeNotReady as e:
-            return {"action": "WAITING", "reason": "; ".join((e.extensions or {}).get("issues") or [str(e)]), **note}
+            why = list((e.extensions or {}).get("issues") or [str(e)])
+            people = {getattr(r, "code", None) for r in why} <= HOST_HUMAN_WAITS       # a person is asked on the host: not counted
+            return {"action": "WAITING", "reason": "; ".join(why), **({"owner_ask": why} if people else {}), **note}
         except MergeSuperseded as e:
             return {"action": "SUPERSEDED", "reasons": list((e.extensions or {}).get("issues") or [str(e)]), **note}
         except PolicyDenied as e:

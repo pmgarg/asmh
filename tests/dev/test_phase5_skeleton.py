@@ -7,13 +7,14 @@ import pytest
 
 from tests.dev.skeleton_support import check_not_wired, check_phase_disabled, check_records, check_refuses
 
-PHASE5 = ["asmh.sched.parallel.workers", "asmh.sched.parallel.integration", "asmh.sched.parallel.coordination",
-          "asmh.sched.nversion", "asmh.router.escalation", "asmh.research.deep.plan", "asmh.research.deep.frontier",
+# built and no longer here: asmh.sched.parallel, asmh.sched.nversion, asmh.router.escalation, asmh.context.optional_strategies (test_p5_*)
+BUILT = {"S5.1.1", "S5.1.2", "S5.1.4", "S5.1.5", "S5.3.1", "S5.4.1", "S5.4.3"}
+PHASE5 = ["asmh.research.deep.plan", "asmh.research.deep.frontier",
           "asmh.research.deep.rubrics", "asmh.research.deep.claims", "asmh.research.deep.discovery",
           "asmh.research.deep.adr", "asmh.research.paper.contract", "asmh.research.paper.generate",
-          "asmh.research.paper.repair", "asmh.context.optional_strategies", "asmh.verify.scientific.replay",
+          "asmh.research.paper.repair", "asmh.verify.scientific.replay",
           "asmh.verify.scientific.numeric", "asmh.evals.research_slice"]
-PACKAGES = ["asmh.sched.parallel", "asmh.research.deep", "asmh.research.paper", "asmh.verify.scientific"]
+PACKAGES = ["asmh.research.deep", "asmh.research.paper", "asmh.verify.scientific"]
 HELPERS = [f"asmh.{p}._skeleton" for p in ("sched", "router", "research", "context", "verify", "evals")]
 
 
@@ -42,4 +43,4 @@ def test_phase5_story_coverage():
     expected = {"S5.1.1", "S5.1.2", "S5.1.3", "S5.1.4", "S5.1.5", "S5.2.1", "S5.2.2", "S5.2.3", "S5.2.4", "S5.3.1",
                 "S5.3.2", "S5.3.3", "S5.3.4", "S5.3.5", "S5.3.6", "S5.4.1", "S5.4.2", "S5.4.3", "S5.4.4", "S5.4.5",
                 "S5.4.6"}
-    assert stories == expected
+    assert stories | BUILT == expected and not stories & BUILT
