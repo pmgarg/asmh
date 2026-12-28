@@ -165,10 +165,10 @@ def custody(tmp_path, monkeypatch):
 def test_the_controller_gets_the_reviewers_of_the_governance_branch_and_the_commit(tmp_path, monkeypatch):
     """DEC28-01: whose signature the controller counts, and for which candidate, comes from root's file alone."""
     entry = {"identity": "a", "key_id": "k", "status": "ACTIVE"}
-    register = {"entries": [{**entry, "role": r} for r in ("OWNER_APPROVER", "INDEPENDENT_VERIFIER", "SUITE_AUTHOR")]}
+    register = {"entries": [{**entry, "role": r} for r in ("OWNER_APPROVER", "INDEPENDENT_VERIFIER", "SUITE_AUTHOR", "LABELLER", "EXPERT")]}
     monkeypatch.setattr(S, "governed", lambda file, source=None: json.dumps(register) if file == S.REGISTER else pytest.fail(file))
     got = S.reviewers()
-    assert [e["role"] for e in got] == ["OWNER_APPROVER", "INDEPENDENT_VERIFIER"] and [e["role"] for e in S.owners()] == ["OWNER_APPROVER"]
+    assert [e["role"] for e in got] == ["OWNER_APPROVER", "INDEPENDENT_VERIFIER", "LABELLER", "EXPERT"] and [e["role"] for e in S.owners()] == ["OWNER_APPROVER"]
     entry = S.document(1, tmp_path, tmp_path, total_usd=1, max_run_usd=1, owners=S.owners(), reviewers=got, commit="c" * 40)["controller"]
     assert (entry["reviewers"], entry["commit"]) == (got, "c" * 40)
 

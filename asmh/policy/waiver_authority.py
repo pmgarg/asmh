@@ -325,7 +325,7 @@ NVERSION = "NVERSION"                        # phase 5 (FR-TG-11, LLD C03.8): se
 PROJECT_END = "PROJECT_END"                  # phase 6 (S6.1.5, FR-OP-05): the plane asks the owner whether a project in operation ends
 CALIBRATION_LABELS = "CALIBRATION_LABELS"    # phase 4 (S4.3.1, LLD C13.9): one person's answers to the labelling sheet of a rubric family
 REPLAY_DECISION = "REPLAY_DECISION"          # phase 5 (S5.2.4, FR-VR-20, LLD C13.11): an expert's decision on one clean replay of a paper's results
-OPERATION_SIGNERS: Mapping[str, tuple[str, ...]] = {CALIBRATION_LABELS: (OPERATION_SIGNER_ROLE, "LABELLER")}
+OPERATION_SIGNERS: Mapping[str, tuple[str, ...]] = {CALIBRATION_LABELS: (OPERATION_SIGNER_ROLE, "LABELLER"), REPLAY_DECISION: (OPERATION_SIGNER_ROLE, "EXPERT")}
 # SEC-04: operations of the whole plane (its operations project records them), each about one project
 PLANE_OPERATIONS: Mapping[str, tuple[str, ...]] = {PROJECT_KEY_CONTROL: ("revoke", "reinstate", "shred"),
                                                    LEGAL_HOLD: ("place", "release")}

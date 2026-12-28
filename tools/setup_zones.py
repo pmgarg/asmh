@@ -164,8 +164,9 @@ def owners(source: Path = SOURCE) -> list[dict]:
 
 
 def reviewers(source: Path = SOURCE) -> list[dict]:
-    """Whose signature under a review of the source the controller counts: the owners and the independent verifiers, public keys only."""
-    return [e for e in json.loads(governed(REGISTER, source))["entries"] if e.get("role") in ("OWNER_APPROVER", "INDEPENDENT_VERIFIER")]
+    """Whose signature the controller counts, public keys only: of the owners and the independent verifiers under a review of the source, of a labeller
+    and an expert (CR-0170, proposed) under their own signed files alone. Each reader names the roles that it takes."""
+    return [e for e in json.loads(governed(REGISTER, source))["entries"] if e.get("role") in ("OWNER_APPROVER", "INDEPENDENT_VERIFIER", "LABELLER", "EXPERT")]
 
 
 def document(runner_uid: int, custody: Path, data: Path, *, total_usd: float, max_run_usd: float, owners: list[dict], reviewers: list[dict],

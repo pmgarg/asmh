@@ -404,6 +404,26 @@ def test_an_older_copy_of_a_replay_does_not_count(lab):
     assert x.replay() == out
 
 
+def test_at_fr_vr_20_an_experts_own_key_decides_on_a_replay_and_signs_nothing_else(lab):
+    """AT-FR-VR-20, CR-0170 (proposed): a person who only decides on replays holds no owner's key; a labeller's key decides nothing."""
+    x = lab()
+    own = {r: owner_key(f"nadia-{r.lower()}", r) for r in ("EXPERT", "LABELLER", "RELEVANCE_REVIEWER")}
+    x.z.people([*x.z.controller.reviewers, *({**k[0], "person": "Nadia"} for k in own.values())])
+    got = x.replay()
+    for role in ("LABELLER", "RELEVANCE_REVIEWER"):
+        with pytest.raises(PolicyDenied, match=f"not '{role}'"):
+            x.decide(x.decision(got, key=own[role]))
+    with pytest.raises(PolicyDenied, match="not 'EXPERT'"):
+        x.z.service.job("calibrate", {"family": FAM, "examples": DOC, "files": [answers(x.w.prj, "n", at=x.at, key=own["EXPERT"])], "item_sets": list(SETS), "judge": JUDGE,
+                                      "thresholds": {}, "deployed": {"phase": 5}, "policy_bundle": BUNDLE}, answer=lambda q: pytest.fail("asked"))
+    assert x.z.signed() == 0
+    rec = x.decide(x.decision(got, key=own["EXPERT"]))["data"]["record"]
+    assert (rec["verdict"], rec["expert_review"]["reviewer"]["id"]) == ("REPRODUCED", "nadia-expert")
+    for person in ("asmh-eval-operator", "asmh-evaluation-service"):
+        with pytest.raises(PolicyDenied, match="is a human"):
+            owner_key(person, "EXPERT")
+
+
 # ------------------------------------------------------------------------------------------------ paper to code on the control plane, with the service
 @pytest.fixture
 def paper_served(paper, zone, tmp_path):  # noqa: F811
