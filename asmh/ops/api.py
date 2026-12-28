@@ -5,9 +5,9 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Mapping, NoReturn, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
-from asmh.core.api import PreconditionFailed, Unavailable
+from asmh.core.api import PreconditionFailed
 from asmh.ops.drills import DrillTarget, Drills
 from asmh.ops.incidents import IncidentBook
 from asmh.ops.interface import *  # noqa: F401,F403
@@ -17,17 +17,17 @@ from asmh.ops.look import HealthLog, Round
 from asmh.ops.maintenance import ITEM, Maintenance
 from asmh.ops.records import Records
 from asmh.ops.resilience import BUDGET_RISK, Resilience
-
-
-def _not_built(what: str, story: str) -> NoReturn:
-    raise Unavailable(f"asmh.ops {what} ({story}) is not built yet and refuses", operation=what, story=story)
+from asmh.ops.retirement import P18_STEPS, Retirement, RetirementReport, RetirementTarget
 
 
 class Operations:
     def __init__(self, engine: Any, *, facts: ReleaseFacts, evidence: EvidenceReader, clock: Any, waits: Any,
-                 approvals: Any = None, policy: OpsPolicy = OpsPolicy()):
+                 approvals: Any = None, policy: OpsPolicy = OpsPolicy(),
+                 lifecycle_verify: Callable[[Mapping[str, Any]], bytes | None] | None = None):
         """`clock`: the plane's clock (`dt()`, `ts()`). `waits`: the plane's WaitBounds, through which every question goes to
-        the owner once and durably. `approvals`: its ApprovalService, for the RISK_ACCEPTANCE of a used-up error budget."""
+        the owner once and durably. `approvals`: its ApprovalService, for the RISK_ACCEPTANCE of a used-up error budget.
+        `lifecycle_verify(envelope)`: the payload signed by the lifecycle manager's key, or None; without it no project is ever
+        shown to be retired."""
         self.engine, self.facts, self.evidence, self.clock = engine, facts, evidence, clock
         self.waits, self.policy = waits, policy
         self.records = Records(engine)
@@ -37,6 +37,7 @@ class Operations:
                                      self.incidents.said_yes)
         self.maintenance = Maintenance(self.records, facts, clock, policy, self.resilience, approvals, self.incidents.ask,
                                        self.incidents.answer, waits.withdraw, self.incidents.open)
+        self.retirement = Retirement(self.records, clock, approvals, self.incidents.ask, self.incidents.said_yes, lifecycle_verify)
 
     # ---- S6.1.1, S6.1.3: incidents
     def ingest_alert(self, project_id: str, alert: Alert) -> IncidentRef:
@@ -136,9 +137,28 @@ class Operations:
         """The in-transaction K2 effects this component owns: `incident.create` (L15)."""
         return {"incident.create": self.incidents.rollback_failed}
 
-    # ---- P18 (asmh/sched/predicates.py `retirement_evidence`)
+    # ---- S6.1.5, S6.1.2: the end of a project
+    def ask_end(self, project_id: str, reason: str, *, holds: Sequence[str], binds: Mapping[str, Any] | None) -> str:
+        """Ask the owner to end a project in operation, with its legal holds listed; the approval asked for."""
+        return self.retirement.ask_end(project_id, reason, holds, binds)
+
+    def begin_retirement(self, project_id: str) -> None:
+        """P16, once the owner said yes to exactly that question."""
+        self.retirement.begin(project_id)
+
+    def retire(self, project_id: str, target: RetirementTarget) -> RetirementReport:
+        """One round of the retirement of a RETIRING project (called by the plane's maintenance tick): does and checks the steps
+        in their order, up to the first that is not shown to be done."""
+        return self.retirement.round(project_id, target)
+
+    def decline_archive(self, project_id: str, reason: str) -> str | None:
+        """Ask the owner to retire the project without an archive; until their yes, one is exported."""
+        return self.retirement.decline_archive(project_id, reason)
+
+    # P18 (asmh/sched/predicates.py `retirement_evidence`), in its transaction
     def retirement_evidence(self, view: Any, project_id: str, task_ids: set) -> set[str]:
-        _not_built("retirement_evidence", "S6.1.5")
+        """Both steps P18 asks for, or none: the signed statement covers the whole checklist."""
+        return set() if self.retirement.problem(view, project_id, set(task_ids), self.clock.dt()) else set(P18_STEPS)
 
 
-__all__ = [*_interface, "DrillTarget", "Operations"]
+__all__ = [*_interface, "DrillTarget", "Operations", "RetirementReport", "RetirementTarget"]
