@@ -76,7 +76,7 @@ class PaperPlane:
         """The verification controller's process, when this project has one: it runs the product and signs the replay."""
         service = self.cp.service_of(project_id)
         return None if service is None else RemoteScience(service, repo_of=self._repository, bundle_of=self.cp.policy_bundle_in_force,
-                                                          phase=self.cp.engine.enabled_phase, free=self.cp.mutations.released)
+                                                          free=self.cp.mutations.released)
 
     def turn(self, project_id: str) -> int:
         """The plane's job: one round of every paper contract. The rows are kept in `rows` for whoever shows them."""

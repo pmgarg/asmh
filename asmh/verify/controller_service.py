@@ -56,7 +56,7 @@ from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Collection, Iterator, Mapping, Sequence
 
-from asmh.core.api import AsmhError, NotFound, PolicyDenied, Unavailable, ValidationError, bytes_digest, line_log, record_digest, workdirs
+from asmh.core.api import RUNTIME_PHASE, AsmhError, NotFound, PolicyDenied, Unavailable, ValidationError, bytes_digest, line_log, record_digest, workdirs
 from asmh.security import api as S
 from asmh.thread.api import EvidenceProducer
 from asmh.verify import controller_acceptance as acceptance
@@ -737,6 +737,7 @@ class _Look:
 class ControllerService:
     """`entry`: the deployment's "controller"; `uid`: the control plane's user; `open_signer(project)`: a session with the signer as the
     controller; `executor`: where candidates and protected tests run, never the caller's."""
+    enabled_phase: int = RUNTIME_PHASE                                 # of the code that is installed here; only a contract test sets another
 
     def __init__(self, entry: Mapping[str, Any], *, uid: int, open_signer: Callable[[str], Any], executor: Any, lockfile: Path = DEFAULT_LOCKFILE,
                  host: str = "127.0.0.1", serve: bool = True, now: Callable[[], Mapping[str, Any]] | None = None):
