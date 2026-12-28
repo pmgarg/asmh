@@ -1,0 +1,8 @@
+{
+  "cr": "CR-0110",
+  "status": "PROPOSED: not approved by the owner; on the phases 3 to 6 branch only",
+  "base": "contracts/proposal-kinds.yaml",
+  "closes": "R31 RV30-INC-b",
+  "from_phase": 6,
+  "add_task_kinds": {"task_graph.update": ["OPERATIONS"]}
+}

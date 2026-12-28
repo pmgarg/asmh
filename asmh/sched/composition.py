@@ -929,6 +929,7 @@ class ControlPlane:
         # what is not composed refuses
         enabled_phase = self._enabled_phase()
         self.release_machine = ReleaseMachine(self)
+        self._trackers: dict[str, Any] = {}                    # project -> its issue tracker (S3.1.2)
         self.operations: Any = None                            # asmh.ops.api.Operations: incidents, repairs, retirement
         self.worker_isolation: Callable[[Any, Any], Mapping[str, str] | None] | None = None       # asmh.sched.parallel.api.container_isolation
         self.parallel = ParallelWriters(isolation=lambda view, task: self.worker_isolation(view, task) if self.worker_isolation else None,
@@ -1015,7 +1016,7 @@ class ControlPlane:
                                               merge_binding_current=self._merge_binding_current,
                                               policy_engine=self.policy_engine,
                                               decision_context=self._intent_decision_context, enabled_phase=enabled_phase,
-                                              intent_claims={k: self.release_machine.claim for k in (*STAGE_OF, "ROLLBACK")},
+                                              intent_claims={**{k: self.release_machine.claim for k in (*STAGE_OF, "ROLLBACK")}, "TICKET": self._ticket_claim},
                                               spec_quality=partial(spec_quality_problem, other_person=self.other_person))
         # CR-0021: a request part's exclusion, ambiguity or conflict counts as resolved only through B's owner-only
         # reader (a GRANTED owner ASK decided by a human owner, bound to the current resolution record)
@@ -2433,6 +2434,23 @@ class ControlPlane:
         if self.operations is not None:
             raise Conflict("operations are already composed on this control plane")
         self.operations = operations
+
+    def _repair_refusal(self, view: Any, planner_task_id: str, add: Mapping[str, Any]) -> str | None:
+        """R31 INC-b at the planner's admission: why the incident's OPERATIONS task may not add this repair."""
+        if self.operations is None:
+            return "no operations component is composed, so nobody can say what repairs an incident (fail closed)"
+        return self.operations.repair_refusal(view, planner_task_id, add)
+
+    def compose_issue_tracker(self, project_id: str, tracker: Any) -> None:
+        """S3.1.2: the project's issue tracker decides its TICKET intents again when the executor claims them (`authorised(data)`)."""
+        if project_id in self._trackers:
+            raise Conflict(f"project {project_id} has an issue tracker already")
+        self._trackers[project_id] = tracker
+
+    def _ticket_claim(self, ctx: Any) -> tuple[bool, str]:
+        data = thaw(ctx.entity.data)
+        tracker = self._trackers.get(data.get("project_id"))
+        return (False, "the project has no issue tracker (fail closed)") if tracker is None else tracker.authorised(data)
 
     def _create_incident(self, ctx: Any) -> None:
         fn = None if self.operations is None else self.operations.effects().get("incident.create")
@@ -3863,6 +3881,8 @@ class ControlPlane:
             rel = ctx.view.projection("release", origin.split(":", 1)[1])          # only the release machine records these (intent.create)
             if rel is not None and rel.data.get("project_id") == pid:
                 subject = self.release_machine.subject()
+        elif data.get("kind") == "TICKET" and origin.startswith("issue-request:") and pid in self._trackers:
+            subject = {"principal": "asmh-issue-tracker", "kind": "service", "role": "issue_tracker"}
         part = self._project_decision_part(ctx.view, pid) if isinstance(pid, str) else None
         if subject is None or part is None:
             return None
@@ -4524,7 +4544,8 @@ class ControlPlane:
         for owner, part in (("A", planner_committers(self.engine, self.leases, self.capabilities,
                                                      runtime_for_of=lambda: self.runtime_for,
                                                      call_reservation_of=lambda: self.call_reservation_for,
-                                                     design_first=self._design_first if self.design_first else None)),
+                                                     design_first=self._design_first if self.design_first else None,
+                                                     repair_refusal=self._repair_refusal)),
                             ("A", design_committers(self.engine, self.clock.dt, research_composed=self.research is not None,
                                                     compiler=self.design_compiler)),
                             *((("A", research_committers(self.research, run_profile=self.research_run_profile)),)
@@ -4558,7 +4579,7 @@ class ControlPlane:
             return max(0.0, float(lim["cost_usd"]) - float(spent.get("cost_usd", 0)) - float(res.get("cost_usd", 0)))
 
         return ProposalPipeline(self.store, committers=committers, decide=decide, clock=self.clock.dt,
-                                profiles_of=self.profiles_of, budget_of=budget_of)
+                                profiles_of=self.profiles_of, budget_of=budget_of, phase=self.engine.enabled_phase)
 
     def _announcing_suite(self, committer: Callable[[Any], Any]) -> Callable[[Any], Any]:
         """D's protected_test.submit committer, then the announcement of the suite version it made (announce_test_suite).

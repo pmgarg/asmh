@@ -8,7 +8,7 @@ import dataclasses
 import pytest
 from hypothesis import given, settings, strategies as st
 
-from asmh.core.api import (Command, Conflict, InMemoryStateStore, PolicyDenied, SqliteStateStore, TransitionEngine,
+from asmh.core.api import (RUNTIME_PHASE, Command, Conflict, InMemoryStateStore, PolicyDenied, SqliteStateStore, TransitionEngine,
                            freeze, new_id, thaw)
 from asmh.core.entities import EntitySchemaViolation
 from asmh.core.statemachines import k2
@@ -33,19 +33,19 @@ def create_run(ctx):
 
 
 class World:
-    def __init__(self, store, planner_kind="PLANNING", planned=True):
+    def __init__(self, store, planner_kind="PLANNING", planned=True, phase=RUNTIME_PHASE):
         self.store = store
         self.leases = LeaseManager(None)
         life = ProjectLifecycle()
         guards = {p: (lambda ctx: True) for p in PREDICATES}
         guards.update(self.leases.guards())
-        guards.update(SchedulerGuards().predicates())
+        guards.update(SchedulerGuards(enabled_phase=phase).predicates())
         guards.update(life.predicates())
         effects = {e: (lambda ctx: None) for e in IN_TXN}
         effects.update(self.leases.effects())
         effects.update(life.effects())
         effects["run.create_or_resume"] = create_run
-        self.eng = TransitionEngine(store, guards=guards, effects=effects)
+        self.eng = TransitionEngine(store, guards=guards, effects=effects, enabled_phase=phase)
         self.leases.engine = life.engine = self.eng
         self.prj = new_id("prj")
         self.eng.create("project", self.prj, project_id=self.prj, actor=SVC, idempotency_key="c",
@@ -309,3 +309,95 @@ def test_a_project_without_a_known_risk_class_admits_no_task(w):
         u.projections.put(dataclasses.replace(p, data=freeze({**thaw(p.data), "risk_class": "UNASSESSED"})),
                           expected_version=p.version)
     assert "risk class" in rejected(w, [w.item("a")])
+
+
+# ------------------------------------------------------------------------------------------------ R31 INC-b (phase 6)
+INCIDENT, OTHER = "inc_01M9MRT67F3AF3YG7ZXSA47NTW", "inc_01M9MRT67F3AF3YG7ZXSA47NTX"
+
+
+class IncidentWorld(World):
+    """The project in OPERATIONS with the OPERATIONS task the control plane created for INCIDENT, leased at enabled phase 6."""
+
+    def __init__(self, store, basis=None, phase=6):
+        super().__init__(store, phase=phase)
+        self.set("project", self.prj, "OPERATIONS")
+        self.asked = []
+        self.adm = PlannerAdmission(self.eng, self.leases, repair_refusal=self.refusal)
+        self.planner = self.new("task", "PENDING", kind="OPERATIONS", role="planner", workspace="ro", depends_on=[],
+                                authorization_basis=basis or {"kind": "INCIDENT", "incident_id": INCIDENT},
+                                requirement_refs=[{"id": self.req, "version": 2}])
+        self.sched.tick()
+        assert self.state(self.planner) == "LEASED"
+        self.token = self.proj("task", self.planner).data["lease_token"]
+
+    def refusal(self, view, planner_task_id, add):
+        self.asked.append((planner_task_id, add["repairs_incident"]))
+        return None
+
+    def repair(self, ref="fix", **over):
+        return self.item(ref, kind="REPAIR", **{"repairs_incident": INCIDENT, **over})
+
+
+@pytest.fixture(params=["memory", "sqlite"])
+def iw(request, tmp_path, phase6_data):
+    s = InMemoryStateStore() if request.param == "memory" else SqliteStateStore(tmp_path / "s.db")
+    yield IncidentWorld(s)
+    s.close()
+
+
+def test_the_incidents_own_operations_task_plans_its_repair_and_the_repair_can_run(iw):
+    """RV30-INC-b: before, no path created the repair, so a suspending incident could never end. The link stays on the task."""
+    (tid,) = iw.submit([iw.repair()])
+    task = iw.tasks()[tid]
+    assert task.data["kind"] == "REPAIR" and task.data["repairs_incident"] == INCIDENT
+    assert task.data["created_by"] == {"id": iw.planner, "kind": "agent_role"} and iw.asked == [(iw.planner, INCIDENT)]
+    iw.sched.tick()
+    assert iw.state(tid) == "LEASED"
+
+
+@pytest.mark.parametrize("over", [{"repairs_incident": OTHER}, {"kind": "IMPLEMENTATION"}, {"kind": "RESEARCH", "role": "research"}])
+def test_an_incident_task_adds_nothing_but_repairs_of_its_own_incident(iw, over):
+    item = iw.item("a", **{"kind": "REPAIR", "repairs_incident": INCIDENT, **over})
+    assert "adds only REPAIR tasks" in rejected(iw, [item]) and iw.asked == []
+    plain = iw.repair("b")
+    del plain["repairs_incident"]
+    assert "adds only REPAIR tasks" in rejected(iw, [plain])
+
+
+def test_the_operations_component_decides_and_without_it_nothing_is_admitted(iw):
+    iw.adm.repair_refusal = lambda view, planner, add: "the incident is closed"
+    assert "the incident is closed" in rejected(iw, [iw.repair()])
+    iw.adm.repair_refusal = None
+    assert "fail closed" in rejected(iw, [iw.repair()])
+
+
+def test_an_incident_task_leaves_other_work_alone_and_nobody_else_removes_its_repairs(iw):
+    build = iw.new("task", "PENDING", kind="IMPLEMENTATION", role="builder", workspace="rw", depends_on=[],
+                   authorization_basis={"kind": "APPROVED_REQUIREMENTS"}, requirement_refs=[{"id": iw.req, "version": 2}],
+                   acceptance_criteria_refs=[f"{iw.req}.AC1"])
+    assert "replaces only repairs of that incident" in rejected(iw, [iw.repair()], remove=[build])
+    (fix,) = iw.submit([iw.repair()])
+    (again,) = iw.submit([iw.repair("fix2")], remove=[fix])                                # its own unstarted repair: replaced
+    assert iw.tasks()[fix].data["cancel_requested"] is True
+    planner = iw.new("task", "PENDING", kind="PLANNING", role="planner", workspace="ro", depends_on=[],
+                     authorization_basis={"kind": "PROJECT_REQUEST"}, requirement_refs=[{"id": iw.req, "version": 2}])
+    iw.set("task", again, requirement_refs=[{"id": iw.req, "version": 1}])                    # not ready: stays unstarted
+    iw.sched.tick()
+    iw.planner, iw.token = planner, iw.proj("task", planner).data["lease_token"]
+    assert "only by that incident's OPERATIONS task" in rejected(iw, [iw.item("x")], remove=[again])
+    assert "planned only by the incident's own OPERATIONS task" in rejected(iw, [iw.repair()])
+
+
+def test_a_maintenance_task_plans_nothing(tmp_path, phase6_data):
+    w6 = IncidentWorld(InMemoryStateStore(), basis={"kind": "MAINTENANCE", "maintenance_item": "art_01M9MRT67F3AF3YG7ZXSA47NTW"})
+    with pytest.raises(PolicyDenied, match="only the OPERATIONS task of an incident"):
+        w6.submit([w6.repair()])
+
+
+def test_below_phase_6_no_operations_task_may_plan(phase6_data):
+    from asmh.core.api import proposal_kinds
+    for phase in (2, 3, 4, 5):
+        assert "OPERATIONS" not in proposal_kinds(phase)["task_graph.update"]["task_kinds"]
+    six = proposal_kinds(6)
+    assert "OPERATIONS" in six["task_graph.update"]["task_kinds"]
+    assert {k: v for k, v in six.items() if k != "task_graph.update"} == {k: v for k, v in proposal_kinds(2).items() if k != "task_graph.update"}

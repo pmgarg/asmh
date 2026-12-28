@@ -49,10 +49,9 @@ from functools import lru_cache
 from importlib import resources
 from typing import Any, Callable, Mapping
 
-import yaml
 
 from asmh.core.api import (BUDGET_DIMENSIONS, IDEMPOTENCY_SCOPE, Conflict, PolicyDenied, ReadView, TransitionEngine,
-                           ValidationError, budget_amounts, budget_headroom, freeze, new_id, record_digest, thaw)
+                           ValidationError, budget_amounts, budget_headroom, freeze, new_id, proposal_kinds, record_digest, thaw)
 from asmh.schemas import k5, validator_for
 from asmh.sched.budget import first_call
 from asmh.sched.leases import LeaseManager
@@ -118,10 +117,12 @@ def split_planning_proposal(message: Any) -> tuple[Any, list[str]]:
     return ({**message, "body": {k: v for k, v in body.items() if k not in PLANNING_MEMBERS}}, body_problems(body))
 
 
-@lru_cache(maxsize=1)
-def proposal_kinds() -> dict:
-    src = resources.files("asmh.core").joinpath("contracts", "proposal-kinds.yaml")
-    return yaml.safe_load(src.read_text(encoding="utf-8"))["kinds"]
+def incident_of(task: Mapping[str, Any]) -> str | None:
+    """The incident an OPERATIONS task was created for (K5 authorization_basis, written by the control plane); None: any other task."""
+    basis = task.get("authorization_basis")
+    if task.get("kind") != "OPERATIONS" or not isinstance(basis, Mapping) or basis.get("kind") != "INCIDENT":
+        return None
+    return str(basis["incident_id"]) if basis.get("incident_id") else None
 
 
 class Rejected(ValidationError):
@@ -283,13 +284,16 @@ class PlannerAdmission:
     def __init__(self, engine: TransitionEngine, leases: LeaseManager, *, max_objectives: int = MAX_OBJECTIVES,
                  runtime_for: Callable[[Mapping[str, Any]], Any] | None = None,
                  call_reservation: Callable[[Mapping[str, Any]], Mapping[str, Any] | None] | None = None,
-                 design_first: Callable[[Any, str, Mapping[str, Any]], list[str]] | None = None):
+                 design_first: Callable[[Any, str, Mapping[str, Any]], list[str]] | None = None,
+                 repair_refusal: Callable[[Any, str, Mapping[str, Any]], str | None] | None = None):
         if type(max_objectives) is not int or not 1 <= max_objectives <= MAX_OBJECTIVES:
             raise ValidationError("max_objectives is an integer from 1 to 3 (tighten-only)")
         self.engine, self.leases, self.max_objectives = engine, leases, max_objectives
         self.runtime_for = runtime_for        # C's catalogue.select(task).runtime (None: no runtime composed)
         self.call_reservation = call_reservation  # task -> what one model call of its run reserves (None: floor only)
         self.design_first = design_first      # check 10 (phase 2 S2.2.4); None: not composed
+        # R31 INC-b (phase 6): why the incident's own OPERATIONS task may not add this repair (asmh.ops); None: no repair is admitted
+        self.repair_refusal = repair_refusal
         kinds = task_kinds()
         self.pre_spec, self.spec_bound = set(kinds["pre_specification"]), set(kinds["specification_bound"])
 
@@ -328,11 +332,14 @@ class PlannerAdmission:
     # ------------------------------------------------------------------------------------------------ checks
     def _plan(self, view, planner, body):
         d = thaw(planner.data)
-        allowed = proposal_kinds()[PROPOSAL]
+        allowed = proposal_kinds(self.engine.enabled_phase)[PROPOSAL]
         if d.get("role") not in allowed["roles"] or d.get("kind") not in allowed["task_kinds"]:
             raise PolicyDenied(f"{PROPOSAL} is not allowed for role {d.get('role')} on a {d.get('kind')} task")
         if planner.state not in ("LEASED", "RUNNING"):
             raise PolicyDenied(f"proposing task is {planner.state}, not running")
+        incident = incident_of(d)
+        if d.get("kind") == "OPERATIONS" and incident is None:
+            raise PolicyDenied(f"{PROPOSAL}: only the OPERATIONS task of an incident plans work, and only that incident's repairs (R31)")
         pid = d["project_id"]
         errs = [f"schema: {e.message} at /{'/'.join(map(str, e.absolute_path))}"
                 for e in k5().validator(BODY_SCHEMA).iter_errors(body)]
@@ -355,6 +362,7 @@ class PlannerAdmission:
             errs.append("FR-TG-01: duplicate client_ref")
         for a in body["add_tasks"]:
             errs += self._task_errors(view, a, objectives, approved, request_ok, cli_only)
+            errs += self._repair_errors(view, planner.entity_id, incident, a)
             errs += self._lease_errors(view, pid, a)
             if self.design_first is not None and a["kind"] == "IMPLEMENTATION":
                 errs += [f"FR-AC-04 design first: {a['client_ref']}: {w}" for w in self.design_first(view, pid, a)]
@@ -366,6 +374,10 @@ class PlannerAdmission:
             t = existing.get(rid)
             if t is None or t.state not in UNSTARTED:
                 errs.append(f"FR-TG-01: remove {rid}: not an unstarted task of this project")
+            elif incident is not None and t.data.get("repairs_incident") != incident:
+                errs.append(f"R31: remove {rid}: the OPERATIONS task of {incident} replaces only repairs of that incident")
+            elif incident is None and t.data.get("repairs_incident"):
+                errs.append(f"R31: remove {rid}: a repair of an incident is replaced only by that incident's OPERATIONS task")
         errs += _planned_already(planner.entity_id, body["add_tasks"], [t for i, t in existing.items() if i not in removed])
         ids = {r: new_id("tsk") for r in refs}
         live = {i for i, t in existing.items() if t.state not in DEAD and i not in removed}
@@ -405,7 +417,7 @@ class PlannerAdmission:
             items.append(("task", ids[a["client_ref"]], freeze({
                 "kind": kind, "role": a["role"], "objective": a["objective"],
                 "completion_check": a["completion_check"], "client_ref": a["client_ref"],
-                "authorization_basis": basis,
+                "authorization_basis": basis, **({"repairs_incident": incident} if incident is not None else {}),
                 "requirement_refs": a["requirement_refs"],
                 "acceptance_criteria_refs": a.get("acceptance_criteria_refs", []),
                 "depends_on": [ids.get(x, x) for x in a["depends_on"]],
@@ -429,8 +441,6 @@ class PlannerAdmission:
             return errs + [f"FR-TG-07: {c}: {kind} tasks are created by the control plane, not by a planner"]
         if a["role"] != ROLE_OF.get(kind):
             errs.append(f"FR-TG-07: {c}: a {kind} task holds role {ROLE_OF.get(kind)}, not {a['role']}")
-        if "repairs_incident" in a:
-            errs.append(f"R31: {c}: incident repairs are planned by the incident's OPERATIONS task (phase 6)")
         for r in a["requirement_refs"]:
             if approved.get(r["id"]) != r["version"]:
                 errs.append(f"AUTH-2: {c}: requirement {r['id']} v{r['version']} is not an APPROVED, current, "
@@ -457,6 +467,20 @@ class PlannerAdmission:
                             f"verification; give this work to a build task that also carries at least one criterion "
                             f"verified by a protected test")
         return errs
+
+    def _repair_errors(self, view, planner_id: str, incident: str | None, a: Mapping[str, Any]) -> list[str]:
+        """R31 INC-b, LLD C16 "Repair during suspension": a repair is an owned link. The OPERATIONS task of an incident adds REPAIR tasks
+        that name this incident and nothing else; no other task may name one."""
+        c, named = a["client_ref"], a.get("repairs_incident")
+        if incident is None:
+            return [] if "repairs_incident" not in a else [
+                f"R31: {c}: incident repairs are planned only by the incident's own OPERATIONS task (phase 6)"]
+        if a["kind"] != "REPAIR" or named != incident:
+            return [f"R31: {c}: the OPERATIONS task of incident {incident} adds only REPAIR tasks with repairs_incident {incident!r}"]
+        if self.repair_refusal is None:
+            return [f"R31: {c}: no operations component is composed, so nobody can say what repairs {incident} (fail closed)"]
+        why = self.repair_refusal(view, planner_id, a)
+        return [] if why is None else [f"R31: {c}: {why}"]
 
     def _lease_errors(self, view, pid: str, a: Mapping[str, Any]) -> list[str]:
         """Check 9: what of the lease (T03) the task's own fields already decide."""

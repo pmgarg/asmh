@@ -68,6 +68,8 @@ __all__ = list(_if_all) + ["EVALUATION_KEYS", "TRIAL_RUNNER", "evaluation_of", "
 from asmh.core.entities import (CORE_ENTITY_SCHEMAS, EntitySchemaViolation, EntityVersion,  # noqa: F401,E402
                                  k5_record as entity_k5_record, problems as entity_problems)
 __all__ += ["CORE_ENTITY_SCHEMAS", "EntitySchemaViolation", "EntityVersion", "entity_k5_record", "entity_problems"]
+from asmh.core.proposal_kinds import proposal_kinds  # noqa: F401,E402  (CR-0110)
+__all__ += ["proposal_kinds"]
 from asmh.core.gitobjects import GitObjects  # noqa: F401,E402  (V-XE-01)
 from asmh.core.gittree import GITLINK_PAX, TreeRefused, extract_tree, read_blobs, shown_path, tar_tree_id, tree_archive, tree_id_of  # noqa: F401,E402  (FEVALS-01)
 from asmh.core.agent_repo import ENV as AGENT_GIT_ENV, AgentRepository, agent_repository, commit_product  # noqa: F401,E402  (P0A-04)
