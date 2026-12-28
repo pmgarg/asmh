@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import copy
 import json
+import socket
 import subprocess
 import threading
 import time
@@ -298,7 +299,8 @@ class Customers:
     """SIMULATED: customers who ask the product for a large sum, at production's own door, all the time."""
 
     def __init__(self, door: str):
-        self.url, self.seen, self._stop = f"http://127.0.0.1:{door}/add?a={2 * LARGE}&b=3", Counter(), threading.Event()
+        self.url, self.seen, self._stop = f"http://{door}/add?a={2 * LARGE}&b=3", Counter(), threading.Event()
+        socket.create_connection(door.rsplit(":", 1), timeout=30).close()        # customers who never reach the product would notice nothing
         self.threads = [threading.Thread(target=self._ask, daemon=True) for _ in range(4)]
         for t in self.threads:
             t.start()
@@ -508,9 +510,9 @@ class PathWorld:
         return said
 
     def door(self) -> str:
-        """The port production's door has for customers."""
+        """Where production's door is for customers: address and port."""
         got = subprocess.run(["docker", "port", self.target._door(PRODUCTION), "8080/tcp"], capture_output=True, text=True, check=True).stdout
-        return got.strip().rsplit(":", 1)[1]
+        return got.split()[0]
 
     def break_production(self) -> str:
         """The fault: the container that serves production is stopped from outside, and nothing starts it again."""

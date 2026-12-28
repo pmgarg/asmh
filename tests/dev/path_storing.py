@@ -190,12 +190,12 @@ class Client:
     """SIMULATED: a customer who keeps sums at production's own door. `told`: what the product confirmed, which it may never lose.
     `lost`: what it confirmed under an id that it later gave to another record, which only a store that forgot the first one does."""
 
-    def __init__(self, port: str):
-        self.port, self.told, self.lost, self.codes, self._stop = int(port), {}, [], [], threading.Event()
+    def __init__(self, door: str):
+        self.door, self.told, self.lost, self.codes, self._stop = door, {}, [], [], threading.Event()
         self.thread: threading.Thread | None = None
 
     def _ask(self, method: str, path: str, body: Any = None) -> tuple[int, Any]:
-        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
+        c = http.client.HTTPConnection(self.door, timeout=30)
         try:
             c.request(method, path, None if body is None else json.dumps(body), {"Content-Type": "application/json"})
             r = c.getresponse()

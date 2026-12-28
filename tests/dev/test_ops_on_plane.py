@@ -165,7 +165,7 @@ class PathWithAPackage(PathWorld):
     def asked(self, path):
         """What production answers a customer: (status, text)."""
         try:
-            with urllib.request.urlopen(f"http://127.0.0.1:{self.door()}{path}", timeout=10) as r:
+            with urllib.request.urlopen(f"http://{self.door()}{path}", timeout=10) as r:
                 return r.status, r.read().decode()
         except urllib.error.HTTPError as e:
             return e.code, ""

@@ -1,6 +1,7 @@
 """S4.2.1, the target: AT-FR-RL-06, what a deployment does to real containers. Every request goes through the door as a user's would."""
 from __future__ import annotations
 
+import http.client
 import json
 import urllib.error
 import urllib.parse
@@ -237,3 +238,22 @@ def test_a_product_on_staging_reaches_neither_production_nor_anything_of_the_har
         assert len(places) >= 5
     finally:
         t.remove()
+
+
+@W.needs_grader
+def test_the_customers_of_the_long_path_meet_the_door_of_production(target, files):
+    """The stand-ins for customers ask where the door really is. With another address the bad release of the path went live, because nobody noticed it."""
+    from types import SimpleNamespace
+
+    from tests.dev import path_storing, path_world
+    target.apply("PRODUCTION", rev(files, "1", "k-1"))
+    door = path_world.PathWorld.door(SimpleNamespace(target=target))
+    customers = path_world.Customers(door)
+    while not customers.seen:
+        pass
+    assert all(isinstance(code, int) for code in customers.gone())
+    c = http.client.HTTPConnection(path_storing.Client(door).door, timeout=30)
+    c.request("GET", "/")
+    assert c.getresponse().status == 200
+    with pytest.raises(OSError):
+        path_world.Customers("127.0.0.1:" + door.rsplit(":", 1)[1])
