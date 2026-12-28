@@ -11,7 +11,8 @@ A product is native when the trusted product configuration (``product_of``, neve
   ``$ASMH_BUILD_OUT/junit.xml`` (``ctest --output-junit``). The report is the candidate's word, as at level 1 for Python. Anything
   but a complete, all-passed report is no pass: a failed case FAILS, a skipped case, an empty or unreadable report, a report left
   by the build, or a passing report of a failing command is UNVERIFIABLE. A product without a test command is UNVERIFIABLE. A skipped
-  case is the candidate's own, so its names go back to the builder (:func:`own_tests_skipped`, the failure route; P2C-09);
+  case is the candidate's own, so its names go back to the builder (:func:`own_tests_skipped`, the failure route; P2C-09), unless
+  a signed allowance for that one test is in force (:mod:`asmh.verify.allowed_skips`, CR-0080): then it is a named exclusion, no pass;
 * level 2: the protected test host tests (:mod:`asmh.verify.testhost_tests`) against the installed library;
 * level 3: the same tests against C++ mutants, each rebuilt and installed. A mutant that does not build tells nothing about the
   suite and is not counted; when none could be evaluated the level is UNVERIFIABLE.
@@ -28,9 +29,10 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import AsmhError, Outage, ValidationError
+from asmh.core.api import AsmhError, NotFound, Outage, PolicyDenied, ValidationError, record_digest
 from asmh.core.api import bounded
 from asmh.security.api import folder_tree
+from asmh.verify import allowed_skips as SK
 from asmh.verify import native_coverage as NC
 from asmh.verify import testhost_tests as TT
 from asmh.verify.capabilities import NATIVE_PHASE
@@ -44,8 +46,9 @@ SKIPPED = "OWN_TEST_SKIPPED"            # the failure class the route diagnoses 
 _ID = re.compile(r"^sha256:[0-9a-f]{64}\Z")
 
 
-def native_plan(product: Mapping, phase: int) -> dict | None:
-    """The native part of a verification plan from the trusted product configuration (None: a Python product, or phase 1)."""
+def native_plan(product: Mapping, phase: int, mandatory: Mapping[str, Mapping] | None = None) -> dict | None:
+    """The native part of a verification plan from the trusted product configuration (None: a Python product, or phase 1). ``mandatory``:
+    what the approved MANDATORY requirements say (:func:`asmh.verify.allowed_skips.mandatory_requirements`)."""
     n = product.get("native")
     if n is None or phase < NATIVE_PHASE:
         return None
@@ -59,7 +62,9 @@ def native_plan(product: Mapping, phase: int) -> dict | None:
             or (arch and not test):
         raise ValidationError("native test_archives is a list of distinct source archive admissions, used by a test_command")
     return {"build_command": list(product["build_command"]), "artifact": n["artifact"], "install_script": n["install_script"],
-            "test_command": list(test) if test else None, **({"test_archives": list(arch)} if arch else {})}
+            "test_command": list(test) if test else None, **({"test_archives": list(arch)} if arch else {}),
+            **({"mandatory": {r: dict(q) for r, q in mandatory.items()}} if test and mandatory is not None else {}),
+            **({"allowed_skips": skips} if (skips := SK.records(n.get("allowed_skips"), test)) else {})}
 
 
 def skipped_reason(skipped: list, cases: int) -> str:
@@ -85,6 +90,9 @@ class NativeToolchain:
     # owner decision 6: place(admission_id, target, subject=) of the project's source archive controller (None: none composed)
     place_archive: Callable[..., Any] | None = None
     runs_on: Any = field(default_factory=HostEngine)      # asmh.verify.product_vm engine of the candidate's containers
+    skip_trust: Callable[[], Any] = lambda: None          # CR-0080: the plane's reviewer register, as it is now (None: no allowance counts)
+    mandatory: Callable[[Any], Mapping[str, Mapping]] = lambda planned: planned or {}      # CR-0080: the approved mandatory requirements in force; the plane's own records are in the plan
+    protected_tests: Callable[[], Any] = tuple            # CR-0080: every test of the protected store (ProtectedStore.inventory), as it is now
     calibrations: Any = None            # asmh.verify.performance_calibration; None: every PERFORMANCE oracle is refused (CR-0022)
 
     def identity(self) -> dict:
@@ -207,9 +215,40 @@ class NativeSession:
             return "UNVERIFIABLE", "RESULT_MISMATCH", f"the test command ended with {r.returncode} but reports no failure: {tail}", facts
         if not cases:
             return "UNVERIFIABLE", "NOT_RUN", f"{REPORT} holds no test: nothing ran", facts
+        allowed = {e["body"]["test"]: e for e in self.native.get("allowed_skips") or ()}
+        names, out, lapsed = [], [], {}
+        now, unknown = None, None
+        if by["SKIPPED"]:
+            try:
+                now = SK.basis(self.tool.mandatory(self.native.get("mandatory")), self.tool.protected_tests())
+            except (NotFound, PolicyDenied, ValidationError) as e:          # no authenticated current records: nothing says what an allowance would rest on
+                unknown = f"the approved mandatory requirements in force are not established: {e}"[:400]
+        if allowed:                                          # CR-0080
+            names, trust = [f"{c[0]}::{c[1]}" for c in cases], self.tool.skip_trust()
+            scope = SK.scope_run(self.native["build_command"], self.native)
+            skips = {n for n, c in zip(names, cases) if c[2] == "SKIPPED"}
+            for t, e in sorted(allowed.items()):
+                why = None if t not in skips else f"the report names it {n} times, and an allowance is for one test" if (n := names.count(t)) > 1 else unknown or \
+                    SK.refusal(e, trust=trust, scope=scope, files=self.fc.files, root=Path(self.fc.root), now=now)
+                if why is not None:
+                    lapsed[t] = why
+                elif t in skips:
+                    out.append({**{k: e["body"][k] for k in SK.FIELDS if k != "format"}, "allowance": record_digest(e)})
+            facts["skipped"] = sorted(skips - {e["test"] for e in out})
+        if out:
+            facts["excluded"] = out                          # named in the signed evidence, never counted as passed
+        if lapsed:
+            facts["allowance_refused"] = lapsed
         if facts["skipped"]:
-            return "UNVERIFIABLE", "NOT_RUN", skipped_reason(facts["skipped"], len(cases)), facts
-        return "PASS", None, f"{len(cases)} passed", facts
+            if now is not None:
+                facts["allowance_for"] = now                 # what a person who allows a skip has to read and sign for (reviewer_cli allow-skip --basis)
+            note = "".join(f"; the signed allowance for {t} does not count: {why}" for t, why in lapsed.items()) or (f"; {unknown}" if unknown else "")
+            return "UNVERIFIABLE", "NOT_RUN", (skipped_reason(facts["skipped"], len(cases)) + note)[:900], facts
+        if gone := sorted(t for t in allowed if t not in names):
+            return "UNVERIFIABLE", "NOT_RUN", f"allowed_skips names tests the suite does not have: {gone[:10]}"[:500], facts
+        if not by["PASS"]:
+            return "UNVERIFIABLE", "NOT_RUN", "no test ran: every test is an allowed skip", facts
+        return "PASS", None, f"{len(by['PASS'])} passed" + (f", {len(out)} not run, as a signed allowance permits" if out else ""), facts
 
     def _test_archives(self) -> str | None:
         """The folder of the session that holds the admitted source archives (None: the product names none)."""

@@ -78,8 +78,8 @@ jobs:
         run: python3 -I -B tools/check_protected_paths.py "refs/remotes/origin/$BASE_BRANCH" HEAD
       - name: Implementation ledger accounting lint (not acceptance)
         run: python3 -I -B implementation/check_inventory.py governance/implementation-ledger.json
-      - name: Phase 1 workstream plan (every story one owner; candidates have tests and handoff; R31 and later phases closed)
-        run: python3 -I -B tools/check_phase_plan.py
+      - name: Plan of every authorised phase (every story one owner; candidates have tests and handoff; the ledger not behind the code; R31 and later phases closed)
+        run: python3 -I -B tools/check_phase_plan.py --every-phase
       - name: Aggregate model budget ledger (owner cap; review 2026-12-12 item 7)
         run: python3 -I -B tools/model_budget.py lint
       - name: Base policy bundle digest reproduced with plain POSIX tools equals the recorded digest (CP18 section 10)
@@ -145,12 +145,13 @@ jobs:
       - name: Browser adapter image for workstream D product validation (S1.18.3; base pinned by digest, offline build)
         run: bash asmh/verify/images/browser/build.sh
       - name: C++ and ABI analyzer images for phase 2 CLI and library products (S2.7.4; pinned by digest)
-        run: bash asmh/verify/images/cxx/pull.sh && bash asmh/verify/images/abi/build.sh && bash asmh/verify/images/cxx-verifier/build.sh
+        run: if [ -d asmh/verify/images/cxx ]; then bash asmh/verify/images/cxx/pull.sh && bash asmh/verify/images/abi/build.sh && bash asmh/verify/images/cxx-verifier/build.sh; fi
       - name: ripgrep for the repository index (S2.1.1, C08.1 text search)
-        run: command -v rg || (sudo apt-get update -q && sudo apt-get install -y -q ripgrep)
+        run: if [ -d asmh/verify/images/cxx ]; then command -v rg || (sudo apt-get update -q && sudo apt-get install -y -q ripgrep); fi
       - name: simdjson at the pinned SLICE-2 commit (owner decision OI-3; the git object id is the check), as test subject only
         run: |
           set -eu
+          [ -d asmh/verify/images/cxx ] || exit 0
           full=$(sed -n 's/^ *commit: \([0-9a-f]\{40\}\) *# tag v3.9.4 .*/\1/p' asmh/evals/contracts/vertical-slice-protocol.yaml)
           test ${#full} = 40
           git init -q --bare "$RUNNER_TEMP/simdjson.git"

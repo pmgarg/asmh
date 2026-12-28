@@ -540,7 +540,8 @@ def test_a_dry_run_shows_every_step_and_changes_nothing():
     assert r.returncode == 0, r.stderr
     for part in ("useradd --system", "--require-hashes", "chmod 1771", "-m 0700 -o asmh-signer", "User=asmh-broker", "NoNewPrivileges=yes", "daemon-reload",
                  "--home-dir /srv/asmh/data/asmh-verification-controller", "--add-subuids", "enable-linger asmh-verification-controller",
-                 "ExecStart=/usr/bin/dockerd-rootless.sh --data-root /srv/asmh/data/", "write /etc/asmh/qa-signers.json", "write /opt/asmh-zones/installed-commit"):
+                 "ExecStart=/usr/bin/dockerd-rootless.sh --data-root /srv/asmh/data/", "write /etc/asmh/qa-signers.json",
+                 "write /opt/asmh-zones/installed-commit"):
         assert part in r.stdout, part
     assert all(line.startswith(("[dry-run]", "    ")) for line in r.stdout.splitlines()), r.stdout
 

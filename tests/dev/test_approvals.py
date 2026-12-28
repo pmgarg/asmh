@@ -222,10 +222,11 @@ def test_at_fr_pol_06_author_approval_refused_for_every_kind(w, kind):
         w.svc.grant(rid, H(ap), w.svc.record(rid)["binds_digest"])
 
 
-def test_an_author_written_as_human_id_is_the_same_person(w):
-    """SEC-12: a trace writes a person as human:<id>; the approver is compared by the bare directory id."""
+@pytest.mark.parametrize("written", ["human:{}", "{} ", "human:{} "])
+def test_an_author_written_another_way_is_the_same_person(w, written):
+    """SEC-12: a trace writes a person as human:<id>; the approver is compared as a person, without case and outer spaces (V-WD-04)."""
     ap = approver_for("SPEC")
-    rid, _ = w.ask("SPEC", authors=[f"human:{ap}"])
+    rid, _ = w.ask("SPEC", authors=[written.format(ap.upper() if written == "{} " else ap)])
     with guard_fails("author"):
         w.svc.grant(rid, H(ap), w.svc.record(rid)["binds_digest"])
 

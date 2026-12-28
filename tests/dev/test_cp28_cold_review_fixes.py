@@ -51,6 +51,7 @@ from asmh.core.api import Conflict, PolicyDenied, Unavailable, new_id, record_di
 from asmh.core.eventlog import EventDraft
 from asmh.core.transitions import CREATED_TYPE
 from asmh.policy.engine import platform_cause
+from tests.dev.policy_fixtures import signed_answer
 from tests.dev.test_cp26_pol08_suspension import (ALLOWED, DENIED, _production_checkpoint_port, ask, escalations,
                                                   settle, suspensions, terminal_failures)
 from tests.dev.test_cp27_run_admission import SHELL, SVC, Run
@@ -575,7 +576,8 @@ def test_audit_a_granted_ask_allow_names_its_grant_in_the_log(tmp_path, ask_regi
     with w.p.store.read() as u:
         (apr,) = [a for a in u.projections.list("approval") if a.data.get("kind") == "ASK"]
     rec = w.p.cp.approvals.record(apr.entity_id)
-    w.p.cp.approvals.grant(apr.entity_id, {"id": "sam-sec", "kind": "human"}, rec["binds_digest"])
+    w.p.cp.approvals.grant(apr.entity_id, {"id": "sam-sec", "kind": "human"}, rec["binds_digest"],
+                               decision=signed_answer(apr.entity_id, "sam-sec"))
     r = ask(w.p, w.b2, w.run, w.bearer, SHELL)
     assert r.body["decision"] == "ALLOW" and "ask_approval_granted" in r.body["reasons"], r.body
     (logged,) = _decided(w, r.body["decision_id"])

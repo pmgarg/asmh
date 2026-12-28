@@ -12,7 +12,9 @@ What the control plane says and the service cannot check: the deployed phase, th
 over every calibration it holds. A package's wheels are the ones the candidate's commit lists by sha256; a source archive's git tree is in the
 result (asmh.verify.native_verify), so a reader can hold it against the admission. The files' digest and the calibration are in the ledger; the
 phase shows in the environment that the evidence names. A calibration counts only with a QA person's signature under this service's own register, on
-this machine and with the harness in force; the first one a candidate is measured under stays its only one."""
+this machine and with the harness in force; the first one a candidate is measured under stays its only one. An allowance to leave a test of the
+library's own suite out counts only with the signature of somebody in this service's own reviewer register (:func:`signers`), and so does a
+decision that a finding of the exploration is no defect (:func:`decisions`)."""
 from __future__ import annotations
 
 import io
@@ -27,6 +29,7 @@ from asmh.security import api as S
 from asmh.verify.abi_analyzer import AbiAnalyzer, analyze_library_change
 from asmh.verify.abi_qualification import run_qualification as run_abi_qualification, tool_identity
 from asmh.verify.behaviour import OBSERVER_DIGEST
+from asmh.verify.controller_reviews import trust as reviewer_trust
 from asmh.verify.cxx_profile import profile_checks as run_profile_checks
 from asmh.verify.discovery_toolchains import discovery_toolchains
 from asmh.verify.http_timing import HttpTimingCalibrations, executor_digest
@@ -35,6 +38,9 @@ from asmh.verify.native_verify import NATIVE_PHASE, NativeToolchain, VerifierEnv
 from asmh.verify.own_coverage import COLLECTOR_DIGEST
 from asmh.verify.performance_calibration import PerformanceCalibrations
 from asmh.verify.qa_signers import QaSignerRegister
+from asmh.verify.phase2_product import deciders
+from asmh.verify.protected_store import CONTROLLER
+from asmh.verify.regression_scenarios import DECIDABLE_FINDINGS, OWNERS_FINDINGS, seen
 from asmh.verify.repository_commands import ExecutorCommandRunner
 from asmh.verify.service import ExecutorUnavailable, freeze
 
@@ -174,11 +180,82 @@ def timed(session: Any, handed_over: Mapping) -> tuple[Any, Any]:
     return calls, answers
 
 
+def signers(session: Any) -> Any:
+    """Whose signature on an allowance to leave a test out (CR-0080) or on a decision that a finding is no defect (CR-0077) counts: this service's own
+    copy of the reviewer register, from root's deployment file (asmh.verify.controller_reviews); None where it names nobody."""
+    return reviewer_trust(session.service) if session.service.reviewers else None
+
+
+def decisions(session: Any, plan: Mapping, requirements_digest: str | None) -> Mapping:
+    """``plan`` with the decisions that a finding is no defect which count here (CR-0077): signed by somebody in this service's own register, in the role
+    the finding asks for, for the observations that were signed and for the requirements of ``requirements_digest``: those the QA person signed the
+    manifest of this session for (asmh.verify.controller_product.signed_use), and for the design of :func:`approved_design`, by its digest. The others
+    are named and count for nothing."""
+    claimed, trust = dict(plan.get("no_defects") or {}), signers(session)
+    design, no_design = approved_design(session, plan, trust)
+    plan = {**{k: v for k, v in plan.items() if k != "design_review"}, **({"approved_design": design} if design else {})}
+    if not claimed:
+        return plan
+    from asmh.evals.api import OWNER_APPROVER, no_defect_decision
+    shown, refused = {}, {}
+    for sid in deciders(claimed):
+        try:
+            if trust is None:
+                raise PolicyDenied("this service has no reviewer register")
+            said, role = no_defect_decision((plan.get("decisions") or {}).get(sid), trust, project_id=session.project, scenario=sid)
+            for o in said["covers"]:
+                if o["class"] not in DECIDABLE_FINDINGS or o["class"] in OWNERS_FINDINGS and role != OWNER_APPROVER:
+                    raise PolicyDenied(f"a {role} key does not decide on {o['class']}")
+            if not requirements_digest or said["for_versions"].get("requirements_digest") != requirements_digest:
+                raise PolicyDenied("it was decided for other requirements than the manifest of this session is signed for")
+            if design is None:
+                raise PolicyDenied(f"the design in force cannot be verified: {no_design}")
+            if said["for_versions"].get("design_digest") != design["digest"]:
+                raise PolicyDenied("it was decided for another design than the one that a person approved last")
+            for o in said["covers"]:
+                shown.setdefault(seen(o["class"], o["where"], o["steps"]), []).append(sid)
+        except (AsmhError, KeyError, TypeError, ValueError, AttributeError) as e:
+            if isinstance(e, Unavailable):
+                raise
+            refused[sid] = f"{type(e).__name__}: {e}"[:300]
+    counts = {o: [sid for sid in sids if sid in shown.get(o, ())] for o, sids in claimed.items()}
+    return {**plan, "no_defects": {o: sids for o, sids in counts.items() if sids}, **({"not_counted": refused} if refused else {})}
+
+
+def approved_design(session: Any, plan: Mapping, trust: Any) -> tuple[dict | None, str]:
+    """({id, digest, reviewed_at, obligations}, "") of the design in force, or (None, why): the one in the approval that a person signed, under this
+    service's own register, its digest computed from the design they were shown. Every session that was given one is in this service's ledger, so a
+    design whose approval is older than that of another one it was ever shown is not in force, whatever the control plane says (CR-0077)."""
+    from asmh.evals.api import design_decision
+    if trust is None:
+        return None, "this service has no reviewer register"
+    try:
+        got = design_decision(plan.get("design_review"), trust, project_id=session.project)
+    except (AsmhError, KeyError, TypeError, ValueError, AttributeError) as e:
+        if isinstance(e, Unavailable):
+            raise
+        return None, f"{type(e).__name__}: {e}"[:300]
+    newer = next((d for e in session.service.entries(session.project) if e["kind"] == "PRODUCT" and (d := e.get("design"))
+                  and d["digest"] != got["digest"] and d["reviewed_at"] >= got["reviewed_at"]), None)
+    return (None, f"a person approved design {newer['digest']} later than the one that was handed over") if newer else (got, "")
+
+
+def signed_mandatory(session: Any) -> dict[str, dict]:
+    """The approved mandatory requirements in force, from the signed reviews this service has checked itself; what the plan of a job says of them
+    counts for nothing (CR-0080 clause 2). It refuses while no signed review is registered."""
+    from asmh.verify.allowed_skips import said
+    from asmh.verify.controller_approved import approved
+    got = approved(session)
+    return {r: said(got.requirements[r]) for r in sorted(got.mandatory)}
+
+
 def toolchain(session: Any, job: Any, deployed: Mapping) -> NativeToolchain | None:
     """The C++ toolchain sandbox with the calibrations of one job; None before the phase that has it."""
     if phase_of(deployed) < NATIVE_PHASE:
         return None
-    return NativeToolchain(place_archive=handed(job, "source_archive"), runs_on=session.service.product_engine, calibrations=timed(session, deployed)[0])
+    return NativeToolchain(place_archive=handed(job, "source_archive"), runs_on=session.service.product_engine, calibrations=timed(session, deployed)[0],
+                           skip_trust=lambda: signers(session), mandatory=lambda _planned: signed_mandatory(session),
+                           protected_tests=lambda: session.store.inventory(CONTROLLER, purpose="the tests a signed skip is bound to (CR-0080)"))
 
 
 def verifier(session: Any, job: Any, deployed: Mapping) -> dict[str, Any]:

@@ -11,6 +11,7 @@ import pytest
 
 from asmh.core.api import InMemoryStateStore, new_id
 from asmh.policy.api import Directory, PolicyBundleRegistry, PolicyEngine, run_permission_decider
+from tests.dev.policy_fixtures import signed_answer
 from tests.dev.conftest import *  # noqa: F401,F403
 from tests.dev.policy_fixtures import AGENT, set_meta, sign
 from tests.dev.test_approvals import H, World
@@ -70,7 +71,7 @@ def test_composed_plane_grants_a_dependency_ask_end_to_end(base_registry, tmp_pa
             break
         assert out.approval_id not in granted, "the same ASK is asked again after its grant"
         rec = p.cp.approvals.record(out.approval_id)
-        p.cp.approvals.grant(out.approval_id, SEC, rec["binds_digest"])          # the authorised human approves
+        p.cp.approvals.grant(out.approval_id, SEC, rec["binds_digest"], decision=signed_answer(out.approval_id, SEC["id"]))          # the authorised human approves
         assert p.cp.approvals.record(out.approval_id)["state"] == "GRANTED"
         granted.add(out.approval_id)
         out = ctl.request(lock, root="asmhnew", subject=AGENT)
@@ -88,7 +89,7 @@ def test_composed_plane_grants_a_run_ask(policy_trust, ask_bundle):
     req = request("shell", {"command": "make"})
     assert dec.decide(run_view(), req)["decision"] == "ASK"
     ((_, rid, state, digest),) = _approvals(store)
-    p.cp.approvals.grant(rid, SEC, digest)
+    p.cp.approvals.grant(rid, SEC, digest, decision=signed_answer(rid, SEC["id"]))
     d = dec.decide(run_view(), req)
     assert d["decision"] == "ALLOW" and "ask_approval_granted" in d["reasons"]
     registry.close()
@@ -161,7 +162,7 @@ def test_bundle_activation_on_the_plane_marks_bound_approvals_stale(policy_trust
     dec.decide(view, request("shell", {"command": "make"}))
     dec.decide(view, request("shell", {"command": "make test"}))
     (a, b) = [r[1] for r in _approvals(store)]
-    p.cp.approvals.grant(b, SEC, p.cp.approvals.record(b)["binds_digest"])
+    p.cp.approvals.grant(b, SEC, p.cp.approvals.record(b)["binds_digest"], decision=signed_answer(b, SEC["id"]))
     registry.load(b2)                                       # the activation hook announces the new version
     assert not [h for h in registry.history if h["result"] == "OBSERVER_FAILED"], registry.history
     states = {r[1]: r[2] for r in _approvals(store)}
@@ -184,7 +185,7 @@ def test_maintenance_restales_an_approval_whose_bound_subject_changed():
                                  scope={"action": "x", "target": "y", "params_digest": "sha256:" + "2" * 64},
                                  binds=dict(current), subject=("cp22_subject", "s1"),
                                  requested_by={"id": "asmh-scheduler", "kind": "service"})
-    p.cp.approvals.grant(rid, SEC, p.cp.approvals.record(rid)["binds_digest"])
+    p.cp.approvals.grant(rid, SEC, p.cp.approvals.record(rid)["binds_digest"], decision=signed_answer(rid, SEC["id"]))
     assert p.cp.restale_approvals(pid) == []                 # nothing changed: nothing moves
     current["artifact_digests"] = ["sha256:" + "3" * 64]     # the bound artifact gets a new version
     jobs = p.cp.maintenance(pid)

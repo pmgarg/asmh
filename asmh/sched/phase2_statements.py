@@ -23,12 +23,14 @@ import json
 from typing import Any, Mapping
 
 from asmh.core.api import AsmhError, ReadView, ValidationError, record_digest, thaw
+from asmh.arch.api import design_record_digest
+from asmh.evals.api import designs_shown
 from asmh.sched.phase2_constraints import derived
-from asmh.sched.phase2_product import ProductDefects
+from asmh.sched.phase2_product import DESIGN_REVIEW, ProductDefects
 from asmh.sched.phase2_reviews import SERVICE, review
 from asmh.sched.phase2_trajectory import ENVIRONMENTS, RECORD, WRITERS
 from asmh.sched.waits import WAIT_SUBJECT
-from asmh.verify.api import REVIEW_ROLES
+from asmh.verify.api import DECIDABLE_FINDINGS, REVIEW_ROLES
 
 SUBJECT, REQUEST = "human_statement", "project_request"
 SCENARIO = "regression_scenario/"
@@ -37,7 +39,7 @@ BASIS, RULE = "architecture_basis", "architecture_rule_spec"
 OWNER = frozenset({"owner"})
 # change_of -> (the roles of the plane's directory that decide it, the role asked for a review); a scenario: REVIEW_ROLES
 DECIDERS = {ENVIRONMENTS: (WRITERS, "owner"), BASIS: (OWNER, "owner"), RULE: (OWNER | {"reviewer"}, "reviewer")}
-FIELDS = {"decision", "reason", "criterion", "obligation_id"}
+FIELDS = {"decision", "reason", "criterion", "obligation_id", "basis"}
 WAIT_ENVIRONMENTS = "environment-registry"
 STATED = frozenset({WAIT_SCENARIOS, WAIT_ENVIRONMENTS})          # waits that a GRANT or a DENY does not answer: they need a statement
 MERGE_STAGE = "REGRESSION_AFTER_INTEGRATION"
@@ -45,6 +47,12 @@ MERGE_STAGE = "REGRESSION_AFTER_INTEGRATION"
 
 def is_statement(change_of: Any) -> bool:
     return isinstance(change_of, str) and (change_of in DECIDERS or change_of.startswith(SCENARIO))
+
+
+def _once(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    if len(out := dict(pairs)) != len(pairs):
+        raise ValidationError("the statement gives a key twice")
+    return out
 
 
 class Statements:
@@ -99,7 +107,7 @@ class Statements:
             about = d["change_of"]
             roles, ask = DECIDERS.get(about, (REVIEW_ROLES, "reviewer"))
             try:
-                said = json.loads(d.get("text") or "")
+                said = json.loads(d.get("text") or "", object_pairs_hook=_once)         # who decides reads the text, so it has one reading
                 state, by = self._decider(pid, rid, read, who, roles, ask)
                 if state == "REQUESTED":
                     out.append({"action": "STATEMENT_REVIEW", "request": rid, "state": state})
@@ -148,7 +156,7 @@ class Statements:
         else:
             self.cp.phase2.gates.register_rule_spec(pid, said["ref"], said["kind"], said["spec"], actor=by)
 
-    def _scenario(self, pid: str, sid: str, said: Any, by: Mapping[str, str]) -> None:
+    def _scenario(self, pid: str, sid: str, said: Any, by: Mapping[str, str], signed: str | None = None, proof: Mapping | None = None) -> None:
         if not isinstance(said, Mapping) or set(said) - FIELDS or not isinstance(said.get("reason"), str):
             raise ValidationError(f"the review is an object of {sorted(FIELDS)} with a reason")
         defects = ProductDefects(self.cp, pid)
@@ -157,7 +165,7 @@ class Statements:
         if prior and all(prior.get(k) == said.get(k) for k in FIELDS) and prior["by"]["id"] == by["id"]:
             return                                                           # applied before a crash lost the outcome
         defects.review(sid, by, decision=str(said.get("decision")), reason=said["reason"], criterion=said.get("criterion"),
-                       obligation_id=said.get("obligation_id"))
+                       obligation_id=said.get("obligation_id"), basis=said.get("basis"), signed=signed, proof=proof)
 
     def _settle(self, pid: str, rid: str, status: str, why: str, by: Mapping[str, str] | None = None,
                 seq: int | None = None) -> dict:
@@ -202,10 +210,13 @@ class Statements:
             p = u.projections.get(f"record:{WAIT_SUBJECT}", str(subj.get("id")))
         return p is not None and p.data.get("key") in STATED
 
-    def answer(self, pid: str, question: Mapping[str, Any], said: Mapping[str, Any], by: Mapping[str, str]) -> None:
-        """Apply the person's answer with the same call, and so the same checks, as a statement made through the API."""
+    def answer(self, pid: str, question: Mapping[str, Any], said: Mapping[str, Any], by: Mapping[str, str], signed: str | None = None,
+               proof: Mapping[str, Any] | None = None) -> None:
+        """Apply the person's answer with the same call, and so the same checks, as a statement made through the API. ``signed``: the digest of the
+        signed decision that carries it; that a finding is no defect is decided in no other way (CR-0077). ``proof``: that decision and its packet,
+        kept so that whoever verifies checks the signature itself."""
         if question["kind"] == "REGRESSION_SCENARIO":
-            self._scenario(pid, question["content"]["id"], said, by)
+            self._scenario(pid, question["content"]["id"], said, by, signed, proof)
             self._ask_scenarios(pid)
         elif question["kind"] == "ENVIRONMENT_REGISTRY":
             self.cp.phase2.trajectory.register_environments(pid, said.get("environments"), actor=by)
@@ -214,6 +225,18 @@ class Statements:
             self.cp.reopen_wait(pid, question["content"]["key"], actor=by)
         else:
             raise ValidationError(f"no such question: {question['kind']}")
+
+    def design_reviewed(self, pid: str, proof: Mapping[str, Any]) -> None:
+        """Keep the signed approval of a design with its packet (CR-0077): the verification service reads from it, and from nothing the plane says,
+        which design a person approved."""
+        (rid, data), = designs_shown(proof["packet"]).items()
+        key = derived("art", DESIGN_REVIEW, pid, design_record_digest(data))
+        with self.cp.store.read() as u:
+            old = u.projections.get(f"record:{DESIGN_REVIEW}", key)
+        body = {"project_id": pid, "design": rid, "digest": design_record_digest(data), "proof": thaw(dict(proof))}
+        if old is None or thaw(old.data) != body:
+            self.cp.engine.put_record(DESIGN_REVIEW, key, body, project_id=pid, actor=dict(SERVICE), idempotency_key=f"design-review:{record_digest(body)}",
+                                      expected_version=0 if old is None else old.version)
 
     def _ask_scenarios(self, pid: str) -> list[dict]:
         ids = self.proposed(pid)
@@ -241,12 +264,15 @@ class Statements:
         e = ProductDefects(self.cp, pid).phase2.suite(pid).entries.get(sid)
         if e is None:
             return None
-        approved = set(self.cp._approved_criteria(pid))
+        approved, defects = set(self.cp._approved_criteria(pid)), ProductDefects(self.cp, pid)
+        no_defect = {"possible": not (why := defects.not_dismissible(sid)), **({"why_not": why} if why else {}), "bases": defects.bases(),
+                     "for_versions": defects.phase2.versions_of(pid), "covers": defects.covers(sid), **defects.observed(sid)} if e.scenario["class"] in DECIDABLE_FINDINGS else {
+                         "possible": False, "why_not": f"{e.scenario['class']} is not a finding of the exploration"}
         return {"id": sid, "artifact_type": "REGRESSION_SCENARIO", "project_id": pid, "status": e.status, "scenario": thaw(e.scenario),
                 "defect": thaw(e.ticket), "review": thaw(e.review) if e.review else None,
                 "withdrawal": thaw(e.withdrawal) if e.withdrawal else None, "lapsed": thaw(e.lapsed), "bindings": [
                     {"criterion": c, "obligation_id": o["id"]} for o in (self.cp._compilation(pid) or {}).get("test_obligations") or []
-                    for c in o.get("criteria") or () if c in approved]}
+                    for c in o.get("criteria") or () if c in approved], "no_defect": no_defect}
 
 
 __all__ = ["SUBJECT", "Statements", "is_statement"]

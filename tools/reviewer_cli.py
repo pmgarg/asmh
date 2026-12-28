@@ -64,9 +64,10 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
         your decision of one approval a real-model trial waits for (asmh.evals.approval_review): the packet's approval and
         the content under review are printed, then the verdict and the confirmation phrase are asked for. Run it on your
         own machine on a copy of packet.json, then copy only DECISION.json back beside the packet on the runner. An
-        approval of the role owner needs your OWNER_APPROVER key, one of the role reviewer also takes INDEPENDENT_VERIFIER.
+        approval of the role owner needs your OWNER_APPROVER key, one of the role reviewer also takes INDEPENDENT_VERIFIER;
+        one of the role security_approver (a dependency that needs a decision, CR-0079) needs a SECURITY_APPROVER key.
         Some packets take a statement: a regression scenario --verdict ACCEPT with --statement '{"reason": "...", "criterion":
-        "...", "obligation_id": "..."}' (one of the packet's bindings), or REJECT or SPEC_GAP with a reason; the environments
+        "...", "obligation_id": "..."}' (one of the packet's bindings), or REJECT, SPEC_GAP or NOT_A_DEFECT with a reason; the environments
         STATE with '{"environments": [...]}'; an escalation you denied REOPEN with a reason
   reviewer_cli.py source-review-verify --packet PACKET.json --decision DECISION.json [--register PATH]
         check a signed source review against its packet and the reviewer register (default
@@ -139,6 +140,10 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
         archive root, the runner's current inventory and witness bytes and the listed archives; valid 24 h at most and
         once. The runner verifies it against the governance ref's reviewer register
 
+  reviewer_cli.py allow-skip --product PRODUCT.json --basis BASIS.json --test SUITE::NAME --file PATH [--repo DIR] --reason TEXT --why-not-mandatory TEXT --days N
+                             --credential-file PATH --out FILE
+        CR-0080: OWNER_APPROVER or INDEPENDENT_VERIFIER. Allow one named, nonmandatory test of a library's own suite to skip itself, for this version
+        of its file and this product configuration, at most 90 days (asmh.verify.allowed_skips). The skip never counts as passed.
   reviewer_cli.py heldout-approve --request REQUEST.json --days N --reason TEXT --ref REF --credential-file PATH --out FILE
   reviewer_cli.py heldout-revoke --approval APPROVAL.json --reason TEXT --ref REF --credential-file PATH --out FILE
   reviewer_cli.py heldout-result --aggregate AGGREGATE.json --approval APPROVAL.json --credential-file PATH --out FILE
@@ -294,6 +299,7 @@ runner or the builder machine; the runner side of every owner decision is export
 import argparse
 import json
 import os
+import subprocess
 import sys
 from typing import Mapping, Sequence
 from pathlib import Path
@@ -451,7 +457,6 @@ def audit_completion(cred, *, sheet: dict, confirm) -> dict:
 
 def _gh(path: str, *, binary: bool = False):
     """GET repos/... as GitHub reports it, through the evaluation account's own `gh` login."""
-    import subprocess
     out = subprocess.run(["gh", "api", path], capture_output=True, text=not binary, timeout=120)
     if out.returncode != 0:
         err = out.stderr if isinstance(out.stderr, str) else out.stderr.decode("utf-8", "replace")
@@ -520,7 +525,8 @@ def state_person(register: Path, person: str, *, identity: str | None = None, ke
     for f in sorted({register, *(p for n in ("register.json", "qa-signers.json") if (p := register.with_name(n)).is_file())}):
         said += [f"  {f.name}: {e['identity']} ({e['role']}, {e['status']}) {e['key_id']}" for e in _keys_of(f)
                  if one_person(e.get("person", "")) == one_person(person)]
-        said += [f"  {f.name}: {e['identity']} ({e['role']}) names nobody yet" for e in _keys_of(f) if "person" not in e and e["status"] == "ACTIVE"]
+        said += [f"  {f.name}: {e['identity']} ({e['role']}) names nobody yet" for e in _keys_of(f)
+                 if "person" not in e and (e["status"] == "ACTIVE" or e["role"] == "OWNER_APPROVER")]
     return "\n".join(said)
 
 
@@ -1120,7 +1126,7 @@ def _main(argv, confirm) -> int:
     p.add_argument("--credential-file")
     p.add_argument("--packet", required=True)
     p.add_argument("--out", required=True)
-    p.add_argument("--verdict", choices=("APPROVE", "DENY", "ACCEPT", "REJECT", "SPEC_GAP", "STATE", "REOPEN"))
+    p.add_argument("--verdict", choices=("APPROVE", "DENY", "ACCEPT", "REJECT", "SPEC_GAP", "NOT_A_DEFECT", "STATE", "REOPEN"))
     p.add_argument("--statement", type=json.loads)
     p.add_argument("--acknowledge", action="append", default=[])
     p.add_argument("--notes", default="")
@@ -1206,6 +1212,12 @@ def _main(argv, confirm) -> int:
     p.add_argument("--credential-file")
     for a in ("--request", "--reason", "--ref", "--out"):
         p.add_argument(a, required=True)
+    p.add_argument("--days", type=int, required=True)
+    p = sub.add_parser("allow-skip")
+    p.add_argument("--credential-file")
+    for a in ("--product", "--basis", "--test", "--file", "--reason", "--why-not-mandatory", "--out"):
+        p.add_argument(a, required=True)
+    p.add_argument("--repo", default=".", help="your checkout of the library, where you read --file")
     p.add_argument("--days", type=int, required=True)
     p = sub.add_parser("heldout-revoke")
     p.add_argument("--credential-file")
@@ -1458,6 +1470,16 @@ def _main(argv, confirm) -> int:
             _write_new(args.out, signed)
             print(f"signed archive chain checkpoint written to {args.out}: add it to the \"checkpoints\" list of "
                   "governance/archive-chain-checkpoints.json on governance/phase1-controls")
+        elif args.cmd == "allow-skip":
+            from asmh.verify import allowed_skips as SK
+            cred = load_credential(_cred_path(args))
+            basis = json.loads(Path(args.basis).read_text(encoding="utf-8"))      # `allowance_for` of the run that reported the skipped test
+            listed = subprocess.run(["git", "-C", args.repo, "ls-files", "-z"], capture_output=True, text=True, check=True).stdout
+            body = SK.allowance(json.loads(Path(args.product).read_text(encoding="utf-8")), for_basis=basis, test=args.test, file=args.file,
+                                files=[f for f in listed.split("\0") if f], root=Path(args.repo), reason=args.reason, why_not_mandatory=args.why_not_mandatory,
+                                days=args.days, credential=cred)
+            _write_new(args.out, SK.sign(body, cred, lambda text: confirm(SK.shown(basis) + "\n" + text)))
+            print(f"signed allowance written to {args.out}: add it to native.allowed_skips of the product configuration")
         elif args.cmd in ("heldout-approve", "heldout-revoke", "heldout-result"):
             from asmh.evals import heldout_approval as HA
             cred = load_credential(_cred_path(args))

@@ -118,3 +118,9 @@ BROKER = {"principal": "asmh-secret-broker", "kind": "service", "role": "broker"
 MEMORY = {"principal": "asmh-memory-service", "kind": "service", "role": "memory"}
 HUMAN = {"principal": "owner-1", "kind": "human", "role": "owner"}
 
+
+def signed_answer(rid: str, who: str, verdict: str = "APPROVE") -> dict:
+    """The answer of a signed round as `ApprovalService.grant` / `deny` get it, for tests of what follows such an answer (CR-0079: a question to the
+    security approver takes no other one). The round itself, with real keys and refused forgeries: tests/dev/test_p2_security_approver.py."""
+    from asmh.core.api import record_digest
+    return {"decision": record_digest({"approval": rid, "signer": who, "verdict": verdict}), "item": f"approval/{rid}", "verdict": verdict, "signer": who}

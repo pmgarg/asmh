@@ -38,6 +38,7 @@ import pytest
 from asmh.core.api import EventDraft, new_id, record_digest, thaw
 from asmh.core.eventlog import event_hash
 from asmh.policy.api import PdpError, PolicyEngine
+from tests.dev.policy_fixtures import signed_answer
 from tests.dev.test_cp26_pol08_suspension import ALLOWED, DENIED, LATE, ask, ask_once, denials, settle, suspensions
 from tests.dev.test_cp27_run_admission import (Run, STOP, _endpoints, _plane, ask_registry)  # noqa: F401
 from tests.dev.test_run_permissions import ask_bundle  # noqa: F401  (session fixture: base bundle + shell ASK)
@@ -418,7 +419,8 @@ def test_cr0033_a_granted_ask_is_logged_as_the_allow_it_answers(tmp_path, ask_re
     with w.p.store.read() as u:
         (apr,) = [a for a in u.projections.list("approval") if a.data.get("kind") == "ASK"]
     rec = w.p.cp.approvals.record(apr.entity_id)
-    w.p.cp.approvals.grant(apr.entity_id, {"id": "sam-sec", "kind": "human"}, rec["binds_digest"])
+    w.p.cp.approvals.grant(apr.entity_id, {"id": "sam-sec", "kind": "human"}, rec["binds_digest"],
+                               decision=signed_answer(apr.entity_id, "sam-sec"))
     n = len([e for e in w.p.store.iter_events() if e.type == "policy.decided"])
     r = ask(w.p, w.b2, w.run, w.bearer, SHELL)
     assert r.body["decision"] == "ALLOW" and "ask_approval_granted" in r.body["reasons"], r.body
@@ -434,7 +436,7 @@ def test_cr0033_a_denied_ask_is_one_logged_deny(tmp_path, ask_registry):
     assert ask(w.p, w.b2, w.run, w.bearer, SHELL).body["decision"] == "ASK"
     with w.p.store.read() as u:
         (apr,) = [a for a in u.projections.list("approval") if a.data.get("kind") == "ASK"]
-    w.p.cp.approvals.deny(apr.entity_id, {"id": "sam-sec", "kind": "human"})
+    w.p.cp.approvals.deny(apr.entity_id, {"id": "sam-sec", "kind": "human"}, decision=signed_answer(apr.entity_id, "sam-sec", "DENY"))
     n = len([e for e in w.p.store.iter_events() if e.type == "policy.decided"])
     r = ask(w.p, w.b2, w.run, w.bearer, SHELL)
     assert r.body["decision"] == "DENY" and "ask_approval_denied_or_expired" in r.body["reasons"], r.body

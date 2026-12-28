@@ -151,6 +151,8 @@ def test_an_infeasible_top_scoring_alternative_is_never_selected():             
     p, c = designing(risk="MEDIUM")
     p.cp.set_architecture_basis(p.prj, weights={**ZERO, "COST": 1}, actor=IF.OWNER)
     job = submission(p, [iface("IF-NIGHTLY", "JOB", {"trigger": "0 2 * * *", "operation": "approve"}, [c])])
+    with pytest.raises(ValidationError, match="no verifier route can observe it"):           # CR-0090: told once, then judged as it is
+        commit(p, job)
     done = both(p, job, submission(p, two(c)))
     assert any("SELECTED" in x for x in done), done
     alts = {len(a["compilation"]["digest"]) and a["eligible"]: a for a in

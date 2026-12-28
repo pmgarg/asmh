@@ -29,25 +29,33 @@ GateService evaluates them with the merge request as the subject.
 """
 from __future__ import annotations
 
+import re
+from collections import Counter
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
-from asmh.arch.api import current_design_record, quality_gate, rule_spec_problems, set_before_coding
-from asmh.core.api import PolicyDenied, ReadView, ValidationError, bytes_digest, record_digest, thaw
+from asmh.arch.api import ARC1_KINDS, current_design_record, quality_gate, rule_spec_problems, set_before_coding
+from asmh.core.api import PolicyDenied, ReadView, ValidationError, bytes_digest, record_digest, thaw, workdirs
 from asmh.gates.api import ApplicabilityContext, GateInputs
-from asmh.sched.design_stage import ADR, ADR_ACCEPTANCE, acceptance_id, adr_refusal, compilation_of, content_digest
+from asmh.sched import phase2_adaptation as AD
+from asmh.sched.design_stage import ADR, ADR_ACCEPTANCE, MAX_REWORK, acceptance_id, adr_refusal, compilation_of, content_digest
 from asmh.sched.integration.githost import GitHost
 from asmh.sched.phase2_constraints import VERIFIER, derived, outside, tree_entries
+from asmh.sched.project import open_planning_task
 from asmh.verify.api import MEASURED, Reason, attempt_tests, criteria_texts, expected_obligations, measured_by, measures, tree_subject
 from asmh.verify.api import gate_checks as G
 
 ARCH_SUITE, QUALITY_SUITE, TRACE_SUITE = G.ARCH_SUITE, G.QUALITY_SUITE, G.TRACE_SUITE
 NOTHING_MEASURES, static_metrics, tree_counts, tree_digest = G.NOTHING_MEASURES, G.static_metrics, G.tree_counts, G.tree_digest
-RULE_SPEC, EVALUATION = "architecture_rule_spec", "quality_evaluation"
+RULE_SPEC, EVALUATION, BROKEN = "architecture_rule_spec", "quality_evaluation", "architecture_evaluation"
+ENDED = ("SUCCEEDED", "CANCELLED", "INVALIDATED", "FAILED_TERMINAL")
+RULE_REASON = "ARCHITECTURE_RULE"                          # why a repair of what the target branch already broke is planned (CR-0078)
+_EXIT = re.compile(r" -> exit -?\d+$")                       # a command that failed before and after is one violation
 STATEMENT = "gate_statement"                                # constraints undecided on this plane, where the verification controller's service alone signs: unsigned
 MERGE_REQUEST = "merge_request"                             # the gates' subject, and what a waiver of one of their items is for
+_LINE = re.compile(r"\bline \d+")
 GATES = ("REQUIREMENTS", "ARCHITECTURE", "QUALITY")
 ITEMS = {"ARC-1": "ARCHITECTURE", "ARC-3": "ARCHITECTURE", "QLT-1": "QUALITY"}      # what is evaluated of a merge tree -> its gate
 WORSE = {"UNVERIFIABLE": 0, "PASS": 1, "FAIL": 2}          # an evaluation that measured replaces one that could not
@@ -55,6 +63,18 @@ WORSE = {"UNVERIFIABLE": 0, "PASS": 1, "FAIL": 2}          # an evaluation that 
 
 def _nobody_signs(**_what: Any) -> None:
     raise PolicyDenied("no verification controller's service is composed that could evaluate and sign it")
+
+
+def _hidden_by(now: Mapping[str, Any], base: Mapping[str, Any] | None) -> list[str]:
+    """What this change itself keeps the check of a rule from seeing (CR-0078 clause 5): each place it cannot read that the target branch does not
+    have, and, where the target branch could be decided and the change cannot, the reason."""
+    left, new = Counter(_LINE.sub("", b) for b in (base or {}).get("blind") or ()), []
+    for b in now.get("blind") or ():
+        if left[k := _LINE.sub("", b)] > 0:
+            left[k] -= 1
+        else:
+            new.append(b)
+    return new or (list(now["evidence"]) if now["verdict"] == "UNVERIFIABLE" and (base or {}).get("verdict") in ("PASS", "FAIL") else [])
 
 
 class GateControl:
@@ -244,17 +264,21 @@ class GateControl:
         have, sign = {i["item"] for i in self.held(project_id, commit, tree, suites)}, self.gate_signer(project_id)
         ask = None if sign is None else partial(self.ask_service, project_id, sign, commit=commit, tree=tree, other=target, task=mr.task)
         found: dict[str, str] = {}
-        if not {"ARC-1", "ARC-3"} <= have:
+        checks, gaps = G.compile_adr_checks(adrs, specs)
+        unjudged = bool(checks) and self._broken_record(project_id, mr, suites[ARCH_SUITE]) is None
+        if unjudged or not {"ARC-1", "ARC-3"} <= have:
             if ask is not None:
-                found |= (ask("ARCHITECTURE", about={"target": target, **shown}) or {"outcomes": {}})["outcomes"]
+                got = ask("ARCHITECTURE", about={"target": target, **shown})
+                found |= (got or {"outcomes": {}})["outcomes"]
+                results = got and got["value"]["results"]
             else:
-                checks, gaps = G.compile_adr_checks(adrs, specs)
-                results = G.architecture_results(checks, files, outside(self.composed[project_id]["host"].repo, tree, files), self.cp._compilation(project_id),
-                                                 G.sandbox_commands((self.composed.get(project_id) or {}).get("executor"), root))
+                results = self._results(project_id, checks, tree, files, root)
                 for item, r in G.architecture_items(adrs, checks, results, [*problems, *gaps]).items():
                     self.publish(project_id, scope="GATE_ITEM", gate_item={"gate": "ARCHITECTURE", "item": item}, commit=commit, tree=tree,
                                  suite={"suite_id": ARCH_SUITE, "digest": suites[ARCH_SUITE]}, **r)
                     found[item] = r["outcome"]
+            if unjudged and results is not None:
+                self._record_broken(project_id, mr, suites[ARCH_SUITE], checks, results)
         if "QLT-1" not in have or not self._judged(project_id, mr, suites[QUALITY_SUITE]):
             targets, host = self.dated(targets, mr.task), self.composed[project_id]["host"]
             if ask is not None:
@@ -272,6 +296,105 @@ class GateControl:
                 found["QLT-1"] = verdict
         out = [{"action": "GATE_EVIDENCE", "merge_request": mr.id, "item": item, "result": outcome} for item, outcome in found.items()]
         return out and out + self.evaluate(project_id, mr.id)
+
+    def _results(self, project_id: str, checks: Sequence[Any], tree: str, files: Mapping[str, str], root: Any) -> list[dict[str, Any]]:
+        return G.architecture_results(checks, files, outside(self.composed[project_id]["host"].repo, tree, files), self.cp._compilation(project_id),
+                                      G.sandbox_commands((self.composed.get(project_id) or {}).get("executor"), root))
+
+    # ------------------------------------------------------------------------------------------- broken rules (CR-0078)
+    @staticmethod
+    def _broken_id(project_id: str, mr: Any, suite: str) -> str:
+        r = mr.integration.record
+        return derived("art", BROKEN, project_id, mr.requested_commit, r["tree"], str(r.get("target_revision")), suite)
+
+    def _broken_record(self, project_id: str, mr: Any, suite: str) -> Any:
+        with self.cp.store.read() as u:
+            return u.projections.get(f"record:{BROKEN}", self._broken_id(project_id, mr, suite))
+
+    def _record_broken(self, project_id: str, mr: Any, suite: str, checks: Sequence[Any], results: Sequence[Mapping[str, Any]]) -> None:
+        """What of the accepted architecture rules this change breaks: the evidence of every FAIL that the target branch does not show without the
+        change, and what this change keeps the rule from seeing. The checks concerned run once more on the target's own tree; one that cannot be
+        decided there hides nothing (a FAIL's evidence stays the change's). An operation the contract lacks is left out while a task that is not
+        merged yet still builds it."""
+        failed = {r["check_id"]: r for r in results if r["verdict"] == "FAIL"}
+        unsure = {r["check_id"]: r for r in results if r["verdict"] == "UNVERIFIABLE" or r.get("blind")}
+        host, target, base = self.composed[project_id]["host"], str(mr.integration.record.get("target_revision") or ""), {}
+        if (failed or unsure) and target:
+            tree = host.tree_of(target)
+            with workdirs.held("p2") as d:
+                base = {r["check_id"]: r for r in self._results(project_id, [c for c in checks if c.check_id in failed or c.check_id in unsure], tree,
+                                                                self.cp.phase2.files(host, tree), host.export_tree(tree, Path(d) / "tree"))}
+        before = {k: {_EXIT.sub("", e) for e in (failed[k] if r["kind"] == "FITNESS_FUNCTION" else r)["evidence"]} if r["verdict"] == "FAIL" else set()
+                  for k, r in base.items() if k in failed}                 # a limit that was missed already is one violation, whatever is measured now
+        with self.cp.store.read() as u:
+            view = ReadView(u)
+            have, later = self._delivered(view, project_id, mr.task), set()
+            for i in (comp := self._design(view, project_id)).get("interfaces") or ():
+                served = {c for o in comp.get("test_obligations") or () if i["id"] in (o.get("interfaces") or ()) for c in o.get("criteria") or ()}
+                later |= {i["id"]} if served - have else set()
+        broken = [{"check_id": k, "adr": dict(r["adr"]), "kind": r["kind"], "evidence": new} for k, r in sorted(failed.items()) if (
+            new := [e for e in r["evidence"] if _EXIT.sub("", e) not in before.get(k, ())
+                    and not (r["kind"] == "CONTRACT_TEST" and e.partition(": ")[0] in later)])]
+        rid, already = self._broken_id(project_id, mr, suite), sorted(set(failed) - {b["check_id"] for b in broken})
+        broken += [{"check_id": k, "adr": dict(r["adr"]), "kind": r["kind"], "evidence": new[:50], "undecided": True}
+                   for k, r in sorted(unsure.items()) if (new := _hidden_by(r, base.get(k)))]
+        old = [r for r in failed.values() if r["check_id"] in {k for k, e in before.items() if e}]
+        self.cp.engine.put_record(BROKEN, rid, {
+            "project_id": project_id, "commit": mr.requested_commit, "tree": mr.integration.record["tree"], "target_revision": target, "suite": suite,
+            "broken": broken, "already": already}, project_id=project_id, actor=VERIFIER,
+            idempotency_key=f"architecture:{rid}", expected_version=0, then=(lambda ctx: self._plan_repair(ctx, project_id, old, mr.task)) if old else None)
+        for r in old:
+            busy, planned = self._repairs(project_id, r["check_id"], mr.task)
+            if not busy and planned >= MAX_REWORK:
+                self.cp.waits.escalate(project_id, f"architecture-rule:{r['check_id']}", (
+                    f"the code has broken the accepted architecture rule {r['adr'].get('id')} ({r['check_id']}) since before the current changes, and "
+                    f"{MAX_REWORK} planned repairs did not end it: {'; '.join(r['evidence'][:3])}. The owner changes the decision or the plan; GRANT "
+                    "and DENY both leave the rule in force and the gate item FAIL")[:1500], details={"check_id": r["check_id"]}, hold=False)
+
+    def _repairs(self, project_id: str, check_id: str, merging: str | None, view: Any = None) -> tuple[bool, int]:
+        """(whether a planned repair of this rule may still be under way, how many were planned); ``merging``: the task whose change is judged now."""
+        def of(v: Any) -> tuple[bool, int]:
+            mine = [t for t in v.projections("task") if t.data.get("project_id") == project_id and any(
+                isinstance(x, Mapping) and x.get("type") == RULE_REASON and x.get("id") == check_id for x in t.data.get("reason") or ())]
+            building = any(t.data.get("project_id") == project_id and t.data.get("kind") in AD.BUILDS and t.state not in ENDED
+                           and t.entity_id != merging for t in v.projections("task"))
+            return bool(mine) and (building or any(t.state not in ENDED for t in mine)), len(mine)
+        if view is not None:
+            return of(view)
+        with self.cp.store.read() as u:
+            return of(ReadView(u))
+
+    def _plan_repair(self, ctx: Any, project_id: str, old: Sequence[Mapping[str, Any]], merging: str | None) -> None:
+        """A rule the target branch already breaks is not this change's to repair, and not only reported either: its repair is planned, once at a
+        time and at most ``MAX_REWORK`` times (then the owner is told)."""
+        due = [r for r in old if not (now := self._repairs(project_id, r["check_id"], merging, ctx.view))[0] and now[1] < MAX_REWORK]
+        if due:
+            open_planning_task(ctx, project_id, "PLANNING", reason=[
+                {"type": RULE_REASON, "id": r["check_id"], "adr": dict(r["adr"]), "evidence": list(r["evidence"])[:20]} for r in due])
+
+    def broken_rules(self, project_id: str, mr_id: str | None) -> list[Reason]:
+        """CR-0078: a merge request that breaks an accepted architecture rule, or keeps its check from deciding, is the builder's to repair. A rule
+        without a usable check, one the target branch leaves undecided and what it already broke refuse nothing here (the signed gate items show them)."""
+        with self.cp.store.read() as u:
+            view = ReadView(u)
+            mr = view.projection("record:merge_request", mr_id) if mr_id else None
+            if mr is None or not mr.data.get("integration"):
+                return []
+            adrs, specs, _ = self.rules(view, project_id)
+            if not G.compile_adr_checks(adrs, specs)[0]:
+                return []
+            r, suite = mr.data["integration"]["record"], self.suites(view, project_id)[ARCH_SUITE]
+            p = view.projection(f"record:{BROKEN}", derived("art", BROKEN, project_id, mr.data["requested_commit"], r["tree"],
+                                                            str(r.get("target_revision")), suite))
+        if p is None:
+            return [Reason("ARCHITECTURE_NOT_CHECKED", "ARC-1, ARC-3: the accepted architecture rules are not checked on this tree yet")]
+        return [Reason("ARCHITECTURE_RULE_BROKEN", (
+            f"{'ARC-1' if b['kind'] in ARC1_KINDS else 'ARC-3'}: this change {'keeps the check of' if b.get('undecided') else 'breaks'} {b['adr'].get('id')} "
+            f"({b['check_id']}){' from deciding' if b.get('undecided') else ''}: {'; '.join(b['evidence'])}")[:1500]) for b in thaw(p.data)["broken"]]
+
+    def refusals(self, project_id: str, tree: str, task_id: str | None = None, merge_request: str | None = None) -> list[Reason]:
+        """The merge decision's port: broken architecture rules and unmet quality targets of the merge tree."""
+        return [*self.broken_rules(project_id, merge_request), *self.unmet(project_id, tree, task_id, merge_request)]
 
     # ------------------------------------------------------------------------------------------- quality targets
     def dated(self, targets: Sequence[Mapping[str, Any]], task_id: str) -> list[dict]:

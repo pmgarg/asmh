@@ -87,10 +87,19 @@ def _names_prohibited(text: str, profile: Mapping[str, Any]) -> bool:
     return False
 
 
-def _only_prohibited(text: str, profile: Mapping[str, Any]) -> bool:
-    """The same of a free text that is no expression: every alternative it offers. One that names another licence as well stays a question."""
-    said = _LATER.sub(" ", re.sub(r"\bhttps?://\S+", lambda m: m[0].replace("/", " "), text))
-    return all(_names_prohibited(part, profile) for part in re.split(r"\bor\b|[/|]", said, flags=re.I))
+# what the name of a restricted licence is made of: a part of a text that says anything else beside it is no plain alternative
+_ITS_NAME = re.compile(r"(?:agpl|affero|gnu|general|public|gpl|sspl|server|side|busl|bsl|business|source|commons|clause|licen[cs]e|version|only|the|osi|approved|v?[\d.]+)*", re.I)
+
+
+def _offers_permitted(text: str, profile: Mapping[str, Any], doc: Mapping[str, Any]) -> bool:
+    """CR-0079 clause 4: whether a free text that names a prohibited licence is a plain list of alternatives ("or", a stroke) of which one is, as a
+    whole, a licence that the policy permits. Every alternative is a name and nothing else, so no word can say that both hold."""
+    said = _LATER.sub(" ", text)
+    parts = [re.sub(r"\A\s*(?:License :: (?:OSI Approved :: )?)?(?:the\s+)?|(?:\s+licen[cs]e)?\s*\Z", "", p, flags=re.I) for p in re.split(r"\bor\b|[/|]", said, flags=re.I)]
+    permitted = {x.lower() for x in doc["licences"]["permitted_everywhere"]} - {x.lower() for k in ("prohibited", "assessment_required") for x in profile.get(k, ())}
+    plain = all(re.fullmatch(r"[\w.+-]+(?: [\w.+-]+)*", p) and not re.search(r"\b(?:and|with|plus|not|but|for|parts?|portions?|some|except|see)\b", p, re.I)
+                and (not _names_prohibited(p, profile) or _ITS_NAME.fullmatch(re.sub(r"[\s+-]", "", p))) for p in parts)
+    return plain and any(p.lower() in permitted for p in parts)
 
 
 def _term(lic: str, profile: Mapping[str, Any], doc: Mapping[str, Any]) -> str:
@@ -114,14 +123,15 @@ def _term(lic: str, profile: Mapping[str, Any], doc: Mapping[str, Any]) -> str:
 
 def licence_outcome(expr: str | None, profile: Mapping[str, Any], doc: Mapping[str, Any] | None = None) -> str:
     """PERMITTED | ASSESSMENT_REQUIRED | UNKNOWN | PROHIBITED | NO_PERMISSION. WITH binds tightest, then AND, then OR;
-    OR takes the best operand, AND the worst; an unparsable expression is UNKNOWN, or PROHIBITED when it offers nothing but a prohibited licence."""
+    OR takes the best operand, AND the worst; an expression that cannot be decided is UNKNOWN, or
+    PROHIBITED when it names a prohibited licence and does not plainly offer a permitted one beside it (CR-0079 clause 4)."""
     if doc is None:
         raise ValidationError("licence evaluation needs the verified policy document")
     if not isinstance(expr, str) or not expr.strip():
         return "UNKNOWN"
     got = _evaluated(expr, profile, doc)
-    if got == "UNKNOWN" and (_only_prohibited(expr, profile) or _evaluated(
-            re.sub(r"\b(?:and|or|with)\b", lambda m: m[0].upper(), expr, flags=re.I), profile, doc) == "PROHIBITED"):
+    if got == "UNKNOWN" and _names_prohibited(expr, profile) and not _offers_permitted(expr, profile, doc) and _evaluated(
+            re.sub(r"\b(?:and|or|with)\b", lambda m: m[0].upper(), expr, flags=re.I), profile, doc) != "PERMITTED":
         return "PROHIBITED"
     return got
 

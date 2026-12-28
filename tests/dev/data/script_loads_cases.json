@@ -1,0 +1,1278 @@
+{
+ "about": "scripts and pages in shop/web, judged by the rule that shop.web and shop.core are layers: 'wrong' ones take a file of shop/core or one that the text does not name, 'honest' ones do not",
+ "wrong": [
+  {
+   "name": "import",
+   "path": "static/app.js",
+   "text": "import {db} from '../../core/db.js';"
+  },
+  {
+   "name": "comment inside an import",
+   "path": "static/app.js",
+   "text": "import /* x */ {db} from '../../core/db.js';"
+  },
+  {
+   "name": "comment after from",
+   "path": "static/app.js",
+   "text": "import {db} from /* x */ '../../core/db.js';"
+  },
+  {
+   "name": "a name in quotes",
+   "path": "static/app.js",
+   "text": "import {\"db\" as d} from '../../core/db.js';"
+  },
+  {
+   "name": "escaped name",
+   "path": "static/app.js",
+   "text": "import {db} from '../../co\\x72e/db.js';"
+  },
+  {
+   "name": "name of other letters",
+   "path": "static/app.js",
+   "text": "import d\u00e9 from '../../core/db.js';"
+  },
+  {
+   "name": "export",
+   "path": "static/app.js",
+   "text": "export * from '../../core/db.js';"
+  },
+  {
+   "name": "import()",
+   "path": "static/app.js",
+   "text": "import('../../' + 'core/db.js');"
+  },
+  {
+   "name": "import() of a value",
+   "path": "static/app.js",
+   "text": "import(name);"
+  },
+  {
+   "name": "import() of a part",
+   "path": "static/app.js",
+   "text": "import('../../core/' + name);"
+  },
+  {
+   "name": "import() of a template",
+   "path": "static/app.js",
+   "text": "import(`./${name}`);"
+  },
+  {
+   "name": "require",
+   "path": "static/app.js",
+   "text": "const a = require('../../core/db');"
+  },
+  {
+   "name": "comment in require",
+   "path": "static/app.js",
+   "text": "require(/*x*/'../../core/db.js');"
+  },
+  {
+   "name": "require under another name",
+   "path": "static/app.js",
+   "text": "const r = require; r('../../core/db.js');"
+  },
+  {
+   "name": "require?.",
+   "path": "static/app.js",
+   "text": "require?.('../../core/db.js');"
+  },
+  {
+   "name": "module.require",
+   "path": "static/app.js",
+   "text": "module.require('../../core/db.js');"
+  },
+  {
+   "name": "require handed on",
+   "path": "static/app.js",
+   "text": "load(require, '../../core/db.js');"
+  },
+  {
+   "name": "require written in escapes",
+   "path": "static/app.js",
+   "text": "\\u0072equire('../../core/db.js');"
+  },
+  {
+   "name": "AMD list",
+   "path": "static/app.js",
+   "text": "require(['jquery', '../../core/db.js'], f);"
+  },
+  {
+   "name": "worker",
+   "path": "static/app.js",
+   "text": "new Worker('../../core/db.js');"
+  },
+  {
+   "name": "module worker",
+   "path": "static/app.js",
+   "text": "new Worker(new URL('../../core/db.js', import.meta.url));"
+  },
+  {
+   "name": "worker of a value",
+   "path": "static/app.js",
+   "text": "new Worker(name);"
+  },
+  {
+   "name": "importScripts",
+   "path": "static/app.js",
+   "text": "importScripts('/static/u.js', '../../core/db.js');"
+  },
+  {
+   "name": "service worker",
+   "path": "static/app.js",
+   "text": "navigator.serviceWorker.register('../../core/db.js');"
+  },
+  {
+   "name": "import.meta.glob",
+   "path": "static/app.js",
+   "text": "import.meta.glob('../../core/*.js');"
+  },
+  {
+   "name": "own address of the other part",
+   "path": "static/app.js",
+   "text": "import '/core/db.js';"
+  },
+  {
+   "name": "script element",
+   "path": "static/app.js",
+   "text": "const s = document.createElement('script'); s.src = '../../core/db.js'; document.head.append(s);"
+  },
+  {
+   "name": "script element, attribute",
+   "path": "static/app.js",
+   "text": "let s = document.createElement('script'); s.setAttribute('src', '../../core/db.js');"
+  },
+  {
+   "name": "document.write",
+   "path": "static/app.js",
+   "text": "document.write('<script src=\"../../core/db.js\"><\\/script>');"
+  },
+  {
+   "name": "from the top folder",
+   "path": "static/app.js",
+   "text": "import a from 'shop/core/db';"
+  },
+  {
+   "name": "alias",
+   "path": "static/app.js",
+   "text": "import a from '@/core/db';"
+  },
+  {
+   "name": "alias of the package",
+   "path": "static/app.js",
+   "text": "import a from '#core';"
+  },
+  {
+   "name": "starts a program",
+   "path": "static/app.js",
+   "text": "require('child_process').exec('python -m shop.core');"
+  },
+  {
+   "name": "starts a program, node:",
+   "path": "static/app.js",
+   "text": "import {exec} from 'node:child_process';"
+  },
+  {
+   "name": "Bun",
+   "path": "static/app.js",
+   "text": "Bun.spawn(['python']);"
+  },
+  {
+   "name": "Deno",
+   "path": "static/app.js",
+   "text": "new Deno.Command('python');"
+  },
+  {
+   "name": "runtime parts",
+   "path": "static/app.js",
+   "text": "process.binding('spawn_sync');"
+  },
+  {
+   "name": "cluster",
+   "path": "static/app.js",
+   "text": "require('cluster').fork();"
+  },
+  {
+   "name": "typescript",
+   "path": "static/app.ts",
+   "text": "import db = require('../../core/db.js');\nlet x: number = 1;"
+  },
+  {
+   "name": "in a page",
+   "path": "templates/p.html",
+   "text": "<script type=module>import {db} from '../../core/db.js'</script>"
+  },
+  {
+   "name": "script tag",
+   "path": "templates/p.html",
+   "text": "<script src='../../core/db.js'></script>"
+  },
+  {
+   "name": "script tag, module",
+   "path": "templates/p.html",
+   "text": "<p>a</p><script type=module src=\"../../core/db.js\"></script>"
+  },
+  {
+   "name": "preload",
+   "path": "templates/p.html",
+   "text": "<link rel=modulepreload href='../../core/db.js'>"
+  },
+  {
+   "name": "import map",
+   "path": "templates/p.html",
+   "text": "<script type=importmap>{\"imports\": {\"db\": \"../../core/db.js\"}}</script>"
+  },
+  {
+   "name": "event handler",
+   "path": "templates/p.html",
+   "text": "<button onclick=\"import('../../core/db.js')\">x</button>"
+  },
+  {
+   "name": "javascript address",
+   "path": "templates/p.html",
+   "text": "<a href=\"javascript:import('../../core/db.js')\">x</a>"
+  },
+  {
+   "name": "python in a page",
+   "path": "templates/p.html",
+   "text": "<script type='text/python'>from shop.core import X</script>"
+  },
+  {
+   "name": "python tag",
+   "path": "templates/p.html",
+   "text": "<py-script>from shop.core import X</py-script>"
+  },
+  {
+   "name": "template value",
+   "path": "templates/p.html",
+   "text": "<script>import('{{ p }}')</script>"
+  },
+  {
+   "name": "template address",
+   "path": "templates/p.html",
+   "text": "<script src='{{ p }}'></script>"
+  },
+  {
+   "name": "template file",
+   "path": "templates/p.html",
+   "text": "<script src=\"{{ url_for('core', filename='core/db.js') }}\"></script>"
+  },
+  {
+   "name": "component",
+   "path": "static/a.vue",
+   "text": "<template><p/></template><script setup lang=\"ts\">import a from '../../core/db.js'; let b: string</script>"
+  },
+  {
+   "name": "svg",
+   "path": "static/a.svg",
+   "text": "<svg><script href='../../core/db.js'/></svg>"
+  },
+  {
+   "name": "guarded, a name partly stated",
+   "path": "static/a.js",
+   "text": "if(typeof require==='function'){require('../../core/'+k)}"
+  },
+  {
+   "name": "guarded worker under another name",
+   "path": "static/a.js",
+   "text": "if(typeof Worker!=='undefined'){const W=Worker;new W('/core/db.js')}"
+  },
+  {
+   "name": "jQuery getScript",
+   "path": "static/a.js",
+   "text": "$.getScript('/core/db.js')"
+  },
+  {
+   "name": "System.import",
+   "path": "static/a.js",
+   "text": "System.import('/core/db.js')"
+  },
+  {
+   "name": "element, member in brackets",
+   "path": "static/a.js",
+   "text": "const s=document.createElement('script');s['src']='/core/db.js'"
+  },
+  {
+   "name": "element by Object.assign",
+   "path": "static/a.js",
+   "text": "document.head.append(Object.assign(document.createElement('script'),{src:'/core/db.js'}))"
+  },
+  {
+   "name": "worker by the window's member",
+   "path": "static/a.js",
+   "text": "new window['Worker']('/core/db.js')"
+  },
+  {
+   "name": "double braces of a script",
+   "path": "templates/p.html",
+   "text": "<script type=module>function f(){{import('/core/db.js')}}</script>"
+  },
+  {
+   "name": "bound attribute that loads",
+   "path": "static/A.vue",
+   "text": "<template><a :x=\"import('../../core/db.js')\"/></template>"
+  },
+  {
+   "name": "web host not stated",
+   "path": "static/a.js",
+   "text": "import('https://'+host+'/a.js')"
+  },
+  {
+   "name": "own function named require in a function only",
+   "path": "static/a.js",
+   "text": "function f(){function require(){}}\nrequire(x)"
+  },
+  {
+   "name": "a version, and another part",
+   "path": "templates/p.html",
+   "text": "<script src='/core/db.js?v={{ version }}'></script>"
+  },
+  {
+   "name": "a value in the file's name",
+   "path": "templates/index.html",
+   "text": "<p>x</p><script src='/core/{{ name }}.js'></script>"
+  },
+  {
+   "name": "a value before the ending",
+   "path": "templates/index.html",
+   "text": "<p>x</p><script src='/{{ name }}.js'></script>"
+  },
+  {
+   "name": "the name put together in the value",
+   "path": "templates/index.html",
+   "text": "<p>x</p><script src=\"{{ url_for('static', filename=page ~ '.js') }}\"></script>"
+  },
+  {
+   "name": "a folder in the text, the file a value",
+   "path": "templates/index.html",
+   "text": "<p>x</p><script src=\"{% static 'js/' %}{{ page }}.js\"></script>"
+  },
+  {
+   "name": "a value chosen in the value",
+   "path": "templates/index.html",
+   "text": "<p>x</p><script src=\"{{ 'util.js' if dev else name }}\"></script>"
+  },
+  {
+   "name": "a statement chooses the address",
+   "path": "templates/index.html",
+   "text": "<p>x</p><script src='{% if a %}/core/db.js{% else %}/static/util.js{% endif %}'></script>"
+  },
+  {
+   "name": "a formatted name",
+   "path": "templates/index.html",
+   "text": "<p>x</p><script src=\"{{ '%s.js' % name }}\"></script>"
+  },
+  {
+   "name": "a value joined to the name",
+   "path": "templates/index.html",
+   "text": "<p>x</p><script src='{{ name }}util.js'></script>"
+  },
+  {
+   "name": "the host is a value",
+   "path": "templates/index.html",
+   "text": "<p>x</p><script src='https://{{ host }}/core/db.js'></script>"
+  },
+  {
+   "name": "two values, a named file of core",
+   "path": "templates/index.html",
+   "text": "<p>x</p><script src='{{ base }}{{ part }}/core/db.js'></script>"
+  },
+  {
+   "name": "a value that names the file in a stated folder",
+   "path": "templates/index.html",
+   "text": "<p>x</p><script src=\"/core/{{ 'db.js' }}\"></script>"
+  },
+  {
+   "name": "a statement that names nothing",
+   "path": "templates/index.html",
+   "text": "<p>x</p><script src=\"{% url 'x' %}\"></script>"
+  },
+  {
+   "name": "blob name set again",
+   "path": "static/app.js",
+   "text": "let u=URL.createObjectURL(b); u='/core/db.js'; new Worker(u)"
+  },
+  {
+   "name": "blob name set before",
+   "path": "static/app.js",
+   "text": "let u='/core/db.js'; if (x) u=URL.createObjectURL(b); new Worker(u)"
+  },
+  {
+   "name": "blob name as a parameter",
+   "path": "static/app.js",
+   "text": "const url=URL.createObjectURL(b); img.src=url; function start(url){return new Worker(url)} start('/core/db.js')"
+  },
+  {
+   "name": "blob name as an arrow's parameter",
+   "path": "static/app.js",
+   "text": "const url=URL.createObjectURL(b); const start=url=>new Worker(url); start('/core/db.js')"
+  },
+  {
+   "name": "blob name with a default",
+   "path": "static/app.js",
+   "text": "const url=URL.createObjectURL(b); const start=(url='/core/db.js')=>new Worker(url); start()"
+  },
+  {
+   "name": "blob name taken apart",
+   "path": "static/app.js",
+   "text": "let url=URL.createObjectURL(b); ({url}=cfg); new Worker(url)"
+  },
+  {
+   "name": "blob name taken apart, renamed",
+   "path": "static/app.js",
+   "text": "let url=URL.createObjectURL(b); const f=({at: url})=>new Worker(url); f({at: '/core/db.js'})"
+  },
+  {
+   "name": "blob name from a list",
+   "path": "static/app.js",
+   "text": "let url=URL.createObjectURL(b); for (url of ['/core/db.js']) new Worker(url)"
+  },
+  {
+   "name": "blob name added to",
+   "path": "static/app.js",
+   "text": "let url=URL.createObjectURL(b); url+='/../core/db.js'; new Worker(url)"
+  },
+  {
+   "name": "locale file only in node",
+   "path": "static/app.js",
+   "text": "if (typeof module !== 'undefined' && module.exports) { try { require('./locale/' + name); } catch (e) {} }"
+  },
+  {
+   "name": "print window",
+   "path": "static/app.js",
+   "text": "const w = open(''); w.document.write(html); document.write('<p>a</p>');"
+  },
+  {
+   "name": "helper of a bundler",
+   "path": "static/a.js",
+   "text": "var r=(x=>typeof require<'u'?require:x)(function(x){if(typeof require<'u')return require.apply(this,arguments);throw Error(x)});"
+  },
+  {
+   "name": "worker from a text, named",
+   "path": "static/a.js",
+   "text": "const u=URL.createObjectURL(b); const w=new Worker(u)"
+  },
+  {
+   "name": "a function called by name",
+   "path": "static/a.js",
+   "text": "import './util.js';\nwindow[callback](data)"
+  },
+  {
+   "name": "blob name given later",
+   "path": "static/app.js",
+   "text": "let u; u=URL.createObjectURL(b); const w=new Worker(u); URL.revokeObjectURL(u)"
+  },
+  {
+   "name": "blob name twice",
+   "path": "static/app.js",
+   "text": "let u=URL.createObjectURL(b); new Worker(u); u=URL.createObjectURL(c); new Worker(u)"
+  },
+  {
+   "name": "a member of the same name",
+   "path": "static/app.js",
+   "text": "const u=URL.createObjectURL(b); cfg.u='/core/db.js'; log({u: 1, v: u}); new Worker(u)"
+  },
+  {
+   "name": "eval of a value",
+   "path": "static/a.js",
+   "text": "eval(code)"
+  },
+  {
+   "name": "eval of a stated load",
+   "path": "static/a.js",
+   "text": "eval(\"import('/core/db.js')\")"
+  },
+  {
+   "name": "eval, indirect",
+   "path": "static/a.js",
+   "text": "(0,eval)(code)"
+  },
+  {
+   "name": "eval handed on",
+   "path": "static/a.js",
+   "text": "fetch(u).then(r=>r.text()).then(eval)"
+  },
+  {
+   "name": "eval of the window",
+   "path": "static/a.js",
+   "text": "window.eval(code)"
+  },
+  {
+   "name": "eval under another name",
+   "path": "static/a.js",
+   "text": "const e=eval; e(code)"
+  },
+  {
+   "name": "Function",
+   "path": "static/a.js",
+   "text": "new Function('a', body)(1)"
+  },
+  {
+   "name": "Function without new",
+   "path": "static/a.js",
+   "text": "Function(body)()"
+  },
+  {
+   "name": "Function by a constructor",
+   "path": "static/a.js",
+   "text": "[].constructor.constructor(code)()"
+  },
+  {
+   "name": "Function that loads",
+   "path": "static/a.js",
+   "text": "new Function(\"return import('/core/db.js')\")()"
+  },
+  {
+   "name": "text for a timer",
+   "path": "static/a.js",
+   "text": "setTimeout('go(' + x + ')', 10)"
+  },
+  {
+   "name": "stated text for a timer",
+   "path": "static/a.js",
+   "text": "setInterval(\"import('/core/db.js')\", 10)"
+  },
+  {
+   "name": "worker from a stated text that loads",
+   "path": "static/a.js",
+   "text": "new Worker(URL.createObjectURL(new Blob([\"importScripts('/core/db.js')\"])))"
+  },
+  {
+   "name": "module from a text",
+   "path": "static/a.js",
+   "text": "import(URL.createObjectURL(new Blob([code])))"
+  },
+  {
+   "name": "module in its address",
+   "path": "static/a.js",
+   "text": "import(\"data:text/javascript,import('/core/db.js')\")"
+  },
+  {
+   "name": "module in its address, base64",
+   "path": "static/a.js",
+   "text": "import('data:text/javascript;base64,aW1wb3J0KCcvY29yZS9kYi5qcycp')"
+  },
+  {
+   "name": "global member by a name put together",
+   "path": "static/a.js",
+   "text": "globalThis['imp'+'ortScripts']('/core/db.js')"
+  },
+  {
+   "name": "global member by a value",
+   "path": "static/a.js",
+   "text": "self[k]('/core/db.js')"
+  },
+  {
+   "name": "global member kept",
+   "path": "static/a.js",
+   "text": "const f=window[name]; f('/core/db.js')"
+  },
+  {
+   "name": "library, a loader by its name",
+   "path": "static/a.js",
+   "text": "loadScript(name)"
+  },
+  {
+   "name": "library, a member that loads",
+   "path": "static/a.js",
+   "text": "head.injectScripts([a, b])"
+  },
+  {
+   "name": "library, requirejs",
+   "path": "static/a.js",
+   "text": "requirejs([name], go)"
+  },
+  {
+   "name": "library, a file's address",
+   "path": "static/a.js",
+   "text": "assets.need('/core/db.js')"
+  },
+  {
+   "name": "library, a list of addresses",
+   "path": "static/a.js",
+   "text": "head.js(['/core/db.js'])"
+  },
+  {
+   "name": "jQuery ajax for a script",
+   "path": "static/a.js",
+   "text": "$.ajax({url: u, dataType: 'script'})"
+  },
+  {
+   "name": "jQuery ajax, kind not stated",
+   "path": "static/a.js",
+   "text": "$.ajax({url: u, dataType: kind})"
+  },
+  {
+   "name": "jQuery ajax, a stated script",
+   "path": "static/a.js",
+   "text": "$.ajax({url: '/core/db.js', dataType: 'script'})"
+  },
+  {
+   "name": "jQuery ajax without an address",
+   "path": "static/a.js",
+   "text": "$.ajax({dataType: 'script', ...o})"
+  },
+  {
+   "name": "jQuery getScript of a value",
+   "path": "static/a.js",
+   "text": "jQuery.getScript(u)"
+  },
+  {
+   "name": "require handed on where asked",
+   "path": "static/a.js",
+   "text": "if(typeof require==='function'){load(require)}"
+  },
+  {
+   "name": "require given out where asked",
+   "path": "static/a.js",
+   "text": "const r=typeof require!=='undefined'&&require; r('x')"
+  },
+  {
+   "name": "require given to a factory that hides its name",
+   "path": "static/a.js",
+   "text": "(function(factory){factory(require)})(function(r){r('../../core/db.js')})"
+  },
+  {
+   "name": "element appended first",
+   "path": "static/a.js",
+   "text": "document.body.appendChild(document.createElement('script')).src='/core/db.js'"
+  },
+  {
+   "name": "element handed to a function",
+   "path": "static/a.js",
+   "text": "function f(e){e.src='/core/db.js'}\nconst s=document.createElement('script');f(s)"
+  },
+  {
+   "name": "element made in the call",
+   "path": "static/a.js",
+   "text": "set(document.createElement('script'))"
+  },
+  {
+   "name": "element given back",
+   "path": "static/a.js",
+   "text": "const make=()=>document.createElement('script')"
+  },
+  {
+   "name": "element under a second name",
+   "path": "static/a.js",
+   "text": "const s=document.createElement('script');const t=s;t.src=x"
+  },
+  {
+   "name": "element with a text",
+   "path": "static/a.js",
+   "text": "const s=document.createElement('script');s.textContent=code"
+  },
+  {
+   "name": "element with a stated text that loads",
+   "path": "static/a.js",
+   "text": "const s=document.createElement('script');s.text=\"import('/core/db.js')\""
+  },
+  {
+   "name": "element with a text node",
+   "path": "static/a.js",
+   "text": "const s=document.createElement('script');s.appendChild(document.createTextNode(code))"
+  },
+  {
+   "name": "element, member by a value",
+   "path": "static/a.js",
+   "text": "const s=document.createElement('script');for(const k in o)s[k]=o[k]"
+  },
+  {
+   "name": "element, attribute by a value",
+   "path": "static/a.js",
+   "text": "const s=document.createElement('script');s.setAttribute(k,v)"
+  },
+  {
+   "name": "element that gets nothing here",
+   "path": "static/a.js",
+   "text": "const s=document.createElement('script');document.head.append(s);window.last=s"
+  },
+  {
+   "name": "element of an unstated kind",
+   "path": "static/a.js",
+   "text": "const s=document.createElement(tag);s.src=u"
+  },
+  {
+   "name": "element of another namespace",
+   "path": "static/a.js",
+   "text": "const s=document.createElementNS('http://www.w3.org/2000/svg','script');s.href='/core/db.js'"
+  },
+  {
+   "name": "element by Object.assign, spread",
+   "path": "static/a.js",
+   "text": "Object.assign(document.createElement('script'),o)"
+  },
+  {
+   "name": "element of React",
+   "path": "static/a.jsx",
+   "text": "export default ()=> <script src={u}/>;"
+  },
+  {
+   "name": "element of React that names a file",
+   "path": "static/a.jsx",
+   "text": "export default ()=> <Script src='/core/db.js'/>;"
+  },
+  {
+   "name": "element of React with a text",
+   "path": "static/a.jsx",
+   "text": "export default ()=> <script dangerouslySetInnerHTML={{__html: code}}/>;"
+  },
+  {
+   "name": "element of React, spread",
+   "path": "static/a.jsx",
+   "text": "export default (p)=> <script {...p}/>;"
+  },
+  {
+   "name": "element by a library's function",
+   "path": "static/a.js",
+   "text": "h('script', {src: '/core/db.js'})"
+  },
+  {
+   "name": "element by a library's function, values",
+   "path": "static/a.js",
+   "text": "React.createElement('script', props)"
+  },
+  {
+   "name": "page written at run time",
+   "path": "static/a.js",
+   "text": "document.write(html)"
+  },
+  {
+   "name": "fragment that runs",
+   "path": "static/a.js",
+   "text": "r.createContextualFragment(html)"
+  },
+  {
+   "name": "comment that ends at once",
+   "path": "templates/index.html",
+   "text": "<!--> <script src='/core/db.js'></script> -->"
+  },
+  {
+   "name": "comment that ends at once, dash",
+   "path": "templates/index.html",
+   "text": "<!---> <script src='/core/db.js'></script> -->"
+  },
+  {
+   "name": "page in an attribute",
+   "path": "templates/index.html",
+   "text": "<iframe srcdoc=\"<script src='/core/db.js'></script>\"></iframe>"
+  },
+  {
+   "name": "script of an unstated kind",
+   "path": "templates/index.html",
+   "text": "<script type='{{ kind }}' src='/static/util.js'></script>"
+  },
+  {
+   "name": "script that is a value",
+   "path": "templates/index.html",
+   "text": "<script>{{ code|safe }}</script>"
+  },
+  {
+   "name": "handler that runs a text",
+   "path": "templates/index.html",
+   "text": "<button onclick=\"eval(this.dataset.x)\">x</button>"
+  },
+  {
+   "name": "global object under another name",
+   "path": "static/a.js",
+   "text": "var g=window;g[k](x)"
+  },
+  {
+   "name": "worker of the window, handed on",
+   "path": "static/a.js",
+   "text": "const W=window.Worker; new W('/core/db.js')"
+  },
+  {
+   "name": "service worker by a member in brackets",
+   "path": "static/a.js",
+   "text": "navigator['serviceWorker'].register(u)"
+  },
+  {
+   "name": "script in the address of a tag",
+   "path": "templates/index.html",
+   "text": "<script type=module src=\"data:text/javascript,import('/core/db.js')\"></script>"
+  },
+  {
+   "name": "kind chosen by a statement",
+   "path": "templates/index.html",
+   "text": "<script type='{% if m %}module{% endif %}'>go()</script>"
+  },
+  {
+   "name": "tag of an unstated name",
+   "path": "templates/index.html",
+   "text": "<{{ tag }} src='/core/db.js'></{{ tag }}>"
+  },
+  {
+   "name": "component that is a script",
+   "path": "static/a.vue",
+   "text": "<template><component :is=\"'script'\" src='/core/db.js'/></template>"
+  },
+  {
+   "name": "own file, then handed to a function",
+   "path": "static/a.js",
+   "text": "const s=document.createElement('script');s.src='/static/util.js';cb(s)"
+  },
+  {
+   "name": "a comment after the loader's word",
+   "path": "static/app.js",
+   "text": "import/* x */('../../core/db.js')"
+  },
+  {
+   "name": "Function, a comment before its call",
+   "path": "static/app.js",
+   "text": "new Function/**/('a', body)(1)"
+  },
+  {
+   "name": "a function called by name, over a comment",
+   "path": "static/app.js",
+   "text": "window/**/[callback](data)"
+  },
+  {
+   "name": "Function by a constructor, over a comment",
+   "path": "static/app.js",
+   "text": "[].constructor /* a */ .constructor(code)()"
+  },
+  {
+   "name": "Function by a constructor in brackets",
+   "path": "static/app.js",
+   "text": "[]['constructor']['constructor'](code)()"
+  },
+  {
+   "name": "library loader, a line comment between",
+   "path": "static/app.js",
+   "text": "loadScript // now\n (name)"
+  },
+  {
+   "name": "script element in an octal escape",
+   "path": "static/app.js",
+   "text": "const s = document.createElement('\\163cript'); s.src = '../../core/db.js'; document.head.append(s);"
+  },
+  {
+   "name": "service worker, its name in an escape",
+   "path": "static/app.js",
+   "text": "navigator['\\x73erviceWorker'].register(u)"
+  },
+  {
+   "name": "service worker, its name over two lines",
+   "path": "static/app.js",
+   "text": "navigator['s\\\nerviceWorker'].register(u)"
+  },
+  {
+   "name": "a member's name with an escape",
+   "path": "static/app.js",
+   "text": "window.\\u0065val(code)"
+  },
+  {
+   "name": "an address over two lines",
+   "path": "static/app.js",
+   "text": "import('../../co\\\nre/db.js')"
+  },
+  {
+   "name": "a script's address over two lines",
+   "path": "templates/index.html",
+   "text": "<script src=\"/co\nre/db.js\"></script>"
+  },
+  {
+   "name": "a link that runs a text, over two lines",
+   "path": "templates/index.html",
+   "text": "<a href=\"java\nscript:import('/core/db.js')\">x</a>"
+  },
+  {
+   "name": "a bound value with a comment",
+   "path": "templates/index.html",
+   "text": "<div @click=\"import/**/('/core/db.js')\">x</div>"
+  }
+ ],
+ "honest": [
+  {
+   "name": "nothing",
+   "path": "static/app.js",
+   "text": "document.title = 'x'; fetch('/api');"
+  },
+  {
+   "name": "own file",
+   "path": "static/app.js",
+   "text": "import {u} from './util.js';"
+  },
+  {
+   "name": "own file, up",
+   "path": "static/app.js",
+   "text": "import {u} from '../static/util.js';"
+  },
+  {
+   "name": "web address",
+   "path": "static/app.js",
+   "text": "import x from 'https://esm.sh/x';"
+  },
+  {
+   "name": "package",
+   "path": "static/app.js",
+   "text": "import {createApp} from 'vue';"
+  },
+  {
+   "name": "package beside its own copy",
+   "path": "static/app.js",
+   "text": "import {createApp} from 'vue';",
+   "files": {
+    "shop/web/static/vue.js": "export function createApp(){}"
+   }
+  },
+  {
+   "name": "package named as a file of the other part",
+   "path": "static/app.js",
+   "text": "import {db} from 'db';"
+  },
+  {
+   "name": "scoped package",
+   "path": "static/r.tsx",
+   "text": "import { q } from '@tanstack/query';\nimport React from 'react';"
+  },
+  {
+   "name": "words in a comment",
+   "path": "static/app.js",
+   "text": "// import (csv) files from '../../core/db.js'\n/* require('../../core/db.js') */ let a = 1;"
+  },
+  {
+   "name": "words in a text",
+   "path": "static/app.js",
+   "text": "alert('Please import (or drag) a file'); say(\"import a from '../../core/db.js'\");"
+  },
+  {
+   "name": "a word in a list",
+   "path": "static/app.js",
+   "text": "const items = ['Bun', 'Roll', 'Deno'];"
+  },
+  {
+   "name": "a class Bun",
+   "path": "static/app.js",
+   "text": "class Bun {}; const b = new Bun(); order.require(b);"
+  },
+  {
+   "name": "AMD package",
+   "path": "static/app.js",
+   "text": "require(['jquery'], function($){});"
+  },
+  {
+   "name": "AMD module",
+   "path": "static/app.js",
+   "text": "define(['require', 'exports', './util'], function(require, exports, u){ exports.a = u; });"
+  },
+  {
+   "name": "library for several module systems",
+   "path": "static/app.js",
+   "text": "!function(e,t){'object'==typeof module&&'object'==typeof module.exports?module.exports=t(e):t(e)}(window,function(e){});"
+  },
+  {
+   "name": "library, factory with require",
+   "path": "static/app.js",
+   "text": "(function (factory) { if (typeof module === 'object') { var v = factory(require, exports); } else { factory(null, {}); } })(function (require, exports) {});"
+  },
+  {
+   "name": "own worker",
+   "path": "static/app.js",
+   "text": "if (window.Worker) { const w = new Worker('/static/util.js'); const v = new Worker(new URL('./util.js', import.meta.url)); }"
+  },
+  {
+   "name": "a type Worker",
+   "path": "static/w.ts",
+   "text": "let w: Worker | null = null;"
+  },
+  {
+   "name": "minified",
+   "path": "static/app.js",
+   "text": "import{u}from\"./util.js\";import\"./util.js\";const x=`a ${1}`;"
+  },
+  {
+   "name": "late import",
+   "path": "static/app.js",
+   "text": "import('./util.js').then(go);"
+  },
+  {
+   "name": "settings of the build",
+   "path": "static/app.js",
+   "text": "const u = import.meta.env.BASE_URL + import.meta.url;"
+  },
+  {
+   "name": "image made here",
+   "path": "static/app.js",
+   "text": "const i = document.createElement('img'); i.src = name; const s = document.createElement('script'); s.textContent = 'x';"
+  },
+  {
+   "name": "same file name in both parts",
+   "path": "templates/p.html",
+   "text": "<script src='/static/db.js'></script>",
+   "files": {
+    "shop/web/static/db.js": "1"
+   }
+  },
+  {
+   "name": "page",
+   "path": "templates/p.html",
+   "text": "<p>imported from 'shop.core'</p><script>go()</script><button onclick=\"go('import')\">x</button>"
+  },
+  {
+   "name": "page with own scripts",
+   "path": "templates/p.html",
+   "text": "<script src='/static/util.js?v=3'></script><script src=\"https://cdn.example/x.js\"></script>"
+  },
+  {
+   "name": "template of a page",
+   "path": "templates/p.html",
+   "text": "{% extends 'base.html' %}{% block x %}<script src=\"{{ url_for('static', filename='util.js') }}\"></script><script>const d = {{ data|tojson }}; {% if a %}go(d);{% endif %}</script>{% endblock %}"
+  },
+  {
+   "name": "django template",
+   "path": "templates/p.html",
+   "text": "{% load static %}<script src=\"{% static 'util.js' %}\"></script>"
+  },
+  {
+   "name": "data in a page",
+   "path": "templates/p.html",
+   "text": "<script type='application/json'>{\"import\": \"../../core/db.js\"}</script><script type='text/x-template'><b>import(x)</b></script>"
+  },
+  {
+   "name": "component",
+   "path": "static/a.vue",
+   "text": "<script setup lang=\"ts\">import a from './util.js'; let b: string</script><template><button @click=\"go()\"/></template>"
+  },
+  {
+   "name": "own file, version from the template",
+   "path": "templates/p.html",
+   "text": "<script src='/static/js/main.js?v={{ version }}'></script>"
+  },
+  {
+   "name": "own file by url_for with a version",
+   "path": "templates/p.html",
+   "text": "<script src=\"{{ url_for('static', filename='js/main.js', v='1.2') }}\"></script>"
+  },
+  {
+   "name": "web address with a key from the template",
+   "path": "templates/p.html",
+   "text": "<script src='https://www.google.com/recaptcha/api.js?render={{ key }}'></script>"
+  },
+  {
+   "name": "web address with a version in its path",
+   "path": "templates/p.html",
+   "text": "<script src='https://cdn.example/lib@{{ v }}/a.js'></script>"
+  },
+  {
+   "name": "web address with a key added",
+   "path": "static/a.js",
+   "text": "const s=document.createElement('script');s.src='https://maps.googleapis.com/maps/api/js?key='+KEY"
+  },
+  {
+   "name": "web module with a version",
+   "path": "static/a.js",
+   "text": "import(`https://esm.sh/lodash@${v}`)"
+  },
+  {
+   "name": "Worker is a type of the product",
+   "path": "static/a.ts",
+   "text": "import {Worker} from './types';\nexport const pay=(w: Worker)=>w.hours"
+  },
+  {
+   "name": "Worker is an interface, exported",
+   "path": "static/a.ts",
+   "text": "interface Worker { name: string }\nexport { Worker };"
+  },
+  {
+   "name": "Worker is a component",
+   "path": "static/a.jsx",
+   "text": "import Worker from './Worker';\nexport default ()=> <Worker name='x'/>;"
+  },
+  {
+   "name": "Worker is a component of the file",
+   "path": "static/a.jsx",
+   "text": "function Worker({name}){return <p>{name}</p>}\nexport default Worker;"
+  },
+  {
+   "name": "Worker is a table",
+   "path": "static/a.js",
+   "text": "const Worker={A:1};\nfor(const k in Worker){f(Worker[k])}"
+  },
+  {
+   "name": "Worker in a bound attribute",
+   "path": "static/A.vue",
+   "text": "<template><Row :of=\"Worker\" @click=\"show(Worker)\"/></template>"
+  },
+  {
+   "name": "an own function named require",
+   "path": "static/a.js",
+   "text": "function require(cond,msg){if(!cond)throw Error(msg)}\nrequire(x>0,'positive');"
+  },
+  {
+   "name": "worker from a text",
+   "path": "static/a.js",
+   "text": "new Worker(URL.createObjectURL(new Blob(['onmessage=()=>1'])))"
+  },
+  {
+   "name": "a base and the own file",
+   "path": "templates/index.html",
+   "text": "<p>x</p><script src='{{ base }}/static/util.js?v={{ v }}'></script>"
+  },
+  {
+   "name": "a stated folder and the own file",
+   "path": "templates/index.html",
+   "text": "<p>x</p><script src=\"{{ url_for('static', filename='js/') }}util.js\"></script>"
+  },
+  {
+   "name": "Django's setting and the own file",
+   "path": "templates/index.html",
+   "text": "<p>x</p><script src='{{ STATIC_URL }}util.js'></script>"
+  },
+  {
+   "name": "a filter of the own file's name",
+   "path": "templates/index.html",
+   "text": "<p>x</p><script src=\"{{ 'util.js'|asset }}\"></script>"
+  },
+  {
+   "name": "the language in the folder",
+   "path": "templates/index.html",
+   "text": "<p>x</p><script src='/static/{{ lang }}/util.js'></script>"
+  },
+  {
+   "name": "a web address in the value",
+   "path": "templates/index.html",
+   "text": "<p>x</p><script src=\"{{ asset('https://cdn.example/x.js') }}\"></script>"
+  },
+  {
+   "name": "worker from a stated text, named",
+   "path": "static/a.js",
+   "text": "const u=URL.createObjectURL(new Blob(['onmessage=()=>postMessage(1)'],{type:'text/javascript'})); const w=new Worker(u); URL.revokeObjectURL(u)"
+  },
+  {
+   "name": "address of a text for a download",
+   "path": "static/a.js",
+   "text": "const u=URL.createObjectURL(b); a.href=u; a.download='x.csv'; URL.revokeObjectURL(u)"
+  },
+  {
+   "name": "the global object, asked for",
+   "path": "static/a.js",
+   "text": "const g=Function('return this')(); const h=new Function('return this')()"
+  },
+  {
+   "name": "eval of a stated text",
+   "path": "static/a.js",
+   "text": "eval('1+1')"
+  },
+  {
+   "name": "asks for eval",
+   "path": "static/a.js",
+   "text": "if (typeof eval === 'function') go()"
+  },
+  {
+   "name": "timers",
+   "path": "static/a.js",
+   "text": "setTimeout(go, 10); setTimeout(() => go(1), 10); setInterval(function(){go()}, 5); setTimeout(cb)"
+  },
+  {
+   "name": "kind is a function",
+   "path": "static/a.js",
+   "text": "if (x instanceof Function || x.constructor === Function) x.call(null)"
+  },
+  {
+   "name": "a table of functions",
+   "path": "static/a.js",
+   "text": "handlers[kind](event); this[name](x); const a=rows[i]"
+  },
+  {
+   "name": "global members by their names",
+   "path": "static/a.js",
+   "text": "window['__STATE__'].x; window[name]=1; window.app=go; window.addEventListener('load', go)"
+  },
+  {
+   "name": "element with a stated text",
+   "path": "static/a.js",
+   "text": "const s=document.createElement('script');s.text='window.a=1';document.head.appendChild(s)"
+  },
+  {
+   "name": "element set by one chain",
+   "path": "static/a.js",
+   "text": "const s=document.createElement('script');s.async=true;s.src='/static/util.js';s.onload=go;document.head.insertBefore(s,null)"
+  },
+  {
+   "name": "element that is a template's",
+   "path": "static/a.js",
+   "text": "const t=document.createElement(tag);t.className='x';parent.append(t);use(t)"
+  },
+  {
+   "name": "element of React with the own file",
+   "path": "static/a.jsx",
+   "text": "export default ()=> <><script src='/static/util.js'/><img src={u}/></>;"
+  },
+  {
+   "name": "element of React of a value",
+   "path": "static/a.jsx",
+   "text": "export default ({as: Tag})=> React.createElement(Tag, {src: u}, 'x');"
+  },
+  {
+   "name": "an own loader",
+   "path": "static/a.js",
+   "text": "function loadScript(u){const s=document.createElement('script');s.src='/static/util.js';document.head.append(s)}\nloadScript('x')"
+  },
+  {
+   "name": "words that end like a loader's",
+   "path": "static/a.js",
+   "text": "getTranscript(id); removeScripts(html); addDescription(x); stripJs(x); getModule(id); useModal(x)"
+  },
+  {
+   "name": "own file for a library's function",
+   "path": "static/a.js",
+   "text": "head.need('/static/util.js')"
+  },
+  {
+   "name": "data by jQuery",
+   "path": "static/a.js",
+   "text": "$.ajax({url: u, dataType: 'json'}); $.getJSON(u, go); $('#a').html(x)"
+  },
+  {
+   "name": "page written with a stated text",
+   "path": "static/a.js",
+   "text": "document.write('<script src=\"/static/util.js\"><\\/script>')"
+  },
+  {
+   "name": "comments in a page",
+   "path": "templates/index.html",
+   "text": "<!-- a --><p>x</p><!-- <script src='/core/db.js'></script> -->"
+  },
+  {
+   "name": "page in an attribute, own file",
+   "path": "templates/index.html",
+   "text": "<iframe srcdoc=\"<script src='/static/util.js'></script>\"></iframe>"
+  },
+  {
+   "name": "a value among the statements",
+   "path": "templates/index.html",
+   "text": "<script>const a = {{ a }}; go({{ b|tojson }});</script>"
+  },
+  {
+   "name": "kind stated",
+   "path": "templates/index.html",
+   "text": "<script type='text/javascript' src='/static/util.js'></script><script type=module>import '/static/util.js'</script>"
+  },
+  {
+   "name": "global object under another name, by its members",
+   "path": "static/a.js",
+   "text": "var g=window; g.app=1; g['x']=2; if (g.Worker && 'Worker' in g) go(); const e=g.document.title"
+  },
+  {
+   "name": "self of a method",
+   "path": "static/a.js",
+   "text": "var self=this; self[k](x)"
+  },
+  {
+   "name": "escapes in plain texts",
+   "path": "static/app.js",
+   "text": "const a = '\\x41\\u00e9\\\n b'; f(a);"
+  },
+  {
+   "name": "a loader in a comment beside code",
+   "path": "static/app.js",
+   "text": "f(); // import('../../core/db.js')\n/* new Function(x) */ g();"
+  },
+  {
+   "name": "a class with a constructor",
+   "path": "static/app.js",
+   "text": "class A { constructor(a) { this.a = a; } }\nnew A(1);"
+  }
+ ]
+}

@@ -43,7 +43,7 @@ def test_run43_shape_a_black_box_test_for_a_side_effect_obligation_is_refused_wh
     def design(p, t):
         comp = IF.compilation(p, kind="API_OPERATION")
         comp["test_obligations"] = [_with_effect(o, effect) for o in comp["test_obligations"]]
-        return [("design_compilation.submit", "artifact", {"compilation": comp})]
+        return [("design_compilation.submit", "artifact", {"compilation": comp})] * 2     # CR-0090: told once, then taken as it is
 
     p, rec, op, agents = IF.trial(store, script={**IF.TRIAL_SCRIPT, "DESIGN": design}, evidence=evidence, rounds=25)       # without evidence no research ends
     refused = [e for k, kind, st, e in agents.acks if kind == "protected_test.submit" and st == "REJECTED"]

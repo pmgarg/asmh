@@ -6,6 +6,7 @@ from dataclasses import replace
 
 import pytest
 
+from asmh.adapters.proposal_tool import envelope_ids
 from asmh.core.api import ReadView, Unavailable, ValidationError, thaw
 from asmh.research import api as R
 from asmh.sched import design_stage as DS
@@ -92,10 +93,34 @@ def test_p2a_01_a_criterion_only_stored_data_realises_is_told_in_the_run_when_th
 
 
 def test_p2a_01_a_criterion_only_such_a_kind_realises_stays_the_owners_question():
+    """CR-0090: once back to the author, then the owner's; the approved criterion stays as it is."""
     p, c = designing(NOTE)
-    submit(p, submission(p, [iface("IF-X", *VIEW, [c])]))
+    blind = submission(p, [iface("IF-X", *VIEW, [c])])
+    with pytest.raises(ValidationError, match=rf"{c}: no verifier route can observe it: .*Try once to show the SAME criterion.*the owner is then asked"):
+        submit(p, blind)
     p.cp.design_stage.step(p.prj)
-    assert len(p.listing("record:verifier_capability_gap")) == 1
+    assert current(p) is None and p.listing("record:verifier_capability_gap") == []            # nobody was asked yet
+    assert [t.data["criterion"] for t in p.listing("record:verifier_gap_attempt")] == [c]
+    before = [thaw(r.data) for r in p.listing("requirement")]
+    # a real agent's call is named by what it carries: the same one again is a repeat and is told the same, a rationale makes it a new one
+    key = lambda why: envelope_ids("run_1", "design_compilation.submit", {}, {"compilation": blind}, why)[1]  # noqa: E731
+    assert key(None) == key(None) != key("the product has no interface that shows it")
+    with pytest.raises(ValidationError, match="with a `rationale` that says why"):
+        submit(p, blind)
+    assert current(p) is None and len(p.listing("record:verifier_gap_attempt")) == 1
+    submit(p, blind, "again")                                                                   # no other way: the same design again
+    p.cp.design_stage.step(p.prj)
+    assert len(p.listing("record:verifier_capability_gap")) == 1 and len(p.listing("record:verifier_gap_attempt")) == 1
+    assert [thaw(r.data) for r in p.listing("requirement")] == before
+
+
+def test_p2a_01_the_one_attempt_can_find_a_route_and_then_nobody_is_asked():
+    p, c = designing(NOTE)
+    with pytest.raises(ValidationError, match="Try once"):
+        submit(p, submission(p, [iface("IF-X", *VIEW, [c])]))
+    submit(p, submission(p, [api("IF-GET", "GET /notes/{id}", [c])]))
+    p.cp.design_stage.step(p.prj)
+    assert current(p) is not None and p.listing("record:verifier_capability_gap") == []
 
 
 def test_p2a_01_the_author_is_told_the_kinds_before_the_design():

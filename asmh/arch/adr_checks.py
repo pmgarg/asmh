@@ -33,12 +33,13 @@ from __future__ import annotations
 
 import json
 import math
+import posixpath
 import re
 import sys
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
-from asmh.arch.api_spec import SpecError, parse_document, server_paths
+from asmh.arch.api_spec import TWICE, SpecError, names_twice, parse_document, server_paths
 from asmh.core.api import record_digest, thaw
 
 KINDS = ("LAYERING", "CONTRACT_TEST", "MIGRATION_TEST", "FITNESS_FUNCTION")
@@ -112,6 +113,8 @@ def inline_rule(ref: str) -> tuple[dict[str, Any] | None, str]:
         if not isinstance(spec, dict):
             return None, "not an object"
         record_digest(spec)
+        if names_twice(ref[5:], True):
+            return None, "it gives a key twice, and only one of the values would be read"
     except (ValueError, RecursionError) as e:
         return None, str(e)[:200] or type(e).__name__
     return spec, ""
@@ -267,6 +270,62 @@ def _imports(files: Mapping[str, str], root: str) -> tuple[dict[str, set[str]], 
     return g, bad, unread
 
 
+_SCRIPTS = frozenset({"javascript", "typescript", "jsx", "tsx", "vue", "svelte"})
+_PAGES = re.compile(r"\.(?:x?html?|jinja2?|j2|tmpl|mustache|hbs|vue|svelte|svg)$", re.I)
+_SCRIPT_END = re.compile(r"(?:\.d)?\.(?:[cm]?[jt]sx?|vue|svelte|json)$")
+
+
+def page_scripts(files: Mapping[str, str]) -> dict[str, str]:
+    """{path: language} of the scripts and pages: their loads are read (asmh.repo.script_loads), their other content is no import."""
+    from asmh.repo.api import source_language
+    return {p: lang if lang in _SCRIPTS else "page" for p, t in sorted(files.items())
+            if (lang := source_language(p, t)) in _SCRIPTS or lang is None and _PAGES.search(p)}
+
+
+def _script_strays(path: str, files: Mapping[str, str], prefix: str, root: str, lang: str) -> list[str]:
+    """Why a page or its script is not the business of its own package alone (V-WD-03, V-YB-02), one line for each place: it takes a file of
+    another part of the product, or one the text does not name. Empty: it loads nothing, or only what stands inside that package, web addresses
+    and packages the product does not hold. No such script can import a Python module."""
+    from asmh.repo.api import ADDRESS, FOLDER, OPEN_MODULES, page_loads, script_loads
+    got = page_loads(files[path]) if _PAGES.search(path) else script_loads(files[path], "tsx" if lang in ("tsx", "jsx") else lang)
+    inside = {p for p in files if _under(_module_of(p, root) or "", prefix)}
+
+    def named(s: str) -> list[str]:
+        """The product's files a name can stand for: those whose path ends with it, with or without the ending, or that lie in such a folder."""
+        want = _SCRIPT_END.sub("", s).split("/")
+        out = []
+        for p in files:
+            have = _SCRIPT_END.sub("", p).split("/")
+            if have[-len(want):] == want or any(have[i:i + len(want)] == want for i in range(len(have) - len(want))):
+                out.append(p)
+        return out
+
+    def stray(kind: str, s: str) -> str | None:
+        s = re.sub(r"[?#].*", "", s) if not s.startswith("#") else s
+        if re.match(r"(?:https?:)?//|data:|blob:", s) or not s:
+            return None
+        if s.removeprefix("node:") in OPEN_MODULES:
+            return f"{s} can start any program or load any file"
+        if kind == FOLDER:                                         # an import map: every file of that folder can be loaded by it
+            out = [p for p in (named(s.strip("./")) if s.strip("./") else files) if p not in inside]
+            return f"the folder {s} can hold {min(out)}" if out else None
+        if kind == ADDRESS or s.startswith("/"):                  # where the server answers is not known: every file it can be is of this package
+            want = [x for x in s.split("/") if x not in ("", ".", "..")]
+            same = [p for p in files if want and p.endswith("/" + want[-1]) or p == "/".join(want)]
+            near = [p for p in same if len(want) > 1 and p.split("/")[-2:] == want[-2:]]
+            return None if all(p in inside for p in near or same) else f"{s} can be {min(p for p in near or same if p not in inside)}"
+        if s.startswith("."):
+            at = posixpath.normpath(posixpath.join(posixpath.dirname(path), s))
+            return None if not at.startswith("..") and _under(_module_of(at, root) or "", prefix) else f"{s} is outside {prefix}"
+        alias = re.match(r"[@~#$]/|[~#$](?=\w)", s)
+        can = named(s[alias.end():] if alias else s)
+        if not alias and "/" not in s.rstrip("/"):                 # "vue": a package, also beside a file vue.js; not one that is a folder of the product
+            can = [p for p in can if s in p.split("/")[:-1]]
+        out = [p for p in can if p not in inside]
+        return f"{s} can be {min(out)}" if out else f"{s} is an alias that no file of {prefix} answers" if alias and not can else None
+    return got.unread + [f"line {n}: {why}" for kind, s, n in got.named if (why := stray(kind, s))]
+
+
 def _under(m: str, prefix: str) -> bool:
     return m == prefix or m.startswith(prefix + ".")
 
@@ -296,19 +355,32 @@ def check_layering(spec: Mapping[str, Any], files: Mapping[str, str]) -> dict[st
                 if a and b and a != b:
                     viol.append(f"{m} imports {d}: {a} and {b} must be independent")
     viol = sorted(set(viol))
-    if viol:
-        return {"verdict": "FAIL", "evidence": viol}
-    if bad:
-        return {"verdict": "UNVERIFIABLE", "evidence": [f"unparsable: {b}" for b in bad]}
     named = [(f"layer {L['name']}", L["modules"]) for L in layers] + \
         [(f"forbidden {f['from']} -> {f['to']}", [f["from"]]) for f in spec.get("forbidden") or []] + \
         [(f"independent {p}", [p]) for grp in spec.get("independent") or [] for p in grp]
-    if unread := [f"{n}: {p} ({lang}) is not read" for p, lang in unread_source(files).items() if (m := _module_of(p, spec.get("root", "")))
-                  for n, ps in named if any(_under(m, x) for x in ps)]:
-        return {"verdict": "UNVERIFIABLE", "evidence": ["this rule reads the imports of Python files only", *unread[:50]]}
-    if unread := [f"{n}: {p} {h}" for p, hs in sorted(hidden.items()) for n, ps in named if any(_under(_module_of(p, spec.get("root", "")), x) for x in ps)
-                  for h in hs]:
-        return {"verdict": "UNVERIFIABLE", "evidence": ["an import whose target the text does not name can be one this rule forbids", *unread[:50]]}
+    broken = [f"unparsable: {b}" for b in bad]
+    root = spec.get("root", "")
+    inside = [(p, lang, n, x) for p, lang in {**unread_source(files), **page_scripts(files)}.items() if (m := _module_of(p, root))
+              for n, ps in named if (x := next((x for x in ps if _under(m, x)), None))]
+    foreign = [f"{n}: {p} ({lang}) is not read" for p, lang, n, x in inside if lang not in _SCRIPTS and lang != "page"]
+    stray = {(p, x): _script_strays(p, files, x, root, lang) for p, lang, _n, x in inside if lang in _SCRIPTS or lang == "page"}
+    loads = [f"{n}: {p} {why}" for p, _lang, n, x in inside for why in stray.get((p, x), ())]
+    unnamed = [f"{n}: {p} {h}" for p, hs in sorted(hidden.items()) for n, ps in named if any(_under(_module_of(p, spec.get("root", "")), x) for x in ps)
+               for h in hs]
+    blind = {"blind": every} if (every := [*broken, *foreign, *loads, *unnamed]) else {}        # all this rule cannot see, also beside a violation it sees
+    if viol:
+        return {"verdict": "FAIL", "evidence": viol, **blind}
+    if broken:
+        return {"verdict": "UNVERIFIABLE", "evidence": broken, **blind}
+    if foreign:
+        return {"verdict": "UNVERIFIABLE", "evidence": ["this rule reads the imports of Python files only: a script or program in another language stands outside the folders the rule "
+                                                     "names", *foreign[:50]], **blind}
+    if loads:
+        return {"verdict": "UNVERIFIABLE", "evidence": ["a page or its script inside the folders the rule names loads only files inside the same one of these folders, web addresses "
+                                                     "and packages from outside the product, each by a name that the text states; a library that loads "
+                                                     "its parts by names made at run time stands outside these folders", *loads[:50]], **blind}
+    if unnamed:
+        return {"verdict": "UNVERIFIABLE", "evidence": ["an import whose target the text does not name can be one this rule forbids", *unnamed[:50]], **blind}
     if not g:
         return {"verdict": "UNVERIFIABLE", "evidence": ["the repository has no Python module: nothing was checked"]}
     if empty := [n for n, ps in named if not any(_under(m, p) for m in g for p in ps)]:
@@ -381,14 +453,15 @@ def run_check(c: Check, *, files: Mapping[str, str] | None = None, compilation: 
             if text is None or compilation is None:
                 parts.append({"verdict": "UNVERIFIABLE", "evidence": [f"no {s['openapi']} or no compilation"]})
             else:
-                try:
-                    doc = json.loads(text)
-                except json.JSONDecodeError:
+                doc, doubts = None, ()
+                for is_json in (True, False):
                     try:
-                        doc = parse_document(text, False)[0]
+                        doc, doubts = parse_document(text, is_json)
+                        break
                     except SpecError:                        # not well-formed, or it expands without end
-                        doc = None
-                parts.append(check_contract_static(doc, compilation) if isinstance(doc, Mapping) and isinstance(doc.get("paths"), Mapping) else
+                        continue
+                parts.append({"verdict": "UNVERIFIABLE", "evidence": [f"{s['openapi']}: {TWICE}"]} if TWICE in doubts else
+                             check_contract_static(doc, compilation) if isinstance(doc, Mapping) and isinstance(doc.get("paths"), Mapping) else
                              {"verdict": "UNVERIFIABLE", "evidence": [f"{s['openapi']} is no OpenAPI document with paths"]})
         if s.get("command"):
             parts.append(_run_command(s["command"], s, runner))

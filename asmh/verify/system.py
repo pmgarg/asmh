@@ -131,10 +131,11 @@ def system_jobs(engine: Any, *, repo_of: Callable[[str], Any], product_of: Calla
         scope = system_scope(comp, criteria, phase=engine.deployed_phase)
         # CP22-05: every expected obligation still has a route under the CURRENT approved criteria
         from asmh.verify.capabilities import unrouted_obligations
+        from asmh.verify.allowed_skips import mandatory_requirements
         from asmh.verify.native_verify import native_plan
         from asmh.verify.product_loop import criteria_texts
         with engine.store.read() as u:
-            texts = criteria_texts(ReadView(u), pid)
+            texts, mandatory = criteria_texts(ReadView(u), pid), mandatory_requirements(ReadView(u), pid)
         unrouted = unrouted_obligations(comp, [e["id"] for e in scope["expected"]], criteria_texts=texts, phase=phase, timing=timing)
         plan = VerificationPlan(
             task_id=request["request_id"], task_kind="SYSTEM", risk_class=(prj.data.get("risk_class") if prj else None) or "MEDIUM",
@@ -143,7 +144,7 @@ def system_jobs(engine: Any, *, repo_of: Callable[[str], Any], product_of: Calla
             service_command=tuple(product.get("service_command") or ()), service_port=int(product.get("service_port", 8080)),
             configuration=tuple(dict(c) for c in comp.get("configuration") or ()),      # CR-0020 declared settings
             service_port_setting=product.get("port_setting"),                        # run 38 (trusted product config)
-            native=native_plan(product, phase),
+            native=native_plan(product, phase, mandatory),
             obligation_criteria=tuple((o, tuple(cs)) for o, cs in sorted(scope["obligation_criteria"].items())),
             obligation_contracts=stated_contracts(comp))                            # S2.7.5 (used from phase 2)
         return {"candidate": candidate, "repo": repo, "plan": plan, "requirement_versions": versions,
