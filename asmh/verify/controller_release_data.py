@@ -100,7 +100,7 @@ def data(session: Any, job: Any, a: Any) -> Any:
         extra["DAT-1"] = {"subject": {"source_commit": a.commit, "artifact_digests": sorted([digest, record_digest({"git_tree": a.tree})]), "gate_item": about},
                           "test_suite": {"tier": 2, "suite_id": suite, "digest": gates[suite]}}
     return Found({"suite_id": "release-data", "digest": record_digest({i: x["test_suite"]["digest"] for i, x in extra.items()})}, items,
-                 f"{inputs} by the deployment: {whence}; by the control plane: {len(b['datasets'])} data sets as persons stated them, "
+                 f"{inputs} file {digest}, by the deployment: {whence}; by the control plane: {len(b['datasets'])} data sets as persons stated them, "
                  f"{'the release before it, which the deployment names too' if old else 'that no release serves yet'}",
                  {"inputs": inputs, "copy": copied, "items": {i: x["details"] for i, x in items.items()}}, extra)
 

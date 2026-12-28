@@ -71,6 +71,7 @@ from asmh.verify import controller_phase2 as phase2
 from asmh.verify import controller_product as product
 from asmh.verify import controller_records as records
 from asmh.verify import controller_retention as retention
+from asmh.verify import controller_release_staging as staging
 from asmh.verify import controller_reviews as reviews
 from asmh.verify import controller_science as science
 from asmh.verify import wire
@@ -97,7 +98,7 @@ STORE = PURE | {"admit", "record_review", "analyse_test", "dispute", "usable_tes
 # answers at once, name -> fn(session, job, **arguments) for long work that may ask the control plane (`job.ask`) and must heed `job.stop`
 CALLS: dict[str, Callable[..., Any]] = {"product_environment": product.environment, "commit": product.commit, "publish_journey": product.publish_journey,
                                     "acceptance": acceptance.suite, "qa_answer": acceptance.answer, **BODY_CALLS, **retention.CALLS, **approvals.CALLS,
-                                    **orders.CALLS, **records.CALLS, **phase2.CALLS, **science.CALLS}
+                                    **orders.CALLS, **records.CALLS, **phase2.CALLS, **science.CALLS, **staging.CALLS}
 JOBS: dict[str, Callable[..., Any]] = {"product": product.run, **phase2.JOBS, **constraints.JOBS, **gates.JOBS, **science.JOBS}
 JOBS_AT_ONCE, POLL_S, ANSWER_S = 4, 1.0, 600.0
 KEPT_RUNS = 512
