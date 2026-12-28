@@ -315,8 +315,13 @@ class RemoteProduct:
 
     def run(self, repo: Path | str, commit: str, record: Mapping, signed: Mapping | None, *, packaged: bool, replay: bool,
             judge: Callable[[Mapping, list], Any] | None, browser: bool, phase2: Mapping | None = None,
-            dependencies: Callable[..., Any] | None = None) -> tuple:
-        """``phase2``: asmh.verify.phase2_product.Phase2Product.plan of the session; ``dependencies``: what installs its admitted dependencies."""
+            dependencies: Callable[..., Any] | None = None, release: Any = None) -> tuple:
+        """``phase2``: asmh.verify.phase2_product.Phase2Product.plan of the session; ``dependencies``: what installs its admitted dependencies;
+        ``release``: the release file that a packaged run installs (asmh.verify.product_validation.ReleaseUnderTest), with its bytes and its signed
+        provenance, by which the service knows it."""
+        if release is not None and packaged and (not release.file or release.provenance is None):
+            raise ValidationError("the verification service validates a release file only with its bytes and its signed provenance")
+        file = None if release is None or not packaged else {"digest": release.digest, "file": release.file, "provenance": dict(release.provenance)}
         def answer(question: Mapping[str, Any]) -> Any:
             if question["kind"] == "install" and dependencies is not None:
                 from asmh.verify.controller_phase2_client import handed_over
@@ -325,7 +330,7 @@ class RemoteProduct:
         self.service.before("product")
         return self.service.job("product", {
             "repository": packed(self.service, repo, commit), "commit": commit, "record": record, "signed": signed, "packaged": packaged, "replay": replay,
-            "browser": browser, "judged": judge is not None, "phase2": phase2, "installs": dependencies is not None}, answer=answer)
+            "browser": browser, "judged": judge is not None, "phase2": phase2, "installs": dependencies is not None, "release": file}, answer=answer)
 
 
 def packed(service: VerificationService, repo: Path | str, commit: str, start: str | None = None) -> str:

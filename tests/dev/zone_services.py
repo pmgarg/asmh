@@ -94,5 +94,5 @@ def start_controller(path: Path, executor: Any = None) -> ControllerService:
     from asmh.verify.api import DockerExecutor
     doc = zones.deployment(path)
     return ControllerService(doc["controller"], uid=os.geteuid(), executor=executor or DockerExecutor(),
-                             now=lambda: zones.deployment(path),
+                             now=lambda: zones.deployment(path), key_register=doc["signer"]["register"],
                              open_signer=lambda project: zones.ServiceSession("signer", {"project": project, "lifecycle": []}, doc=doc))

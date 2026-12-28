@@ -84,7 +84,7 @@ def test_a_change_whose_release_lost_its_number_is_composed_again(monkeypatch, r
     monkeypatch.setattr(v, "projections", lambda _kind: [look("release", r) for r in ("A", "B")])
     monkeypatch.setattr(release_path, "ReadView", lambda _u: v)
     path, made = object.__new__(ReleasePath), []
-    path.project_id = P
+    path.project_id, path.producer = P, object()
     path.cp = SimpleNamespace(store=SimpleNamespace(read=nullcontext),
                               release_machine=SimpleNamespace(tree=SimpleNamespace(compose=lambda _p: SimpleNamespace(source_commit="new", sequence=3))))
     path.pipeline = SimpleNamespace(create=lambda c, name: made.append(c.sequence) or "C")
@@ -97,7 +97,7 @@ def test_the_owner_is_told_once_why_what_is_merged_cannot_be_released(monkeypatc
     monkeypatch.setattr(release_path, "ReadView", lambda _u: View(PRJ=rel("OPERATIONS", None)))
     said, why = [], ["CON-7 is violated"]
     path = object.__new__(ReleasePath)
-    path.project_id, path._refused, path.newest = P, ("", 0), lambda _view: None
+    path.project_id, path.producer, path._refused, path.newest = P, object(), ("", 0), lambda _view: None
 
     def compose(_project):
         if why:

@@ -86,6 +86,11 @@ labelling sheet of a rubric family, signed with their own key: whoever signed is
 ``<directory>/<project>/labelling/<family>.json``. When a second person has answered too, the examples on which they differ are asked once more
 (``questions.json``, ``labels``); then the agreed ones are registered as two item sets, one under each name. Labels never come from a model.
 
+REPLAY_DECISION / ``decide``, target ``{replay, digest, decision, tolerances_approved, scores, reason}`` (S5.2.4, FR-VR-20, LLD C13.11): the
+decision of a person with the role expert on one clean replay of a paper's results. ``questions.json`` (``replays``) lists what waits, with the
+digest to sign and the file that holds the record. ``decision`` is ACCEPT, ACCEPT_WITH_LIMITATIONS or REJECT; ``scores`` a JSON object with a
+number from 0 to 1 for each leaf that an expert scores, ``{}`` when there is none. The verdict follows from it and is not in the file.
+
 Of two files about one research, one data set, one project's trust statement or its versions, the one signed later holds, also when the earlier one
 arrives after it.
 
@@ -166,7 +171,8 @@ class OwnerOperations:
             ("NVERSION", "approve"): self._approve_versions,
             ("NVERSION", "withdraw"): self._withdraw_versions,
             ("PROJECT_END", "ask"): self._ask_end,
-            ("CALIBRATION_LABELS", "answer"): self._answer_labels}
+            ("CALIBRATION_LABELS", "answer"): self._answer_labels,
+            ("REPLAY_DECISION", "decide"): self._decide_replay}
 
     # ------------------------------------------------------------------------------------------------ the files
     def step(self, project_id: str) -> list[str]:
@@ -293,7 +299,7 @@ class OwnerOperations:
         asks = {"tickets": tickets, "tests": reviews.needs(project_id) if reviews is not None else [], "replacements": pv.waiting_replacements(project_id) if pv is not None else [], "budgets": raises.needs(project_id) if raises is not None else [],
                 "charges": [{k: v for k, v in n.items() if k not in ("kind", "action")} for n in self.cp.charge_needs(project_id)],
                 "risks": self.cp.risk_register(project_id).needs(), "changes": pending_owner_changes(port, project_id) if port is not None else [],
-                "labels": self._label_needs(project_id)}
+                "labels": self._label_needs(project_id), "replays": self._replay_needs(project_id, d)}
         late = getattr(self.cp, "late", None)
         asks = {k: v for k, v in {**asks, **(late.questions(project_id) if late is not None else {})}.items() if v}
         doc = {"project": project_id, "questions": rows, **asks}
@@ -572,8 +578,8 @@ class OwnerOperations:
 
     # ---- the labels of a judge's calibration (S4.3.1)
     def _signer(self, capability: str) -> Callable[[str, dict], dict[str, str]]:
-        """Who may sign: an owner of the project; the answers to a labelling sheet, a person with a labeller's role."""
-        return self._labeller if capability == "CALIBRATION_LABELS" else self._owner
+        """Who may sign: an owner of the project; the answers to a labelling sheet, a person with a labeller's role; about a replay, an expert."""
+        return {"CALIBRATION_LABELS": self._labeller, "REPLAY_DECISION": self._expert}.get(capability, self._owner)
 
     def _labeller(self, _project_id: str, grant: dict) -> dict[str, str]:
         from asmh.verify.api import LABELLER_ROLES
@@ -582,46 +588,29 @@ class OwnerOperations:
         return {"id": grant["decided_by"], "kind": "human"}
 
     def _answer_labels(self, project_id: str, target: dict, grant: dict) -> dict:
-        from asmh.verify.api import CALIBRATED_JUDGE_FROM_PHASE, agreement, register_labels
+        from asmh.verify.api import CALIBRATED_JUDGE_FROM_PHASE, register_labels, rounds, sheet_answers
         _exactly(target, "family", "examples", "answers", "reason")
         if self.cp.engine.enabled_phase < CALIBRATED_JUDGE_FROM_PHASE:
             raise PolicyDenied(f"judges are calibrated from phase {CALIBRATED_JUDGE_FROM_PHASE} on, and this plane does not enable it (S4.3.1)")
-        me, examples = self._labeller(project_id, grant), self._label_examples(project_id, target)
-        mine, said = _sheet_answers(target), {k: target[k] for k in ("family", "examples")}
-        agreement(examples, mine, {})                                       # every answer is about an example of the file, and is one of the three
-        if not mine:
-            raise ValidationError("the file holds no answer")
+        me, examples = self._labeller(project_id, grant)["id"], self._label_examples(project_id, target)
+        said = {k: target[k] for k in ("family", "examples")}
         given = self._labels_given(project_id, target["examples"])
         if any(p.data["result"].get("item_sets") for p, _ in given):
             raise PolicyDenied("the labels of these examples are registered: what is decided once is not answered again")
-        people = {who for _, who in given} - {me["id"]}
-        if len(people) > 1:
-            raise PolicyDenied(f"these examples are labelled by two people already: {', '.join(sorted(people))}")
-        if people and (why := self.other_person(me["id"], *people)):
-            raise PolicyDenied(f"two different people label the examples: {why}")
-        told: dict[str, list[dict[str, str]]] = {me["id"]: [], **{x: [] for x in people}}
-        for p, who in given:
-            told[who].append(_sheet_answers(p.data["target"]))
-        now = {who: {d: v for a in files for d, v in a.items()} for who, files in told.items()}
-        other = next(iter(people), None)
-        open_ = set(agreement(examples, now[me["id"]], now[other])["disputed"]) if other else set()
-        if again := [d for d in mine if d in now[me["id"]] and (d not in open_ or sum(d in a for a in told[me["id"]]) > 1)]:
-            raise PolicyDenied(f"you answered {len(again)} of these examples before; only what the two of you see differently is asked again, once")
-        told[me["id"]].append(mine)
-        now[me["id"]] |= mine
-        if other is None:
+        stands = rounds(examples, [*((who, sheet_answers(target["family"], p.data["target"]["answers"])) for p, who in given),
+                                   (me, sheet_answers(target["family"], target["answers"]))], accepted=len(given))
+        two = sorted(stands["answers"])
+        if len(two) == 1:
             return {**said, "waits": "a second person answers the same examples"}
-        got = agreement(examples, now[me["id"]], now[other])
-        once = [d for d in got["disputed"] if any(sum(d in a for a in files) < 2 for files in told.values())]
-        if got["missing"] or once:
-            return {**said, "missing": len(got["missing"]), "again": once}
-        two = sorted(now)
-        return {**said, "kappa": got["kappa"], "left_out": len(got["disputed"]), "item_sets": register_labels(
-            self.cp.judge_registry(project_id), examples, [({"id": who, "kind": "human"}, now[who]) for who in two])}
+        if why := self.other_person(me, *(x for x in two if x != me)):
+            raise PolicyDenied(f"two different people label the examples: {why}")
+        if stands["missing"] or stands["again"]:
+            return {**said, "missing": stands["missing"], "again": stands["again"]}
+        return {**said, "kappa": stands["kappa"], "left_out": stands["left_out"], "item_sets": register_labels(
+            self.cp.judge_registry(project_id), examples, [({"id": who, "kind": "human"}, stands["answers"][who]) for who in two])}
 
-    def _label_examples(self, project_id: str, target: dict) -> dict[str, dict]:
-        """The examples the labeller saw: the file of the family, if it is the one they signed for."""
-        from asmh.verify.api import load_examples
+    def _label_file(self, project_id: str, target: dict) -> dict[str, Any]:
+        """The example file of the family, if it is the one the labeller signed for."""
         if not _FAMILY.fullmatch(target["family"]):
             raise ValidationError("family is the name of a rubric family")
         f = self.dir / project_id / "labelling" / f"{target['family']}.json"
@@ -630,9 +619,14 @@ class OwnerOperations:
         data = _parse(f.read_bytes())
         if record_digest(data) != target["examples"]:
             raise ValidationError(f"{f.name} is not the example file these answers were signed for")
-        family, _question, examples = load_examples(data)
+        return data
+
+    def _label_examples(self, project_id: str, target: dict) -> dict[str, dict]:
+        """{digest: example} of the file the labeller saw."""
+        from asmh.verify.api import load_examples
+        family, _question, examples = load_examples(self._label_file(project_id, target))
         if family != target["family"]:
-            raise ValidationError(f"{f.name} holds examples of {family}")
+            raise ValidationError(f"the file {target['family']}.json holds examples of {family}")
         return examples
 
     def _labels_given(self, project_id: str, examples: str) -> list[tuple[Any, str]]:
@@ -665,6 +659,68 @@ class OwnerOperations:
                     last.setdefault(p.data["target"]["examples"], []).append(p.data)
         return [{**{k: thaw(rows[-1]["result"])[k] for k in ("family", "examples", "waits", "missing", "again") if k in rows[-1]["result"]},
                  "answered_by": sorted({r["by"]["id"] for r in rows})} for rows in last.values() if not any(r["result"].get("item_sets") for r in rows)]
+
+    def calibrate(self, project_id: str, family: str, judge: Mapping[str, Any], ask: Callable[[Mapping[str, Any]], str], *,
+                  thresholds: Mapping[str, float] | None = None) -> str:
+        """Hold a judge against the labels that two people signed last for this family; the id of the report. `ask(content)`: the judge's answer to one
+        example, PASS or FAIL. Each costs money, so whoever calls this has the owner's yes to the run. With the verification controller's own process
+        the report is computed and signed there, from the signed files."""
+        from asmh.verify.api import remote_calibration, run_calibration
+        with self.cp.store.read() as u:
+            done = [p.data for p in sorted(u.projections.list(f"record:{RECORD}"), key=lambda p: p.last_seq) if p.data.get("project_id") == project_id
+                    and p.data.get("capability") == "CALIBRATION_LABELS" and p.data["target"].get("family") == family and p.data["result"].get("item_sets")]
+        if not done:
+            raise PolicyDenied(f"no two people have labelled the examples of {family} yet")
+        target, sets, registry = thaw(done[-1]["target"]), list(done[-1]["result"]["item_sets"]), self.cp.judge_registry(project_id)
+        examples, service = self._label_examples(project_id, target), self.cp.service_of(project_id)
+        about = {"family": family, "judge": judge, "item_sets": sets, "ask": ask}
+        if service is None:
+            return run_calibration(registry, **about, content_of=lambda d: examples[d]["content"], thresholds=thresholds)
+        return remote_calibration(service, registry, **about, examples=self._label_file(project_id, target), thresholds=dict(thresholds or {}),
+                                  files=[p.data["envelope"] for p, _ in self._labels_given(project_id, target["examples"])], policy_bundle=self.cp.policy_bundle_in_force())
+
+    # ---- an expert's decision on a replay (S5.2.4)
+    def _expert(self, _project_id: str, grant: dict) -> dict[str, str]:
+        if "expert" not in self.cp.directory.human_roles(grant["decided_by"]):
+            raise PolicyDenied(f"a replay is decided by an expert, and {grant['decided_by']} is no person of this plane's directory with the role expert")
+        return {"id": grant["decided_by"], "kind": "human"}
+
+    def _papers(self) -> Any:
+        research = getattr(self.cp, "phase2_research", None)
+        return None if research is None else research.paper
+
+    def _decide_replay(self, project_id: str, target: dict, grant: dict) -> dict:
+        from asmh.verify.api import decision_of
+        said, papers = decision_of(target), self._papers()
+        if papers is None:
+            raise PolicyDenied("paper-to-code is phase 5 work, and this plane does not enable it (S5.2.4)")
+        replays, who = papers.stage.replays(project_id), self._expert(project_id, grant)
+        waiting = {w["replay_id"]: w["digest"] for w in papers.stage.open_decisions(project_id) if w["what"] == "SCIENTIFIC_REPLAY"}
+        try:
+            d = replays.get(project_id, said["replay_id"])
+        except NotFound as e:
+            raise ValidationError(e.detail) from None
+        if d["status"] == "FINAL" and (d["record"].get("expert_review") or {}) == {"reviewer": who, "comments": said["comments"], **{
+                k: said[k] for k in ("decision", "tolerances_approved")}}:
+            return {"replay": said["replay_id"], "verdict": d["record"]["verdict"]}              # a crash after the decision: only this record is owed
+        if waiting.get(said["replay_id"]) != said["expected_digest"]:
+            raise PolicyDenied("this replay does not wait for a decision on the record that was signed: questions.json lists what waits (replays)")
+        d = replays.review(project_id=project_id, principal=who, signed=grant["envelope"], **said)
+        return {"replay": said["replay_id"], "verdict": d["record"]["verdict"]}
+
+    def _replay_needs(self, project_id: str, d: Path) -> list[dict[str, Any]]:
+        """The replays that an expert decides on. The record they read lies beside the questions, in `replays`."""
+        from asmh.evals.api import write_text_atomic
+        papers, out = self._papers(), []
+        for w in papers.stage.open_decisions(project_id) if papers is not None else ():
+            if w["what"] == "SCIENTIFIC_REPLAY":
+                f, text = d / "replays" / f"{w['replay_id']}.json", json.dumps({k: w[k] for k in ("record", "remarks")}, indent=1, sort_keys=True) + "\n"
+                if not f.is_file() or f.read_bytes() != text.encode("utf-8"):
+                    f.parent.mkdir(parents=True, exist_ok=True)
+                    write_text_atomic(f, text)
+                out.append({"replay": w["replay_id"], "digest": w["digest"], "commit": w["commit"], "verdict": w["record"]["verdict"], "read": f"replays/{f.name}",
+                            "scores": sorted(x["id"] for x in w["record"]["rubric"] if x["scoring_rule"] == "EXPERT")})
+        return out
 
     def _not_overtaken(self, project_id: str, capability: str, name: str, subject: str, grant: dict) -> None:
         """A file about something is refused once one that was signed later was applied to it."""
@@ -738,17 +794,6 @@ class OwnerOperations:
 def _exactly(target: Mapping[str, Any], *names: str) -> None:
     if set(target) != set(names) or not all(isinstance(v, str) and v.strip() for v in target.values()):
         raise ValidationError(f"this operation names exactly {', '.join(names)}")
-
-
-def _sheet_answers(target: Mapping[str, Any]) -> dict[str, str]:
-    """{example: answer} of the file a labelling sheet saves. It names no person, and a file that does is refused."""
-    try:
-        d = json.loads(target["answers"], parse_constant=_no_constant, object_pairs_hook=_no_name_twice)
-        if set(d) != {"family", "answers"} or d["family"] != target["family"] or not all(isinstance(v, str) for v in d["answers"].values()):
-            raise ValueError("it names exactly family and answers, of the family that was signed")
-        return dict(d["answers"])
-    except (ValueError, TypeError, AttributeError, RecursionError) as e:
-        raise ValidationError(f"not the answers of a labelling sheet: {e}") from None
 
 
 def _no_name_twice(pairs: list[tuple[str, Any]]) -> dict[str, Any]:

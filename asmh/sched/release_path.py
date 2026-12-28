@@ -18,7 +18,7 @@ from typing import Any, Callable, Mapping, Sequence
 from asmh.core.api import AsmhError, Command, Conflict, OutcomeUnknown, PreconditionFailed, ReadView, ValidationError, record_digest
 from asmh.release.api import (CONTROLLER, DatasetBook, DeploymentVerifier, DrillCopy, HealthRule, HealthWatch, ReleaseFacts, ReleaseGateEvidence, ReleaseJudge,
                               ReleasePipeline, StagingChecks, StagingController, deciding, deployed_to_staging, gate_suites, level5_records, level5_suites, release_adapters,
-                              release_guards, staging_environment)
+                              release_guards, staging_environment, signer, Unsigned)
 from asmh.sched.release_gates import ReleaseGates
 from asmh.sched.release_tree import order_problem, releases, sequence_of, serving_release
 from asmh.verify.api import product_guards
@@ -68,10 +68,12 @@ class ReleasePath:
                  licences: tuple[Mapping[str, Any], str], owner: Any, target: Any, producer: Any, runtime: Callable[[str], tuple[int, Mapping[str, Any]]], rule: HealthRule = HealthRule()):
         self.cp, self.project_id, self.target, self.runtime = cp, project_id, target, runtime
         self.why: str | None = None
+        if cp.verification_service is not None:                 # then the controller is that service, and no session of this process is its own
+            producer = None
         self._refused = ("", 0)                                 # why nothing could be composed, and for how many turns in a row
         clock: Callable[[], datetime] = cp.clock.dt
         gates = self.gates = ReleaseGates(cp, file=build.file, more=self._more, targets=lambda pid: {
-            f"{e}/{pid}" for e in ("staging", "production")} if pid == project_id else ())
+            f"{e}/{pid}" for e in ("staging", "production")} if pid == project_id else (), envelope=lambda ref: json.loads(envelope(ref)))
         ports = gates._ports(project_id)
         store, machine = ports["publisher"].store, cp.release_machine
         self.verifier = DeploymentVerifier(policy=trust, owner=owner, records=records, envelope=lambda ref: json.loads(envelope(ref)),
@@ -182,8 +184,12 @@ class ReleasePath:
             state = self.pipeline.run(rid)
             if state == "PRE_STAGING_CHECKS":
                 self._ask_staging(rid)
-            elif state in LATE and (drilled := self._drill(rid)):
-                out.append({"action": "DRILLS", "release": rid, "outcomes": drilled})
+            elif state in LATE:
+                try:
+                    if drilled := self._drill(rid):
+                        out.append({"action": "DRILLS", "release": rid, "outcomes": drilled})
+                except Unsigned as e:
+                    out.append({"action": "DRILLS", "release": rid, "reason": e.detail})
             out.append({"action": "RELEASE", "release": rid, "state": state, "waiting": self.pipeline.waiting(rid)})
         return out + [{"action": "PROJECT", "transition": t} for t in self._project()]
 
@@ -205,7 +211,8 @@ class ReleasePath:
                 tries.setdefault(r["obligation_id"], []).append((r["created_at"], r["id"], r["result"]["outcome"]))
         if tries and all(max(t)[2] != "ERROR" or len(t) >= DRILL_TRIES for t in tries.values()):
             return {}
-        done = ops.run_drills(self.project_id, release_id, self.copy(), sign=lambda r: self.store.append_evidence(self.producer.produce(r)),
+        produce = signer(self.producer).produce                 # before a copy is made
+        done = ops.run_drills(self.project_id, release_id, self.copy(), sign=lambda r: self.store.append_evidence(produce(r)),
                               bundle=lambda: self.judge.policy_bundle, version="1")
         return {k: v[0] for k, v in done.items()}
 
@@ -221,6 +228,7 @@ class ReleasePath:
         if state not in ("RELEASE", "OPERATIONS"):
             return None
         try:
+            signer(self.producer)
             c = self.cp.release_machine.tree.compose(self.project_id)
             # None: it serves already, or it was tried and refused
             rid = None if c.source_commit in tried else self.pipeline.create(c, name=f"release {c.sequence}")
@@ -305,7 +313,7 @@ def compose_retirement(cp: Any, project_id: str, *, archives: Path, state: Path,
     """The end of a project (S6.1.5) as the job "retirement" of the plane runs it, once. `archives`: the folder that outlives the project; `state`:
     a folder of the plane; `repository`: the project's host repository; `keys()`: the public register of the signer; `verify(envelope)`: the payload that
     the lifecycle manager's key signed, or None; `credentials`: what else of the project works outside the plane (asmh.release.api Credential)."""
-    from asmh.ops.api import RetirementRound
+    from asmh.ops.api import RetirementRound, WorkFolders
     from asmh.release.api import ProjectEnd
     path, dp = cp.release_paths.get(project_id), cp.data_protection
     if path is None or cp.operations is None:
@@ -324,7 +332,12 @@ def compose_retirement(cp: Any, project_id: str, *, archives: Path, state: Path,
         if pid != project_id:
             raise PreconditionFailed(f"project {pid} has no release path on this plane, through which it could be ended")
         return end
-    cp.late.retirement = RetirementRound(cp.operations, end_of, dp, dp.expiry, dp.store.active, verify)
+
+    def experiments(pid: str) -> list[Path]:
+        of = getattr(cp.phase2_research, "experiments", None)       # set when a runtime is bound to the plane
+        return [] if of is None else of.folders_of(pid)
+    cp.late.retirement = RetirementRound(cp.operations, end_of, dp, dp.expiry, dp.store.active, verify,
+                                         (WorkFolders("SOURCE_CODE", "experiment-workspaces", experiments, state, dp),))
     return cp.late.retirement
 
 

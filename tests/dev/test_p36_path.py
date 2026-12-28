@@ -16,7 +16,6 @@ import pytest
 from asmh.core.api import ReadView, thaw
 from asmh.release.model import PRODUCTION
 from tests.dev import release_world as W
-from tests.dev.path_host import ISSUE
 from tests.dev.path_world import Agents, Customers, PathWorld, bad_repair
 from tests.dev.test_pi_composed import pi_image  # noqa: F401 (fixture)
 from tests.dev.test_verify_service import needs_grader
@@ -66,7 +65,7 @@ class Path36:
     def issue_becomes_the_accepted_request(self) -> Any:
         self.w.product()
         (r,) = self.all("record:project_request")
-        assert (r.data["status"], r.data["source"]["kind"], r.data["source"]["number"], r.data["accepted_by"]["kind"]) == ("ACCEPTED", "ISSUE", ISSUE, "human")
+        assert (r.data["status"], r.data["source"]["kind"], r.data["source"]["number"], r.data["accepted_by"]["kind"]) == ("ACCEPTED", "ISSUE", self.w.host.issue, "human")
         return r.entity_id
 
     def requirements_are_approved(self) -> Any:
@@ -83,10 +82,9 @@ class Path36:
         merged = [m for m in self.all("record:merge_request") if m.data["status"] == "MERGED"]
         pulls = {p.data["task"]: p.data for p in self.all("record:pull_request")}
         assert merged and {m.data["task"] for m in merged} == {t for t, p in pulls.items() if p.get("merge_commit")}
-        gh = self.w.host.gh
         for p in (pulls[m.data["task"]] for m in merged):
-            assert gh.pulls[p["number"]]["merged"] and any(r["user"]["login"] == "olivia" for r in gh.reviews[p["number"]]), p
-        assert gh.head("main") == W.git(self.w.p.product_repo, "rev-parse", "main")
+            assert self.w.host.merged_by_review(p["number"]), p
+        assert self.w.host.main() == W.git(self.w.p.product_repo, "rev-parse", "main")
         return sorted(p["number"] for p in pulls.values())
 
     def the_merged_product_is_verified(self) -> Any:
@@ -95,7 +93,7 @@ class Path36:
 
     def the_issue_says_what_happened(self) -> Any:
         self.w.p.conductor.round(self.w.record)
-        said = [c["body"] for c in self.w.host.gh.comments.get(ISSUE, [])]
+        said = self.w.host.comments()
         assert any("accepted" in s for s in said) and any("was merged" in s for s in said), said
         return len(said)
 
@@ -182,7 +180,7 @@ class Path36:
              the_incident_ends_with_the_owners_yes, a_bad_release_goes_back_by_itself, the_good_release_serves_again)
 
 
-def walk(w: PathWorld) -> list[dict[str, Any]]:
+def walk(w: PathWorld, say: Callable[[str], None] = lambda _text: None) -> list[dict[str, Any]]:
     path, rows = Path36(w), []
     for step in Path36.STEPS:
         name = step.__name__.replace("_", " ")
@@ -190,6 +188,7 @@ def walk(w: PathWorld) -> list[dict[str, Any]]:
             rows.append({"step": name, "works": False, "why": "not reached"})
             continue
         try:
+            say(f"step {len(rows) + 1} of {len(Path36.STEPS)}: {name}")
             rows.append({"step": name, "works": True, "seen": step(path)})
         except Exception as e:  # noqa: BLE001 - the step's own reason is the result
             rows.append({"step": name, "works": False, "why": f"{type(e).__name__}: {e}"[:3000]})
@@ -208,6 +207,8 @@ def test_the_path_from_an_issue_to_a_release_that_goes_back_by_itself(phase4_reg
         rows = walk(w)
     finally:
         w.close()
+        if (target := getattr(w, "target", None)) is not None:
+            target.remove()                              # what the releases of this run left on the computer
     said = {"working": sum(r["works"] for r in rows), "of": len(rows), "steps": rows, "stand_ins": STAND_INS}
     if at := os.environ.get("ASMH_PATH_COUNT"):
         Path(at).write_text(json.dumps(said, indent=1, default=str))

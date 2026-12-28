@@ -25,7 +25,7 @@ from typing import Any, Callable, Iterable, Mapping
 from asmh.core.api import AsmhError, PolicyDenied, ReadView, ValidationError, bytes_digest, canonical_json, new_id, record_digest, thaw, workdirs
 from asmh.release import attack, build, bundle, code_scan, deploy_verifier, licensing, operations, router, scanners, targets, trust
 from asmh.release.deploy_verifier import DATA_CHECKS, LEVEL5_CHECKS, LEVEL5_SUITE, signed_checks
-from asmh.release.model import STAGING, manifest_record, tree_digest
+from asmh.release.model import STAGING, manifest_record, signer, tree_digest
 
 LATER = "it could not be established now: "   # nothing about the release: it is asked again
 SUITE = "asmh-release-gates/"                  # + the item: the gate evaluator lets a later answer replace an open one per suite
@@ -157,7 +157,7 @@ class ReleaseJudge:
 
     def _signed(self, m: Mapping[str, Any], item: str, outcome: str, said: str, inputs: str) -> dict[str, Any]:
         log = canonical_json({"item": item, "outcome": outcome, "said": said, "inputs": inputs})
-        return self.producer.produce({
+        return signer(self.producer).produce({
             "id": new_id("evd"), "version": 1, "project_id": m["project_id"], "data_class": "EVIDENCE_AUDIT",
             "created_at": self.clock().strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z", "created_by": {"id": VERIFIER, "kind": "service"}, "scope": "GATE_ITEM",
             "subject": {"source_commit": m["source_commit"], "artifact_digests": sorted({a["digest"] for a in m["artifacts"]} | {tree_digest(m["source_tree"])}),

@@ -19,7 +19,7 @@ from asmh.release.build import REPORT, newest_report
 from asmh.release.deploy_verifier import CHECKS, REPORT_AGE, level5_records
 from asmh.release.deployments import record_deployments
 from asmh.release.guards import confirmed_intent, intents_of
-from asmh.release.model import CONTROLLER, MANIFEST, PRODUCTION, STAGING, Composition, manifest_digest, manifest_of, manifest_record
+from asmh.release.model import CONTROLLER, MANIFEST, PRODUCTION, STAGING, Composition, Unsigned, manifest_digest, manifest_of, manifest_record
 from asmh.release.people import makers
 
 RESCAN_AFTER = REPORT_AGE / 2
@@ -79,7 +79,10 @@ class ReleasePipeline:
     def step(self, release_id: str) -> str:
         """`_step`, and the deployment records follow what is so now (also what an earlier, broken off step left behind)."""
         record_deployments(self.engine, release_id, self.clock())
-        state = self._step(release_id)
+        try:
+            state = self._step(release_id)
+        except Unsigned as e:
+            state, self._why[release_id] = self._release(release_id).state, e.detail
         record_deployments(self.engine, release_id, self.clock())
         return state
 

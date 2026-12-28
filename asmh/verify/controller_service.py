@@ -15,6 +15,8 @@ asks over it (asmh/verify/controller_client.py):
 * **holdings**, **end_scope**: what is kept of a project, and its end after the retention period (asmh/verify/controller_retention.py).
 * **deletion_records** and its three writers: what was deleted, revoked or held, for a restoration (asmh/verify/controller_records.py).
 * **project_key**, **revoke_evidence**: what only the owner's signed operation orders, verified here (asmh/verify/controller_orders.py).
+* **calibrate**, **scientific_replay**, **replay_decision**: a judge's calibration report and a paper's clean replay, computed here from signed
+  files and this service's own runs (asmh/verify/controller_science.py).
 * **publish**: evidence only for such a number, once, against the store's own suite and requirement versions. No call signs a record or
   a result that the caller sends.
 
@@ -54,7 +56,7 @@ from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Collection, Iterator, Mapping, Sequence
 
-from asmh.core.api import AsmhError, NotFound, PolicyDenied, Unavailable, ValidationError, bytes_digest, line_log, record_digest, workdirs
+from asmh.core.api import RUNTIME_PHASE, AsmhError, NotFound, PolicyDenied, Unavailable, ValidationError, bytes_digest, line_log, record_digest, workdirs
 from asmh.security import api as S
 from asmh.thread.api import EvidenceProducer
 from asmh.verify import controller_acceptance as acceptance
@@ -66,6 +68,7 @@ from asmh.verify import controller_product as product
 from asmh.verify import controller_records as records
 from asmh.verify import controller_retention as retention
 from asmh.verify import controller_reviews as reviews
+from asmh.verify import controller_science as science
 from asmh.verify import wire
 from asmh.verify.build_jobs import stated_contracts
 from asmh.verify.controller_bodies import BODY_CALLS
@@ -78,7 +81,7 @@ from asmh.verify.service import ExecutorUnavailable, VerificationRun, Verificati
 from asmh.verify.signed_evidence import PRODUCT_SUITE_ID, VERIFIER_ID, EvidencePublisher
 
 CLIENT = "asmh-control-plane"
-WORK = frozenset({"EVIDENCE", "STORE", "PRODUCT", "QA"})                # lines of the ledger that no repeated question makes again
+WORK = frozenset({"EVIDENCE", "STORE", "PRODUCT", "QA", science.CALIBRATION, "REPLAY"})      # lines of the ledger that no repeated question makes again
 PURE = frozenset({"status", "usable_for_pass", "suite_digest", "suite_grew_from", "handle_of", "reference", "current_requirement_version",
                   "review_binding_problems", "semantic_review", "qualification_evidence", "vacuity_verified"})
 STORE = PURE | {"admit", "record_review", "analyse_test", "dispute", "usable_tests",
@@ -88,8 +91,8 @@ STORE = PURE | {"admit", "record_review", "analyse_test", "dispute", "usable_tes
 # answers at once, name -> fn(session, job, **arguments) for long work that may ask the control plane (`job.ask`) and must heed `job.stop`
 CALLS: dict[str, Callable[..., Any]] = {"product_environment": product.environment, "commit": product.commit, "publish_journey": product.publish_journey,
                                     "acceptance": acceptance.suite, "qa_answer": acceptance.answer, **BODY_CALLS, **retention.CALLS, **approvals.CALLS,
-                                    **orders.CALLS, **records.CALLS, **phase2.CALLS}
-JOBS: dict[str, Callable[..., Any]] = {"product": product.run, **phase2.JOBS}
+                                    **orders.CALLS, **records.CALLS, **phase2.CALLS, **science.CALLS}
+JOBS: dict[str, Callable[..., Any]] = {"product": product.run, **phase2.JOBS, **science.JOBS}
 JOBS_AT_ONCE, POLL_S, ANSWER_S = 4, 1.0, 600.0
 KEPT_RUNS = 512
 REOPEN_S = 30.0                                                      # how long the signer may take to answer after a new start
@@ -734,11 +737,14 @@ class _Look:
 class ControllerService:
     """`entry`: the deployment's "controller"; `uid`: the control plane's user; `open_signer(project)`: a session with the signer as the
     controller; `executor`: where candidates and protected tests run, never the caller's."""
+    enabled_phase: int = RUNTIME_PHASE                                 # of the code that is installed here; only a contract test sets another
 
     def __init__(self, entry: Mapping[str, Any], *, uid: int, open_signer: Callable[[str], Any], executor: Any, lockfile: Path = DEFAULT_LOCKFILE,
-                 host: str = "127.0.0.1", serve: bool = True, now: Callable[[], Mapping[str, Any]] | None = None):
+                 key_register: Path | str | None = None, host: str = "127.0.0.1", serve: bool = True, now: Callable[[], Mapping[str, Any]] | None = None):
         """`now`: the deployment file as it is now, so that a key or a reservation which the owner revokes counts no more at once; None: `entry` as it was.
-        `serve` False: only what lies in `entry["state"]` is opened, nobody is answered (asmh/verify/controller_backup.py)."""
+        `serve` False: only what lies in `entry["state"]` is opened, nobody is answered (asmh/verify/controller_backup.py).
+        `key_register`: the signer's published keys, by which a release file is known (asmh/verify/controller_release.py)."""
+        self.key_register = None if key_register is None else Path(key_register)
         self.state = S.own_state(entry["state"])
         for d in ("stores", "kms", "ca", "work", "ledger", "log", "acceptance", "qa"):
             (self.state / d).mkdir(mode=0o700, exist_ok=True)
@@ -985,7 +991,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not mine.get("seal_key_file"):
         raise PolicyDenied("OWNER: the deployment names no controller.seal_key_file, the key on the custody volume (tools/setup_zones.md)")
     executor = verification_executor(artefacts=mine.get("artefacts"), rootfs=mine.get("rootfs"), require_microvm=mine.get("artefacts") is not None)
-    service = ControllerService(mine, uid=doc["runner_uid"], executor=executor, now=lambda: S.deployment(a.deployment),
+    service = ControllerService(mine, uid=doc["runner_uid"], executor=executor, now=lambda: S.deployment(a.deployment), key_register=doc["signer"]["register"],
                                 open_signer=lambda project: S.ServiceSession("signer", {"project": project, "lifecycle": []}, doc=doc))
     stop = threading.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):

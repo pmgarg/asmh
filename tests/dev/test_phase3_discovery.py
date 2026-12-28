@@ -107,9 +107,10 @@ def test_outputs_stay_proposed_until_a_human_discovery_approval_binds_the_exact_
 
 def test_conflicts_and_approval_summary():
     r = report()
+    said = r["assumptions"][0]["statement"] + " Also in the Hauptstraße."
     r["assumptions"].append({**r["assumptions"][0], "id": "ASM-3", "validation_status": "REJECTED",
-                             "validated_by": HUMAN})
-    r["assumptions"][0].update(validation_status="CONFIRMED", validated_by=HUMAN)
+                             "validated_by": HUMAN, "statement": said.upper()})              # the same words in another writing
+    r["assumptions"][0].update(validation_status="CONFIRMED", validated_by=HUMAN, statement=said)
     r["scope"]["out"].append("approve")
     kinds = sorted(c["kind"] for c in D.conflicts(r))
     assert kinds == ["ASSUMPTION", "SCOPE", "SCOPE"]

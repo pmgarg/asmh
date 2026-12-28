@@ -133,11 +133,11 @@ __all__ += ["DependencyController", "DependencyOutcome", "FOREIGN_MANIFESTS", "P
 from asmh.security.signer_deploy import SignerDeployment  # noqa: F401,E402
 
 __all__ += ["SignerDeployment"]
-from asmh.security.signer import LiveKeyRegister  # noqa: F401,E402
+from asmh.security.signer import LiveKeyRegister, verified_trust_policy  # noqa: F401,E402
 from asmh.security.project_signer import (Principal, ProjectKeyring, ProjectKms, ProjectSigningService,  # noqa: F401,E402
                                           RemoteSigner, retire_project_keys)
 from asmh.security.dep_sources import PYPI_ORG, GuardedFetcher, RegistrySource  # noqa: F401,E402
-__all__ += ["LiveKeyRegister", "Principal", "ProjectKeyring", "ProjectKms", "ProjectSigningService", "RemoteSigner",
+__all__ += ["LiveKeyRegister", "verified_trust_policy", "Principal", "ProjectKeyring", "ProjectKms", "ProjectSigningService", "RemoteSigner",
             "retire_project_keys", "PYPI_ORG", "GuardedFetcher", "RegistrySource"]
 from asmh.security.agent_vm import (exposed_host_paths, exposure_problems, probe_store_unreachable,  # noqa: F401,E402
                                     run_exposure)
@@ -182,7 +182,7 @@ from asmh.security.wrapping import service as wrapping_service, summary as wrapp
 from asmh.security.project_signer import PROJECT_ID  # noqa: F401,E402
 from asmh.security.signer_server import SignerCa  # noqa: F401,E402
 from asmh.security.broker_zone import kept_books, spent_by_hand  # noqa: F401,E402
-from asmh.security.signer_deploy import kept_records, keys_after_a_loss, new_keys_sign, session_keys  # noqa: F401,E402
+from asmh.security.signer_deploy import TRUST_FILE, kept_records, keys_after_a_loss, new_keys_sign, session_keys  # noqa: F401,E402
 from asmh.security.zone_calls import CallClient, CallServer  # noqa: F401,E402
 from asmh.security.zone_calls import raised as call_raised, refusal as call_refusal  # noqa: F401,E402
 from asmh.security.zones import (DEPLOYMENT, Credential, ServiceSession, SessionDesk, code_facts, deployment, refuse_foreign_code_as_root, refuse_watched_terminal,  # noqa: F401,E402
@@ -190,6 +190,6 @@ from asmh.security.zones import (DEPLOYMENT, Credential, ServiceSession, Session
 
 __all__ += ["PROJECT_ID", "SignerCa", "CallClient", "CallServer", "call_raised", "call_refusal", "DEPLOYMENT", "Credential", "refuse_foreign_code_as_root", "refuse_watched_terminal",
             "ServiceSession", "SessionDesk", "session_keys", "code_facts", "deployment", "lost_limits", "own_state", "register_now", "revocations",
-            "RESTORING", "kept_books", "kept_records", "keys_after_a_loss", "new_keys_sign", "spent_by_hand"]
+            "RESTORING", "TRUST_FILE", "kept_books", "kept_records", "keys_after_a_loss", "new_keys_sign", "spent_by_hand"]
 __all__ += ["RemoteWrappingKeys", "WrappingKeys", "copy_database", "key_file_facts", "key_fingerprint", "keys_of_files",
             "wrapping_service", "wrapping_summary", "open_recovery_copy", "seal_recovery_copy", "signers_copy"]

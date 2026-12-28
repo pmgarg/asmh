@@ -20,7 +20,7 @@ import urllib.request
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 from asmh.adapters.scripted_agent import TASK_RE, TRANSIENT_RE, _system, _tool_results
 from asmh.core.api import AsmhError, InMemoryStateStore, new_id, record_digest, thaw
@@ -192,12 +192,16 @@ def planning(p: Any, t: Any) -> list:
     return done
 
 
+# builds by hand and in GitHub's own check too, as the harness tells its agents (asmh/context/task_context.py): there nobody names the folder
+BY_HAND = {"build.sh": TPC.FIRST["build.sh"].replace("${ASMH_BUILD_OUT:?}", "${ASMH_BUILD_OUT:-.}")}
+
+
 def build(p: Any, t: Any) -> list:
     """The whole installable product first, then its port setting and its health answer by two builders beside each other (S5.1.1)."""
     part = part_of(p, t)
     if not getattr(p, "in_containers", False):                    # there a run is at work from its first question to the model (Containers)
         Agents.building.append((part, t.entity_id, sorted(x.entity_id for x in p.tasks("IMPLEMENTATION") if x.state in ("LEASED", "RUNNING"))))
-    return write(p, t, {**TPC.FIRST, **SECURITY} if part == "first" else TPC.GOOD[part], f"build {part}")
+    return write(p, t, {**TPC.FIRST, **BY_HAND, **SECURITY} if part == "first" else TPC.GOOD[part], f"build {part}")
 
 
 def operations(p: Any, t: Any) -> list:
@@ -321,11 +325,19 @@ ANSWERED = ("operating targets of the product", "serves, is healthy and passes t
 
 
 class PathWorld:
-    def __init__(self, at: Path, *, policy_registry: Any, on_github: bool = True, pi: bool = False):
-        self.pi, self.world = pi, []
+    """`request`, `qa`: another product than the adding service, with its own request text and what QA adds to its runtime manifest
+    (tests/dev/path_storing.py); its scripted agents come as `script` of `product`."""
+
+    def __init__(self, at: Path, *, policy_registry: Any, on_github: bool | Callable[[Path], CodeHost] = True, pi: bool = False,
+                 request: str | None = None, qa: Callable[[dict[str, Any]], dict[str, Any]] | None = None):
+        if request is not None and on_github:
+            raise ValueError("the stand-in of GitHub brings the issue of the adding service: another request comes without it")
+        if request is not None and pi:
+            raise ValueError("the containers' side knows the parts of the adding service only")
+        self.pi, self.world, self.request, self.qa = pi, [], request, qa
         self.at, self.pid, self.clock, self.policy_registry = at, new_id("prj"), WallClock(), policy_registry
         self.store: Any = InMemoryStateStore()
-        self.host = CodeHost(at) if on_github else None
+        self.host = None if not on_github else CodeHost(at) if on_github is True else on_github(at)
         self.signer = LocalZone(at / "signer", {BUILD_IDENTITY: [self.pid], VERIFIER: [self.pid]})
         self.build_zone: Any = None
         self.register = Path(self.signer.ready["key_register"])
@@ -352,6 +364,10 @@ class PathWorld:
         if self.pi:                                                   # the plane's clock is the wall clock here, so waiting is only waiting
             more |= {"pi": True, "rounds": 4000, "conductor_opts": {**more["conductor_opts"], "wait": time.sleep, "wall_limit_s": 3600.0}}
         swapped = {"ScriptedAgents": Agents, "PiRuntime": Containers, "trial_manifest": lambda criteria, plain=IF.trial_manifest: bound(plain(criteria))}
+        if self.request is not None:
+            swapped["TRIAL_REQUEST"] = {"text": self.request}
+        if self.qa is not None:
+            swapped["dev_qa_manifest"] = lambda criteria, plain=IF.dev_qa_manifest, **about: self.qa(plain(criteria, **about))
         if self.host is not None:
             swapped |= {"TRIAL_REQUEST": {"text": ISSUE_TEXT}, "_new_trial_project": self.host.new_project, "_product_repo": lambda root, plain=IF._product_repo: self.host.owned(plain(root)),
                         "project_request": lambda pid, plain=IF.project_request: self.host.requests.get(pid) or plain(pid)}
@@ -382,7 +398,8 @@ class PathWorld:
         self.build_zone = BuildZone({"state": str(self.at / "build"), "builder_id": W.BUILDER_ID, "database": str(scanners.database_root()), "signer": about,
                                      "projects": {self.pid: {"repository": str(repo), "source": W.SOURCE_URI, "branch": "main"}}})
         self.artifacts = ArtifactStore(self.at / "artifacts")
-        service = BuildService(CallClient(self.build_zone, timeout=900), store=self.artifacts, records=self.records, repository=repo)
+        service = BuildService(CallClient(self.build_zone, timeout=900), store=self.artifacts, records=self.records, repository=repo,
+                               install=getattr(getattr(self.p, "dependency_controller", None), "install", None))
         self.target = ContainerTarget(self.at / "target", self.pid, file=service.file)
         self.risks_assessed()
         self.path = compose(cp, self.pid, build=service, records=self.records, envelope=self.artifacts.get, trust=W.TRUST, licences=(DEPENDENCIES, "COMMERCIAL_SAAS"),

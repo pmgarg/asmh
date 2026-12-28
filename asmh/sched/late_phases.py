@@ -109,12 +109,18 @@ class LatePhases:
         jobs.register("knowledge", every, lambda: len(self.knowledge.round(project_id)) + self.cite(project_id))
         jobs.register("increment_acceptance", every, lambda: len(self.validation.ask(project_id)))
         if (paper := self.cp._paper) is not None:      # its checks and the clean replay take long: a job of its own
-            jobs.register("paper_to_code", every, lambda: paper.turn(project_id))
+            jobs.register("paper_to_code", every, lambda: None if self.ending(project_id) else paper.turn(project_id))
         if self.phase >= 5:                                     # S5.4.3 (CR-0150): change requests that are answered, notices nobody waits for
             jobs.register("coordination", every, lambda: len(self.cp.coordination.step(project_id)))
         if self.phase >= 6:                                     # composed with the release path, which may come after the jobs
             jobs.register("operations_look", every, lambda: self.cp.operations and self.cp.operations.operations_look(project_id))
             jobs.register("retirement", every, lambda: self.retirement and self.retirement.turn(project_id))
+
+    def ending(self, project_id: str) -> bool:
+        """Its owner ended the project: a job that writes to its folders would bring back what the retirement deletes."""
+        with self.cp.store.read() as u:
+            p = ReadView(u).projection("project", project_id)
+        return p is not None and p.state in ("RETIRING", "RETIRED")
 
     def acceptance_check(self, view: Any, project_id: str, release_id: str | None = None) -> tuple[str, str]:
         """The gate check `product_validation.accepted` (profile PVP-1)."""
