@@ -26,7 +26,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping, Protocol, Sequence
 
-from asmh.core.api import AsmhError, ReadView, Unavailable, ValidationError, workdirs
+from asmh.core.api import AsmhError, ReadView, Unavailable, ValidationError, documents, workdirs
 from asmh.release import bundle, router
 from asmh.release import stored_data
 from asmh.release.model import ENVIRONMENTS, PRODUCTION, STAGE_OF_INTENT, manifest_record
@@ -298,7 +298,9 @@ class ContainerTarget:
             return
         at = self._at(environment) / "backups"
         at.mkdir(mode=0o700, exist_ok=True)
-        (at / f"{time.time_ns()}-{key}.sqlite").write_bytes(data)
+        kept = sorted(at.iterdir())                                                # numbered, not dated: a clock set back must not make the newest the oldest
+        number = int(kept[-1].name.split("-")[0]) + 1 if kept else 1
+        (at / f"{number:012d}-{key}.sqlite").write_bytes(data)
         for old in sorted(at.iterdir())[:-BACKUPS]:
             old.unlink()
 
@@ -342,7 +344,12 @@ class ContainerTarget:
 
     def _state(self, environment: str) -> dict[str, Any]:
         file = self._at(environment) / "state.json"
-        return json.loads(file.read_text("utf-8")) if file.exists() else {"active": [], "keys": {}}
+        if not file.exists():
+            return {"active": [], "keys": {}}
+        state = documents.read(file, "the state of the environment", refuse=Unavailable)
+        if not isinstance(state.get("active"), list) or not isinstance(state.get("keys"), dict):
+            raise Unavailable(f"the state of the environment {file} lacks what is active in it")
+        return state
 
     def _save(self, environment: str, state: Mapping[str, Any]) -> None:
         _replace(self._at(environment) / "state.json", state)

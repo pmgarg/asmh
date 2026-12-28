@@ -11,9 +11,11 @@ RGR-1, SEC-2 the release-scope verification of this commit; FUN-2 a person's sem
 APV-2, APV-3 the product sessions of this file. SUP-1, SUP-2, DAT-1, OPS-1, OPS-2 and SEC-1 are asmh.release's; without them their gates wait."""
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Iterable, Mapping
+from typing import Any, Callable, Iterable, Iterator, Mapping
 
 from asmh.core.api import AsmhError, PreconditionFailed, ReadView, bytes_digest, new_id, record_digest, thaw, workdirs
 from asmh.gates.api import ApplicabilityContext, GateInputs
@@ -25,6 +27,8 @@ RULES = "release-gates/1"
 SUITE = "release-gate:"
 VERIFIER = {"id": "asmh-verification-controller", "kind": "service"}
 CARRIED = (("REQUIREMENTS", "REQ-2"), ("ARCHITECTURE", "ARC-1"), ("ARCHITECTURE", "ARC-2"), ("ARCHITECTURE", "ARC-3"), ("QUALITY", "QLT-1"))
+VERIFIED = (("FUNCTIONALITY", "FUN-1"), ("REGRESSION", "RGR-1"), ("SECURITY", "SEC-2"), ("REQUIREMENTS", "REQ-3"), ("FUNCTIONALITY", "FUN-3"))
+MEASURED = (("ARCHITECTURE", "ARC-1"), ("ARCHITECTURE", "ARC-3"), ("QUALITY", "QLT-1"))
 RELEASE_CANDIDATE = "RELEASE_CANDIDATE"
 RISKY = ("HIGH", "CRITICAL")
 WORSE = {"PASS": 0, "UNVERIFIABLE": 1, "FAIL": 2}
@@ -52,6 +56,17 @@ class ReleaseGates:
     def __init__(self, cp: Any, *, file: Callable[[str], bytes], more: Callable[[Any, Mapping[str, Any]], tuple[Mapping[str, str], Mapping[str, str]]],
                  targets: Callable[[str], Iterable[str]]):
         self.cp, self.file, self.more, self.targets = cp, file, more, targets
+        self._look: ContextVar[dict[str, GateInputs] | None] = ContextVar("release_gates_look", default=None)
+
+    @contextmanager
+    def one_look(self) -> Iterator[None]:
+        """Within it the ten gates of a release are asked with the inputs read once (they are the same for each gate; the evidence is read for
+        every gate). Only around one evaluation of the gates: never held over a step that changes something."""
+        token = self._look.set({})
+        try:
+            yield
+        finally:
+            self._look.reset(token)
 
     # ------------------------------------------------------------------------------------------------ what is read
     def _ports(self, project_id: str) -> Mapping[str, Any]:
@@ -82,7 +97,7 @@ class ReleaseGates:
             lambda: {("REQUIREMENTS", "REQ-1"): self._requirements(view, release_id, man)}, lambda: self._merged(view, pid, man),
             lambda: self._verified(view, pid, man), lambda: {("FUNCTIONALITY", "FUN-2"): self._reviewed(view, pid, man)},
             lambda: self._product(view, pid, man))
-        names = ((("REQUIREMENTS", "REQ-1"),), CARRIED, (("FUNCTIONALITY", "FUN-1"), ("REGRESSION", "RGR-1"), ("SECURITY", "SEC-2")),
+        names = ((("REQUIREMENTS", "REQ-1"),), CARRIED, tuple(VERIFIED),
                  (("FUNCTIONALITY", "FUN-2"),), (("FUNCTIONALITY", "APV-1"), ("FUNCTIONALITY", "APV-2"), ("OPERATIONS", "APV-3")))
         out: dict[tuple[str, str], Answer] = {}
         for part, items in zip(parts, names):
@@ -116,18 +131,39 @@ class ReleaseGates:
                     f" ({len(mine)} record(s) of other rules, requirements or environments)" if mine else ""))
                 continue
             worst = max(now, key=lambda r: (WORSE.get(r["result"]["outcome"], 1), r["id"]))
+            if item == "ARC-2" and worst["result"]["outcome"] == "UNVERIFIABLE" and (seen := self._observed_interfaces(view, pid, man)) is not None:
+                out[gate, item] = seen
+                continue
             said = worst["result"]["outcome"]
             out[gate, item] = Answer(said if said in ("PASS", "FAIL") else None, f"{item} of the merge that made this tree: {said}: "
                                      f"{worst['result'].get('details', '')}"[:900], {"evidence": sorted(r["id"] for r in now), "tree": base["tree"]})
         return out
 
+    def _observed_interfaces(self, view: Any, pid: str, man: Mapping[str, Any]) -> Answer | None:
+        """ARC-2 where the code shows no signature to compare (an HTTP operation, a command): the trace found no contradiction and nothing
+        unimplemented (it would say FAIL), and what the controller itself observed at the interface decides. Every test obligation the approved
+        design has about every interface that realises a criterion passed at exactly this commit, and each interface has one (CR-0111)."""
+        rec = release_run(view, pid, man["source_commit"])
+        reader = (self.cp.currency_ports.get(pid) or (None, None))[1]
+        comp = self.cp._compilation(pid)
+        if rec is None or rec["outcome"] != "PASS" or comp is None or reader is None or set(reader(view, pid, commit=man["source_commit"])) != {"PASS"}:
+            return None
+        scope = [i["id"] for i in comp.get("interfaces") or () if i.get("realises")]
+        seen = {k.split("#", 1)[0] for k in rec["evidence"]}
+        about = {i: sorted(o["id"] for o in comp.get("test_obligations") or () if i in (o.get("interfaces") or ())) for i in scope}
+        lacking = sorted(i for i, obligations in about.items() if not obligations or not set(obligations) <= seen)
+        if not scope or lacking:
+            return Answer(None, f"no comparable signature in the code, and not every obligation observed at this commit: {lacking}")
+        return Answer("PASS", f"{len(scope)} interfaces without a signature in one symbol: every obligation about each was observed to pass at this commit",
+                      {"interfaces": about, "record": rec["id"], "evidence": dict(rec["evidence"])})
+
     def _verified(self, view: Any, pid: str, man: Mapping[str, Any]) -> dict[tuple[str, str], Answer]:
-        """FUN-1, RGR-1, SEC-2 from the verification of the whole product at exactly this commit (release scope, full suite)."""
+        """VERIFIED: from the verification of the whole product at exactly this commit (release scope, full suite)."""
         reader = (self.cp.currency_ports.get(pid) or (None, None))[1]
         if reader is None:
             raise PreconditionFailed("no reader of the system evidence is composed for the project")
         rec = release_run(view, pid, man["source_commit"])
-        items = (("FUNCTIONALITY", "FUN-1"), ("REGRESSION", "RGR-1"), ("SECURITY", "SEC-2"))
+        items = VERIFIED
         if rec is None:
             return dict.fromkeys(items, Answer(None, "no verification of the whole product at this commit"))
         states = reader(view, pid, commit=man["source_commit"])
@@ -144,7 +180,18 @@ class ReleaseGates:
         rgr = Answer(None, "the run was not the full regression suite", facts) if not whole else Answer(
             "FAIL" if bad else "PASS", f"full suite of {len(reg['suite'])} test files" + (f"; not passed: {bad[:10]}" if bad else ""), facts)
         return {items[0]: Answer("PASS", f"{len(rec['evidence'])} signed obligations of {len(rec['criteria'])} criteria", facts), items[1]: rgr,
-                items[2]: self._adversarial(view, pid, man, rec, facts)}
+                items[2]: self._adversarial(view, pid, man, rec, facts), **self._preferred(view, pid, rec, facts)}
+
+    @staticmethod
+    def _preferred(view: Any, pid: str, rec: Mapping[str, Any], facts: Mapping[str, Any]) -> dict[tuple[str, str], Answer]:
+        """REQ-3, FUN-3: every approved PREFERRED requirement is verified at this commit like a mandatory one; without any, nothing is left out."""
+        rows = {p.entity_id: sorted(p.data.get("criteria") or ()) for p in view.projections("requirement") if p.data.get("project_id") == pid
+                and p.state == "APPROVED" and str(p.data.get("priority")).strip().upper() == "PREFERRED"}
+        seen = set(rec["criteria"]) - set(rec.get("criteria_without_evidence") or ())
+        open_ = sorted(r for r, crits in rows.items() if not crits or not set(crits) <= seen)
+        said = Answer("FAIL" if open_ else "PASS", f"PREFERRED requirements without evidence at this commit: {open_}" if open_ else
+                      f"{len(rows)} approved PREFERRED requirements, each criterion verified at this commit", {**facts, "preferred": rows})
+        return dict.fromkeys(VERIFIED[3:], said)
 
     def _adversarial(self, view: Any, pid: str, man: Mapping[str, Any], rec: Mapping[str, Any], facts: Mapping[str, Any]) -> Answer:
         """A PASS of the run says that every level it selected passed; what is asked here is whether level 3 was among them where it must be."""
@@ -212,6 +259,14 @@ class ReleaseGates:
                                policy_bundle_digest=ports["publisher"].bundle_in_force()["digest"], suite_environments=dict(environments))
 
     def inputs(self, project_id: str, release_id: str) -> GateInputs:
+        look = self._look.get()
+        if look is None:
+            return self._inputs(project_id, release_id)
+        if release_id not in look:
+            look[release_id] = self._inputs(project_id, release_id)
+        return look[release_id]
+
+    def _inputs(self, project_id: str, release_id: str) -> GateInputs:
         with self.cp.store.read() as u:
             view = ReadView(u)
             rel, man = view.projection("release", release_id), self._manifest(view, release_id)
@@ -234,16 +289,18 @@ class ReleaseGates:
             view = ReadView(u)
             man, rel = self._manifest(view, release_id), view.projection("release", release_id)
         pid = str(man["project_id"])
+        self.measure(man)
         self.validate(release_id, RELEASE_CANDIDATE)
         self.ask_review(man)
         self.sign(release_id)
         svc = self.cp.phase2.gates._service(pid)
         rows, bad = [], []
-        for gate in sorted(svc.catalogue.gates):
-            ev, _ = svc.record(release_id, gate)
+        with self.one_look():
+            looked = [svc.record(release_id, gate)[0] for gate in sorted(svc.catalogue.gates)]
+        for ev in looked:
             rows.append(ev.as_record())
             if ev.state not in ("PASS", "WAIVED", "NOT_APPLICABLE"):
-                bad.append(f"{gate} is {ev.state}")
+                bad.append(f"{ev.gate} is {ev.state}")
         said = [{k: v for k, v in r.items() if k != "evaluated_at"} for r in rows]
         with self.cp.store.read() as u:
             rel = ReadView(u).projection("release", release_id)
@@ -288,6 +345,21 @@ class ReleaseGates:
                 "result": {"outcome": a.outcome, "details": a.why[:2000], "logs_digest": bytes_digest(a.why.encode()), "gaps": []},
                 "observation": {"channel": "CONTROLLER_OBSERVED", "integrity": "NONE"}})))
         return out
+
+    def measure(self, man: Mapping[str, Any]) -> None:
+        """MEASURED: a tree can merge before its rules were measured (a merge waits for them only where a target is set), and rules change later:
+        what is not in force about the merged tree is measured on it again, by the same rules."""
+        pid = str(man["project_id"])
+        with self.cp.store.read() as u:
+            view = ReadView(u)
+            base, gates = self._baseline(view, man), self.cp.phase2.gates
+            have = {h["item"] for h in gates.held(pid, base["verified_commit"], base["tree"], gates.suites(view, pid))}
+        mr = self.cp._integration[pid].project_requests().get(str(base["merge_request"]))
+        if {item for _g, item in MEASURED} <= have or mr is None or mr.integration is None or mr.integration.record.get("tree") != base["tree"]:
+            return
+        host = self._ports(pid)["host"]
+        with workdirs.held("release-rules") as at:
+            gates.check(pid, mr, self.cp.phase2.files(host, base["tree"]), host.export_tree(base["tree"], Path(at) / "tree"))
 
     def ask_review(self, man: Mapping[str, Any]) -> None:
         """FUN-2: one question to a person about this commit; asked once, and again only when the earlier question lapsed."""

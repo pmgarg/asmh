@@ -1,4 +1,5 @@
-"""S4.2.1, S4.2.2: AT-FR-RL-06 (each candidate has a rollback rehearsal record) and AT-FR-RL-07 (the three data records), on real containers."""
+"""S4.2.1, S4.2.2, S4.5.3: AT-FR-RL-06 (each candidate has a rollback rehearsal record), AT-FR-RL-07 and AT-FR-OP-08 (the data records of a
+release that changes stored data), on real containers."""
 from __future__ import annotations
 
 import json
@@ -13,6 +14,13 @@ from tests.dev import release_world as W
 from tests.dev.release_files import release_file
 
 BUNDLE = {"version": "1", "digest": "sha256:" + "7" * 64}
+
+
+SALE = {"id": {"personal": False}, "amount": {"personal": False}, "note": {"personal": False}}
+
+
+def stated(**fields):
+    return {"datasets": [{"name": "sales", "table": "sale", "derived_from": [], "fields": {**SALE, **fields}}], "evidence": []}
 
 
 class Echo:
@@ -84,11 +92,24 @@ def test_a_data_change_needs_migration_backup_and_reconciliation_on_a_copy_of_th
     first = release("1", deploy="PRODUCTION", stores=True)
     target.ask("PRODUCTION", "rel_1", [{"path": "/add"}] * 3)
     good = release("2", stores=True, migrate='ALTER TABLE sale ADD COLUMN note TEXT')
-    got = controller.run(*good, previous=first)
+    got = controller.run(*good, previous=first, stated=stated())
     assert outcomes(got) == dict.fromkeys((*LEVEL5_CHECKS, *DATA_CHECKS), "PASS")
     assert said(got, "reconciliation")["measured"]["tables"]["sale"]["rows_before"] == 3
     assert "copy of the stored data of production" in said(got, "migration")["said"]
     bad = release("3", stores=True, migrate='DELETE FROM sale WHERE id = 2')
-    got = outcomes(controller.run(*bad, previous=first))
+    got = outcomes(controller.run(*bad, previous=first, stated=stated()))
     assert (got["reconciliation"], got["rollback_rehearsal"], got["migration"]) == ("FAIL", "FAIL", "PASS")
     assert json.loads(target.ask("PRODUCTION", "rel_1", [{"path": "/count"}])["answers"][0]["text"])["text"] == 3
+
+
+@W.needs_grader
+def test_a_column_nobody_stated_and_an_undeclared_change_of_the_data_do_not_pass(staged):
+    """AT-FR-OP-08: the columns are measured in the store after the migration. A release that says it changes no data and does fails its rehearsal."""
+    _target, controller, release = staged
+    first = release("1", deploy="PRODUCTION", stores=True)
+    m, file = release("2", stores=True, migrate="ALTER TABLE sale ADD COLUMN email TEXT")
+    got = controller.run(m, file, previous=first, stated=stated())
+    assert outcomes(got) == {**dict.fromkeys((*LEVEL5_CHECKS, *DATA_CHECKS), "PASS"), "privacy": "FAIL"}
+    assert "sale.email: nobody stated" in said(got, "privacy")["said"]
+    got = controller.run({**m, "changes_data": False}, file, previous=first)
+    assert outcomes(got) == {"smoke": "PASS", "recovery": "PASS", "rollback_rehearsal": "FAIL"} and "said to change no stored data" in said(got, "rollback_rehearsal")["said"]
