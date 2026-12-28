@@ -517,3 +517,19 @@ def test_the_owners_statement_of_trust_has_a_data_class():
     """AT-FR-OP-05: without one, a plane with data protection refuses the statement, and no release of the project is ever built."""
     from asmh.security.data_protection import classify_write
     assert classify_write("record:project_trust", {}) == "EVIDENCE_AUDIT"
+
+
+def test_only_the_taking_down_of_a_retiring_project_has_a_subject_for_the_policy():
+    """AT-FR-OP-05, CR-0134 (proposed): I01 decides anew who asked. For a project it is the release controller, and for nothing but its end."""
+    from asmh.sched.composition import ControlPlane
+    machine = SimpleNamespace(subject=lambda: {"principal": "asmh-release-controller"})
+    cp = SimpleNamespace(release_machine=machine, _trackers={}, _project_decision_part=lambda view, pid: {"project": pid})
+    good = {"project_id": "prj_1", "origin": "project:prj_1", "kind": "ROLLBACK", "target": "production/prj_1", "params": {"restores": None}}
+
+    def said(state="RETIRING", **changed):
+        view = SimpleNamespace(projection=lambda kind, i: SimpleNamespace(state=state) if (kind, i) == ("project", "prj_1") else None)
+        return ControlPlane._intent_decision_context(cp, SimpleNamespace(view=view, entity=SimpleNamespace(data={**good, **changed}, entity_id="int_1")))
+    assert said()["subject"] == machine.subject()
+    for bad in ({"origin": "project:prj_2"}, {"project_id": "prj_2"}, {"state": "OPERATIONS"}, {"state": "RETIRED"}, {"params": {"restores": "rel_1"}},
+                {"params": {}}, {"kind": "DEPLOY_FULL"}, {"target": "production/prj_2"}):
+        assert said(**bad) is None, bad

@@ -3910,6 +3910,8 @@ class ControlPlane:
             rel = ctx.view.projection("release", origin.split(":", 1)[1])          # only the release machine records these (intent.create)
             if rel is not None and rel.data.get("project_id") == pid:
                 subject = self.release_machine.subject()
+        elif data.get("kind") == "ROLLBACK" and origin == f"project:{pid}" and end_refusal(ctx.view, data) is None:    # CR-0134
+            subject = self.release_machine.subject()
         elif data.get("kind") == "TICKET" and origin.startswith("issue-request:") and pid in self._trackers:
             subject = {"principal": "asmh-issue-tracker", "kind": "service", "role": "issue_tracker"}
         part = self._project_decision_part(ctx.view, pid) if isinstance(pid, str) else None
