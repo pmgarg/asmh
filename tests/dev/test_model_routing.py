@@ -36,7 +36,7 @@ def table(**over):
 
 
 def report(models, *, trials=5):
-    r = {"status": "COMPLETE", "grading": "SEPARATE_PROCESS/1", "trials_per_task": trials, "configurations": [{"model": m} for m in models]}
+    r = {"status": "COMPLETE", "grading": "SEPARATE_PROCESS/1", "own_report": [], "trials_per_task": trials, "configurations": [{"model": m} for m in models]}
     r["report_digest"] = record_digest(r)
     return r
 

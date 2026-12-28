@@ -56,6 +56,12 @@ def require_separated_grader(grader: Any) -> None:
     how = getattr(grader, "grading", None)
     if how != SEPARATE_GRADING:
         raise PolicyDenied(f"the composed grader names the method {how!r}, not {SEPARATE_GRADING}: the candidate may be able to write its result")
+    # CR-0097 clause 2: necessary, not sufficient. `own_report`: the hidden tests whose result rests only on what the candidate says of itself,
+    # as measured for the tasks of this grader before the run
+    own = getattr(grader, "own_report", None)
+    if not isinstance(own, (list, tuple)) or own:
+        raise PolicyDenied("the composed grader does not say that no hidden test rests only on the candidate's own report "
+                           f"({'not measured' if not isinstance(own, (list, tuple)) else list(own)[:5]}): its result would not be established")
 
 
 def _positive_number(x) -> bool:
