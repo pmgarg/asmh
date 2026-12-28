@@ -57,7 +57,7 @@ from tests.dev.test_cp26_pol08_suspension import (ALLOWED, DENIED, _production_c
 from tests.dev.test_cp27_run_admission import SHELL, SVC, Run
 from tests.dev.test_cp28_profile_fail_closed import NEGATIVE_CASES, _use_profile
 from tests.dev.test_run_permissions import ask_bundle  # noqa: F401  (session fixture: base bundle + shell ASK)
-from tests.dev.timely import needs_timely_decisions
+from tests.dev.timely import late_on_purpose, needs_timely_decisions
 
 REQUEST_REFUSED = "REQUEST_REFUSED"          # asmh.policy.api.REQUEST_REFUSED (literal: the pre-fix probe imports it not)
 
@@ -378,7 +378,7 @@ def test_d3_engine_never_returns_a_non_deny_committed_after_its_deadline(tmp_pat
     slow = SlowCommitStore(eng.store, 0.3)
     eng.store = slow
     slow.on = True
-    with pytest.raises(Unavailable):  # AT-NFR-PF-01: NEGATIVE engine-late-commit-raises
+    with late_on_purpose(), pytest.raises(Unavailable):  # AT-NFR-PF-01: NEGATIVE engine-late-commit-raises
         pol.decide(run, _body(w, "k-late", ALLOWED), request_key=f"b2:{w.run}:permission:k-late",
                    deadline=time.perf_counter() + 0.1)
     slow.on = False
