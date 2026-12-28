@@ -125,16 +125,19 @@ def approved_rule_problem(protocol: Mapping[str, Any], review: ProtocolReview | 
     return ""
 
 
-def signed_scope(record: Any, entries: Sequence[Mapping[str, Any]], *, reservation: str, commit: str) -> dict[str, Any]:
+def signed_scope(record: Any, entries: Sequence[Mapping[str, Any]], *, reservation: str, project: str,
+                 commit: str) -> dict[str, Any]:
     """What an owner signed for the runs of `reservation`, for a service that somebody else brings the signed `record`: the scope entry
     (candidate, policy digest, budget, execution) with the digest of the protocol and who signed. Refused unless a key of `entries` signed
-    the protocol packaged here, with this operator rule, for this reservation and for the candidate `commit`."""
+    the protocol packaged here, with the operator rule that it names, for this reservation, for its `project` and for the candidate `commit`.
+    `tiers`: the obligations whose tests that rule lets the operator decide."""
     try:
         trust, protocol = ReviewerTrust(ReviewerRegister(list(entries))), load_protocol()
         review = verify_protocol_review(record, trust)
         mine = next((thaw(e) for e in review.scope if e["reservation"] == reservation), None)
-        problems = review_problems(review, protocol, {"reservation": reservation, "budget_usd": mine["budget_usd"] if mine else 1.0}, trust)
-        if why := approved_rule_problem(protocol, review, load_rule()):
+        problems = review_problems(review, protocol, {"reservation": reservation, "project_id": project, "budget_usd": mine["budget_usd"] if mine else 1.0},
+                                   trust)
+        if why := approved_rule_problem(protocol, review, protocol_rule(protocol)):
             problems.append(why)
         if mine is not None and mine["candidate"]["commit"] != commit:
             problems.append(f"the owner approved {reservation} for candidate {mine['candidate']['commit'][:12]}, and this is {str(commit)[:12] or 'unknown'}")
@@ -142,7 +145,8 @@ def signed_scope(record: Any, entries: Sequence[Mapping[str, Any]], *, reservati
         problems = [f"the review of the evaluation protocol is refused: {type(e).__name__}: {e}"]
     if problems:
         raise PolicyDenied("the owner's signature does not cover this evaluation: " + "; ".join(problems), issues=problems)
-    return {**mine, "protocol_digest": review.protocol_digest, "approved_by": review.reviewer}
+    return {**mine, "protocol_digest": review.protocol_digest, "approved_by": review.reviewer, "reviewed_at": review.reviewed_at,
+            "tiers": obligation_tiers(protocol_rule(protocol), True)}
 
 
 # --------------------------------------------------------------------------------------------- the operator
@@ -198,6 +202,7 @@ class EvaluationOperator:
         self.phase = 2 if PHASE2_TIER_CHECK in named else 1          # the phase the approved rule was written for
         self.log: list[OperatorDecision] = []
         self._acted: set[tuple[str, str]] = set()
+        self.left_to_sign: set[str] = set()          # the reviews of tests that its rule leaves to a person, who signs (CR-0093)
 
     def decide(self, approval: Mapping[str, Any]) -> HumanDecision | None:
         try:
@@ -243,6 +248,7 @@ class EvaluationOperator:
         if compiled and set(failed) == {TIER_CHECK}:
             # rule version 6 grants tier 2 only and nothing is wrong with this test: a person decides it. A DENY here
             # orders a paid rework of a good test, again and again, until its bound escalates to the owner
+            self.left_to_sign.add(a["id"])
             return self._leave(a, f"{failed[TIER_CHECK]}: the test of a design compiler's tier 1 obligation is a person's")
         d = OperatorDecision(a["id"], kind, "DENY" if failed else "GRANT", checks, self.digest,
                              "; ".join(f"{k}: {v}" for k, v in failed.items()))
@@ -617,17 +623,22 @@ class EvaluationOperator:
         cur = current_design_record(view, pid)
         if cur is None or cur.entity_id != sid:
             return {"subject_record_current": "the design record under review is not the project's current one"}
-        comp, why = compilation_of(cur)
-        out = {"subject_record_current": "", "design_compilation_k5_valid": why}
-        if comp is None:
-            return out
-        crit = approved_criteria(view, pid)
         # C10.19: whether an ALTERNATIVE selection is approved is the architecture review's decision; P07 checks both
-        cov = derive_coverage(comp, crit, alternatives_approved=True, phase=self.phase) if crit else {"verdict": "NO_CRITERIA"}
-        out["design_coverage_complete"] = "" if cov.get("verdict") == "COMPLETE" else (
-            "no APPROVED criteria" if not crit else
-            "coverage INCOMPLETE: " + ", ".join(k for k, v in cov.items() if v and k != "verdict"))
+        return {"subject_record_current": "", **design_checks(cur, approved_criteria(view, pid), alternatives_approved=True, phase=self.phase)}
+
+
+def design_checks(record: Any, criteria: Sequence[str], *, alternatives_approved: bool, phase: int) -> dict[str, str]:
+    """The checks of the rule on a design record (`record.data["content"]`: its compilation) against the approved criteria: the operator makes
+    them, and the verification controller's service again, against the criteria that a person signed, before it takes a design (DEC28-02)."""
+    comp, why = compilation_of(record)
+    out = {"design_compilation_k5_valid": why}
+    if comp is None:
         return out
+    cov = derive_coverage(comp, criteria, alternatives_approved=alternatives_approved, phase=phase) if criteria else {"verdict": "NO_CRITERIA"}
+    out["design_coverage_complete"] = "" if cov.get("verdict") == "COMPLETE" else (
+        "no APPROVED criteria" if not criteria else
+        "coverage INCOMPLETE: " + ", ".join(k for k, v in cov.items() if v and k != "verdict"))
+    return out
 
 
 def _compiled_tier1(view: Any, project_id: str, facts: Mapping[str, Any] | None) -> bool:

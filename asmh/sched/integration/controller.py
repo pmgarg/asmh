@@ -73,6 +73,9 @@ class MergeChecks:
     # S3.1.1 (FR-IN-02): (task, candidate, target revision) -> coded Reasons (HOST_*) why the repository host's pull request may not be merged
     # yet; [] = nothing speaks against it. None = the project has no repository host
     host: Callable[[str, str, str], list] | None = None
+    # S4.5.4 (FR-AD-05): (task, candidate, merge tree) -> coded Reasons (LICENSED_CODE_COPIED, LICENCE_CHECK_ERROR) why what the change adds or
+    # changes against its target may copy code of a licence the approved policy does not permit; [] = nothing. None = before phase 4
+    licences: Callable[[str, str, str], list] | None = None
 
     def missing(self) -> list[str]:
         return [n for n in REQUIRED_CHECKS if not callable(getattr(self, n, None))]
@@ -177,6 +180,8 @@ REASON_KINDS: Mapping[str, str] = {
     "HOST_AUTOMATION_CHANGED": PLAN, "HOST_PROTECTION": WAIT, "HOST_CHECK_WAITING": WAIT, "HOST_CHECK_FAILED": PLAN,
     "HOST_CHECK_UNDECIDED": WAIT, "HOST_OWNERS_UNREADABLE": WAIT, "HOST_APPROVAL_MISSING": WAIT, "HOST_CHANGES_REQUESTED": PLAN,
     "HOST_UNREACHABLE": WAIT,
+    "LICENSED_CODE_COPIED": PLAN,            # S4.5.4: the candidate itself holds the copy
+    "LICENCE_CHECK_ERROR": WAIT,             # the index cannot be built now, or no approved policy is there to judge
     "NVERSION_NOT_SELECTED": WAIT,           # FR-TG-11: a candidate of an N-version group before, or without, its selection
 }
 # reasons that wait for a named person on the repository host: such a round is not counted as one without progress
@@ -438,6 +443,8 @@ class IntegrationController:
             E += c.quality_targets(mr.task, tree, mr_id)
         if tree and c.host is not None:
             E += c.host(mr.task, mr.requested_commit, head)
+        if tree and c.licences is not None:
+            E += c.licences(mr.task, mr.requested_commit, tree)
         pv_ok, pv_why, pv_ref = c.product_validation(mr.task, tree) if tree else (False, "no tested tree", None)
         if tree and not pv_ok:
             E.append(Reason(getattr(pv_why, "code", None) or "PV_NOT_PASS", f"FR-VR-37/K04: {pv_why}"))

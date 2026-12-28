@@ -46,11 +46,13 @@ from asmh.core.interfaces import PolicyDenied, Unavailable, ValidationError, byt
 IMAGE = "asmh-pi-runtime:dev"
 PI_VERSION = "0.73.1"
 SRC = Path(__file__).resolve().parents[2]                     # the asmh package directory
+# all of asmh.adapters and asmh.context that the runtime runs: a change ends its qualification (tests/dev/test_pi_code_digest.py)
 CODE_FILES = ("adapters/pi/runtime.py", "adapters/pi/channel.py", "adapters/pi/asmh_extension.ts",
-              "adapters/pi/adapter.py", "adapters/tools.py", "adapters/shim.py", "adapters/sdk.py",
+              "adapters/pi/adapter.py", "adapters/tools.py", "adapters/proposal_tool.py", "adapters/shim.py", "adapters/sdk.py",
               "adapters/middleware.py", "adapters/contracts/middleware-baseline.yaml", "context/loop.py",
+              "context/bundle.py", "adapters/container/stores.py", "adapters/source_tool.py", "adapters/pi/model_channel.py",
               "context/run_context.py", "context/strategy.py", "context/optional_strategies.py", "context/repository_files.py",
-              "context/bundle.py", "adapters/container/stores.py", "adapters/source_tool.py")
+              "core/proposal_kinds.py", "core/overlays/CR-0150.k1-coordination-notice.json")
 HOOKS = [{"hook": h, "native_event": n, "mode": "BLOCKING", "may_mutate": m} for h, n, m in (
     ("before_context_build", "control_plane.bundle", True), ("before_model_call", "gateway.request", False),
     ("after_model_response", "gateway.response", False), ("before_tool_call", "shim.tool", True),
@@ -287,7 +289,7 @@ class PiAdapter(ContainerAdapter):
     def _prepare_run(self, request: Mapping[str, Any], bundle: bytes) -> None:
         self.tool_admissions[request["run_id"]] = self._admit_tools(request)
         composed = self.composed_kinds() if self.composed_kinds is not None else None
-        props = proposal_config(request["role"], request["task_kind"], composed)   # A-PRN-1, composed kinds only
+        props = proposal_config(request["role"], request["task_kind"], composed, phase=self.phase)   # A-PRN-1, composed kinds only
         hosts = dict(self.source_hosts(request["run_id"])) if self.source_fetch is not None else {}
         tools = run_tools(request["tool_allowlist"], bool(props["proposal_kinds"]), bool(hosts))   # FR-RT-12: at most six
         view = self.endpoints.run_view(request["run_id"])
@@ -343,7 +345,8 @@ class PiAdapter(ContainerAdapter):
                "control_sock": "/asmh/sock/control.sock", "model_sock": model_sock, "canaries": self.canaries,
                "run_timeout_s": self.run_timeout_s, "runtime_version": PI_VERSION,
                "context_strategy": strategy, **self.run_budget(request, strategy), **self.model_limits(request, gw_max, gw_bytes),
-               **self.model_reasoning(request)}
+               **self.model_reasoning(request),
+               **({"phase": self.phase} if self.phase >= 5 else {})}                    # which proposal kinds there are (CR-0150)
         if self.profile(request) == EXPERIMENT_PROFILE:        # S2.6.1: works and commits in its scratch workspace
             cfg.update(workspace=WORKDIR, workspace_mode="rw", outputs=True)
         (run_dir / "config.json").write_text(json.dumps(cfg))

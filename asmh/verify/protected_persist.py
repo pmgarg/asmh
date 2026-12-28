@@ -417,7 +417,7 @@ def persistent_protected_store(root: str | os.PathLike, project_id: str, clock: 
                                operator_allowed: Callable[[str], bool] = lambda _pid: False,
                                reviewer_roles: frozenset[str] = DEFAULT_REVIEWER_ROLES,
                                sandbox_roots: Iterable[str | os.PathLike] = (),
-                               seal_key: bytes | None = None, cipher: Any = None) -> PersistentProtectedTestStore:
+                               seal_key: bytes | None = None, cipher: Any = None, owner_retires: bool = False) -> PersistentProtectedTestStore:
     """The project's tier-2 protected test store under the controller-only ``root``, loaded and verified (see the
     module docstring). Refused when the location is reachable by anyone but the controller, or the file was altered."""
     if not os.path.lexists(root):
@@ -430,7 +430,7 @@ def persistent_protected_store(root: str | os.PathLike, project_id: str, clock: 
                            findings=bad)
     existed = path.exists()
     s = PersistentProtectedTestStore(project_id, clock, human_roles=human_roles, reviewer_roles=reviewer_roles,
-                                     operator_allowed=operator_allowed, path=path, seal_key=seal_key, cipher=cipher)
+                                     operator_allowed=operator_allowed, path=path, seal_key=seal_key, cipher=cipher, owner_retires=owner_retires)
     s._load()
     if not existed:
         os.chmod(path, 0o600)

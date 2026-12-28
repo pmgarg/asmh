@@ -148,6 +148,14 @@ class Coordination:
 
     def told(self, notice_id: str, task_id: str, run_id: str) -> None:
         """The control plane put the notice into the context of this run: that is the acknowledgement on record (no word of the worker)."""
+        for left in reversed(range(4)):                                        # another builder may be told at the same moment
+            try:
+                return self._told(notice_id, task_id, run_id)
+            except Conflict:
+                if not left:
+                    raise
+
+    def _told(self, notice_id: str, task_id: str, run_id: str) -> None:
         with self.engine.store.read() as u:
             p, t = u.projections.get(f"record:{RECORD}", notice_id), u.projections.get("task", task_id)
         if p is None or t is None or t.data.get("project_id") != p.data.get("project_id"):

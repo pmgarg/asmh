@@ -28,8 +28,9 @@ from asmh.release.statements import BUILD_IDENTITY, BuildRecords
 from asmh.release.model import PRODUCTION
 from asmh.release.targets import ContainerTarget
 from asmh.release.trust import signed_body
+from asmh.sched.api import OwnerOperations
 from asmh.sched.release_path import compose
-from asmh.security.api import INTEGRATION_CONTROLLER, CallClient, LiveKeyRegister
+from asmh.security.api import CallClient, LiveKeyRegister
 from asmh.security.signer_deploy import LocalZone
 from asmh.thread.api import ArtifactStore, EvidenceProducer, EvidenceStore
 from tests.dev import release_world as W
@@ -39,7 +40,6 @@ from tests.dev import test_p5_parallel_composed as TPC
 from tests.dev.release_run import DEPENDENCIES
 
 VERIFIER = "asmh-verification-controller"
-MERGER = {"id": INTEGRATION_CONTROLLER, "kind": "service"}
 RULE = HealthRule(window_s=0.5, gap_s=60)
 OWNER = IF.OWNER
 
@@ -291,10 +291,10 @@ class PathWorld:
         service = BuildService(CallClient(self.build_zone, timeout=900), store=self.artifacts, records=self.records, repository=repo,
                                install=getattr(getattr(self.p, "dependency_controller", None), "install", None))
         self.target = ContainerTarget(self.at / "target", self.pid, file=service.file)
-        self.trusted()
         self.risks_assessed()
         self.path = compose(cp, self.pid, build=service, records=self.records, envelope=self.artifacts.get, trust=W.TRUST, licences=(DEPENDENCIES, "COMMERCIAL_SAAS"),
                             owner=ReviewerTrust(ReviewerRegister([self.owner])), target=self.target, producer=self.producer, runtime=self.runtime, rule=RULE)
+        self.trusted()
         return self.path
 
     def runtime(self, pid: str) -> tuple[int, Any]:
@@ -303,16 +303,26 @@ class PathWorld:
         return m.version, thaw(m.manifest)
 
     def trusted(self) -> None:
-        """The owner's signed statement of who builds the project's releases, from where and how."""
-        intake = W.git(self.p.product_repo, "rev-list", "--max-parents=0", "main")
+        """The owner's signed statement of who builds the project's releases, from where and how, as a file in the owner's inbox."""
+        # the head of main when the project was taken in: what people committed before that has no provenance
+        intake = getattr(self.host, "intake", "") or W.git(self.p.product_repo, "rev-list", "--max-parents=0", "main")
         trust = {"format": "asmh-project-trust/1", "project_id": self.pid, "version": 1, "trust_policy_digest": record_digest(W.TRUST),
                  "source_repository": W.SOURCE_URI, "release_branch": "main", "source_baseline": intake,
                  "workflow": {"path": "asmh/release/workflows/product-build-v1.json", "digest": workflow()[1]},
                  "builders": [{"builder_id": W.BUILDER_ID, "signing_identity": BUILD_IDENTITY, "build_type": workflow()[0]["build_type"], "level": 2,
                                "qualification_digest": "sha256:" + "e" * 64}]}
-        self.p.eng.put_record("project_trust", self.pid, {"record": trust, "signed_by": {"identity": OWNER["id"], "key_id": self.owner["key_id"]},
-                                                          "signature": ssh_sign(self.owner_key, signed_body(trust))},
-                              project_id=self.pid, actor=MERGER, idempotency_key="project-trust")
+        signed = {"record": trust, "signed_by": {"identity": OWNER["id"], "key_id": self.owner["key_id"]},
+                  "signature": ssh_sign(self.owner_key, signed_body(trust))}
+        now = self.clock.dt()
+        body = {"format": "asmh-owner-operation/1", "capability": "PROJECT_TRUST", "operation": "record", "projects": [self.pid],
+                "target": {"signed": json.dumps(signed, sort_keys=True), "reason": "the project's build service"}, "decision_ref": "path test",
+                "nonce": new_id("evt"), "granted_at": now.isoformat(), "expires_at": (now + timedelta(hours=1)).isoformat(),
+                "decided_by": OWNER["id"], "signer": {"identity": OWNER["id"], "role": "OWNER_APPROVER", "key_id": self.owner["key_id"]}}
+        inbox = self.at / "inbox"
+        (inbox / self.pid).mkdir(parents=True, exist_ok=True)
+        (inbox / self.pid / "trust.json").write_text(json.dumps({"body": body, "signature": ssh_sign(self.owner_key, body)}))
+        said = OwnerOperations(self.p.cp, inbox, trust_of=lambda: ReviewerTrust(ReviewerRegister([self.owner]))).step(self.pid)
+        assert len(said) == 1 and "applied" in said[0], said
 
     def risks_assessed(self) -> None:
         """STAND-IN: the owner, by script, assesses the risks of the product and finds none (FR-POL-13)."""

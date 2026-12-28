@@ -331,6 +331,13 @@ def _one_verifies(checks: list[Callable[[], Any]]) -> None:
     raise first or PolicyDenied("not signed")
 
 
+def kept_signatures(view: Any, project_id: str, rid: str, rec: Mapping[str, Any]) -> list[tuple[Any, Any]]:
+    """(ask, signed decision) of the review `rid`: the record's own, those of later asks, and those signed again (FR-04-8)."""
+    return [(rec.get("approval"), (rec.get("authentication") or {}).get("signed"))] + \
+        [(s.data.get("ask"), thaw((s.data.get("authentication") or {}).get("signed"))) for s in _settled(view, rid)] + \
+        [(ask, s) for s in _again(view, project_id, "requirement-review", rid) for ask in asks_of(view, rid, rec)]
+
+
 # ------------------------------------------------------------------------------------------ qualified reading
 def qualified_problems(view: Any, project_id: str, trust: Any) -> list[str]:
     """Fcold-04: why the project's requirement review evidence is NOT qualified (empty when it is). A qualified path
@@ -375,9 +382,7 @@ def qualified_problems(view: Any, project_id: str, trust: Any) -> list[str]:
                     or (rec.get("authentication") or {}).get("path") != SIGNED:
                 raise PolicyDenied(f"labelled {rec.get('use')} ({(rec.get('authentication') or {}).get('path')}): "
                                    "not decided through the signed reviewer-key path")
-            kept = [(rec.get("approval"), (rec.get("authentication") or {}).get("signed"))] + \
-                [(s.data.get("ask"), thaw((s.data.get("authentication") or {}).get("signed"))) for s in _settled(view, rid)] + \
-                [(ask, s) for s in _again(view, project_id, "requirement-review", rid) for ask in asks_of(view, rid, rec)]
+            kept = kept_signatures(view, project_id, rid, rec)
             _one_verifies([lambda a=a, s=s: verify_decision_of(rec, s, trust, project_id=project_id, review_id=rid, ask=a) for a, s in kept])
         except (PolicyDenied, ValidationError, KeyError, TypeError) as exc:
             out.append(f"requirement review {rid} not qualified: {exc}{AGAIN}")
@@ -386,5 +391,5 @@ def qualified_problems(view: Any, project_id: str, trust: Any) -> list[str]:
 
 __all__ = ["DECISION_FORMAT", "DEVELOPMENT", "HUMAN", "MAP_FORMAT", "MAP_PACKET_FORMAT", "MAP_SIGNER_ROLES",
            "PACKET_FORMAT", "REVIEW_SIGNER_ROLES", "SIGNED", "STAND_IN", "build_packet", "confirmation_phrase", "sign_again",
-           "decision_body", "map_body", "map_packet", "qualified_problems", "sign_decision", "sign_map",
+           "decision_body", "kept_signatures", "map_body", "map_packet", "qualified_problems", "sign_decision", "sign_map",
            "verify_decision", "verify_map", "withdrawal_problem"]

@@ -19,6 +19,7 @@ from functools import lru_cache
 from typing import Any, Iterator
 
 from asmh.core.interfaces import ValidationError
+from asmh.core.proposal_kinds import added_body_schema
 from asmh.schemas import k5
 
 ANY_ITEM = "*"     # every array element
@@ -157,4 +158,6 @@ def check_proposal(proposal: dict) -> None:
     kind = proposal.get("kind") if isinstance(proposal, dict) else None
     if not isinstance(kind, str):
         raise ValidationError("SR-00: proposal has no kind")
+    if added_body_schema(kind) is not None:            # CR-0150: a closed body without one derived field; its form is the pipeline's check
+        return
     require_no_derived(body_schema_key(kind), proposal.get("body"))

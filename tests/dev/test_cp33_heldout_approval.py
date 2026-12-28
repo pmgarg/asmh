@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import copy
 import json
+import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -244,6 +245,53 @@ def test_a_protected_trial_states_whether_its_verifier_is_qualified(w, tmp_path,
     monkeypatch.setattr(A, "protected_file", unreachable)
     assert A.verifier_qualification(w.ex)["problems"] == ["the protected governance ref could not be fetched"]
     assert A.public_summary({"verifier_qualification": ask()})["verifier_qualification"] == {"in_force": False}
+
+
+def summary(w, result=None, doc=None, now=NOW + timedelta(hours=3)):
+    return H.qualification_summary(w.result if result is None else result, w.doc(w.approval) if doc is None else doc, w.ex, w.trust, harness="c" * 40, now=now)
+
+
+def test_the_summary_has_what_the_external_reviewer_asked_for(w):
+    """Review of 2026-12-28, section 9: every field, from the signed result, and no candidate."""
+    got, m = summary(w), Q.load_manifest(w.root)
+    kinds = [c["kind"] for c in m["candidates"]]
+    assert got["harness_commit"] == "c" * 40 and got["verifier_version"] == Q.verifier_version(w.ex)
+    assert got["executor"] == w.ex.identity() and got["suite"]["digest"] == Q.suite_digest(w.root)
+    assert got["candidates"] == {"seeded_defect": kinds.count("SEEDED"), "known_good": len(kinds) - kinds.count("SEEDED"), "incomplete": 0}
+    assert got["thresholds"] == {"max_false_negative_rate_mandatory_levels": 0.05, "max_false_positive_rate": 0.1}
+    assert {r["level"] for r in got["per_level"] if r["mandatory"]} == {1, 2}
+    for r in got["per_level"]:
+        assert r["false_positive_rate"] == 0 and r["false_negative_rate"] == (0 if r["seeded_defects"] else None), "nothing measured is no rate"
+    assert (got["verdict"], got["problems"]) == ("VALID", [])
+    assert got["mandatory_false_negative_rate_within_threshold"] is got["false_positive_rate_within_threshold"] is True
+    assert not [c["id"] for c in m["candidates"] if c["id"] in json.dumps(got)] and SECRET not in json.dumps(got)
+
+
+def test_the_summary_of_a_result_that_does_not_qualify_says_so(w):
+    missed = raw_result(w.root, w.ex, outcome=lambda c, level: "PASS")
+    got = summary(w, H.sign_result(w.owner, H.aggregate(missed), w.approval, confirm=yes, now=NOW + timedelta(hours=2)))
+    assert got["verdict"] == "NOT VALID" and got["problems"] and got["mandatory_false_negative_rate_within_threshold"] is False
+    assert summary(w, doc=w.doc())["verdict"] == "NOT VALID", "without its approval"
+    forged = copy.deepcopy(w.result)
+    forged["body"]["incomplete_candidates"] = 1
+    with pytest.raises(ValidationError, match="did not sign"):
+        summary(w, forged)
+
+
+def test_the_harness_is_named_by_a_commit_that_its_files_are(tmp_path, monkeypatch):
+    git = lambda *a: subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@t", *a], check=True, capture_output=True, text=True).stdout  # noqa: E731
+    with pytest.raises(ValidationError, match="no readable git checkout"):
+        H.harness_commit(tmp_path)
+    git("init", "-q")
+    (tmp_path / "f").write_text("1")
+    git("add", "f")
+    git("commit", "-qm", "x")
+    want = git("rev-parse", "HEAD").strip()
+    monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")                   # root's checkout, asked by the controller's user
+    assert H.harness_commit(tmp_path) == want
+    (tmp_path / "f").write_text("2")
+    with pytest.raises(ValidationError, match="differs from its commit"):
+        H.harness_commit(tmp_path)
 
 
 def test_the_status_command_reads_no_trust_anchor_from_the_checkout(w, tmp_path, capsys):

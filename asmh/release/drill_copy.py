@@ -112,7 +112,7 @@ class DrillCopy:
         """A new place with this stored data and the release in it."""
         self._n, self._cut = self._n + 1, False
         assert self._work is not None
-        place = self._place = ContainerTarget(self._work / f"place-{self._n}", self.project_id, file=self.file, **self.how)
+        place = self._place = ContainerTarget(self._work / f"place-{self._n}", self.project_id, file=self.file, passing=True, **self.how)
         for name, spec in self.services.items():
             place.serve(STAGING, name, spec)
         runtime = self._runtime()
@@ -138,7 +138,7 @@ class DrillCopy:
 
     def describe(self) -> Mapping[str, Any]:
         """Also of a copy that is stopped: the drill's record is written then."""
-        place = self._place or ContainerTarget(Path(tempfile.gettempdir()) / "asmh-no-place", self.project_id, file=self.file, **self.how)
+        place = self._place or ContainerTarget(Path(tempfile.gettempdir()) / "asmh-no-place", self.project_id, file=self.file, passing=True, **self.how)
         return {**place.identity(), "copy": "isolated, thrown away after the drill", "services": {n: s.image for n, s in sorted(self.services.items())}}
 
     # ------------------------------------------------------------------------------------------------ the product's own word

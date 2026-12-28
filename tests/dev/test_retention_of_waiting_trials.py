@@ -18,6 +18,7 @@ from asmh.evals import run_archive as RA
 from asmh.evals import standing_maintenance as SM
 from asmh.evals import trial_resume as TR
 from asmh.security.api import Kms, ProjectCipher
+from tests.dev.key_recovery_fixture import nothing_since
 from tests.dev.owner_signing import owner_register
 from tests.dev.test_at_production_root import SVC, Deployment, compose, lifecycle_signer  # noqa: F401
 from tests.dev.test_cp20_trial_identity import RES, runner_key_file  # noqa: F401 (autouse: the trial key per test)
@@ -204,11 +205,11 @@ def test_a_backup_from_before_the_deletion_opens_the_content_no_more(tmp_path, l
     (old,) = SM.backups(t.dep.config)
     kept = tmp_path / "taken-away"                                               # as a copy of the backup volume has it
     shutil.copytree(t.dep.enc / "backups" / old["backup"], kept)
-    first = SM.restore(t.dep.config, old["backup"], t.dep.enc / "first")
+    first = SM.restore(t.dep.config, old["backup"], t.dep.enc / "first", **nothing_since(t.dep.config, old["backup"]))
     assert first["content_problems"] == [] and _opens(t, "first")
     t.day(100)
     shutil.copytree(kept, t.dep.enc / "backups" / old["backup"], dirs_exist_ok=True)
-    SM.restore(t.dep.config, old["backup"], t.dep.enc / "second")
+    SM.restore(t.dep.config, old["backup"], t.dep.enc / "second", **nothing_since(t.dep.config, old["backup"]))
     assert not _opens(t, "second")
     assert all(json.loads((d / "manifest.json").read_text())["stores"] for d in (t.dep.enc / "backups").glob("backup-*"))
 

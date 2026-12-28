@@ -47,7 +47,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Callable, Mapping, Protocol
 
-from asmh.core.api import StateStore
+from asmh.core.api import RUNTIME_PHASE, StateStore
 from asmh.core.interfaces import (AsmhError, Conflict, NotFound, PolicyDenied, Unavailable, ValidationError, new_id,
                                   record_digest)
 from asmh.adapters.sdk import (OP_BY_ENDPOINT, PERMISSION_DECISION_WINDOW_S, PERMISSION_SETTLE_WAIT_S,
@@ -159,7 +159,7 @@ def bound_full_collections(every: int = FULL_COLLECTION_EVERY) -> tuple[int, int
 class RunEndpoints:
     def __init__(self, *, store: StateStore, runs: RunDirectory, sink: RunSink, policy: PermissionDecider,
                  clock: Callable[[], datetime] = utcnow, permission_timeout_s: float = PERMISSION_DECISION_WINDOW_S,
-                 settle_wait_s: float = PERMISSION_SETTLE_WAIT_S):
+                 settle_wait_s: float = PERMISSION_SETTLE_WAIT_S, phase: int = RUNTIME_PHASE):
         """`permission_timeout_s`: the server's decision window, from the request's receipt; with `settle_wait_s` and
         the transport margin it must fit in the shim's K1 timeout (checkpoint 28 cold review D3), else ValueError."""
         if not (0 < permission_timeout_s and 0 <= settle_wait_s
@@ -168,6 +168,7 @@ class RunEndpoints:
                              f"({settle_wait_s} s) and the transport margin ({PERMISSION_TRANSPORT_MARGIN_S} s) must "
                              f"fit in the shim's K1 timeout ({PERMISSION_TIMEOUT_S} s)")
         self._store, self._runs, self._sink, self._policy = store, runs, sink, policy
+        self.phase = phase                         # the phase the plane is enabled at: which proposal kinds there are (CR-0150)
         self._clock = clock
         self._permission_timeout = permission_timeout_s
         self._settle_wait = settle_wait_s
@@ -320,7 +321,7 @@ class RunEndpoints:
         if not idem_header or body.get("idempotency_key") != idem_header:
             raise ValidationError("Idempotency-Key header missing or different from the body idempotency_key")
 
-        issues = (proposal_message_issues(op.request, body) if endpoint == "proposals"
+        issues = (proposal_message_issues(op.request, body, phase=self.phase) if endpoint == "proposals"
                   else message_issues(op.request, body))
         if issues:
             if endpoint == "result" and self._lease_problem(run, body) is None:

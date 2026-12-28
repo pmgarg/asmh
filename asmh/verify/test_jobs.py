@@ -465,6 +465,10 @@ class ProtectedTestJobs:
                 st = "AWAITING_TEST_REVIEW" if o["awaiting"] else "MISSING"
             if st == "READY":
                 continue
+            if st == "AWAITING_RETIREMENT":     # DEC28-02: its new test is there, and the owner has not signed that the old one leaves
+                out.append({"obligation": oid, "action": "AWAITING_RETIREMENT", "reason": "a test that was set aside leaves the suite by the "
+                            "owner's signature only (PROTECTED_TEST retire; \"tests\" in questions.json has the command)"})
+                continue
             if st == "AWAITING_TEST_REVIEW":
                 out.append({"obligation": oid, "action": "AWAITING_TEST_REVIEW",
                             "reason": "a critical requirement's test needs a human TEST_REVIEW (FR-VR-06)"})

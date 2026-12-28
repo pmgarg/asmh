@@ -109,7 +109,8 @@ def merge_checks(engine: Any, *, evidence_store_of: Callable[[str], Any], eviden
                  platform_trajectory_of: Callable[[str], list] | None = None,
                  quality_targets_of: Callable[..., list] | None = None,
                  outside_code_of: Callable[[Any, str, str], list] | None = None,
-                 repository_host_of: Callable[[str], Any] | None = None) -> MergeChecks:
+                 repository_host_of: Callable[[str], Any] | None = None,
+                 licences: Callable[[str, str, str], list] | None = None) -> MergeChecks:
     """The integration controller's MergeChecks from committed state (see the module docstring). ``protected_store_of``
     is accepted for the composition root's symmetry; the suite in force reaches the checks through
     ``current_versions_of`` (D's verification_versions reads the same store)."""
@@ -286,7 +287,7 @@ def merge_checks(engine: Any, *, evidence_store_of: Callable[[str], Any], eviden
     return MergeChecks(task=task, host=repository_host if repository_host_of is not None else None, quality_targets=quality_targets, obligations=obligations, evidence=evidence, trajectory_open=trajectory_open,
                        undeclared_dependencies=undeclared, constraint_graph=constraint_graph,
                        product_validation=product_validation, policy_allows=policy_allows, policy_version=policy_version,
-                       isolation=isolation,
+                       isolation=isolation, licences=licences,
                        dependencies=dependencies if dependency_check_of is not None else None)
 
 

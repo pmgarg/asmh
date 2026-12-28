@@ -4,6 +4,7 @@ Docker verifier. The flow is driven through the proposal pipeline, the approval 
 outbox; nothing is written by hand except the human decisions."""
 from __future__ import annotations
 
+import copy
 import json
 import subprocess
 from types import SimpleNamespace
@@ -483,6 +484,27 @@ def test_an_interrupted_trace_report_gets_its_signed_evidence_in_the_next_round(
     assert signed() == sorted(wanted)
     f.worker("phase2")
     assert signed() == sorted(wanted)                                                      # each once
+
+
+@needs_grader
+def test_with_the_verification_service_a_constraint_waits_with_its_reason(flow):
+    """FR-VR-11: the service signs only what it ran itself and nothing on this plane signs, so an evaluation made here is never the signed evidence
+    that a merge with an accepted constraint needs. It waits, and says why; the step itself goes on."""
+    f = flow(constraints=[NO_PICKLE])
+    f.maintain()
+    for a in f.reviews("constraint"):
+        f.p.grant(a.entity_id, OWNER)
+    f.maintain()
+    ports = f.p.cp.phase2.gates.composed[f.p.prj]
+    ports["publisher"] = copy.copy(ports["publisher"])
+    ports["publisher"].producer = None
+    assert f.verify()[0]["action"] == "T12"
+    f.worker("integration")
+    for _ in range(2):
+        assert not [a for a in f.worker("phase2") if a["action"] == "ERROR"]
+    assert [d["result"]["outcome"] for d in f.rows("gate_statement") if d["scope"] == "CONSTRAINTS"] == ["PASS"]
+    (a,) = f.worker("integration")
+    assert a["action"] == "WAITING" and "merges no task with an accepted constraint" in str(a) and f.request().intent is None, a
 
 
 @needs_grader
