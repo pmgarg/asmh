@@ -217,8 +217,11 @@ rights and keeps a container's limits, and then, as the runner's user, what a pr
   commit that is installed. Sign it for this commit, or do "For another commit" below.
 * **A question about a protected test.** Your yes counts only when you sign it: `questions.json` in the project's folder for your operations has the
   whole command under `tests`, for `tools/reviewer_cli.py owner-operation` (`PROTECTED_TEST`, `accept`). The request names the file with the test.
-* **"This project is closed, begin a new trial":** three different texts for a worker held text of a protected test. The controller checks
-  no further text and signs nothing more for that trial, because its tests may be known. Its sealed log names the items.
+* **"The verification controller signs nothing more for this project: begin a new trial under a new reservation":** a context for a worker held text
+  of a protected test, so its tests may be known. Nothing can be repaired in that trial. The answer to the trial does not say which text it was,
+  because that would tell what a test holds; the controller's own sealed log names the item.
+* **A protected test that has to leave the suite.** When you sign a new version of its requirement or withdraw it, that is enough. For any other
+  reason the controller needs your signature, the same way as above: `PROTECTED_TEST`, `retire`. Without it the test stays mandatory.
 * **After a reboot:** `sudo /opt/asmh-zones/src/tools/setup_data_protection.sh open --user "$USER"`, then
   `sudo python3 /opt/asmh-zones/src/tools/setup_zones.py start`. Before `close`: `setup_zones.py stop`.
 * **For another commit**, also when trials of two branches take turns on this computer: between the two trials, about ten minutes, most of

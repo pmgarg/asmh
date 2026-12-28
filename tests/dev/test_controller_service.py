@@ -33,6 +33,7 @@ BUNDLE = Z.BUNDLE
 OBLIGATIONS = {"TO-ADD": [TVS.C1], "TO-MUL": [TVS.C2]}
 TASKS = {TVS.plan().task_id: {"kind": "IMPLEMENTATION", "acceptance_criteria_refs": [TVS.C1, TVS.C2], "depends_on": []}}
 NOW = "2026-12-27T00:00:00.000Z"
+RUN = new_id("run")                                              # built the candidates of these tests
 
 
 @pytest.fixture
@@ -94,13 +95,14 @@ def verified(zone, tmp_path):
     SA.keep_shown(zone.service, SA.requirement(TVS.REQ), obligations=OBLIGATIONS)
     for crit, body, oid in ((TVS.C1, TVS.PROT1, "TO-ADD"), (TVS.C2, TVS.PROT2, "TO-MUL")):
         store.admit(CONTROLLER, {**TVS.ptest(crit, body, oid), "project_id": PRJ}, body)
+    zone.service.ask("check_context", run=RUN, task=TVS.plan().task_id, items={"objective": "Add and multiply numbers."})
     from asmh.verify.env_currency import DEFAULT_LOCKFILE, environment_identity, verification_config
     pinned = environment_identity(zone.service.executor, DEFAULT_LOCKFILE, lambda: verification_config("0.1.0"))
     verifier = RemoteVerifier(zone.service, store, lambda: pinned, tasks_of=lambda _project: TASKS)
 
     def verify(calc=TVS.GOOD, name="a", **kw):
         repo, sha = TVS.make_repo(tmp_path / name, calc)
-        return verifier.verify(repo=repo, commit=sha, plan=TVS.plan(project_id=PRJ, **kw), builder=TVS.BUILDER, candidate_run="run_a", verifying_run="run_v")
+        return verifier.verify(repo=repo, commit=sha, plan=TVS.plan(project_id=PRJ, **kw), builder=TVS.BUILDER, candidate_run=RUN, verifying_run="run_v")
     from asmh.thread.api import EvidenceStore
     kept = EvidenceStore(tmp_path / "evidence.sqlite", zone.sz.verifier, project_id=PRJ)
     publisher = RemotePublisher(zone.service, kept, PRJ, lambda: NOW, BUNDLE, "0.1.0")

@@ -26,10 +26,11 @@ from asmh.security.api import Price
 from asmh.verify.api import CONTROLLER
 from tests.dev import kvm_real_model_trial as K
 from tests.dev import protected_composition as PC
+from tests.dev import signed_approvals as SA
 from tests.dev import test_verify_service as TVS
 from tests.dev import zone_services as Z
 from tests.dev.policy_fixtures import ensure_tools
-from tests.dev.test_cp20_trial_identity import runner_key_file  # noqa: F401 (autouse: the trial key per test)
+from tests.dev.test_cp20_trial_identity import RES, runner_key_file  # noqa: F401 (autouse: the trial key per test)
 from tests.dev.test_cp33_paid_preflight import HOLDS, ProbeReached, _drive, _route, candidate, policy  # noqa: F401 (fixtures)
 from tests.dev.test_evidence import producer, record, signer, verifier  # noqa: F401 (fixtures)
 
@@ -73,10 +74,11 @@ def _signed(rep: dict) -> tuple:
     return tuple(rep["signatures"][k] for k in ("by_signer", "in_own_sessions", "not_by_this_trial", "not_by_this_service"))
 
 
-def _both(project=PRJ, policy=Z.BUNDLE["digest"], **kw):
+def _both(reservation=Z.RESERVATION, policy=Z.BUNDLE["digest"], **kw):
+    project = project_of(reservation)
     zone = PC.SignerZone(project=project, operations=OPS, **kw)
     try:
-        return zone, PC.ControllerZone(project=project, signer=zone, **Z.under_protocol(policy=policy), **kw)
+        return zone, PC.ControllerZone(project=project, signer=zone, **Z.under_protocol(reservation, policy=policy), **kw)
     except BaseException:
         zone.close()
         raise
@@ -122,13 +124,14 @@ def made(services, monkeypatch):
     def make(controller, rec=None):
         signs["record"] = rec or record(project_id=PRJ)
         store = controller.service.store()
+        SA.show(controller.service, SA.requirement(TVS.REQ, (1,)), obligations={"TO-ADD": [TVS.C1]})
         if not store.inventory(CONTROLLER, purpose="test"):
-            store.admit(CONTROLLER, {**TVS.ptest(TVS.C1, TVS.PROT1, "TO-ADD"), "project_id": PRJ}, TVS.PROT1, critical=False,
-                        approved_criteria=[TVS.C1], obligation={"id": "TO-ADD", "criteria": [TVS.C1], "contract": {"polarity": "POSITIVE"}})
+            store.admit(CONTROLLER, {**TVS.ptest(TVS.C1, TVS.PROT1, "TO-ADD"), "project_id": PRJ}, TVS.PROT1)
         (session,) = [s for s in services.controller._live.values() if getattr(s, "project", None) == PRJ]
         number = new_id("art")
         session._runs[number] = {"run": SimpleNamespace(candidate=SimpleNamespace(commit="c" * 40), results=()), "suite": session.store.suite_digest(),
-                                 "published": False, "executed": {}, "omitted": [], "versions": {}}
+                                 "published": False, "executed": {}, "omitted": [], "versions": {},
+                                 "plan": TVS.plan(task_kind="SYSTEM"), "tasks": None, "candidate_run": None, "usable": set()}
         ((_, envelope),) = controller.service.ask("publish", number=number, requirement_versions={}, attempt_id=new_id("art"),
                                                   suite={"suite_id": "asmh-protected", "digest": session.store.suite_digest()},
                                                   policy_bundle=Z.BUNDLE, created_at="2026-12-27T00:00:00.000Z")
@@ -196,7 +199,7 @@ def test_a_trial_does_not_go_on_with_a_signer_older_than_its_evidence(services, 
     for _ in range(2):
         with pytest.raises(PolicyDenied, match="nothing was spent: the signer's log has fewer signatures.*older copy.*new reservation"):
             _again(**mine_only)
-    other = _again(project=new_id("prj"), sessions=tmp_path / "another.json")                    # another project's trial goes on
+    other = _again(reservation="reservation:zone-tests-2", sessions=tmp_path / "another.json")                    # another project's trial goes on
     _close(*other)
     signer_with(newest)
     _close(*_again(**mine_only))
@@ -227,7 +230,7 @@ def test_a_trial_does_not_go_on_when_both_services_forgot_the_same(services, mad
     for _ in range(2):
         with pytest.raises(PolicyDenied, match="nothing was spent: the verification controller has 2 of the 3 tests, results and signatures.*new reservation"):
             _again(**mine_only)
-    _close(*_again(project=new_id("prj"), sessions=tmp_path / "another.json"))
+    _close(*_again(reservation="reservation:zone-tests-2", sessions=tmp_path / "another.json"))
 
 
 @pytest.mark.parametrize("spent, booked, why", [
@@ -406,7 +409,7 @@ def test_a_protected_trial_signs_with_the_zone_and_a_paid_one_needs_the_qualific
     assert _signed(signing)[2] == 0
     kept = json.loads((tmp_path / "s" / PC.SESSIONS).read_text())
     assert kept["controller"] == signing["signatures"]["own_sessions"] and kept["signer"]
-    _close(*_again(project=rec["project_id"]))                                                    # the trial's session ended with it
+    _close(*_again(reservation=K.base_reservation(RES)))                                                    # the trial's session ended with it
     if in_force:
         assert isinstance(exc, ProbeReached), exc
         return
@@ -530,7 +533,8 @@ def test_a_trial_that_has_spent_most_of_its_budget_is_resumed(services, tmp_path
         for n, spent in enumerate((0.0, 1.5, 2.5, 4.0, 4.9)):
             name = f"reservation:t{n}"
             suspended(K.run_state(name), budget=5.0, charged=spent, reservation=name)
-            broker.book.open(name, 5.0)
+            signed = Z.signed_for(name)["body"]["scope"][0]
+            broker.book.open(name, 5.0, scope={"project": signed["project_id"], "execution": signed["execution"]})
             broker.book.settle(name, broker.book.reserve(name, spent, "s1"), spent)
             with pytest.raises(Opened, match=str(round(5.0 - spent, 6))):
                 start(name, round(5.0 - spent, 6))
@@ -577,15 +581,16 @@ def test_evidence_of_a_protected_run_is_accepted_only_with_all_of_it():
         assert len(PC.evidence_problems(bad)) == 1, bad
 
 
-def test_a_whole_trial_is_verified_and_signed_by_the_service(tmp_path, services, base_registry):
+def test_a_whole_trial_is_verified_and_signed_by_the_service(tmp_path, services, base_registry, monkeypatch):
     """Every signature of a finished trial (verification, whole product, integration) is one of the verification controller's service."""
     from asmh.core.api import InMemoryStateStore
     from tests.dev import test_integration_flow as F
     zone, controller = _both(policy=base_registry.active()[0].ref()["digest"])
     evidence = F.Evidence(controller.producer, zone.verifier, tmp_path)
     try:
-        p, rec, _op, _ = F.trial(InMemoryStateStore(), evidence=evidence, rounds=60, work=tmp_path / "w", merges=True,
-                                 policy_registry=base_registry, project_id=PRJ, verification_service=controller.service)
+        p, rec, _op, _ = F.trial(InMemoryStateStore(), evidence=evidence, rounds=120, work=tmp_path / "w", merges=True,
+                                 policy_registry=base_registry, project_id=PRJ, verification_service=controller.service,
+                                 requirement_review=SA.owner_signs(monkeypatch, tmp_path / "requirement-review"))
         assert p.prj == PRJ and rec.outcome == "DONE", (rec.outcome, rec.blockers, rec.errors)
         log = [json.loads(line) for line in services.log.read_text().splitlines()]
         assert len(log) > 3 and {(e["result"], e["requester"], e["project_id"]) for e in log} == {("SIGNED", PC.CONTROLLER, PRJ)}
@@ -631,7 +636,7 @@ def test_no_answer_from_github_is_no_sandbox_proof():
 
 
 def test_the_separation_is_asked_with_the_services_and_the_accounts_own_keys(services, tmp_path, monkeypatch):
-    ask = dict(reservation="reservation:x", project=project_of("reservation:x"), budget_usd=1.0, prices={Z.MODEL: Price(**Z.PRICE)}, protocol_review=Z.signed_for("reservation:x"))
+    ask = dict(reservation="reservation:x", budget_usd=1.0, prices={Z.MODEL: Price(**Z.PRICE)}, protocol_review=Z.signed_for("reservation:x"))
     monkeypatch.setenv("ASMH_TOOL_CACHE", str(cache_dir()))
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     for name in ("ASMH_MODEL_KEY_FILE", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"):

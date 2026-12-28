@@ -58,6 +58,7 @@ from asmh.security import api as S
 from asmh.thread.api import EvidenceProducer
 from asmh.verify import controller_acceptance as acceptance
 from asmh.verify import controller_approved as approvals
+from asmh.verify import controller_contexts as contexts
 from asmh.verify import controller_orders as orders
 from asmh.verify import controller_product as product
 from asmh.verify import controller_retention as retention
@@ -215,7 +216,8 @@ class ControllerSession:
     def __init__(self, service: "ControllerService", number: str, project: str, harness_version: str, protocol: Any = None):
         """`protocol`: the reservation and the owner's signed protocol review that this session evaluates under (controller_reviews.scope_of)."""
         self.service, self.id, self.project, self.harness_version = service, number, project, harness_version
-        self.scope = reviews.scope_of(service, protocol, project)
+        self.protocol, self.ended = protocol, ""                     # why the signed scope counts no more (reviews.scope_now)
+        reviews.scope_of(service, protocol, project)                 # refused here, with its reason
         self.dir = workdirs.make("vsession", service.state / "work")
         self.approved: approvals.Approved | None = None              # what the control plane showed signed (asmh/verify/controller_approved.py)
         self.scope_lock = threading.RLock()                          # around a change of it and of the tests that follow it
@@ -235,6 +237,11 @@ class ControllerSession:
         except BaseException:
             self.close()
             raise
+
+    @property
+    def scope(self) -> dict[str, Any] | None:
+        """The owner's signed scope of this session while it counts: a key or a reservation that was revoked since ends it at the next use."""
+        return reviews.scope_now(self)
 
     def reload(self, *, reinstated: bool = False) -> None:
         if self.project in self.service.withheld and not reinstated:
@@ -389,7 +396,7 @@ class ControllerSession:
         """`tasks`: the build tasks in force, by which the obligations are divided (asmh.verify.controller_approved.mandatory)."""
         if plan.project_id not in (None, self.project):
             raise PolicyDenied("the plan is of another project than this session")
-        plan = self._with_approved(plan)
+        plan = self._with_approved(plan, tasks)
         repo = self.dir / "none" if repository is None else self.repository(repository)
         if repository is None and not refused:
             raise ValidationError("a verification names the candidate's repository or why it is refused")
@@ -421,16 +428,22 @@ class ControllerSession:
             while len(self._runs) >= KEPT_RUNS:
                 self._runs.pop(next(iter(self._runs)))
             self._runs[number] = {"run": shown, "suite": suite, "published": False, "executed": executed, "omitted": omitted, "versions": versions,
-                                  "plan": plan, "tasks": tasks, "usable": {h for tests in after.values() for h, t in tests.items() if t["state"] == "USABLE"} &
+                                  "plan": plan, "tasks": tasks, "candidate_run": candidate_run,
+                                  "usable": {h for tests in after.values() for h, t in tests.items() if t["state"] == "USABLE"} &
                                   {h for tests in before.values() for h, t in tests.items() if t["state"] == "USABLE"}}
         return {"number": number, "run": shown}
 
-    def _with_approved(self, plan: Any) -> Any:
-        """The plan with the approved design's settings and criteria in place of the caller's. Without an approved design it stays as it is: no
+    def _with_approved(self, plan: Any, tasks: Mapping[str, Mapping[str, Any]] | None) -> Any:
+        """The plan with the approved design's settings and criteria in place of the caller's, and with the checks for security (level 3) wherever the
+        signed answers of the requirement review ask for them: the caller may only ask for more. Without an approved design it stays as it is: no
         evidence comes of the run (:meth:`_left_out`)."""
-        if self.approved is None or self.approved.design is None:
+        try:
+            what = approvals.approved(self, design=True)
+        except PolicyDenied:
             return plan
-        what, known = self.approved, {o["id"] for o in self.approved.design["test_obligations"]}
+        known = {o["id"] for o in what.design["test_obligations"]}
+        if why := approvals.security_reason(what, plan, tasks):
+            plan = replace(plan, security_relevant=True, security_reason=why) if plan.security_relevant is not True else plan
         return replace(plan, configuration=tuple(dict(c) for c in what.design.get("configuration") or ()),
                        obligation_criteria=tuple((o, approvals.served(what, o)) for o, _ in plan.obligation_criteria if o in known))
 
@@ -441,7 +454,8 @@ class ControllerSession:
         except PolicyDenied as e:
             return [e.detail], ""
         named = {**kept["versions"], **requirement_versions}
-        out = [f"requirement {r} is not approved at version {v}" for r, v in sorted(named.items()) if what.versions.get(r) != v]
+        out = [] if kept["plan"].task_kind == approvals.SYSTEM else contexts.unchecked(self, kept["candidate_run"], kept["plan"].task_id)
+        out += [f"requirement {r} is not approved at version {v}" for r, v in sorted(named.items()) if what.versions.get(r) != v]
         ran: dict[str, dict[str, str]] = {}
         level2 = [r for r in kept["run"].results if r.level == 2 and r.obligation_id]
         for r in level2:
@@ -700,8 +714,9 @@ class ControllerService:
     controller; `executor`: where candidates and protected tests run, never the caller's."""
 
     def __init__(self, entry: Mapping[str, Any], *, uid: int, open_signer: Callable[[str], Any], executor: Any, lockfile: Path = DEFAULT_LOCKFILE,
-                 host: str = "127.0.0.1", serve: bool = True):
-        """`serve` False: only what lies in `entry["state"]` is opened, nobody is answered (asmh/verify/controller_backup.py)."""
+                 host: str = "127.0.0.1", serve: bool = True, now: Callable[[], Mapping[str, Any]] | None = None):
+        """`now`: the deployment file as it is now, so that a key or a reservation which the owner revokes counts no more at once; None: `entry` as it was.
+        `serve` False: only what lies in `entry["state"]` is opened, nobody is answered (asmh/verify/controller_backup.py)."""
         self.state = S.own_state(entry["state"])
         for d in ("stores", "kms", "ca", "work", "ledger", "log", "acceptance", "qa"):
             (self.state / d).mkdir(mode=0o700, exist_ok=True)
@@ -725,8 +740,7 @@ class ControllerService:
         self.qa = S.SealedLog(self.state / "qa", S.ProjectCipher(self.kms), name="manifests")
         self.acceptance = self.state / "acceptance"                  # what the owner gave (asmh/verify/controller_acceptance.py)
         self._lock, self._ledger_lock = threading.Lock(), threading.Lock()
-        self.owners = tuple(entry.get("owners") or ())               # whose signed operation counts: copied at the owner's setup, root's file
-        self.reviewers = tuple(entry.get("reviewers") or self.owners)          # whose signed review counts: the owners and the independent verifiers
+        self._now = now or (lambda: {"controller": entry})
         self.commit = str(entry.get("commit") or "")                 # what the setup installed: the only candidate a scope may name
         self.withheld: dict[str, str] = {}                           # project -> REVOKED or SHREDDED, by the ledger
         self.orders, self.contexts = threading.Lock(), threading.Lock()
@@ -762,6 +776,19 @@ class ControllerService:
         if len(key) != 32:
             raise Unavailable(f"OWNER: {p} is not a key of 32 bytes: put it back from a backup (tools/setup_zones.md)")
         return key
+
+    @property
+    def owners(self) -> tuple[dict[str, Any], ...]:
+        """Whose signed operation counts: copied at the owner's setup into root's file, a key revoked there since then as revoked."""
+        return tuple(S.register_now(self._now(), "controller"))
+
+    @property
+    def reviewers(self) -> tuple[dict[str, Any], ...]:
+        """Whose signed review counts: the owners and the independent verifiers."""
+        return tuple(S.register_now(self._now(), "controller", "reviewers")) or self.owners
+
+    def revoked_reservation(self, reservation: str) -> bool:
+        return reservation in S.revocations(self._now())["reservations"]
 
     def executor_identity(self) -> dict[str, Any]:
         try:
@@ -926,7 +953,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not mine.get("seal_key_file"):
         raise PolicyDenied("OWNER: the deployment names no controller.seal_key_file, the key on the custody volume (tools/setup_zones.md)")
     executor = verification_executor(artefacts=mine.get("artefacts"), rootfs=mine.get("rootfs"), require_microvm=mine.get("artefacts") is not None)
-    service = ControllerService(mine, uid=doc["runner_uid"], executor=executor,
+    service = ControllerService(mine, uid=doc["runner_uid"], executor=executor, now=lambda: S.deployment(a.deployment),
                                 open_signer=lambda project: S.ServiceSession("signer", {"project": project, "lifecycle": []}, doc=doc))
     stop = threading.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):

@@ -120,7 +120,7 @@ def signed_scope(record: Any, entries: Sequence[Mapping[str, Any]], *, reservati
         problems = [f"the review of the evaluation protocol is refused: {type(e).__name__}: {e}"]
     if problems:
         raise PolicyDenied("the owner's signature does not cover this evaluation: " + "; ".join(problems), issues=problems)
-    return {**mine, "protocol_digest": review.protocol_digest, "approved_by": review.reviewer}
+    return {**mine, "protocol_digest": review.protocol_digest, "approved_by": review.reviewer, "reviewed_at": review.reviewed_at}
 
 
 # --------------------------------------------------------------------------------------------- the operator

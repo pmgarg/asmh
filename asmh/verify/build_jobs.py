@@ -31,8 +31,7 @@ from asmh.core.api import PolicyDenied, ReadView, Unavailable, new_id, thaw
 from asmh.verify import obligations as OBL
 from asmh.verify.capabilities import unrouted_obligations
 from asmh.thread.api import CurrentVersions
-from asmh.verify.obligations import cli_only_criteria, cli_only_obligation, expected_obligations
-from asmh.verify.jobs import CONTROLLER
+from asmh.verify.obligations import cli_only_criteria
 from asmh.verify.service import VerificationPlan
 from asmh.verify.signed_evidence import PRODUCT_SUITE_ID, criterion_requirement
 from asmh.verify.test_jobs import _compilation, suite_status

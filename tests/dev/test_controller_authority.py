@@ -42,6 +42,12 @@ def opened(zone, project, **kw):  # noqa: F811
     raise AssertionError("the last session never ended")
 
 
+def revoked(zone, *reservations):  # noqa: F811
+    """The owner revoked these reservations on this computer, or else their key (tools/setup_zones.py revoke)."""
+    why = {"at": NOW, "reason": "test"}
+    Z.installed(zone.path, revocations={"reservations": {r: why for r in reservations}} if reservations else {"keys": {e["key_id"]: why for e in Z.owners()}})
+
+
 def reopened(zone, **kw):  # noqa: F811
     zone.cz.close()
     zone.cz = opened(zone, PRJ, **kw)
@@ -110,10 +116,10 @@ def test_a_revoked_owners_signature_does_not_count(zone):  # noqa: F811
     store = zone.service.store()
     h = admit(store)
     signed = signature(store, h)
-    zone.controller.reviewers = tuple({**e, "status": "REVOKED", "revoked_at": NOW} for e in zone.controller.reviewers)
+    revoked(zone)
     with pytest.raises(PolicyDenied, match="does not count"):
         store.record_review(CONTROLLER, h, approval(store, h, OLIVIA), signed=signed)
-    zone.controller.reviewers = ()
+    Z.installed(zone.path, reviewers=[], owners=[])
     with pytest.raises(PolicyDenied, match="names no controller.reviewers"):
         store.record_review(CONTROLLER, h, approval(store, h, OLIVIA), signed=signed)
 
@@ -159,6 +165,40 @@ def test_without_a_signed_scope_the_operator_decides_nothing_and_nothing_is_sign
         opened(zone, other, **Z.under_protocol("reservation:zone-tests-2"))
 
 
+def test_a_signed_reservation_opens_its_own_project_only(zone):  # noqa: F811
+    """DEC28-18, the reviewer's case: the signature is good, and the control plane names another project for it."""
+    for other in (new_id("prj"), project_of("reservation:zone-tests-2")):
+        with pytest.raises(PolicyDenied, match="for another project"):
+            opened(zone, other, **Z.under_protocol())
+        assert zone.controller.entries(other) == []
+
+
+def test_an_older_signature_for_the_same_reservation_is_a_replay(zone):  # noqa: F811
+    first = zone.cz.protocol["review"]
+    time.sleep(1.1)                                                              # the owner's signature names the second
+    newer = Z.under_protocol(policy="sha256:" + "f" * 64)                        # they approved it again, under another policy bundle
+    reopened(zone, **newer)
+    assert [e["policy_digest"][-1] for e in zone.controller.entries(PRJ) if e["kind"] == "SCOPE"] == ["e", "f"]
+    with pytest.raises(PolicyDenied, match="was superseded by the one of"):
+        reopened(zone, reservation=Z.RESERVATION, protocol_review=first)
+    zone.cz = opened(zone, PRJ, **newer)                                         # the one in force goes on
+
+
+@pytest.mark.parametrize("what, why", [((Z.RESERVATION,), "was revoked: begin a new trial"), ((), "refused|register|ACTIVE|revoked")], ids=["the reservation", "the key"])
+def test_a_revocation_ends_the_session_that_is_open(zone, verified, what, why):  # noqa: F811
+    run = verified.verify()
+    revoked(zone, "reservation:some-other")
+    assert _session(zone).scope is not None
+    revoked(zone, *what)
+    with pytest.raises(PolicyDenied, match=why):
+        _publish(verified, run)
+    with pytest.raises(PolicyDenied, match="evaluation operator only|operator"):
+        verified.store.inventory(EVAL_OPERATOR, purpose="t")
+    with pytest.raises(PolicyDenied, match=why):
+        reopened(zone, **Z.under_protocol())
+    assert not [e for e in zone.controller.entries(PRJ) if e["kind"] == "EVIDENCE"]
+
+
 @pytest.mark.parametrize("given, why", [
     ({**Z.under_protocol(), "reservation": "reservation:other"}, "is not for reservation:other"),
     (Z.under_protocol(commit="d" * 40), "for candidate dddddddddddd"), (Z.under_protocol(decision="CHANGES_REQUESTED"), "CHANGES_REQUESTED|not owner-approved"),
@@ -181,7 +221,7 @@ def test_evidence_only_under_the_policy_of_the_signed_scope(zone, verified):  # 
     for bundle in ({**Z.BUNDLE, "digest": "sha256:" + "0" * 64}, {}, None):
         with pytest.raises(PolicyDenied, match="under the policy bundle"):
             zone.service.ask("publish", number=run.number, attempt_id=new_id("art"), policy_bundle=bundle, **said)
-    _session(zone).scope = None
+    _session(zone).protocol = None
     with pytest.raises(PolicyDenied, match="no execution scope that an owner signed"):
         _publish(verified, run)
     assert not [e for e in zone.controller.entries(PRJ) if e["kind"] == "EVIDENCE"]
@@ -248,10 +288,11 @@ def doubled(product, monkeypatch):  # noqa: F811
     w.item = f"home{J.SHOWS_TWICE}Is {TVS.C1} kept? given g when w then each note is shown once"
     w.asked = {"id": w.check["id"], "criteria": [TVS.C1], "oracle": {"type": "JUDGED", "family": J.UNIQUENESS, "checklist": [{"item": w.item, "critical": True}]}}
 
-    def approved(_session):
+    def approved(session, **kw):
         if w.texts is None:
             raise PolicyDenied("no signed requirement review was shown")
-        return SimpleNamespace(texts=w.texts, mandatory_criteria=w.mandatory)
+        shown = w.real(session, **kw)
+        return type("Shown", (type(shown),), {"texts": w.texts, "mandatory_criteria": w.mandatory})(**vars(shown))
     w.real = controller_approved.approved
     monkeypatch.setattr(controller_approved, "approved", approved)
 
@@ -297,6 +338,7 @@ def test_a_signed_yes_to_fewer_or_other_criteria_is_none_to_the_approved_ones(do
 
 def test_without_authenticated_requirements_a_doubling_stays_undecided(doubled):
     doubled.texts = None
+    doubled.product.remote.service.before = lambda _name: None                               # the control plane shows it nothing either
     (left,) = doubled.asks({"criteria": []})
     assert "was not shown the approved requirements" in left["reason"]
 
@@ -367,6 +409,20 @@ def test_a_mandatory_obligation_that_a_run_leaves_out_gives_no_evidence(zone, ve
     assert _publish(verified, verified.verify(name="b"))
 
 
+@pytest.mark.parametrize("answer, levels", [({TVS.REQ: {"relevant": True, "why": "it guards the vault"}}, "levels [1, 2, 3]"), ({}, "levels [1, 2, 3]"), (None, "levels [1, 2]")],
+                         ids=["yes", "no answer", "no"])
+def test_the_signed_answers_choose_the_checks_for_security(zone, verified, answer, levels):  # noqa: F811
+    """The plan says that nothing is security-relevant; the person's signed answer decides, and silence is a yes (CR-0084)."""
+    packet = SA.packet(PRJ, SA.requirement(TVS.REQ))
+    _asked(zone.service, packet, SA.decision(packet, day=1, security=answer))
+    zone.service.ask("approve_design", compilation=SA.design(PRJ, {"TO-ADD": [TVS.C1], "TO-MUL": [TVS.C2]}, {TVS.REQ: 1}))
+    run = verified.verify(security_relevant=False)
+    assert (3 in run.levels) == ("3" in levels)
+    envelopes = zone.service.ask("publish", number=run.number, requirement_versions={}, suite=verified.suite, attempt_id=new_id("art"),
+                                 policy_bundle=Z.BUNDLE, created_at=NOW)
+    assert all(levels in json.loads(base64.b64decode(e["payload"]))["predicate"]["result"]["details"] for _, e in envelopes)
+
+
 def test_an_obligation_left_to_another_task_is_named_and_the_whole_product_needs_it(zone, verified):  # noqa: F811
     ((task, spec),) = verified.verifier.tasks_of("p").items()
     two = {task: {**spec, "acceptance_criteria_refs": [TVS.C1]}, new_id("tsk"): {**spec, "acceptance_criteria_refs": [TVS.C2]}}
@@ -408,7 +464,7 @@ def test_a_requirement_changes_by_a_signed_review_only(zone, verified):  # noqa:
     assert _session(zone).store.current_requirement_version(TVS.REQ, 0) == 2
     with pytest.raises(PolicyDenied, match="older than the one in force"):       # the older copy, signed as it is
         _asked(service, SA.packet(PRJ, reviewed), before)
-    zone.controller.reviewers = tuple({**e, "status": "REVOKED", "revoked_at": NOW} for e in zone.controller.reviewers)
+    revoked(zone)
     v3 = SA.packet(PRJ, SA.requirement(TVS.REQ, version=3))
     with pytest.raises(PolicyDenied):
         _asked(service, v3, SA.decision(v3, day=2))

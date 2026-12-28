@@ -71,6 +71,15 @@ def with_key_files(path: Path, doc: dict) -> Path:
     return path
 
 
+def installed(path: Path, **controller: Any) -> None:
+    """Root's file as it is changed on the computer while the services run: these entries of the controller, or `revocations`."""
+    doc = json.loads(path.read_text())
+    if "revocations" in controller:
+        doc["revocations"] = {"keys": {}, "reservations": {}, **controller.pop("revocations")}
+    doc["controller"].update(controller)
+    path.write_text(json.dumps(doc))
+
+
 def start_signer(path: Path) -> SignerSessions:
     mine = zones.deployment(path)["signer"]
     return SignerSessions(Path(mine["state"]), json.loads(TRUST_FILE.read_text()), uid=os.geteuid(), controller_uid=os.geteuid(),
@@ -85,4 +94,5 @@ def start_controller(path: Path, executor: Any = None) -> ControllerService:
     from asmh.verify.api import DockerExecutor
     doc = zones.deployment(path)
     return ControllerService(doc["controller"], uid=os.geteuid(), executor=executor or DockerExecutor(),
+                             now=lambda: zones.deployment(path),
                              open_signer=lambda project: zones.ServiceSession("signer", {"project": project, "lifecycle": []}, doc=doc))

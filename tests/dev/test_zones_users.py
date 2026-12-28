@@ -267,6 +267,8 @@ c = PC.ControllerZone(project=PRJ, signer=z, harness_version="0.1.0", **SCOPE)
 store, mine = c.service.store(), Path(tempfile.mkdtemp(prefix="trial-"))
 c.service.ask("approve_requirements", packet=SHOWN["packet"], signed=SHOWN["signed"], derived=[])
 c.service.ask("approve_design", compilation=SHOWN["design"])
+RUN = new_id("run")
+c.service.ask("check_context", run=RUN, task=TVS.plan().task_id, items={"objective": "Add and multiply numbers."})
 if not store.inventory(CONTROLLER, purpose="look"):
     for crit, body, oid in ((TVS.C1, TVS.PROT1, "TO-ADD"), (TVS.C2, TVS.PROT2, "TO-MUL")):
         store.admit(CONTROLLER, {**TVS.ptest(crit, body, oid), "project_id": PRJ}, body)
@@ -276,7 +278,7 @@ publisher = RemotePublisher(c.service, kept, PRJ, lambda: "2026-12-27T00:00:00.0
 def verify(calc=TVS.GOOD):
     repo, sha = TVS.make_repo(mine / os.urandom(4).hex(), calc)
     return RemoteVerifier(c.service, store, lambda: pinned, tasks_of=lambda _project: TASKS).verify(repo=repo, commit=sha, plan=TVS.plan(project_id=PRJ),
-                                    builder=TVS.BUILDER, candidate_run="run_a", verifying_run="run_v")
+                                    builder=TVS.BUILDER, candidate_run=RUN, verifying_run="run_v")
 def publish(run):
     return publisher.publish(run, requirement_versions={TVS.REQ: 1}, suite={"suite_id": "asmh-protected", "digest": store.suite_digest()},
                              attempt_id=new_id("art"))

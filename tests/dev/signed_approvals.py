@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import MappingProxyType
@@ -34,11 +35,17 @@ def packet(project: str, *requirements: Mapping[str, Any], proposals: Sequence[M
     return SR.build_packet("art_review", record, {r["id"]: r for r in requirements}, RV.review_binding(record), ask="apr_ask")
 
 
+def security_no(shown: Mapping[str, Any]) -> dict[str, dict]:
+    """The person's own "no" for each requirement that the rule saw nothing in; silence would count as yes."""
+    return {p["requirement"]: {"relevant": False, "why": "plain arithmetic, there is nothing to protect"} for p in shown.get("security") or () if not p["relevant"]}
+
+
 def decision(shown: Mapping[str, Any], *, day: int = 0, key: tuple | None = None, failed: Sequence[str] = (), withdraw: Sequence[str] = (),
              security: Mapping | None = None) -> dict[str, Any]:
     entry, cred, _path = key or owner_key()
     body = SR.decision_body(shown, {i: {"verdict": "FAIL" if i in failed or i.partition(":")[0] in withdraw else "PASS", "evidence": "read"} for i in shown["items"]},
-                            identity=cred.identity, role=entry["role"], key_id=cred.key_id, withdraw=withdraw, security=security,
+                            identity=cred.identity, role=entry["role"], key_id=cred.key_id, withdraw=withdraw,
+                            security=security_no(shown) if security is None else security,
                             reviewed_at=(T0 + timedelta(days=day)).strftime("%Y-%m-%dT%H:%M:%SZ"))
     return SR.sign_decision(body, cred, lambda _shown: SR.confirmation_phrase(body))
 
@@ -87,3 +94,42 @@ def keep_shown(service: Any, *requirements: Mapping[str, Any], **kw: Any) -> Non
             show(service, *requirements, **kw)
     service.before = before
     before("")
+
+
+def owner_signs(monkeypatch: Any, folder: Path) -> Any:
+    """The channel of the owner's requirement review for a scripted trial whose owner is there: each packet that the trial writes is answered at once
+    with a PASS on every item, signed with their registered key, as tools/reviewer_cli.py does it."""
+    from asmh.evals import requirement_review as RR
+    from asmh.evals.conductor import Conductor
+    from tests.dev.owner_signing import owner_register
+    step = RR.SignedRequirementReview.step
+
+    def answered(self: Any, project_id: str) -> list[str]:
+        out = step(self, project_id)
+        root, (entry, cred, _path) = self.dir / project_id, owner_key()
+        for shown in [root / RR.MAP_PACKET_FILE, *sorted(root.glob(f"*/{RR.PACKET_FILE}"))]:
+            is_map = shown.name == RR.MAP_PACKET_FILE
+            answer, given = shown.with_name(RR.MAP_FILE if is_map else RR.DECISION_FILE), shown.with_name("answered")
+            if not shown.exists() or given.exists() and given.read_bytes() == shown.read_bytes():
+                continue
+            packet = json.loads(shown.read_text())
+            if is_map:
+                body = SR.map_body(packet, identity=cred.identity, role=entry["role"], key_id=cred.key_id)
+                signed = SR.sign_map(body, cred, lambda _shown, body=body: SR.confirmation_phrase(body))
+            else:
+                body = SR.decision_body(packet, {i: {"verdict": "PASS", "evidence": "read"} for i in packet["items"]}, identity=cred.identity, role=entry["role"],
+                                        key_id=cred.key_id, security=security_no(packet))
+                signed = SR.sign_decision(body, cred, lambda _shown, body=body: SR.confirmation_phrase(body))
+            answer.write_text(json.dumps(signed))
+            os.utime(answer, (1, 1))                                 # it has lain there long enough to be whole
+            given.write_bytes(shown.read_bytes())
+        return out
+    monkeypatch.setattr(RR.SignedRequirementReview, "step", answered)
+    round_ = Conductor.round
+
+    def later(self: Any, *a: Any, **kw: Any) -> Any:                     # as in a real run, time passes and the maintenance jobs fall due
+        clock = getattr(getattr(self.cp.store, "_clock", None), "__self__", None)
+        clock.advance(seconds=31)
+        return round_(self, *a, **kw)
+    monkeypatch.setattr(Conductor, "round", later)
+    return RR.RequirementReviewChannel(folder, owner_register())

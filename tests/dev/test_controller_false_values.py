@@ -23,7 +23,7 @@ from tests.dev import signed_approvals as SA
 from tests.dev import test_verify_service as TVS
 from tests.dev import zone_services as Z
 from tests.dev.test_controller_authority import OLIVIA, _session, admit, approval, checked, signature
-from tests.dev.test_controller_service import CRIT, NOW, PRJ, TASKS, product, verified, zone  # noqa: F401 (fixtures)
+from tests.dev.test_controller_service import CRIT, NOW, PRJ, RUN, TASKS, product, verified, zone  # noqa: F401 (fixtures)
 
 WHO = ({"id": "olivia-owner", "kind": "human"}, "as the controller or the evaluation operator only")
 LOG = "SHOWN: the purpose stands in the store's own access log and decides nothing"
@@ -83,7 +83,7 @@ TABLE: dict[str, dict[str, object]] = {
     "store.current_requirement_version": {"requirement_id": TOLD, "default": TOLD}, "store.suite_grew_from": {"digest": TOLD}, "store.suite_digest": {},
     "verify": {
         **dict.fromkeys(("repository", "commit"), "SHOWN: a candidate that is not there passes nothing (tried in test_a_false_value_for_a_run)"), "plan": "SHOWN: by the rows of its fields",
-        "builder": (dict(CONTROLLER), "separat|builder|same"), "candidate_run": ("run_v", "separat|run"), "verifying_run": ("run_a", "separat|run"),
+        "builder": (dict(CONTROLLER), "separat|builder|same"), "candidate_run": ("run_v", "separat|run"), "verifying_run": (RUN, "separat|run"),
         "impact_report": "SHOWN: it chooses the candidate's own tests of level 1 alone; no protected test and no signed record rests on it",
         "test_components": "SHOWN: as impact_report", "release_scope": "SHOWN: as impact_report; false makes the regression smaller, never the protected tests",
         "tasks": "SHOWN: how the build is cut into tasks is signed by nobody; every obligation must belong to one, and the record names what is left to a later "
@@ -94,8 +94,9 @@ TABLE: dict[str, dict[str, object]] = {
         **dict.fromkeys(("criteria", "obligations"), "SHOWN: they can only make the run smaller, and then it gives no evidence "
                                                      "(test_a_mandatory_obligation_that_a_run_leaves_out_gives_no_evidence)"), "obligation_criteria": "SHOWN: the service puts the approved design's in this place",
         **dict.fromkeys(("task_id", "claims", "security_reason", "start_commit"), "SHOWN: the plan's digest stands in the record, the plan in the sealed log"),
-        **dict.fromkeys(("task_kind", "risk_class", "security_relevant", "max_mutants", "min_mutation_score"),
-                        "SHOWN: they choose the levels; the details list those that ran, and a K5 record is of level 2 only"),
+        "security_relevant": "SHOWN: the service sets it where the signed answers ask for it (test_the_signed_answers_choose_the_checks_for_security)",
+        **dict.fromkeys(("task_kind", "risk_class", "max_mutants", "min_mutation_score"),
+                        "SHOWN: they choose further levels; the details list those that ran, and a K5 record is of level 2 only"),
         **dict.fromkeys(("build_command", "pythonpath", "timeout_s", "service_port", "service_port_setting"),
                         "SHOWN: how the candidate is built and started: the plan's digest stands in the record; a wrong one makes its tests fail"),
         "configuration": "SHOWN: the service puts the approved design's in this place"},
@@ -131,9 +132,8 @@ TABLE: dict[str, dict[str, object]] = {
     # what these tell a caller about the protected tests is the matter of tests/dev/test_controller_bodies.py; none of them writes anything that a PASS rests on
     # and of tests/dev/test_controller_contexts.py
     "context_inventory": {},
-    "check_context": {"run": ("run_0", "for a run and its task"), "task": ("any text", "for a run and its task"), "items": ({}, "each by its reference"),
-                      "public": "SHOWN: it can only make the answer free, which goes to the caller's own worker and says nothing of a test"},
-    "approver_words": {"signed": ({"packet": {}, "decision": {}}, "signed source review"), "public": "SHOWN: only the first answer about a decision counts"},
+    "check_context": {"run": ("run_0", "for a run and its task"), "task": ("any text", "for a run and its task"), "items": ({}, "each by its reference")},
+    "approver_words": {"signed": ({"packet": {}, "decision": {}}, "signed source review")},
     "review_packet": {"packet": ({"project_id": PRJ, "suite_digest": "sha256:0"}, "another project or suite")}, "owner_questions": {"asked": TOLD, "keep": TOLD},
 }
 READS = sorted(CS.STORE - {"admit", "analyse_test", "record_review", "dispute", "record_qualification_evidence"})
@@ -215,7 +215,7 @@ def test_a_false_value_for_a_run_or_its_evidence_is_refused(zone, verified, tmp_
     from asmh.verify.controller_client import commit_pack
     repo, sha = TVS.make_repo(tmp_path / "x")
     good = {"repository": zone.service.candidate(commit_pack(repo, sha, None)), "commit": sha, "plan": TVS.plan(project_id=PRJ), "builder": TVS.BUILDER,
-            "candidate_run": "run_a", "verifying_run": "run_v", "impact_report": None, "test_components": None, "release_scope": False, "refused": None,
+            "candidate_run": RUN, "verifying_run": "run_v", "impact_report": None, "test_components": None, "release_scope": False, "refused": None,
             "tasks": TASKS}
     for wrong in ({"repository": "none-such"}, {"commit": "0" * 40}):
         try:
@@ -267,10 +267,10 @@ def test_a_false_value_for_a_product_or_its_evidence_is_refused(zone, product): 
     for arg, false, why in _false("publish_journey"):
         with pytest.raises(AsmhError, match=why):
             zone.service.ask("publish_journey", **{**good, arg: false})
-    _session(zone).scope, scope = None, _session(zone).scope
+    _session(zone).protocol, protocol = None, _session(zone).protocol
     with pytest.raises(AsmhError, match="no execution scope that an owner signed"):
         zone.service.ask("publish_journey", **good)
-    _session(zone).scope = scope
+    _session(zone).protocol = protocol
     assert not _state(zone)[2] and zone.service.ask("publish_journey", **good)
 
 
@@ -278,8 +278,8 @@ def test_a_false_value_for_any_other_call_is_refused(zone):  # noqa: F811
     good = {"start": {"kind": "verify", "args": {}}, "poll": {"job": "x"}, "store": {"method": "suite_digest"}, "record_vacuity": {"number": "x"},
             "acceptance": {"sha256": "0"}, "holdings": {"project": PRJ}, "review_packet": {"packet": {}},
             "approve_requirements": {"packet": SA.packet(PRJ, SA.requirement(TVS.REQ)), "signed": {}, "derived": []}, "approve_design": {"compilation": {}},
-            "retire_test": {"signed": {}}, "end_scope": {"project": PRJ, "scope": "x", "days": 30}, "approver_words": {"signed": {}, "public": []},
-            "check_context": {"run": new_id("run"), "task": new_id("tsk"), "items": {"objective": "Add two numbers."}, "public": []}}
+            "retire_test": {"signed": {}}, "end_scope": {"project": PRJ, "scope": "x", "days": 30}, "approver_words": {"signed": {}},
+            "check_context": {"run": new_id("run"), "task": new_id("tsk"), "items": {"objective": "Add two numbers."}}}
     admit(zone.service.store())
     left = {c for c in TABLE if _false(c) and not c.startswith("store.")} - {"verify", "verify.plan", "vacuity", "publish", "product", "publish_journey", "commit"}
     assert left == {*good, "candidate"}

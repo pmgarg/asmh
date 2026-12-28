@@ -64,8 +64,8 @@ def test_a_context_is_compared_in_the_service(held):
     texts = {"a": f"see: {LINE}", "b": "nothing of the kind is said here", "c": "the  reference criterion says\nforty-two."}
     who = {"run": new_id("run"), "task": new_id("tsk")}
     assert got.leaks(texts, **who) == ["c"] and got.leaks({"b": texts["b"]}, **who) == [] == got.leaks({"a": texts["a"]}, [LINE], **who)
-    (said,) = got.leaks({"a": texts["a"], "b": texts["b"]}, **who)
-    assert "the verification controller's log names the items" in said
+    assert got.leaks({"a": texts["a"], "b": texts["b"]}, **who) == []                        # the plane is not told what the service found
+    assert [e["found_in"] for e in held.zone.controller.entries(PRJ) if e["kind"] == "CONTEXT"] == [[], ["a"], ["a"]]
     # the record of the scan is the one a store in this process gives
     ps = held.zone.controller._live[next(iter(held.zone.controller._live))].store
     here = plane_protected_of(_NoRequirements(), lambda _p: ps, CONTROLLER, qa_reference_of=sources.qa_reference_of, grader_material_of=sources.grader_material_of)

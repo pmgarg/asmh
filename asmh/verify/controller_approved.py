@@ -21,8 +21,9 @@ from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Any, Callable, Mapping, Sequence
 
-from asmh.core.api import AsmhError, PolicyDenied, ValidationError, named_in, record_digest, thaw
+from asmh.core.api import PolicyDenied, ValidationError, named_in, record_digest, thaw
 from asmh.verify.capabilities import criterion_text_entry
+from asmh.verify.controller_contexts import remember
 from asmh.verify.obligations import BUILDER_KINDS, cli_only_criteria, cli_only_obligation, expected_obligations, expected_of
 from asmh.verify.protected_store import CONTROLLER
 
@@ -41,6 +42,7 @@ class Approved:
     security: dict[str, Any] = field(default_factory=dict)          # the person's answers, by requirement
     design: dict[str, Any] | None = None
     derived: tuple[str, ...] = ()                                    # those of `requirements` that are derived from a signed one
+    key: str = ""                                                    # that signed it: revoked, it approves nothing any more
 
     @property
     def versions(self) -> dict[str, int]:
@@ -79,6 +81,8 @@ class Approved:
 def approved(session: Any, *, design: bool = False) -> Approved:
     """What is approved now, read anew at each call; refused while nothing was shown. `design`: a design too."""
     got = session.approved
+    if got is not None and not any(e.get("key_id") == got.key and e.get("status") == "ACTIVE" for e in session.service.reviewers):
+        got = session.approved = None                                # signed again with another key, it is shown again
     if got is None:
         raise PolicyDenied(NOTHING)
     if design and got.design is None:
@@ -88,7 +92,11 @@ def approved(session: Any, *, design: bool = False) -> Approved:
 
 def approved_now(session: Any) -> dict[str, Any]:
     """What this session has been shown, by digest, so that the control plane shows only what is missing."""
-    got, lines = session.approved, session.service.entries(session.project)
+    try:
+        got: Approved | None = approved(session)
+    except PolicyDenied:
+        got = None
+    lines = session.service.entries(session.project)
     return {"requirements": got and got.decision, "derived": [] if got is None else list(got.derived), "design": got and got.design and
             record_digest(got.design), "withdrawals": [e["decision"] for e in lines if e["kind"] == WITHDRAWN],
             "retired": [e["test"] for e in lines if e["kind"] == RETIRED]}
@@ -159,7 +167,8 @@ def _taken(session: Any, body: Mapping[str, Any], shown: dict[str, dict], derive
         if was is not None and (int(d["version"]) < was[0] or int(d["version"]) == was[0] and shown[r]["spec_binding"] != was[1]):
             raise PolicyDenied(f"requirement {r} was approved at version {was[0]} with another content")
     kids = _derived(force, derived, before)
-    mine = Approved({**force, **kids}, decision, thaw(dict(body.get("security") or {})), derived=tuple(sorted(kids)))
+    mine = Approved({**force, **kids}, decision, thaw(dict(body.get("security") or {})), derived=tuple(sorted(kids)),
+                    key=str(body["reviewer"]["key_id"]))
     if session.approved is not None and session.approved.decision == decision:
         mine.design = session.approved.design
     elif session.approved is not None and session.approved.design is not None and not _design_problems(session, session.approved.design, mine):
@@ -168,6 +177,7 @@ def _taken(session: Any, body: Mapping[str, Any], shown: dict[str, dict], derive
     retired = _follow(session, withdrawn | superseded | ended, mine.versions)
     derived_now = {r: [int(d["version"]), RQ.spec_binding(d), d["derived_from"]["parent"]] for r, d in kids.items()}
     if known is None or known["decision"] != decision or known["derived"] != derived_now:
+        remember(session, [shown[r] for r in force], kids)
         service.ledger(session.project, {"kind": APPROVED, "session": session.id, "decision": decision, "person": who, "reviewed_at": body["reviewed_at"],
                                          "requirements": {r: [int(d["version"]), shown[r]["spec_binding"]] for r, d in force.items()},
                                          "derived": derived_now, "superseded": sorted(superseded), "retired": retired})
@@ -304,6 +314,25 @@ def mandatory(session: Any, plan: Any, tasks: Mapping[str, Mapping[str, Any]] | 
     refs = set(tasks[plan.task_id].get("acceptance_criteria_refs") or ())
     left = {o: tuple(by[o]) for o in whole if o not in mine and refs & set(what.obligation(o).get("criteria") or ())}
     return Mandatory({o: served(what, o) for o in mine}, left, known)
+
+
+def security_reason(what: Approved, plan: Any, tasks: Mapping[str, Mapping[str, Any]] | None) -> str | None:
+    """Why a run under `plan` needs the checks for security, by the requirements and the person's answers that were signed (LLD C13.4; the rule is
+    asmh/verify/security_relevance.py, as for the control plane, which has the threat model besides and may ask for more). None: nothing signed does."""
+    from asmh.verify.security_relevance import relevance
+    from asmh.verify.signed_evidence import criterion_requirement
+    mine = (tasks or {}).get(plan.task_id, {}).get("acceptance_criteria_refs") or ()
+    criteria = {*plan.criteria, *(served_all(what) if plan.task_kind == SYSTEM else mine)} & set(what.criteria)
+    about = {r: what.requirements[r] for r in sorted({criterion_requirement(c) for c in criteria}) if r in what.requirements}
+    parents = {r: what.requirements[p] for r, d in about.items() if (p := str(((d.get("derived_from") or {}).get("parent") or {}).get("id"))) in what.requirements}
+    answers = {r: {**what.security[r], "by": "PERSON", "who": "the signed requirement review"} if r in what.security else None for r in about}
+    yes, why = relevance(about, criteria, comp=what.design, models=(), answers=answers, parents=parents)
+    return why if yes else None
+
+
+def served_all(what: Approved) -> set[str]:
+    cli = cli_only_criteria(what.design.get("interfaces"))
+    return {c for c in what.criteria if c not in cli}
 
 
 def omissions(what: Mandatory, ran: Mapping[str, Mapping[str, str]], parts: Mapping[str, Mapping[str, Mapping]], in_force: Sequence[str]) -> list[str]:

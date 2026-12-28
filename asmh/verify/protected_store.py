@@ -29,7 +29,7 @@ import hashlib
 import secrets
 import subprocess
 from dataclasses import dataclass, field
-from typing import Callable, Iterable, Mapping
+from typing import Any, Callable, Iterable, Mapping
 
 from asmh.core.api import (Conflict, NotFound, PolicyDenied, ValidationError, bytes_digest, canonical_json,
                            record_digest, thaw)
