@@ -58,7 +58,7 @@ class Incident:
     severity: str
     required_action: str
     release_id: str | None
-    opened_seq: int                               # the event sequence it was opened at: order without a clock
+    opened_at: str
     task_id: str | None
 
     @property
