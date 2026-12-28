@@ -49,7 +49,7 @@ from typing import Any, Callable, Iterable, Iterator, Mapping
 from asmh.api.api import ArtifactType, build_api
 from asmh.arch.api import CapabilityRegister, design_binds
 from asmh.context.api import IncrementStart, VerifiedBaseline, baseline_currency, checkout_baseline, recorded_suites, start_increment
-from asmh.core.api import (ACCOUNTING_HOLD, listing, START_TREE, Command, budget_account, Reconciler, SideEffectExecutor, intent_binds, intent_guards, AsmhError, Checkpoints, Conflict, OutboxDispatcher, PolicyDenied, ReadView, StateStore, TransitionEngine,
+from asmh.core.api import (ACCOUNTING_HOLD, closed_by, listing, START_TREE, Command, budget_account, Reconciler, SideEffectExecutor, intent_binds, intent_guards, AsmhError, Checkpoints, Conflict, OutboxDispatcher, PolicyDenied, ReadView, StateStore, TransitionEngine,
                            NotFound, PreconditionFailed, Unavailable, ValidationError,
                            evaluation_of, k2, new_id, record_digest, resolve_mismatch, thaw,
                            AHEAD_OF_LOG, projection_divergence)
@@ -806,6 +806,9 @@ class ControlPlane:
     trace_impact: Callable | None = None                           # replanner impact; default B's trace_impact
     revoked_evidence: Callable[[], Any] | None = None              # signed revocations over the project stores (A11)
     waiver_authority: Any = None                                   # B WaiverAuthority (signed owner authorization)
+    # DEC28-06 (LLD-0.4): the harness settings this plane is started with. Only a key the plane enforces is accepted
+    # (asmh.core.plane_config.ENFORCED: gates.non_waivable_items); any other restriction is refused by name
+    configuration: Mapping[str, Any] | None = None
     workspace_of: Callable[[Mapping], Any] | None = None           # run data -> its Git work tree (checkpoints)
     # C batch 22: run id -> the run's host Git work tree, for the RUN checkpoint a blocking consultation takes just
     # before T07 (None for a run without one, e.g. a store-profile run). Absent = no checkpoint port: T07 stays refused
@@ -894,6 +897,7 @@ class ControlPlane:
         self._in_start = threading.local()      # F-core-02 (cp23): recovery() of an anchored plane only inside start()
         self._anchored_at: float | None = None  # F-core-01 (cp23): plane-clock time of this process's last anchor
         self._placement_checked = False         # Fcore-07: the state store's placement was audited
+        self._closed_gate_items = closed_by(self.configuration)       # refused here: a setting this plane does not enforce
         self._require_store_placement()
         # CR-0029: the governance phase profile is checked when the plane starts (and again at every admission and
         # use): a profile that is absent, altered or an older copy refuses every data admission of this plane
@@ -948,6 +952,7 @@ class ControlPlane:
                                                 hold=self._hold, escalate=self._escalate, clock=self.clock.dt,
                                                 cycle_facts=self._cycle_facts)
         self.approval_guards = ApprovalGuards(self.directory, self.subject_binds, clock=self.clock.dt,
+                                              closed_by_plane=self._closed_gate_items,
                                               waiver_authority=self.waiver_authority,
                                               revoked_evidence=self.revoked_evidence,
                                               operator_rule_current=self.operator_rule_current,
@@ -1032,7 +1037,7 @@ class ControlPlane:
         self.engine.record_observers.append(self.replanner.announce_record_version)
         self.engine.record_observers.append(_restale_subject_of)
         self.leases.engine = self.lifecycle.engine = self.capabilities.engine = self.checkpoints.engine = self.engine
-        self.approvals = ApprovalService(self.engine, clock=self.clock.dt)
+        self.approvals = ApprovalService(self.engine, clock=self.clock.dt, closed_by_plane=self._closed_gate_items)
         self.defects = DefectReportDesk(self.engine, self.clock.iso)   # D S1.9.3: the only defect-report path
         self.monitor = MonitorEnforcer(self.engine, self.clock.iso)     # D S1.9.4: audit every completed builder run
         # gateway/tool broker: reserve_or_suspend, settle, release. A budget suspension takes the run's checkpoint
@@ -2756,6 +2761,12 @@ class ControlPlane:
                 if anchor is not None and not out.read_only:
                     anchor.anchor(self.store)
                     self._anchored_at = self.clock.ts()
+                if self._closed_gate_items and not out.read_only:     # DEC28-06: also for a later process without these settings
+                    with self.store.read() as u:
+                        projects = [p.entity_id for p in u.projections.list("project")]
+                    with self.mutations:
+                        for pid in projects:
+                            self.approvals.close_gate_items(pid)
                 self._started = out
             out = self._started
         if out.read_only:
@@ -4046,7 +4057,7 @@ class ControlPlane:
         # needs a threat model carries the obligations derived from its current reviewed model, read per evaluation
         catalogue_of = None if catalogue is not None else (
             lambda view: threat_model.security_catalogue(base, view, project_id, profiles=self._profiles(view, project_id)))
-        svc = GateService(self.engine, base, project_id, inputs=inputs,
+        svc = GateService(self.engine, base, project_id, inputs=inputs, closed_by_plane=self._closed_gate_items,
                           evidence=StoreEvidence(evidence_store, evidence_status),
                           current_binds=current_binds or self.approval_guards.current_digest, clock=self.clock.dt,
                           catalogue_of=catalogue_of,
