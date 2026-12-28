@@ -14,6 +14,8 @@ MAX_BYTES = 3 * 1024 * 1024                       # the host's own limit
 MAX_STARS = 6                                     # in one path segment: matching time stays bounded
 USER = re.compile(r"@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\[bot\])?\Z")
 TEAM = re.compile(r"@[A-Za-z0-9](?:[A-Za-z0-9-]*)/[A-Za-z0-9._-]+\Z")
+# characters that other programs read as a new line or a blank, or do not show; the host ends a line at \n only
+ODD = re.compile("[^\\S \t]|[\x00-\x08\x0e-\x1f\x7f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]")
 EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s.]+\Z")
 
 
@@ -59,7 +61,11 @@ def _fields(line: str) -> list[str]:
 
 def parse(text: str, path: str = LOCATIONS[0]) -> CodeOwners:
     rules, problems = [], []
-    for n, line in enumerate(text.splitlines(), 1):
+    for n, line in enumerate(text.split("\n"), 1):
+        line = line.removesuffix("\r")
+        if ODD.search(line) and not line.lstrip(" \t").startswith("#"):
+            problems.append(f"{path} line {n} has a character that looks like a blank, a new line or nothing: write it again without it")
+            continue
         fields = _fields(line)
         if not fields:
             continue
