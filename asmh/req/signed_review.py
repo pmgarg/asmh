@@ -181,7 +181,7 @@ def sign_decision(body: Mapping[str, Any], credential: Any, confirm: Callable[[s
     lines += ["Security-relevant (yes: its tasks get the hardest tests):"] * bool(shown.get("security"))
     lines += [f"  {'YES' if x['relevant'] else 'NO ':3} {r}: {x['why'][:200]}" for r, x in sorted((shown.get("security") or {}).items())]
     lines += [f"  YES {r}: you gave no answer, which counts as yes" for r in
-              sorted({str(i).partition(":")[0] for i in shown["items"]} - {"SET", *(shown.get("security") or {})})]
+              sorted({str(i).partition(":")[0] for i in shown.get("items") or ()} - {"SET", *(shown.get("security") or {})})]
     lines += [f"Proposed withdrawal of {a['requirement']} version {a['version']}: {a['answer']}" for a in shown.get("withdrawal_answers") or ()]
     lines += [f"WITHDRAWN FOR GOOD (never revised or built): {r}" for r in shown.get("withdraw") or ()]
     return _sign(body, credential, confirm, lines, REVIEW_SIGNER_ROLES)
