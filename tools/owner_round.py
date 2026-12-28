@@ -524,13 +524,14 @@ def _statement(packet: dict, ask) -> tuple[str, dict]:
             break
         note = _not_taken(f"{word} {why}", tuple(can)) if len(can) > 1 else f"\n>>> Not taken: type {next(iter(can))} and why, or press Ctrl-D to leave it open.\n"
     said = {"reason": why.strip()} if "reason" in can[v] else {}
-    if "criterion" in can[v]:
-        ways, note = content.get("bindings") or [], ""
+    if "obligation_id" in can[v]:                                # beside its criterion where the answer makes a protected test, alone where one is there
+        ways, note, both = content.get("bindings") or [], "", "criterion" in can[v]
         if not ways:
-            raise ValidationError("no criterion of the current design can take this scenario: answer REJECT, SPEC_GAP or NOT_A_DEFECT")
+            raise ValidationError("no criterion of the current design can take this scenario: answer REJECT, SPEC_GAP or NOT_A_DEFECT" if both else
+                                  "the design in force has no test obligation: leave this open")
         while len(said) == 1:
-            a = ask(note + "\nWhich criterion and obligation does it protect?\n" + "".join(
-                f"  {n}. {quoted(b['criterion'])} by {quoted(b['obligation_id'])}\n" for n, b in enumerate(ways, 1)) + "Type its number ")
+            a = ask(note + ("\nWhich criterion and obligation does it protect?\n" if both else "\nWhich test obligation shows it?\n") + "".join(
+                f"  {n}. " + (f"{quoted(b['criterion'])} by " if both else "") + f"{quoted(b['obligation_id'])}\n" for n, b in enumerate(ways, 1)) + "Type its number ")
             if a.isdigit() and 1 <= int(a) <= len(ways):
                 said.update(ways[int(a) - 1])
             note = "\n>>> Not taken: type one of the numbers.\n"

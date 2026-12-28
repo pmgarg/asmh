@@ -12,6 +12,8 @@ import hashlib
 import json
 import subprocess
 import sys
+import urllib.error
+import urllib.request
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
@@ -19,13 +21,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from asmh.core.api import PolicyDenied, PreconditionFailed, ReadView, SqliteStateStore, new_id, thaw
+from asmh.core.api import PolicyDenied, PreconditionFailed, ReadView, SqliteStateStore, bytes_digest, new_id, thaw
 from asmh.ops.retirement import DELETED_CLASSES, RETIREMENT
 from asmh.release.model import PRODUCTION
 from asmh.sched.api import OwnerOperations
 from asmh.sched.release_path import compose_retirement
 from asmh.security.api import SignerKeyRegister, verify_envelope
 from asmh.security.dep_install import ADMISSION_RECORD
+from asmh.verify.api import CONTROLLER, request_test_review
 from tests.dev import release_world as W
 from tests.dev import test_at_production_root as APR
 from tests.dev.owner_signing import owner_key, owner_register, signed_operation
@@ -159,6 +162,14 @@ class PathWithAPackage(PathWorld):
     def without_the_package(p, t):
         return write(p, t, {**deps([]), "NOTES.md": f"{t.entity_id}: {PACKAGE[0]} is not used any more.\n"}, "remove the package")
 
+    def asked(self, path):
+        """What production answers a customer: (status, text)."""
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{self.door()}{path}", timeout=10) as r:
+                return r.status, r.read().decode()
+        except urllib.error.HTTPError as e:
+            return e.code, ""
+
     def items(self, **kw):
         with self.p.store.read() as u:
             return [thaw(p.data) for p in self.p.cp.operations.maintenance.items(ReadView(u), self.pid, **kw)]
@@ -168,6 +179,55 @@ class PathWithAPackage(PathWorld):
             self.target.remove()
         self.registry.close()
         super().close()
+
+
+SERVER = TPC.FIRST["server.py"]
+LEAK = SERVER.replace("            try:\n", """            if q.get("a") == ["debug"]:
+                return self._send(200, {"settings": sorted(os.environ)})
+            try:
+""", 1)
+INVALID = b"    status, payload = _call('/add?a=x&b=1')\n    _expect(status, payload, 400, {})\n"        # what the criterion about invalid input asks
+
+
+class PathWithALeak(PathWithAPackage):
+    """The path's world with a product that holds a fault nobody's test looked for: asked for the sum of `debug`, it answers with the names of its
+    settings. STAND-INS: the maintenance agent and the builder of the repair are scripts; the new protected test is written here and not by an authoring
+    job, so the trial's operator may not let it in (it cannot say that its author saw no candidate): the reviewer, a person, does, by script. The
+    store's own admission and analysis judge it like any other."""
+
+    def product(self, **more):
+        script = {**SCRIPT, "IMPLEMENTATION": self.leaking, "OPERATIONS": self.operations, "REPAIR": self.repair}
+        return PathWorld.product(self, script=script, **more)
+
+    @staticmethod
+    def leaking(p, t):
+        part = next(k for k, v in TPC._parts(p).items() if v == sorted(thaw(t.data["acceptance_criteria_refs"])))
+        return write(p, t, {**TPC.FIRST, **SECURITY, "server.py": LEAK}, "build first") if part == "first" else build(p, t)
+
+    @staticmethod
+    def repair(p, t):
+        return write(p, t, {"server.py": SERVER}, "no answer about the settings")
+
+    def about_invalid(self):
+        """(obligation, its one test, that test's body) of the design's obligation about a sum of something that is no number: the criterion's own,
+        because the obligation of the unit takes one of its criteria by their ids, which are new in every run, and that may be the same one."""
+        store, why = self.p.cp.protected_store_of(self.pid), "the test of the criterion about invalid input"
+        (found,) = [(ob, h, body) for ob, tests in store.suite_parts(CONTROLLER, purpose=why).items() if ob.startswith("TO-AC") for h in tests
+                    if INVALID in (body := store.read_body(CONTROLLER, h, purpose=why))]
+        return found
+
+    def test_admitted(self):
+        """A second protected test of the obligation: the criterion's own request, and the one that was reported."""
+        cp, store, (obligation, handle, old) = self.p.cp, self.p.cp.protected_store_of(self.pid), self.about_invalid()
+        rec = thaw(store.record_of(CONTROLLER, handle, purpose="the test's record"))
+        body = old.replace(INVALID, INVALID + INVALID.replace(b"a=x", b"a=debug"))
+        new = store.admit(CONTROLLER, {**rec, "status": "PROPOSED", "body": {**rec["body"], "content_digest": bytes_digest(body)}}, body,
+                          obligation=cp._obligation(self.pid, obligation), approved_criteria=list(cp._approved_criteria(self.pid)), critical=True,
+                          configuration=cp._configuration(self.pid) or [])
+        asked = request_test_review(cp.approvals, cp.store, self.pid, store, new)
+        (ask,) = [a for a in self.p.listing("approval") if a.entity_id == asked]
+        cp.approvals.grant(asked, {"id": "rita", "kind": "human"}, ask.data["binds_digest"])
+        return lambda: store.suite_parts(CONTROLLER, purpose="whether the test counts")[obligation][new]["state"] == "USABLE"
 
 
 def deps(listed):
@@ -295,5 +355,70 @@ def test_known_vulnerabilities_are_repaired_by_agent_runs_and_end_with_the_relea
         w.clock.advance(days=8)
         assert any(reported["item_id"] in why and "is critical, was due by" in why for why in refusals(w, two))  # AT-FR-OP-07: NEGATIVE overdue-critical-blocks
         assert w.p.store.verify_chain().ok and [e for e in w.record.errors if e.get("unexpected")] == []
+    finally:
+        w.close()
+
+
+@W.needs_build
+def test_a_vulnerability_that_a_person_reported_ends_with_the_test_that_a_person_named(tmp_path, phase4_registry, phase6_data, monkeypatch):
+    """AT-FR-OP-07: closure only with the controller's own evidence of a test of exactly this fault, on the release that serves."""
+    from tests.dev import path_world
+    monkeypatch.setattr(path_world, "ANSWERED", (*path_world.ANSWERED, "Have you told the users"))
+    w = PathWithALeak(tmp_path, policy_registry=phase4_registry)
+    try:
+        w.product()
+        assert (w.record.outcome, w.record.final_state) == ("DONE", "VERIFICATION"), (w.record.outcome, w.record.blockers)
+        qa = {"id": "quinn", "kind": "human"}
+        w.p.cp.directory.principals["quinn"] = {"kind": "human", "roles": ["qa"]}
+        w.releases()
+        w.declared()
+        ops = w.p.cp.operations
+        w.until(lambda: w.newest() is not None and w.newest().state in ("DEPLOYED", "ROLLED_BACK", "FAILED", "REFUSED"))
+        one = w.newest()
+        assert one.state == "DEPLOYED"
+        assert w.asked("/add?a=debug&b=1")[0] == 200                         # the fault is there, and every gate passed
+
+        iid = ops.report_vulnerability(w.pid, reporter="a user", summary="the sum of debug shows the names of the settings", severity="CRITICAL")
+        invalid = w.about_invalid()[0]
+        said = {"obligation_id": invalid, "reason": "it asks for the sum of debug and wants a 400"}
+        with pytest.raises(PreconditionFailed, match="they do not show the fault"):
+            ops.state_test(w.pid, iid, said, qa)  # AT-FR-OP-07: NEGATIVE a-test-that-passed-on-the-affected-release-shows-nothing
+        usable = w.test_admitted()
+        w.until(usable, turns=10)
+        assert usable()
+        for who in ({"id": "olivia", "kind": "human"}, {"id": "asmh-control-plane", "kind": "service"}, {"id": "builder-1", "kind": "agent_role"}):
+            with pytest.raises(PolicyDenied, match="role qa"):
+                ops.state_test(w.pid, iid, said, who)
+        w.until(lambda: ops.unstated_tests(w.pid), turns=20)
+        (row,) = ops.unstated_tests(w.pid)
+        assert row["item"] == iid
+
+        # the repair serves and the users were told: without the person's word the item stays open
+        w.until(lambda: w.newest().entity_id != one.entity_id and w.newest().state in ("DEPLOYED", "ROLLED_BACK", "FAILED", "REFUSED"), turns=60)
+        two = w.newest()
+        assert two.state == "DEPLOYED" and w.asked("/add?a=debug&b=1")[0] == 400
+        for _ in range(3):
+            w.clock.advance(seconds=31)
+            w.round()
+        with pytest.raises(PreconditionFailed, match="nobody in the role qa"):
+            ops.maintenance.close(w.pid, iid)  # AT-FR-OP-07: NEGATIVE a-repair-that-serves-and-a-clean-scan-do-not-close-a-reported-one
+        ops.state_test(w.pid, iid, said, qa)
+        w.until(lambda: not w.items(), turns=10)
+        (done,) = [i for i in w.items(done=True) if i["record"]["item_id"] == iid]
+        shown = done["closed"]["shown"]
+        assert done["closed"]["serving"] == two.entity_id and shown["obligation"] == invalid and shown["stated_by"] == "quinn" and len(shown["tests"]) == 2
+        assert {r: v["result"] for r, v in shown["on_affected"].items()} == {one.entity_id: "NEVER_RUN"}
+        records = {r["id"]: r for r in w.path.store.all_evidence()}
+        assert shown["evidence"] and all((records[e]["obligation_id"], records[e]["result"]["outcome"], records[e]["subject"]["source_commit"]) == (
+            invalid, "PASS", shown["commit"]) for e in shown["evidence"])  # AT-FR-OP-07: POSITIVE closed-by-the-signed-pass-of-exactly-the-named-test
+        assert w.p.store.verify_chain().ok and [e for e in w.record.errors if e.get("unexpected")] == []
+
+        # evidence that the owner takes back is none, also for this
+        tests = ops.maintenance.shown.tests
+        with w.p.store.read() as u:
+            view = ReadView(u)
+            assert tests.ran(view, w.pid, two.entity_id, invalid)["outcome"] == "PASS" and tests.ran(view, w.pid, two.entity_id, "TO-NONE") is None
+            monkeypatch.setattr(type(w.path.store), "revoked_ids", lambda self: {shown["evidence"][0]})
+            assert tests.ran(view, w.pid, two.entity_id, invalid) is None
     finally:
         w.close()
