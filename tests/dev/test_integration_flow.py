@@ -246,7 +246,9 @@ class Platform:
             from tests.dev.k5_fixtures import composed_synthetic_trust
             if composed_synthetic_trust(store) is not None:
                 cp_kw["reviewer_trust"] = composed_synthetic_trust(store)
-        self.cp = CheckpointControlPlane(store, directory or DIRECTORY, self.clock, review_jobs=self.jobs,
+        directory = directory or DIRECTORY           # a copy: a test that adds a person adds nobody to the next test's plane
+        directory = type(directory)({k: dict(v) for k, v in directory.principals.items()})
+        self.cp = CheckpointControlPlane(store, directory, self.clock, review_jobs=self.jobs,
                                standin_guards={n: standin(n) for n in UNOWNED_GUARDS     # a runtime's own guards
                                                if n not in (cp_kw.get("runtime_guards") or {})},  # are never stood in
                                standin_effects={n: standin_effect(n) for n in UNOWNED_EFFECTS}, **cp_kw)
