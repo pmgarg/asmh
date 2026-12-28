@@ -1,23 +1,99 @@
-"""S4.1.1: the isolated build service (FR-RL-02; LLD C15 step 1; K3 sections 10 and 12; trust-zones.yaml profile build_service, Z5)."""
+"""S4.1.1: the control plane's side of the build service (FR-RL-02; LLD C15 step 1; K3 sections 10 and 12).
+
+`BuildService` hands over what is released and keeps what comes back: the release file and the three signed records, each under its digest in
+the artifact store. It believes nothing it is told: the file must have the digest, and each record must verify as signed by the build service
+for this project and this file, before anything is kept."""
 from __future__ import annotations
 
-from typing import Any
+import base64
+import io
+import json
+import tarfile
+from pathlib import Path
+from typing import Any, Callable, Mapping
 
-from asmh.release._refuse import not_built
+from asmh.core.api import NotFound, ValidationError, bytes_digest, canonical_json, workdirs
 from asmh.release.model import BuildResult, BuiltArtifact, Composition
+from asmh.release.statements import BUILD_IDENTITY, PROVENANCE, SBOM, VULNERABILITIES, BuildRecords, subject_digests
+from asmh.verify.api import declared_closures, freeze
 
-BUILD_IDENTITY = "asmh-build-service"
+SUBJECT = {"principal": BUILD_IDENTITY, "kind": "service", "role": "build_service"}
+RECORD_KINDS = {"provenance": PROVENANCE, "sbom": SBOM, "vulnerabilities": VULNERABILITIES}
+REPORT = "release_vulnerability_report"        # record:release_vulnerability_report, id = digest of the release file: its newest report
+CLASS = "EVIDENCE_AUDIT"
 
 
 class BuildService:
-    """The client of the build service. The service reads the commit from the host repository itself, builds, scans and signs."""
+    """`call(name, body) -> body`: the session with the service (asmh.security CallClient). `install`: DependencyController.install, which
+    establishes each admission again and gives its wheels. `repository`: the project's host repository, only to read which admissions the
+    commit lists; the service reads the commit itself."""
 
-    def __init__(self, call: Any) -> None:
-        self._call = call
+    def __init__(self, call: Callable[[str, bytes], bytes], *, store: Any, records: BuildRecords, repository: Path, install: Any = None):
+        self._call, self.store, self.records, self.repository, self.install = call, store, records, Path(repository), install
 
-    def build(self, composition: Composition, release_id: str) -> BuildResult:
-        not_built("S4.1.1", "build")
+    def _ask(self, name: str, **args: Any) -> dict[str, Any]:
+        return json.loads(self._call(name, json.dumps(args).encode()))
 
-    def rescan(self, project_id: str, artifact: BuiltArtifact) -> str:
-        """A new vulnerability report for exactly these bytes (trust policy v3: no older than 24 hours at each deploy); its reference."""
-        not_built("S4.1.1", "rescan")
+    def build(self, composition: Composition, runtime_manifest: Mapping[str, Any]) -> BuildResult:
+        project = composition.project_id
+        wheels, listed = self._wheels(composition.source_commit)
+        if dict(composition.dependency_lock) != listed:
+            raise ValidationError(f"the release was composed with the dependencies {dict(composition.dependency_lock)}, its commit lists {listed}")
+        got = self._ask("build", project_id=project, commit=composition.source_commit, runtime_manifest=dict(runtime_manifest), wheels=wheels)
+        file = base64.b64decode(got["file"], validate=True)
+        digest = bytes_digest(file)
+        if (digest, got["source_commit"], got["source_tree"]) != (got["digest"], composition.source_commit, composition.source_tree):
+            raise ValidationError("the build service answered with another commit, tree or file than it was asked for")
+        refs = {kind: self._kept(project, digest, kind, got["records"][kind]) for kind in RECORD_KINDS}
+        self.store.put(file, data_class="SOURCE_CODE")
+        # the artifact's signature is the build service's signature over the provenance statement, whose one subject is the file: the
+        # signer signs statements only (asmh.security.signer), and the trust policy names the same identity for both
+        return BuildResult(got["invocation_id"], got["source_commit"], got["source_tree"],
+                           (BuiltArtifact(got["name"], digest, refs["provenance"], refs["provenance"], refs["sbom"], refs["vulnerabilities"]),))
+
+    def rescan(self, project_id: str, digest: str) -> str:
+        """A new vulnerability report for exactly this file (trust policy v3: no older than 24 hours at each deploy); its reference."""
+        return self._kept(project_id, digest, "vulnerabilities", self._ask("rescan", project_id=project_id, digest=digest)["vulnerabilities"])
+
+    def file(self, digest: str) -> bytes:
+        return self.store.get(digest)
+
+    def _kept(self, project_id: str, digest: str, kind: str, envelope: Mapping[str, Any]) -> str:
+        st = self.records.statement(envelope, project_id)
+        if st["predicateType"] != RECORD_KINDS[kind] or subject_digests(st) != [digest]:
+            raise ValidationError(f"the {kind} record of the build service is not about {digest}")
+        return self.store.put(canonical_json(dict(envelope)), data_class=CLASS)
+
+    def _wheels(self, commit: str) -> tuple[dict[str, str], dict[str, str]]:
+        with workdirs.held("release-source") as work:
+            declared = declared_closures(freeze(self.repository, commit, Path(work) / "src").root)
+            if declared and self.install is None:
+                raise ValidationError(f"the commit lists the admissions {sorted(declared)} and no dependency controller is composed")
+            out = {}
+            for n, (admission, listed) in enumerate(declared.items()):
+                at = Path(work) / f"wheels-{n}"
+                self.install(admission, at, subject=dict(SUBJECT), purpose="product", declared=listed, wheels=True)
+                out[admission] = base64.b64encode(_tar(at)).decode()
+        return out, {n: v for listed in declared.values() for n, v, _h in listed}
+
+
+def _tar(folder: Path) -> bytes:
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w") as t:
+        for f in sorted(folder.iterdir()):
+            t.add(f, arcname=f.name)
+    return out.getvalue()
+
+
+def newest_report(view: Any, artifact: Mapping[str, Any]) -> str:
+    """The reference of the newest report the plane has for this release file: the last rescan, or the one of the build."""
+    p = view.projection(f"record:{REPORT}", artifact["digest"].replace(":", "-"))
+    if p is None:
+        return artifact["vuln_ref"]
+    ref = p.data.get("ref")
+    if not isinstance(ref, str):
+        raise NotFound("the newest vulnerability report has no reference")
+    return ref
+
+
+__all__ = ["BUILD_IDENTITY", "BuildService", "newest_report"]
