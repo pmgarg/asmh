@@ -501,3 +501,19 @@ def test_a_backup_elsewhere_that_may_hold_the_key_keeps_the_project_retiring(pla
     dp.kms.away_copies_gone(["backup-on-another-computer"], "the owner signed that it is destroyed")
     dp.store.complete_pending(signer=dp.lifecycle.signer)                           # the plane's daily job: the proofs of the ProtectedStore's own records
     assert w.round().complete
+
+
+# --------------------------------------------------------------------------------------------------- what the composed plane showed
+def test_a_step_of_the_retirement_is_worked_by_no_run():
+    """AT-FR-OP-05: a run would hold a token, and the retirement waits until none is left. The planner of a vulnerability keeps its run."""
+    from tests.dev.test_cp24_changed_test_audit import OPS_OK, _auth
+    item = {"kind": "MAINTENANCE", "maintenance_item": "mnt_1"}
+    assert _auth({**OPS_OK, "authorization_basis": item}) == (True, "")
+    ok, why = _auth({**OPS_OK, "authorization_basis": item, "maintenance_item": {"id": "mnt_1", "kind": "RETIREMENT_STEP"}})
+    assert ok is False and "by no run" in why
+
+
+def test_the_owners_statement_of_trust_has_a_data_class():
+    """AT-FR-OP-05: without one, a plane with data protection refuses the statement, and no release of the project is ever built."""
+    from asmh.security.data_protection import classify_write
+    assert classify_write("record:project_trust", {}) == "EVIDENCE_AUDIT"
