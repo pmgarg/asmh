@@ -23,7 +23,7 @@
   "reader": {
     "files": {
       "asmh/repo/cmacros.py": "sha256:61172cf47a8d9aa02a48a7a045010696b9e8ff2f2e3934a0166e13c69d70f4d8",
-      "asmh/repo/langs.py": "sha256:5b8c69d0b25641a00484e1af64c020a9bdf52c4c241efecbf220ff0d3a691bd6"
+      "asmh/repo/langs.py": "sha256:010e08fe1468ef6f420686091c2c25416aba4b6f8750a621684adf4c95515270"
     },
     "grammars": {
       "tree-sitter": "0.27.0",
