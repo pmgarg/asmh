@@ -423,4 +423,4 @@ def test_below_phase_6_no_operations_task_may_plan(phase6_data):
         assert "OPERATIONS" not in proposal_kinds(phase)["task_graph.update"]["task_kinds"]
     six = proposal_kinds(6)
     assert "OPERATIONS" in six["task_graph.update"]["task_kinds"]
-    assert {k: v for k, v in six.items() if k != "task_graph.update"} == {k: v for k, v in proposal_kinds(2).items() if k != "task_graph.update"}
+    assert {k: v for k, v in six.items() if k != "task_graph.update"} == {k: v for k, v in proposal_kinds(5).items() if k != "task_graph.update"}
