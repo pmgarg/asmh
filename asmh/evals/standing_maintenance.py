@@ -25,12 +25,12 @@ import os
 from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Iterable, Mapping
+from typing import Any, Callable, Mapping
 
 from asmh.core.api import AsmhError, PolicyDenied, SqliteStateStore, Unavailable, ValidationError, listing
 from asmh.evals import current_deletions
 from asmh.evals import trial_resume as TR
-from asmh.evals.deployment import DATA_PROTECTION_JOBS, PATH_KEYS, RETENTION, _retention, compose_data_protection, data_protection_config_problems, key_bytes
+from asmh.evals.deployment import DATA_PROTECTION_JOBS, OPERATIONS_PROJECT, PATH_KEYS, RETENTION, _retention, compose_data_protection, data_protection_config_problems, key_bytes
 from asmh.evals.requirement_review import register_owners
 from asmh.verify.api import drop_protected_copies
 
@@ -66,6 +66,7 @@ def maintain_store(state: Path, config: str | os.PathLike, *, signer: Any, owner
     `keys`: the port to the service that holds the wrapping keys (owner choice A); None: this user reads the key files.
     `controller`: (project) -> the verification controller's service of this computer, which keeps the protected tests of the trials that ran
     with it (owner decision I); None: there is none."""
+    from asmh.evals import key_recovery
     from asmh.security.api import clock_problem
     if now is None:
         now, clock_check = (lambda: datetime.now(timezone.utc)), clock_check or clock_problem
@@ -89,6 +90,8 @@ def maintain_store(state: Path, config: str | os.PathLike, *, signer: Any, owner
                 raise PolicyDenied("data protection is not composed: " + "; ".join(st.problems), issues=st.problems)
             if controller is not None and rec["project_id"]:
                 cp.data_protection.expiry.service = controller(rec["project_id"])
+                key_recovery.older_backups_destroyed(config, {OPERATIONS_PROJECT: cp.data_protection.project}, cp.data_protection.kms, trust_of=owner_trust_of,
+                                                     now=now(), service=cp.data_protection.expiry.service)
             inbox = state / "owner-operations"
             if rec["status"] != TR.FINISHED:
                 return {**_retention_of_waiting(cp, state, store, anchor, inbox, owner_trust_of), **_of_waiting(cp, inbox), **_ends_soon(cp), **_proofs_waiting(cp),
@@ -326,16 +329,26 @@ def backups_in(doc: Mapping[str, Any]) -> list[dict[str, Any]]:
     return sorted(out, key=lambda b: ("damaged" in b, str(b.get("log")), b.get("events", 0), b.get("taken_at", 0)))
 
 
-def restore(config: str | os.PathLike, backup: str, dest: str | os.PathLike, *, since: Iterable[str] = (), checkout: Path | str | None = None) -> dict[str, Any]:
+def restore(config: str | os.PathLike, backup: str, dest: str | os.PathLike, *, there: Mapping[str, Any] | None = None,
+            statement: Mapping[str, Any] | None = None, trust_of: Callable[[], Any] | None = None, checkout: Path | str | None = None) -> dict[str, Any]:
     """Restore `backup` (a name from `backups`) and everything shipped after it into the empty directory `dest`, laid out as the
     deployment's own directories. The keys come from the custodian copy that holds this log's projects. Nothing outside `dest` is written.
-    What was deleted or is past its period does not come back; `since`: the owner's words, for what no record here says (asmh.evals.current_deletions).
+    What was deleted or is past its period does not come back: `there` are the records of the verification controller's service, `statement` the owner's
+    signed reconciliation, and without one that covers this backup nothing is restored (asmh.evals.current_deletions.established).
     Started by the owner with sudo once the key files are another user's (deployment.leave_root)."""
     doc = _config(config, checkout, "held")
     keys = key_bytes(doc)
-    records, said = current_deletions.known(doc, keys) or current_deletions.Records(), current_deletions.stated(since) or current_deletions.Records()
-    return restore_in(doc, backup, dest, keys=keys, records=records._replace(
-        shredded=records.shredded | said.shredded, revoked=records.revoked | said.revoked, held=said.held))
+    manifest = _manifest(doc, backup)
+    of = current_deletions.Of(current_deletions.digest_of(manifest), float(json.loads(manifest.read_text())["taken_at"]))
+    records = current_deletions.established(doc, current_deletions.known(doc, keys), of, there=there, statement=statement, trust_of=trust_of)
+    return {**restore_in(doc, backup, dest, keys=keys, records=records), "deleted_since_by": records.source}
+
+
+def _manifest(doc: Mapping[str, Any], backup: str) -> Path:
+    path = Path(doc["backups_root"]) / backup / "manifest.json"
+    if "/" in backup or not path.is_file():
+        raise ValidationError(f"{backup!r} is no backup of this deployment")
+    return path
 
 
 def restore_in(doc: Mapping[str, Any], backup: str, dest: str | os.PathLike, *, keys: tuple[bytes, bytes],
@@ -344,9 +357,7 @@ def restore_in(doc: Mapping[str, Any], backup: str, dest: str | os.PathLike, *, 
     custodian's copies there still know it."""
     from asmh.sched.api import restored_tree_problems
     from asmh.security.api import Kms, KmsCustody, ProjectCipher, logged_projects, make_private, restore_backup, shipped_path
-    b = Path(doc["backups_root"]) / backup
-    if "/" in backup or not (b / "manifest.json").is_file():
-        raise ValidationError(f"{backup!r} is no backup of this deployment")
+    b = _manifest(doc, backup).parent
     custodian, master = keys
     custody = KmsCustody(doc["kms_custody_root"], custodian, master=master)
     bad = custody.unreadable()
@@ -370,7 +381,7 @@ def restore_in(doc: Mapping[str, Any], backup: str, dest: str | os.PathLike, *, 
         f.rename(dest / "data" / f.name)
     # V-UB-06: the evidence and the artifacts, which lie under other keys than the state, open too; what does not is said
     opened = ProjectCipher(Kms(dest / "data" / "kms.sqlite", master=master, clock=lambda: now), trust_destroyed=True)
-    out.update(left_out=left_out, **current_deletions.end_periods(dest, opened, days=_retention(doc.get(RETENTION))[0], now=now, held=records.held))
+    out.update(left_out=left_out, **current_deletions.end_periods(dest, opened, days=_retention(doc.get(RETENTION))[0], now=now, records=records))
     out["content_problems"] = restored_tree_problems(dest, opened)
     (dest / "restore.json").write_text(json.dumps(out, indent=1, sort_keys=True))
     make_private(dest)

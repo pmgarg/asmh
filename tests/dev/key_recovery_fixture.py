@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import os
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from asmh.evals import deployment as D
@@ -42,23 +42,48 @@ def new_key(path: Path) -> Path:
 
 def sign(config: Path, ops: str, target: dict, *, at: datetime = EARLIER, key=None, decided_by="olivia-owner", **override) -> dict:
     """The owner's attestation with the test owner key, beside `config`."""
+    env = signed(ops, target, at=at, key=key, decided_by=decided_by, **override)
+    (config.parent / KR.ATTESTATION_FILE).write_text(json.dumps(env))
+    return env
+
+
+def nothing_since(config: Path, backup: Path | str, at: datetime | None = None, *, key=None, **said: str) -> dict:
+    """What `restore`, `unpack_away` and their like take where no independent record covers the backup: the owner's signed reconciliation for the backup
+    `backup` (a file away from the computer, or the name of one on the volume); `said`: other than none."""
+    from asmh.evals import away_backup, current_deletions, service_backup
+    from tests.dev.test_approvals import owner_trust
+    doc = json.loads(Path(config).read_text())
+    digest = away_backup.digest(backup) if isinstance(backup, Path) else current_deletions.digest_of(Path(doc["backups_root"]) / backup / "manifest.json")
+    at = at or datetime.fromtimestamp(current_deletions.now(), timezone.utc)
+    target = current_deletions.statement_target({"backup": digest, "deleted": "none", "revoked": "none", "held": "none", **said})
+    if service_backup.zones() is None:
+        return {"statement": signed(doc[D.OPERATIONS_PROJECT], target, at=at, key=key, operation="reconcile"), "trust_of": owner_trust}
+    return {"statement": reconciliation(doc[D.OPERATIONS_PROJECT], target, at=at, key=key)}
+
+
+def reconciliation(ops: str, target: dict, *, at: datetime, key=None, **override) -> dict:
+    """Signed by the owner whom the deployment file of the services names (tests/dev/zone_services.py)."""
+    from tests.dev.owner_signing import signed_operation
+    return signed_operation({"capability": "KEY_RECOVERY", "operation": "reconcile", "projects": [ops], "decision_ref": "test", "nonce": "n", "target": target,
+                             "granted_at": at.strftime("%Y-%m-%dT%H:%M:%SZ"), "expires_at": (at + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ"), **override}, key=key)
+
+
+def signed(ops: str, target: dict, *, at: datetime = EARLIER, key=None, decided_by="olivia-owner", **override) -> dict:
     from asmh.core.api import canonical_json
     from asmh.security.api import IN_TOTO_PAYLOAD_TYPE, sign_envelope
     from tests.dev.test_approvals import owner_key
     pred = {"capability": "KEY_RECOVERY", "operation": "attest", "projects": [ops], "decided_by": decided_by, "decision_ref": "test",
             "nonce": "n", "granted_at": at.strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "expires_at": at.replace(hour=23).strftime("%Y-%m-%dT%H:%M:%SZ"), "target": target, **override}
-    env = sign_envelope(canonical_json({"_type": "https://in-toto.io/Statement/v1", "subject": [], "predicate": pred,
+            "expires_at": (at + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ"), "target": target, **override}
+    return sign_envelope(canonical_json({"_type": "https://in-toto.io/Statement/v1", "subject": [], "predicate": pred,
                                         "predicateType": "urn:asmh:predicate:owner-authorization:v1"}),
                         IN_TOTO_PAYLOAD_TYPE, [key or owner_key()])
-    (config.parent / KR.ATTESTATION_FILE).write_text(json.dumps(env))
-    return env
 
 
 def attest(config: Path, doc: dict) -> None:
     demo = {"format": KR.DEMONSTRATION_FORMAT, "operations_project": doc[D.OPERATIONS_PROJECT], "keys": KR._fingerprints(doc),
             "copy": "sha256:synthetic", "at": EARLIER.timestamp(), "events": 1, "evidence": 1,
-            "deletions_applied": {}, "away": {"sha256": "sha256:synthetic", "made_at": EARLIER.timestamp()}}
+            "deletions_applied": {"established_by": "independent records"}, "away": {"sha256": "sha256:synthetic", "made_at": EARLIER.timestamp()}}
     (config.parent / KR.DEMONSTRATION_FILE).write_text(json.dumps(demo))
     ops, target = KR.attestation_target(config.parent / KR.DEMONSTRATION_FILE, SAID)
     sign(config, ops, target)

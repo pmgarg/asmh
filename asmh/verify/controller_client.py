@@ -61,6 +61,20 @@ class VerificationService:
         """The service's receipt for the end of a retention scope whose period, by its own clock too, is over."""
         return self.ask("end_scope", project=self.project, scope=scope, days=days, ask=ask)
 
+    def deletion_records(self) -> dict[str, Any]:
+        """What the service knows of deletions, orders, legal holds and backups away (controller_records.fold)."""
+        return self.ask("deletion_records")
+
+    def record_end(self, record: str) -> None:
+        """The key `record` is destroyed next; returns when the service has that on its disk."""
+        self.ask("record_end", record=record)
+
+    def legal_hold(self, operation: str, envelope: Mapping[str, Any], *, project: str, **order: Any) -> None:
+        self.ask("legal_hold", operation=operation, envelope=dict(envelope), project=project, **order)
+
+    def backups_gone(self, project: str, envelope: Mapping[str, Any], demonstration: Mapping[str, Any]) -> list[str]:
+        return self.ask("backups_gone", project=project, envelope=dict(envelope), demonstration=dict(demonstration))
+
     def project_key(self, operation: str, envelope: Mapping[str, Any], *, project: str, **order: Any) -> dict[str, Any]:
         """The service's receipt for the owner's signed order to revoke, reinstate or shred the project's keys there (controller_orders)."""
         return self.ask("project_key", project=project, operation=operation, envelope=dict(envelope), **order)

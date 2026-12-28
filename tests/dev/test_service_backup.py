@@ -22,6 +22,7 @@ import pytest
 
 from asmh.core.api import PolicyDenied, Unavailable, ValidationError, new_id
 from asmh.evals import away_backup as AB
+from asmh.evals import current_deletions as CD
 from asmh.evals import key_recovery as KR
 from asmh.evals import service_backup as SB
 from asmh.security import api as S
@@ -31,6 +32,7 @@ from asmh.security.signer_deploy import keyring
 from asmh.security.toolchain import cache_dir
 from tests.dev import zone_services as Z
 from tests.dev.as_root import needs_root
+from tests.dev.key_recovery_fixture import nothing_since
 from tests.dev.test_at_production_root import lifecycle_signer  # noqa: F401
 from tests.dev.test_controller_retention import Session, _fill
 from tests.dev.test_cp20_trial_identity import runner_key_file  # noqa: F401
@@ -471,7 +473,8 @@ def test_the_owners_steps_with_the_three_services(host, dep, monkeypatch):  # no
     with pytest.raises(PolicyDenied, match="were not tried"):
         _demo(dep, old)
     with pytest.raises(PolicyDenied, match="made before they were set up"):
-        KR.try_services(dep.config, dep.copy, PASS, old, **{**kw, "encryption_status": OPEN})
+        KR.try_services(dep.config, dep.copy, PASS, old, statement=nothing_since(dep.config, old, datetime.now(timezone.utc))["statement"],
+                        **{**kw, "encryption_status": OPEN})
     at = datetime.fromtimestamp(AB.header(open(old, "rb"))["made_at"] + 60, timezone.utc)
     with pytest.raises(PolicyDenied, match="section 4, then this command again"):
         KR.services_part(dep.config, checkout=ROOT, now=lambda: at)
@@ -480,18 +483,25 @@ def test_the_owners_steps_with_the_three_services(host, dep, monkeypatch):  # no
         os.chown(dep.doc[name], pwd.getpwnam(host.doc["signer"]["user"]).pw_uid, -1)
     part = KR.services_part(dep.config, checkout=ROOT, now=lambda: at)
     made = KR.make_away_backup(dep.config, dep.drive, now=lambda: at, services=part, **kw)
-    assert made["services"]["files"]["controller"] == 6
-    tried = KR.try_services(dep.config, dep.copy, PASS, made["written"], checkout=ROOT, encryption_status=OPEN)
-    demo = KR.demonstrate(dep.config, dep.copy, PASS, made["written"], now=lambda: at, services=tried, **kw)
+    assert made["services"]["files"]["controller"] == 8
+    there = CD.independent()
+    assert there["current"] == "" and Path(made["written"]).name in there["away"]
+    tried = KR.try_services(dep.config, dep.copy, PASS, made["written"], there=there, checkout=ROOT, encryption_status=OPEN)
+    demo = KR.demonstrate(dep.config, dep.copy, PASS, made["written"], now=lambda: at, services=tried, there=there, **kw)
+    assert demo["deletions_applied"]["established_by"] == CD.CHECKPOINT
     assert demo["services"]["controller"]["protected_tests"] == 2
     assert _problems(dep) != []                                                      # the old signature is of the old demonstration
     _attest(dep)
     assert _problems(dep) == []
-    assert not (Path(KR.unpack_away(dep.config, dep.copy, PASS, made["written"], dep.enc / "back", **kw)["written"]) / AB.SERVICES).exists()
+    assert not (Path(KR.unpack_away(dep.config, dep.copy, PASS, made["written"], dep.enc / "back", there=there, **kw)["written"]) / AB.SERVICES).exists()
     _lose(host, "s", "b", "c", "k")
     monkeypatch.setattr(S, "refuse_foreign_code_as_root", lambda: None)              # this test's checkout is not the matter
-    out = KR.restore_services(dep.config, dep.copy, PASS, made["written"], spent_since=0.0, checkout=ROOT, encryption_status=OPEN)
-    assert out["controller"]["files"] == 6 and out["there and not touched"] == []
+    again = {"spent_since": 0.0, "checkout": ROOT, "encryption_status": OPEN}
+    with pytest.raises(PolicyDenied, match="nothing was restored"):                   # the records went with the volume
+        KR.restore_services(dep.config, dep.copy, PASS, made["written"], **again)
+    signed = nothing_since(dep.config, Path(made["written"]), datetime.now(timezone.utc))["statement"]
+    out = KR.restore_services(dep.config, dep.copy, PASS, made["written"], statement=signed, **again)
+    assert out["controller"]["files"] == 8 and out["there and not touched"] == []
 
 
 def test_restore_services_refuses_a_foreign_tree_before_it_asks_for_the_passphrase(monkeypatch, tmp_path, capsys):

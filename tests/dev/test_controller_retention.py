@@ -337,8 +337,9 @@ def test_the_daily_job_ends_it_there_too_and_keeps_the_receipt(trial, svc, opene
     assert t.on(3700)["data_lifecycle"].startswith("RAN") and t.there() == set()
 
 
-def test_what_cannot_lie_there_ends_while_the_service_is_silent(trial, svc, opened):  # noqa: F811
-    """V-YBB-06: prompt traces due on day 90 were still there on day 121. What the service may keep a part of waits, and is said."""
+def test_nothing_is_destroyed_that_the_service_could_not_write_down(trial, svc, opened):  # noqa: F811
+    """DEC28-05: a key goes only after the service has it in its records, or an older backup would bring it back. Until then the job fails, by name,
+    every day, and nobody opens the content; then all of it ends."""
     t = trial
 
     def silent(project):
@@ -347,17 +348,13 @@ def test_what_cannot_lie_there_ends_while_the_service_is_silent(trial, svc, open
     def ended():
         return {s.split("/d")[0] for (p, s), r in opened(t).data_protection.expiry.records().items() if r["status"] == "DONE" and p == t.trial}
     said = t.on(121, silent)
-    assert said["data_lifecycle"].startswith("FAILED") and "no connection" in said["data_lifecycle"] and "PROMPT_TRACE" not in said["data_lifecycle"], said
-    assert ended() == {"PROMPT_TRACE"} and SM.problems({"t": said})
-    n = _events(t)
-    assert t.on(122, silent)["data_lifecycle"].startswith("FAILED") and _events(t) == n                       # nothing due: said, not written
+    assert said["data_lifecycle"].startswith("FAILED") and "no connection" in said["data_lifecycle"] and "PROMPT_TRACE" in said["data_lifecycle"], said
+    assert ended() == set() and SM.problems({"t": said}) and any(s.startswith("PROMPT_TRACE") for s in opened(t).data_protection.kms.scopes(t.trial))
     said = t.on(3700, silent)                                                       # every period is over
-    assert said["data_lifecycle"].startswith("FAILED") and ended() == {"PROMPT_TRACE", "SPEC"}, ended()
+    assert said["data_lifecycle"].startswith("FAILED") and ended() == set(), ended()
     assert t.there() == {"TEST_DATA", "EVIDENCE_AUDIT"}
-    n = _events(t)
-    said = t.on(3701, silent)                                                       # only what waits is left: no write
-    assert said["data_lifecycle"].startswith("FAILED: nobody can say what else") and _events(t) == n, said
     said = t.on(3701)
+    assert set(svc.look(t.trial).deletion_records()["ended"].values()) == {"plane", "service"}
     assert said["data_lifecycle"].startswith("RAN") and SM.problems({"t": said}) == [] and t.there() == set(), said
     assert ended() >= {"PROMPT_TRACE", "SPEC", "EVIDENCE_AUDIT", "TEST_DATA"}, ended()
 
