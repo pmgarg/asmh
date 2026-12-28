@@ -15,8 +15,9 @@ from asmh.core.api import PolicyDenied, ReadView, Unavailable, ValidationError, 
 from asmh.research.api import PaperStage
 from asmh.research.paper.contract import PaperContracts
 from asmh.verify.api import ExecutorUnavailable, scientific
-from asmh.verify.service import ExecResult
+from asmh.verify.service import DockerExecutor, ExecResult
 from tests.dev.paper_world import EXPERT, FILES, NOW, OWNER, ROLES, ChildProcess, World, changed
+from tests.dev.test_scientific_replay import _image
 
 OF = {"src/newton.py": ["unit_001", "unit_002"], "src/noise.py": ["unit_003"]}
 NAMES = {**ROLES, "quinn": ("qa",)}
@@ -126,6 +127,16 @@ def test_what_the_plane_forgot_is_not_composed():
     with pytest.raises(TypeError, match="repair_allowed"):
         PaperStage(World().engine, approvals=None, clock=None, human_roles=None, research=None, executor=None, repo_of=None, judges=None, licence_of=None,
                    datasets_of=None, generate=None, review=None, ask=None)
+
+
+@pytest.mark.skipif(not _image(), reason="the runner image is not in this machine's Docker")
+def test_a_round_in_the_isolated_executor(tmp_path):
+    """AT-FR-VR-20, AT-FR-RS-07: the same way with the real executor: no network, a container for each check and each seed."""
+    p = ready(tmp_path, executor=DockerExecutor())
+    row = p.one()
+    assert row["state"] == "AWAITING_EXPERT", row
+    d, = p.stage.open_decisions(p.w.prj)
+    assert d["record"]["replay"]["exit_status"] == 0 and all(c["pass"] for c in d["record"]["numeric_comparisons"])
 
 
 # ------------------------------------------------------------------ repair
