@@ -53,15 +53,14 @@ def declared_closures(root: Path) -> dict[str, tuple[tuple[str, str, str], ...]]
     if not f.exists():
         return {}
     try:
-        text = f.read_text(encoding="utf-8")
-    except (OSError, ValueError) as e:
+        doc = json.loads(f.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError) as e:
         raise ValidationError(f"{DEPS_FILE} is not a {DEPS_FORMAT} document ({e!r})") from None
-    return _closures(text)
+    return _closures(doc)
 
 
-def _closures(text: str) -> dict[str, tuple[tuple[str, str, str], ...]]:
+def _closures(doc: Any) -> dict[str, tuple[tuple[str, str, str], ...]]:
     try:
-        doc = json.loads(text)
         entries = doc["dependencies"]
         if doc.get("format") != DEPS_FORMAT or not isinstance(entries, list):
             raise ValueError("format")
@@ -80,7 +79,11 @@ def declared_versions(content: bytes | None) -> dict[str, str]:
     if content is None:
         return {}
     out: dict[str, set[str]] = {}
-    for closure in _closures(content.decode("utf-8", "replace")).values():
+    try:
+        doc = json.loads(content.decode("utf-8", "replace"))
+    except (ValueError, RecursionError) as e:
+        raise ValidationError(f"{DEPS_FILE} is not a {DEPS_FORMAT} document ({e!r})") from None
+    for closure in _closures(doc).values():
         for name, version, _sha in closure:
             out.setdefault(name, set()).add(version)
     return {name: next(iter(v)) for name, v in out.items() if len(v) == 1}

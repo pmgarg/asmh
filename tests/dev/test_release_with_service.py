@@ -142,6 +142,15 @@ def test_the_service_takes_the_data_statement_of_the_planes_owner(services, monk
     assert "SYNTHETIC_FIXTURE" in _knows_who_admitted_the_data(services, signed, [other, entry])
 
 
+@needs_grader
+def test_the_owner_of_the_long_test_signs_everything_with_one_key(world, services):  # noqa: F811
+    """Root's file already names the key that signs the owner's trust record. The data statement of the same person has to come from that key."""
+    entry, credential = synthetic_owner_key(IF.OWNER["id"])
+    before = services.path.read_text()
+    assert "SYNTHETIC_FIXTURE" in _knows_who_admitted_the_data(services, data_statement(PRJ, key=(entry, credential, None)), [entry])
+    assert json.loads(services.path.read_text()) == json.loads(before)
+
+
 def _every_merge_is_signed(w, services, commit):  # noqa: F811
     """CR-0131: the chain that the release went out on is this service's own, from the owner's baseline to the released commit, one for each merge of the log."""
     with w.p.store.read() as u:

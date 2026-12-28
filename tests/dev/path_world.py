@@ -25,7 +25,7 @@ from typing import Any, Callable, Mapping
 
 from asmh.adapters.scripted_agent import TASK_RE, TRANSIENT_RE, _system, _tool_results
 from asmh.core.api import AsmhError, InMemoryStateStore, new_id, record_digest, thaw
-from asmh.evals.reviewers import ReviewerRegister, ReviewerTrust, ssh_register_entry, ssh_sign
+from asmh.evals.reviewers import ReviewerRegister, ReviewerTrust, ssh_sign
 from asmh.release import scanners
 from asmh.release.build import BuildService
 from asmh.release.build_service import BuildZone, workflow
@@ -39,6 +39,7 @@ from asmh.sched.release_path import compose
 from asmh.security.api import CallClient, LiveKeyRegister
 from asmh.security.signer_deploy import LocalZone
 from asmh.thread.api import ArtifactStore, EvidenceProducer, EvidenceStore
+from tests.dev.k5_fixtures import synthetic_owner_credential_file, synthetic_owner_key
 from tests.dev import release_world as W
 from tests.dev.path_host import ISSUE_TEXT, CodeHost
 from tests.dev import test_integration_flow as IF
@@ -359,9 +360,9 @@ class PathWorld:
         self.records = BuildRecords(W.TRUST, LiveKeyRegister(self.keys), require_project_keys=True)
         self.producer = EvidenceProducer(self.signer.client(VERIFIER))
         self.evidence = IF.ProjectEvidencePath(lambda pid: (self.producer, EvidenceStore(at / f"{pid}.sqlite", self.records, project_id=pid)))
-        self.owner_key = at / "owner"
-        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "", "-f", str(self.owner_key)], check=True)
-        self.owner = ssh_register_entry(self.owner_key.with_suffix(".pub").read_text().strip(), OWNER["id"], "OWNER_APPROVER", now="2026-12-01T00:00:00Z")
+        file = synthetic_owner_credential_file(OWNER["id"])                      # the owner has one key, also for the data statement: a register refuses a second one
+        self.owner_key = file.with_name(file.name + ".key")
+        self.owner = {**synthetic_owner_key(OWNER["id"])[0], "provisioned_at": "2026-12-01T00:00:00Z"}
         self.p: Any = None
         self.record: Any = None
         self.path: Any = None
