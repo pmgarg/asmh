@@ -915,10 +915,10 @@ ELSEWHERE = {
                                    "test_what_was_spent_since_the_backup_counts_for_the_trial_that_was_working (test_service_backup.py)",
     "security/broker_zone:SpendBook._names_all": "test_the_books_name_every_reservation_that_had_a_session (test_zones.py): the log can only "
                                                  "add a refusal, and an unreadable line of it is for people",
-    **dict.fromkeys(("adapters/middleware:baseline", "adapters/proposal_tool:_contract", "core/intents:operations", "core/statemachines:guard_predicates",
+    **dict.fromkeys(("adapters/middleware:baseline", "core/proposal_kinds:proposal_kinds", "core/intents:operations", "core/statemachines:guard_predicates",
                      "core/statemachines:k2", "evals/operator:load_rule", "evals/protocol:load_protocol", "gates/catalogue:_overlay_items",
-                     "gates/catalogue:core_catalogue", "policy/approvals:gate_items", "policy/authz:openapi", "req/records:proposal_kinds",
-                     "sched/admission:proposal_kinds", "sched/scheduler:_k2_doc", "security/sandbox:trust_zones", "thread/trace:edge_rules",
+                     "gates/catalogue:core_catalogue", "policy/approvals:gate_items", "policy/authz:openapi",
+                     "sched/scheduler:_k2_doc", "security/sandbox:trust_zones", "thread/trace:edge_rules",
                      "verify/jobs:trust_zones", "research/experiment:trust_zones"), PACKAGED),
     "policy/autonomy:load_matrix": "the author's own unsigned source; the signed bundle holds what it compiles to",
     "evals/decision_acks:_read_doc": "names the file in every refusal: tests/dev/test_cp25_offline_import_durable.py",

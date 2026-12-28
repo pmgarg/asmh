@@ -117,12 +117,15 @@ def language(path: str, text: str) -> str | None:
     name = path.rsplit("/", 1)[-1].lower()
     ext = os.path.splitext(name)[1]
     known = EXTENSIONS.get(ext) or OTHER_SOURCE.get(ext)
-    if known:
-        return known
+    prog = None
     if m := _SHEBANG.match(text):
         prog = m[1].rsplit("/", 1)[-1]
         prog = (m[2] or "").rsplit("/", 1)[-1] if prog == "env" else prog
-        return "python" if re.fullmatch(r"python[\d.]*|pypy[\d.]*", prog) else prog or UNKNOWN
+        prog = "python" if re.fullmatch(r"python[\d.]*|pypy[\d.]*", prog) else prog or UNKNOWN
+    if known and not (known == "shell" and prog == "python"):         # R31 P17-c: a script's first line names what runs it, not its extension
+        return known
+    if prog:
+        return prog
     if name in SOURCE_NAMES:
         return SOURCE_NAMES[name]
     if "\0" in text or not text.strip():
@@ -138,4 +141,18 @@ def language(path: str, text: str) -> str | None:
     return None if not ext and (_prose(text) or _word_list(text)) else UNKNOWN
 
 
-__all__ = ["UNKNOWN", "git_text", "language", "tree_file"]
+def python_code(path: str, text: str) -> str | None:
+    """The Python of a file, for every check that reads imports; None: the file is no Python. R31 P17-c: what the edit guard judges as
+    Python (by name, first line or content) is Python here too, and Cython, which imports as Python does, so no file is guarded as Python and then left out by a resolver. A notebook
+    gives the code of its cells. Raises ValueError for a notebook that does not read."""
+    from asmh.adapters.api import edit_language, notebook_code            # the guard's file runs inside the sandbox and can import nothing of asmh
+    kind = edit_language(path, text)
+    if kind == ".ipynb":
+        try:
+            return notebook_code(text)
+        except (ValueError, AttributeError, TypeError) as e:
+            raise ValueError(f"{path}: not a notebook ({type(e).__name__})") from None
+    return text.lstrip("\ufeff") if kind in (".py", ".pyi", ".pyw") or language(path, text) in ("python", "cython") else None
+
+
+__all__ = ["UNKNOWN", "python_code", "git_text", "language", "tree_file"]

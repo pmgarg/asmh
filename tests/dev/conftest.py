@@ -193,3 +193,13 @@ def _k4_answers_conform():
     """Decision 11 (SEC-08): every successful K4 answer of a test is one the approved contract names (k4_conformance.py)."""
     from tests.dev.k4_conformance import watch
     watch()
+
+
+@pytest.fixture
+def phase6_data(monkeypatch):
+    """STAND-IN, named as one: `governance/phase-profile.json` admits data only for phases 1 and 2, so every later phase refuses every
+    data class until the owner approves its entry (fail closed, unchanged in asmh). Tests of the machines of phases 3 to 6 read
+    phase 2's entry instead. Nothing that rests on it counts for an acceptance."""
+    from asmh.core import data_admission
+    real = data_admission.data_profile
+    monkeypatch.setattr(data_admission, "data_profile", lambda phase: real(2 if phase in (3, 4, 5, 6) else phase))

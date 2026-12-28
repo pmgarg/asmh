@@ -16,13 +16,9 @@ guards read (shared with the reference kernel):
 """
 from __future__ import annotations
 
-from functools import lru_cache
-from importlib import resources
 from typing import Any, Callable, Iterable, Mapping
 
-import yaml
-
-from asmh.core.api import GuardContext, PolicyDenied, RUNTIME_PHASE, ValidationError, named_in, record_digest, thaw
+from asmh.core.api import GuardContext, PolicyDenied, RUNTIME_PHASE, ValidationError, named_in, proposal_kinds, record_digest, thaw
 from asmh.req.linter import criterion_ids, lint_criteria
 from asmh.schemas import k5
 
@@ -31,12 +27,6 @@ K5_FIELDS = ("id", "version", "project_id", "data_class", "created_at", "created
              "kind", "priority", "critical", "state", "acceptance_criteria", "prohibitions", "quality_characteristic",
              "target", "parent", "depends_on", "source_refs", "assumption_ids", "elicitation_report", "approver",
              "derived_from")
-
-
-@lru_cache(maxsize=1)
-def proposal_kinds() -> dict[str, Any]:
-    text = resources.files("asmh.core").joinpath("contracts/proposal-kinds.yaml").read_text(encoding="utf-8")
-    return yaml.safe_load(text)["kinds"]
 
 
 def check_proposer(kind: str, role: str, task_kind: str) -> None:
