@@ -146,7 +146,7 @@ class Builder:
                 "buildType": self.workflow["build_type"],
                 "externalParameters": {"workflow": {"repository": entry["source"], "path": WORKFLOW, "digest": self.workflow_digest}},
                 "resolvedDependencies": [
-                    {"uri": f"git+{entry['source']}@refs/heads/{entry['branch']}", "digest": {"gitCommit": commit, "gitTree": source.tree}},
+                    {"uri": f"git+{entry['source']}@refs/heads/{entry['branch']}", "digest": {"gitCommit": commit, "gitTree": source.tree, "asmhCandidate": source.digest}},
                     {"uri": "urn:asmh:runtime-manifest", "digest": {"sha256": record_digest(runtime).removeprefix("sha256:")}},
                     {"uri": "urn:asmh:build-image", "digest": {"sha256": image.removeprefix("sha256:")}},
                     *({"uri": f"pkg:pypi/{n}@{v}", "digest": {"sha256": h.removeprefix("sha256:")}} for n, v, h in packages)]},
@@ -155,7 +155,7 @@ class Builder:
         records = {"provenance": self._signed(project_id, name, digest, PROVENANCE, provenance),
                    "sbom": self._signed(project_id, name, digest, SBOM, sbom),
                    "vulnerabilities": self._report(project_id, name, digest, sbom)}
-        return {"invocation_id": invocation, "source_commit": commit, "source_tree": source.tree, "name": name, "digest": digest,
+        return {"invocation_id": invocation, "source_commit": commit, "source_tree": source.tree, "source_digest": source.digest, "name": name, "digest": digest,
                 "file": base64.b64encode(file.read_bytes()).decode(), "records": records, "dependencies": {n: v for n, v, _h in packages}}
 
     @staticmethod

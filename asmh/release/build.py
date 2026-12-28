@@ -19,7 +19,7 @@ from asmh.verify.api import declared_closures, freeze
 
 SUBJECT = {"principal": BUILD_IDENTITY, "kind": "service", "role": "build_service"}
 RECORD_KINDS = {"provenance": PROVENANCE, "sbom": SBOM, "vulnerabilities": VULNERABILITIES}
-REPORT = "release_vulnerability_report"        # record:release_vulnerability_report, id = digest of the release file: its newest report
+REPORT = "release_vulnerability_report"        # record:..., id = release id: {"reports": {digest of a release file: reference of its newest report}}
 CLASS = "EVIDENCE_AUDIT"
 
 
@@ -48,7 +48,7 @@ class BuildService:
         self.store.put(file, data_class="SOURCE_CODE")
         # the artifact's signature is the build service's signature over the provenance statement, whose one subject is the file: the
         # signer signs statements only (asmh.security.signer), and the trust policy names the same identity for both
-        return BuildResult(got["invocation_id"], got["source_commit"], got["source_tree"],
+        return BuildResult(got["invocation_id"], got["source_commit"], got["source_tree"], got["source_digest"],
                            (BuiltArtifact(got["name"], digest, refs["provenance"], refs["provenance"], refs["sbom"], refs["vulnerabilities"]),))
 
     def rescan(self, project_id: str, digest: str) -> str:
@@ -85,12 +85,10 @@ def _tar(folder: Path) -> bytes:
     return out.getvalue()
 
 
-def newest_report(view: Any, artifact: Mapping[str, Any]) -> str:
+def newest_report(view: Any, release_id: str, artifact: Mapping[str, Any]) -> str:
     """The reference of the newest report the plane has for this release file: the last rescan, or the one of the build."""
-    p = view.projection(f"record:{REPORT}", artifact["digest"].replace(":", "-"))
-    if p is None:
-        return artifact["vuln_ref"]
-    ref = p.data.get("ref")
+    p = view.projection(f"record:{REPORT}", release_id)
+    ref = artifact["vuln_ref"] if p is None else (p.data.get("reports") or {}).get(artifact["digest"], artifact["vuln_ref"])
     if not isinstance(ref, str):
         raise NotFound("the newest vulnerability report has no reference")
     return ref

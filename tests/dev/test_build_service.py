@@ -5,12 +5,15 @@ import dataclasses
 import io
 import json
 import tarfile
+from datetime import datetime, timezone
 
 import pytest
 
 from asmh.core.api import Conflict, PolicyDenied, ValidationError, bytes_digest, record_digest
 from asmh.release import bundle, scanners
 from asmh.release.build_service import WORKFLOW, workflow
+from asmh.release.deploy_verifier import CHECKS, signed_checks
+from asmh.release.model import manifest_of
 from asmh.release.statements import PROVENANCE, SBOM, VULNERABILITIES, sbom_invocation, subject_digests
 from asmh.thread.api import EvidenceRejected
 from tests.dev import release_world as W
@@ -49,6 +52,25 @@ def test_every_released_file_has_provenance_sbom_and_report_of_its_exact_bytes(w
     # what runs is what was built from the commit: the file holds the commit's files, the build result and the admitted package
     names = tarfile.open(fileobj=io.BytesIO(data)).getnames()
     assert {"src/install.sh", "artifact/shop.tar.gz", "deps/0/greeting.py", "release.json", "runtime-manifest.json"} <= set(names)
+
+
+@W.needs_build
+def test_what_the_build_service_signs_is_what_the_deployment_verifier_asks_for(world, built):
+    """The two sides of FR-RL-02 and FR-RL-03 meet: a real build passes every check that rests on its statements."""
+    commit, got = built
+    m = manifest_of("rel_1", "shop 1", world.product.composition(commit), got, {"version": 1, "digest": record_digest(W.MANIFEST)})
+    trust = {"source_repository": W.SOURCE_URI, "release_branch": "main", "workflow": {"path": WORKFLOW, "digest": workflow()[1]},
+             "builders": [{"builder_id": W.BUILDER_ID, "signing_identity": "asmh-build-service", "build_type": workflow()[0]["build_type"], "level": 2}]}
+    held = {}
+
+    def step(name, holds):
+        held[name] = holds()
+    signed_checks(m, trust, W.TRUST, world.records, lambda ref: json.loads(world.store.get(ref)), lambda a: a["vuln_ref"], datetime.now(timezone.utc),
+                  "PRODUCTION", step)
+    fresh = held.pop("vulnerabilities.fresh")                      # says how old this machine's database is, not whether the build is right
+    assert fresh is None or "the database is of" in fresh
+    assert set(held.values()) == {None}, held
+    assert {*held, "vulnerabilities.fresh"} == {c for c in CHECKS if c.startswith(("signature.", "provenance.", "sbom.", "vulnerabilities."))}
 
 
 @W.needs_build
