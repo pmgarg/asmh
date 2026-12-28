@@ -253,6 +253,20 @@ def test_silence_is_not_health(w):
     assert any("is not known" in x for x in _why(w, w.rid))
 
 
+def test_a_replaced_release_is_not_asked_for_its_budget_but_the_failures_it_had_count(w):
+    """Nobody can look at a release without traffic. What it had used of the project's budget stays used."""
+    w.serve()
+    w.tick()
+    w.clock.advance(hours=1)
+    assert any("is not known" in x for x in _why(w, w.rid))                          # it still serves: its silence counts
+    w.facts.replaced = True
+    assert _why(w, w.rid) == []
+    w.facts.replaced = False
+    _outage(w, BUDGET_S * 1.2)
+    w.facts.replaced = True
+    assert any("error budget is used" in x for x in _why(w, w.rid))
+
+
 # ------------------------------------------------------------------------------------------------ gate item OPS-3
 def _built(w, version=1, **made):
     """The release manifest of `w.rid`, built with this registered runtime manifest."""

@@ -17,7 +17,7 @@ from types import SimpleNamespace
 import pytest
 
 from asmh.core.api import PreconditionFailed, Unavailable, new_id, thaw
-from asmh.ops.disposal import PlaneDisposal
+from asmh.ops.disposal import PlaneDisposal, RetirementRound
 from asmh.ops.retirement import DELETED_CLASSES, RETIREMENT
 from asmh.sched.composition import project_binds
 from asmh.sched.predicates import ControlPredicates
@@ -259,6 +259,38 @@ def test_a_no_ends_nothing_and_the_question_lists_the_holds():
     assert w.state() == "OPERATIONS"
 
 
+def _plane_round(w):
+    r = RetirementRound(w.ops, lambda pid: None, None, None, None, None)
+    r.target = lambda pid: w.t                                                      # the target of these tests in place of the plane's stores
+    return r
+
+
+def test_the_planes_round_does_what_the_owner_decided_and_nothing_before():
+    w = Retiring(by="P16", start=False)
+    plane = _plane_round(w)
+    assert plane.turn(w.prj) is None and w.state() == "OPERATIONS"
+    apr = plane.ask(w.prj, "no users", w.read(lambda v: project_binds(v, w.prj)))
+    assert plane.turn(w.prj) is None and w.state() == "OPERATIONS" and w.t.did == []  # AT-FR-OP-05: NEGATIVE asked-is-not-answered
+    w.answer(apr)
+    r = plane.turn(w.prj)
+    assert w.state() == "RETIRING" and "tasks have not ended" in r.waits[0] and w.t.did == []
+    w.end_others()
+    w.t.stuck.add("key")
+    w.t.creds.append("key")
+    assert "still working: key" in plane.turn(w.prj).waits[0] and w.state() == "RETIRING"  # AT-FR-OP-05: NEGATIVE a-remaining-credential
+    w.t.stuck.clear()
+    assert plane.turn(w.prj).complete and w.state() == "RETIRED"  # AT-FR-OP-05: POSITIVE the-planes-own-round-retires
+    did = list(w.t.did)
+    assert plane.turn(w.prj) is None and w.t.did == did and plane.turn(new_id("prj")) is None
+
+
+def test_the_planes_round_ends_nothing_on_a_no():
+    w = Retiring(by="P16", start=False)
+    plane = _plane_round(w)
+    w.answer(plane.ask(w.prj, "no users", w.read(lambda v: project_binds(v, w.prj))), yes=False)
+    assert plane.turn(w.prj) is None and w.state() == "OPERATIONS" and w.t.did == []
+
+
 def test_below_phase_6_it_refuses(w):
     w.eng.enabled_phase = 5
     with pytest.raises(Unavailable):
@@ -339,23 +371,6 @@ def test_without_a_verifier_nothing_is_ever_complete():
 
 
 # ------------------------------------------------------------------------------------------------ on the plane's own data protection
-class Content:
-    """STAND-IN for the two methods asked of asmh.sched.content_expiry.ContentExpiry (its owner adds them): everything is the
-    present ContentExpiry's own work, scope by scope, only without waiting for the period."""
-
-    def __init__(self, cp):
-        self.x = cp.data_protection.expiry
-
-    def left(self, project, tag):
-        kms = self.x.dp.kms
-        return [s for s in sorted(kms.scopes(project)) if s.split("/")[0] == tag and kms.scope_copies(project, s)]
-
-    def end(self, project, tag):
-        with self.x.one_answer():
-            for s in self.left(project, tag):
-                self.x._end(project, s, None)
-
-
 @pytest.fixture
 def plane_drill(lived_in, lifecycle_signer):  # noqa: F811
     """A retiring project on a composed plane with content in the state, the artifact store and the protected store."""
@@ -382,7 +397,7 @@ def plane_drill(lived_in, lifecycle_signer):  # noqa: F811
     class Real(PlaneDisposal, Target):
         def __init__(self):
             Target.__init__(self)
-            PlaneDisposal.__init__(self, dp, Content(p.cp), active, verify)
+            PlaneDisposal.__init__(self, dp, dp.expiry, active, verify)
     w.t, w.plane = Real(), p
     return w
 
@@ -422,3 +437,67 @@ def test_a_hold_on_one_artifact_keeps_what_lies_under_its_key(plane_drill):
     r = w.round()
     assert not r.complete and "SOURCE_CODE is not deleted" in r.waits[0] and w.code in r.waits[0]
     assert w.plane.dp.artifact_store(w.prj).get(w.code) == b"SYNTHETIC-SOURCE"
+
+
+def _status(w, scope):
+    return w.plane.dp.expiry.records().get((w.prj, scope), {}).get("status")
+
+
+def test_only_a_retiring_projects_content_ends_before_its_period(plane_drill):
+    from asmh.core.api import PolicyDenied
+    w, x = plane_drill, plane_drill.plane.dp.expiry
+    for project in (w.plane.trial, w.plane.dp.project, new_id("prj")):               # a living one, the plane's own, and one that nobody knows
+        with pytest.raises(PolicyDenied, match="only what a retiring project holds"):
+            x.end(project, "SPEC")
+    assert x.records() == {} and w.plane.dp.artifact_store(w.plane.trial).get(w.plane.artifact) == b"artifact body"
+    w.round()
+    reasons = {r["reason"] for r in x.records().values()}
+    said = [p["proof"] for p in w.plane.dp.store.proofs()]
+    assert reasons == {"the project is retired"} and said and {p["reason"] for p in said} == reasons       # not "its period expired": it had not
+    assert x.problems() == [] and x.run() == []                                     # the daily job has nothing to finish or to complain about
+
+
+@pytest.mark.parametrize("answers", ["silent", "not over there"])
+def test_what_the_verification_controller_keeps_is_not_said_to_be_deleted(plane_drill, answers):
+    """Its service ends a scope by its own clock only. Until then the retirement waits, and the plane's own key of that scope stays whole."""
+    from asmh.core.api import PolicyDenied
+    w, x = plane_drill, plane_drill.plane.dp.expiry
+    w.test = w.plane.dp.artifact_store(w.prj).put(b"SYNTHETIC-TEST", data_class="TEST_DATA")
+    (scope,) = x.left(w.prj, "TEST_DATA")
+
+    def holdings():
+        if answers == "silent":
+            raise Unavailable("no connection")
+        return {"keys": (scope,), "items": (), "undated": {}, "periods": {}, "status": None}
+
+    def end_scope(scope, days, *, ask=False):
+        raise PolicyDenied(f"the retention period of {scope} is not over by the clock of the service")
+    x.service = SimpleNamespace(project=w.prj, holdings=holdings, end_scope=end_scope)
+    r = w.round()
+    assert not r.complete and r.waits[0].startswith("data: ") and ("does not answer" if answers == "silent" else "is not over") in r.waits[0], r
+    assert w.plane.dp.artifact_store(w.prj).get(w.test) == b"SYNTHETIC-TEST" and _status(w, scope) is None
+    x.service = None
+    assert w.round().complete
+
+
+def test_an_end_that_broke_off_is_finished_with_the_same_reason(plane_drill, monkeypatch):
+    w, x = plane_drill, plane_drill.plane.dp.expiry
+    monkeypatch.setattr(x, "_delete", lambda *a: (_ for _ in ()).throw(OSError("the disk is away")))
+    assert "the disk is away" in w.round().waits[0]
+    (scope,) = [s for p, s in x.records() if p == w.prj and s.startswith("SOURCE_CODE/")]
+    assert _status(w, scope) == "PENDING" and scope in x.left(w.prj, "SOURCE_CODE")  # the key is gone, the deletion is not finished
+    monkeypatch.undo()
+    use_phase1_data_profile_for_later_phases(monkeypatch)
+    assert w.round().complete and _status(w, scope) == "DONE"
+    assert {r["reason"] for r in x.records().values()} == {"the project is retired"}
+
+
+def test_a_backup_elsewhere_that_may_hold_the_key_keeps_the_project_retiring(plane_drill):
+    w, dp = plane_drill, plane_drill.plane.dp
+    dp.kms.note_away_copy("backup-on-another-computer", dp.kms.clock())
+    r = w.round()
+    assert not r.complete and "away from this computer may still hold its key" in r.waits[0], r  # AT-FR-OP-02: NEGATIVE no-proof-while-a-copy-of-the-key-may-exist
+    assert not [p for p in dp.store.proofs() if p["proof"]["reason"] == "the project is retired" and "content:" in str(p["proof"])]
+    dp.kms.away_copies_gone(["backup-on-another-computer"], "the owner signed that it is destroyed")
+    dp.store.complete_pending(signer=dp.lifecycle.signer)                           # the plane's daily job: the proofs of the ProtectedStore's own records
+    assert w.round().complete
