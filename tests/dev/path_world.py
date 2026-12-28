@@ -183,6 +183,14 @@ class PathWorld:
         register.assess(scope="the product and its deployment", requirements=digest, outcome="NO_RISK_IDENTIFIED", owner=OWNER, actor=OWNER,
                         review_date=(self.clock.dt() + timedelta(days=90)).strftime("%Y-%m-%dT%H:%M:%SZ"))
 
+    def declared(self) -> str | None:
+        """STAND-IN: what the owner of the product would write about its operation; the question goes to the owner like any other."""
+        return self.p.cp.operations.declare(self.pid, {
+            "services": [{"name": "calculator", "objective": 0.99, "window_days": 28}], "dependencies": {},
+            "drills": {"interval_days": 90, "rto_s": 120, "rpo_s": 0},
+            "disclosure": {"contact": "security@example.test", "policy": "An answer within three working days."},
+            "runbook": {"calculator": {"seen_by": "the health question fails", "steps": ["look at the incident", "roll the release back"]}}})
+
     def answers_for(self, items: dict[str, str]) -> None:
         """STAND-IN, by name: a PASS for gate items nobody produces yet ({item: gate}), so that the steps behind them can be run at all. The path test
         reports each as a missing part, and a run with one counts for nothing."""

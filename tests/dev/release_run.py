@@ -140,8 +140,8 @@ class Run:
             merge_request="mr", intent_id="int", gate_evidence=["evd"], actor=MERGER, at=stamp())
         self.last, self.commits = commit, self.commits + 1
         with self.store.transaction() as u:
-            if u.projections.get("run", RUN) is None:
-                u.projections.put(projection("run", RUN, "SUCCEEDED", 1, {"project_id": W.PROJECT, "task_id": "tsk_1"}), expected_version=0)
+            if u.projections.get("execution_run", RUN) is None:
+                u.projections.put(projection("execution_run", RUN, "SUCCEEDED", 1, {"project_id": W.PROJECT, "task_id": "tsk_1"}), expected_version=0)
                 u.projections.put(projection("record:merge_request", "mr", "ACTIVE", 1, {
                     "project_id": W.PROJECT, "intent": "int_1", "task": "tsk_1", "requested_commit": commit}), expected_version=0)
             if u.projections.get("requirement", REQUIREMENT) is None:

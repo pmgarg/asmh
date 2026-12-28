@@ -22,7 +22,7 @@ def records(**changes):
     r = {("record:merge_request", "mr1"): {"intent": "int_1", "task": "t1", "requested_commit": "1" * 40, "integration": {"commit": "3" * 40}},
          ("record:merge_request", "mr2"): {"intent": "int_2", "task": "t2", "requested_commit": "2" * 40, "integration": None},
          ("record:merge_request", "mr3"): {"intent": "int_3", "task": "t3", "requested_commit": "7" * 40},
-         ("run", "run_a"): {"task_id": "t1"}, ("run", "run_b"): {"task_id": "t1"}, ("run", "run_c"): {"task_id": "t2"}, ("run", "run_d"): {"task_id": "t3"},
+         ("execution_run", "run_a"): {"task_id": "t1"}, ("execution_run", "run_b"): {"task_id": "t1"}, ("execution_run", "run_c"): {"task_id": "t2"}, ("execution_run", "run_d"): {"task_id": "t3"},
          ("record:judged_review", "jr1"): {"commit": "3" * 40, "decided_by": human("mark"), "superseded": [{"decided_by": human("tess")}]},
          ("record:judged_review", "jr2"): {"commit": "7" * 40, "decided_by": human("olivia")},
          ("record:judged_review", "jr3"): {"commit": "9" * 40, "status": "OPEN"},
@@ -59,11 +59,11 @@ def test_the_authors_and_the_reviewers_of_everything_merged_are_named_and_kept_f
     assert may("olivia") and not any(may(w) for w in ("mark", "rita", "sam", "tess"))
 
 
-@pytest.mark.parametrize("gone, why", [(("record:merge_request", "mr2"), "int_2"), (("run", "run_c"), "t2")])
+@pytest.mark.parametrize("gone, why", [(("record:merge_request", "mr2"), "int_2"), (("execution_run", "run_c"), "t2")])
 def test_a_change_nobody_can_say_the_author_of_asks_for_no_approval(gone, why):
     """AT-FR-POL-06, the negative cases: no merge request on record, none of its runs, and the record of another project."""
     with pytest.raises(PreconditionFailed, match=why):
         read(records(**{}) | {gone: None})
-    if gone[0] != "run":
+    if gone[0] != "execution_run":
         with pytest.raises(PreconditionFailed, match=why):
             read(records() | {gone: {**records()[gone], "project_id": OTHER}})

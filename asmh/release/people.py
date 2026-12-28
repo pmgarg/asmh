@@ -21,8 +21,8 @@ def makers(view: Any, manifest: Mapping[str, Any]) -> dict[str, list[str]]:
     if missing := sorted(wanted - {d["intent"] for d in requests.values()}):
         raise PreconditionFailed(f"nobody knows who made the changes of {', '.join(missing[:5])}: their merge requests are not on record")
     tasks = {d["task"] for d in requests.values()}
-    authors = {p.entity_id for p in view.projections("run") if p.data.get("task_id") in tasks}
-    if silent := sorted(tasks - {p.data.get("task_id") for p in view.projections("run")}):
+    authors = {p.entity_id for p in view.projections("execution_run") if p.data.get("task_id") in tasks}
+    if silent := sorted(tasks - {p.data.get("task_id") for p in view.projections("execution_run")}):
         raise PreconditionFailed(f"nobody knows who made the changes of {', '.join(silent[:5])}: no run of the task is on record")
     commits = {manifest["source_commit"]} | {d.get("requested_commit") for d in requests.values()} | {
         c for d in requests.values() if (c := (d.get("integration") or {}).get("commit"))} | {
