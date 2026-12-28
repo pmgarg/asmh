@@ -299,10 +299,10 @@ def _signer_client(answer: Mapping[str, Any], who: str, project: str | None, rec
 class Broker(_Zone):
     """One trial's session with the broker service: `transport` takes the place of the provider's connection."""
 
-    def __init__(self, *, reservation: str, budget_usd: float, prices: Mapping[str, Any], protocol_review: Mapping[str, Any] | None,
+    def __init__(self, *, reservation: str, project: str, budget_usd: float, prices: Mapping[str, Any], protocol_review: Mapping[str, Any] | None,
                  sessions: Path | None = None):
         from asmh.security.broker_zone import BrokerTransport
-        self._ask = dict(reservation=reservation, budget_usd=budget_usd, prices=prices, protocol_review=protocol_review)
+        self._ask = dict(reservation=reservation, project=project, budget_usd=budget_usd, prices=prices, protocol_review=protocol_review)
         super().__init__("broker", sessions)
         self.transport = BrokerTransport(self.session, reopen=self.renewed)
 
@@ -444,6 +444,7 @@ def require_zones(*, reservation: str, budget_usd: float, prices: Mapping[str, A
     budget and the owner's protocol, and has the rest of the budget left; the controller runs candidates in microVMs; and all three answer
     over their real connections. `budget_usd` is the whole trial's, as the broker keeps it over all generations (V-P1B-01); `allowance_usd`
     what this one may spend, which must be left there too."""
+    from asmh.evals.protocol import project_of
     from asmh.security import zones
     from asmh.security.broker_zone import open_broker
     problems = zones.separation_problems(zones.DEPLOYMENT, checkout=ROOT)
@@ -455,7 +456,7 @@ def require_zones(*, reservation: str, budget_usd: float, prices: Mapping[str, A
                 ("signer", lambda: zones.ServiceSession("signer", {"project": None, "lifecycle": [operations]}, doc=doc, checkout=ROOT),
                  lambda s: _signer_answers(s, operations)),
                 ("controller", look_at_controller, _controller_answers),
-                ("broker", lambda: open_broker(doc, reservation=reservation, budget_usd=budget_usd, prices=prices,
+                ("broker", lambda: open_broker(doc, reservation=reservation, project=project_of(reservation), budget_usd=budget_usd, prices=prices,
                                                protocol_review=protocol_review, look=True, checkout=ROOT), _broker_answers)):
             try:
                 session = ask()

@@ -189,6 +189,7 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
         --target test=HANDLE --target digest=sha256:... --target reason=TEXT --ref REF --credential-file PATH --out FILE
         your yes to one protected test, or to the questions open about it; the verification controller counts a person's yes in this
         form only (values and the whole command: "tests" in questions.json; read the test where the question says it lies)
+        --operation retire, the same targets: the test leaves the suite for good (only for one that "tests" lists for it)
   reviewer_cli.py owner-operation --capability QA_REPLACEMENT --operation approve --project prj_...
         --target signed=sha256:... --target reason=TEXT --ref REF --credential-file PATH --out FILE
         a signed QA manifest that changes or drops an earlier check waits for a person who did not write it (value: the run's list of
@@ -387,7 +388,8 @@ def protocol_review(cred, *, decision: str, decision_ref: str, protocol_path: st
     d = protocol_digest(proto)
     runs = "".join(f"\n  {e['reservation']}: at most USD {e['budget_usd']:g} for the whole trial; runs {e['execution']['program']} with model "
                    f"{e['execution']['model']} and {', '.join(f'{k} {v}' for k, v in e['execution']['settings'].items()) or 'no setting'}"
-                   f"\n    on candidate {e['candidate']['commit']} (tree {e['candidate']['tree']})\n"
+                   f"\n    for project {e['project_id']}, which follows from the reservation\n"
+                   f"    on candidate {e['candidate']['commit']} (tree {e['candidate']['tree']})\n"
                    f"    under policy {e['policy_digest']}" for e in marked(body.get("scope") or []))
     summary = (f"Protocol {quoted(proto.get('version'))} digest {d}\nDecision {decision} by {cred.identity}; "
                f"closes {closed or 'nothing'}; reference {quoted(decision_ref)}\n"

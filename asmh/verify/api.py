@@ -194,12 +194,14 @@ __all__ += ["HumanJudgedReview", "judged_review_binds"]
 # real-model run 19: a refused T12 routes to T13 (one sanitized defect report) or T10; defect_report.deliver owner
 from asmh.verify.failure_route import (DELIVERY_RECORD, DefectDelivery, delivered_reports, failed_obligations,  # noqa: E402
                                        route_failed_verification)
-from asmh.verify.build_jobs import task_expected  # noqa: E402
+from asmh.verify.approved_records import Presenter  # noqa: E402
+from asmh.verify.build_jobs import live_tasks, task_expected  # noqa: E402
+from asmh.verify.controller_service import PURE as PROTECTED_LOOK_UPS  # noqa: E402
 from asmh.verify.owner_test_review import OwnerTestReviews, signature_of as test_signature_of  # noqa: E402
 from asmh.verify.test_jobs import accepted_test, suite_status  # noqa: E402
 
 __all__ += ["DELIVERY_RECORD", "DefectDelivery", "delivered_reports", "failed_obligations", "route_failed_verification",
-            "task_expected", "suite_status", "accepted_test"]
+            "PROTECTED_LOOK_UPS", "Presenter", "live_tasks", "task_expected", "suite_status", "accepted_test"]
 from asmh.verify.proposals import BLACKBOX_TARGET_VARS, blackbox_target_problem, mode_problem  # noqa: E402
 
 __all__ += ["BLACKBOX_TARGET_VARS", "blackbox_target_problem", "mode_problem"]

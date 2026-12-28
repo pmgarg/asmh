@@ -13,9 +13,11 @@ from asmh.core.api import AsmhError, NotFound, PolicyDenied, new_id, record_dige
 from asmh.verify import journeys as J
 from asmh.verify.api import CONTROLLER, RemoteVerifier
 from asmh.verify.controller_reviews import review_digest
+from asmh.evals.protocol import project_of
 from asmh.verify.protected_store import EVAL_OPERATOR
 from asmh.verify.test_analysis import ANALYSIS_VERSION
 from tests.dev import protected_composition as PC
+from tests.dev import signed_approvals as SA
 from tests.dev import test_verify_service as TVS
 from tests.dev import zone_services as Z
 from tests.dev.owner_signing import owner_key, signed_operation, signed_source_review
@@ -40,6 +42,12 @@ def opened(zone, project, **kw):  # noqa: F811
     raise AssertionError("the last session never ended")
 
 
+def revoked(zone, *reservations):  # noqa: F811
+    """The owner revoked these reservations on this computer, or else their key (tools/setup_zones.py revoke)."""
+    why = {"at": NOW, "reason": "test"}
+    Z.installed(zone.path, revocations={"reservations": {r: why for r in reservations}} if reservations else {"keys": {e["key_id"]: why for e in Z.owners()}})
+
+
 def reopened(zone, **kw):  # noqa: F811
     zone.cz.close()
     zone.cz = opened(zone, PRJ, **kw)
@@ -47,9 +55,16 @@ def reopened(zone, **kw):  # noqa: F811
     return zone.service.store()
 
 
-def admit(store, *, criterion=TVS.C1, body=TVS.PROT1, oid="TO-ADD", critical=True, criteria=(TVS.C1, TVS.C2), saw=False):
-    return store.admit(CONTROLLER, {**TVS.ptest(criterion, body, oid), "project_id": PRJ}, body, critical=critical, approved_criteria=[TVS.C1, TVS.C2],
-                       obligation={"id": oid, "criteria": list(criteria), "contract": {"polarity": "POSITIVE"}}, authored_by={"saw_candidate": saw})
+BOTH = {"TO-ADD": [TVS.C1, TVS.C2], "TO-MUL": [TVS.C2]}
+
+
+def admit(store, *, criterion=TVS.C1, body=TVS.PROT1, oid="TO-ADD", saw=False):
+    """One protected test, against a design in which TO-ADD serves both criteria. A service that was shown nothing yet gets a critical requirement."""
+    service = store._service
+    if service.ask("approved_now")["requirements"] is None:
+        SA.show(service, SA.requirement(TVS.REQ, critical=True))
+    service.ask("approve_design", compilation=SA.design(PRJ, BOTH, {TVS.REQ: 1}))
+    return store.admit(CONTROLLER, {**TVS.ptest(criterion, body, oid), "project_id": PRJ}, body, authored_by={"saw_candidate": saw})
 
 
 def checked(zone, handle, *, ok=True, questions=()):  # noqa: F811
@@ -101,10 +116,10 @@ def test_a_revoked_owners_signature_does_not_count(zone):  # noqa: F811
     store = zone.service.store()
     h = admit(store)
     signed = signature(store, h)
-    zone.controller.reviewers = tuple({**e, "status": "REVOKED", "revoked_at": NOW} for e in zone.controller.reviewers)
+    revoked(zone)
     with pytest.raises(PolicyDenied, match="does not count"):
         store.record_review(CONTROLLER, h, approval(store, h, OLIVIA), signed=signed)
-    zone.controller.reviewers = ()
+    Z.installed(zone.path, reviewers=[], owners=[])
     with pytest.raises(PolicyDenied, match="names no controller.reviewers"):
         store.record_review(CONTROLLER, h, approval(store, h, OLIVIA), signed=signed)
 
@@ -136,21 +151,52 @@ def test_the_operators_rule_is_checked_again_and_its_open_questions_need_the_own
 def test_without_a_signed_scope_the_operator_decides_nothing_and_nothing_is_signed(zone):  # noqa: F811
     store = reopened(zone)
     assert zone.cz.session.answer["reservation"] is None
-    h = admit(store)
-    checked(zone, h)
-    with pytest.raises(PolicyDenied, match="under an owner's signed protocol"):
-        store.record_review(CONTROLLER, h, approval(store, h, EVAL_OPERATOR))
+    with pytest.raises(PolicyDenied, match="under an owner's signed protocol only"):          # so no design, and no test
+        admit(store)
     with pytest.raises(PolicyDenied, match="evaluation operator only|operator"):
-        store.review_facts(EVAL_OPERATOR, h, purpose="t")
+        store.inventory(EVAL_OPERATOR, purpose="t")
     with pytest.raises(AsmhError, match="unexpected keyword argument 'operator'"):  # the flag that said so is no argument any more
-        zone.service.ask("store", method="review_facts", args=[EVAL_OPERATOR, h], kwargs={"purpose": "t"}, operator=True)
-    other = new_id("prj")
+        zone.service.ask("store", method="inventory", args=[EVAL_OPERATOR], kwargs={"purpose": "t"}, operator=True)
+    other = project_of("reservation:zone-tests-2")
     session = PC.ControllerZone(project=other, signer=zone.sz, harness_version="0.1.0")
-    session.service.store().admit(CONTROLLER, {**TVS.ptest(TVS.C1, TVS.PROT1, "TO-ADD"), "project_id": other}, TVS.PROT1, critical=False,
-                                  approved_criteria=[TVS.C1], obligation={"id": "TO-ADD", "criteria": [TVS.C1], "contract": {"polarity": "POSITIVE"}})
+    SA.show(session.service, SA.requirement(TVS.REQ))
     session.close()
     with pytest.raises(PolicyDenied, match="begun without an evaluation protocol"):          # nor later, over what an unsigned session stored
-        opened(zone, other, **Z.under_protocol())
+        opened(zone, other, **Z.under_protocol("reservation:zone-tests-2"))
+
+
+def test_a_signed_reservation_opens_its_own_project_only(zone):  # noqa: F811
+    """DEC28-18, the reviewer's case: the signature is good, and the control plane names another project for it."""
+    for other in (new_id("prj"), project_of("reservation:zone-tests-2")):
+        with pytest.raises(PolicyDenied, match="for another project"):
+            opened(zone, other, **Z.under_protocol())
+        assert zone.controller.entries(other) == []
+
+
+def test_an_older_signature_for_the_same_reservation_is_a_replay(zone):  # noqa: F811
+    first = zone.cz.protocol["review"]
+    time.sleep(1.1)                                                              # the owner's signature names the second
+    newer = Z.under_protocol(policy="sha256:" + "f" * 64)                        # they approved it again, under another policy bundle
+    reopened(zone, **newer)
+    assert [e["policy_digest"][-1] for e in zone.controller.entries(PRJ) if e["kind"] == "SCOPE"] == ["e", "f"]
+    with pytest.raises(PolicyDenied, match="was superseded by the one of"):
+        reopened(zone, reservation=Z.RESERVATION, protocol_review=first)
+    zone.cz = opened(zone, PRJ, **newer)                                         # the one in force goes on
+
+
+@pytest.mark.parametrize("what, why", [((Z.RESERVATION,), "was revoked: begin a new trial"), ((), "refused|register|ACTIVE|revoked")], ids=["the reservation", "the key"])
+def test_a_revocation_ends_the_session_that_is_open(zone, verified, what, why):  # noqa: F811
+    run = verified.verify()
+    revoked(zone, "reservation:some-other")
+    assert _session(zone).scope is not None
+    revoked(zone, *what)
+    with pytest.raises(PolicyDenied, match=why):
+        _publish(verified, run)
+    with pytest.raises(PolicyDenied, match="evaluation operator only|operator"):
+        verified.store.inventory(EVAL_OPERATOR, purpose="t")
+    with pytest.raises(PolicyDenied, match=why):
+        reopened(zone, **Z.under_protocol())
+    assert not [e for e in zone.controller.entries(PRJ) if e["kind"] == "EVIDENCE"]
 
 
 @pytest.mark.parametrize("given, why", [
@@ -175,7 +221,7 @@ def test_evidence_only_under_the_policy_of_the_signed_scope(zone, verified):  # 
     for bundle in ({**Z.BUNDLE, "digest": "sha256:" + "0" * 64}, {}, None):
         with pytest.raises(PolicyDenied, match="under the policy bundle"):
             zone.service.ask("publish", number=run.number, attempt_id=new_id("art"), policy_bundle=bundle, **said)
-    _session(zone).scope = None
+    _session(zone).protocol = None
     with pytest.raises(PolicyDenied, match="no execution scope that an owner signed"):
         _publish(verified, run)
     assert not [e for e in zone.controller.entries(PRJ) if e["kind"] == "EVIDENCE"]
@@ -242,10 +288,12 @@ def doubled(product, monkeypatch):  # noqa: F811
     w.item = f"home{J.SHOWS_TWICE}Is {TVS.C1} kept? given g when w then each note is shown once"
     w.asked = {"id": w.check["id"], "criteria": [TVS.C1], "oracle": {"type": "JUDGED", "family": J.UNIQUENESS, "checklist": [{"item": w.item, "critical": True}]}}
 
-    def approved(_session):
+    def approved(session, **kw):
         if w.texts is None:
             raise PolicyDenied("no signed requirement review was shown")
-        return SimpleNamespace(texts=w.texts, mandatory_criteria=w.mandatory)
+        shown = w.real(session, **kw)
+        return type("Shown", (type(shown),), {"texts": w.texts, "mandatory_criteria": w.mandatory})(**vars(shown))
+    w.real = controller_approved.approved
     monkeypatch.setattr(controller_approved, "approved", approved)
 
     def asks(answer, commit=None):
@@ -290,8 +338,18 @@ def test_a_signed_yes_to_fewer_or_other_criteria_is_none_to_the_approved_ones(do
 
 def test_without_authenticated_requirements_a_doubling_stays_undecided(doubled):
     doubled.texts = None
+    doubled.product.remote.service.before = lambda _name: None                               # the control plane shows it nothing either
     (left,) = doubled.asks({"criteria": []})
     assert "was not shown the approved requirements" in left["reason"]
+
+
+def test_the_question_comes_from_the_requirements_that_were_signed(zone, doubled, monkeypatch):  # noqa: F811
+    from asmh.verify import controller_approved
+    monkeypatch.setattr(controller_approved, "approved", doubled.real)
+    for n, (thens, asked) in enumerate(((["each note is shown once"], [[TVS.C1]]), (["the page is blue"], []))):
+        said = json.loads(json.dumps(SA.requirement(TVS.REQ, (1, 2, 9), version=2 + n, thens=thens, statement="The page has notes.")).replace("two whole ", ""))
+        SA.show(zone.service, said, day=1 + n)
+        assert [q["criteria"] for q in doubled.asks({"criteria": []})] == asked
 
 
 def test_where_no_approved_mandatory_criterion_is_about_uniqueness_nobody_is_needed(doubled):
@@ -317,18 +375,144 @@ def _records(verified, ids):  # noqa: F811
 
 def test_the_service_chooses_the_tests_whatever_the_plan_names(zone, verified):  # noqa: F811
     """The plan names one criterion of an obligation whose test under another criterion fails: the obligation is not shown."""
-    failing = admit(verified.store, criterion=TVS.C2, body=FAILS, critical=False, oid="TO-ADD")
+    failing = admit(verified.store, criterion=TVS.C2, body=FAILS)
     verified.suite["digest"] = verified.store.suite_digest()
-    run = verified.verify(criteria=(TVS.C1,), obligation_criteria=(("TO-ADD", (TVS.C1,)),), obligations=("TO-ADD",))
+    run = verified.verify(obligation_criteria=(("TO-ADD", (TVS.C1,)),))
     assert {r.check: r.outcome for r in run.results if r.obligation_id == "TO-ADD"}[failing] == "FAIL"
     envelopes = zone.service.ask("publish", number=run.number, requirement_versions={}, suite=verified.suite, attempt_id=new_id("art"),
                                  policy_bundle=Z.BUNDLE, created_at=NOW)
     records = [json.loads(base64.b64decode(e["payload"]))["predicate"] for _, e in envelopes]
-    assert records[0]["obligation_id"] == "TO-ADD" and records[0]["result"]["outcome"] == "FAIL"
-    for r in records:
-        said = r["result"]["details"]
+    adds = [r["result"] for r in records if r["obligation_id"] == "TO-ADD"]
+    assert len(adds) == 2 and "FAIL" in {r["outcome"] for r in adds}                           # one record for each criterion, both approved ones
+    for said in (r["details"] for r in adds):
         assert said.startswith("2 tests ran for TO-ADD, all that decide it, set sha256:") and "reviews NONE 2" in said
-        assert "2 of the 3 usable tests of the suite ran, none of the obligations TO-MUL" in said and run.number in said
+        assert "3 of the 3 usable tests of the suite ran" in said and run.number in said
+
+
+# ---------------------------------------------------------------------------------------------- DEC28-02: what was approved, and what a run must show
+def test_a_mandatory_obligation_that_a_run_leaves_out_gives_no_evidence(zone, verified):  # noqa: F811
+    """The reviewer's own example: the whole obligation is removed, so nothing of it is in the run's results."""
+    run = verified.verify(obligations=("TO-ADD",), obligation_criteria=(("TO-ADD", (TVS.C1,)),))
+    assert {r.obligation_id: r.outcome for r in run.results if r.level == 2 and r.obligation_id} == {"TO-ADD": "PASS"}
+    with pytest.raises(PolicyDenied, match="obligation TO-MUL was left out"):
+        _publish(verified, run)
+    whole = SimpleNamespace(tasks=verified.verifier.tasks_of("p"))
+    ((task, spec),) = whole.tasks.items()
+    lies = {"without its second criterion": ({task: {**spec, "acceptance_criteria_refs": [TVS.C1]}}, "no build task verifies.*TO-MUL"),
+            "no tasks": ({}, "none of the build tasks"), "nothing said": (None, "none of the build tasks")}
+    for n, (tasks, why) in enumerate(lies.values()):
+        verified.verifier.tasks_of = lambda _p, tasks=tasks: tasks
+        with pytest.raises(PolicyDenied, match=why):
+            _publish(verified, verified.verify(name=f"l{n}", obligations=("TO-ADD",)))
+    assert not [e for e in zone.controller.entries(PRJ) if e["kind"] == "EVIDENCE"]
+    verified.verifier.tasks_of = lambda _p: whole.tasks
+    assert _publish(verified, verified.verify(name="b"))
+
+
+@pytest.mark.parametrize("answer, levels", [({TVS.REQ: {"relevant": True, "why": "it guards the vault"}}, "levels [1, 2, 3]"), ({}, "levels [1, 2, 3]"), (None, "levels [1, 2]")],
+                         ids=["yes", "no answer", "no"])
+def test_the_signed_answers_choose_the_checks_for_security(zone, verified, answer, levels):  # noqa: F811
+    """The plan says that nothing is security-relevant; the person's signed answer decides, and silence is a yes (CR-0084)."""
+    packet = SA.packet(PRJ, SA.requirement(TVS.REQ))
+    _asked(zone.service, packet, SA.decision(packet, day=1, security=answer))
+    zone.service.ask("approve_design", compilation=SA.design(PRJ, {"TO-ADD": [TVS.C1], "TO-MUL": [TVS.C2]}, {TVS.REQ: 1}))
+    run = verified.verify(security_relevant=False)
+    assert (3 in run.levels) == ("3" in levels)
+    envelopes = zone.service.ask("publish", number=run.number, requirement_versions={}, suite=verified.suite, attempt_id=new_id("art"),
+                                 policy_bundle=Z.BUNDLE, created_at=NOW)
+    assert all(levels in json.loads(base64.b64decode(e["payload"]))["predicate"]["result"]["details"] for _, e in envelopes)
+
+
+def test_an_obligation_left_to_another_task_is_named_and_the_whole_product_needs_it(zone, verified):  # noqa: F811
+    ((task, spec),) = verified.verifier.tasks_of("p").items()
+    two = {task: {**spec, "acceptance_criteria_refs": [TVS.C1]}, new_id("tsk"): {**spec, "acceptance_criteria_refs": [TVS.C2]}}
+    verified.verifier.tasks_of = lambda _p: two
+    first = verified.verify(criteria=(TVS.C1,), obligations=("TO-ADD",))
+    assert _publish(verified, first)
+    with pytest.raises(PolicyDenied, match="obligation TO-MUL was left out"):
+        _publish(verified, verified.verify(name="s", task_kind="SYSTEM", criteria=(TVS.C1,), obligations=("TO-ADD",)))
+    verified.verifier.tasks_of = lambda _p: {task: spec}                       # evidence was signed for its one criterion
+    with pytest.raises(PolicyDenied, match="was signed for the criteria"):
+        _publish(verified, verified.verify(name="t"))
+
+
+def _asked(service, packet, signed, derived=()):
+    return service.ask("approve_requirements", packet=packet, signed=signed, derived=list(derived))
+
+
+def test_a_requirement_changes_by_a_signed_review_only(zone, verified):  # noqa: F811
+    """Neither a new version nor the end of a requirement is the control plane's to say (the calls that said it are gone)."""
+    service, reviewed = zone.service, SA.requirement(TVS.REQ)
+    changed, v2 = SA.requirement(TVS.REQ, thens=["anything is returned"]), SA.requirement(TVS.REQ, version=2)
+    good = SA.packet(PRJ, v2)
+    for method, kw in (("requirement_changed", {"requirement_id": TVS.REQ, "new_version": 2}), ("requirement_superseded", {"requirement_id": TVS.REQ}),
+                       ("design_replaced", {"obligations": [], "configuration": None})):
+        with pytest.raises(PolicyDenied, match="does not answer"):
+            service.ask("store", method=method, args=[CONTROLLER], kwargs=kw)
+    other = SA.packet(new_id("prj"), v2)
+    lies = [(good, None), (good, {}), (good, SA.decision(good, day=1, key=owner_key("mallory-owner"))), (good, SA.decision(SA.packet(PRJ, reviewed), day=1)),
+            (good, SA.decision(good, day=1, failed=[SA.packet(PRJ, v2)["items"][0]])), (other, SA.decision(other, day=1)),
+            ({**good, "requirements": [{**good["requirements"][0], "criteria": [TVS.C1]}]}, SA.decision(good, day=1)),
+            (SA.packet(PRJ, changed), SA.decision(SA.packet(PRJ, changed), day=1)),                              # another content under the same version
+            (SA.packet(PRJ, SA.requirement("req_other")), SA.decision(SA.packet(PRJ, SA.requirement("req_other")), day=1))]     # the first one is just gone
+    for n, (packet, signed) in enumerate(lies):
+        with pytest.raises(AsmhError):
+            _asked(service, packet, signed)
+        assert _session(zone).store.current_requirement_version(TVS.REQ, 0) == 1, n
+    before = SA.decision(SA.packet(PRJ, reviewed))
+    _asked(service, good, SA.decision(good, day=1))
+    assert _session(zone).store.current_requirement_version(TVS.REQ, 0) == 2
+    with pytest.raises(PolicyDenied, match="older than the one in force"):       # the older copy, signed as it is
+        _asked(service, SA.packet(PRJ, reviewed), before)
+    revoked(zone)
+    v3 = SA.packet(PRJ, SA.requirement(TVS.REQ, version=3))
+    with pytest.raises(PolicyDenied):
+        _asked(service, v3, SA.decision(v3, day=2))
+
+
+def test_a_signed_change_makes_the_old_approval_worthless(zone, verified):  # noqa: F811
+    run = verified.verify()
+    v2 = SA.packet(PRJ, SA.requirement(TVS.REQ, version=2))
+    _asked(zone.service, v2, SA.decision(v2, day=1))
+    with pytest.raises(PolicyDenied, match="no design of this project"):          # the design of version 1 went with it
+        _publish(verified, run)
+    zone.service.ask("approve_design", compilation=SA.design(PRJ, {"TO-ADD": [TVS.C1], "TO-MUL": [TVS.C2]}, {TVS.REQ: 2}))
+    with pytest.raises(PolicyDenied, match="is not approved at version 1"):
+        _publish(verified, run)
+
+
+@pytest.mark.parametrize("lie, why", [
+    (lambda d: d["test_obligations"].pop(), "TO-MUL|criteri|obligation"), (lambda d: d.update(project_id=new_id("prj")), "another project"),
+    (lambda d: d["requirement_versions"][0].update(version=2), "another version"), (lambda d: d["test_obligations"].clear(), "obligation|criteri")],
+    ids=["an obligation less", "another project", "another version", "no obligation"])
+def test_a_design_that_does_not_keep_the_signed_rule_is_none(zone, verified, lie, why):  # noqa: F811
+    design = SA.design(PRJ, {"TO-ADD": [TVS.C1], "TO-MUL": [TVS.C2]}, {TVS.REQ: 1})
+    lie(design)
+    with pytest.raises(PolicyDenied, match=why):
+        zone.service.ask("approve_design", compilation=design)
+    assert _publish(verified, verified.verify()), "the approved one stays in force"
+
+
+def test_a_test_whose_criterion_stands_leaves_by_the_owners_signature_only(zone, verified):  # noqa: F811
+    """A later design has the obligation of one test no more: it keeps the rule, and still the test blocks until the owner signs."""
+    one = admit(verified.store, criterion=TVS.C2, body=TVS.PROT2 + b"\n")          # TO-ADD serves both criteria, with a test for each
+    zone.service.ask("approve_design", compilation=SA.design(PRJ, {"TO-ALL": [TVS.C1, TVS.C2], "TO-ADD": [TVS.C1, TVS.C2]}, {TVS.REQ: 1}))
+    (left,) = verified.store.tests_set_aside()
+    assert left["obligation"] == "TO-MUL" and left["test"] != one
+    zone.service.ask("approve_design", compilation=SA.design(PRJ, {"TO-ADD": [TVS.C1, TVS.C2]}, {TVS.REQ: 1}))
+    verified.suite["digest"] = verified.store.suite_digest()
+    run = verified.verify(obligations=("TO-ADD",))
+    with pytest.raises(PolicyDenied, match=f"test {left['test']} of obligation TO-MUL did not run"):
+        _publish(verified, run)
+    good = SA.signed_retirement(PRJ, left["test"], left["digest"])
+    for signed in (None, {}, SA.signed_retirement(PRJ, left["test"], left["digest"], key=owner_key("mallory-owner")),
+                   SA.signed_retirement(new_id("prj"), left["test"], left["digest"]), SA.signed_retirement(PRJ, left["test"], "sha256:" + "0" * 64),
+                   SA.signed_retirement(PRJ, left["test"], left["digest"], operation="accept"), SA.signed_retirement(PRJ, one, left["digest"])):
+        with pytest.raises(AsmhError):
+            zone.service.ask("retire_test", signed=signed)
+        assert verified.store.tests_set_aside() == [left]
+    assert zone.service.ask("retire_test", signed=good) == left["test"] and verified.store.tests_set_aside() == []
+    assert _publish(verified, verified.verify(name="b", obligations=("TO-ADD",)))
 
 
 def test_no_caller_names_the_tests(zone, verified):  # noqa: F811
@@ -353,7 +537,7 @@ def test_a_run_that_left_a_mandatory_test_out_gets_no_evidence(zone, verified, m
     from asmh.verify.service import VerifierService
     whole = VerifierService._level2
     monkeypatch.setattr(VerifierService, "_level2", lambda self, *a: [r for r in whole(self, *a) if not dropped or r.check not in dropped])
-    dropped = {admit(verified.store, criterion=TVS.C2, body=TVS.PROT2 + b"\n", critical=False, oid="TO-ADD")}
+    dropped = {admit(verified.store, criterion=TVS.C2, body=TVS.PROT2 + b"\n")}
     verified.suite["digest"] = verified.store.suite_digest()
     run = verified.verify()
     assert [e["omitted"] for e in zone.controller.entries(PRJ) if e["kind"] == "RUN"] == [sorted(dropped)]

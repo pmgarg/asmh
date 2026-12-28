@@ -11,6 +11,11 @@ deployment file, which only root writes: the highest budget of one trial and the
 a reservation that an owner signed the evaluation protocol for (owner decision 4): the caller brings the signed review, the service checks it
 against the owners' public keys in the deployment file, so a program of the caller's account without such a trial cannot spend.
 
+CR-0098. The approval is for one project and one scope, which the books keep with the reservation: another project, another candidate than the
+installed one or another execution is refused, also after a restart. The deployment file is read again before every call: a key or a
+reservation that the owner revoked there (`tools/setup_zones.py revoke`) ends the session, and while the copy of the reviewer register in that
+file still names a revoked key as in use, no call is sent for anybody.
+
 What stays with the caller, as control plane data: which run may call at all (data admission, policy, inventory), the reservation in the
 governance ledger, the run's and the project's budget. Its own gateway settles the same answer once more, so both books must agree
 (tests/dev/protected_composition.py compares them): the book here is kept by session, and a trial knows which sessions were its own."""
@@ -29,13 +34,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
-from asmh.core.api import AsmhError, BodyTooLarge, PolicyDenied, Unavailable, ValidationError, body_length, documents, http_post
+from asmh.core.api import AsmhError, BodyTooLarge, PolicyDenied, Unavailable, ValidationError, body_length, canonical_json, documents, http_post
 from asmh.security import gateway as G
 from asmh.security.model_routes import redact_request
 from asmh.security.sandbox import trust_zones
 from asmh.security.secrets import file_secret
 from asmh.security.signer_server import SignerCa, fingerprint
-from asmh.security.zones import Credential, ServiceSession, SessionDesk, code_facts, own_state
+from asmh.security.zones import Credential, ServiceSession, SessionDesk, code_facts, open_revocations, own_state, register_now, revocations
 
 ANSWER, NOT_SENT, LOST = "ANSWER", "NOT_SENT", "LOST"
 OUTCOME, WHY = "x-asmh-broker", "x-asmh-broker-why"
@@ -116,16 +121,20 @@ class SpendBook:
         session of this trial may have spent it (spent_by_hand). In the total that amount stands once, as a reservation of its own."""
         return cls._used(row) + row.get("since_backup", 0.0)
 
-    def open(self, reservation: str, budget: float, *, session: str = "", look: bool = False,
+    def open(self, reservation: str, budget: float, *, session: str = "", look: bool = False, scope: Mapping[str, Any] | None = None,
              beside: Mapping[str, Any] | None = None) -> dict[str, float]:
         """The trial's limit is the lowest budget any of its sessions named: a later one never raises it. Refused unless the whole rest of
-        that budget is left in the total too (V-XA-06): a trial that must stop half way has spent for nothing. `look`: asked, not opened.
+        that budget is left in the total too (V-XA-06): a trial that must stop half way has spent for nothing. `look`: asked, not opened. `scope`: the
+        project and the execution that the owner signed; the first session writes it down, and a reservation is never used for another (CR-0098).
         `beside`: another trial (`reservation`, `budget_usd`) that spends before this one: its whole rest has to be left too (V-QBC-04)."""
         def rest(reservation: str, budget: float) -> tuple[dict[str, Any], float, float]:
-            row = self._rows.get(reservation) or {"limit": budget, "spent": {}, "held": {}}
+            row = self._rows.get(reservation) or {"limit": budget, "spent": {}, "held": {}, "scope": scope}
             return row, min(row["limit"], budget), self._of_limit(row)
         with self._lock:
             row, limit, used = rest(reservation, budget)
+            if canonical_json(row.get("scope")) != canonical_json(scope):
+                raise PolicyDenied(f"OWNER: the broker's books have {reservation} for {json.dumps(row.get('scope'), sort_keys=True)}, not for "
+                                   f"{json.dumps(scope, sort_keys=True)}: begin a new trial under a new reservation")
             left = self.total - sum(map(self._used, self._rows.values()))
             if beside is not None:
                 _, first, spent = rest(beside["reservation"], _usd(beside["budget_usd"], "budget_usd"))
@@ -230,9 +239,9 @@ class _Account:
 
 
 class BrokerService:
-    """`entry`: the deployment file's `broker` part. `transport`: a stand-in for the provider in tests; the service has no option for it."""
+    """`entry`: the deployment file's `broker` part; `now`: reads that whole file again. `transport`: a stand-in for the provider in tests; the service has no option for it."""
 
-    def __init__(self, entry: Mapping[str, Any], *, uid: int, transport: Any = None, host: str = "127.0.0.1"):
+    def __init__(self, entry: Mapping[str, Any], *, uid: int, now: Callable[[], Mapping[str, Any]], transport: Any = None, host: str = "127.0.0.1"):
         self.state, self.host, self._transport = own_state(entry["state"]), host, transport
         # what a caller's report may say of the answers' source: the provider only through the pinned connection
         self.upstream = f"{entry['upstream_host']}:443" if transport is None else None
@@ -240,7 +249,8 @@ class BrokerService:
         self.config = {"upstream_host": str(entry["upstream_host"]), "secret": file_secret(entry["key_file"]),
                        "prices": {m: G.Price(**p) for m, p in entry["prices"].items()}}
         from asmh.evals.api import protocol_review_problems          # loaded here, so that the digests below cover it
-        self.owners, self._review_problems = list(entry["owners"]), protocol_review_problems      # copied at the owner's setup
+        self._now, self._review_problems = now, protocol_review_problems
+        self.commit = str(entry.get("commit") or "")                 # what is installed: of the start, as the code that runs
         self.book = SpendBook(self.state / "spend.json", total_usd=entry["total_usd"])
         self._lock, self._session = threading.Lock(), None
         (self.identity,) = trust_zones()["services"]["broker"]["accepts_identities"]
@@ -254,11 +264,12 @@ class BrokerService:
             f.write(json.dumps({"at": time.time(), **entry}, sort_keys=True) + "\n")
 
     def _open(self, request: dict, pid: int, _uid: int) -> tuple[dict, Any, Any]:
-        if set(request) != {"reservation", "budget_usd", "prices", "protocol_review", "look", "beside"} or not isinstance(request["prices"], dict) or \
+        if set(request) != {"reservation", "project", "budget_usd", "prices", "protocol_review", "look", "beside"} or not isinstance(request["prices"], dict) or \
                 not RESERVATION.match(str(request["reservation"])) or not request["prices"] or type(request["look"]) is not bool or not self._beside(request):
-            raise ValidationError("a session names its reservation, budget_usd and prices, and brings the owner's protocol_review")
+            raise ValidationError("a session names its reservation, project, budget_usd and prices, and brings the owner's protocol_review")
         reservation, budget = request["reservation"], _usd(request["budget_usd"], "budget_usd")
-        self._signed_for(reservation, request["protocol_review"], budget_usd=budget, models=None if request["look"] else list(request["prices"]))
+        scope = self._signed_for(reservation, request["protocol_review"], project=request["project"], budget_usd=budget,
+                                 models=None if request["look"] else list(request["prices"]))
         if budget > self.max_run:
             raise PolicyDenied(f"a budget of USD {budget} is above the owner's limit of one trial (USD {self.max_run})")
         for model, digest in request["prices"].items():
@@ -267,7 +278,7 @@ class BrokerService:
                 raise PolicyDenied(f"OWNER: the deployment file has another price of {model}, so the two books would differ")
         session_id, facts = os.urandom(12).hex(), {"code": self._code, "upstream": self.upstream}
         if request["look"]:                                          # asked before a trial opens: would a session be granted, and reached?
-            room = self.book.open(reservation, budget, look=True, beside=request["beside"])
+            room = self.book.open(reservation, budget, look=True, scope=scope, beside=request["beside"])
             self._renew()
             credential, _ = self.ca.credential(f"look-{pid}-{session_id}", identity=self.identity)
             return {**facts, **self._where(), "client": credential, **room}, dict, lambda: None
@@ -277,12 +288,12 @@ class BrokerService:
         with self._lock:
             if self._session is not None:
                 raise PolicyDenied("another session calls the provider now")
-            self._session = session = {"id": session_id, "reservation": reservation, "calls": 0, "print": None, "still_signed": lambda: self._signed_for(
-                reservation, request["protocol_review"], budget_usd=budget, models=list(approved))}
+            self._session = session = {"id": session_id, "reservation": reservation, "calls": 0, "print": None, "over": "", "still_signed": lambda: self._signed_for(
+                reservation, request["protocol_review"], project=request["project"], budget_usd=budget, models=list(approved))}
         try:
             self._renew()
             credential, session["print"] = self.ca.credential(f"session-{pid}-{os.urandom(6).hex()}", identity=self.identity)
-            room = self.book.open(reservation, budget, session=session_id)
+            room = self.book.open(reservation, budget, session=session_id, scope=scope)
             session["gateway"] = G.ModelGateway(G.GatewayConfig(budget_usd=room["limit_usd"], **{**self.config, "prices": approved}),
                                                 transport=self._transport)
             self._log(event="session", session=session_id, reservation=reservation, pid=pid, **room)
@@ -315,23 +326,36 @@ class BrokerService:
         with self._renewing:
             self._tls.load_cert_chain(*map(str, self.ca.issue("broker-server", server_host=self.host)))
 
-    def _signed_for(self, reservation: str, record: Any, **run: Any) -> None:
-        """Owner decision 4 here too: no session without an owner's own signature of the evaluation protocol for this reservation, its
-        budget and its model. The keys are those of the owner's last setup; what the governance ref says today, and the candidate, the policy
-        and the program that the approval names too, are asked by the caller."""
-        problems = self._review_problems(record, self.owners, reservation=reservation, **run)
+    def _signed_for(self, reservation: str, record: Any, **run: Any) -> dict[str, Any]:
+        """Owner decision 4 here too: no session without an owner's own signature of the evaluation protocol for this reservation, its project,
+        the installed candidate, its budget and its model; what the books keep of it. The keys are those of root's deployment file as it is
+        now; what the governance ref says today, and the policy and the program that the approval names too, are asked by the caller."""
+        doc = self._now()
+        if waits := open_revocations(doc):
+            raise PolicyDenied(f"OWNER: the key {', '.join(waits)} was revoked, and the reviewer register installed here still names it as in use: no call is "
+                               "sent until the updated register is installed (tools/setup_zones.md, \"Revoke\")")
+        if reservation in revocations(doc)["reservations"]:
+            raise PolicyDenied(f"OWNER: {reservation} was revoked: begin a new trial under a new reservation")
+        problems = self._review_problems(record, register_now(doc, "broker"), reservation=reservation, commit=self.commit, **run)
         if problems:
             raise PolicyDenied(f"OWNER: the broker opens no session for {reservation} without the owner's signed review of the evaluation "
                                "protocol: " + "; ".join(problems))
+        return {"project": run["project"], "execution": next(e["execution"] for e in record["body"]["scope"] if e["reservation"] == reservation)}
 
     def _call(self, mark: str, path: str, headers: Mapping[str, str], body: bytes) -> tuple[int, str, bytes, str, str]:
         session = self._session
         if session is None or session["print"] != mark:
             return 403, "text/plain", b"", NOT_SENT, "the session of this client certificate has ended"
         try:
-            session["still_signed"]()
-        except PolicyDenied as e:
+            if not session["over"]:
+                session["still_signed"]()
+        except Unavailable as e:                                     # the file cannot be read now: this call is not sent
             return 403, "text/plain", b"", NOT_SENT, str(e)
+        except AsmhError as e:                                       # the approval has ended, and with it the session: what comes back opens a new one
+            session["over"] = str(e)
+            self._log(event="approval ended", session=session["id"], reservation=session["reservation"], why=str(e)[:500])
+        if session["over"]:
+            return 403, "text/plain", b"", NOT_SENT, session["over"]
         clean, _ = redact_request(body)
         own: list = []
         status, ctype, answer = session["gateway"].handle(path, headers, clean, authority=_Account(self.book, session["reservation"], session["id"]),
@@ -451,12 +475,13 @@ class BrokerTransport:
             conn.close()
 
 
-def open_broker(doc: Mapping[str, Any], *, reservation: str, budget_usd: float, prices: Mapping[str, G.Price],
+def open_broker(doc: Mapping[str, Any], *, reservation: str, project: str, budget_usd: float, prices: Mapping[str, G.Price],
                 protocol_review: Mapping[str, Any] | None, look: bool = False, beside: Mapping[str, Any] | None = None, **kw: Any) -> ServiceSession:
-    """`budget_usd`: the trial's whole budget, the same for each of its generations. `protocol_review`: the owner's signed record for this
-    reservation. `look`: nothing is opened; the answer says that a session would be, and how the service is reached.
+    """`project`: the one the calls are for. `budget_usd`: the trial's whole budget, the same for each of its generations. `protocol_review`: the
+    owner's signed record for this reservation. `look`: nothing is opened; the answer says that a session would be, and how the service is reached.
     `beside`: with `look`, another trial (`reservation`, `budget_usd`) that spends first; the room of both is asked for."""
-    return ServiceSession("broker", {"reservation": reservation, "budget_usd": budget_usd, "look": look, "beside": beside, "protocol_review": protocol_review,
+    return ServiceSession("broker", {"reservation": reservation, "project": project, "budget_usd": budget_usd, "look": look, "beside": beside,
+                                     "protocol_review": protocol_review,
                                      "prices": {m: G.price_table_digest(m, p) for m, p in prices.items()}}, doc=doc, **kw)
 
 
@@ -468,7 +493,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     sub.add_parser("serve").add_argument("--deployment", type=Path, default=zones.DEPLOYMENT)
     a = ap.parse_args(argv)
     doc = zones.deployment(a.deployment)
-    return _serve_until_stopped(BrokerService(doc["broker"], uid=doc["runner_uid"]))
+    return _serve_until_stopped(BrokerService(doc["broker"], uid=doc["runner_uid"], now=lambda: zones.deployment(a.deployment)))
 
 
 if __name__ == "__main__":

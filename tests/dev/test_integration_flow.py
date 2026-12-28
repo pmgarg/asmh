@@ -2770,6 +2770,8 @@ class ScriptedAgents:
         digest = record_digest({"scripted_context": t.entity_id, "run": run, "kind": t.data.get("kind")})
         record_run_context(self.p.eng)(run, {"task_id": t.entity_id, "mode": self.p.proj("execution_run", run).data.get(
             "mode"), "context_bundle": {"ref": f"scripted/{run}", "digest": digest}})
+        if getattr(self.p.cp, "verification_service", None) is not None:        # which is shown every context, here the task alone (DEC28-04)
+            self.p.cp.protected_store_of(self.p.prj).check_context(run=run, task=t.entity_id, items={f"task/{t.entity_id}": str(t.data.get("objective"))})
 
     def launch_all(self, pid):
         out = []

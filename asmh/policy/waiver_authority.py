@@ -314,7 +314,7 @@ OWNER_OPERATIONS: Mapping[str, tuple[str, ...]] = {EVIDENCE_REVOCATION: ("revoke
                                                    REQUIREMENT_REVIEW_CONTROL: ("reopen",),
                                                    INCREMENT_EXCLUSION: ("exclude",), TASK_BUDGET: ("raise",),
                                                    REQUIREMENT_CHANGE: ("propose", "withdraw"),
-                                                   QA_REPLACEMENT: ("approve",), PROTECTED_TEST: ("accept",),
+                                                   QA_REPLACEMENT: ("approve",), PROTECTED_TEST: ("accept", "retire"),
                                                    RISK_ASSESSMENT: ("record", "accept"), **PLANE_OPERATIONS}
 
 

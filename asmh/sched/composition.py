@@ -119,7 +119,7 @@ from asmh.verify.api import ASSURANCE, CONTROLLER as PROTECTED_CONTROLLER
 from asmh.verify.api import proposal_committers as verify_committers
 from asmh.verify.api import judged_review_binds, persistent_protected_store, requirements_view, system_failure
 from asmh.verify.api import request_system_rerun, system_limitation, system_staleness
-from asmh.verify.api import PROTECTED_SUITE_ID, judged_apart
+from asmh.verify.api import PROTECTED_LOOK_UPS, PROTECTED_SUITE_ID, Presenter, judged_apart
 from asmh.verify.api import QUALIFICATION_SUBJECT, qualification_test_binds
 from asmh.verify.api import REVIEW_FAMILIES, HeldEvidence, JudgeJob, JudgeRegistry, RubricScorer, StoreHeldEvidence
 from asmh.thread.api import proposal_committers as thread_committers
@@ -653,10 +653,13 @@ class SerializedStore:
     opens in the put_record transaction that re-offers A04 to the approvals binding it; called any other way (the plane's
     store handed out by ``protected_store_of``) it is refused, so no path changes the binding outside that transaction."""
 
-    __slots__ = ("_store", "_lock", "_operator", "_routed")
+    __slots__ = ("_store", "_lock", "_operator", "_routed", "_before")
     ROUTED = frozenset({"record_qualification_evidence"})
 
-    def __init__(self, store: Any, *, operator: OperatorDecision | None = None) -> None:
+    def __init__(self, store: Any, *, operator: OperatorDecision | None = None, before: Callable[[str], None] | None = None) -> None:
+        """`before(name)`: called before the outermost call takes the lock, as the operator check is (DEC28-02: what is approved is shown to
+        the verification controller's service first)."""
+        object.__setattr__(self, "_before", before)
         object.__setattr__(self, "_store", store)
         object.__setattr__(self, "_lock", threading.RLock())
         object.__setattr__(self, "_operator", operator)
@@ -680,12 +683,14 @@ class SerializedStore:
             raise PolicyDenied(f"protected store {name} changes what approvals bind: only through the control plane "
                                "(ControlPlane.record_qualification_evidence), whose transaction marks them STALE "
                                "(FR-GT-05)")
-        lock, operator = self._lock, self._operator
+        lock, operator, before = self._lock, self._operator, self._before
 
         def serialized(*a: Any, **kw: Any) -> Any:
             outer = operator is not None and not owned_by_caller(lock)
             if outer:                        # state store first (LOCK_ORDER), never inside the call
                 operator.decide()
+                if before is not None and name not in PROTECTED_LOOK_UPS:
+                    before(name)
             try:
                 with lock:
                     return value(*a, **kw)
@@ -4789,11 +4794,14 @@ class ControlPlane:
                 operator = OperatorDecision(project_id, self.operator_allowed)
                 if self.verification_service is not None and self.verification_service.project != project_id:
                     raise PolicyDenied(f"the verification controller's session is not {project_id}'s")
+                before = None
+                if self.verification_service is not None:
+                    before = self.verification_service.before = Presenter(self.verification_service, self.store.read, project_id)
                 self._persistent_stores[project_id] = SerializedStore(self.verification_service.store(
                     operator=operator) if self.verification_service is not None else persistent_protected_store(
                     self.protected_root, project_id, self.clock.iso, human_roles=self.directory.human_roles,
                     operator_allowed=operator, sandbox_roots=self.sandbox_roots,
-                    seal_key=self.protected_seal_key, cipher=cipher), operator=operator)
+                    seal_key=self.protected_seal_key, cipher=cipher), operator=operator, before=before)
             return self._persistent_stores[project_id]
 
     def forget_protected_store(self, project_id: str) -> None:

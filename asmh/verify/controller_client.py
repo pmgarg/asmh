@@ -28,6 +28,7 @@ class VerificationService:
 
     def __init__(self, call: Callable[[str, bytes], bytes], project: str):
         self._call, self.project = call, project
+        self.before: Callable[[str], None] = lambda _name: None              # shows what is approved (asmh.verify.approved_records.Presenter)
         self.executor = RemoteExecutor(self)
 
     def ask(self, name: str, **what: Any) -> Any:
@@ -80,6 +81,10 @@ class VerificationService:
         """The revocation record that the owner's signed operation orders."""
         return self.ask("revoke_evidence", envelope=dict(envelope), evidence_id=target["evidence_id"], reason=target["reason"])
 
+    def approvals(self) -> None:
+        """Show the service what is approved now, whatever is asked of it next; refused with its reason when it does not take it."""
+        self.before("approvals")
+
     def store(self, *, operator: Callable[[str], bool] | None = None) -> "RemoteStore":
         return RemoteStore(self, operator)
 
@@ -121,6 +126,26 @@ class RemoteStore:
     def _ask(self, method: str, *args: Any, **kwargs: Any) -> Any:
         return self._service.ask("store", method=method, args=list(args), kwargs=kwargs)
 
+    # the service holds a test against the requirement and the design that it knows to be approved, not against the caller's
+    def admit(self, principal: Mapping, test: Mapping, body: bytes, *, purpose: str = "protected_test.submit", authored_by: Mapping | None = None,
+              **_mine: Any) -> str:
+        return self._ask("admit", principal, test, body, purpose=purpose, authored_by=authored_by)
+
+    def analyse_test(self, principal: Mapping, handle: str, *, timing: Any = None, **_mine: Any) -> dict[str, Any]:
+        """``timing``: the routers' port (asmh.verify.performance_calibration.TimingPort); its signed records cross, never the port."""
+        return self._ask("analyse_test", principal, handle, timing=None if timing is None else timing.calibrations.handed())
+
+    # what a signed requirement review or a design changes for the tests, the service does itself when it is shown
+    def requirement_superseded(self, principal: Mapping, requirement_id: str) -> list[str]:
+        return []
+
+    def design_replaced(self, principal: Mapping, obligations: Iterable[Mapping], configuration: Iterable[Mapping] | None) -> list[str]:
+        return []
+
+    def tests_set_aside(self) -> list[dict[str, Any]]:
+        """The tests that only the owner's signature takes out of the suite."""
+        return self._service.ask("tests_set_aside")
+
     def vacuity_job(self, principal: Mapping, handle: str, purpose: str = "") -> _VacuityJob:
         return _VacuityJob(self._service, principal, handle)
 
@@ -138,11 +163,6 @@ class RemoteStore:
         return self._ask("record_qualification_evidence", principal, handle, ids, candidate=candidate, **kw)
 
 
-def _analyse_test(self: RemoteStore, *a: Any, timing: Any = None, **kw: Any) -> Any:
-    """``timing``: the routers' port (asmh.verify.performance_calibration.TimingPort); its signed records cross, never the port."""
-    return self._ask("analyse_test", *a, timing=None if timing is None else timing.calibrations.handed(), **kw)
-
-
 def _asked(name: str) -> Callable[..., Any]:
     def call(self: RemoteStore, *a: Any, **kw: Any) -> Any:
         return self._ask(name, *a, **kw)
@@ -150,9 +170,8 @@ def _asked(name: str) -> Callable[..., Any]:
     return call
 
 
-for _name in sorted(STORE - {"record_qualification_evidence", "analyse_test"}):
+for _name in sorted(STORE - {"record_qualification_evidence", "admit", "analyse_test"}):
     setattr(RemoteStore, _name, _asked(_name))
-setattr(RemoteStore, "analyse_test", _analyse_test)
 
 
 def _called(name: str) -> Callable[..., Any]:
@@ -173,6 +192,7 @@ class RemoteVerifier:
     store: Any
     identity_of: Callable[[], Mapping[str, Any]]
     semantic_review: Any = None
+    tasks_of: Callable[[str], Mapping[str, Mapping]] | None = None           # the project's build tasks in force (build_jobs.live_tasks)
     deployed: Any = None                                                     # asmh.verify.controller_phase2_client.Deployed; None: phase 1
 
     @property
@@ -182,6 +202,7 @@ class RemoteVerifier:
     def verify(self, *, repo: Path, commit: str, plan: Any, builder: Mapping, candidate_run: str | None, verifying_run: str,
                impact_report: Mapping | None = None, test_components: Mapping[str, str] | None = None,
                stop: Callable[[], bool] | None = None, release_scope: bool = False) -> VerificationRun:
+        self.service.before("verify")
         pinned = record_digest(dict(self.identity_of()))
         repository, refused = None, None
         try:
@@ -200,7 +221,8 @@ class RemoteVerifier:
         got = self.service.job("verify", {
             "repository": repository, "commit": commit, "plan": plan, "builder": builder, "candidate_run": candidate_run, "verifying_run": verifying_run,
             "impact_report": impact_report, "test_components": test_components,
-            "release_scope": release_scope, "refused": refused, "deployed": self._deployed()}, stop=stop or (lambda: False), answer=answer)
+            "release_scope": release_scope, "refused": refused, "deployed": self._deployed(),
+            "tasks": self.tasks_of and self.tasks_of(self.service.project)}, stop=stop or (lambda: False), answer=answer)
         run = got["run"]
         if run.candidate.commit != commit or record_digest(dict(run.executor)) != pinned:
             raise Unavailable("the verification service answered for another candidate or environment than the one asked for")
@@ -212,6 +234,7 @@ class RemoteVerifier:
 
     def profile_checks(self, repo: Path, commit: str, plan: Any, accepted: str | None) -> dict[str, dict]:
         """asmh.verify.cxx_profile.profile_checks, done by the service."""
+        self.service.before("profile_checks")
         try:
             return self.service.job("profile_checks", {"repository": packed(self.service, repo, commit, accepted), "commit": commit, "plan": plan,
                                                        "accepted": accepted, "deployed": self._deployed()}, answer=self.deployed.answer)
@@ -231,6 +254,7 @@ class RemotePublisher(EvidencePublisher):
         number = getattr(run, "number", None)
         if number is None:
             raise PolicyDenied("the verification service signs evidence for its own runs only")
+        self.service.before("publish")
         try:
             return self.service.ask("publish", number=number, requirement_versions=dict(requirement_versions), suite=dict(suite), attempt_id=attempt_id,
                                     policy_bundle=self.bundle_in_force(), created_at=self.clock())
@@ -243,6 +267,7 @@ class RemotePublisher(EvidencePublisher):
         """The service states what its own runs showed; the caller's ``details`` and ``logs_digest`` are not in the record."""
         if manifest is None or merged is None or self.repo is None:
             raise PolicyDenied("the verification service signs product evidence for a registered manifest, a merge tree and a known repository only")
+        self.service.before("publish_journey")
         ask = dict(record=manifest.record, signed=manifest.signed, requirement=dict(requirement), candidate=candidate, candidate_digest=candidate_digest,
                    merged=merged, suite=dict(suite), environment_digest=environment_digest, obligation_id=obligation_id, attempt_id=attempt_id,
                    policy_bundle=self.bundle_in_force(), created_at=self.clock())
@@ -283,6 +308,7 @@ class RemoteProduct:
                 from asmh.verify.controller_phase2_client import handed_over
                 return handed_over(dependencies, question)
             return judge(question["check"], question["observations"]) if question["kind"] == "judged" and judge is not None else None
+        self.service.before("product")
         return self.service.job("product", {
             "repository": packed(self.service, repo, commit), "commit": commit, "record": record, "signed": signed, "packaged": packaged, "replay": replay,
             "browser": browser, "judged": judge is not None, "phase2": phase2, "installs": dependencies is not None}, answer=answer)
