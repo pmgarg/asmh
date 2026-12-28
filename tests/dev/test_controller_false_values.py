@@ -66,7 +66,7 @@ TABLE: dict[str, dict[str, object]] = {
     "store.dispute": {
         "principal": WHO, "obligation_id": "SHOWN: only tests that failed here go; the details count those set aside",
         "reason": ({"candidates": ["a" * 40, "b" * 40]}, "did not fail here"), "criteria": ([TVS.C1], "did not fail here")},
-    "approved_now": {},
+    "approved_now": {}, "staging_way": {},
     "approve_requirements": {
         "packet": ({"format": "x"}, "comes as the packet"), "signed": ({}, "decision|signed|signature"),
         "derived": "SHOWN: what stays within a signed requirement by this service's own check, and is then fixed; it takes no test away "
