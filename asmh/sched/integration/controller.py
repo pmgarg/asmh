@@ -319,6 +319,9 @@ class IntegrationController:
         if cur is not None and cur != sha:
             return [f"branch {src!r} already exists on the repository host at {cur[:12]}, not the requested commit "
                     f"{str(sha)[:12]}: use a new branch name"]
+        head = self.host.head(tgt)
+        if head is not None and self.host.is_commit(sha) and self.host.is_ancestor(sha, head):
+            return [f"commit {str(sha)[:12]} is in {tgt!r} already, so there is nothing to merge: commit the change of this task first"]
         return []
 
     # ------------------------------------------------------------------ candidate commit into the host
