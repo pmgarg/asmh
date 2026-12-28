@@ -27,7 +27,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Iterator, Mapping
 
 from asmh.core.api import AsmhError, PolicyDenied, ReadView, ValidationError, check_proposal, record_digest, thaw
 from asmh.schemas import k5
@@ -59,6 +59,35 @@ class ProposalContext:
     @property
     def idempotency_key(self) -> str:
         return self.proposal["idempotency_key"]
+
+
+# FR-13-7: the sentences of a requirement and of a design's obligations are searched with word rules in the control plane's own process; their
+# time grows with the square of the length, so the length has a bound where such a text comes in. An ordinary sentence has 50 to 300 characters
+MAX_TEXT, MAX_TEXTS = 2_000, 20_000                          # characters: one text, and all texts of one requirement
+_PROSE = frozenset({"requirement.draft", "requirement.derive", "constraint.add"})
+
+
+def _texts(x: Any, at: str = "body") -> Iterator[tuple[str, str]]:
+    if isinstance(x, str):
+        yield at, x
+    elif isinstance(x, (Mapping, list, tuple)):
+        for k, v in x.items() if isinstance(x, Mapping) else enumerate(x):
+            yield from _texts(v, f"{at}/{k}")
+
+
+def too_long(kind: str, body: Any) -> str | None:
+    """Why a proposal's texts are not read at all: asked before the first check that reads them (the stage's own checks, the pipeline)."""
+    if kind == "design_compilation.submit":
+        of = body.get("compilation") if isinstance(body, Mapping) else None
+        texts = list(_texts(of.get("test_obligations"), "test_obligations")) if isinstance(of, Mapping) else []
+    elif kind in _PROSE:
+        texts = list(_texts(body))
+        if (n := sum(len(t) for _at, t in texts)) > MAX_TEXTS:
+            return f"the texts of this proposal have {n} characters together, more than {MAX_TEXTS}: propose several requirements"
+    else:
+        return None
+    return next((f"{at} has {len(t)} characters, more than {MAX_TEXT}: say it shorter, or in several criteria or obligations"
+                 for at, t in texts if len(t) > MAX_TEXT), None)
 
 
 Committer = Callable[[ProposalContext], Committed]
@@ -146,6 +175,8 @@ class ProposalPipeline:
             check_proposal(thaw(p))                    # SR-00 (FR-CP-13): no field the control plane derives
         except ValidationError as e:
             return None, [str(x) for x in (e.extensions or {}).get("errors") or [e.detail]][:10]
+        if long := too_long(p["kind"], p.get("body")):
+            return None, [long]
         # 2. the run and its lease
         if getattr(run, "revoked", True):
             return None, ["run is not live: its authority is revoked"]

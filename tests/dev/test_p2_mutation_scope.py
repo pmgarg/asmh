@@ -333,3 +333,10 @@ def test_composed_a_high_risk_task_on_an_existing_repository_gets_a_narrowed_sco
     signed = [r for r in f.evidence.store(f.p.prj).all_evidence() if r.get("level") == 2]
     assert signed and all("level 3 mutation scope CHANGED_AND_IMPACTED" in r["result"]["details"]
                           and "the impact analysis is APPROXIMATE" in r["result"]["details"] for r in signed)
+
+
+def test_a_cxx_number_python_does_not_read_is_no_site_and_stops_nothing():
+    """FR-06-6 for C++: a literal of 5,000 digits ended the generation of every mutant with a ValueError."""
+    from asmh.verify.mutation import generate_cxx_mutants
+    ms = generate_cxx_mutants({"src/a.cpp": "int f(int x) { return x + 1; }\n", "src/big.cpp": "auto n = " + "9" * 5000 + "; int k = 7;\n"})
+    assert {(m.path, m.description) for m in ms} == {("src/a.cpp", "+ -> -"), ("src/a.cpp", "1 -> 2"), ("src/big.cpp", "7 -> 8")}

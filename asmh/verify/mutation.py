@@ -204,10 +204,11 @@ def generate_mutants(files: Mapping[str, str], max_mutants: int = MAX_MUTANTS, l
             continue
         try:
             tree = ast.parse(files[path])
+            sites = list(_sites(tree))                    # ValueError also for a number whose digits Python does not write (FR-06-6)
         except (SyntaxError, ValueError, RecursionError, MemoryError):
             continue                                      # level 1 (clean rebuild) reports it
         nodes = list(ast.walk(tree))
-        for idx, op, desc in _sites(tree):
+        for idx, op, desc in sites:
             at = getattr(nodes[idx], "lineno", 0)
             end = getattr(nodes[idx], "end_lineno", None) or at
             if _within(lines, path, at, end):
@@ -266,6 +267,8 @@ def generate_cxx_mutants(files: Mapping[str, str], max_mutants: int = MAX_MUTANT
             if not _within(lines, path, at, at):
                 continue
             old = m.group(0)
+            if len(old) > 1000:                           # a number of so many digits: Python does not read more than 4300 (FR-06-6)
+                continue
             op, new = _CXX_OPS[old] if m.group("op") else ("BCR", "false" if old == "true" else "true") if m.group("bool") \
                 else ("CRP", str(int(old) + 1))
             sites.append((path, m.start(), old, op, new, changed is not None and _within(changed, path, at, at)))

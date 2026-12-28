@@ -47,7 +47,8 @@ def _plane(**kw):
     _, impl = to_implementation(p)
     p.tick()
     with p.store.read() as u:
-        others = [t.data["current_run_id"] for t in u.projections.list("task") if t.entity_id != impl]
+        others = [t.data["current_run_id"] for t in u.projections.list("task")
+                  if t.entity_id != impl and t.data.get("current_run_id")]            # phase 2: a stage may open a task that never ran
     for rid in others:
         p.fire("execution_run", rid, "R16", SVC)
     assert p.state("task", impl) == "LEASED"

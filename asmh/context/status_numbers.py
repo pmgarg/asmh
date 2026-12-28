@@ -242,17 +242,17 @@ _PATTERNS = [re.compile(p, re.I) for p in (
     rf"""%\{{http_code\}}[^\n;|)]{{0,300}}\)["']?\s*(?:==?|!=|-eq|-ne)\s*(?P<n>{_NUMBER})""",          # curl -w '%{{http_code}}'
     rf"""{_ASSERT}[\w.$]*{_STATUS}(?:\(\))?\s*,\s*(?P<n>{_LIST})\s*[,)]""",                                   # assertEquals(r.status, 404
     rf"""{_ASSERT}(?P<n>{_LIST})\s*,\s*[\w.$]*{_STATUS}(?:\(\))?\s*[,)]""",
-    rf"""(?<![A-Za-z0-9])(?:\w*status(?:_?codes?)?|abort|HTTP\w*)\(\s*(?:[\w.]+\s*,\s*)?(?P<n>{_LIST})\s*[,)]""",    # assertStatus(r, 404)
+    rf"""(?:(?<!\w)\w*status(?:_?codes?)?|(?<![A-Za-z0-9])(?:abort|HTTP(?:(?!_HTTP)\w)*))\(\s*(?:[\w.]+\s*,\s*)?(?P<n>{_LIST})\s*[,)]""",    # assertStatus(r, 404)
     r"""\.(?:get|post|put|patch|delete|head|options)\(\s*['"`][^;]{0,400}?\)\s*\.expect\(\s*(?P<n>\d{3})\s*[,)]""")]    # supertest
 
 
 def _without_patterns(text: str) -> str:
-    out = text
+    out = list(text)                                              # in place: a copy for each number is quadratic (FR-13-7)
     for p in _PATTERNS:
         for m in p.finditer(text):
             a, b = m.span("n")
-            out = out[:a] + " " * (b - a) + out[b:]
-    return out
+            out[a:b] = " " * (b - a)
+    return "".join(out)
 
 
 def common_numbers(text: str) -> frozenset[str]:

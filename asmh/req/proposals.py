@@ -190,12 +190,11 @@ def proposal_committers(svc: Any) -> dict[str, Callable[[Any], dict[str, Any]]]:
             target = revisable_draft([p for p in u.projections.list("requirement")
                                       if p.data.get("project_id") == t["project_id"]], body.get("title"), named)
         becomes = target or stable_id("req", seed)
-        if RC.cited_constraints(body):             # CR-0024: the one rewrite of a refused constraint
-            with svc.engine.store.read() as u:
-                refusals, updates = RC.rewrite_check(u, t["project_id"], body, requirement_id=becomes)
-            _put_refused(svc, t["project_id"], updates)
-            if refusals:
-                raise ValidationError("; ".join(refusals) + ". Nothing was recorded for this draft.")
+        with svc.engine.store.read() as u:         # CR-0024: the one rewrite of a refused constraint, and every revision of it
+            refusals, updates = RC.rewrite_check(u, t["project_id"], body, requirement_id=becomes)
+        _put_refused(svc, t["project_id"], updates)
+        if refusals:
+            raise ValidationError("; ".join(refusals) + ". Nothing was recorded for this draft.")
         review_problems = draft_review_problems(svc, t["project_id"], body,
                                                 exclude={stable_id("req", seed), target or ""})
         if review_problems:                     # real-model run 7: the run sees what the spec review would find
