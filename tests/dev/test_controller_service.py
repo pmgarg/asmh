@@ -140,8 +140,8 @@ def test_a_failing_test_keeps_its_text_in_the_service(zone, verified):
     assert run.outcome == "FAIL" and [r.obligation_id for r in bad] == ["TO-MUL"] and all(r.detail.startswith("withheld, sha256:") for r in bad)
     ids = _publish(verified, run)
     assert verified.kept.get(ids["TO-MUL"])["result"]["outcome"] == "FAIL"
-    told = [line for line in zone.controller.details.read(PRJ)]
-    assert any(r["detail"] for r in told[-1]["results"]) and b"mul" not in (zone.root / "c/log" / f"{PRJ}.verification.sealed.log").read_bytes()
+    told = [line for line in zone.controller.details.read(PRJ)]                   # sealed text is base64: three letters occur in it by chance, a quote never
+    assert any(r["detail"] for r in told[-1]["results"]) and b'"detail"' not in (zone.root / "c/log" / f"{PRJ}.verification.sealed.log").read_bytes()
 
 
 @pytest.mark.parametrize("change, why", [

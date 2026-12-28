@@ -77,8 +77,7 @@ def test_level_3_does_not_run_a_later_tasks_test(b):  # noqa: F811
                             candidate_run=job["candidate_run"], verifying_run=job["verifying_run"])
     (mut,) = [r for r in run.results if r.level == 3]
     assert "does not pass on the unmutated candidate" not in mut.detail and "1 black-box tests run" in mut.detail, mut
-    loose = b.verifier._level3(run.candidate, b.verifier.workdir / "none", replace(plan, obligations=(), service_command=()),
-                               True, set())
+    loose = b.verifier._level3(run.candidate, b.verifier.workdir / "none", replace(plan, obligations=(), service_command=()), True)
     assert loose[0].failure_class == "NOT_RUN"                       # nothing in the plan's scope: never a pass
 
 

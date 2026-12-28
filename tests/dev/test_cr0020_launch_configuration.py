@@ -324,7 +324,7 @@ def test_a_level2_launch_the_current_design_does_not_allow_is_unverifiable_never
     svc = VerifierService(Exec(), s, tmp_path)
     plan = TVS.plan(criteria=(C1,), service_command=("python", "-I", "/ws/server.py"), configuration=(MODE,))
     from types import SimpleNamespace
-    out = svc._level2(SimpleNamespace(root=tmp_path, files=()), tmp_path, plan, True, set())
+    out = svc._level2(SimpleNamespace(root=tmp_path, files=()), tmp_path, plan, True)
     (res,) = [x for x in out if x.obligation_id == "TO-PORT"]
     assert (res.outcome, res.failure_class) == ("UNVERIFIABLE", "LAUNCH_REFUSED") and calls == []
 
