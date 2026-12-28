@@ -8,7 +8,8 @@ FR-VR-27).
   PROPOSED, AWAITING_APPROVAL      the controller's freeze step
   GENERATE, REPAIR, REVIEW         `generate` or `review` is asked for the work of an agent; None: it is asked for and not ready
   RUNTIME                          the runtime checks run here, in the isolated executor, on the frozen snapshot of the commit
-  TICKET, APPROVAL                 the ticket is made, and admitted as soon as a person's approval of exactly this ticket stands
+  TICKET                           the failure is diagnosed: only the product's own fault is repaired; the checks run again for any other passing one
+  APPROVAL                         the ticket is made, and admitted as soon as a person's approval of exactly this ticket stands
   REPLAY                           the clean replay runs here; then AWAITING_EXPERT, or REPLAYED with the computed verdict
 
 A fault in one contract is told in its row and holds up no other. What an agent says decides nothing here: a commit is read from the project's own
@@ -53,7 +54,6 @@ class PaperStage:
     executor          the isolated executor of the verification controller
     repo_of           (project_id) -> the project's own repository
     judges            (project_id) -> its JudgeRegistry (`route`)
-    repair_allowed    (task_id): raises unless the current diagnosis of the task says REPAIR
     licence_of        (repository, commit) -> the licence the controller read itself, None: nobody but the agent says it
     datasets_of       (project_id, contract_id) -> datasets of the approved registry (asmh.verify.api.scientific.Dataset)
     generate, review  (project_id, task_id, brief) -> None while the agent's work is not there, else (commit, run id, provenance regions) and
@@ -63,7 +63,7 @@ class PaperStage:
     `sign(record, bindings)` seals a final replay and `sealed(envelope, record, bindings)` says that a seal is good; both or neither."""
 
     def __init__(self, engine: Any, *, approvals: Approvals, clock: Callable[[], datetime], human_roles: Callable[[str], Iterable[str]], research: Research,
-                 executor: Any, repo_of: Callable[[str], str | os.PathLike], judges: Callable[[str], Any], repair_allowed: Callable[[str], None],
+                 executor: Any, repo_of: Callable[[str], str | os.PathLike], judges: Callable[[str], Any],
                  licence_of: Callable[[str, str], str | None], datasets_of: Callable[[str, str], Sequence[Any]],
                  generate: Callable[[str, str, Mapping[str, Any]], tuple[str, str, list] | None],
                  review: Callable[[str, str, Mapping[str, Any]], tuple[str, Mapping, Mapping] | None], ask: Callable[[str, Mapping[str, Any]], Any],
@@ -72,7 +72,7 @@ class PaperStage:
         if (sign is None) != (sealed is None):
             raise ValidationError("a plane that seals its replays also checks the seals: give `sign` and `sealed` together")
         self.engine, self.approvals, self.clock, self.human_roles, self.research, self.executor = engine, approvals, clock, human_roles, research, executor
-        self.repo_of, self.judges, self.repair_allowed, self.datasets_of = repo_of, judges, repair_allowed, datasets_of
+        self.repo_of, self.judges, self.datasets_of = repo_of, judges, datasets_of
         self.generate, self.review, self.ask, self.sign, self.sealed, self.timeout_s, self.phase = generate, review, ask, sign, sealed, timeout_s, phase
         self.contracts = PaperContracts(engine, approvals=approvals, clock=clock, human_roles=human_roles, licence_of=licence_of, phase=phase)
         self._busy: dict[str, Lock] = {}
@@ -82,7 +82,7 @@ class PaperStage:
     def builds(self, project_id: str, files_of: Callable[[str, str], Mapping[str, str]] | None = None) -> PaperBuilds:
         """The builds of a project. A person's `decide_review` goes here."""
         return PaperBuilds(self.engine, self.contracts, files_of=files_of or _outside, clock=self.clock, judge_route=self.judges(project_id).route,
-                           repair_allowed=self.repair_allowed, human_roles=self.human_roles, phase=self.phase)
+                           human_roles=self.human_roles, phase=self.phase)
 
     def replays(self, project_id: str, candidate_of: Callable[[str, str], Any] | None = None) -> Any:
         """The clean replays of a project. The expert's `review` goes here."""
@@ -211,6 +211,17 @@ class PaperStage:
                                                    timeout_s=self.timeout_s, datasets=self.datasets_of(project_id, cid), phase=self.phase)
                 builds.record_runtime(**where, commit=s.commit, checks=checks, idempotency_key=mark)
             elif s.state == "TICKET":
+                d = builds.diagnose(**where, idempotency_key=mark)
+                if d["recovery_action"] == "RETRY":
+                    if gone := sorted(x.name for x in self.datasets_of(project_id, cid) if x.path is None):
+                        row["why"] = f"waits for the dataset {', '.join(gone)}: {s.why}"
+                        return
+                    builds.rerun(**where, idempotency_key=mark)
+                    before = None                                  # it may fail in the same way; `rerun` itself is bounded
+                    continue
+                if d["recovery_action"] != "REPAIR":
+                    row["why"] = f"diagnosed {d['recovery_class']}, recovery {d['recovery_action']}, so nothing is repaired; a person decides. {s.why}"
+                    return
                 builds.open_ticket(**where, task_id=task, idempotency_key=mark)
             elif s.state == "APPROVAL":
                 if self.approvals.granted(project_id, ("REVIEW",), s.ticket["id"], s.ticket["digest"]) is None:
@@ -249,7 +260,7 @@ class PaperStage:
 
     # ---------------------------------------------------------------- what waits for a person beside the approvals
     def open_decisions(self, project_id: str) -> list[dict[str, Any]]:
-        """Reviews by an uncalibrated judge (`builds(project).decide_review`, role qa or expert) and replays (`replays(project).review`, role expert),
+        """Failures no repair and no other run may cure (the contract is withdrawn, or its cause removed), reviews by an uncalibrated judge (`builds(project).decide_review`, role qa or expert) and replays (`replays(project).review`, role expert),
         each with the record the person reads and its digest."""
         with self.engine.store.read() as u:
             rows = [(cid, d) for cid, _, d in self._live(ReadView(u), project_id) if d["status"] == FROZEN]
@@ -259,6 +270,8 @@ class PaperStage:
             if s.state == "PERSON":
                 pending = self.builds(project_id).pending(project_id, cid)
                 out.append({"what": "REQUIREMENT_REVIEW", "contract_id": cid, "commit": s.commit, "units": pending, "digest": record_digest(pending)})
+            elif s.state == "TICKET" and (failure := self.builds(project_id).stuck(project_id, cid)) is not None:
+                out.append({"what": "PAPER_FAILURE", "contract_id": cid, "commit": s.commit, "why": s.why, "diagnosis": failure, "digest": failure["failure_key"]})
             elif s.state == "REPLAY":
                 rid = _rules().ScientificReplays.id_of(d["digest"], s.commit)
                 try:

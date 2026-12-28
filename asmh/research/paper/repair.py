@@ -8,6 +8,7 @@ everybody asks it:
   REVIEW     units of the candidate have no verdict: the independent requirement review reads them (never the generator's session)
   PERSON     a review whose judge is not calibrated waits for a person with the qa or expert role
   RUNTIME    the runtime validation of the candidate is missing
+  TICKET     something failed: `diagnose` says why. Only a diagnosis whose recovery is REPAIR becomes a ticket; RETRY runs the checks again, bounded
   APPROVAL   the ticket would edit a unit that already passed: a person's REVIEW approval of exactly this ticket is asked for
   REPAIR     the admitted ticket is to be worked on
   REPLAY     every unit passed, the runtime checks passed, the invariant holds: the clean replay is next. Until it is done nothing is "reproduced"
@@ -40,6 +41,7 @@ REVIEW_FAMILY = "requirement_review"
 REVIEW_ROLES = frozenset({"qa", "expert"})
 VERDICTS = ("PASS", "MISSING", "WRONG_SURFACE", "INCONSISTENT_WITH_SOURCE")
 MAX_TEXT = 2000
+MAX_RERUNS = 2                                  # of the runtime checks of one candidate, when what failed was not the candidate (C13.10: bounded)
 
 
 @dataclass(frozen=True)
@@ -53,14 +55,13 @@ class Step:
 
 class PaperBuilds:
     """Ports: `files_of(project_id, commit)`: the committed text files {path: text}; `judge_route(family, judge)`: JUDGE or HUMAN_REVIEW
-    (JudgeRegistry.route); `repair_allowed(task_id)`: raises unless the current diagnosis of the task says REPAIR (asmh.verify.api)."""
+    (JudgeRegistry.route)."""
 
     def __init__(self, engine: Any, contracts: PaperContracts, *, files_of: Callable[[str, str], Mapping[str, str]], clock: Callable[[], datetime],
                  judge_route: Callable[[str, Mapping[str, Any]], str] = lambda _family, _judge: "HUMAN_REVIEW",
-                 repair_allowed: Callable[[str], None] = lambda _task: None,
                  human_roles: Callable[[str], Iterable[str]] = lambda _id: (), phase: int = RUNTIME_PHASE):
         self.engine, self.contracts, self.files_of, self.clock = engine, contracts, files_of, clock
-        self.judge_route, self.repair_allowed, self.human_roles, self.phase = judge_route, repair_allowed, human_roles, phase
+        self.judge_route, self.human_roles, self.phase = judge_route, human_roles, phase
 
     # ---------------------------------------------------------------- the record
     def _on(self, operation: str, story: str = "S5.2.3") -> None:
@@ -201,7 +202,7 @@ class PaperBuilds:
         if sorted(c["check"] for c in checks) != sorted(set(want)):
             raise ValidationError(f"the plan asks for {sorted(set(want))}, each once; got {sorted(c['check'] for c in checks)}")
         r["runtime"] = [thaw(c) for c in checks]
-        self._save(project_id, bid, b, version, f"runtime:{idempotency_key}")
+        self._save(project_id, bid, b, version, f"runtime:{version}:{idempotency_key}")
         return self.step(project_id, contract_id)
 
     # ---------------------------------------------------------------- what is next
@@ -254,6 +255,48 @@ class PaperBuilds:
         """The preservation invariant on the recorded candidate: own, proj, prov not empty, and a verdict for every active unit."""
         return r["violations"] + [{"unit_id": u["unit_id"], "predicate": "VERDICT"} for u in active(frozen["contract"]) if u["unit_id"] not in r["verdicts"]]
 
+    # ---------------------------------------------------------------- diagnosis (C13.10)
+    def _diagnosis(self, project_id: str, frozen: Mapping[str, Any], b: Mapping[str, Any]) -> dict[str, Any]:
+        r = self._base(b)
+        return _rules().diagnose(project_id=project_id, task_id=frozen["task_id"], contract_digest=frozen["digest"], commit=r["commit"], attempt=len(b["rounds"]),
+                                 created_at=self._now(), verdicts=r["verdicts"], violations=self._violations(frozen, r), runtime=r["runtime"] or ())
+
+    def diagnose(self, *, project_id: str, contract_id: str, idempotency_key: str) -> dict[str, Any]:
+        """The controller's diagnosis of the candidate that failed, recorded once with it; what it reads is its own record of the checks and verdicts."""
+        self._on("diagnose", "S5.3.4")
+        frozen, bid, b, version = self._open(project_id, contract_id)
+        now = self._step(project_id, frozen, bid, b)
+        if now.state != "TICKET":
+            raise Conflict(f"no failure waits for a diagnosis: the build is at {now.state}")
+        r, d = self._base(b), self._diagnosis(project_id, frozen, b)
+        if (held := r.get("diagnosis")) is not None and held["failure_key"] == d["failure_key"]:
+            return held
+        r["diagnosis"] = d
+        self._save(project_id, bid, b, version, f"diagnose:{version}:{idempotency_key}")
+        return d
+
+    def rerun(self, *, project_id: str, contract_id: str, idempotency_key: str) -> Step:
+        """Have the runtime checks run again because their diagnosis says RETRY: the failure was not the candidate's. At most MAX_RERUNS times for
+        one candidate; what was seen stays on record. After that the build stands until a person acts."""
+        self._on("rerun", "S5.3.4")
+        frozen, bid, b, version = self._open(project_id, contract_id)
+        r = self._base(b)
+        if self._step(project_id, frozen, bid, b).state != "TICKET" or (r.get("diagnosis") or {}).get("recovery_action") != "RETRY" \
+                or r["diagnosis"]["failure_key"] != self._diagnosis(project_id, frozen, b)["failure_key"]:
+            raise PolicyDenied("the checks run again only after a diagnosis of exactly this failure whose recovery is RETRY")
+        if len(before := r.get("reruns") or []) >= MAX_RERUNS:
+            raise PolicyDenied(f"the checks of {r['commit']} ran {len(before) + 1} times and failed for reasons outside the candidate: a person decides")
+        r["reruns"] = [*before, {"runtime": r["runtime"], "diagnosis": r["diagnosis"], "at": self._now()}]
+        r["runtime"], r["diagnosis"] = None, None
+        self._save(project_id, bid, b, version, f"rerun:{version}:{idempotency_key}")
+        return self.step(project_id, contract_id)
+
+    def stuck(self, project_id: str, contract_id: str) -> dict[str, Any] | None:
+        """The diagnosis that leaves the build to a person: neither a repair, nor another run of the checks that is still allowed."""
+        r = self._base(self._open(project_id, contract_id)[2]) or {}
+        d = r.get("diagnosis")
+        return d if d and (d["recovery_action"] not in ("REPAIR", "RETRY") or d["recovery_action"] == "RETRY" and len(r.get("reruns") or ()) >= MAX_RERUNS) else None
+
     # ---------------------------------------------------------------- tickets (C13.12, C13.18)
     def open_ticket(self, *, project_id: str, contract_id: str, task_id: str, idempotency_key: str) -> Step:
         """The controller builds the ticket for what failed. The units to check again are the whole impact closure; an edit to a file of a unit
@@ -263,8 +306,13 @@ class PaperBuilds:
         now = self._step(project_id, frozen, bid, b)
         if now.state != "TICKET":
             return now
-        self.repair_allowed(task_id)
         r, c = self._base(b), frozen["contract"]
+        if task_id != frozen["task_id"]:
+            raise PolicyDenied(f"the contract is the one of task {frozen['task_id']}, not of {task_id}")
+        d, held = self._diagnosis(project_id, frozen, b), r.get("diagnosis")
+        if held is None or (held["failure_key"], held["recovery_action"]) != (d["failure_key"], d["recovery_action"]) or d["recovery_action"] != "REPAIR":
+            raise PolicyDenied(f"a repair needs the diagnosis of exactly this failure, with REPAIR as its recovery (got "
+                               f"{held['recovery_action'] if held else 'no diagnosis'})")
         unit_files = {u["unit_id"]: list(u["file_contracts"]) for u in active(c)}
         failed = [u for u in now.units if u in unit_files]
         targets = {p for u in failed for p in unit_files[u]}
@@ -274,8 +322,9 @@ class PaperBuilds:
                 targets |= {p for p in x.get("files") or () if p in r["files"]} or ({*c["architecture"]["file_tree"]} if not failed else set())
         t = self._ticket(project_id, frozen, r, task_id, failed=list(now.units), targets=sorted(targets), edits=now.why.split("; "),
                          left=c["repair_budget"] - (len(b["rounds"]) - 1))
+        t["diagnosis"] = held["failure_key"]
         b["tickets"].append(self._admitted(project_id, frozen, r, t))
-        self._save(project_id, bid, b, version, f"ticket:{idempotency_key}")
+        self._save(project_id, bid, b, version, f"ticket:{version}:{idempotency_key}")
         return self.step(project_id, contract_id)
 
     @staticmethod
@@ -335,7 +384,7 @@ class PaperBuilds:
             self._admitted(project_id, frozen, r, t)
             if t["errors"]:
                 raise PolicyDenied("; ".join(t["errors"]), problems=t["errors"])
-            self._save(project_id, bid, b, version, f"admit:{idempotency_key}")
+            self._save(project_id, bid, b, version, f"admit:{version}:{idempotency_key}")
         return self.step(project_id, contract_id)
 
     def open_questions(self, project_id: str, contract_id: str) -> list[dict[str, Any]]:
@@ -387,7 +436,8 @@ class PaperBuilds:
 def validate_and_repair(builds: PaperBuilds, *, project_id: str, contract_id: str, task_id: str, generate: Callable[[Step], tuple[str, str, list]],
                         review: Callable[[Step], tuple[str, Mapping, Mapping]], runtime: Callable[[Step], list]) -> Step:
     """Drive a build as far as it goes without a person (LLD C09.12). `generate(step) -> (commit, run id, provenance)` answers GENERATE and REPAIR;
-    `review(step) -> (run id, judge, verdicts)`; `runtime(step) -> checks`. Returns at REPLAY, STOPPED, PERSON or APPROVAL; safe to call again."""
+    `review(step) -> (run id, judge, verdicts)`; `runtime(step) -> checks`. Returns at REPLAY, STOPPED, PERSON, APPROVAL, or
+    TICKET when the diagnosis allows no repair; safe to call again."""
     where: dict[str, Any] = {"project_id": project_id, "contract_id": contract_id}
     seen: set[str] = set()
     while True:
@@ -406,5 +456,7 @@ def validate_and_repair(builds: PaperBuilds, *, project_id: str, contract_id: st
             builds.record_review(**where, commit=s.commit, run_id=run_id, judge=judge, verdicts=verdicts, idempotency_key=mark)
         elif s.state == "RUNTIME":
             builds.record_runtime(**where, commit=s.commit, checks=runtime(s), idempotency_key=mark)
+        elif builds.diagnose(**where, idempotency_key=mark)["recovery_action"] != "REPAIR":
+            return s
         else:
             builds.open_ticket(**where, task_id=task_id, idempotency_key=mark)
