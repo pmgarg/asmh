@@ -40,7 +40,7 @@ from asmh.adapters.tools import TOOLS, admit_tools
 from asmh.context.api import select_strategy
 from asmh.adapters.source_tool import FETCH_SOURCE
 from asmh.adapters.proposal_tool import TOOL_NAMES as PROPOSAL_TOOLS, proposal_config
-from asmh.core.api import workdirs
+from asmh.core.api import RUNTIME_PHASE, workdirs
 from asmh.core.interfaces import PolicyDenied, Unavailable, ValidationError, bytes_digest, record_digest
 
 IMAGE = "asmh-pi-runtime:dev"
@@ -49,6 +49,7 @@ SRC = Path(__file__).resolve().parents[2]                     # the asmh package
 CODE_FILES = ("adapters/pi/runtime.py", "adapters/pi/channel.py", "adapters/pi/asmh_extension.ts",
               "adapters/pi/adapter.py", "adapters/tools.py", "adapters/shim.py", "adapters/sdk.py",
               "adapters/middleware.py", "adapters/contracts/middleware-baseline.yaml", "context/loop.py",
+              "context/run_context.py", "context/strategy.py", "context/optional_strategies.py", "context/repository_files.py",
               "context/bundle.py", "adapters/container/stores.py", "adapters/source_tool.py")
 HOOKS = [{"hook": h, "native_event": n, "mode": "BLOCKING", "may_mutate": m} for h, n, m in (
     ("before_context_build", "control_plane.bundle", True), ("before_model_call", "gateway.request", False),
@@ -146,7 +147,7 @@ DEFAULT_CONTEXT_CONFIG = {"context.strategy": "compact"}
 GATEWAY_BYTES_PER_TOKEN = 5
 
 
-def context_strategy(config: Mapping[str, Any], *, model_id: str, task_kind: str) -> dict[str, Any]:
+def context_strategy(config: Mapping[str, Any], *, model_id: str, task_kind: str, phase: int = RUNTIME_PHASE) -> dict[str, Any]:
     """The run's context strategy: asmh.context.api.select_strategy over the configuration, plus how Pi applies it.
     A strategy the runtime cannot apply refuses the start (never silently replaced)."""
     guard = config.get(GUARD_SETTING, False)
@@ -154,7 +155,7 @@ def context_strategy(config: Mapping[str, Any], *, model_id: str, task_kind: str
         raise LaunchRefused(f"CONTEXT_STRATEGY_UNSUPPORTED: {GUARD_SETTING} is true or false, not {guard!r}")
     applied = GUARD_MECHANISM if guard else PI_MECHANISM
     try:
-        rec = select_strategy(config, model_id=model_id, task_kind=task_kind)
+        rec = select_strategy(config, model_id=model_id, task_kind=task_kind, phase=phase)
         if rec["strategy"] not in applied:
             raise ValidationError(f"the pi runtime cannot apply context strategy {rec['strategy']!r} without the context guard")
     except ValidationError as e:
@@ -167,7 +168,7 @@ def context_strategy(config: Mapping[str, Any], *, model_id: str, task_kind: str
 
 
 def context_config_identity(config: Mapping[str, Any], *, task_kinds: Sequence[str],
-                            model_ids: Sequence[str]) -> dict[str, Any]:
+                            model_ids: Sequence[str], phase: int = RUNTIME_PHASE) -> dict[str, Any]:
     """The identity of a PiTrial(context_config=...) setting, for an arm that varies the context strategy (protocol
     F-minus-context-strategy, OI-4): {"config", "digest", "strategies": {"<model>/<kind>": strategy record digest}}.
     Every (model, kind) the arm can run must resolve to a strategy this runtime applies, else the setting is refused
@@ -177,7 +178,7 @@ def context_config_identity(config: Mapping[str, Any], *, task_kinds: Sequence[s
     out = {}
     for m in model_ids:
         for k in task_kinds:
-            out[f"{m}/{k}"] = context_strategy(cfg, model_id=m, task_kind=k)["digest"]
+            out[f"{m}/{k}"] = context_strategy(cfg, model_id=m, task_kind=k, phase=phase)["digest"]
     return {"config": cfg, "digest": record_digest(cfg), "strategies": out}
 
 
@@ -225,6 +226,7 @@ class PiAdapter(ContainerAdapter):
         # settings and is recorded per run before it starts (on_context_strategy: record_context_strategy)
         self.context_config = dict(context_config if context_config is not None else DEFAULT_CONTEXT_CONFIG)
         self.strategies: dict[str, dict[str, Any]] = {}
+        self.phase = RUNTIME_PHASE                            # the phase the plane is enabled at (PiTrial.bind)
         self.on_context_strategy: Callable[[str, Mapping[str, Any]], None] | None = None
         # S1.14.4: told the gateway's records of every call it forwarded for a run (RunUsageRecorder); a recorder
         # error never breaks the model call: it is kept in usage_errors, and the run's reconciliation shows the gap
@@ -300,7 +302,7 @@ class PiAdapter(ContainerAdapter):
             raise LaunchRefused("MIDDLEWARE_MANIFEST_REJECTED: " + "; ".join(errs[:3]))
         rid = request["run_id"]
         strategy = context_strategy(self.context_config, model_id=self.model_id_of(request["model"]),
-                                    task_kind=request["task_kind"])
+                                    task_kind=request["task_kind"], phase=self.phase)
         run_dir = self._runs_root / rid
         sock = run_dir / "sock"
         sock.mkdir(parents=True, exist_ok=True)
@@ -340,7 +342,7 @@ class PiAdapter(ContainerAdapter):
                "idle_s": lim["cmd_idle_s"], "absolute_s": lim["cmd_abs_s"], "output_cap_tokens": lim["output_cap_tokens"],
                "control_sock": "/asmh/sock/control.sock", "model_sock": model_sock, "canaries": self.canaries,
                "run_timeout_s": self.run_timeout_s, "runtime_version": PI_VERSION,
-               "context_strategy": strategy, **self.model_limits(request, gw_max, gw_bytes),
+               "context_strategy": strategy, **self.run_budget(request, strategy), **self.model_limits(request, gw_max, gw_bytes),
                **self.model_reasoning(request)}
         if self.profile(request) == EXPERIMENT_PROFILE:        # S2.6.1: works and commits in its scratch workspace
             cfg.update(workspace=WORKDIR, workspace_mode="rw", outputs=True)
@@ -348,6 +350,14 @@ class PiAdapter(ContainerAdapter):
         (run_dir / "config.json").chmod(0o644)
         with self._runs_lock:
             self._runs[rid] = {"server": srv, "gate": gate, "dir": run_dir}
+
+    def run_budget(self, request: Mapping[str, Any], strategy: Mapping[str, Any]) -> dict[str, Any]:
+        """What the reminder about the run's budget (FR-CX-04) is reckoned from: the run's budget and its model's prices, only when the run
+        has reminders. Advice: the ledger at the gateway is what holds the budget."""
+        if (strategy.get("optional") or {}).get("reminders") is not True:
+            return {}
+        prof = self.model_profile_of(request) if self.model_profile_of is not None else None
+        return {"run_budget": {**request["budget"], "pricing": dict((prof or {}).get("pricing") or {})}}
 
     def model_limits(self, request: Mapping[str, Any], gateway_max: int | None = None,
                      gateway_bytes: int | None = None) -> dict[str, int]:

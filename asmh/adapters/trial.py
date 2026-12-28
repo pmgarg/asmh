@@ -50,11 +50,11 @@ from asmh.adapters.runflow import (ROUTE_RECORD, chain_started, record_context_s
                                    routing_gate, run_checkpointer)
 from asmh.adapters.workspaces import container_confinement_of, k1_workspace_of, run_profile
 from asmh.adapters.experiments import PROFILE as EXPERIMENT_PROFILE, ExperimentWorkspaces, store_paths
-from asmh.adapters.pi.adapter import IMAGE, PiAdapter
+from asmh.adapters.pi.adapter import GUARD_SETTING, IMAGE, PiAdapter
 from asmh.adapters.proposal_tool import kinds_for
 from asmh.adapters.runflow import RequestBuilder, RunLauncher, RuntimeCatalogue, RuntimeGuards
 from asmh.adapters.tools import TOOLS
-from asmh.context.api import BundleStore, RunLoopMonitor, TaskContext
+from asmh.context.api import BundleStore, RunLoopMonitor, TaskContext, optional_settings
 from asmh.core.api import thaw
 from asmh.core.interfaces import Conflict, PolicyDenied, ValidationError, new_id, record_digest
 
@@ -311,19 +311,33 @@ class PiTrial:
             raise PolicyDenied("an evaluation trial routes every model call through the routing table (S1.6.5, "
                                "FR-MR-01/03): bind routing=, never a fixed model=")
         if routing is not None:
-            from asmh.router.api import RoutedModels
+            from asmh.router.api import RoutedModels, diagnosed
             routed = RoutedModels(routing["table"], data_classes_of=routing["data_classes_of"], profiles=profiles,
-                                  served=routing.get("served"))
+                                  served=routing.get("served"),
+                                  # S5.1.2 (FR-MR-02): the controller's diagnoses decide, and the features negotiation will ask for
+                                  **({"failures_of": diagnosed(cp.store),
+                                      "needs_of": lambda task: list(task.get("required_model_features") or ())}
+                                     if cp.engine.enabled_phase >= 5 else {}))
+            unknown = {c["model_profile"]["ref"] for e in routed.table["entries"].values() for c in (e, *e.get("alternatives", ()))} \
+                - set(self.adapter.declare()["model_profiles"])
+            if unknown and routed.failures_of is not None:       # an escalated run would be refused by the runtime, every time
+                raise ValidationError(f"the routing table names model profiles the runtime does not declare: {sorted(unknown)}")
             model = routed
             route_started = routing_gate(cp.engine, routed, accepted=routing.get("accepted"),
                                          reports=routing["reports"], verify_report=routing["verify_report"])
         self.routed = model if routing is not None else None
         self.cp, self.run_identity, self.gateway_for = cp, run_identity, model_gateway_for
+        if cp.engine.enabled_phase >= 5:             # S5.1.1: how this runtime keeps the builders apart; without it one builder works at a time
+            cp.worker_isolation = cp.parallel.isolation_of(self)
         self.adapter.task_of = lambda run_id: self._task_of_run(run_id)[0]
         # C6: what answers each run's model calls is recorded from the composed gateway before the run starts
         self.adapter.on_model_provenance = lambda rid, prov: record_model_provenance(cp.engine, rid, prov)
         # S1.8.2: the context strategy each run was started with, recorded before it starts
         self.adapter.on_context_strategy = lambda rid, rec: record_context_strategy(cp.engine, rid, rec)
+        # S5.1.5 (FR-CX-04): the optional strategies the configuration switches on; one this plane cannot have is refused here
+        self.adapter.phase = cp.engine.enabled_phase
+        optional = optional_settings(self.adapter.context_config, guard=self.adapter.context_config.get(GUARD_SETTING) is True,
+                                     phase=self.adapter.phase)
         # S1.14.4: one usage record per answered model call, priced from the model-profile store (C05.2)
         # S1.6.8: `profiles` is the model-profile store (C05.2, asmh.router.api.ModelProfiles); negotiation checks the
         # routed model's normalised features against it, and usage records are priced from it by default
@@ -418,6 +432,7 @@ class PiTrial:
                                    source_texts=getattr(getattr(cp, "design_compiler", None),        # phase 2 (C10.2)
                                                         "source_texts", None),
                                    baseline_index=getattr(cp, "baseline_index", None),        # phase 2 (C08)
+                                   hints_version=optional.get("hints_version"),               # phase 5 (S5.1.5): off unless configured
                                    memory_entries=getattr(getattr(cp, "late", None), "memory_entries", None),       # phase 3 (S3.3.1)
                                    approved_stack=getattr(getattr(cp, "late", None), "stack_text", None))           # phase 3 (S3.2.2)
         builder = RequestBuilder(cp.store, context=self.context, tools=tools or (lambda t: list(TOOLS)),
