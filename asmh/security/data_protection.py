@@ -124,6 +124,9 @@ _EVIDENCE_AUDIT += ("deployment", "release_manifest", "release_vulnerability_rep
                     "incident", "incident_evidence", "production_health", "error_budget_risk", "maintenance_item", "vulnerability_scan",
                     "vulnerability_notice", "expiry_date", "project_retirement")
 _SPEC += ("operations_declaration",)
+# phase 5 (S5.2.3, S5.2.4, S5.3.4, S5.4.2): what a paper reproduction has to show, and what its builds and replays showed
+_SPEC += ("paper_contract", "scientific_rubric")
+_EVIDENCE_AUDIT += ("paper_build", "scientific_replay")
 _PROJECT_MEMORY += ("engineer_feedback",)
 RECORD_CLASSES: Mapping[str, str] = {
     **{n: "SPEC" for n in _SPEC}, **{n: "PROMPT_TRACE" for n in _PROMPT_TRACE},
