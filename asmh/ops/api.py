@@ -17,6 +17,7 @@ from asmh.ops.look import HealthLog, Round
 from asmh.ops.maintenance import ITEM, Maintenance
 from asmh.ops.records import Records
 from asmh.ops.resilience import BUDGET_RISK, Resilience
+from asmh.ops.disposal import RetirementRound
 from asmh.ops.retirement import P18_STEPS, Retirement, RetirementReport, RetirementTarget
 
 
@@ -148,6 +149,10 @@ class Operations:
         """Ask the owner to end a project in operation, with the legal holds that `target` finds listed; the approval asked for."""
         return self.retirement.ask_end(project_id, reason, target, binds)
 
+    def end_agreed(self, project_id: str) -> bool:
+        """Whether the owner's yes to exactly that question is in force."""
+        return self.retirement.agreed(project_id)
+
     def begin_retirement(self, project_id: str) -> None:
         """P16, once the owner said yes to exactly that question."""
         self.retirement.begin(project_id)
@@ -167,4 +172,4 @@ class Operations:
         return set() if self.retirement.problem(view, project_id, set(task_ids), self.clock.dt()) else set(P18_STEPS)
 
 
-__all__ = [*_interface, "DrillTarget", "Operations", "RetirementReport", "RetirementTarget"]
+__all__ = [*_interface, "DrillTarget", "Operations", "RetirementReport", "RetirementRound", "RetirementTarget"]

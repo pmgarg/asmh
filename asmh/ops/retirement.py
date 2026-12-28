@@ -138,6 +138,9 @@ class Retirement:
         return end is not None and grant_in_force(view, end["approval"], project_id, end["binds_digest"],
                                                   subject={"type": "project", "id": project_id})
 
+    def agreed(self, project_id: str) -> bool:
+        return self.r.read(lambda v: self._decided(v, project_id))
+
     def begin(self, project_id: str) -> None:
         """OPERATIONS -> RETIRING (P16), once the owner said yes to exactly this end."""
         self.r.require_phase()

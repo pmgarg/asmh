@@ -1,9 +1,9 @@
 """The data half of a retirement on the plane's own data protection (LLD C19.4; asmh/security/privacy.py): legal holds, deletion
 by destroying keys, and the signed proofs. The other half of a `RetirementTarget` (archive, credentials, infrastructure) is
-the release path's (asmh.release.project_end.ProjectEnd); `PlaneRetirement` joins the two.
+the release path's (asmh.release.project_end.ProjectEnd); `PlaneRetirement` joins the two, and `RetirementRound` is the job of the plane.
 
-`content` ends what the plane's stores hold of a class before its period is over; the class is asmh.sched.content_expiry's, which this
-module may not import: `end(project_id, data_class)` and `left(project_id, data_class) -> names`. `active(project_id,
+`content` ends what the plane's stores hold of a class before its period is over: asmh.sched.content_expiry.ContentExpiry, which this
+module may not import, with `end(project_id, data_class)` and `left(project_id, data_class) -> names`. `active(project_id,
 data_class)` gives the ids of the ProtectedStore's records of a class that are not deleted. `verify(envelope)` gives the
 payload the lifecycle manager's key signed, or None.
 """
@@ -13,7 +13,9 @@ import hashlib
 import json
 from typing import Any, Callable, Mapping, Sequence
 
-from asmh.core.api import NotFound, canonical_json
+from asmh.core.api import Command, NotFound, canonical_json
+from asmh.ops.records import ACTOR
+from asmh.ops.retirement import RetirementReport
 from asmh.security.api import IN_TOTO_PAYLOAD_TYPE, LIFECYCLE, scope_class
 
 REASON = "the project is retired"
@@ -98,4 +100,39 @@ class PlaneRetirement(PlaneDisposal):
             self.end.delete_data(project_id)
 
 
-__all__ = ["PlaneDisposal", "PlaneRetirement"]
+class RetirementRound:
+    """The end of the plane's projects, as one job: `turn(project_id)` on every tick. It carries out what the owner decided and decides nothing:
+    without their yes to the question of `ask` a project in operation stays there. `end_of(project_id)`: its asmh.release.project_end.ProjectEnd;
+    the rest as `PlaneRetirement` takes it. K2 P18 looks at the signed statement again in its own transaction."""
+
+    def __init__(self, operations: Any, end_of: Callable[[str], Any], data_protection: Any, content: Any,
+                 active: Callable[[str, str], Sequence[str]], verify: Callable[[Mapping[str, Any]], bytes | None]):
+        self.ops, self.end_of, self.verify = operations, end_of, verify
+        self.dp, self.content, self.active = data_protection, content, active
+
+    def target(self, project_id: str) -> PlaneRetirement:
+        return PlaneRetirement(self.end_of(project_id), self.dp, self.content, self.active, self.verify)
+
+    def ask(self, project_id: str, reason: str, binds: Mapping[str, Any] | None) -> str:
+        """Ask the owner to end the project, with its legal holds in the question; the approval asked for."""
+        return self.ops.ask_end(project_id, reason, target=self.target(project_id), binds=binds)
+
+    def _state(self, project_id: str) -> Any:
+        return self.ops.records.read(lambda v: v.projection("project", project_id))
+
+    def turn(self, project_id: str) -> RetirementReport | None:
+        """One round; None: nobody ended this project, or it is retired already."""
+        p = self._state(project_id)
+        if p is not None and p.state == "OPERATIONS" and self.ops.end_agreed(project_id):
+            self.ops.begin_retirement(project_id)
+            p = self._state(project_id)
+        if p is None or p.state != "RETIRING":
+            return None
+        report = self.ops.retire(project_id, self.target(project_id))
+        if report.complete:
+            version = self._state(project_id).version
+            self.ops.engine.transition(Command("project", project_id, "P18", version, ACTOR, f"retired:{project_id}:{version}", project_id))
+        return report
+
+
+__all__ = ["PlaneDisposal", "PlaneRetirement", "RetirementRound"]
