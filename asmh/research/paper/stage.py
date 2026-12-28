@@ -121,7 +121,10 @@ class PaperStage:
     def subject_binds(self) -> dict[str, Callable[[Any, str], dict[str, Any] | None]]:
         """What the approvals of this stage are bound to, for the plane's approval guards."""
         reader = PaperBuilds(self.engine, self.contracts, files_of=_outside, clock=self.clock, phase=self.phase)
-        return {**self.contracts.subject_binds(), **reader.subject_binds()}
+        def replay(view: Any, rid: str) -> dict[str, Any] | None:
+            p = view.projection(f"record:{REPLAY_RECORD}", rid)
+            return None if p is None or p.data["status"] != "FINAL" else {"artifact_digests": [record_digest(thaw(p.data["record"]))]}
+        return {**self.contracts.subject_binds(), **reader.subject_binds(), REPLAY_RECORD: replay}
 
     def open_questions(self, project_id: str) -> list[dict[str, Any]]:
         """Every approval the stage waits for: {kind, subject, binds, questions, authors}. An author never answers."""

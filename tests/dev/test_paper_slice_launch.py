@@ -29,6 +29,7 @@ from tests.dev import test_vertical_slice_protocol as V
 from tests.dev.owner_signing import owner_key, signed_operation
 from tests.dev.test_api_deployment import AUD, ISS, Idp
 from tests.dev.test_judge_calibration_cases import example, truth
+from tests.dev.test_label_operations import independence
 from tests.dev.test_owner_protocol import candidate  # noqa: F401 (autouse: the checkout is a made-up candidate)
 from tests.dev.test_trial_results import p  # noqa: F401 (fixture: a protocol whose slices are attested)
 from tools.role_sandbox import _throwaway_tls
@@ -39,7 +40,7 @@ SIGNERS = {"olivia-owner": "Olivia One", "erin": "Erin Two", "quinn": "Quinn Thr
 
 
 def key_of(who):
-    return owner_key() if who == "olivia-owner" else owner_key(who)
+    return owner_key() if who == "olivia-owner" else owner_key(who, "EXPERT" if who == "erin" else "LABELLER")
 
 
 def labels(folder, who, project, change=None, **over):
@@ -54,6 +55,14 @@ def labels(folder, who, project, change=None, **over):
             "granted_at": now.isoformat(), "expires_at": (now + timedelta(hours=8)).isoformat(), **over}
     f = folder / f"{new_id('evt')}.json"
     f.write_text(json.dumps(signed_operation(body, key=key_of(who))))
+    return str(f)
+
+
+def attests(folder, who, project, key=None, **target):
+    """The owner's signed statement on one labeller."""
+    f = folder / f"{new_id('evt')}.json"
+    f.write_text(json.dumps(independence(project, who, at=datetime.now(timezone.utc), key=key or owner_key(), **{"family": SL.FAMILY, "examples": record_digest(EXAMPLES), **target},
+                                         hours=8)))
     return str(f)
 
 
@@ -127,7 +136,8 @@ def world(tmp_path, monkeypatch, phase6_data, p):  # noqa: F811
                "agents_told": n["agents_told"], "sources": {"Journal": {"quality": "PRIMARY_PEER_REVIEWED", "domains": ["epubs.siam.org"]}},
                "persons": {"owner": "olivia-owner", "expert": "erin", "reviewer": "rhea", "labellers": ["quinn", "rita"]},
                "labels": {"family": SL.FAMILY, "examples": str(tmp_path / "examples.json"),
-                          "answers": [labels(tmp_path, "quinn", w.project), labels(tmp_path, "rita", w.project)]}}
+                          "answers": [labels(tmp_path, "quinn", w.project), labels(tmp_path, "rita", w.project)],
+                          "independence": [attests(tmp_path, x, w.project) for x in ("quinn", "rita")]}}
     return w
 
 
@@ -201,7 +211,7 @@ def _unsure(said):
 
 @pytest.mark.parametrize("make, says", [
     (lambda w: [labels(w.root, "quinn", w.project)], "signed answers of two people"),
-    (lambda w: [labels(w.root, "quinn", w.project), labels(w.root, "erin", w.project)], "not by the two labellers"),
+    (lambda w: [labels(w.root, "quinn", w.project), labels(w.root, "rita-again", w.project)], "not by the two labellers"),
     (lambda w: [labels(w.root, "quinn", w.project), labels(w.root, "rita", new_id("prj"))], "project"),
     (lambda w: [labels(w.root, "quinn", w.project), labels(w.root, "rita", w.project, decided_by="olivia-owner")], ""),
     (lambda w: [labels(w.root, "quinn", w.project), labels(w.root, "rita", w.project, expires_at=(datetime.now(timezone.utc) + timedelta(minutes=30)).isoformat())], "not in force"),
@@ -211,6 +221,17 @@ def _unsure(said):
      "too few agreed examples")])
 def test_labels_that_are_not_complete_signed_and_of_two_people_are_refused(world, make, says):
     got = why(world, labels={**world.sheet["labels"], "answers": make(world)})
+    assert len(got) == 1 and got[0].startswith("labels: ") and says in got[0], got
+
+
+@pytest.mark.parametrize("make, says", [
+    (lambda w: [attests(w.root, "quinn", w.project)], "not attested that rita neither wrote"), (lambda w: [], "not attested that quinn and rita"),
+    (lambda w: [attests(w.root, "quinn", w.project), attests(w.root, "rita", w.project, chosen_by="Rita Four")], "rita chose examples of this file"),
+    (lambda w: [attests(w.root, "quinn", w.project), attests(w.root, "rita", w.project, key=key_of("quinn"))], "OWNER_APPROVER key only"),
+    (lambda w: [attests(w.root, "quinn", w.project), attests(w.root, "rita", w.project, examples="sha256:" + "0" * 64)], "independence from other examples")])
+def test_at_fr_vr_18_labellers_whose_independence_the_owner_has_not_attested_are_refused(world, make, says):
+    """AT-FR-VR-18, CR-0170: before any money is spent."""
+    got = why(world, labels={**world.sheet["labels"], "independence": make(world)})
     assert len(got) == 1 and got[0].startswith("labels: ") and says in got[0], got
 
 

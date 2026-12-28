@@ -20,8 +20,9 @@ import sys
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
-from asmh.core.api import PolicyDenied, Unavailable, ValidationError, bytes_digest, canonical_json, documents, new_id
+from asmh.core.api import PolicyDenied, Unavailable, ValidationError, bytes_digest, canonical_json, documents, named_in, new_id, one_person
 from asmh.verify.judges import CALIBRATED_JUDGE_FROM_PHASE, COUNT_KEYS, POLICY, JudgeRegistry, judge_identity, min_n_for_bound
+from asmh.verify.qa_signers import person_of
 
 LABELS = {"PASS": "POSITIVE", "FAIL": "NEGATIVE"}
 UNSURE = "UNSURE"
@@ -117,6 +118,26 @@ def rounds(examples: Mapping[str, Any], files: Sequence[tuple[str, Mapping[str, 
         out |= {"missing": len(got["missing"]), "kappa": got["kappa"], "left_out": len(got["disputed"]),
                 "again": [d for d in got["disputed"] if any(sum(d in a for a in given) < 2 for given in told.values())]}
     return out
+
+
+def independence_problem(target: Mapping[str, Any], entries: Iterable[Mapping[str, Any]]) -> str | None:
+    """Why this statement of the owner does not document that a labeller neither wrote nor chose the examples; None: it does (CR-0170 point 5). `target`:
+    {family, examples, labeller, written_by, chosen_by, reason}, the names of everybody who did, separated by commas. `entries`: the register, which says
+    under which names one person goes."""
+    if set(target) != {"family", "examples", "labeller", "written_by", "chosen_by", "reason"} or not all(isinstance(v, str) and one_person(v) for v in target.values()):
+        raise ValidationError("the owner's statement on a labeller names exactly family, examples, labeller, written_by, chosen_by and reason, none of them empty")
+    entries, who = list(entries), target["labeller"]
+    mine = {person_of(e) for e in entries if named_in(e["identity"], [who])} - {""}
+    if not mine:
+        return f"the register does not say which person holds the key of {who} (the owner adds 'person' to the entry)"
+    for what, did in (("written_by", "wrote"), ("chosen_by", "chose")):
+        names = [n for n in target[what].split(",") if one_person(n)]
+        if not names:
+            raise ValidationError(f"{what} names who {did} the examples")
+        for n in names:
+            if named_in(n, [who, *mine]) or mine & {person_of(e) for e in entries if named_in(e["identity"], [n])}:
+                return f"{who} {did} examples of this file: a labeller neither writes nor chooses what they label"
+    return None
 
 
 def register_labels(registry: JudgeRegistry, examples: Mapping[str, Mapping[str, Any]], answers: Sequence[tuple[Mapping[str, str], Mapping[str, str]]]) -> list[str]:

@@ -173,6 +173,34 @@ def test_the_controller_gets_the_reviewers_of_the_governance_branch_and_the_comm
     assert (entry["reviewers"], entry["commit"]) == (got, "c" * 40)
 
 
+def test_at_fr_vr_18_the_time_of_the_register_is_that_of_a_fetch_that_worked(tmp_path, monkeypatch):
+    """CR-0170 point 6: `register` fetches first, notes a time before the fetch, and writes nothing when the fetch fails; an install knows no time."""
+    from asmh.security import zones
+    path, did = tmp_path / "zones.json", []
+    monkeypatch.setattr(S, "ETC", tmp_path)
+    path.write_text(json.dumps({**document(), "revocations": {"keys": {"k-labeller": {}}, "reservations": {}}}))
+    entries = [{"identity": r.lower(), "key_id": f"k-{r.lower()}", "status": "ACTIVE", "role": r} for r in ("OWNER_APPROVER", "LABELLER", "EXPERT", "SUITE_AUTHOR")]
+    monkeypatch.setattr(S, "governed", lambda file, source=None: did.append("read") or json.dumps({"entries": entries}))
+    before = path.read_bytes()
+
+    def fails(argv, **kw):
+        raise S.subprocess.CalledProcessError(1, argv)
+    monkeypatch.setattr(S, "child", fails)
+    with pytest.raises(S.subprocess.CalledProcessError):
+        S.register(S.Steps(dry=False))
+    assert path.read_bytes() == before and did == [] and json.loads(before)["controller"]["reviewers_as_of"] is None
+    monkeypatch.setattr(S, "child", lambda argv, **kw: did.append(("fetch", argv[-1])))
+    began = S.datetime.now(S.timezone.utc).replace(microsecond=0)
+    S.register(S.Steps(dry=False))
+    doc = json.loads(path.read_text())
+    assert did[0] == ("fetch", f"+refs/heads/governance/phase1-controls:{S.GOVERNANCE_REF}") and did[1] == "read"
+    assert [e["role"] for e in doc["controller"]["reviewers"]] == ["OWNER_APPROVER", "LABELLER", "EXPERT"] and doc["broker"]["owners"] == doc["controller"]["owners"] == entries[:1]
+    assert began <= S.datetime.fromisoformat(doc["controller"]["reviewers_as_of"].replace("Z", "+00:00")) <= S.datetime.now(S.timezone.utc)
+    assert [e["status"] for e in zones.register_now(doc, "controller", "reviewers")] == ["ACTIVE", "REVOKED", "ACTIVE"]           # what was revoked here stays so
+    S.keep_the_owners_words(fresh := document())
+    assert fresh["controller"]["reviewers_as_of"] is None                                                              # an install may bring an older register
+
+
 def _the_signers(custody):
     for f in S.WRAPPING_KEYS.values():
         st = (custody.dir / f).stat()

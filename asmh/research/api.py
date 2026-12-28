@@ -55,9 +55,9 @@ from asmh.research.broker import SOURCE_RECORD, snapshot_id  # noqa: E402
 from asmh.research.paper import PaperBuilds, PaperContracts, PaperStage, Step, chunk_paper, generate_files, generation_input, validate_and_repair  # noqa: E402
 from asmh.research.paper.contract import CONTRACT_SUBJECT, UNIT_SUBJECT  # noqa: E402
 from asmh.research.paper.repair import TICKET_SUBJECT  # noqa: E402
-from asmh.research.paper.stage import texts as paper_texts  # noqa: E402
+from asmh.research.paper.stage import REPLAY_RECORD, texts as paper_texts  # noqa: E402
 from asmh.research.proposals import run_actor  # noqa: E402
 
-PAPER_SUBJECTS = (CONTRACT_SUBJECT, UNIT_SUBJECT, TICKET_SUBJECT)
+PAPER_SUBJECTS = (CONTRACT_SUBJECT, UNIT_SUBJECT, TICKET_SUBJECT, REPLAY_RECORD)
 
 __all__ += ["PAPER_SUBJECTS", "paper_texts", "run_actor", "SOURCE_RECORD", "snapshot_id", "PaperBuilds", "PaperContracts", "PaperStage", "Step", "chunk_paper", "generate_files", "generation_input", "validate_and_repair"]

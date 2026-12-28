@@ -92,12 +92,12 @@ class RemoteReplays(ScientificReplays):
 
 
 def remote_calibration(service: VerificationService, registry: Any, *, family: str, examples: Mapping[str, Any], files: Sequence[Mapping[str, Any]],
-                       item_sets: Sequence[str], judge: Mapping[str, Any], ask: Callable[[Mapping[str, Any]], str], thresholds: Mapping[str, float],
+                       attestations: Sequence[Mapping[str, Any]], item_sets: Sequence[str], judge: Mapping[str, Any], ask: Callable[[Mapping[str, Any]], str], thresholds: Mapping[str, float],
                        policy_bundle: Mapping[str, str] | None) -> str:
     """The id of the report, which the service computed from the signed files and the plane's register then took in. An exception of `ask` (no
     provider, no budget) ends the run there and here, without a report."""
     got = service.job("calibrate", {
-        "family": family, "examples": thaw(examples), "files": [thaw(f) for f in files], "item_sets": list(item_sets), "judge": thaw(judge), "thresholds": dict(thresholds),
+        "family": family, "examples": thaw(examples), "files": [thaw(f) for f in files], "attestations": [thaw(f) for f in attestations], "item_sets": list(item_sets), "judge": thaw(judge), "thresholds": dict(thresholds),
         "policy_bundle": dict(policy_bundle or {})},
         answer=lambda q: str(ask(q["content"])) if q["kind"] == "judge_item" else None)
     return registry.adopt(got["report_id"], got["report"], got["envelope"])

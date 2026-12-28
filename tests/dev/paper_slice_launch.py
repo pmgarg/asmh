@@ -86,32 +86,43 @@ def _labels(s: Mapping[str, Any], trust: Any, project: str, *, begins: bool, now
     """The files of two people, checked as the plane and the service will: signed for this project, about exactly these examples, complete. A trial that
     goes on has taken them already, so there they need not be in force any more; a key that was revoked since counts nowhere."""
     from asmh.policy.api import operation_claims, owner_operation_authorizer
-    from asmh.policy.waiver_authority import CALIBRATION_LABELS
-    from asmh.verify.api import load_examples, rounds, sheet_answers
+    from asmh.policy.waiver_authority import CALIBRATION_LABELS, LABELLER_INDEPENDENCE
+    from asmh.verify.api import independence_problem, load_examples, rounds, sheet_answers
     from asmh.verify.calibration import agreement
     given = s["labels"]
-    if not isinstance(given, dict) or set(given) != {"family", "examples", "answers"} or given["family"] != FAMILY or not isinstance(given["answers"], list) \
-            or len(given["answers"]) < 2:
-        return f"names the family {FAMILY}, the file of the examples and the signed answers of two people"
+    if not isinstance(given, dict) or set(given) != {"family", "examples", "answers", "independence"} or given["family"] != FAMILY \
+            or not isinstance(given["answers"], list) or not isinstance(given["independence"], list) or len(given["answers"]) < 2:
+        return f"names the family {FAMILY}, the file of the examples, the signed answers of two people and the owner's signed statements on their independence"
     doc = json.loads(outside(given["examples"]).read_text(encoding="utf-8"))
     family, _, examples = load_examples(doc)
     if family != FAMILY:
         return f"the examples are of {family}"
-    said = []
-    for f in given["answers"]:
+    said, attested = [], set()
+
+    def signed(f: Any, capability: str, operation: str) -> tuple[Mapping, Mapping]:
         env = json.loads(outside(f).read_text(encoding="utf-8"))
         claim = operation_claims(env)
         at = (now or datetime.now(timezone.utc)) if begins else datetime.fromisoformat(str(claim["granted_at"]).replace("Z", "+00:00"))
         for moment in (at, at + LABELS_LEFT) if begins else (at,):
             grant = owner_operation_authorizer(trust, clock=lambda moment=moment: moment)(
-                env, {"capability": CALIBRATION_LABELS, "operation": "answer", "target": claim["target"], "project": project})
+                env, {"capability": capability, "operation": operation, "target": claim["target"], "project": project})
         if (claim["target"].get("family"), claim["target"].get("examples")) != (FAMILY, record_digest(doc)):
-            return f"{grant['decided_by']} signed answers about other examples"
+            raise ValueError(f"{grant['decided_by']} signed answers about other examples" if operation == "answer" else "the owner attested a labeller's independence from other examples")
+        return claim, grant
+    for f in given["answers"]:
+        claim, grant = signed(f, CALIBRATION_LABELS, "answer")
         said.append((grant["granted_at"], grant["decided_by"], sheet_answers(FAMILY, claim["target"]["answers"])))
     said.sort(key=lambda x: x[0])
     stands = rounds(examples, [(who, a) for _, who, a in said])
     if set(stands["answers"]) != set(s["persons"]["labellers"]):
         return f"signed by {', '.join(sorted(stands['answers']))}, not by the two labellers"
+    for f in given["independence"]:
+        claim, _ = signed(f, LABELLER_INDEPENDENCE, "attest")
+        if why := independence_problem(claim["target"], trust.register.entries):
+            return why
+        attested.add(claim["target"]["labeller"])
+    if open_ := sorted(set(stands["answers"]) - attested):
+        return f"the owner has not attested that {' and '.join(open_)} neither wrote nor chose the examples"
     if stands["missing"] or stands["again"]:
         return f"not complete: {stands['missing']} examples are not answered by both, {len(stands['again'])} are asked once more"
     short = {k: n for k, n in agreement(examples, *stands["answers"].values())["still_needed"].items() if n}
@@ -256,8 +267,9 @@ def put_labels(s: Mapping[str, Any], operations: Any, project: str) -> None:
     d, given = Path(operations.dir) / project, s["labels"]
     (d / "labelling").mkdir(mode=0o700, parents=True, exist_ok=True)
     (d / "labelling" / f"{FAMILY}.json").write_bytes(outside(given["examples"]).read_bytes())
-    for n, f in enumerate(given["answers"], 1):
-        (d / f"labels-{n}.json").write_bytes(outside(f).read_bytes())
+    for name in ("independence", "answers"):                 # in the order in which the plane reads them
+        for n, f in enumerate(given[name], 1):
+            (d / f"labels-{'1' if name == 'independence' else '2'}-{n}.json").write_bytes(outside(f).read_bytes())
 
 
 def ends_with_the_research(agents: type) -> type:

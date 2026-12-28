@@ -13,7 +13,7 @@ import json
 import shutil
 import tempfile
 import threading
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -34,13 +34,17 @@ from tests.dev.test_controller_false_values import _false
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401
 from tests.dev.test_judge_calibration_cases import FAM, truth
 from tests.dev.test_judges import JUDGE
-from tests.dev.test_label_operations import DOC, FIRST, TRUTH, box, flip  # noqa: F401
+from tests.dev.test_label_operations import DOC, FIRST, TRUTH, box, flip, independence  # noqa: F401
 from tests.dev.test_paper_plane import paper  # noqa: F401
 from tests.dev.test_phase2_research import plane  # noqa: F401
 from tests.dev.test_scientific_replay import CACHED
 
 BUNDLE, SETS = Z.BUNDLE, ("art_first", "art_second")
 PRJ = project_of(Z.RESERVATION)
+
+
+def key_as(who, role):
+    return owner_key(who) if role == "OWNER_APPROVER" else owner_key(who, role)           # one key a process, however it is asked for
 
 
 @pytest.fixture
@@ -52,7 +56,7 @@ def zone(monkeypatch):
         monkeypatch.setattr(world, "new_id", lambda kind, **kw: PRJ if kind == "prj" else new_id(kind, **kw))
     opened, d = [], Path(tempfile.mkdtemp(prefix="cr-"))                     # short: Unix sockets
 
-    def serve(project, clock=None, scope=True, people=("quinn", "olivia", "rita", "erin")):
+    def serve(project, clock=None, scope=True, people=(("quinn", "LABELLER"), ("olivia", "LABELLER"), ("rita", "LABELLER"), ("erin", "EXPERT"), ("olivia", "OWNER_APPROVER"))):
         root = d / str(len(opened))
         path = Z.deployment(root)
         signer_, controller = Z.start_signer(path), Z.start_controller(path, ChildProcess())
@@ -60,11 +64,13 @@ def zone(monkeypatch):
         controller.enabled_phase = 5                                         # a contract test: what is installed runs phase 2
         if clock:
             controller.clock = clock
-        keys = [{**owner_key(p)[0], "person": f"{p} person"} for p in people]
+        keys = [{**key_as(p, role)[0], "person": f"{p} person"} for p, role in people]
+        fetched = lambda at=None: Z.installed(path, reviewers_as_of=datetime.fromtimestamp(controller.clock() if at is None else at, timezone.utc).isoformat())  # noqa: E731
         Z.installed(path, reviewers=keys)
+        fetched()
         sz = PC.SignerZone(project=project, operations=new_id("prj"))
         cz = PC.ControllerZone(project=project, signer=sz, harness_version="0.1.0", **(Z.under_protocol() if scope else {}))
-        z = SimpleNamespace(people=lambda now: Z.installed(path, reviewers=[dict(e) for e in now]), controller=controller, sz=sz, cz=cz, service=cz.service, project=project,
+        z = SimpleNamespace(people=lambda now: Z.installed(path, reviewers=[dict(e) for e in now]), controller=controller, fetched=fetched, path=path, sz=sz, cz=cz, service=cz.service, project=project,
                             signed=lambda: cz.report()["signatures"]["by_signer"], ledger=lambda: controller.entries(project))
         opened.append([cz, sz, controller, signer_])
         return z
@@ -82,15 +88,15 @@ def bound(envelope):
 def answers(project, who, said=TRUTH, *, at, key=None, target=None, **override):
     t = {"family": FAM, "examples": record_digest(DOC), "answers": json.dumps({"family": FAM, "answers": said}), "reason": "I looked at each", **(target or {})}
     return signed_operation({"capability": "CALIBRATION_LABELS", "operation": "answer", "projects": [project], "target": t, "decision_ref": "sheet", "nonce": new_id("evt"),
-                             "granted_at": at.isoformat(), "expires_at": (at + timedelta(hours=1)).isoformat(), **override}, key=key or owner_key(who))
+                             "granted_at": at.isoformat(), "expires_at": (at + timedelta(hours=1)).isoformat(), **override}, key=key or owner_key(who, "LABELLER"))
 
 
 @pytest.fixture
 def desk(zone):
-    from datetime import datetime, timezone
     z = zone(PRJ)
     z.at = datetime.now(timezone.utc) - timedelta(minutes=5)
     z.files = lambda **kw: [answers(z.project, who, at=z.at, **kw) for who in ("quinn", "olivia")]
+    z.statements = lambda **kw: [independence(z.project, who, at=z.at, **kw) for who in ("quinn", "olivia")]
     z.asked = []
 
     def calibrate(say=truth, **change):
@@ -98,7 +104,7 @@ def desk(zone):
             assert set(q) == {"state", "number", "kind", "content"} and q["kind"] == "judge_item", q     # no label, no name, no count
             z.asked.append(q["content"])
             return say(q["content"])
-        return z.service.job("calibrate", {"family": FAM, "examples": DOC, "files": z.files(), "item_sets": list(SETS), "judge": JUDGE, "thresholds": {},
+        return z.service.job("calibrate", {"family": FAM, "examples": DOC, "files": z.files(), "attestations": z.statements(), "item_sets": list(SETS), "judge": JUDGE, "thresholds": {},
                                            "policy_bundle": BUNDLE, **change}, answer=answer)
     z.calibrate = calibrate
     return z
@@ -137,10 +143,10 @@ def test_at_fr_vr_18_a_judge_that_errs_is_not_calibrated_and_older_labels_do_not
     def new(at):
         return [answers(desk.project, who, said, at=at, target={"examples": record_digest(later)}) for who in ("quinn", "olivia")]
     with pytest.raises(PolicyDenied, match="older than a calibration that this judge failed"):
-        desk.calibrate(examples=later, files=new(desk.at))
+        desk.calibrate(examples=later, attestations=desk.statements(examples=record_digest(later)), files=new(desk.at))
     assert len(desk.asked) == 160                                                     # refused before the judge was asked again, so for nothing
     desk.controller.clock = lambda real=desk.controller.clock: real() + 60
-    assert desk.calibrate(examples=later, files=new(desk.at + timedelta(minutes=5, seconds=30)))["report"]["status"] == "CALIBRATED" and len(desk.asked) == 320
+    assert desk.calibrate(examples=later, attestations=desk.statements(examples=record_digest(later)), files=new(desk.at + timedelta(minutes=5, seconds=30)))["report"]["status"] == "CALIBRATED" and len(desk.asked) == 320
 
 
 def _revoked(z):
@@ -164,7 +170,7 @@ REST = {k: v for n, (k, v) in enumerate(TRUTH.items()) if n}
     (lambda z: {"files": z.files()[:1] * 2}, None, "stands twice"), (lambda z: {"files": []}, None, "names the files"),
     (lambda z: {"files": [*z.files(), answers(z.project, "rita", at=z.at)]}, None, "two people already"),
     (lambda z: {"files": z.files()}, _revoked, "is revoked"), (lambda z: {"files": z.files()}, _one_person, "the same person"),
-    (lambda z: {"files": [z.files()[0], answers(z.project, "x", at=z.at, key=owner_key("mallory"))]}, None, "not registered"),
+    (lambda z: {"files": [z.files()[0], answers(z.project, "x", at=z.at, key=owner_key("mallory", "LABELLER"))]}, None, "not registered"),
     (lambda z: {"files": [z.files()[0], answers(new_id("prj"), "olivia", at=z.at)]}, None, "not exactly project"),
     (lambda z: {"files": [z.files()[0], answers(z.project, "olivia", at=z.at + timedelta(hours=1))]}, None, "dated ahead"),
     (lambda z: {"files": [z.files()[0], (lambda f: {**f, "body": {**f["body"], "decided_by": "olivia"}})(answers(z.project, "rita", at=z.at))]}, None, "different decider|signature"),
@@ -205,7 +211,7 @@ def test_no_call_takes_a_result_or_works_without_the_owners_scope(desk, zone):
     assert desk.signed() == 0
     z = zone(PRJ, scope=False)
     with pytest.raises(PolicyDenied, match="no execution scope"):
-        z.service.job("calibrate", {"family": FAM, "examples": DOC, "files": [], "item_sets": list(SETS), "judge": JUDGE, "thresholds": {}, "policy_bundle": BUNDLE})
+        z.service.job("calibrate", {"family": FAM, "examples": DOC, "files": [], "attestations": [], "item_sets": list(SETS), "judge": JUDGE, "thresholds": {}, "policy_bundle": BUNDLE})
 
 
 def test_a_run_that_breaks_leaves_no_report_but_is_counted(desk):
@@ -302,7 +308,6 @@ def test_at_fr_vr_18_the_plane_takes_in_only_what_the_service_signed_about_its_l
 # ------------------------------------------------------------------------------------------------ a paper's replay, asked directly
 @pytest.fixture
 def lab(zone, tmp_path):
-    from datetime import datetime, timezone
     from tests.dev.test_scientific_replay import Lab
     at = datetime.now(timezone.utc)
 
@@ -322,7 +327,7 @@ def lab(zone, tmp_path):
         def decision(got, who="erin", granted=at, key=None, project=x.w.prj, **target):
             t = {"replay": got["replay_id"], "digest": record_digest(got["data"]["record"]), "decision": "ACCEPT", "tolerances_approved": "true", "scores": "{}", "reason": "I read it", **target}
             return signed_operation({"capability": "REPLAY_DECISION", "operation": "decide", "projects": [project], "target": t, "decision_ref": "d", "nonce": new_id("evt"),
-                                     "granted_at": granted.isoformat(), "expires_at": (granted + timedelta(hours=1)).isoformat()}, key=key or owner_key(who))
+                                     "granted_at": granted.isoformat(), "expires_at": (granted + timedelta(hours=1)).isoformat()}, key=key or owner_key(who, "EXPERT"))
 
         def decide(env, **change):
             return x.z.service.ask("replay_decision", **{"envelope": env, "policy_bundle": BUNDLE, **change})
@@ -360,7 +365,7 @@ def test_at_fr_vr_20_cached_results_and_wrong_numbers_earn_nothing_there_either(
 
 
 @pytest.mark.parametrize("change, says", [
-    ({"key": owner_key("mallory")}, "not registered"), ({"project": new_id("prj")}, "not exactly project"), ({"digest": "sha256:" + "0" * 64}, "changed since it was read"),
+    ({"key": owner_key("mallory", "EXPERT")}, "not registered"), ({"project": new_id("prj")}, "not exactly project"), ({"digest": "sha256:" + "0" * 64}, "changed since it was read"),
     ({"decision": "REPRODUCED"}, "the decision is one of"), ({"tolerances_approved": "yes"}, "true or false"), ({"scores": '{"x": 1}'}, "exactly the EXPERT leaves"),
     ({"scores": "[]"}, "true or false"), ({"replay": "art_other"}, "no replay"), ({"verdict": "REPRODUCED"}, "names exactly"), ({"reason": "x" * 8001}, "at most 8000")])
 def test_at_fr_vr_20_a_decision_that_is_not_the_experts_on_this_record_is_refused(lab, change, says):
@@ -456,14 +461,14 @@ def test_an_older_copy_of_a_replay_does_not_count(lab):
 def test_at_fr_vr_20_an_experts_own_key_decides_on_a_replay_and_signs_nothing_else(lab):
     """AT-FR-VR-20, CR-0170 (proposed): a person who only decides on replays holds no owner's key; a labeller's key decides nothing."""
     x = lab()
-    own = {r: owner_key(f"nadia-{r.lower()}", r) for r in ("EXPERT", "LABELLER", "RELEVANCE_REVIEWER")}
+    own = {r: owner_key(f"nadia-{r.lower()}", r) for r in ("EXPERT", "LABELLER", "RELEVANCE_REVIEWER", "OWNER_APPROVER")}
     x.z.people([*x.z.controller.reviewers, *({**k[0], "person": "Nadia"} for k in own.values())])
     got = x.replay()
-    for role in ("LABELLER", "RELEVANCE_REVIEWER"):
+    for role in ("LABELLER", "RELEVANCE_REVIEWER", "OWNER_APPROVER"):            # an owner's key does not say that its holder is an expert
         with pytest.raises(PolicyDenied, match=f"not '{role}'"):
             x.decide(x.decision(got, key=own[role]))
     with pytest.raises(PolicyDenied, match="not 'EXPERT'"):
-        x.z.service.job("calibrate", {"family": FAM, "examples": DOC, "files": [answers(x.w.prj, "n", at=x.at, key=own["EXPERT"])], "item_sets": list(SETS), "judge": JUDGE,
+        x.z.service.job("calibrate", {"family": FAM, "examples": DOC, "files": [answers(x.w.prj, "n", at=x.at, key=own["EXPERT"])], "attestations": [], "item_sets": list(SETS), "judge": JUDGE,
                                       "thresholds": {}, "policy_bundle": BUNDLE}, answer=lambda q: pytest.fail("asked"))
     assert x.z.signed() == 0
     rec = x.decide(x.decision(got, key=own["EXPERT"]))["data"]["record"]

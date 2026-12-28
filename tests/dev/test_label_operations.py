@@ -29,12 +29,19 @@ def flip(*digests):
     return {d: {"PASS": "FAIL", "FAIL": "PASS"}[v] if d in digests else v for d, v in TRUTH.items()}
 
 
+def independence(project, who, *, at, key=None, hours=1, **target):
+    return signed_operation({"capability": "LABELLER_INDEPENDENCE", "operation": "attest", "projects": [project], "decision_ref": "sheet 1", "nonce": new_id("evt"),
+                             "target": {"family": FAM, "examples": record_digest(DOC), "labeller": who, "written_by": "Wanda W., a program", "chosen_by": "Carl C.",
+                                        "reason": "both were asked", **target},
+                             "granted_at": at.isoformat(), "expires_at": (at + timedelta(hours=hours)).isoformat()}, key=key or owner_key("olivia"))
+
+
 class Box:
     """The inbox of a plane, and people with keys of their own."""
 
     def __init__(self, f, root, ev):
         self.f, self.cp, self.prj, self.ev = f, f.cp, f.prj, ev
-        self.keys = {who: owner_key(who) for who in ("olivia", "quinn", "rita", "pat", "ghost")}
+        self.keys, self.owner = {who: owner_key(who, "LABELLER") for who in ("olivia", "quinn", "rita", "pat", "ghost")}, owner_key("olivia")
         self.persons = {who: f"{who} person" for who in self.keys}
         self.ops = self.cp.owner_operations = OwnerOperations(self.cp, root / "inbox", trust_of=self.trust)
         self.dir = root / "inbox" / self.prj
@@ -42,10 +49,17 @@ class Box:
         self.examples(DOC)
 
     def trust(self):
-        return owner_register(*({**k[0], "person": self.persons[who]} for who, k in self.keys.items()))
+        return owner_register({**self.owner[0], "person": self.persons["olivia"]}, *({**k[0], "person": self.persons[who]} for who, k in self.keys.items()))
 
     def examples(self, doc):
         (self.dir / "labelling" / f"{FAM}.json").write_text(json.dumps(doc))
+
+    def attest(self, who, *, key=None, **target):
+        """The owner's signed statement that `who` neither wrote nor chose the examples, as the plane takes it."""
+        at = self.cp.clock.dt()
+        (self.dir / "op.json").write_text(json.dumps(independence(self.prj, who, at=at, key=key or self.owner, **target)))
+        line, = self.ops.step(self.prj)
+        return line
 
     def give(self, who, answers, *, target=None, **override):
         at = self.cp.clock.dt()
@@ -72,7 +86,7 @@ class Box:
 def box(plane, tmp_path, monkeypatch, producer, verifier):  # noqa: F811
     from tests.dev import phase2_research_world as W, test_integration_flow as IF
 
-    def make(phase=5):
+    def make(phase=5, attested=True):
         later_machines(monkeypatch)
         monkeypatch.setattr(W, "DIRECTORY", Directory({**W.DIRECTORY.principals, "machine": {"kind": "agent_role", "roles": ["qa"]}}))
         f = plane(phase=phase, enabled_phase=phase)
@@ -80,7 +94,10 @@ def box(plane, tmp_path, monkeypatch, producer, verifier):  # noqa: F811
         (tmp_path / "ev").mkdir()
         ev = IF.Evidence(producer, verifier, tmp_path / "ev")
         f.cp.evidence_store_of = ev.store
-        return Box(f, tmp_path, ev)
+        b = Box(f, tmp_path, ev)
+        for who in ("quinn", "olivia", "rita") if phase >= 4 and attested else ():
+            assert "applied" in (line := b.attest(who)), line
+        return b
     return make
 
 
@@ -164,9 +181,10 @@ def test_at_fr_vr_18_a_third_person_and_a_revoked_key(box):
 def test_at_fr_vr_18_a_labellers_own_key_signs_answers_and_nothing_else(box):
     """AT-FR-VR-18, CR-0170 (proposed): a person who only labels holds no owner's key."""
     b = box()
+    b.keys["quinn"] = owner_key("quinn")
+    assert "LABELLER key only, not 'OWNER_APPROVER'" in b.give("quinn", TRUTH)        # an owner's key does not say that its holder labels
     b.keys["quinn"] = owner_key("quinn", "LABELLER")
-    assert "applied" in b.give("quinn", TRUTH) and "applied" in b.give("olivia", TRUTH) and len(b.sets()) == 2
-    b.keys["olivia"] = owner_key("olivia", "LABELLER")                      # an owner by role: the key is what may not
+    assert "applied" in b.give("quinn", TRUTH) and "applied" in b.give("olivia", TRUTH) and len(b.sets()) == 2      # olivia is an owner too: the key is what may not
     for capability, operation, target in (("NVERSION", "approve", {"candidates": "2", "reason": "x"}), ("RESEARCH_ROUTE", "expert", {"research_task": "t", "reason": "x"}),
                                           ("TASK_BUDGET", "raise", {"task": "t", "digest": "d", "reason": "x", "cost_usd": "9"})):
         at = b.cp.clock.dt()
