@@ -1,15 +1,256 @@
-"""S4.2.1: level 5 checks of a release in staging: smoke, recovery, rollback rehearsal, and with data the migration (FR-RL-06, FR-RL-07)."""
+"""S4.2.1: level 5 checks of a release in staging: smoke, recovery, rollback rehearsal, and with data the migration (FR-RL-06, FR-RL-07).
+
+`StagingController` is the part that runs in the verification controller: it runs the checks and signs what it saw itself. The caller names
+the release and hands over its file and that of the release that serves production; the file must have the digest, and its own description
+names the commit, so a caller cannot have a check of one thing signed as a check of another.
+
+* smoke: exactly this file runs behind the staging door, alone, and answers every health question;
+* recovery: its processes are killed; it must answer again by itself, with everything it had stored;
+* rollback_rehearsal: in an environment made for it, the serving release runs, the new one takes over as in production (5, 25, 100 percent),
+  and the serving one is brought back: it must be healthy, alone, the same file, and the stored data complete;
+* migration, backup_restore, reconciliation (a release that changes stored data): the same run, over a copy of the stored data: the new
+  release starts on it, every old row is still there with its old values, and a backup taken afterwards can be restored and read.
+
+What a check could not establish is UNVERIFIABLE and what it saw go wrong is FAIL; neither passes. The copy of the stored data stays on this
+machine and is removed with the rehearsal environment."""
 from __future__ import annotations
 
+import json
+import tempfile
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Mapping, Sequence
+
+from asmh.core.api import AsmhError, ValidationError, bytes_digest, canonical_json, new_id, record_digest
+from asmh.release import bundle, health, router, stored_data, targets
+from asmh.release.deploy_verifier import DATA_CHECKS, LEVEL5_CHECKS, LEVEL5_SUITE, level5_records
+from asmh.release.health import HEALTHY, UNKNOWN, HealthRule, HealthWatch
+from asmh.release.model import PRODUCTION, STAGING, manifest_record
+from asmh.release.targets import CANARY_PERCENT, FULL_STAGES, ContainerTarget, Revision
+
+SMOKE, RECOVERY, ROLLBACK_REHEARSAL = LEVEL5_CHECKS
+MIGRATION, BACKUP_RESTORE, RECONCILIATION = DATA_CHECKS
+VERIFIER = "asmh-verification-controller"
+RECOVERY_LIMIT_S = 60
 
 
-from asmh.release._refuse import not_built
+class CheckFailed(AsmhError):
+    """The check ran and the release did not pass it."""
 
-SMOKE, RECOVERY, ROLLBACK_REHEARSAL, MIGRATION = "smoke", "recovery", "rollback_rehearsal", "migration"
-CHECKS = (SMOKE, RECOVERY, ROLLBACK_REHEARSAL)
+
+@dataclass(frozen=True)
+class Checked:
+    check: str
+    outcome: str                               # PASS | FAIL | UNVERIFIABLE
+    said: str
+    measured: Mapping[str, Any] = field(default_factory=dict)
+
+
+def level5_suites() -> dict[str, str]:
+    """{suite id: digest} of the checks as this code runs them, for the versions in force (CurrentVersions.suites)."""
+    code = {Path(m.__file__).name: bytes_digest(Path(m.__file__).read_bytes()) for m in (targets, router, health, stored_data)}
+    code[Path(__file__).name] = bytes_digest(Path(__file__).read_bytes())
+    return {LEVEL5_SUITE + c: record_digest({"check": c, "code": code}) for c in (*LEVEL5_CHECKS, *DATA_CHECKS)}
+
+
+def staging_environment(target: ContainerTarget) -> str:
+    """The digest of the environment in force for those suites (CurrentVersions.suite_environments)."""
+    return record_digest(target.identity())
+
+
+class StagingController:
+    """`producer`: the controller's own signing session (asmh.thread.api.EvidenceProducer). `policy_bundle`: {"version", "digest"} in force."""
+
+    def __init__(self, target: ContainerTarget, *, producer: Any, policy_bundle: Mapping[str, str], clock: Callable[[], str], version: str = "1",
+                 rule: HealthRule = HealthRule()):
+        self.target, self.producer, self.policy_bundle, self.clock, self.version, self.rule = target, producer, dict(policy_bundle), clock, version, rule
+
+    def run(self, manifest: Mapping[str, Any], file: bytes, previous: tuple[Mapping[str, Any], bytes] | None = None) -> list[dict[str, Any]]:
+        """Runs every due check and signs one level 5 record of each, whatever its outcome."""
+        self._about(manifest, file)
+        if previous is not None:
+            self._about(*previous)
+        return [self.producer.produce(self._record(manifest, c)) for c in self.checks(manifest, file, previous)]
+
+    def checks(self, manifest: Mapping[str, Any], file: bytes, previous: tuple[Mapping[str, Any], bytes] | None = None) -> list[Checked]:
+        out = [self._checked(SMOKE, lambda: self._smoke(manifest)), self._checked(RECOVERY, lambda: self._recovery(manifest))]
+        found: dict[str, Any] = {}
+        due = [ROLLBACK_REHEARSAL, *(DATA_CHECKS if manifest["changes_data"] is not False else ())]
+        whole = self._checked(ROLLBACK_REHEARSAL, lambda: self._rehearsal(manifest, file, previous, found))
+        for c in due:
+            seen = found.get(c)
+            out.append(whole if c == ROLLBACK_REHEARSAL else seen if isinstance(seen, Checked) else
+                       Checked(c, "UNVERIFIABLE", f"the rehearsal did not get this far: {whole.said}"[:900]))
+        return out
+
+    # ------------------------------------------------------------------------------------------------ the checks
+    def _smoke(self, m: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
+        now = self.target.running(STAGING)
+        if [(r.release_id, list(r.digests), r.percent) for r in now] != [(m["release_id"], [a["digest"] for a in m["artifacts"]], 100)]:
+            raise CheckFailed(f"staging does not run exactly this release file: {[(r.release_id, r.digests, r.percent) for r in now]}")
+        return self._healthy(self.target, m["release_id"], STAGING)
+
+    def _recovery(self, m: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
+        rid, runtime = m["release_id"], self.target.runtime(m["artifacts"][0]["digest"])
+        before, restarts, t0 = self.target.export(STAGING, runtime), self.target.restarts(STAGING, rid), time.monotonic()
+        self.target.crash(STAGING, rid)
+        ready = (runtime.get("readiness") or {}).get("ready_path", "/ready")
+        while True:
+            again = self.target.restarts(STAGING, rid) > restarts
+            if again and self.target.ask(STAGING, rid, [{"path": ready, "timeout": 2}])["answers"][0]["code"] == 200:
+                break
+            if time.monotonic() - t0 > RECOVERY_LIMIT_S:
+                raise CheckFailed(f"it does not answer {RECOVERY_LIMIT_S} s after its processes were killed")
+            time.sleep(0.2)
+        took = round(time.monotonic() - t0, 1)
+        measured: dict[str, Any] = {"seconds": took}
+        if before is not None:
+            measured["stored"] = self._same(before, self.target.export(STAGING, runtime), "the crash")
+        said, more = self._healthy(self.target, rid, STAGING)
+        return f"answered again after {took} s; {said}", {**measured, **more}
+
+    def _rehearsal(self, m: Mapping[str, Any], file: bytes, previous: tuple[Mapping[str, Any], bytes] | None, found: dict[str, Any]
+                   ) -> tuple[str, dict[str, Any]]:
+        files = {m["artifacts"][0]["digest"]: file, **({previous[0]["artifacts"][0]["digest"]: previous[1]} if previous else {})}
+        runtime = json.loads(_member(file, bundle.RUNTIME))
+        with tempfile.TemporaryDirectory(prefix="asmh-rehearsal-") as d:
+            place = ContainerTarget(Path(d) / "target", m["project_id"], file=files.__getitem__, image=self.target.image)
+            try:
+                return self._rehearsed(place, m, previous[0] if previous else None, runtime, found)
+            finally:
+                place.remove()
+
+    def _rehearsed(self, place: ContainerTarget, m: Mapping[str, Any], old: Mapping[str, Any] | None, runtime: Mapping[str, Any], found: dict[str, Any]
+                   ) -> tuple[str, dict[str, Any]]:
+        def rev(of: Mapping[str, Any], key: str, percent: int) -> Revision:
+            return Revision(key, of["release_id"], tuple(a["digest"] for a in of["artifacts"]), percent)
+        copy, whence = None, "nothing is stored yet"
+        for environment in (PRODUCTION, STAGING):                                # the production-like copy: production's own where it has one
+            copy = copy or self.target.export(environment, runtime)
+            if copy:
+                whence = f"a copy of the stored data of {environment.lower()}"
+                place.load(PRODUCTION, runtime, copy)
+                break
+        if old is not None:
+            place.apply(PRODUCTION, rev(old, "before", 100))
+        start = place.export(PRODUCTION, runtime)
+        for percent in (CANARY_PERCENT, *FULL_STAGES):
+            place.apply(PRODUCTION, rev(m, f"new-{percent}", percent))
+        self._healthy(place, m["release_id"], PRODUCTION)
+        said = f"the release started on {whence}"
+        found[MIGRATION] = Checked(MIGRATION, "PASS", said, {"previous": old["release_id"] if old else None})
+        found[RECONCILIATION] = self._checked(RECONCILIATION, lambda: self._reconciled(start, place.export(PRODUCTION, runtime)))
+        found[BACKUP_RESTORE] = self._checked(BACKUP_RESTORE, lambda: self._restored(place, runtime))
+        t0 = time.monotonic()
+        if old is None:
+            place.clear(PRODUCTION, "back")
+            if place.running(PRODUCTION):
+                raise CheckFailed("something still runs after the first release was taken back")
+            return "there is no release before this one: it was taken back and nothing serves, as before", {"previous": None}
+        place.apply(PRODUCTION, rev(old, "back", 100))
+        took = round(time.monotonic() - t0, 1)
+        now = [(r.release_id, list(r.digests), r.percent) for r in place.running(PRODUCTION)]
+        if now != [(old["release_id"], [a["digest"] for a in old["artifacts"]], 100)]:
+            raise CheckFailed(f"after the rollback this runs: {now}")
+        said, measured = self._healthy(place, old["release_id"], PRODUCTION)
+        if start is not None:
+            measured["stored"] = self._same(start, place.export(PRODUCTION, runtime), "the rollback")
+        return f"{old['release_id']} served again after {took} s; {said}", {**measured, "seconds": took, "previous": old["release_id"]}
+
+    def _reconciled(self, before: bytes | None, after: bytes | None) -> tuple[str, dict[str, Any]]:
+        if before is None:
+            return "nothing was stored before this release", {"tables": {}}
+        got = self._same(before, after, "the new release started")
+        return "every row that was stored is there with its values", got
+
+    def _restored(self, place: ContainerTarget, runtime: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
+        backup = place.export(PRODUCTION, runtime)
+        if backup is None:
+            return "the product stores nothing, so there is nothing to back up", {}
+        place.load(STAGING, runtime, backup)                                     # an empty environment beside the rehearsed one
+        got = self._same(backup, place.export(STAGING, runtime), "the restore")
+        return f"a backup of {len(backup)} bytes was restored and is complete", {"backup": bytes_digest(backup), **got}
+
+    def _same(self, before: bytes, after: bytes | None, what: str) -> dict[str, Any]:
+        if after is None:
+            raise CheckFailed(f"after {what} nothing is stored any more")
+        got = stored_data.compared(before, after, image=self.target.image)
+        if got["why"]:
+            raise CheckFailed(f"after {what}: {'; '.join(got['why'])}")
+        return {"tables": got["tables"], "new_tables": got["new_tables"]}
+
+    def _healthy(self, target: ContainerTarget, release_id: str, environment: str) -> tuple[str, dict[str, Any]]:
+        r = HealthWatch(None, target, rule=self.rule).read(release_id, environment)
+        if r.verdict == UNKNOWN:
+            raise ValidationError(r.reason)
+        if r.verdict != HEALTHY:
+            raise CheckFailed(r.reason)
+        return r.reason, {"slowest_ms": r.slowest_ms, "asked": r.asked}
+
+    @staticmethod
+    def _checked(check: str, run: Callable[[], tuple[str, dict[str, Any]]]) -> Checked:
+        try:
+            return Checked(check, "PASS", *run())
+        except (CheckFailed, targets.DeployFailed) as e:
+            return Checked(check, "FAIL", str(e)[:900])
+        except (AsmhError, OSError, ValueError, KeyError, StopIteration) as e:
+            return Checked(check, "UNVERIFIABLE", f"it could not be established: {type(e).__name__}: {e}"[:900])
+
+    # ------------------------------------------------------------------------------------------------ the record
+    @staticmethod
+    def _about(manifest: Mapping[str, Any], file: bytes) -> None:
+        about = json.loads(_member(file, bundle.ABOUT))
+        said = (manifest["project_id"], manifest["source_commit"], manifest["source_tree"], [a["digest"] for a in manifest["artifacts"]])
+        if said != (about["project_id"], about["source_commit"], about["source_tree"], [bytes_digest(file)]):
+            raise ValidationError("the release file is of another project, commit or digest than the manifest says")
+
+    def _record(self, m: Mapping[str, Any], c: Checked) -> dict[str, Any]:
+        log = canonical_json({"check": c.check, "outcome": c.outcome, "said": c.said, "measured": dict(c.measured)})
+        return {"id": new_id("evd"), "version": 1, "project_id": m["project_id"], "data_class": "EVIDENCE_AUDIT", "created_at": self.clock(),
+                "created_by": {"id": VERIFIER, "kind": "service"}, "scope": "STAGING_LEVEL5",
+                "subject": {"source_commit": m["source_commit"], "artifact_digests": [a["digest"] for a in m["artifacts"]]},
+                "test_suite": {"tier": 2, "suite_id": LEVEL5_SUITE + c.check, "digest": level5_suites()[LEVEL5_SUITE + c.check]},
+                "environment_digest": staging_environment(self.target), "policy_bundle": self.policy_bundle,
+                "verifier": {"kind": "service", "identity": VERIFIER, "version": self.version}, "execution_profile": "staging", "level": 5,
+                "result": {"outcome": c.outcome, "details": log.decode()[:2000], "logs_digest": bytes_digest(log), "gaps": []},
+                "observation": {"channel": "CONTROLLER_OBSERVED", "integrity": "NONE"}}
 
 
 class StagingChecks:
+    """The control plane's side. `controller(manifest, file, previous) -> signed envelopes`: `StagingController.run`, in the verification
+    controller's process. `file(digest)`: the plane's store. `serving(view, project id)`: the release that serves production, or None."""
+
+    def __init__(self, engine: Any, *, controller: Callable[..., Sequence[Mapping[str, Any]]], file: Callable[[str], bytes],
+                 evidence: Callable[[str], Any], serving: Callable[[Any, str], str | None]):
+        self.engine, self.controller, self.file, self.evidence, self.serving = engine, controller, file, evidence, serving
+
     def run(self, release_id: str) -> tuple[str, ...]:
         """Runs every due check on the deployed release and has the verification controller sign one level 5 record each; their ids."""
-        not_built("S4.2.1", "staging checks")
+        from asmh.core.api import ReadView
+        with self.engine.store.read() as u:
+            view = ReadView(u)
+            m = manifest_record(view, release_id)
+            before = self.serving(view, m["project_id"])
+            old = None if before is None else manifest_record(view, before)
+        envelopes = self.controller(m, self._file(m), None if old is None else (old, self._file(old)))
+        store = self.evidence(m["project_id"])
+        return tuple(store.append_evidence(e) for e in envelopes)
+
+    def _file(self, m: Mapping[str, Any]) -> bytes:
+        return self.file(m["artifacts"][0]["digest"])
+
+
+def _member(file: bytes, name: str) -> bytes:
+    """One of the two descriptions at the top of a release file."""
+    import io
+    import tarfile
+    with tarfile.open(fileobj=io.BytesIO(file)) as t:
+        m = t.getmember(name)
+        if not m.isreg() or m.size > 4 << 20:
+            raise ValidationError(f"{name} of the release file cannot be read")
+        return t.extractfile(m).read()
+
+
+__all__ = ["BACKUP_RESTORE", "Checked", "MIGRATION", "RECONCILIATION", "RECOVERY", "ROLLBACK_REHEARSAL", "SMOKE", "StagingChecks", "StagingController",
+           "level5_records", "level5_suites", "staging_environment"]

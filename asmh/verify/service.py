@@ -868,6 +868,17 @@ def level4_check(plan: "VerificationPlan") -> dict:
                          "requirement intends (semantic check, not only its tests)"} for c in plan.criteria]}}
 
 
+def semantic_check(view: Any, project_id: str, commit: str) -> dict:
+    """FUN-2: the same question about a release, for every approved criterion of its product on the integrated commit (a task's review saw only
+    that task's candidate)."""
+    from asmh.verify.system import in_scope_criteria
+    criteria = in_scope_criteria(view, project_id)[0]
+    return {"id": f"level4:release:{commit}", "criteria": list(criteria),
+            "oracle": {"family": LEVEL4_FAMILY, "checklist": [
+                {"item": c, "critical": True, "text": f"the released product, built and run, meets acceptance criterion {c} as the approved "
+                                                      "requirement intends (semantic check, not only its tests)"} for c in criteria]}}
+
+
 def _mutation_facts(r: MU.MutationResult, scope: Mapping | None) -> dict | None:
     """What the evidence records of a level 3 run on an existing repository (owner decision 8): the scope and the counts, no
     survivor (its text could point at a protected test). None on a repository ASMH created."""

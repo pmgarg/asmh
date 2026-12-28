@@ -579,6 +579,14 @@ class GateControl:
         from asmh.thread.api import CurrentVersions
         with self.cp.store.read() as u:
             view = ReadView(u)
+            release = view.projection("release", mr_id)
+        if release is not None:                                  # phase 4: the ten gates of a release have facts of their own
+            path = getattr(self.cp, "release_paths", {}).get(project_id)
+            if path is None or release.data.get("project_id") != project_id:
+                raise ValidationError(f"release {mr_id} has no release path in project {project_id}")
+            return path.gates.inputs(project_id, mr_id)
+        with self.cp.store.read() as u:
+            view = ReadView(u)
             p = view.projection("record:merge_request", mr_id)
             if p is None or p.data.get("project_id") != project_id or not p.data.get("integration"):
                 raise ValidationError(f"{mr_id} is not a merge request of the project with a tested tree")

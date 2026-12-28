@@ -16,9 +16,10 @@ plane has none of this and behaves as before. The plane composes:
      evidence get ONE experiment task, which runs under the `research_experiment` profile with its own experiment budget; a
      spike report it submits is replayed;
   4. the approval an unresolved outcome needs (level 1: RISK_ACCEPTANCE or REVIEW; plans get their REVIEW from the
-     design-stage controller); a source that cannot be read is an ASK to the owner (C09.10), and once they have supplied it a new
+     design-stage controller; from phase 5 a plan's RISK_ACCEPTANCE is asked here too); a source that cannot be read is an ASK to the owner (C09.10), and once they have supplied it a new
      task asks the same question;
-  5. the experiment budgets of ended runs are booked;
+  5. from phase 5 the next round of a level 2 or 3 research whose last round is checked and that can still find something (S5.2.1);
+  6. the experiment budgets of ended runs are booked;
 * the guards: T01 `capability_available` (no RESEARCH task starts before its depth is selected; level 2 or 3 keeps the
   EXPERT_REVIEW_ROUTE until phase 5) and `deps_succeeded` (a dependant of research also needs it RESOLVED);
 * `claim_verdict.submit`, the QA decision on an uncalibrated check, the depth override and `fetch`.
@@ -37,7 +38,7 @@ from asmh.core.api import (Command, Conflict, GuardContext, NotFound, PolicyDeni
                            ValidationError, new_id, record_digest, reserve_separate, separate_refused,
                            settle_separate, thaw)
 from asmh.research import api as R
-from asmh.sched.design_stage import adr_evidence, adr_refusal, content_digest, granted_on
+from asmh.sched.design_stage import adr_evidence, adr_refusal, artifact_binds, content_digest, granted_on
 from asmh.sched.experiments import LIVE_RUN as WORKING_RUN, SPIKE_REPLAY, WAITING, WANTED, Experiments
 from asmh.sched.leases import lease_of
 from asmh.sched.research_decisions import OPTIONAL_KEYS, ResearchDecisions, owner_catalog, requirement_tags
@@ -57,6 +58,9 @@ TERMINAL_TASK = frozenset({"SUCCEEDED", "FAILED_TERMINAL", "CANCELLED", "INVALID
 TERMINAL_RUN = frozenset({"COMPLETED", "FAILED", "EXPIRED", "CANCELLED", "SUPERSEDED", "REJECTED"})
 LIVE_RUN = frozenset({"RUNNING", "RESUMING"})
 EXPERT_ROUTE = "EXPERT_REVIEW"
+# what a task that goes on with a research task takes over from it
+LIKE_ITS_RESEARCH = ("kind", "role", "risk_class", "authorization_basis", "requirement_refs", "acceptance_criteria_refs", "required_policies",
+                     "workspace", "budget", "max_attempts", "data_class", "research_level", "research_rule", "route")
 STATUS_RULE = {
     "SUPPORTED": "SUPPORTED by the independent check, may be used as a fact",
     "CONTESTED": "CONTESTED, eligible evidence disagrees: never state it as a fact; where you rely on it, label it contested",
@@ -190,7 +194,7 @@ class ResearchPlane:
             judge_route=self._judge_route, human_roles=self.cp.directory.human_roles,
             indexed_repositories=self.s.indexed_repositories, clock=self.cp.clock.dt, phase=self.cp.deployed_phase,
             selected_level=selected_level, report_body=lambda run_id, digest: self.output_of(run_id, digest),
-            experiment_open=lambda pid, task_id, view: self._viewed(view, lambda v: self.stands.open(v, pid, task_id)))
+            rounds_open=True, experiment_open=lambda pid, task_id, view: self._viewed(view, lambda v: self.stands.open(v, pid, task_id)))
 
     def _viewed(self, view: Any, read: Callable[[Any], Any]) -> Any:
         if view is not None:
@@ -226,8 +230,16 @@ class ResearchPlane:
 
     def plan_open(self, view: Any, project_id: str, plan_id: str) -> str | None:
         """Why the REVIEW of this plan is not asked yet: its research still works (V-TCC-02)."""
-        task = R.plan_task(view, plan_id)
-        return None if task is None else self.ctl.on_view(view).open_work(project_id, task)
+        task, ctl = R.plan_task(view, plan_id), self.ctl.on_view(view)
+        if task is None or (why := ctl.open_work(project_id, task)):
+            return None if task is None else why
+        out = ctl.outcome(project_id, task) if ctl.automated else "EXPERT_REVIEW_REQUIRED"
+        return None if out == "EXPERT_REVIEW_REQUIRED" else f"the outcome of its research is {out}: that asks for no REVIEW"
+
+    def adr(self, view: Any, project_id: str, adr: Mapping[str, Any], part: str) -> list[str]:
+        """S5.1.3: what the level 2 or 3 research an ADR cites asks of it. "DRAFT": what its author can mend; "WAITS": what others still cure; "ALL"."""
+        ctl = self.ctl.on_view(view, self.cp._research_approvals(view))
+        return ctl.adr_waits(project_id, adr) if part == "WAITS" else ctl.adr_problems(project_id, adr, draft=part == "DRAFT")
 
     def research_open(self, view: Any, project_id: str) -> str | None:
         """Why a claim of the project can still get another status: one of its researches works (FR-02-3)."""
@@ -314,13 +326,13 @@ class ResearchPlane:
             d = ctx.entity.data
             if ctx.arg != "task_kind" or d.get("kind") != "RESEARCH":
                 return base(ctx)
-            tid = str(d.get(R.RESEARCH_OF) or ctx.entity.entity_id)
+            tid = str(d.get(R.RESEARCH_OF) or d.get(R.ROUND_OF) or ctx.entity.entity_id)
             lvl = selected_level(ctx.view, str(d.get("project_id")), tid)
             if type(lvl) is not int:
                 return False, "C09.1: the controller has not selected the depth of this research task yet"
-            if tid != ctx.entity.entity_id and ctx.command.transition_id == "T03" and (s := self.stands.of_task(ctx.view, ctx.entity)).state != WANTED:
+            if d.get(R.RESEARCH_OF) and ctx.command.transition_id == "T03" and (s := self.stands.of_task(ctx.view, ctx.entity)).state != WANTED:
                 return False, f"this experiment is not leased now ({s.state}): {s.why}"
-            if tid == ctx.entity.entity_id and (why := self.sources_wait(str(d.get("project_id")), ctx.view)):
+            if not d.get(R.RESEARCH_OF) and (why := self.sources_wait(str(d.get("project_id")), ctx.view)):
                 return False, f"C09.15: {why}"
             return self._level2.capability_available(ctx) if lvl >= 2 else (True, "")
         return {"capability_available": capability_available}
@@ -371,10 +383,8 @@ class ResearchPlane:
     # ================================================================== the controller's step
     def step(self, project_id: str) -> list[str]:
         done = self.ctl.finish_claim_checks(project_id)
-        for t in self._research_tasks(project_id):
-            if t.data.get(R.RESEARCH_OF):
-                continue
-            for part in (self._depth, self._claim_check, self._experiment, self._approval):
+        for t in self._questions(project_id):
+            for part in (self._depth, self._claim_check, self._experiment, self._round, self._approval):
                 with self.cp.store.read() as u:
                     cur = u.projections.get("task", t.entity_id)
                 done += part(project_id, cur)
@@ -387,6 +397,10 @@ class ResearchPlane:
                            and t.data.get("kind") == "RESEARCH" and t.state not in ("CANCELLED", "INVALIDATED")
                            and R.repeated_by(view, project_id, t.entity_id) == t.entity_id),
                           key=lambda t: t.entity_id)
+
+    def _questions(self, project_id: str) -> list[Any]:
+        """The research tasks themselves, without their experiments and rounds."""
+        return [t for t in self._research_tasks(project_id) if not t.data.get(R.RESEARCH_OF) and not t.data.get(R.ROUND_OF)]
 
     # ------------------------------------------------------------------ 1. depth (C09.1)
     def signals(self, view: Any, project_id: str, task: Any) -> R.DepthSignals:
@@ -458,7 +472,7 @@ class ResearchPlane:
         if {k: old.get(k) for k in body} != body:
             self._put(DEPTH, rid, body, project_id, prior)
             done.append(f"research depth {level} ({rule}) {task.entity_id}")
-        route = EXPERT_ROUTE if level >= 2 else None
+        route = EXPERT_ROUTE if level >= 2 and (not self.ctl.automated or self.ctl.expert_route(project_id, task.entity_id)) else None
         want = {"research_level": level, "research_rule": rule, "route": route}
         if {k: task.data.get(k) for k in want} != want:
             self.cp.engine.record_data("task", task.entity_id, want, expected_version=task.version, project_id=project_id,
@@ -499,11 +513,11 @@ class ResearchPlane:
                         f"projects/{project_id}/research-sources" if packet is None else
                         "write the sources you accept to catalog.yaml (packet.json proposes some under catalog.proposed); "
                         + cli("research-catalog --catalog catalog.yaml", "catalog.json")})
-        for t in self._research_tasks(project_id):
-            if t.data.get(R.RESEARCH_OF) or t.state not in TERMINAL_TASK or self.ctl.outcome(project_id, t.entity_id) != "SOURCE_UNAVAILABLE":
+        for t in self._questions(project_id):
+            if t.state not in TERMINAL_TASK or self.ctl.outcome(project_id, t.entity_id) != "SOURCE_UNAVAILABLE":
                 continue
             rec = self.ctl.resolution_subject(project_id, t.entity_id)
-            if rec is not None and self._asked("ASK", rec.entity_id, content_digest(rec.data)) == "DENIED":
+            if rec is not None and self._asked("ASK", rec.entity_id, *self._binds(rec)) == "DENIED":
                 out.append({"kind": "RESEARCH_SOURCE_DENIED", "task_id": t.entity_id, "pages": self.pages_missed(project_id, t.entity_id), "action":
                             "the source this research needs was not supplied: change the project's scope (requirement change path), nothing "
                             "resolves this research (C09.10)"})
@@ -547,7 +561,7 @@ class ResearchPlane:
                 if asked == "DENIED":
                     raise PolicyDenied(f"the REVIEW of lowering the research depth of {task_id} was denied (C09.1)")
                 if asked != "REQUESTED":                 # none, or a grant that has expired: ask (again), once
-                    self._request(pid, "REVIEW", q.entity_id, content_digest(q.data), [str(actor["id"])])
+                    self._request(pid, "REVIEW", q.entity_id, content_digest(q.data), authors=[str(actor["id"])])
                 return {"status": "REVIEW_REQUESTED", "level": p.data["level"]}
             raise
         self._put(DEPTH, rid, {**{k: v for k, v in thaw(p.data).items() if k != "project_id"}, "level": new.level,
@@ -579,10 +593,7 @@ class ResearchPlane:
         if not ready:
             return []
         tid, d = new_id("tsk"), thaw(task.data)
-        keep = ("kind", "role", "risk_class", "authorization_basis", "requirement_refs", "acceptance_criteria_refs",
-                "required_policies", "workspace", "budget", "max_attempts", "data_class", "research_level", "research_rule",
-                "route")
-        data = {**{k: d[k] for k in keep if d.get(k) is not None}, "created_by": dict(CONTROL_PLANE), "depends_on": [],
+        data = {**{k: d[k] for k in LIKE_ITS_RESEARCH if d.get(k) is not None}, "created_by": dict(CONTROL_PLANE), "depends_on": [],
                 "attempt": 0, "created_at": self.cp.clock.iso(), R.RESEARCH_OF: task.entity_id,
                 "experiment_subtasks": ready,
                 "objective": f"Run the experiments {', '.join(ready)} of the committed research plan of: {d.get('objective')}",
@@ -590,6 +601,20 @@ class ResearchPlane:
         self.cp.engine.create("task", tid, project_id=project_id, actor=CONTROL_PLANE,
                               idempotency_key=f"experiment:{task.entity_id}:{before}", data=data)
         return [f"experiment task {tid} for {task.entity_id}"]
+
+    def _round(self, project_id: str, task: Any) -> list[str]:
+        """The task of the next round of this research, when the controller says that there is one (asmh.research.deep.rounds). It hands in
+        everything for the research task; every number of a round gets one task."""
+        n = self.ctl.next_round(project_id, task.entity_id)
+        if n is None:
+            return []
+        tid, d = new_id("tsk"), thaw(task.data)
+        what = f"{n['research_purpose']}{' of ' + ', '.join(n['research_subtasks']) if n['research_subtasks'] else ''}"
+        self.cp.engine.create("task", tid, project_id=project_id, actor=CONTROL_PLANE, idempotency_key=f"round:{task.entity_id}:{n['research_round']}", data={
+            **{k: d[k] for k in LIKE_ITS_RESEARCH if d.get(k) is not None}, **n, "created_by": dict(CONTROL_PLANE), "depends_on": [], "attempt": 0,
+            "created_at": self.cp.clock.iso(), "objective": f"Go on with the research of: {d.get('objective')} (round {n['research_round']}: {what})",
+            "completion_check": "a research_plan.update, research_evidence.add or research_report.submit of this run is accepted"})
+        return [f"research round {n['research_round']} ({what}) {tid} for {task.entity_id}"]
 
     def _replays(self, project_id: str) -> list[str]:
         """SR-16: every CLAIMED spike is replayed once by the controller; then the experiment's stores are destroyed."""
@@ -718,7 +743,7 @@ class ResearchPlane:
     def _claim_check(self, project_id: str, task: Any) -> list[str]:
         """Order the check when the research has ended, no experiment of it is open any more (asmh.sched.experiments), and the ledger has PROPOSED
         claims or the latest report is not audited. A ledger that changes gets a new job (bound by digest)."""
-        if task.state not in TERMINAL_TASK or self.ctl.experiment_open(project_id, task.entity_id, None) \
+        if self.ctl.at_work(project_id, task.entity_id) or self.ctl.experiment_open(project_id, task.entity_id, None) \
                 or self.ctl.control(project_id, task.entity_id)["ledger_id"] is None:
             return []
         b = self.ctl.claim_check_input(project_id, task.entity_id)
@@ -813,8 +838,9 @@ class ResearchPlane:
             view = ReadView(u)
             named = {R.repeated_by(view, pid, str(d)) for d in task.get("depends_on") or ()}
         out = []
-        for t in self._research_tasks(pid):
-            if t.data.get(R.RESEARCH_OF) or t.entity_id == task.get("id") or not (kind == "DESIGN" or t.entity_id in named):
+        brief = self.ctl.brief(pid, task)                        # level 2 and 3 from phase 5: what this run is held to and where the research stands
+        for t in self._questions(pid):
+            if t.entity_id in (task.get("id"), task.get(R.ROUND_OF)) or not (kind == "DESIGN" or t.entity_id in named):
                 continue
             led, _ = self.ctl.ledger(self.ctl.control(pid, t.entity_id)["ledger_id"])
             claims = sorted((led or {}).get("claims") or (), key=lambda c: (c["status"] != "CONTESTED", c["status"] != "CONTRADICTED"))
@@ -828,7 +854,7 @@ class ResearchPlane:
             out.append((f"research-findings/{t.entity_id}", "\n".join(text if claims else [*text, "- It has no claim: it settles nothing."])
                         + ("\n" + R.as_model_input(R.FetchedSource(dg, "", "", dg, "", "text/plain", body)) if claims else "")))
         out += self._refused_adrs(pid) if kind == "DESIGN" or "design" in CONSUMES.get(str(kind), ()) else []
-        return out + (self._adr_claims(pid) if kind != "DESIGN" and "design" in CONSUMES.get(str(kind), ()) else [])
+        return brief + out + (self._adr_claims(pid) if kind != "DESIGN" and "design" in CONSUMES.get(str(kind), ()) else [])
 
     def _refused_adrs(self, project_id: str) -> list[tuple[str, str]]:
         """FR-02-2, FR-02-3: the project's record of a refused ADR still reads like a decision, so whoever is shown it is told."""
@@ -906,16 +932,16 @@ class ResearchPlane:
                 "SOURCE_UNAVAILABLE": "ASK"}.get(out)
         rec = self.ctl.resolution_subject(project_id, task.entity_id)
         if kind is None or rec is None or (kind == "REVIEW" and self.ctl.plan(task.entity_id) is not None) \
-                or task.state not in TERMINAL_TASK:
+                or task.state not in TERMINAL_TASK or self.ctl.automated and self.ctl.open_work(project_id, task.entity_id):
             return []
-        dg = content_digest(rec.data)
-        asked = self._asked(kind, rec.entity_id, dg)
+        dg = self._binds(rec)
+        asked = self._asked(kind, rec.entity_id, *dg)
         if kind == "ASK" and asked == "GRANTED":
             return self._repeat(project_id, task, rec.entity_id)
         if asked is not None:
             return []
-        self._request(project_id, kind, rec.entity_id, dg,
-                      sorted(f"research:{r}" for r in self.ctl.control(project_id, task.entity_id)["run_ids"]))
+        self._request(project_id, kind, rec.entity_id, *dg,
+                      authors=sorted(f"research:{r}" for r in self.ctl.control(project_id, task.entity_id)["run_ids"]))
         return [f"{kind} requested {rec.entity_id} ({out})"]
 
     def _repeat(self, project_id: str, task: Any, asked_on: str) -> list[str]:
@@ -933,7 +959,7 @@ class ResearchPlane:
 
     def experiments_left_out(self, project_id: str) -> list[dict[str, Any]]:
         """What the trial's result says of the experiments that gave no result, of every research that no other task asks again."""
-        rows = [t.entity_id for t in self._research_tasks(project_id) if not t.data.get(R.RESEARCH_OF)]
+        rows = [t.entity_id for t in self._questions(project_id)]
         return self._viewed(None, lambda v: [{"research": i, **x} for i in rows for x in self.stands.left_out(v, project_id, i)])
 
     def review_content(self, project_id: str, approval: Mapping[str, Any]) -> tuple[dict[str, Any], str]:
@@ -945,8 +971,8 @@ class ResearchPlane:
         if q is not None and q.data.get("project_id") == project_id:
             return {}, (f"APPROVE lowers the research depth of task {q.data['task_id']} from {q.data['current_level']} to "
                         f"{q.data['requested_level']}, and to no other level; DENY keeps it")
-        for t in self._research_tasks(project_id):
-            rec = None if t.data.get(R.RESEARCH_OF) else self.ctl.resolution_subject(project_id, t.entity_id)
+        for t in self._questions(project_id):
+            rec = self.ctl.resolution_subject(project_id, t.entity_id)
             if rec is None or rec.entity_id != sid:
                 continue
             led, _ = self.ctl.ledger(self.ctl.control(project_id, t.entity_id)["ledger_id"])
@@ -979,22 +1005,26 @@ class ResearchPlane:
         return list({p.data["url"]: {"page": str(p.data["url"]), "why": str(p.data["outcome"])} for p in sorted(rows, key=lambda p: p.last_seq)
                      if str(p.data.get("outcome")).startswith("UNAVAILABLE") and p.data.get("url") not in got}.values())
 
-    def _asked(self, kind: str, subject: str, digest: str) -> str | None:
+    def _binds(self, rec: Any) -> tuple[str, ...]:
+        """The digests an approval of this record binds: for a plan also what its research found by now (V-TCC-02)."""
+        return tuple(self._viewed(None, lambda v: artifact_binds(v, rec.entity_id))["artifact_digests"])
+
+    def _asked(self, kind: str, subject: str, *digests: str) -> str | None:
         """The state of the last REQUESTED, GRANTED or DENIED approval of `kind` for exactly this content, or None."""
         with self.cp.store.read() as u:
             found = [a for a in u.projections.list("approval") if a.data.get("kind") == kind
                      and (a.data.get("subject") or {}).get("id") == subject
-                     and digest in ((a.data.get("binds") or {}).get("artifact_digests") or ())
+                     and set(digests) <= set((a.data.get("binds") or {}).get("artifact_digests") or ())
                      and a.state in ("REQUESTED", "GRANTED", "DENIED")]
         return max(found, key=lambda a: a.last_seq).state if found else None
 
-    def _request(self, project_id: str, kind: str, subject: str, digest: str, authors: Iterable[str]) -> None:
+    def _request(self, project_id: str, kind: str, subject: str, *digests: str, authors: Iterable[str]) -> None:
         self.cp.approvals.request(project_id=project_id, kind=kind, scope={"action": f"approve.{kind}",
                                                                           "target": f"artifact/{subject}"},
-                                  binds={"artifact_digests": [digest]}, subject=("artifact", subject),
+                                  binds={"artifact_digests": list(digests)}, subject=("artifact", subject),
                                   requested_by=CONTROL_PLANE, authors=list(authors),
                                   required_role="reviewer" if kind == "REVIEW" else "owner",
-                                  idempotency_key=f"research:{kind}:{subject}:{digest}:{self.cp.clock.iso()}")
+                                  idempotency_key=f"research:{kind}:{subject}:{':'.join(digests)}:{self.cp.clock.iso()}")
 
     # ================================================================== the broker (FR-RS-04)
     def source_hosts(self, run_id: str) -> dict[str, str]:
@@ -1030,7 +1060,10 @@ class ResearchPlane:
             self.cp.run_admission.admit(run_id, "research fetch")
         who = {"project_id": t.data["project_id"], "task_id": self.ctl.root(t.entity_id), "run_id": run_id, "url": url}
         broker = self.broker(t.data["project_id"])
-        return ((broker.fetched(**who) if first else None) or broker.fetch(**who)).as_model_input(first=first)
+        if first and (page := broker.fetched(**who)) is not None:
+            return page.as_model_input(first=first)
+        self.ctl.admit_fetch(project_id=who["project_id"], task_id=who["task_id"], url=url)             # S5.3.2: from phase 5 the page is read for a subtask
+        return broker.fetch(**who).as_model_input(first=first)
 
     def _put(self, rt: str, rid: str, body: Mapping[str, Any], project_id: str, prior: Any) -> Any:
         v = 0 if prior is None else prior.version

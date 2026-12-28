@@ -1,5 +1,5 @@
 """Phase 5 trusted rules (batch 2 of skeleton workstream S-2): SR-03, SR-06, SR-20 (asmh.verify.scientific.rules),
-SR-19 (asmh.sched.nversion_rules), SR-09, SR-12, SR-13, SR-16 (asmh.research.deep.rules).
+SR-19 (asmh.sched.nversion_rules), SR-09, SR-12, SR-13, SR-16 (asmh.research.semantics).
 
 Substitution test: the production functions replace their counterparts in the frozen reference kernel
 (design/baseline/tools/asmh_ref/semantic.py, read-only executable specification) and the kernel's own counterexample
@@ -18,7 +18,7 @@ import sys
 import pytest
 
 from asmh.core.api import record_digest
-from asmh.research.deep import rules as RR
+from asmh.research import semantics as RR
 from asmh.sched import nversion_rules as NR
 from asmh.verify.scientific import rules as VR
 
@@ -152,9 +152,9 @@ def test_subtask_digest_is_the_rfc8785_record_digest():
 
 
 def test_unparsable_source_host_has_no_identity():
-    assert RR.url_host("https://[::1") == ""
-    assert RR.url_host("https://Example.COM./paper") == "example.com"
-    assert RR.canonical_name(" ACME  Labs, Inc. ") == RR.canonical_name("acme%20labs inc")
+    assert RR.any_host("https://[::1") == ""
+    assert RR.any_host("https://Example.COM./paper") == "example.com"
+    assert RR.canon_name(" ACME  Labs, Inc. ") == RR.canon_name("acme%20labs inc")
 
 
 def test_spike_policy_tolerance_is_only_tightened():

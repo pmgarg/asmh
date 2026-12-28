@@ -1,0 +1,16 @@
+{
+  "format": "asmh-build-workflow/1",
+  "build_type": "https://asmh.local/build-types/product-release/v1",
+  "image": "asmh-eval-runner:dev",
+  "network": "none",
+  "scanners": {"syft": "1.58.0", "trivy": "0.77.0"},
+  "steps": [
+    "read the head of the project's release branch in the host repository; any other commit is refused",
+    "write the exact files of that commit and make them read-only",
+    "unpack the admitted dependencies that the commit lists, each checked by its sha256",
+    "run the build command of the registered runtime manifest in a new container without network and without credentials",
+    "pack the build result, the files of the commit, the dependencies and the runtime manifest into one release file",
+    "list the packages in it, refuse one the commit does not declare, and compare the list with the vulnerability database",
+    "sign provenance, SBOM and vulnerability report for the sha256 of the release file"
+  ]
+}

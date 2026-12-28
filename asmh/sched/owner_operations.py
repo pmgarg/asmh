@@ -249,7 +249,8 @@ class OwnerOperations:
         asks = {"tickets": tickets, "tests": reviews.needs(project_id) if reviews is not None else [], "replacements": pv.waiting_replacements(project_id) if pv is not None else [], "budgets": raises.needs(project_id) if raises is not None else [],
                 "charges": [{k: v for k, v in n.items() if k not in ("kind", "action")} for n in self.cp.charge_needs(project_id)],
                 "risks": self.cp.risk_register(project_id).needs(), "changes": pending_owner_changes(port, project_id) if port is not None else []}
-        asks = {k: v for k, v in asks.items() if v}
+        late = getattr(self.cp, "late", None)
+        asks = {k: v for k, v in {**asks, **(late.questions(project_id) if late is not None else {})}.items() if v}
         doc = {"project": project_id, "questions": rows, **asks}
         f, text = d / QUESTIONS_FILE, json.dumps(doc, indent=1, sort_keys=True) + "\n"
         if (rows or asks) and not f.is_file() or f.is_file() and f.read_bytes() != text.encode("utf-8"):
@@ -275,7 +276,9 @@ class OwnerOperations:
         claim = _claims(envelope)
         if claim["operation"] in PLANE_OPERATIONS.get(claim["capability"], ()):
             return self._plane_operation(project_id, claim, envelope)
-        handler = self.handlers.get((claim["capability"], claim["operation"]))
+        late = getattr(self.cp, "late", None)                                  # phase 3: KNOWLEDGE, VALIDATION
+        handler = self.handlers.get((claim["capability"], claim["operation"])) or (
+            late.owner_operation(claim["capability"], claim["operation"]) if late is not None else None)
         if handler is None:
             raise ValidationError(f"no owner operation {claim['capability']} {claim['operation']}")
         trust = self.trust_of()

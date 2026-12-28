@@ -18,6 +18,9 @@ PG_ORG = "PostgreSQL Global Development Group"
 PG_DOC = "https://www.postgresql.org/docs/16/transaction-iso.html"
 PG_TEXT = ("Transaction Isolation\nThe Serializable isolation level provides the strictest transaction isolation.\n"
            "Serializable isolation prevents lost updates and write skew.\nMeasured p95 commit latency was 31 ms on the reference setup.\n")
+PG_OTHER = "https://www.postgresql.org/docs/16/mvcc-caveats.html"
+PG_OTHER_TEXT = "Caveats\nSome commands are not MVCC-safe, for example TRUNCATE.\n"
+SCOPE = {"source_classes": ["ENGINEERING_DOCS"], "time_window": "2020 to 2026", "exclusions": []}
 CATALOG = {PG_ORG: {"quality": "PRIMARY_OFFICIAL", "current_version": "16", "domains": ["postgresql.org"], "version_pattern": "/docs/{v}/"}}
 AGENT = {"id": "research:run-research-1", "kind": "agent_role"}
 QA = {"id": "quinn", "kind": "human"}
@@ -68,7 +71,7 @@ class ScriptedJudge:
 
 @dataclass
 class World:
-    pages: dict = field(default_factory=lambda: {PG_DOC: PG_TEXT})
+    pages: dict = field(default_factory=lambda: {PG_DOC: PG_TEXT, PG_OTHER: PG_OTHER_TEXT})
     judge_route: str = "HUMAN_REVIEW"
     phase: int = 2                       # the deployed phase of these stories: level 1 is the automated route; a plan
     #                                      (K5: level 2 or 3) is automated only from phase 5 (tests say phase=5)
@@ -145,11 +148,16 @@ class World:
              "reflections": [{"iteration": 1, "action_ids": [s["id"] for s in subtasks], "verdict": "ACCEPT", "reason": "r",
                               "outcomes": [{"action_id": s["id"], "result": "ACCEPTED"} for s in subtasks]}],
              "executions": [], "replans": [], "outcome": "IN_PROGRESS"}
+        if self.phase >= 5:                  # a plan of the automated level 2: its scope, 4 to 6 persistent items (C09.2, C09.7)
+            p["scope"] = copy.deepcopy(SCOPE)
+            p["persistent_rubric"].append({"id": "R4", "name": "n", "guidance": "g", "kind": "PERSISTENT", "mandatory": True})
         p.update(kw)
         return p
 
     def std_plan(self):
-        return self.plan([{"id": "ST-1", "question": "Does serializable isolation prevent lost updates?", "depth": 0, "type": "SEARCH", "addresses": ["U1"]},
+        search = [{"id": "ST-4", "question": "What contradicts it?", "depth": 1, "type": "VERIFY_CLAIM", "depends_on": ["ST-1"], "addresses": ["U1"],
+                   "evidence_ids": ["CLM-1"]}] if self.phase >= 5 else []                  # FR-RS-16
+        return self.plan([*search, {"id": "ST-1", "question": "Does serializable isolation prevent lost updates?", "depth": 0, "type": "SEARCH", "addresses": ["U1"]},
                           {"id": "ST-2", "question": "Is p95 below 50 ms?", "depth": 1, "type": "SPIKE", "depends_on": ["ST-1"], "addresses": ["U1"]},
                           {"id": "ST-3", "question": "synthesis", "depth": 2, "type": "SYNTHESIS", "depends_on": ["ST-2"], "addresses": ["U1"]}])
 
@@ -192,6 +200,7 @@ class World:
                                      actor=AGENT, idempotency_key=self.key())
 
     def fetch(self, url=PG_DOC, run=None):
+        self.ctl.admit_fetch(project_id=self.prj, task_id=self.task, url=url)
         return self.broker.fetch(project_id=self.prj, task_id=self.task, run_id=run or self.run, url=url)
 
     def checker(self, judge=None, session="job"):
@@ -224,13 +233,17 @@ class World:
         rep = {"artifact_type": "SpikeReport", "schema_version": "1.0.0-draft.3", "project_id": self.prj, "version": 1,
                "created_at": "2026-12-14T12:00:00.000Z", "produced_by": {"principal": AGENT}, "subtask_id": subtask,
                "hypothesis": hypothesis, "options": ["postgres", "sqlite"], "setup": "docker", "environment_digest": "sha256:" + "1" * 64,
-               "commands": list(commands), "seeds": [1], "metrics": [{"name": "p95_ms", "option": "postgres", "value": value, "unit": "ms", "runs": 5}],
+               "commands": list(commands), "seeds": [1], "metrics": [{"name": "p95_ms", "option": "postgres", "value": value, "unit": "ms", "runs": 5}, *self._sqlite(200.0, unit="ms", runs=5)],
                "conclusion": "meets", "limitations": [], "status": "CLAIMED"}
         return self.ctl.submit_spike(project_id=self.prj, task_id=self.task, report=rep, profile=profile, actor=AGENT, idempotency_key=self.key())
 
+    def _sqlite(self, value, **more):
+        """From phase 5 every option is measured (C09.15)."""
+        return [{"name": "p95_ms", "option": "sqlite", "value": value, **more}] if self.phase >= 5 else []
+
     def replay(self, spike_id, value=32.5, rel_tol=0.1):
         return self.ctl.replay_spike(project_id=self.prj, spike_id=spike_id, idempotency_key=self.key(),
-                                     replay={"by": R.CONTROLLER, "rel_tol": rel_tol, "metrics": [{"name": "p95_ms", "option": "postgres", "value": value}]})
+                                     replay={"by": R.CONTROLLER, "rel_tol": rel_tol, "metrics": [{"name": "p95_ms", "option": "postgres", "value": value}, *self._sqlite(200.0)]})
 
     def report(self, recommendation="Use Postgres", cited=("CLM-1",)):
         rep = {"artifact_type": "ResearchReport", "schema_version": "1.0.0-draft.3", "project_id": self.prj, "version": 1,
@@ -241,6 +254,25 @@ class World:
                "cited_claims": list(cited)}
         return self.ctl.submit_report(project_id=self.prj, task_id=self.task, report=rep, actor=AGENT, idempotency_key=self.key())
 
+    def start(self, p, *ids):
+        """C09.4: a subtask is committed as RUNNING before its tools are used."""
+        p = self.set(p, list(ids), **dict.fromkeys(ids, "RUNNING"))
+        self.commit(p)
+        return p
+
+    def prune(self, p, *ids, trigger="TASK_FAILED_OR_OFF_TOPIC"):
+        p = self.set(p, None, **dict.fromkeys(ids, "PRUNED"))
+        p["replans"].append({"iteration": 1, "trigger": trigger, "ops": [{"op": "PRUNE", "subtask": i} for i in ids], "rationale": "the search failed"})
+        return p
+
+    def search_against(self, p, url=PG_OTHER):
+        """The search for what contradicts CLM-1 (FR-RS-16)."""
+        p = self.start(p, "ST-4")
+        self.fetch(url)
+        p = self.set(p, None, **{"ST-4": "SUCCEEDED"})
+        self.commit(p)
+        return p
+
     GOOD_STATEMENTS = [{"text": "Serializable isolation prevents lost updates", "material": True, "verdict": "SUPPORTED", "matched_claim": "CLM-1", "kind": "FACT"},
                        {"text": "Use Postgres", "material": True, "verdict": "SUPPORTED", "matched_claim": "CLM-1", "kind": "RECOMMENDATION"}]
 
@@ -248,11 +280,15 @@ class World:
         """Drive one research task to SUFFICIENT (the reference scenario.research path on the real store)."""
         p = self.std_plan()
         self.commit(p)
-        p = self.set(p, ["ST-1"], **{"ST-1": "SUCCEEDED"})
+        if self.phase >= 5:
+            p = self.start(p, "ST-1")
+        p = self.set(p, ["ST-1"] if self.phase < 5 else None, **{"ST-1": "SUCCEEDED"})
         self.fetch()
         self.add_evidence(self.ledger([self.pg_claim(subtasks=["ST-1", "ST-2"])], [self.pg_source()]))
         self.check()
         self.commit(p)
+        if self.phase >= 5:
+            p = self.search_against(p)
         p = self.set(p, ["ST-2"], **{"ST-2": "RUNNING"})
         self.commit(p)
         sp = self.spike()
