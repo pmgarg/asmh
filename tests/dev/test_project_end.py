@@ -135,6 +135,10 @@ def test_a_retiring_project_gives_its_archive_and_loses_its_keys_and_its_place(t
         assert run.target._ok("ps", "-aq", "--filter", f"label=asmh.project={W.PROJECT}") == ""
         with pytest.raises(ValidationError, match="not of"):
             end.resources("prj_other")
+        project(run, "OPERATIONS")
+        with monkeypatch.context() as m, pytest.raises(PolicyDenied, match="OPERATIONS, not RETIRING"):
+            m.setattr(run.target, "dismantle", lambda: pytest.fail("the places of a project that goes on were taken away"))
+            end.decommission(W.PROJECT)
     finally:
         run.target.remove()
         zones.close()
@@ -169,7 +173,11 @@ def test_what_the_product_stored_goes_once_with_a_proof_and_never_under_a_hold(t
     holds = ["class:CUSTOMER_DATA"]
     end = ProjectEnd(None, W.PROJECT, target=target, archives=tmp_path, repository=tmp_path, file=None, envelope=None, evidence=None, keys=None,
                      holds=lambda pid: holds, proofs=proofs, signer=Signer(), state=tmp_path / "end")
+    theirs = f"asmh-other-{new_id('prj').lower()}"
+    mark = ("create", "--label", f"asmh.project={theirs}")
     try:
+        target._ok("volume", *mark, theirs)
+        target._ok("network", *mark, "--internal", theirs)
         target.apply(STAGING, Revision("k", "rel_1", (digest,), 100))
         target.ask(STAGING, "rel_1", [{"path": "/notes", "method": "POST", "body": {"text": "of a customer"}}])
         with pytest.raises(ValidationError, match="still serves"):
@@ -192,5 +200,9 @@ def test_what_the_product_stored_goes_once_with_a_proof_and_never_under_a_hold(t
         assert end.data_left(W.PROJECT) == [] and len(said) == 1
         record = said[0]["envelope"]["payload"]["predicate"]["records"][0]
         assert record["record"] == f"content:{W.PROJECT}/CUSTOMER_DATA/product" and record["outcome"] == "DELETED" and len(record["places"]) == 1
+        for kind in ("volume", "network"):                                              # what is another project's is still there
+            assert target._ok(kind, "ls", "-q", "--filter", f"label=asmh.project={theirs}").split(), kind
     finally:
+        target._docker("volume", "rm", theirs)
+        target._docker("network", "rm", theirs)
         target.remove()

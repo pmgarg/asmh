@@ -201,6 +201,10 @@ class ProjectEnd:
                 submit_intent(self.engine, "ROLLBACK", self._place(environment), {"restores": None, "ends": keys, "reason": "the project is retired"},
                               project_id=project_id, actor=CONTROLLER, origin=f"project:{project_id}", idempotency_key=f"end:{environment}:{','.join(keys)}:{refused}")
         if not any(serving.values()):
+            with self.engine.store.read() as u:                 # no intent asks for this part, so the rule of the intent is asked here
+                state = getattr(ReadView(u).projection("project", project_id), "state", None)
+            if state != "RETIRING":
+                raise PolicyDenied(f"project {project_id} is {state}, not RETIRING: its places stay")
             self.target.dismantle()
 
     def _place(self, environment: str) -> str:
