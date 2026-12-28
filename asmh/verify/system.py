@@ -320,8 +320,8 @@ class SystemVerification:
             problems.append("the clean build did not PASS")
         if uncovered:
             problems.append(f"in-scope criteria no test obligation covers (design incomplete): {list(uncovered)}")
-        d = derive_obligations(exp, run.observations({o: ids.get(o, f"system:{o}") for o in
-                                                      {r.obligation_id for r in run.results if r.obligation_id}}))
+        seen = run.observations({o: ids.get(o, f"system:{o}") for o in {r.obligation_id for r in run.results if r.obligation_id}})
+        d = derive_obligations(exp, seen)
         if d.missing:
             problems.append(f"expected obligations not observed: {list(d.missing)}")
         if d.failing:
@@ -347,7 +347,8 @@ class SystemVerification:
         observed = {e["id"] for e in exp} - set(d.missing)
         cover = {c for e in exp if e["id"] in observed for c in str(e.get("ref", "")).split(",") if c}
         missing = sorted((set(criteria) - set(cli_criteria) - cover) | set(cli_missing))
-        if failed or d.failing:
+        # FR-07-4: an obligation that nothing decided (UNVERIFIABLE) is this verification's gap, not a failure of the product
+        if failed or any(o["obligation_id"] in d.failing and o["outcome"] in ("FAIL", "ERROR") for o in seen):
             return "FAIL", problems, cli_ids, missing
         return ("PASS" if not problems else "UNVERIFIABLE"), problems, cli_ids, missing
 

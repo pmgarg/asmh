@@ -487,8 +487,8 @@ class Tests:
         base._send(self.wfd, {"op": op, "ref": ref, "args": [self.enc(a) for a in args], **more})
         while True:
             rep = self.heard()
-            if not isinstance(rep, dict):
-                raise RuntimeError("candidate process ended")
+            if not isinstance(rep, dict):            # a test that forgives every exception does not forgive this: what it asked was not done (FR-10-3)
+                self.guard.refuse("the candidate's process ended")
             if "back" not in rep:
                 break
             base._send(self.wfd, self.serve(rep["back"]))
@@ -500,10 +500,10 @@ class Tests:
             cls = self.exception(err)
             try:
                 raise cls(*(self.dec(a) for a in err["args"])) if "args" in err else cls(str(err["msg"]))
-            except TypeError as e:
+            except (TypeError, ValueError) as e:
                 if isinstance(e, cls):
                     raise
-                raise Exception.__new__(cls, str(err["msg"])) from None
+                raise base.with_text(cls, str(err["msg"])) from None
         return self.dec(rep["ok"])
 
     def count(self):

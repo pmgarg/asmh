@@ -23,6 +23,7 @@ PUBLIC_OPS = {"BROWSER": ("page", "click", "restart"), "DESKTOP": ("page", "clic
               "HARDWARE": ("device",)}
 # read-only white-box inspections: they may turn a PASS into FAIL (a contradiction), never make a criterion verified
 WHITE_BOX_OPS = ("logs", "db", "probe", "sitemap", "config", "source")
+NO_DATABASE = "no database at this path"               # what the look into the store answers when the manifest's file is not there
 NORMALISERS: dict[str, Callable] = {
     "strip": lambda v: v.strip() if isinstance(v, str) else v,
     "upper": lambda v: v.upper() if isinstance(v, str) else v,
@@ -30,11 +31,20 @@ NORMALISERS: dict[str, Callable] = {
     "collapse_ws": lambda v: " ".join(v.split()) if isinstance(v, str) else v,
 }
 LIMIT_KEYS = {"time_ms": "TIME_LIMIT", "memory_mb": "MEMORY_LIMIT"}
+UNDECIDED = ("MISSING", "UNKNOWN", "NOT_RUN", "UNVERIFIABLE")            # the verdicts and phase states that are no definite failure
 FAILURE_CLASSES = ("WRONG_ANSWER", "RUNTIME_ERROR", "TIME_LIMIT", "MEMORY_LIMIT", "BUILD_ERROR", "NOT_RUN")
 
 
 class Unverifiable(Exception):
     """The oracle cannot decide on these observations."""
+
+
+class NotShown(Unverifiable):
+    """An observation without the value the oracle reads."""
+
+    def __init__(self, why, observation, path):
+        super().__init__(why)
+        self.observation, self.path = observation, str(path or "")
 
 
 def _same(a, b) -> bool:
@@ -63,7 +73,7 @@ def _get(obs, path):
         elif isinstance(cur, list) and p.isdigit() and int(p) < len(cur):
             cur = cur[int(p)]
         else:
-            raise Unverifiable(f"observation has no {path!r}")
+            raise NotShown(f"observation has no {path!r}", obs, path)
     return cur
 
 
@@ -71,6 +81,15 @@ def _num(x, what) -> float:
     if isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x):
         raise Unverifiable(f"{what} is not a finite number: {x!r}")
     return float(x)
+
+
+def _number(obs, path) -> float:
+    try:
+        return _num(_get(obs, path), "observed value")
+    except NotShown:
+        raise
+    except Unverifiable as e:
+        raise NotShown(str(e), obs, path) from None
 
 
 def _pick(observations, spec, key="observe"):
@@ -93,7 +112,7 @@ def _expected_output(obs, spec):
 
 def _numerical(obs, spec):
     o = _pick(obs, spec)
-    got, ref = _num(_get(o, spec.get("field")), "observed value"), _num(spec.get("reference"), "reference")
+    got, ref = _number(o, spec.get("field")), _num(spec.get("reference"), "reference")
     at, rt = _num(spec.get("abs_tol", 0.0), "abs_tol"), _num(spec.get("rel_tol", 0.0), "rel_tol")
     if at < 0 or rt < 0:
         raise Unverifiable("negative tolerance")
@@ -120,7 +139,15 @@ def _property(obs, spec):
     name = spec.get("property")
     if name not in PROPERTIES:
         raise Unverifiable(f"unknown property {name!r}")
-    return ("PASS", "") if PROPERTIES[name](_vals(obs, spec)) else ("FAIL", f"property {name} does not hold for {spec.get('field')}")
+    values = _vals(obs, spec)
+    try:
+        holds = PROPERTIES[name](values)
+    except Unverifiable as e:                                          # the first value that is no number has no order
+        for i, x in zip(spec["observations"], values):
+            if isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x):
+                raise NotShown(str(e), _pick(obs, {"observe": i}), spec.get("field")) from None
+        raise
+    return ("PASS", "") if holds else ("FAIL", f"property {name} does not hold for {spec.get('field')}")
 
 
 def _sequence(obs, field):
@@ -283,6 +310,62 @@ def evaluate(oracle, observations) -> tuple[str, str]:
 SEQUENCE_FIELD = {"STATE_MACHINE": "state", "PROTOCOL": "message", "TEMPORAL": "event", "PROPERTY": None}
 
 
+# the parts of an observation that hold what the product said; the adapter itself writes the others (code, status, exit, latency_ms ...)
+SAID_BY_PRODUCT = ("body", "controls", "id", "items", "record", "records", "network", "response", "rows", "result", "text")
+
+
+def _left_out(o, path) -> bool:
+    """FR-06-1: whether the product itself left out the value at ``path`` of the observation ``o``: it answered (or went down) and
+    this part is the product's to give. False: no answer was observed, this kind of action never shows such a part, or the look was
+    the verifier's own into the store or the logs, where a wrong name in the oracle is no answer of the product (V-F1-4)."""
+    a, action, root = o["observation"], o.get("action") or {}, str(path or "").split(".")[0]
+    if root not in SAID_BY_PRODUCT or not isinstance(a, dict) or action.get("op") in WHITE_BOX_OPS:
+        return False
+    status, code = _said(o)
+    if root in a or status in ("DOWN", "TIMEOUT") or a.get("crash"):
+        return True
+    if action.get("op") == "page":
+        return root == "rows" and (status == "PASS" or bool(code)) or code >= 400    # a page that shows no record has no such part
+    if action.get("op") == "click":
+        return root == "response" and not a.get("network")                     # the control is dead: it asked the product nothing
+    if not code:
+        return False
+    if root in ("text", "controls"):
+        return code >= 400                                     # a refusal in another form; an accepted JSON answer just has no text part
+    if action.get("op") == "api" and action.get("name") is None:
+        return root == "body"
+    return "error" in a or root == "id" and not any(k in a for k in ("items", "records", "record"))
+
+
+def _readable(oracle) -> bool:
+    """Whether the oracle itself says all it needs; the evaluators read the observation first, in the order of the reference kernel."""
+    try:
+        normalise(None, oracle.get("normalise"))
+        if oracle["type"] == "NUMERICAL":
+            return _num(oracle.get("reference"), "reference") is not None and all(_num(oracle.get(k, 0.0), k) >= 0 for k in ("abs_tol", "rel_tol"))
+        if oracle["type"] == "VISUAL":
+            return isinstance(oracle.get("expected_elements"), list) and bool(oracle["expected_elements"])
+    except (Unverifiable, TypeError):
+        return False
+    return "expected" in oracle or oracle["type"] != "EXPECTED_OUTPUT"
+
+
+def _decided(oracle, observations) -> tuple[str, str]:
+    """:func:`evaluate`; an answer of the product without the value the oracle reads is a wrong answer, not a missing observation."""
+    v, why = evaluate(oracle, observations)
+    if v == "UNVERIFIABLE" and isinstance(oracle, dict) and oracle.get("type") in EVALUATORS and _readable(oracle):
+        try:
+            EVALUATORS[oracle["type"]](observations, oracle)
+        except NotShown as e:
+            o = next(o for o in observations if o["observation"] is e.observation)
+            if _left_out(o, e.path):
+                status, code = _said(o)
+                return "FAIL", f"the product answered {code or status} and the {e}"
+        except Exception:  # noqa: BLE001 - undecided for another reason, which `why` names
+            pass
+    return v, why
+
+
 def decide(oracle, observations) -> tuple[str, str]:
     """SW4-01: :func:`evaluate` of a check or journey, where no observation is dropped. For an oracle over a sequence, an action
     the product did not answer, or answered with a server error, is a FAIL (unless the state machine names that very code). A state
@@ -290,13 +373,13 @@ def decide(oracle, observations) -> tuple[str, str]:
     actions do not all show it lists those that do in ``observations``; the others must still be answered."""
     kind = oracle.get("type") if isinstance(oracle, dict) else None
     if kind not in SEQUENCE_FIELD:
-        return evaluate(oracle, observations)
+        return _decided(oracle, observations)
     field = oracle.get("field", SEQUENCE_FIELD[kind])
     named = [oracle.get("initial"), *(s for t in oracle.get("transitions") or [] if isinstance(t, (list, tuple)) for s in t)] \
         if field == "code" and kind != "PROPERTY" else []
     failed = [(i, s if s in ("DOWN", "TIMEOUT") else c or s) for i, (s, c) in enumerate(map(_said, observations))
               if s in ("DOWN", "TIMEOUT") or observations[i]["observation"].get("crash") or (c >= 500 and c not in named)
-              or (s == "FAIL" and not c)]
+              or (s == "FAIL" and not c and (observations[i].get("action") or {}).get("op") not in WHITE_BOX_OPS)]
     if failed:
         return "FAIL", f"{len(failed)} of {len(observations)} actions not answered or answered with a server error: {failed[:3]}"
     if kind in ("STATE_MACHINE", "PROTOCOL"):
@@ -310,7 +393,7 @@ def decide(oracle, observations) -> tuple[str, str]:
         if blind:
             return "UNVERIFIABLE", f"action(s) {blind[:5]} show no {field!r}: list the ones that do in the oracle's observations"
         observations = [observations[i] for i in listed]
-    return evaluate(oracle, observations)
+    return _decided(oracle, observations)
 
 
 def limit_errors(limits, where: str) -> list[str]:

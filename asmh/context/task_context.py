@@ -233,7 +233,7 @@ TEST_DISK_RULE = (
     "effect the criterion states, nothing more and nothing less: \"no files are written\" is \"start\": \"empty\" "
     "with \"created\": [], \"changed\": [] and \"removed\": []; \"start\": \"candidate\" only when the criterion "
     "says the product starts from its own files. Every listed glob must appear; with \"allow_other\": false any "
-    "other effect fails. The verification controller starts the product with that working directory, stops it "
+    "other effect fails (a new folder that a listed created path lies in is no other effect). The verification controller starts the product with that working directory, stops it "
     "after your test, lists the directory and compares; your test never sees the product's disk, so it asserts "
     "only what the service answers, never files. A test for such an obligation without `disk` is refused at "
     "submit. What `disk` proves (owner conditions 1 and 2 of CR-0022): only the FINAL state of the working "

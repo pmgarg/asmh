@@ -558,6 +558,9 @@ def source_review(cred, packet: dict, *, verdicts: list[str], notes: str, confir
         if not sep or not item:
             raise ValidationError(f"--verdict {v!r}: expected ITEM=VERDICT")
         given[item] = verdict.strip().upper()
+    if packet.get("questions"):
+        sys.stderr.write("The product validation could not decide these. They need no verdict; if one is not intended, deny the item it breaks or say so "
+                         "in --notes:\n" + "".join(f"  ? {quoted(q)}\n" for q in packet["questions"]))
     items = {i["item"]: given[i["item"]] if i["item"] in given else ask(i["item"])
              for i in packet.get("checklist") or ()}
     extra = sorted(set(given) - set(items))
