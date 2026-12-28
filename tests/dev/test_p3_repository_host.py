@@ -3,6 +3,7 @@ the host (tests/dev/fake_github.py) with real Git, A's real intents, executor an
 from __future__ import annotations
 
 import shutil
+import socket
 
 import pytest
 
@@ -501,6 +502,13 @@ def test_the_credential_goes_to_one_origin_only():
         with pytest.raises(ValidationError):
             checked_origin(bad)
     assert checked_origin("https://api.github.com/") == "https://api.github.com"
+
+
+def test_no_connection_is_an_outage_that_names_its_cause():
+    with socket.socket() as s:                              # a port that nobody listens on
+        s.bind(("127.0.0.1", 0))
+        with pytest.raises(Outage, match=r"no answer of the host to GET /app \(URLError: ConnectionRefusedError\)"):
+            RestClient(f"http://127.0.0.1:{s.getsockname()[1]}", lambda: "tok", timeout_s=5).get("/app")
 
 
 def test_app_tokens_are_signed_reused_and_renewed_and_the_key_file_is_closed(tmp_path, monkeypatch):
