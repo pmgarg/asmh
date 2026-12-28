@@ -711,13 +711,23 @@ def _ck_line_count(p, ev, _et):
 
 
 def _imports(path: str, text: str) -> tuple[set[str], list[str]] | None:
-    from asmh.repo.api import python_imports
+    """What a Python file imports; None: it does not parse."""
+    from asmh.repo.api import python_code, python_imports
     parts = path.removesuffix(".py").split("/")
     package = parts[:-1]
     try:
-        return python_imports(text, ".".join(package if parts[-1] == "__init__" else parts), ".".join(package))
+        return python_imports(python_code(path, text) or "", ".".join(package if parts[-1] == "__init__" else parts), ".".join(package))
     except (SyntaxError, ValueError, RecursionError, MemoryError):
         return None
+
+
+def _is_python(path: str, text: str) -> bool:
+    """R31 P17-c: decided as the edit guard decides it, so a .wsgi entry point or a script without an extension is not left out."""
+    from asmh.repo.api import python_code
+    try:
+        return python_code(path, text) is not None
+    except ValueError:
+        return True                                             # a notebook that does not read: unparsable, so UNKNOWN
 
 
 def _not_read(ev: CheckEvidence, globs: Sequence[str]) -> list[str]:
@@ -734,9 +744,9 @@ def _ck_import_check(p, ev, _et):
     parse, has an import whose target its text does not name, or is not in the tree is UNKNOWN (fail closed: it might hide the import)."""
     if (r := _need(ev.files, "SOURCE")) is not None:
         return r
-    globs = _globs(p.get("paths"), "paths") or ["*.py"]
-    sel = [f for f in _in_scope(ev.files, globs) if f.endswith(".py")]
-    hidden = _not_read(ev, globs)
+    globs = _globs(p.get("paths"), "paths")
+    sel = [f for f in _in_scope(ev.files, globs) if _is_python(f, ev.files[f])]
+    hidden = _not_read(ev, globs or ["*.py"])
     if not sel and not hidden:
         return _result(UNKNOWN, ["no Python file of the tree is in the rule's scope"])
     mod, forbidden = p["module"], p.get("forbidden", True)

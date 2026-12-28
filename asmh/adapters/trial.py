@@ -403,7 +403,7 @@ class PiTrial:
             None if profiles is not None else profile_document)
         self.adapter.route_params_of = lambda req: _route_params(cp.store, req)     # RUN-04: the pinned route's effort
         self.context = TaskContext(cp.store, deployed_phase=cp.deployed_phase, bundles=self.bundles, model_of=context_model_port(model, profiles, profile_document),
-                                   gateway_allows=gateway_allows, proposal_kinds_of=lambda role, kind: kinds_for(role, kind, composed),
+                                   gateway_allows=gateway_allows, proposal_kinds_of=lambda role, kind: kinds_for(role, kind, composed, phase=cp.engine.enabled_phase),
                                    protected_of=protected_of,      # C4: D's protected bodies, reference criteria
                                    scan_evidence=lambda run, scan: record_context_scan(cp.engine, run, scan),
                                    policies_served=self.catalogue.served_policies,   # run 14: what T03 can lease

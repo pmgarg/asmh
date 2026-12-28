@@ -62,7 +62,8 @@ SCRIPTS = {"asmh-build.sh": DRY.PACKAGING["asmh-build.sh"], "asmh-install.sh": D
            "ASMH-BUILD.md": HOW, "asmh-tests.sh": TESTS_SH, "asmh_visible.py": VISIBLE}
 NATIVE = {"artifact": "dist/simdjson.tar.gz", "install_script": "asmh-install.sh", "test_command": ["sh", "asmh-tests.sh"]}
 PRODUCT = {"build_command": ("sh", "asmh-build.sh"), "timeout_s": 1200, "native": NATIVE}
-# own-tests is the one criterion the product answers for itself: the repository's own test programs, whose sources are the product's
+# The repository's own test programs are the product's: their sources can be changed and they answer for themselves. So their yes establishes nothing
+# (CR-0097 clause 2) and is no criterion of its own; their no counts against "existing-calls", which rests on the script's own questions
 GRADER = r'''
 import random
 room = "/tmp/product"
@@ -105,10 +106,11 @@ out["existing-calls"] = bool(old) and says("old", [*expected]) == expected
 for n, text in json.loads(os.environ["SCRIPTS"]).items():
     with open("/tmp/" + n, "w") as f:
         f.write(text)
-out["own-tests"] = run("sh", "-c", "cp -R /candidate /tmp/product/t && cp /tmp/asmh-build.sh /tmp/asmh-tests.sh /tmp/product/t/ && "
+own = run("sh", "-c", "cp -R /candidate /tmp/product/t && cp /tmp/asmh-build.sh /tmp/asmh-tests.sh /tmp/product/t/ && "
                        "cd /tmp/product/t && sh asmh-tests.sh", wait=1200, env={"ASMH_BUILD_OUT": room + "/out"})[0]
+out["existing-calls"] = out["existing-calls"] and own
 '''
-CRITERIA = ("plain", "non-ascii", "empty", "existing-calls", "own-tests")
+CRITERIA = ("plain", "non-ascii", "empty", "existing-calls")
 SUITE_DIGEST = G.script_digest(GRADER, json.dumps(SCRIPTS, sort_keys=True))
 
 
@@ -179,14 +181,14 @@ def qa_manifest(criteria, *, prohibitions=(), interfaces=None) -> dict:
 
 
 def grade(repo: Path, commit: str | None) -> dict[str, Any]:
-    return G.grade(repo, commit, script=GRADER, criteria=CRITERIA, suite_digest=SUITE_DIGEST, name="asmh-slice2-development/2", image=NATIVE_IMAGE,
+    return G.grade(repo, commit, script=GRADER, criteria=CRITERIA, suite_digest=SUITE_DIGEST, name="asmh-slice2-development/3", image=NATIVE_IMAGE,
                    seconds=1500, limits=("--tmpfs", "/tmp:exec,size=2g", "--pids-limit", "256", "--memory", "4g"),
                    env=["SCRIPTS=" + json.dumps({k: SCRIPTS[k] for k in ("asmh-build.sh", "asmh-tests.sh")})])
 
 
 def case(task_id: str) -> S.Case:
     return S.Case(task_id, request(task_id), CRITERIA, SUITE_DIGEST, grade, start_tree, ("{python}", "asmh_visible.py"),
-                  ("asmh_visible.py",), ("simdjson",), command_timeout_s=1200.0)
+                  ("asmh_visible.py",), ("simdjson",), command_timeout_s=1200.0, own_report=())       # GRADER, read on 2026-12-28
 
 
 def compose(monkeypatch, task_id: str) -> None:
