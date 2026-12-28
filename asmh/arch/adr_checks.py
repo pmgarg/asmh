@@ -39,7 +39,7 @@ import sys
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
-from asmh.arch.api_spec import SpecError, parse_document, server_paths
+from asmh.arch.api_spec import TWICE, SpecError, names_twice, parse_document, server_paths
 from asmh.core.api import record_digest, thaw
 
 KINDS = ("LAYERING", "CONTRACT_TEST", "MIGRATION_TEST", "FITNESS_FUNCTION")
@@ -113,6 +113,8 @@ def inline_rule(ref: str) -> tuple[dict[str, Any] | None, str]:
         if not isinstance(spec, dict):
             return None, "not an object"
         record_digest(spec)
+        if names_twice(ref[5:], True):
+            return None, "it gives a key twice, and only one of the values would be read"
     except (ValueError, RecursionError) as e:
         return None, str(e)[:200] or type(e).__name__
     return spec, ""
@@ -284,7 +286,7 @@ def _script_strays(path: str, files: Mapping[str, str], prefix: str, root: str, 
     """Why a page or its script is not the business of its own package alone (V-WD-03, V-YB-02), one line for each place: it takes a file of
     another part of the product, or one the text does not name. Empty: it loads nothing, or only what stands inside that package, web addresses
     and packages the product does not hold. No such script can import a Python module."""
-    from asmh.repo.api import ADDRESS, OPEN_MODULES, page_loads, script_loads
+    from asmh.repo.api import ADDRESS, FOLDER, OPEN_MODULES, page_loads, script_loads
     got = page_loads(files[path]) if _PAGES.search(path) else script_loads(files[path], "tsx" if lang in ("tsx", "jsx") else lang)
     inside = {p for p in files if _under(_module_of(p, root) or "", prefix)}
 
@@ -304,6 +306,9 @@ def _script_strays(path: str, files: Mapping[str, str], prefix: str, root: str, 
             return None
         if s.removeprefix("node:") in OPEN_MODULES:
             return f"{s} can start any program or load any file"
+        if kind == FOLDER:                                         # an import map: every file of that folder can be loaded by it
+            out = [p for p in (named(s.strip("./")) if s.strip("./") else files) if p not in inside]
+            return f"the folder {s} can hold {min(out)}" if out else None
         if kind == ADDRESS or s.startswith("/"):                  # where the server answers is not known: every file it can be is of this package
             want = [x for x in s.split("/") if x not in ("", ".", "..")]
             same = [p for p in files if want and p.endswith("/" + want[-1]) or p == "/".join(want)]
@@ -448,14 +453,15 @@ def run_check(c: Check, *, files: Mapping[str, str] | None = None, compilation: 
             if text is None or compilation is None:
                 parts.append({"verdict": "UNVERIFIABLE", "evidence": [f"no {s['openapi']} or no compilation"]})
             else:
-                try:
-                    doc = json.loads(text)
-                except json.JSONDecodeError:
+                doc, doubts = None, ()
+                for is_json in (True, False):
                     try:
-                        doc = parse_document(text, False)[0]
+                        doc, doubts = parse_document(text, is_json)
+                        break
                     except SpecError:                        # not well-formed, or it expands without end
-                        doc = None
-                parts.append(check_contract_static(doc, compilation) if isinstance(doc, Mapping) and isinstance(doc.get("paths"), Mapping) else
+                        continue
+                parts.append({"verdict": "UNVERIFIABLE", "evidence": [f"{s['openapi']}: {TWICE}"]} if TWICE in doubts else
+                             check_contract_static(doc, compilation) if isinstance(doc, Mapping) and isinstance(doc.get("paths"), Mapping) else
                              {"verdict": "UNVERIFIABLE", "evidence": [f"{s['openapi']} is no OpenAPI document with paths"]})
         if s.get("command"):
             parts.append(_run_command(s["command"], s, runner))

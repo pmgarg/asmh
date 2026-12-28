@@ -20,6 +20,7 @@ from typing import Any, Iterator
 from urllib.parse import unquote
 
 MODULE, ADDRESS = "module", "address"      # named from the file's own place | an address a browser asks the server for
+FOLDER = "folder"                          # an address under which an import map lets every file of a folder be loaded
 # modules of a JavaScript runtime that start programs, load by any name or run code apart
 OPEN_MODULES = frozenset(("child_process", "module", "cluster", "vm", "worker_threads", "inspector"))
 _HOSTS = frozenset(("Deno", "Bun"))
@@ -366,14 +367,23 @@ class _Reader:
                 self.unsure(n, "a member of the global object is used by a name that the text does not state")
 
     def jsx(self, n: Any, up: tuple) -> None:
-        given = {self.text(a.named_children[0]): a.named_children[1:] for a in n.named_children if a.type == "jsx_attribute" and a.named_children}
-        spread = any(a.type != "jsx_attribute" and a != n.child_by_field_name("name") for a in n.named_children)
+        given: dict[str, list[Any]] = {}
+        twice, spread = False, False                                           # what stands last counts at run time; a compiler may refuse it
+        for x in n.named_children:
+            if x.type == "jsx_attribute" and x.named_children:
+                twice = twice or self.text(x.named_children[0]) in given
+                given[self.text(x.named_children[0])] = x.named_children[1:]
+                spread = spread and self.text(x.named_children[0]) != "src"
+            elif x != n.child_by_field_name("name") and x.type != "comment":
+                spread = True
 
         def value(v: list[Any]) -> Any:
             return v[0].named_children[0] if v and v[0].type == "jsx_expression" and v[0].named_child_count else v[0] if v else n
-        if "src" in given:
+        if twice or spread:
+            self.unsure(n, "a script element whose address or text is not stated" if spread else "a script element with an attribute given twice")
+        elif "src" in given:
             self.name(ADDRESS, value(given["src"]), "a script element")
-        elif spread or "dangerouslySetInnerHTML" in given:
+        elif "dangerouslySetInnerHTML" in given:
             self.unsure(n, "a script element whose address or text is not stated")
         elif n.type == "jsx_opening_element":
             for c in up[0].named_children:
@@ -510,7 +520,7 @@ class _Reader:
             elif prop in ("binding", "_linkedBinding", "dlopen") and obj == "process":
                 self.unsure(n, f"{name} can load any part of the runtime")
             elif prop == "setAttribute" and len(a) == 2 and (obj in self.elements or self.makes_script(f.child_by_field_name("object"))):
-                key = self.constant(a[0])
+                key = (self.constant(a[0]) or "").lower() or None               # an element of a page knows no large letters in a name
                 if self.makes_script(f.child_by_field_name("object")):
                     self.seen.add(f.child_by_field_name("object").start_byte)
                 if key in ("src", "href"):
@@ -573,6 +583,9 @@ class _Reader:
             return
         for o in (x for x in a if x.type == "object"):                         # $.ajax({url, dataType: "script"})
             got = {self.text(p.child_by_field_name("key")).strip("'\""): p.child_by_field_name("value") for p in o.named_children if p.type == "pair"}
+            if "dataType" in got and any(p.type == "spread_element" for p in o.named_children):
+                self.unsure(o, f"{name}() takes values that the text does not state")
+                return
             if "dataType" in got and re.search(r"(?i)\bscript\b", self.constant(got["dataType"]) or "script"):
                 self.name(ADDRESS, got["url"], f"{name}()") if "url" in got else self.unsure(o, f"{name}() takes a name that the text does not state")
                 return
@@ -630,13 +643,35 @@ def _stated(value: str) -> str | None:
     return given[0] if len(given) == 1 and not re.search(r"[{}%]", given[0]) else None
 
 
+_BOUND_ADDRESS = re.compile(r"(?:[vx]-bind)?:(?:src|href)|[vx]-bind")            # an address that a page library computes
+
+
+def _once(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    if len(out := dict(pairs)) != len(pairs):
+        raise ValueError("a name stands twice")
+    return out
+
+
+def _no_constant(name: str) -> Any:
+    raise ValueError(f"{name} is no JSON")
+
+
 class _Page(HTMLParser):
     def __init__(self, values: list[str]):
         super().__init__(convert_charrefs=True)
         self.out, self.values, self.script = Loads(), values, None
+        self.base = ""                                                     # <base href>: what a relative address on the page starts from
 
-    def address(self, s: str, tag: str) -> None:
+    def unread(self, why: str) -> None:
+        self.out.unread.append(f"line {self.getpos()[0]}: {why}")
+
+    def address(self, s: str, tag: str, kind: str = ADDRESS) -> None:
         """An address in a tag. Of one that a template puts together the file's own name counts, where the text states it."""
+        s = s.strip()
+        if self.base and not re.match(r"/|[\w+.-]+:", s) and not s.startswith(_HOLE):
+            if _HOLE in self.base:
+                return self.unread(f"<{tag}> takes an address below a base that the text does not state")
+            s = self.base.rpartition("/")[0] + "/" + s if "/" in self.base else s
         if s.lstrip().lower().startswith("data:") and tag == "script":
             self.out.add(script_loads(f"import({json.dumps(s.strip())})"), self.getpos()[0] - 1)
             return
@@ -645,10 +680,10 @@ class _Page(HTMLParser):
             if _WEB.match(s.split(_HOLE)[0]):
                 return
             if (stated := self.filled(s)) is None:
-                self.out.unread.append(f"line {self.getpos()[0]}: <{tag}> takes a name that the text does not state")
+                self.unread(f"<{tag}> takes a name that the text does not state")
                 return
             s = stated
-        self.out.named.append((ADDRESS, s.strip(), self.getpos()[0]))
+        self.out.named.append((kind, s.strip(), self.getpos()[0]))
 
     def filled(self, s: str) -> str | None:
         """The address with the names its values state; of one with other values the end after the last of them, when it is a whole file name
@@ -663,29 +698,46 @@ class _Page(HTMLParser):
         return None if not re.fullmatch(r"[^.\s].*\.\w+", last) else s if _WEB.match(s) else "/" + s.strip().lstrip("/")
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        a = {k.lower(): v or "" for k, v in attrs}
+        a: dict[str, str] = {}
+        twice: set[str] = set()
+        for k, v in attrs:                                     # DEC28-21: of two a browser keeps the first, other readers the last, a compiler neither
+            if a.setdefault(k.lower(), v or "") != (v or ""):
+                twice.add(k.lower())
         at = self.getpos()[0] - 1
-        if tag == "component" and re.fullmatch(r"\W*script\W*", a.get("is") or a.get(":is") or a.get("v-bind:is") or ""):
+        if tag == "component" and any(re.fullmatch(r"\W*script\W*", v or "") for k, v in attrs if k.lower() in ("is", ":is", "v-bind:is")):
             tag = "script"
+            twice |= {"is"} if len({v for k, v in attrs if k.lower() in ("is", ":is", "v-bind:is")}) > 1 else set()
+        if tag in ("script", "link", "base") and (odd := sorted(twice & {"src", "href", "xlink:href", "type", "lang", "rel", "as", "is"})):
+            self.unread(f"<{tag}> gives {odd[0]} twice, with two values")
+        if tag == "base" and a.get("href", "").strip() and not self.base:
+            self.base = a["href"].strip()
         if tag == "script":
             kind = a.get("type", a.get("lang", "")).split(";")[0].strip()
             if _HOLE in kind:
                 self.out.unread.append(f"line {at + 1}: a script whose kind the text does not state")
             elif _PYTHON_IN_PAGE.fullmatch(kind):
                 self.out.unread.append(f"line {at + 1}: a program in Python inside a page")
-            elif src := next((a[k] for k in ("src", "href", "xlink:href") if a.get(k)), None):
-                self.address(src, tag)
+            elif bound := next((a[k] for k in a if _BOUND_ADDRESS.fullmatch(k)), None):
+                if m := re.fullmatch(r"""\s*(['"`])([^'"`$\\]+)\1\s*""", bound):
+                    self.address(m[2], tag)
+                else:
+                    self.unread(f"<{tag}> takes a name that the text does not state")
+            elif src := {a[k] for k in ("src", "href", "xlink:href") if a.get(k)}:
+                if len(src) > 1:                                               # a page loads src, a drawing href
+                    self.unread(f"<{tag}> gives two addresses")
+                for x in sorted(src):
+                    self.address(x, tag)
             elif kind.lower() == "importmap" or _SCRIPT_TYPES.fullmatch(kind):
                 lang = a.get("lang", kind).lower()
                 self.script = ("map" if kind.lower() == "importmap" else "tsx" if "tsx" in lang else "typescript" if "ts" in lang.split("/")[-1][:2] or "typescript" in lang
                                else "javascript", at, [])
         elif tag in ("py-script", "mpy-script"):
             self.out.unread.append(f"line {at + 1}: a program in Python inside a page")
-        elif tag == "link" and a.get("href") and (a.get("rel", "").lower() == "modulepreload" or a.get("as", "").lower() in ("script", "worker")):
+        elif tag == "link" and a.get("href") and ("modulepreload" in a.get("rel", "").lower().split() or a.get("as", "").strip().lower() in ("script", "worker")):
             self.address(a["href"], tag)
-        if a.get("srcdoc"):
-            self.out.add(page_loads(a["srcdoc"]), at)
-        for k, v in a.items():
+        for k, v in dict.fromkeys((k.lower(), v or "") for k, v in attrs):              # every value that a reader may take
+            if k == "srcdoc" and v:
+                self.out.add(page_loads(v), at)
             code = v if re.fullmatch(r"on[a-z]+", k) else v.split(":", 1)[1] if re.match(r"\s*javascript:", v, re.I) else ""
             bound = "" if code or not _BOUND.fullmatch(k) else v                                   # there a word such as Worker names a thing of the product
             if _WORTH_READING.search(code):
@@ -693,7 +745,29 @@ class _Page(HTMLParser):
             elif _CALLS.search(bound) or re.search(r"\b(?:Deno|Bun|createElement|write|eval|Function)\b", bound):
                 self.out.add(script_loads(f"({bound})" if bound.lstrip().startswith("{") else bound), at)
 
-    handle_startendtag = handle_starttag
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        """`<script/>` ends in a drawing or a component; in a page it is open, and what follows is its text."""
+        self.handle_starttag(tag, attrs)
+        if self.script and tag == "script":
+            self.unread("a script closed in its own tag: whether what follows is its text depends on the reader")
+        self.script = None
+
+    def import_map(self, text: str) -> None:
+        """The addresses of an import map. A browser drops a map, or a rule of it, whose values have the wrong type, and of a name given twice
+        the last one counts: such a map does not say what is meant, so it is reported and none of it is guessed (DEC28-21)."""
+        try:
+            doc = json.loads(text, object_pairs_hook=_once, parse_constant=_no_constant)
+            parts = {k: doc.get(k, {}) for k in ("imports", "scopes", "integrity")} if isinstance(doc, dict) else {"": None}
+            maps = [parts.get("imports"), *(parts["scopes"].values() if isinstance(parts.get("scopes"), dict) else [None])]
+            if not all(isinstance(m, dict) for m in [*parts.values(), *maps]):
+                raise ValueError("not an object")
+            rules = [(k, v) for m in maps for k, v in m.items()]
+            if not all(isinstance(v, str) and v.strip() for v in [*(v for _k, v in rules), *parts["integrity"].values()]):
+                raise ValueError("an address that is no text")
+        except (ValueError, RecursionError):
+            return self.unread("an import map that cannot be read")
+        for k, v in rules:
+            self.address(v, "script", FOLDER if k.endswith("/") or v.rstrip().endswith("/") else ADDRESS)
 
     def handle_data(self, data: str) -> None:
         if self.script:
@@ -708,14 +782,12 @@ class _Page(HTMLParser):
             kind, _at, parts = self.script
             text, at = "".join(d for _n, d in parts), parts[0][0] - 1
             if kind == "map":
-                try:
-                    doc = json.loads(text)
-                    maps = [doc.get("imports") or {}, *(doc.get("scopes") or {}).values()]
-                    self.out.named += [(ADDRESS, v, at + 1) for m in maps for v in m.values() if v]
-                except (ValueError, AttributeError, RecursionError):
-                    self.out.unread.append(f"line {at + 1}: an import map that cannot be read")
+                self.import_map(text)
             else:
-                self.out.add(script_loads(text, kind), at)
+                got = script_loads(text, kind)
+                self.out.add(got, at)
+                if self.base.strip("/.") and any(s.startswith(".") for _k, s, _n in got.named):
+                    self.unread("a script loads from a place below the page's base")
         self.script = None
 
 

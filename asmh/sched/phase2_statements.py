@@ -49,6 +49,12 @@ def is_statement(change_of: Any) -> bool:
     return isinstance(change_of, str) and (change_of in DECIDERS or change_of.startswith(SCENARIO))
 
 
+def _once(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    if len(out := dict(pairs)) != len(pairs):
+        raise ValidationError("the statement gives a key twice")
+    return out
+
+
 class Statements:
     def __init__(self, cp: Any):
         self.cp = cp
@@ -101,7 +107,7 @@ class Statements:
             about = d["change_of"]
             roles, ask = DECIDERS.get(about, (REVIEW_ROLES, "reviewer"))
             try:
-                said = json.loads(d.get("text") or "")
+                said = json.loads(d.get("text") or "", object_pairs_hook=_once)         # who decides reads the text, so it has one reading
                 state, by = self._decider(pid, rid, read, who, roles, ask)
                 if state == "REQUESTED":
                     out.append({"action": "STATEMENT_REVIEW", "request": rid, "state": state})
