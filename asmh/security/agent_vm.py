@@ -22,8 +22,9 @@ a container, it boots one fresh Firecracker microVM per run:
   (actor asmh-sandbox-manager). Version 1 is BOOTING, written before the VM starts, with every digest of what is
   booted. Version 2 is EXITED, written after the VM has ended, only if the rootfs and read-only drives still hash to
   the recorded digests. Otherwise the record becomes TAMPERED and the run is refused. A VM this runtime killed itself
-  is FAILED and names why (`destroyed`) and what the same check after its end found (`read_only_unchanged`). EXIT's
-  result resolver requires MICROVM of every agent run, EXITED or killed by the plane (`execution_isolation_problems`).
+  is FAILED and names why (`destroyed`), what the same check after its end found (`read_only_unchanged`) and whether its
+  guest had started (`guest_ready`). EXIT's result resolver requires MICROVM of every agent run, EXITED or killed by the
+  plane (`execution_isolation_problems`).
 
 `MicrovmSandboxBackend` is the C19 SandboxManager backend for runs launched on this runtime: `host_paths` names the
 adapter's directories, and `create` records `{kind: "microvm"}` so the adapter starts this runtime only on a
@@ -288,12 +289,13 @@ def isolation_problems(rec: Mapping[str, Any] | None) -> list[str]:
 
 
 def killed_by_the_plane(rec: Mapping[str, Any] | None) -> bool:
-    """The run's VM was running when this runtime killed it (the trial was stopped, a cancel deadline passed, FR-RT-06), and
-    everything it could only read was unchanged after its end. A VM that ended by itself without an exit code, an altered one, a
-    boot that never ended or a harvest that failed is none of these."""
+    """The run's VM was running when this runtime killed it (the trial was stopped, a cancel deadline passed, FR-RT-06), its guest had
+    started (DEC28-20: the pinned guest init said so on the status drive, with the digest of this run's specification, before the
+    run's command began), and everything it could only read was unchanged after its end. A VM that ended by itself without an exit
+    code, an altered one, one killed before its guest had started or a harvest that failed is none of these."""
     d = rec or {}
     return (d.get("status") == "FAILED" and bool(d.get("destroyed")) and d.get("read_only_unchanged") is True
-            and d.get("firecracker_exit") == -signal.SIGKILL and d.get("exit_code") is None)
+            and d.get("guest_ready") is True and d.get("firecracker_exit") == -signal.SIGKILL and d.get("exit_code") is None)
 
 
 def execution_isolation_problems(rec: Mapping[str, Any] | None) -> list[str]:
@@ -395,6 +397,7 @@ class _Vm:
     output: str = ""
     error: str | None = None
     destroyed: str | None = None      # why this runtime killed the VM while it ran (None: it ended by itself)
+    spec_sha256: str = ""             # what the guest says on its status drive once it has started (DEC28-20)
     not_kept: str | None = None       # why the workspace of a run that ended in order was left on its drive: the run's own doing
     relays: list[socket.socket] = field(default_factory=list)
     done: threading.Event = field(default_factory=threading.Event)
@@ -793,10 +796,12 @@ class MicrovmRuntime:
                            **({"sha256": sha256_file(img)} if ro else {})})
         specdir = d / "spec.seed"
         specdir.mkdir()
-        (specdir / "spec.json").write_text(json.dumps({
+        said = json.dumps({
             "mounts": gmounts, "sockets": [{"guest": s["guest"], "port": s["port"]} for s in sockets],
             "socket_dirs": sock_dirs, "env": env, "workdir": spec.workdir, "argv": list(argv), "uid": spec.uid,
-            "gid": spec.gid, "tmpfs": [list(t) for t in spec.tmpfs]}, sort_keys=True))
+            "gid": spec.gid, "tmpfs": [list(t) for t in spec.tmpfs]}, sort_keys=True).encode()
+        (specdir / "spec.json").write_bytes(said)
+        vm.spec_sha256 = hashlib.sha256(said).hexdigest()
         make_drive(d / "spec.ext4", specdir)
         shutil.rmtree(specdir)
         drives.insert(0, {"drive_id": "spec", "guest_path": "/spec", "read_only": True, "image": str(d / "spec.ext4"),
@@ -839,7 +844,7 @@ class MicrovmRuntime:
         return rec, drives
 
     def _harvest(self, vm: _Vm, rec: dict[str, Any], rootfs: Path, drives: list[dict[str, Any]], con) -> None:
-        written = False
+        written = ready = False
         changed: list[str] = []
         try:
             vm.proc.wait()
@@ -848,6 +853,7 @@ class MicrovmRuntime:
             for s in vm.relays:
                 _close_relay(s)
             code = _debugfs_cat(vm.dir / "status.ext4", "/exit_code")
+            ready = _debugfs_cat(vm.dir / "status.ext4", "/ready") == vm.spec_sha256
             vm.output = (_debugfs_cat(vm.dir / "status.ext4", "/output.log") or "")[-200_000:]
             vm.exit_code = int(code) if code and code.strip().lstrip("-").isdigit() else None
             changed = [] if sha256_file(rootfs) == rec["rootfs"]["sha256"] else ["rootfs"]
@@ -864,7 +870,7 @@ class MicrovmRuntime:
                         except (MadeOfHoles, NoFolder) as e:
                             vm.not_kept = str(e)
             if vm.run_id is not None and self.recorder is not None:
-                self._final(vm, rec, "EXITED" if vm.error is None else ("TAMPERED" if changed else "FAILED"), checked=not changed)
+                self._final(vm, rec, "EXITED" if vm.error is None else ("TAMPERED" if changed else "FAILED"), checked=not changed, ready=ready)
                 written = True
             if vm.not_kept is not None:                  # it ended in order, and whoever waits for its work gets an error, never the old files
                 vm.error = f"the run's workspace was not taken over: {vm.not_kept}"
@@ -882,10 +888,10 @@ class MicrovmRuntime:
             if vm.removed.is_set():
                 vm.cleanup()
 
-    def _final(self, vm: _Vm, rec: dict[str, Any], status: str, *, checked: bool = False) -> None:
+    def _final(self, vm: _Vm, rec: dict[str, Any], status: str, *, checked: bool = False, ready: bool = False) -> None:
         final = {**rec, "status": status, "exited_at": _now(), "exit_code": vm.exit_code,
                  "firecracker_exit": vm.proc.returncode if vm.proc is not None else None,
-                 **({"destroyed": vm.destroyed, "read_only_unchanged": checked} if vm.destroyed else {}),
+                 **({"destroyed": vm.destroyed, "read_only_unchanged": checked, "guest_ready": ready} if vm.destroyed else {}),
                  **({"error": vm.error} if vm.error else {}), **({"workspace_not_kept": vm.not_kept} if vm.not_kept else {})}
         last: Exception | None = None
         for attempt in range(5):                      # a concurrent writer can move the version: re-read, retry

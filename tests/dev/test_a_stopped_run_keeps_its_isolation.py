@@ -3,7 +3,7 @@ FR-RT-06 asks, its isolation record ended FAILED, and the whole trial then read 
 stopped, or that missed one cancel deadline, could be shown to be isolated. Whether a run ended in order and whether it was
 isolated are two questions. The runtime now records that it killed the VM itself and what the check of everything read-only found
 after it. Only that answers for a missing guest exit: a VM that crashed, was killed by anyone else, was altered, never ended its
-boot or whose harvest failed is still not shown to have been isolated, and no killed run's result counts."""
+boot (DEC28-20: the guest itself says on its status drive that it has started, for this very run) or whose harvest failed is still not shown to have been isolated, and no killed run's result counts."""
 from __future__ import annotations
 
 import json
@@ -20,15 +20,16 @@ from tests.dev import test_observed_controls as OC
 from tests.dev.test_agent_vm import exited, lifecycle_runtime, wait_done, wait_record
 
 world = OC.world
-KILLED = {"status": "FAILED", "destroyed": av.TRIAL_STOPPED, "read_only_unchanged": True, "firecracker_exit": -signal.SIGKILL, "exit_code": None}
+KILLED = {"status": "FAILED", "destroyed": av.TRIAL_STOPPED, "read_only_unchanged": True, "guest_ready": True,
+          "firecracker_exit": -signal.SIGKILL, "exit_code": None}
 
 
 def of_trial(data):
     return results._agent_run_isolation({"data": data, "by_manager": True})
 
 
-def started(tmp_path, monkeypatch):
-    eng, rid, rt, root, flags = lifecycle_runtime(tmp_path, monkeypatch, "hang")
+def started(tmp_path, monkeypatch, mode="hang"):
+    eng, rid, rt, root, flags = lifecycle_runtime(tmp_path, monkeypatch, mode)
     name = av.name_for(rid)
     ok, err = rt.start_detached(name, "img", ["true"], flags)
     assert ok, err
@@ -61,6 +62,44 @@ def test_a_vm_killed_by_anyone_else_is_not_shown_isolated(tmp_path, monkeypatch)
     assert execution_isolation_problems(data) and of_trial(data) == "UNAUTHENTICATED:isolation record status FAILED"
 
 
+@pytest.mark.parametrize("mode", ["boots", "other"])
+def test_a_vm_killed_before_its_guest_had_started_is_not_shown_isolated(tmp_path, monkeypatch, mode):
+    """DEC28-20: the kill explains the missing exit only of a guest that ran. `other`: what is said there belongs to another run."""
+    rec, rid, rt, name = started(tmp_path, monkeypatch, mode)
+    rt.destroy(name, reason=av.TRIAL_STOPPED)
+    data, _ = rec.current(rid)
+    assert data["status"] == "FAILED" and data["read_only_unchanged"] is True and data["guest_ready"] is False
+    assert not killed_by_the_plane(data) and execution_isolation_problems(data) == ["status FAILED is not EXITED"]
+    assert of_trial(data) == "UNAUTHENTICATED:isolation record status FAILED"
+
+
+def test_a_record_that_says_nothing_of_the_guest_is_not_shown_isolated():
+    old = {k: v for k, v in {**exited(), **KILLED}.items() if k != "guest_ready"}        # from before DEC28-20
+    assert not killed_by_the_plane(old) and execution_isolation_problems(old)
+
+
+def test_a_killed_run_is_never_a_result(tmp_path, monkeypatch):
+    rec, rid, rt, name = started(tmp_path, monkeypatch)
+    vm = rt._vms[name]
+    rt.destroy(name, reason=av.TRIAL_STOPPED)
+    assert vm.state == "failed" and vm.exit_code is None and "never a result" in vm.error and rec.current(rid)[0]["exit_code"] is None
+
+
+def test_the_guest_says_that_it_started_where_the_runs_user_cannot(tmp_path, monkeypatch):
+    """The real guest init: written, given to root and on disk before the run's command starts."""
+    import hashlib
+
+    from asmh.security.guest import agent_init
+    synced, owned = [], []
+    monkeypatch.setattr(agent_init.os, "sync", lambda: synced.append((tmp_path / "ready").read_text()))
+    monkeypatch.setattr(agent_init.os, "chown", lambda *a: owned.append(a))
+    agent_init.say_ready(b"spec", str(tmp_path))
+    assert synced == [hashlib.sha256(b"spec").hexdigest()] and owned == [(str(tmp_path), 0, 0)]       # on disk before it returns
+    assert tmp_path.stat().st_mode & 0o777 == 0o700
+    source = av.INIT_SRC.read_text(encoding="utf-8")
+    assert source.index("    say_ready(raw)") < source.index("proc = subprocess.Popen(spec[")
+
+
 def test_a_killed_vm_whose_rootfs_changed_is_tampered(tmp_path, monkeypatch):
     rec, rid, rt, name = started(tmp_path, monkeypatch)
     with open(rt._vms[name].rootfs, "ab") as f:
@@ -83,7 +122,8 @@ def test_a_killed_vm_whose_check_failed_is_not_shown_isolated(tmp_path, monkeypa
 
 
 @pytest.mark.parametrize("change", [{"status": "BOOTING"}, {"status": "TAMPERED"}, {"destroyed": None}, {"read_only_unchanged": False},
-                                    {"read_only_unchanged": "yes"}, {"firecracker_exit": 0}, {"firecracker_exit": None}, {"exit_code": 0},
+                                    {"read_only_unchanged": "yes"}, {"guest_ready": False}, {"guest_ready": None}, {"guest_ready": "yes"},
+                                    {"firecracker_exit": 0}, {"firecracker_exit": None}, {"exit_code": 0},
                                     {"isolation_class": "CONTAINER_NOT_MICROVM"}, {"kernel": {"sha256": "sha256:" + "0" * 64}},
                                     {"rootfs": {"sha256": "sha256:" + "9" * 64}}])
 def test_the_kill_explains_only_the_missing_exit(change):
