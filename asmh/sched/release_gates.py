@@ -19,7 +19,7 @@ from typing import Any, Callable, Iterable, Iterator, Mapping
 
 from asmh.core.api import AsmhError, PreconditionFailed, ReadView, bytes_digest, new_id, record_digest, thaw, workdirs
 from asmh.gates.api import ApplicabilityContext, GateInputs
-from asmh.release.api import CONTROLLER, PRODUCTION, STAGING
+from asmh.release.api import CONTROLLER, PRODUCTION, STAGING, signer
 from asmh.sched.release_tree import BASELINE, manifest_of
 from asmh.verify.api import ReleaseUnderTest, freeze, judged_verdict, release_run, semantic_check
 
@@ -51,11 +51,12 @@ def tree_digest(tree: str) -> str:
 
 class ReleaseGates:
     """`file(digest)`: the bytes of a release file; `more(view, manifest)`: ({suite id: digest}, {suite id: environment digest}) in force of the
-    release path's own evidence; `targets(project id)`: the running environments a release of the project goes to."""
+    release path's own evidence; `targets(project id)`: the running environments a release of the project goes to; `envelope(ref)`: a signed
+    record of the build, by which the verification controller's service knows a release file."""
 
     def __init__(self, cp: Any, *, file: Callable[[str], bytes], more: Callable[[Any, Mapping[str, Any]], tuple[Mapping[str, str], Mapping[str, str]]],
-                 targets: Callable[[str], Iterable[str]]):
-        self.cp, self.file, self.more, self.targets = cp, file, more, targets
+                 targets: Callable[[str], Iterable[str]], envelope: Callable[[str], Mapping[str, Any]] | None = None):
+        self.cp, self.file, self.more, self.targets, self.envelope = cp, file, more, targets, envelope
         self._look: ContextVar[dict[str, GateInputs] | None] = ContextVar("release_gates_look", default=None)
 
     @contextmanager
@@ -294,6 +295,7 @@ class ReleaseGates:
             view = ReadView(u)
             man, rel = self._manifest(view, release_id), view.projection("release", release_id)
         pid = str(man["project_id"])
+        signer(self._ports(pid)["publisher"].producer)          # nobody signs: nothing is asked or measured for it either
         self.measure(man)
         self.validate(release_id, RELEASE_CANDIDATE)
         self.ask_review(man)
@@ -342,7 +344,7 @@ class ReleaseGates:
             if held is not None and held["id"] not in revoked | spent and (held["test_suite"], held["environment_digest"], held["policy_bundle"]) == (
                     suite, env, bundle):
                 continue
-            out.append(pub.store.append_evidence(pub.producer.produce({
+            out.append(pub.store.append_evidence(signer(pub.producer).produce({
                 "id": new_id("evd"), "version": 1, "project_id": man["project_id"], "data_class": "EVIDENCE_AUDIT", "created_at": pub.clock(),
                 "created_by": dict(VERIFIER), "scope": "GATE_ITEM", "subject": subject, "test_suite": suite, "environment_digest": env,
                 "policy_bundle": bundle, "verifier": {"kind": "service", "identity": VERIFIER["id"], "version": pub.verifier_version},
@@ -389,9 +391,11 @@ class ReleaseGates:
             return
         from asmh.release.api import opened
         with workdirs.held("release-product") as at:
-            file = opened(self.file(digest), digest, Path(at) / "file")
+            data = self.file(digest)
+            file = opened(data, digest, Path(at) / "file")
+            about = {} if svc.remote is None or self.envelope is None else {"file": data, "provenance": self.envelope(man["artifacts"][0]["provenance_ref"])}
             svc.validate(freeze(repo, man["source_commit"], Path(at) / "src"), stage, req, environment=env,
-                         release=ReleaseUnderTest(digest, file.artifact))
+                         release=ReleaseUnderTest(digest, file.artifact, **about))
 
 
 __all__ = ["Answer", "CARRIED", "PRODUCTION", "RELEASE_CANDIDATE", "ReleaseGates", "STAGING", "SUITE"]

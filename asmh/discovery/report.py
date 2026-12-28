@@ -135,7 +135,7 @@ def conflicts(report: Mapping[str, Any]) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     by_stmt: dict[str, set[str]] = {}
     for a in r["assumptions"]:
-        by_stmt.setdefault(" ".join(a["statement"].lower().split()), set()).add(a["validation_status"])
+        by_stmt.setdefault(_same(a["statement"]), set()).add(a["validation_status"])
     for stmt, sts in sorted(by_stmt.items()):
         if {"CONFIRMED", "REJECTED"} <= sts:
             out.append({"kind": "ASSUMPTION", "detail": f"assumption {stmt!r} is both CONFIRMED and REJECTED"})
