@@ -47,10 +47,19 @@ def operations(runtime: Mapping[str, Any], served: Mapping[str, Any] | None = No
     return list(out.values())
 
 
-def pages(runtime: Mapping[str, Any], served: Mapping[str, Any] | None = None) -> list[str]:
-    ports, said = runtime.get("interfaces") or {}, (served or {}).get("pages")
-    found = ["/", *(ports.get("pages") or {}), *(ports.get("page_views") or {}).values(), *(said if isinstance(said, list) else [])]
-    return sorted({p for p in found if isinstance(p, str) and p.startswith("/")})
+def pages(runtime: Mapping[str, Any], served: Mapping[str, Any] | None = None) -> tuple[list[str], list[str]]:
+    """(addresses, declared pages with none). A page is a name whose route the manifest gives (`page_routes`), or else the sitemap (`routes`);
+    a name that is itself a path is its own."""
+    ports, said = runtime.get("interfaces") or {}, served or {}
+    routes = {**_mapping(said.get("routes")), **_mapping(ports.get("page_routes"))}
+    listed = said.get("pages")
+    names = {n for n in (*_mapping(ports.get("pages")), *_mapping(ports.get("page_views")), *(listed if isinstance(listed, list) else ()), *routes) if isinstance(n, str)}
+    at = {n: next((p for p in (routes.get(n), n) if isinstance(p, str) and p.startswith("/")), None) for n in names}
+    return sorted({"/", *(p for p in at.values() if p)}), sorted(n for n, p in at.items() if p is None)
+
+
+def _mapping(said: Any) -> Mapping[str, Any]:
+    return said if isinstance(said, Mapping) else {}
 
 
 def sitemap_path(runtime: Mapping[str, Any]) -> str:
@@ -58,7 +67,7 @@ def sitemap_path(runtime: Mapping[str, Any]) -> str:
 
 def asked_for(runtime: Mapping[str, Any], served: Mapping[str, Any] | None = None) -> list[dict[str, Any]]:
     """One request for each page and operation, with a body from the journeys; a record is asked for by the id 1."""
-    out = [{"method": "GET", "path": p} for p in pages(runtime, served)]
+    out = [{"method": "GET", "path": p} for p in pages(runtime, served)[0]]
     out += [{**o.request, "path": re.sub(r"\{\w+\}", "1", o.path)} for o in operations(runtime, served)]
     return [r for n, r in enumerate(out) if r not in out[:n]]
 
