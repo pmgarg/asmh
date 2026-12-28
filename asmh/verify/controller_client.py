@@ -260,9 +260,10 @@ class RemotePublisher(EvidencePublisher):
     """Evidence of a run of the service, signed there; stored here as every envelope is, after the store has verified it."""
 
     def __init__(self, service: VerificationService, store: Any, project_id: str, clock: Callable[[], str], policy_bundle: Any, verifier_version: str,
-                 *, repo: Path | str | None = None):
+                 *, repo: Path | str | None = None, phase: int = 1, tasks_of: Callable[[str], Mapping[str, Mapping]] | None = None):
         super().__init__(None, store, project_id, clock, policy_bundle, verifier_version)
         self.service, self.repo = service, repo                              # `repo`: where the commits of the product evidence lie
+        self.phase, self.tasks_of = phase, tasks_of                          # as RemoteVerifier has them
 
     def signed(self, run: Any, *, requirement_versions: Mapping[str, int], suite: Mapping[str, str], attempt_id: str | None = None) -> list:
         number = getattr(run, "number", None)
@@ -275,6 +276,21 @@ class RemotePublisher(EvidencePublisher):
         except NotFound as e:                                                # V-P1A-03: as a job that it lost (`job`); the verification is done again
             raise ExecutorUnavailable(f"the verification service lost this run before its evidence was signed: {e.detail}") from None
 
+    def publish_constraints(self, *, repo: Path | str, commit: str, target: str, **asked: Any) -> str:
+        """The evidence of the service's own evaluation of a merge tree's constraints (asmh/verify/controller_constraints.py), stored."""
+        self.service.before("constraint_evidence")
+        return self.store.append_evidence(self.service.job("constraint_evidence", {
+            "repository": packed(self.service, repo, commit, target), "commit": commit, "target": target, "phase": self.phase,
+            "tasks": self.tasks_of and self.tasks_of(self.project_id), "policy_bundle": self.bundle_in_force(), "created_at": self.clock(), **asked}))
+
+    def publish_gate(self, *, gate: str, repo: Path | str, commit: str, other: str, **asked: Any) -> dict[str, Any]:
+        """What the service finds for the items of a gate (asmh/verify/controller_gates.py): {outcomes: {item: outcome}, evidence: [ids], value}, its
+        evidence stored. ``other``: the second commit that it needs, the target revision or the integrated commit."""
+        self.service.before("gate_evidence")
+        got = self.service.job("gate_evidence", {
+            "gate": gate, "repository": packed(self.service, repo, commit, other), "commit": commit, "phase": self.phase,
+            "tasks": self.tasks_of and self.tasks_of(self.project_id), "policy_bundle": self.bundle_in_force(), "created_at": self.clock(), **asked})
+        return {"evidence": [self.store.append_evidence(e) for e in got["evidence"]], "outcomes": got["outcomes"], "value": got["value"]}
 
     def publish_journey(self, *, requirement: Mapping[str, Any], candidate: str, candidate_digest: str, suite: Mapping[str, str], environment_digest: str,
                         obligation_id: str, logs_digest: str, details: str, attempt_id: str, manifest: Any = None, merged: str | None = None) -> str:

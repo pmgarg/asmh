@@ -144,6 +144,15 @@ def binds_digest(binds: Mapping[str, Any]) -> str:
     return record_digest(canonical_binds(binds))
 
 
+SIGNED_APPROVAL = "signed_approval"
+
+
+def signed_approvals(view: Any, project_id: str) -> list[dict[str, Any]]:
+    """{packet, signed} of every signed decision kept for the project (:meth:`ApprovalService.keep_signed`), the newest first."""
+    rows = [thaw(p.data) for p in view.projections(f"record:{SIGNED_APPROVAL}") if p.data.get("project_id") == project_id]
+    return sorted(rows, key=lambda d: _parse(str(d["signed"]["body"]["reviewed_at"])), reverse=True)
+
+
 def merge_binds(*parts: Mapping[str, Any]) -> dict[str, Any]:
     """Union of several canonical binds (e.g. a requirement's own binds plus its threat model digest for SPEC):
     requirement versions, artifact digests and evidence ids are unioned; two different policy bundle digests, or two
@@ -1096,6 +1105,14 @@ class ApprovalService:
         patch = self._decision(machine, rid, p, tid, approver, {"decision_notes": said} if said else {}, decision)
         return self._transition(machine, rid, tid, approver, {"approver": approver.get("id"), "session": True},
                                 at=p, data_patch=patch)
+
+    def keep_signed(self, packet: Mapping[str, Any], signed: Mapping[str, Any]) -> None:
+        """Keep the signed decision that answers an approval, with the packet it was signed for (without ``related``, which no signature covers), so
+        that the verification controller's service can be shown it. Written before the decision is applied: alone it decides nothing."""
+        d = record_digest(thaw(dict(signed)))
+        rid = new_id("art", ms=int(d[7:19], 16), rand=bytes.fromhex(d[19:39]))
+        self.engine.put_record(SIGNED_APPROVAL, rid, {"packet": {k: thaw(v) for k, v in packet.items() if k != "related"}, "signed": thaw(dict(signed))},
+                               project_id=str(packet["project_id"]), actor=CONTROL_PLANE, idempotency_key=f"signed-approval:{d}", expected_version=0)
 
     def recover_attribution(self, rid: str, approver: Mapping[str, str], decision: Mapping[str, Any], *,
                             machine: str = "approval") -> Projection:

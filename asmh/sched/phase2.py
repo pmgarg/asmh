@@ -26,10 +26,10 @@ from asmh.sched.phase2_package import PackageControl
 from asmh.sched.phase2_statements import SUBJECT as STATEMENT_SUBJECT, Statements
 from asmh.sched.phase2_trace import MAPPING_SUBJECT, TraceControl
 from asmh.sched.phase2_trajectory import SUBJECT as TRAJECTORY_SUBJECT, TrajectoryControl
-from asmh.verify.api import ExecutorUnavailable
+from asmh.verify.api import ExecutorUnavailable, trace_facts
 
 OPEN = ("AWAITING_VERIFICATION", "AUTHORISED")
-PROTECTED_PATHS = ("tests/protected/*", ".github/*")
+PROTECTED_PATHS = trace_facts.PROTECTED_PATHS
 
 
 def subject_binds(cp: Any) -> dict[str, Any]:
@@ -51,8 +51,8 @@ class Phase2:
         self.trajectory = TrajectoryControl(cp)
         self.statements = Statements(cp)
         self.gates = GateControl(cp)
-        self.constraints.held = lambda project_id, **statement: self.gates.signs(project_id) and self.gates.recorded(project_id, **statement) is not None
-        self.constraints.signs = self.gates.signs
+        self.constraints.held = lambda project_id, **statement: self.gates.evidence_of(project_id, **statement) is not None
+        self.constraints.service = self.gates.constraint_signer
         self.trace = TraceControl(cp)
         self.package = PackageControl(cp)
         self._tree: tuple[str, str, dict[str, str]] | None = None          # the tree last read (immutable by its id)

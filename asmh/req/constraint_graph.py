@@ -1146,10 +1146,9 @@ def evaluate_constraints(constraints: Sequence[Mapping[str, Any]], ev: CheckEvid
     return {"plan": plan, "results": results, "graph": g}
 
 
-def evaluation_record(constraints: Sequence[Mapping[str, Any]], ev: CheckEvidence, *, project_id: str, version: int,
-                      created_at: str, produced_by: Mapping[str, Any], source_commit: str, run_id: str,
-                      recorded: Mapping[str, Mapping[str, Any]] | None = None) -> dict[str, Any]:
-    """K5 `constraint-evaluation` record (LLD C06.3 output). Validated against K5 before it is returned."""
+def evaluation_of(constraints: Sequence[Mapping[str, Any]], ev: CheckEvidence,
+                  recorded: Mapping[str, Mapping[str, Any]] | None = None) -> dict[str, Any]:
+    """What a K5 `constraint-evaluation` record says of the constraints: their set, conflicts, results and the graph's verdict."""
     out = evaluate_constraints(constraints, ev, recorded)
     by_key = {_key(c): c for c in constraints}
     rows = []
@@ -1164,13 +1163,18 @@ def evaluation_record(constraints: Sequence[Mapping[str, Any]], ev: CheckEvidenc
                      "verdict": _verdict(v), "evidence": [f"members {[_ref(m) for m in c['relation']['members']]}"]})
     if not rows:
         raise ValidationError("a constraint evaluation needs at least one constraint")
+    return {"constraint_set_digest": record_digest(sorted((thaw(c) for c in constraints), key=_key)),
+            "conflicts": [{k: c[k] for k in ("constraints", "kind", "resolution")} for c in out["plan"]["conflicts"]],
+            "results": rows, "strict_all_mandatory": out["graph"]["strict_all_mandatory"], "ccr": out["graph"]["ccr_all"]}
+
+
+def evaluation_record(constraints: Sequence[Mapping[str, Any]], ev: CheckEvidence, *, project_id: str, version: int,
+                      created_at: str, produced_by: Mapping[str, Any], source_commit: str, run_id: str,
+                      recorded: Mapping[str, Mapping[str, Any]] | None = None) -> dict[str, Any]:
+    """K5 `constraint-evaluation` record (LLD C06.3 output). Validated against K5 before it is returned."""
     rec = {"artifact_type": "ConstraintEvaluation", "schema_version": "1.0.0-draft.3", "project_id": project_id,
            "version": version, "created_at": created_at, "produced_by": thaw(produced_by),
-           "candidate": {"source_commit": source_commit, "run_id": run_id},
-           "constraint_set_digest": record_digest(sorted((thaw(c) for c in constraints), key=_key)),
-           "conflicts": [{k: c[k] for k in ("constraints", "kind", "resolution")} for c in out["plan"]["conflicts"]],
-           "results": rows, "strict_all_mandatory": out["graph"]["strict_all_mandatory"],
-           "ccr": out["graph"]["ccr_all"]}
+           "candidate": {"source_commit": source_commit, "run_id": run_id}, **evaluation_of(constraints, ev, recorded)}
     from asmh.schemas import k5
     errs = sorted(e.message for e in k5().validator("artifacts/constraint-evaluation.schema.json").iter_errors(rec))
     if errs:
@@ -1294,23 +1298,12 @@ class ConstraintRegister:
         return out
 
     def applicable(self, project_id: str, task: Mapping[str, Any]) -> list[dict[str, Any]]:
-        """Accepted constraints applying to `task` ({"id", "requirements": [id@v], "criteria": [id@v]}). No scope, a
-        scope naming a superseded requirement or criterion, or a scope naming only dead tasks: every task."""
-        mine = {task["id"]} | set(task.get("requirements") or []) | set(task.get("criteria") or [])
-        out = []
-        for r in self.accepted(project_id):
-            scope = r["constraint"].get("applies_to") or []
-            if not scope:
-                out.append(r["constraint"])
-                continue
-            refs = [(s["id"], s["version"]) for s in scope]
-            stale = any(not i.startswith("tsk_") and self.current(i) not in (None, v) for i, v in refs)
-            tasks = [i for i, _ in refs if i.startswith("tsk_")]
-            dead = bool(tasks) and len(tasks) == len(refs) and \
-                all(self.task_state(i) in self.DEAD_TASK_STATES for i in tasks)
-            if stale or dead or any(i in mine or f"{i}@{v}" in mine for i, v in refs):
-                out.append(r["constraint"])
-        return out
+        """Accepted constraints applying to `task` ({"id", "requirements": [id@v], "criteria": [id@v]}), by the rule that the verification
+        controller's service applies too (asmh.req.constraint_evidence.covers)."""
+        from asmh.req.constraint_evidence import covers, named_by
+        mine = named_by(task)
+        return [r["constraint"] for r in self.accepted(project_id) if covers(
+            r["constraint"], mine, current=self.current, dead=lambda t: self.task_state(t) in (None, *self.DEAD_TASK_STATES))]
 
     def record_check(self, project_id: str, key: str, tree: str, result: Mapping[str, Any], *,
                      actor: Mapping[str, str]) -> dict[str, Any]:

@@ -118,9 +118,13 @@ class VerifierEnvironment:
     project_id: str
     product_of: Callable[[str], Mapping | None]
 
+    def native_of(self) -> Any:
+        """The product's C++ build when a toolchain runs it here, else None."""
+        return None if self.native is None else (self.product_of(self.project_id) or {}).get("native")
+
     def identity(self) -> dict:
         ident = dict(self.executor.identity())
-        if self.native is not None and (self.product_of(self.project_id) or {}).get("native") is not None:
+        if self.native_of() is not None:
             ident.update(self.native.identity())
         return ident
 

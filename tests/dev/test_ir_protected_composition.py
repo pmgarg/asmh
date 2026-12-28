@@ -613,25 +613,128 @@ def _owner_signs_tier_1(monkeypatch, F, folder):
     return signed
 
 
-def test_a_whole_trial_is_verified_and_signed_by_the_service(tmp_path, services, base_registry, monkeypatch):
-    """Every signature of a finished trial (verification, whole product, integration) is one of the verification controller's service."""
+def _a_person_signs(monkeypatch, F, folder, answered):  # noqa: N803
+    """The scripted reviewer hands what the service must see signed to the runner's own channel, where the owner answers with their key."""
+    from asmh.evals import approval_review as AR
+    from tests.dev.owner_signing import owner_register
+    plain, ports = F._Phase2Reviewer.decide, {}
+
+    def decide(self, a):
+        if (a.get("subject") or {}).get("type") not in ("constraint", "constraint_check", "design_mapping"):
+            return plain(self, a)
+        port = ports.setdefault("it", AR.RunnerApprovalReviewer(self.p, SimpleNamespace(decide=lambda _a: None), folder, owner_register(), log=lambda _line: None))
+        assert port.decide(a) is None
+        packet, (entry, cred, _path) = json.loads((folder / a["id"] / AR.PACKET_FILE).read_text()), SA.owner_key()
+        body = AR.decision_body(packet, "APPROVE", identity=cred.identity, role=entry["role"], key_id=cred.key_id)
+        (folder / a["id"] / AR.DECISION_FILE).write_text(json.dumps(AR.sign_decision(body, cred, lambda _shown: AR.confirmation_phrase(body))))
+        answered.append(a["subject"]["type"])
+        return port.decide(a)
+    monkeypatch.setattr(F._Phase2Reviewer, "decide", decide)
+
+
+def _whole_trial(tmp_path, services, base_registry, monkeypatch, *, done=True, rounds=120):  # noqa: F811
+    """A scripted trial with both services -> its platform, its record, the evidence and what a person signed beside tests and requirements; every
+    signature of it is one of the verification controller's service."""
     from asmh.core.api import InMemoryStateStore
     from tests.dev import test_integration_flow as F
-    signed = _owner_signs_tier_1(monkeypatch, F, tmp_path / "owner")
+    signed, answered = _owner_signs_tier_1(monkeypatch, F, tmp_path / "owner"), []
+    _a_person_signs(monkeypatch, F, tmp_path / "approvals", answered)
     zone, controller = _both(policy=base_registry.active()[0].ref()["digest"])
     evidence = F.Evidence(controller.producer, zone.verifier, tmp_path)
     try:
-        p, rec, _op, _ = F.trial(InMemoryStateStore(), evidence=evidence, rounds=120, work=tmp_path / "w", merges=True,
+        p, rec, _op, _ = F.trial(InMemoryStateStore(), evidence=evidence, rounds=rounds, work=tmp_path / "w", merges=True,
                                  policy_registry=base_registry, project_id=PRJ, verification_service=controller.service,
                                  requirement_review=SA.owner_signs(monkeypatch, tmp_path / "requirement-review"))
-        assert p.prj == PRJ and rec.outcome == "DONE", (rec.outcome, rec.blockers, rec.errors)
+        assert p.prj == PRJ and (rec.outcome == "DONE") is done, (rec.outcome, rec.blockers, rec.errors)
         assert signed and not [e for e in rec.errors if e.get("unexpected")], rec.errors
         log = [json.loads(line) for line in services.log.read_text().splitlines()]
         assert len(log) > 3 and {(e["result"], e["requester"], e["project_id"]) for e in log} == {("SIGNED", PC.CONTROLLER, PRJ)}
         assert _signed(controller.report()) == (len(log), len(log), 0, 0)
+        return SimpleNamespace(p=p, rec=rec, evidence=evidence.store(PRJ).all_evidence(), answered=answered)
     finally:
         evidence.close()
         _close(zone, controller)
+
+
+def _of_gates(w):
+    """{gate item, or scope: outcomes} of the signed evidence of merge trees."""
+    out: dict = {}
+    for r in w.evidence:
+        if r["test_suite"]["suite_id"] in ("asmh-constraints", "asmh-architecture-checks", "asmh-quality-targets", "asmh-trace-validation"):
+            out.setdefault((r["subject"].get("gate_item") or {"item": r["scope"]})["item"], []).append(r["result"]["outcome"])
+    return out
+
+
+def test_a_whole_trial_is_verified_and_signed_by_the_service(tmp_path, services, base_registry, monkeypatch):
+    """Every signature of a finished trial (verification, gates, whole product, integration) is one of the verification controller's service."""
+    w = _whole_trial(tmp_path, services, base_registry, monkeypatch)
+    got = _of_gates(w)
+    assert "design_mapping" in w.answered and {"ARC-1", "ARC-3", "QLT-1", "TRACE_VALIDATION", "REQ-2", "ARC-2"} <= set(got)
+    assert got["TRACE_VALIDATION"][-1] == got["REQ-2"][-1] == "PASS"
+
+
+def _with(monkeypatch, *constraints, target=None):
+    """The scripted elicitation proposes ``constraints`` too, and one non-functional requirement with ``target``."""
+    from tests.dev import test_integration_flow as F
+    elicit = F.TRIAL_SCRIPT["ELICITATION"]
+
+    def more(p, t):
+        nfr = [("requirement.draft", "artifact", {
+            "title": "Quality", "statement": "The service meets its quality target.", "kind": "NON_FUNCTIONAL", "priority": "MANDATORY",
+            "quality_characteristic": target[0], "target": target[1], "source_refs": F._cite(p, "S4"), "assumption_ids": [], "acceptance_criteria": [
+                {"given": "the service has answered before", "when": "a client sends GET /health", "then": 'the response is HTTP 200 with JSON body {"status": "UP"}'}]})]
+        return [*[("constraint.add", "artifact", dict(c)) for c in constraints], *(nfr if target else []), *elicit(p, t)]
+    monkeypatch.setitem(F.TRIAL_SCRIPT, "ELICITATION", more)
+
+
+def _decides_on_layers(monkeypatch, checks):
+    """An architecture decision with ``checks`` is accepted while the trial is at its design."""
+    from tests.dev import test_integration_flow as F
+    from tests.dev.test_p2_lane_b_composed import Flow
+    plain, made = F.trial, []
+
+    def owner(p):
+        def step(pid):
+            if made or p.state("project", pid) != "DESIGN":
+                return []
+            made.append(Flow.adr(SimpleNamespace(p=p), checks))
+            return ["architecture decision accepted"]
+        return {"architect": step}
+    monkeypatch.setattr(F, "trial", lambda *a, **kw: plain(*a, extra_workers=owner, **kw))
+    return made
+
+
+def test_a_whole_trial_with_rules_targets_and_constraints_ends_done(tmp_path, services, base_registry, monkeypatch):
+    """Before, the plane had nobody to sign the evaluation of a constraint, and no task of such a project merged. The owner accepts a rule and a
+    check that a person makes, and makes that check, with their key; an architecture decision names its layers and a requirement its target. The
+    service evaluates all of them itself and signs PASS for each before the merge."""
+    from tests.dev.test_p2_lane_b_composed import LAYERS, MANUAL, NO_PICKLE
+    _with(monkeypatch, NO_PICKLE, MANUAL, target=("performance efficiency", "p95 health latency <= 5000 ms"))
+    made = _decides_on_layers(monkeypatch, [{"kind": "LAYERING", "ref": LAYERS}])
+    w = _whole_trial(tmp_path, services, base_registry, monkeypatch)
+    assert made and w.answered.count("constraint") == 2 and "constraint_check" in w.answered
+    said = [r["result"] for r in w.evidence if r["scope"] == "CONSTRAINTS"]
+    assert said and {r["outcome"] for r in said} == {"PASS"} and all(r["details"].startswith("2 accepted constraints on the merge into ") for r in said)
+    got = _of_gates(w)
+    assert {got[i][-1] for i in ("ARC-1", "QLT-1", "TRACE_VALIDATION", "REQ-2")} == {"PASS"}, got
+
+
+@pytest.mark.parametrize("what, item", [("constraint", "CONSTRAINTS"), ("target", "QLT-1")])
+def test_a_whole_trial_whose_product_fails_a_signed_evaluation_never_merges(tmp_path, services, base_registry, monkeypatch, what, item):
+    """The product passes every protected test. What it breaks is an accepted constraint (it imports json), or a target no version of it can meet:
+    the service signs FAIL, and nothing of it is merged."""
+    from tests.dev.test_p2_lane_b_composed import NO_PICKLE
+    if what == "constraint":
+        _with(monkeypatch, {**NO_PICKLE, "statement": "Product code never imports json.", "checker": {"name": "import_check", "params": {"module": "json"}}})
+    else:
+        _with(monkeypatch, target=("maintainability", "source size <= 0.000001 MB"))
+    w = _whole_trial(tmp_path, services, base_registry, monkeypatch, done=False, rounds=60)
+    got = _of_gates(w)
+    assert got.get(item) and set(got[item]) == {"FAIL"}, (got, w.rec.outcome, w.rec.blockers)
+    assert not [r for r in w.evidence if r["scope"] == "INTEGRATION" and r["result"]["outcome"] == "PASS"]
+    merges = w.p.listing("record:merge_request")
+    assert not [m for m in merges if (m.data.get("reconciliation") or {}).get("merge_commit") or m.data.get("status") == "MERGED"], [dict(m.data) for m in merges]
+    assert not [t for t in w.p.tasks("IMPLEMENTATION") if t.state == "SUCCEEDED"]
 
 
 def test_the_protected_free_run_takes_the_owners_protocol_and_admission_too():

@@ -487,9 +487,9 @@ def test_an_interrupted_trace_report_gets_its_signed_evidence_in_the_next_round(
 
 
 @needs_grader
-def test_with_the_verification_service_a_constraint_waits_with_its_reason(flow):
-    """FR-VR-11: the service signs only what it ran itself and nothing on this plane signs, so an evaluation made here is never the signed evidence
-    that a merge with an accepted constraint needs. It waits, and says why; the step itself goes on."""
+def test_with_the_verification_service_an_acceptance_without_a_signature_waits_with_its_reason(flow):
+    """FR-VR-11: nothing on this plane signs then, and the service takes a constraint from its owner's signature only. One that was accepted without
+    it is not shown there: the merge waits, and says why; the step itself goes on. With it: tests/dev/test_ir_protected_composition.py."""
     f = flow(constraints=[NO_PICKLE])
     f.maintain()
     for a in f.reviews("constraint"):
@@ -497,14 +497,16 @@ def test_with_the_verification_service_a_constraint_waits_with_its_reason(flow):
     f.maintain()
     ports = f.p.cp.phase2.gates.composed[f.p.prj]
     ports["publisher"] = copy.copy(ports["publisher"])
-    ports["publisher"].producer = None
+    ports["publisher"].producer, asked = None, []
+    ports["publisher"].publish_constraints = lambda **kw: asked.append(kw)
     assert f.verify()[0]["action"] == "T12"
     f.worker("integration")
     for _ in range(2):
         assert not [a for a in f.worker("phase2") if a["action"] == "ERROR"]
-    assert [d["result"]["outcome"] for d in f.rows("gate_statement") if d["scope"] == "CONSTRAINTS"] == ["PASS"]
+    assert [d["evaluation"]["strict_all_mandatory"] for d in f.rows("constraint_evaluation")] == ["PASS"]
+    assert not [d for d in f.rows("gate_statement") if d["scope"] == "CONSTRAINTS"]
     (a,) = f.worker("integration")
-    assert a["action"] == "WAITING" and "merges no task with an accepted constraint" in str(a) and f.request().intent is None, a
+    assert a["action"] == "WAITING" and "was given without a signature" in str(a) and f.request().intent is None and not asked, a
 
 
 @needs_grader

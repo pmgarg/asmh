@@ -41,6 +41,11 @@ def criterion_requirement(criterion: str) -> str:
     return req
 
 
+def tree_subject(commit: str, tree: str, gate_item: Mapping[str, str] | None = None) -> dict[str, Any]:
+    """The subject of evidence about the merge tree ``tree`` of ``commit``."""
+    return {"source_commit": commit, "artifact_digests": [record_digest({"git_tree": tree})], **({"gate_item": dict(gate_item)} if gate_item else {})}
+
+
 @dataclass
 class EvidencePublisher:
     producer: Any                                  # asmh.thread.api.EvidenceProducer (signs as the controller)
@@ -173,6 +178,18 @@ class EvidencePublisher:
                "result": {"outcome": "PASS", "details": details[:2000], "logs_digest": logs_digest, "gaps": []},
                "observation": dict(OBSERVATION["candidate_blackbox"]), "obligation_id": obligation_id}
         return self.producer.produce(rec)
+
+    def tree_record(self, *, scope: str, commit: str, tree: str, outcome: str, suite: Mapping[str, str], environment_digest: str, details: str, logs_digest: str,
+                    gate_item: Mapping[str, str] | None = None, extra: Mapping[str, Any] | None = None) -> dict[str, Any]:
+        """The K5 record (unsigned) of a check that the controller made of the merge tree ``tree`` of ``commit`` without running it."""
+        return {"id": new_id("evd"), "version": 1, "project_id": self.project_id, "data_class": "EVIDENCE_AUDIT",
+                "created_at": self.clock(), "created_by": {"id": VERIFIER_ID, "kind": "service"}, "scope": scope, "subject": tree_subject(commit, tree, gate_item),
+                "test_suite": {"tier": 2, "suite_id": suite["suite_id"], "digest": suite["digest"]},
+                "environment_digest": environment_digest, "policy_bundle": self.bundle_in_force(),
+                "verifier": {"kind": "service", "identity": VERIFIER_ID, "version": self.verifier_version},
+                "execution_profile": "static", "level": 1,
+                "result": {"outcome": outcome, "details": details[:2000], "logs_digest": logs_digest, "gaps": []},
+                "observation": {"channel": "CONTROLLER_OBSERVED", "integrity": "NONE"}, **dict(extra or {})}
 
     def holds(self, evidence_id: str) -> bool:
         """The store holds this record, verified and not revoked, made under the policy bundle in force by this verifier version."""
