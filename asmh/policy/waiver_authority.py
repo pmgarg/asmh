@@ -125,6 +125,7 @@ def envelope_digest(envelope: Mapping[str, Any]) -> str:
 
 OPERATION_FORMAT = "asmh-owner-operation/1"
 OPERATION_SIGNER_ROLE = "OWNER_APPROVER"
+# CR-0170 (proposed): one operation may also be signed with a key that has no other right (OPERATION_SIGNERS below)
 OPERATION_ALGORITHM = "SSH-ED25519"              # verified with the public register alone: a plane holds no key
 _OPERATION_FIELDS = frozenset({"format", "capability", "operation", "projects", "decided_by", "decision_ref", "nonce", "granted_at",
                                "expires_at", "signer"})
@@ -147,11 +148,16 @@ def operation_phrase(body: Mapping[str, Any]) -> str:
     return f"{body['operation']} {body['projects'][0]} {record_digest(dict(body))[7:19]}"
 
 
+def _signer_roles(body: Mapping[str, Any]) -> tuple[str, ...]:
+    return OPERATION_SIGNERS.get(str(body.get("capability")), (OPERATION_SIGNER_ROLE,))
+
+
 def sign_owner_operation(predicate: Mapping[str, Any], credential: Any, confirm: Callable[[str], str]) -> dict[str, Any]:
     """The owner's signed record of one operation, after they typed the confirmation phrase shown with exactly what is
     signed. `credential`: their OWNER_APPROVER SSH-ED25519 key (asmh.evals.reviewers.LoadedCredential)."""
-    if getattr(credential, "role", None) != OPERATION_SIGNER_ROLE or getattr(credential, "algorithm", None) != OPERATION_ALGORITHM:
-        raise PolicyDenied(f"an owner operation is signed with the owner's {OPERATION_SIGNER_ROLE} {OPERATION_ALGORITHM} key only")
+    roles = _signer_roles(predicate)
+    if getattr(credential, "role", None) not in roles or getattr(credential, "algorithm", None) != OPERATION_ALGORITHM:
+        raise PolicyDenied(f"an owner operation is signed with the owner's {' or '.join(roles)} {OPERATION_ALGORITHM} key only")
     body = {**predicate, "format": OPERATION_FORMAT, "decided_by": credential.identity,
             "signer": {"identity": credential.identity, "role": credential.role, "key_id": credential.key_id}}
     phrase = operation_phrase(body)
@@ -172,14 +178,14 @@ def _verified_record(record: Mapping[str, Any], trust: Any) -> tuple[OwnerAuthor
         raise PolicyDenied(f"not a signed {OPERATION_FORMAT} record")
     if not _OPERATION_FIELDS <= set(body) or not set(body) <= _OPERATION_FIELDS | _BOUND_FIELDS:
         raise PolicyDenied("the owner operation holds other fields than an owner operation")
-    if who["role"] != OPERATION_SIGNER_ROLE:
-        raise PolicyDenied(f"an owner operation is signed by the owner's {OPERATION_SIGNER_ROLE} key only, not {who['role']!r}")
-    entry = trust.register.find(str(who["identity"]), OPERATION_SIGNER_ROLE, str(who["key_id"]))
+    if who["role"] not in (roles := _signer_roles(body)):
+        raise PolicyDenied(f"an owner operation is signed by the owner's {' or '.join(roles)} key only, not {who['role']!r}")
+    entry = trust.register.find(str(who["identity"]), str(who["role"]), str(who["key_id"]))
     if entry is None:
-        raise PolicyDenied(f"signer {who['identity']!r} with key {who['key_id']!r} is not registered as {OPERATION_SIGNER_ROLE}")
+        raise PolicyDenied(f"signer {who['identity']!r} with key {who['key_id']!r} is not registered as {who['role']}")
     if entry.get("algorithm") != OPERATION_ALGORITHM:
         raise PolicyDenied(f"an owner operation is verified with an {OPERATION_ALGORITHM} key of the register only")
-    trust.verify(str(who["identity"]), OPERATION_SIGNER_ROLE, str(who["key_id"]), record["body"], record["signature"],
+    trust.verify(str(who["identity"]), str(who["role"]), str(who["key_id"]), record["body"], record["signature"],
                  "owner operation")                                         # ACTIVE now, and the signature
     if body["decided_by"] != who["identity"]:
         raise PolicyDenied("the authorization names a different decider than the key that signed it")
@@ -317,6 +323,8 @@ DATASET = "DATASET"                          # phase 4 (S4.5.3, FR-OP-08): what 
 PROJECT_TRUST = "PROJECT_TRUST"              # phase 4 (FR-RL-04): who builds the project's releases, from where and how
 NVERSION = "NVERSION"                        # phase 5 (FR-TG-11, LLD C03.8): several versions of a critical part may be built, at several times the cost
 PROJECT_END = "PROJECT_END"                  # phase 6 (S6.1.5, FR-OP-05): the plane asks the owner whether a project in operation ends
+CALIBRATION_LABELS = "CALIBRATION_LABELS"    # phase 4 (S4.3.1, LLD C13.9): one person's answers to the labelling sheet of a rubric family
+OPERATION_SIGNERS: Mapping[str, tuple[str, ...]] = {CALIBRATION_LABELS: (OPERATION_SIGNER_ROLE, "LABELLER")}
 # SEC-04: operations of the whole plane (its operations project records them), each about one project
 PLANE_OPERATIONS: Mapping[str, tuple[str, ...]] = {PROJECT_KEY_CONTROL: ("revoke", "reinstate", "shred"),
                                                    LEGAL_HOLD: ("place", "release")}
@@ -329,7 +337,8 @@ OWNER_OPERATIONS: Mapping[str, tuple[str, ...]] = {EVIDENCE_REVOCATION: ("revoke
                                                    RISK_ASSESSMENT: ("record", "accept"), KNOWLEDGE: ("promote", "retire"),
                                                    VALIDATION: ("reading",), RESEARCH_ROUTE: ("expert", "automated"),
                                                    DATASET: ("declare",), PROJECT_TRUST: ("record",),
-                                                   NVERSION: ("approve", "withdraw"), PROJECT_END: ("ask",), **PLANE_OPERATIONS}
+                                                   NVERSION: ("approve", "withdraw"), PROJECT_END: ("ask",),
+                                                   CALIBRATION_LABELS: ("answer",), **PLANE_OPERATIONS}
 
 
 # SEC-09: a fact the owner attests about the deployment, checked whenever it is composed; no operation a running plane performs

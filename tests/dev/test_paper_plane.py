@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 from asmh.adapters.experiments import ExperimentWorkspaces, store_paths
-from asmh.core.api import PolicyDenied, PreconditionFailed, ReadView, ValidationError, bytes_digest, thaw
+from asmh.core.api import PolicyDenied, PreconditionFailed, ReadView, Unavailable, ValidationError, bytes_digest, thaw
 from asmh.research import api as R
 from asmh.sched import paper_plane as PP
 from tests.dev import test_integration_flow as IF
@@ -175,14 +175,19 @@ class Paper:
 
 
 @pytest.fixture
-def paper(plane, tmp_path, monkeypatch):  # noqa: F811
+def paper(plane, tmp_path, monkeypatch, producer, verifier):  # noqa: F811
     from asmh.policy.api import Directory
     from tests.dev import phase2_research_world as W
 
-    def make(executor=None, level=3, **kw):
+    def make(executor=None, level=3, signs=True, **kw):
         later_machines(monkeypatch)
         monkeypatch.setattr(W, "DIRECTORY", Directory({**W.DIRECTORY.principals, "erin": {"kind": "human", "roles": ["expert"]}}))
         x = Paper(plane(contested_settings(lab=PAPER, experiment_budget=EXPERIMENT_BUDGET), phase=5, enabled_phase=5), tmp_path / "runtime", executor)
+        (tmp_path / "ev").mkdir()
+        x.ev = IF.Evidence(producer, verifier, tmp_path / "ev")
+        x.f.cp.evidence_store_of = x.ev.store
+        if signs:
+            x.f.cp.evidence_producers[x.prj] = producer
         x.level(level)
         x.no = x.research(level=level, **kw)
         return x
@@ -216,6 +221,24 @@ def test_at_fr_rs_07_from_an_approved_contract_to_a_computed_verdict(paper):
     assert "paper" not in x.waits(), x.waits()
     x.f.step()
     assert not store_paths(x.f.research.experiments.root, tid)["scratch_workspace"].exists()
+
+
+def test_a_replay_counts_with_the_controllers_signature_only(paper):
+    """AT-FR-VR-20, AT-FR-RS-03: an expert's yes waits until the project's verification controller can sign; a changed record is none."""
+    x = paper(signs=False)
+    x.turn()
+    x.write()
+    x.turn()
+    x.judge()
+    x.turn()
+    with pytest.raises(Unavailable, match="unsigned replay counts for nothing"):
+        x.accept()
+    assert x.one()["state"] == "AWAITING_EXPERT"
+    x.f.cp.evidence_producers[x.prj] = x.ev.producer
+    x.accept()
+    assert x.one()["verdict"] == "REPRODUCED" and x.reproduction()["problems"] == []
+    x.f.cp.evidence_store_of = None
+    assert "good seal" in x.reproduction()["problems"][0], x.reproduction()
 
 
 def test_at_fr_vr_27_a_contract_with_an_open_question_waits_for_a_persons_yes(paper):

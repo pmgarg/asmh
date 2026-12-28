@@ -88,9 +88,13 @@ def register_labels(registry: JudgeRegistry, examples: Mapping[str, Mapping[str,
     halves = [order[0::2], order[1::2]]
     if not all(halves):
         raise ValidationError("the two people agree on too few examples")
-    return [registry.register_calibration_items([{"id": d[7:23], "content_digest": d, "label": got["agreed"][d],
-                                                  **({"risk_class": examples[d]["risk_class"]} if examples[d].get("risk_class") else {})} for d in half], who)
-            for (who, _), half in zip(answers, halves)]
+    held = {(r.record["labelled_by"]["id"], tuple((i["content_digest"], i["label"]) for i in r.record["items"])): r.id for r in registry.records("item_set")}
+    out = []
+    for (who, _), half in zip(answers, halves):                             # repeated after a crash, it registers only what is not there yet
+        out.append(held.get((str(who["id"]), tuple((d, got["agreed"][d]) for d in half))) or registry.register_calibration_items(
+            [{"id": d[7:23], "content_digest": d, "label": got["agreed"][d],
+              **({"risk_class": examples[d]["risk_class"]} if examples[d].get("risk_class") else {})} for d in half], who))
+    return out
 
 
 # ---------------------------------------------------------------- the blind run
@@ -118,6 +122,8 @@ def run_calibration(registry: JudgeRegistry, *, family: str, judge: Mapping[str,
     abstention. An exception of `ask` (no provider, no budget) ends the run without a report: a half-asked judge is neither good nor bad."""
     if registry.enabled_phase < CALIBRATED_JUDGE_FROM_PHASE:
         raise Unavailable(f"judges are calibrated from phase {CALIBRATED_JUDGE_FROM_PHASE} on; the runtime phase is {registry.enabled_phase}")
+    if registry.seal_ok is not None and registry.seal is None:
+        raise Unavailable("the project has no session of the verification controller that signs: a report would count for nothing, and every question costs money")
     items = _ready(registry, family, judge, item_sets)
     contents = {i["content_digest"]: content_of(i["content_digest"]) for i in items}
     if wrong := [d for d, c in contents.items() if example_digest(c) != d]:
