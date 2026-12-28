@@ -48,7 +48,8 @@ def _planning(p, t):
 @needs_grader
 @pytest.mark.parametrize("store", ["memory"], indirect=True)
 def test_the_smaller_verified_candidate_is_merged_and_the_other_never(phase6_data, store, evidence, base_registry, tmp_path, monkeypatch):  # noqa: F811
-    starts = []                                                                                          # AT-FR-TG-11, AT-FR-TG-13
+    """AT-FR-TG-11, AT-FR-TG-13."""
+    starts = []
     monkeypatch.setattr(PC, "FIRST", SMALL)
     monkeypatch.setattr(PC, "PREFERRED", {"Health": "health"})
     build = PC._builder(PC.GOOD, starts)

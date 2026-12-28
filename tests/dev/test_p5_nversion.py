@@ -86,7 +86,8 @@ def recorded(p):
 
 
 # ------------------------------------------------------------------------------------------------ opening a group
-def test_a_critical_task_is_built_by_two_candidates_with_criteria_frozen_first():                     # AT-FR-TG-11, AT-FR-TG-13
+def test_a_critical_task_is_built_by_two_candidates_with_criteria_frozen_first():
+    """AT-FR-TG-11, AT-FR-TG-13."""
     p = opened(None)
     p.tick()
     assert p.state("task", p.spec) == "READY"                                       # the scheduler does not give it to one builder
@@ -141,7 +142,8 @@ def test_a_task_that_began_is_not_replaced():
         p.nv.open(p.prj, p.spec)
 
 
-def test_criteria_changed_after_the_freeze_are_refused_before_and_after_the_candidates():              # AT-FR-TG-11
+def test_criteria_changed_after_the_freeze_are_refused_before_and_after_the_candidates():
+    """AT-FR-TG-11."""
     p = opened(None)
     p.nv.step(p.prj)
     p.clock.at += timedelta(seconds=1)
@@ -186,7 +188,8 @@ def test_a_group_the_controller_cannot_compare_is_refused(kw):
 
 
 # ------------------------------------------------------------------------------------------------ selecting
-def test_the_better_complete_candidate_is_selected_and_the_rest_stays_out():                          # AT-FR-TG-11 (honest case), nversion excursion
+def test_the_better_complete_candidate_is_selected_and_the_rest_stays_out():
+    """AT-FR-TG-11 (honest case), nversion excursion."""
     p = opened()
     f = Facts(p)
     one = f.done(1, 400)
@@ -203,7 +206,8 @@ def test_the_better_complete_candidate_is_selected_and_the_rest_stays_out():    
     assert NV.unselected(p.eng, p.prj, one) and NV.unselected(p.eng, p.prj, two) == "" == NV.unselected(p.eng, p.prj, p.after)
 
 
-def test_the_candidate_without_full_evidence_loses_whatever_it_measures():                            # AT-FR-TG-13: AU7-H01n, H01n2, H01k, H01kp
+def test_the_candidate_without_full_evidence_loses_whatever_it_measures():
+    """AT-FR-TG-13: AU7-H01n, H01n2, H01k, H01kp."""
     p = opened()
     f = Facts(p)
     cheap, whole = f.done(1, 1), f.done(2, 900)
@@ -215,7 +219,8 @@ def test_the_candidate_without_full_evidence_loses_whatever_it_measures():      
 
 @pytest.mark.parametrize("row", [{"current": False}, {"outcome": None}, {"outcome": "FAIL"}, {"candidate": "9" * 40}, {"channel": "CANDIDATE_REPORTED"},
                                  {"channel": None}])
-def test_evidence_that_is_not_current_signed_and_observed_makes_no_candidate_eligible(row):            # AT-FR-TG-13, CX-8
+def test_evidence_that_is_not_current_signed_and_observed_makes_no_candidate_eligible(row):
+    """AT-FR-TG-13, CX-8."""
     p = opened()
     f = Facts(p)
     f.done(1, 1, **row), f.done(2, 900)
