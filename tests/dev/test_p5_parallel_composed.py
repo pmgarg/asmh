@@ -91,6 +91,13 @@ def _builder(changes, starts):
     return build
 
 
+def answer_research(p):
+    """STAND-IN: the persons whom phase 5's research asks about the example plan (its review, and the owner about what it left open)."""
+    for a in p.listing("approval"):
+        if a.state == "REQUESTED" and a.data["kind"] in ("RISK_ACCEPTANCE", "REVIEW") and a.data["scope"]["target"].startswith("artifact/"):
+            p.grant(a.entity_id, IF.OWNER if a.data["kind"] == "RISK_ACCEPTANCE" else IF.REVIEWER)
+
+
 def run(monkeypatch, store, evidence, base_registry, tmp_path, changes, rounds=60):  # noqa: F811
     starts = []
 
@@ -101,9 +108,7 @@ def run(monkeypatch, store, evidence, base_registry, tmp_path, changes, rounds=6
                 "worktree": str(p.work / t.entity_id), "network": "none", "database": t.entity_id}))
 
         def launch_all(self, pid):
-            for a in self.p.listing("approval"):         # the owner's answer to the example research plan's open question
-                if a.state == "REQUESTED" and a.data["kind"] == "RISK_ACCEPTANCE":
-                    self.p.grant(a.entity_id, IF.OWNER)
+            answer_research(self.p)
             late = {t.entity_id for t in self.p.tasks("IMPLEMENTATION") if t.entity_id not in self.done
                     and sorted(thaw(t.data["acceptance_criteria_refs"])) == _parts(self.p)["port"]}
             self.done |= late                            # the health task asks for its merge first, in the same round
