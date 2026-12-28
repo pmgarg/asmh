@@ -113,6 +113,7 @@ def stop(proc: subprocess.Popen) -> None:
 
 def run(out: Path) -> dict:
     out.mkdir(parents=True, exist_ok=True)
+    (out / "signer.json").unlink(missing_ok=True)        # an older run's verdict never stands for this one
     work = Path(tempfile.mkdtemp(prefix="asmh-signer-"))
     state = work / "signer-zone"
     cells: dict[str, dict] = {}
@@ -319,6 +320,7 @@ def run(out: Path) -> dict:
         store(PRJ_A).append_evidence(e5)
         cell("explicit_rotation_restores_signing", e5["signatures"][0]["keyid"] == recovered["keyid"]
              and recovered["version"] == latest["version"] + 1, recovered["version"])
+        report["completed"] = True                       # the last statement: DEC28-10, a PASS needs every step above
     except Exception as e:  # noqa: BLE001 - the report records the failure; the exit status says FAIL
         report["error"] = f"{type(e).__name__}: {e}"
     finally:
@@ -327,8 +329,8 @@ def run(out: Path) -> dict:
         if proc is not None:
             stop(proc)
         failures = [k for k, v in cells.items() if not v["ok"]]
-        report["failures"] = failures + ([report["error"]] if "error" in report else [])
-        report["verdict"] = "PASS" if cells and not report["failures"] else "FAIL"
+        report["failures"] = failures + ([report["error"]] if "error" in report else [] if report.get("completed") else ["the exercise did not reach its end"])
+        report["verdict"] = "FAIL" if report["failures"] else "PASS"
         (out / "signer.json").write_text(json.dumps(report, indent=1, sort_keys=True))
         shutil.rmtree(work, ignore_errors=True)
     return report

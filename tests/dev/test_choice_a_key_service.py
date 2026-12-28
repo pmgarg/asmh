@@ -255,7 +255,10 @@ def test_the_backup_away_brings_everything_back_after_the_loss_of_the_disk(dep, 
     raw = away.read_bytes()
     assert not any(x in raw for x in (b"SYNTHETIC", b"SQLite format", dep.key.read_bytes(), dep.wrapping_key.read_bytes(), dep.trial.encode()))
     shutil.rmtree(dep.enc / "backups"), shutil.rmtree(dep.enc / "data"), shutil.rmtree(dep.custody)
-    out = KR.unpack_away(dep.config, dep.copy, PASS, away, dep.enc / "back", checkout=ROOT, encryption_status=dep.status)
+    with pytest.raises(PolicyDenied, match="nobody but you knows what was deleted since.*--since-backup none"):               # DEC28-05
+        KR.unpack_away(dep.config, dep.copy, PASS, away, dep.enc / "back", checkout=ROOT, encryption_status=dep.status)
+    assert not (dep.enc / "back").exists()
+    out = KR.unpack_away(dep.config, dep.copy, PASS, away, dep.enc / "back", since=["none"], checkout=ROOT, encryption_status=dep.status)
     assert out["kms_copies"] >= 1
     from asmh.security.api import open_recovery_copy
     keys = open_recovery_copy(dep.copy.read_bytes(), PASS)

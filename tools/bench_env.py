@@ -140,6 +140,7 @@ def boot(artefacts: Path, rootfs: Path, out: Path, timeout_s: int = 300, slot: i
     """slot None: no network interface (stage 1). slot N: tap asmh-tN via the root helper, the model gateway on
     172.31.N.1:18080 with a canary credential and no upstream, and the probe's gateway checks (stage 2)."""
     out.mkdir(parents=True, exist_ok=True)
+    (out / "report.json").unlink(missing_ok=True)        # DEC28-10: an older run's verdict never stands for this one
     fc, kernel = artefacts / "firecracker", artefacts / "vmlinux"
     for p, want in ((fc, FC_BINARY_SHA256), (kernel, PINS["vmlinux"][1])):
         if _sha(p) != want:
@@ -371,6 +372,7 @@ def trial(artefacts: Path, rootfs: Path, out: Path, slot: int, budget_usd: float
     #                                                      run attempt, reservation and the current governance
     require_owner_signatures("bench_env", reservation, budget_usd=budget_usd, model=TRIAL_MODEL)
     out.mkdir(parents=True, exist_ok=True)
+    (out / "report.json").unlink(missing_ok=True)        # DEC28-10: an older run's verdict never stands for this one
     fc, kernel = artefacts / "firecracker", artefacts / "vmlinux"
     for p, want in ((fc, FC_BINARY_SHA256), (kernel, PINS["vmlinux"][1])):
         if _sha(p) != want:

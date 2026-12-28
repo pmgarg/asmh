@@ -21,11 +21,10 @@ Storage
 * on a plane with per-project encryption (``cipher``; SEC-03, NFR-PR-04) the content columns (a test's record, body and
   author job, its dispute and its notes) are sealed under the project's key, bound to their test and column; ids, digests
   and the access log stay in clear. A file with content in clear is refused then: it was written before or beside the plane.
-* SEC-01, V-UB-01: that key is the one of the day of the last use. Every logged use of the store seals its usable tests again, so a test
-  ends with its retention period after its last use. A test that is stale or disputed is out of use: its content stays under the
-  day it had then and ends by itself (`retire_store`), while the store goes on. Its id, content digest and flags stay under the
-  seal; it is not loaded any more. The seal is over the content's digests for that reason (FORMAT 2; a store of FORMAT 1 is read
-  and written on as 2).
+* SEC-01, DEC28-05: that key is the one of the day the test was registered on, for all that is written about it later too. No use renews
+  it: a test ends with its retention period, also one that is in use (`retire_store`), and the store goes on. Its id, content digest and
+  flags stay under the seal; it is not loaded any more, and QA may register it again. The seal is over the content's digests for that
+  reason (FORMAT 2; a store of FORMAT 1 is read and written on as 2).
 * a second writer is detected: the persisted log length must equal what this process last wrote (else ``Conflict``).
 """
 from __future__ import annotations
@@ -44,7 +43,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator
 from urllib.parse import quote
 
-from asmh.core.api import (Conflict, PolicyDenied, ValidationError, audit_store_access, canonical_json,
+from asmh.core.api import (Conflict, NotFound, PolicyDenied, ValidationError, audit_store_access, canonical_json,
                            prepare_state_dir)
 from asmh.verify.protected_store import DEFAULT_REVIEWER_ROLES, AccessRecord, ProtectedTestStore, _Entry
 
@@ -128,17 +127,16 @@ def unsealed_content(path: str | os.PathLike) -> int:
 
 
 def retire_store(path: str | os.PathLike, scope: str) -> bool:
-    """SEC-01: the retention period of the tests under `scope` ended; its key is destroyed. Only stale or disputed tests are: their
-    content is deleted and the store goes on. A test that was in use is: the whole store was not used for its period. Its
-    content is deleted; the ids, digests and the access log stay for the audit, in a file beside it that no plane opens as a
-    store, and a project that goes on begins a new one. False: nothing in the file is under that scope."""
+    """SEC-01: the retention period of the tests under `scope` ended; its key is destroyed. Their content is deleted, also of a test that is
+    still in use (DEC28-05): QA registers it again. Ids, digests and the access log stay for the audit, and the store goes on. A store of an
+    older format, which does not say what its tests were without their key, is moved to a file beside it that no plane opens as a store.
+    False: nothing in the file is under that scope."""
     from asmh.security.api import ProjectCipher
     p = Path(path)
     if p.is_file():
         ended = {h for h, v in stored_content(p) if ProjectCipher.header(v).get("scope") == scope}
         with closing(sqlite3.connect(p, isolation_level=None)) as c:
-            out_of_use = {h for (h,) in c.execute("SELECT handle FROM tests WHERE stale = 1 UNION SELECT handle FROM disputes")}
-            if ended and ended <= out_of_use:
+            if ended and ended <= {h for (h,) in c.execute("SELECT handle FROM contents")}:
                 def empty(v: Any) -> Any:
                     return None if v is None else v[:ProjectCipher.header(v)["_end"]]
                 c.create_function("emptied", 1, empty, deterministic=True)
@@ -200,6 +198,12 @@ class PersistentProtectedTestStore(ProtectedTestStore):
     # (vacuity_job / record_vacuity), so the lock is never held across a sandbox run.
     _lock: threading.RLock = field(default_factory=threading.RLock, repr=False, compare=False)
 
+    def _entry(self, handle: str) -> _Entry:
+        if handle in self._ended and handle not in self._tests:
+            raise NotFound(f"protected test {handle} ({self._ended[handle]['scope']}) was deleted at the end of its retention period: QA registers it "
+                           "again, or the owner signs a legal hold before the period of a test is over")
+        return super()._entry(handle)
+
     # ------------------------------------------------------------------ the seal
     @staticmethod
     def _content(e: _Entry) -> dict:
@@ -260,25 +264,30 @@ class PersistentProtectedTestStore(ProtectedTestStore):
                               (r.seq, r.principal, r.action, r.purpose, r.suite_digest, r.target, int(r.allowed),
                                r.at, r.prev, r.hash))
                 today = None if self.cipher is None else self.cipher.day_scope("TEST_DATA", self.project_id)
+                # DEC28-05: a test ends with the period of the day it was registered on, with all that was written about it later. No use renews it
                 on_disk = {}
                 for h, e in self._tests.items():
+                    if (was_ended := self._ended.pop(h, None)) is not None and (was_ended["stale"] or was_ended["disputed"]):
+                        raise Conflict(f"protected test {h} was stale or disputed when its retention period ended: it is not registered again")
                     digest = self._content_digest(e)
-                    if (e.stale or e.disputed is not None) and self._on_disk.get(h, ("",))[0] == digest:      # out of use: as it lies there
+                    was, scope = self._on_disk.get(h, (None, None))
+                    if was == digest and (scope or self.cipher is None or e.stale or e.disputed is not None):          # as it lies there
                         on_disk[h] = self._on_disk[h]
                         c.execute("UPDATE tests SET critical=?, reviewed_by=?, stale=? WHERE handle=?",
                                   (int(e.critical), e.reviewed_by, int(e.stale), h))
                         continue
-                    on_disk[h] = (digest, today)
+                    scope = scope or today
+                    on_disk[h] = (digest, scope)
                     c.execute("INSERT INTO tests VALUES (?,?,?,?,?,?,?) ON CONFLICT(handle) DO UPDATE SET record=excluded.record, body=excluded.body, "
                               "critical=excluded.critical, reviewed_by=excluded.reviewed_by, stale=excluded.stale, authored_by=excluded.authored_by",
-                              (h, self._put(h, "record", _json(e.record), today), self._put(h, "body", e.body, today), int(e.critical),
+                              (h, self._put(h, "record", _json(e.record), scope), self._put(h, "body", e.body, scope), int(e.critical),
                                e.reviewed_by, int(e.stale),
-                               None if e.authored_by is None else self._put(h, "authored_by", _json(e.authored_by), today)))
+                               None if e.authored_by is None else self._put(h, "authored_by", _json(e.authored_by), scope)))
                     c.execute("INSERT OR REPLACE INTO contents VALUES (?,?)", (h, digest))
                     for table, value in (("disputes", e.disputed), ("notes", e.notes or None)):
                         c.execute(f"DELETE FROM {table} WHERE handle=?", (h,))
                         if value is not None:
-                            c.execute(f"INSERT INTO {table} VALUES (?,?)", (h, self._put(h, _COLUMN[table], _json(value), today)))
+                            c.execute(f"INSERT INTO {table} VALUES (?,?)", (h, self._put(h, _COLUMN[table], _json(value), scope)))
                 c.executemany("INSERT OR REPLACE INTO req_versions VALUES (?,?)", list(self._req_versions.items()))
                 c.executemany("INSERT OR REPLACE INTO refs VALUES (?,?)", list(self._refs.items()))
                 self._on_disk = on_disk
@@ -321,7 +330,7 @@ class PersistentProtectedTestStore(ProtectedTestStore):
             scopes = {t[0]: None if self.cipher is None or not isinstance(t[1], bytes) else self.cipher.scope_of(t[1]) for t in tests}
             self._ended = {h: _sealed_test(digests[h], scopes[h], critical=bool(crit), reviewed_by=rev, stale=bool(st), disputed=h in disputes)
                            for h, _rec, _body, crit, rev, st, _auth in tests
-                           if (st or h in disputes) and h in digests and scopes[h] and self.cipher.expired(self.project_id, scopes[h])}
+                           if h in digests and scopes[h] and self.cipher.expired(self.project_id, scopes[h])}
             tests = [t for t in tests if t[0] not in self._ended]
             self._tests = {h: _Entry(load(h, "record", rec), self._get(h, "body", body), h, critical=bool(crit),
                                      reviewed_by=rev, stale=bool(st),

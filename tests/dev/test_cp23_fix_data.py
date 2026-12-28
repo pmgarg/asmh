@@ -254,12 +254,15 @@ def test_fpolicy04_shred_completes_past_an_unopenable_custodian_file_and_reports
     good = [n for n in w.dp.custody.backups() if n != bad.name]
     still = sum(1 for n in good if any(e[1] == w.a for e in w.dp.custody._open(n)["dek"]))
     assert still == 0
-    assert w.dp.kms.project_status(w.a) == "SHREDDED" and _status(w, w.a)[-1] == "SHREDDED"
-    assert w.dp.store.get(rid).status == "SHREDDED"
+    assert w.dp.kms.project_status(w.a) == "SHREDDED" and w.dp.store.get(rid).status == "SHREDDED"
     assert out["custody_unreadable"] == [bad.name]
+    assert _status(w, w.a)[-1] == "SHRED_PENDING" and "proof_id" not in out                    # DEC28-05: that file may hold the key
+    assert any(bad.name in x for x in out["proof_withheld"])
     probs = w.p.cp.data_protection_problems(encryption_status=OK_ENC)
     assert any(bad.name in p and "custodian" in p for p in probs), probs
     bad.unlink()                                                   # owner action: the unusable copy is removed
+    w.p.cp.maintenance(w.ops).jobs["data_lifecycle"].fn()          # and the daily job signs the proof
+    assert _status(w, w.a)[-1] == "SHREDDED"
     assert w.p.cp.data_protection_problems(encryption_status=OK_ENC) == []
 
 

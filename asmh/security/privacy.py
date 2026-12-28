@@ -4,7 +4,10 @@ legal holds and crypto-shredding (S1.13.1 NFR-PR-01/02/04, S1.13.2 NFR-PR-03; LL
 * `Kms` (the Z2 key service, local file-backed in phase 1): one key-encryption key per project; one data key per
   record, stored ONLY wrapped (AES key wrap) in the KMS's own table, never next to the data, so data backups hold
   ciphertext without keys. Destroying a record's data key crypto-shreds it everywhere, backups included; the KMS's
-  own backups rotate within `backup_window_s` (after which no copy of a destroyed key exists).
+  own backups and the custodian's copies lose it at the same time. A backup away from the computer cannot: `away_copies` names them.
+* A deletion proof says that nothing can open the content any more. So it is signed only when no copy of the key can exist
+  (`ProtectedStore.withheld`, DEC28-05): while a backup away from the computer that was made before the end is not gone, what is said is
+  that the key is destroyed here and which copies may still hold it, and that is not called a proof.
 * `ProtectedStore`: every write carries a K5 data-class tag (SECRET is refused: secrets live in the vault only);
   content is AES-256-GCM encrypted with the record's data key (record id, project and class bound as associated
   data); a sha256 digest of the plaintext and the metadata are kept. Reads are project-scoped.
@@ -144,6 +147,7 @@ class Kms:
                 CREATE TABLE IF NOT EXISTS key_recovery (project TEXT NOT NULL, backup TEXT NOT NULL, at REAL NOT NULL);
                 CREATE TABLE IF NOT EXISTS dek_destroyed (record TEXT PRIMARY KEY, at REAL NOT NULL);
                 CREATE TABLE IF NOT EXISTS undated (project TEXT NOT NULL, what TEXT NOT NULL, since REAL, PRIMARY KEY (project, what));
+                CREATE TABLE IF NOT EXISTS away_copy (name TEXT PRIMARY KEY, made_at REAL NOT NULL, gone TEXT);
                 CREATE TABLE IF NOT EXISTS master_check (one INTEGER PRIMARY KEY CHECK (one = 1), wrapped BLOB NOT NULL);""")
             self._bind_master()
 
@@ -482,6 +486,20 @@ class Kms:
             return {r.split(":", 2)[2] for r, p in self._c.execute("SELECT record, project FROM dek WHERE project=?", (project,))
                     if r.startswith(SCOPE_KEY_PREFIX)}
 
+    def every_scope(self) -> set[tuple[str, str]]:
+        """(project, scope) of every scope whose key this KMS holds."""
+        with self._lock:
+            return {(p, r.split(":", 2)[2]) for r, p in self._c.execute("SELECT record, project FROM dek") if r.startswith(SCOPE_KEY_PREFIX)}
+
+    @staticmethod
+    def records_in(path: str | os.PathLike) -> dict[str, list[list[Any]]]:
+        """What a KMS file says of its keys, without a key: `dek_destroyed`, `project_key` and `away_copy` as `export_state` gives them. A file from
+        before one of these tables has none of it."""
+        columns = {"dek_destroyed": "record, at", "project_key": "project, status, at, reason", "away_copy": "name, made_at, gone"}
+        with closing(sqlite3.connect(os.fspath(path))) as c:
+            there = {t for (t,) in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            return {t: [list(r) for r in c.execute(f"SELECT {cols} FROM {t}")] if t in there else [] for t, cols in columns.items()}
+
     def destroyed_scopes(self) -> set[tuple[str, str]]:
         """(project, scope) of every scope key this KMS file says was destroyed."""
         with self._lock:
@@ -489,11 +507,14 @@ class Kms:
                     if r.startswith(SCOPE_KEY_PREFIX)}
 
     def destroy_scope(self, project: str, scope: str) -> dict[str, int]:
-        """Destroy the key of one scope here, in this KMS's snapshots and in every custodian copy that opens: every copy of its
-        ciphertext, in stores and backups, is unrecoverable once `scope_copies` finds none. Safe to repeat."""
-        record = scope_record(project, scope)
+        """Destroy the key of one scope here, in this KMS's snapshots and in every custodian copy that opens. Safe to repeat."""
+        return self._destroy(scope_record(project, scope))
+
+    def _destroy(self, record: str) -> dict[str, int]:
         with self._lock:
             self._scope_keys.pop(record, None)
+            # checkpoint 23 fix wave 2 (P2-POLICY-CORE-04): the destruction is remembered (record id only, no key), so
+            # a missing data key is told apart: destroyed here (a deletion with its proof) or lost (an older KMS copy)
             self._c.execute("INSERT OR IGNORE INTO dek_destroyed VALUES (?, ?)", (record, self.clock()))
             n = self._c.execute("DELETE FROM dek WHERE record=?", (record,)).rowcount
             snaps = 0
@@ -513,8 +534,12 @@ class Kms:
             self._c.execute("DELETE FROM dek_destroyed WHERE record=?", (scope_record(project, scope),))
 
     def scope_copies(self, project: str, scope: str) -> list[str]:
-        """Where the key of a scope still is, or may be: this KMS, its snapshots, a custodian copy that holds it or does not open."""
-        record = scope_record(project, scope)
+        """`copies` of the key of a scope."""
+        return self.copies(scope_record(project, scope))
+
+    def copies(self, record: str) -> list[str]:
+        """Where the key of `record` still is on this computer, or may be: this KMS, its snapshots, a custodian copy that holds it or does
+        not open."""
         out = ["the KMS"] if self.has_data_key(record) else []
         if self.backups_containing(record):
             out.append("a snapshot of the KMS")
@@ -528,6 +553,41 @@ class Kms:
                 except (PolicyDenied, OSError, ValueError):
                     out.append(f"custodian copy {name} (it does not open)")
         return out
+
+    def leave_out(self, records: Iterable[str], shredded: Iterable[str], revoked: Iterable[str]) -> list[str]:
+        """DEC28-05: in a KMS that was just restored: `KmsCustody.leave_out`. What it held of that."""
+        out = []
+        for record in sorted(set(records)):
+            if self.has_data_key(record):
+                out.append(record)
+            self._destroy(record)
+        for project in sorted(set(shredded)):
+            if self.shred_project(project, reason="crypto-shredded after this backup")["data_keys_destroyed"]:
+                out.append(f"all keys of {project}")
+        for project in sorted(set(revoked) - set(shredded)):
+            if self.project_status(project) == "ACTIVE":
+                self.revoke_project(project, reason="revoked after this backup")
+        return out
+
+    # ---- DEC28-05: the backups away from the computer, which hold content keys that no deletion here reaches
+    def note_away_copy(self, name: str, made_at: float) -> None:
+        """A backup away from the computer is about to be made. Noted before its first byte, so none is unknown."""
+        with self._lock:
+            self._c.execute("INSERT OR IGNORE INTO away_copy VALUES (?, ?, NULL)", (name, made_at))
+
+    def away_copies_gone(self, names: Iterable[str], how: str) -> None:
+        """`how`: the command that makes a new one deleted them, or the owner signed that they are destroyed."""
+        self.away_copies()                                               # so that one known from the custodian's copies only is there
+        with self._lock:
+            self._c.executemany("UPDATE away_copy SET gone=? WHERE name=? AND gone IS NULL", [(how, n) for n in names])
+
+    def away_copies(self) -> dict[str, tuple[float, str | None]]:
+        """name -> (made at, how it went or None: it may still exist). The custodian's copies carry the same list, so a KMS file that was
+        lost or put back from an older one does not forget a backup."""
+        rows = [tuple(r) for _name, body in (self.custody.bodies() if self.custody is not None else ()) for r in body.get("away_copy", ())]
+        with self._lock:
+            self._c.executemany("INSERT INTO away_copy VALUES (?, ?, ?) ON CONFLICT(name) DO UPDATE SET gone=COALESCE(gone, excluded.gone)", rows)
+            return {n: (at, gone) for n, at, gone in self._c.execute("SELECT name, made_at, gone FROM away_copy ORDER BY made_at, name")}
 
     def revoke_project(self, project: str, *, reason: str) -> None:
         """Key revocation: every read and write under the project's keys is refused until reinstated."""
@@ -626,14 +686,10 @@ class Kms:
 
     def destroy(self, record: str) -> bool:
         """Crypto-shred `record`: its wrapped data key is deleted and its bytes overwritten in the file (secure_delete,
-        no write-ahead log). Idempotent: True when no key for `record` remains afterwards."""
-        with self._lock:
-            # checkpoint 23 fix wave 2 (P2-POLICY-CORE-04): the destruction is remembered (record id only, no key), so
-            # a missing data key is told apart: destroyed here (a deletion with its proof) or lost (an older KMS copy)
-            self._c.execute("INSERT OR IGNORE INTO dek_destroyed VALUES (?, ?)", (record, self.clock()))
-            self._c.execute("DELETE FROM dek WHERE record=?", (record,))
-            self._scrub_journal()
-            return self._c.execute("SELECT 1 FROM dek WHERE record=?", (record,)).fetchone() is None
+        no write-ahead log), in the snapshots and in every custodian copy that opens. Idempotent: True when no key for `record`
+        remains in this file afterwards; `copies` says whether one is left elsewhere on this computer."""
+        self._destroy(record)
+        return not self.has_data_key(record)
 
     # ---- V-ZB-03: what was written while the machine's time could not be believed
     def note_undated(self, project: str, what: str) -> None:
@@ -716,7 +772,8 @@ class Kms:
                     # SEC-09: which record keys were destroyed, so that a KMS restored from the custodian still knows
                     "dek_destroyed": [list(r) for r in self._c.execute(
                         "SELECT record, at FROM dek_destroyed ORDER BY record")],
-                    "undated": [list(r) for r in self._c.execute("SELECT project, what, since FROM undated ORDER BY project, what")]}
+                    "undated": [list(r) for r in self._c.execute("SELECT project, what, since FROM undated ORDER BY project, what")],
+                    "away_copy": [list(r) for r in self._c.execute("SELECT name, made_at, gone FROM away_copy ORDER BY name")]}
             self._require_same_master()              # after the reading: then every key above was read before any renewal
             return state
 
@@ -743,6 +800,7 @@ class Kms:
             self._c.executemany("INSERT INTO undated VALUES (?, ?, ?)", [tuple(r) for r in state.get("undated", [])])
             self._c.executemany("INSERT INTO project_key VALUES (?, ?, ?, ?, ?)",
                                 [tuple(r) for r in state.get("project_key", [])])
+            self._c.executemany("INSERT INTO away_copy VALUES (?, ?, ?)", [tuple(r) for r in state.get("away_copy", [])])
 
     def backups_containing(self, record: str) -> int:
         return sum(1 for (snap,) in self._c.execute("SELECT snapshot FROM backups")
@@ -963,6 +1021,26 @@ class KmsCustody:
                 n += 1
         return n
 
+    def leave_out(self, records: Iterable[str], shredded: Iterable[str], revoked: Iterable[str]) -> list[str]:
+        """DEC28-05: before a restoration from copies that are older than a deletion: every copy here that opens loses the destroyed data keys
+        `records` and all of the `shredded` projects, and a `revoked` project is revoked in it. What it held of that."""
+        records, gone, revoked, found, now = set(records), set(shredded), set(revoked) - set(shredded), set(), self.clock()
+        with self._alone():
+            for name in [*self.readable()]:
+                body = self._open(name)
+                out = {e[0] for e in body["dek"] if e[0] in records or e[1] in gone}
+                found |= out | {f"all keys of {e[0]}" for e in body["kek"] if e[0] in gone}
+                known = {e[0] for e in body.get("dek_destroyed", [])}
+                status = {e[0]: list(e) for e in body.get("project_key", [])}
+                for project in gone:
+                    status[project] = [project, "SHREDDED", now, "crypto-shredded after this backup", None]
+                for project in revoked:
+                    status[project] = [project, "REVOKED", now, "revoked after this backup", (status.get(project) or [None] * 5)[4]]
+                self._rewrite(name, {**body, "dek": [e for e in body["dek"] if e[0] not in out], "kek": [e for e in body["kek"] if e[0] not in gone],
+                                     "dek_destroyed": sorted([*body.get("dek_destroyed", []), *([r, now] for r in records - known)]),
+                                     "project_key": sorted(status.values())})
+        return sorted(found)
+
     def _rewrite(self, name: str, body: Mapping[str, Any]) -> None:
         """Replace a copy's content under the custodian key, atomically."""
         self._write(name, self._key.seal(canonical_json(dict(body))))
@@ -1013,7 +1091,8 @@ class ProtectedStore:
             CREATE TABLE IF NOT EXISTS proof (id TEXT PRIMARY KEY, project TEXT NOT NULL, envelope TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS proof_body (id TEXT PRIMARY KEY, body TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS pending (id TEXT PRIMARY KEY, project TEXT NOT NULL, reason TEXT NOT NULL,
-                at REAL NOT NULL, records TEXT NOT NULL);""")
+                at REAL NOT NULL, records TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS ended (proof_id TEXT PRIMARY KEY, at REAL NOT NULL, away TEXT NOT NULL);""")
 
     def _days(self, project: str, data_class: str) -> int:
         """The project's own period of the class, else the deployment's ("*"), else the default."""
@@ -1231,6 +1310,10 @@ class ProtectedStore:
                 self._c.execute("UPDATE pending SET records=? WHERE id=?",
                                 (json.dumps({"ids": ids, "done": done}), proof_id))
             outcomes.append(o)
+        wait = self.withheld(proof_id, sorted({c for rid in done for c in self.kms.copies(rid)})) if done else []
+        if wait:
+            self.log({"event": "deletion.proof_withheld", "project_id": project_id, "proof_id": proof_id, "records": len(done), "copies": wait})
+            return {"proof": None, "envelope": None, "proof_id": proof_id, "project_id": project_id, "records": outcomes, "withheld": wait}
         proof = {"proof_id": proof_id, "project_id": project_id, "reason": reason,
                  "at": self.clock(), "records": outcomes}
         st = {"_type": STATEMENT_TYPE, "predicateType": DELETION_PREDICATE, "predicate": proof,
@@ -1245,6 +1328,35 @@ class ProtectedStore:
         self.log({"event": "deletion.completed", "project_id": project_id, "proof_id": proof["proof_id"],
                   "records": len(outcomes)})
         return {"proof": proof, "envelope": env}
+
+    # ---- DEC28-05: when a deletion may be called proved
+    def withheld(self, proof_id: str, here: Iterable[str]) -> list[str]:
+        """Because of which copies the proof `proof_id` may not be signed yet; empty: no copy of the key can exist. `here`: the copies left on
+        this computer. When there is none for the first time, the backups away that exist then are noted: one that is begun later reads
+        the key copies after that and holds no such key. No clock is asked."""
+        here = list(here)
+        if here:
+            self._c.execute("DELETE FROM ended WHERE proof_id=?", (proof_id,))
+            return here
+        known = self.kms.away_copies()
+        self._c.execute("INSERT OR IGNORE INTO ended VALUES (?, ?, ?)", (proof_id, self.clock(), json.dumps(
+            {n: at for n, (at, gone) in known.items() if gone is None})))
+        return self._still_away(self._c.execute("SELECT away FROM ended WHERE proof_id=?", (proof_id,)).fetchone()[0], known)
+
+    def _still_away(self, noted: str, known: Mapping[str, tuple[float, str | None]]) -> list[str]:
+        out = []
+        for name, made_at in json.loads(noted).items():
+            if name not in known:                                       # the KMS file is an older one
+                self.kms.note_away_copy(name, made_at)
+            if known.get(name, (0.0, None))[1] is None:
+                out.append(name)
+        return sorted(out)
+
+    def proofs_withheld(self) -> dict[str, list[str]]:
+        """proof id -> the backups away from the computer that it waits for (reported)."""
+        rows = self._c.execute("SELECT proof_id, away FROM ended WHERE proof_id NOT IN (SELECT id FROM proof) ORDER BY at, proof_id").fetchall()
+        known = self.kms.away_copies() if rows else {}
+        return {pid: names for pid, away in rows if (names := self._still_away(away, known))}
 
     def pending_deletions(self) -> list[str]:
         return [r[0] for r in self._c.execute("SELECT id FROM pending ORDER BY at, id")]
@@ -1266,6 +1378,14 @@ class ProtectedStore:
         """Every stored deletion proof with its envelope: [{"proof": ..., "envelope": ...}]."""
         return [{"proof": json.loads(b), "envelope": json.loads(e)} for b, e in self._c.execute(
             "SELECT b.body, p.envelope FROM proof_body b JOIN proof p ON p.id = b.id ORDER BY b.id")]
+
+    def period(self, project: str, data_class: str) -> int:
+        """The days for which the project keeps a class."""
+        return self._days(project, data_class)
+
+    def past_period(self) -> list[tuple[str, str]]:
+        """(record, project) of every record past its period."""
+        return self._due()
 
     def any_due(self) -> bool:
         return bool(self._due())
@@ -1304,6 +1424,9 @@ class ProtectedStore:
                               (proof_id,)).fetchone()
         if row is not None:
             return {"proof": json.loads(row[0]), "envelope": json.loads(row[1])}
+        wait = self.withheld(proof_id, ())
+        if wait:                                                        # the callers ask first and record what waits
+            raise PolicyDenied(f"no proof of deletion while a copy of the key may exist: {', '.join(wait)}")
         digest = hashlib.sha256(canonical_json(dict(outcome))).hexdigest()
         proof = {"proof_id": proof_id, "project_id": project_id, "reason": reason, "at": self.clock(),
                  "records": [{"record": name, "digest": f"sha256:{digest}", "outcome": said, **dict(outcome)}], **extra}
@@ -1406,7 +1529,8 @@ class LifecycleJob:
         self.store, self.signer, self.engine = store, signer, engine
 
     def run(self) -> dict[str, Any]:
-        outs = self.store.retention_job(signer=self.signer)
+        every = self.store.retention_job(signer=self.signer)
+        outs = [o for o in every if o["proof"] is not None]
         recorded = {o["proof"]["proof_id"] for o in outs}
         # cp22 Fpolicy-04 (b): a proof the store kept whose plane record did not commit (the process stopped between
         # the two) is recorded now
@@ -1439,7 +1563,8 @@ class LifecycleJob:
                                    project_id=proof["project_id"], actor=dict(LIFECYCLE_ACTOR),
                                    idempotency_key=proof["proof_id"])
         rotated = self.store.kms.rotate_backups()
-        return {"proofs": [o["proof"]["proof_id"] for o in outs + missing], "kms_backups_rotated": rotated}
+        return {"proofs": [o["proof"]["proof_id"] for o in outs + missing], "kms_backups_rotated": rotated,
+                "proofs_withheld": {o["proof_id"]: o["withheld"] for o in every if o["proof"] is None}}
 
 
 def tls13_server_context(certfile: str, keyfile: str) -> ssl.SSLContext:

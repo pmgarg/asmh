@@ -86,7 +86,7 @@ def test_the_second_name_of_a_day(tmp_path):
     assert write() == f"{first}-2"
     why[0] = None
     assert kms.undated()[("prj_a", first)] == at[0] and write() == f"{first}-3"
-    assert scope_due(f"{first}-3", None, 90) == scope_due(first, None, 90)
+    assert scope_due(f"{first}-3", 90) == scope_due(first, 90)
     c.expire("prj_a", f"{first}-3")
     assert write() == f"{first}-4"
 
@@ -94,7 +94,7 @@ def test_the_second_name_of_a_day(tmp_path):
 @pytest.mark.parametrize("name", ["PROMPT_TRACE/d2026-12-27-1", "PROMPT_TRACE/d2026-12-27-02", "PROMPT_TRACE/d2026-12-27x", "PROMPT_TRACE/d2026-12-27-"])
 def test_no_other_name_is_a_day(name):
     with pytest.raises(ValueError):
-        scope_due(name, None, 90)
+        scope_due(name, 90)
 
 
 # ------------------------------------------------------------------------------------------------ V-XBB-03

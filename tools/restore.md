@@ -54,16 +54,22 @@ whole path. As soon as the tool has read the two keys it goes on as the runner's
 6. On your own machine, with `key-recovery.json` copied there, sign it (the command is in one line):
    `python tools/reviewer_cli.py owner-operation --capability KEY_RECOVERY --operation attest --project OPERATIONS_PROJECT
    --status key-recovery.json --target kept="USB stick, safe at home" --target backup_kept="USB drive, at the office"
-   --target custody_passphrase=own --ref REF --credential-file PATH --out key-recovery.signed.json`
+   --target custody_passphrase=own --target older_backups=destroyed --ref REF --credential-file PATH --out key-recovery.signed.json`
+   `older_backups=destroyed` says that every backup from before this one is destroyed, and every copy of it, wherever it was. The command of step 3
+   removed only what lay on that drive. When one may still exist, say `older_backups=kept`: the paid run is not stopped by that.
 7. Put `key-recovery.signed.json` beside the data-protection file on the runner.
 
 WSL: a drive letter of Windows is no place for step 2 to 4 unless you mount that drive (`sudo mkdir -p /mnt/usb && sudo mount -t drvfs E: /mnt/usb`).
 On Linux a drive with a Linux file system may belong to root: then make a directory for the runner's user on it and use that.
 `C:` is the same disk as the two volumes: the command cannot see that, so do not use it.
 
-**Why seven days.** The backup holds the keys of the content as it was. What is deleted later on the computer can still be opened with it.
-So it counts as long as the other key copies are kept, and not longer: when you make a new one, delete every older copy that you
-keep elsewhere, and when you stop making new ones, delete the last one after seven days too.
+**Why seven days, and what a deletion waits for.** The backup holds the keys of the content as it was. What is deleted later on the computer could
+still be opened with it. So no signed proof of a deletion is written while such a backup may exist. The job then says `proofs_waiting`, with the names of
+the backups: the content is gone from this computer, and nobody says yet that it is gone everywhere. When you make the next backup, destroy
+the older ones and every copy of them, and sign `older_backups=destroyed`; the next run of the job writes the proofs. A backup that is older than
+seven days and that a proof waits for is a failure of the data protection check until you do. When you stop making new ones, make a last one,
+sign for the older ones, and destroy the last one after seven days too. Backups made before 28 December 2026 are in no list: destroy all of them when you
+make the first one with this version.
 
 The copy of the keys holds the two wrapping keys only, no project key.
 
@@ -98,7 +104,10 @@ For the loss of one service's directory, of a volume, or of the disk. You need t
 2. A directory that is there but damaged: move it away as a whole, for example
    `sudo mv /srv/asmh/custody/asmh-signer /srv/asmh/custody/asmh-signer.old`. The next command never replaces what is there.
 3. Look into the provider's console: what was spent since the backup was made? Then, with that number of US dollars for `N` (0 for nothing):
-   `sudo $JOB restore-services --config CONFIG --copy KEYS --away BACKUP --spent-since N`. Each service that has nothing gets its files
+   `sudo $JOB restore-services --config CONFIG --copy KEYS --away BACKUP --spent-since N`. What was deleted since the backup does not come back: the command
+   takes it from the key records of this computer, and asks for `--since-backup` as `unpack-away` does when they are gone (after the loss of the disk restore the
+   trials first, then it knows). It also stops when protected tests are past their retention period and no record says why they are still there: say
+   `--since-backup expired:PROJECT`, or `held:PROJECT` when a legal hold of yours is on that project. Each service that has nothing gets its files
    back; the others are named as not touched. It says how many files came back and how many new signing keys were made. When it is cut off,
    run it again; until it is through, that service does not start. A trial that had a paid session open when the backup was made has `N` counted for its
    own budget too, because that session may have spent it; when nothing is left of it then, begin a new trial under a new reservation.
@@ -125,8 +134,12 @@ it: then the two keys are still there, and of step 1 only `setup` is needed.
 1. Set the computer up again (`tools/setup_data_protection.md`), with `--operations-project` as in the old data-protection file. Its id is also
    in the first line of the backup file. Then `tools/setup_zones.md`, sections 1 and 2 (`install`), without starting the services, because the
    keys come back as the signer's; then step 2 of "The custody volume is lost". Not section 4 yet.
-2. `sudo $JOB unpack-away --config CONFIG --copy KEYS --away BACKUP --to /srv/asmh/data/away` unpacks the
-   drive's file onto the data volume, for the runner's user.
+2. `sudo $JOB unpack-away --config CONFIG --copy KEYS --away BACKUP --to /srv/asmh/data/away --since-backup none` unpacks the
+   drive's file onto the data volume, for the runner's user. **What you deleted after that backup must not come back**, and after the loss of the disk only
+   you know it. So instead of `none` name it, once for each project: `--since-backup deleted:PROJECT` when you ordered its crypto-shred,
+   `--since-backup revoked:PROJECT` when you revoked its keys. Without a word the command restores nothing. Where this computer still has its key records,
+   it takes them from there and needs no word. The answer lists what it left out. Sign those orders once more when the trials are back, because
+   their log does not know them.
 3. Move `away/backups/*` into `backups_root` and `away/kms/*` into `kms_custody_root`, and delete `away`. Then go on with "Restore after a loss" below.
 4. Put back what the three services keep (the section before this one).
 
@@ -203,9 +216,10 @@ every KMS copy at the custodian. An older backup that is restored afterwards doe
 * All periods count by this computer's clock, and only while it is synchronised (next section). Without that nothing is deleted, every run
   fails and says so, and a paid trial does not start. What a trial without provider calls writes meanwhile has no date that counts: its
   period begins with the first run that finds the clock right (`undated_content`, no failure).
-* The specification and the audit records of a project stay while the project is in use, also past their period. The job says so
-  (`kept_because_in_use`). This is no failure.
-* Each deletion ends with a signed proof. Once the signer runs as a service of its own (`tools/setup_zones.md`), take `--signer-zone ...` out
+* Using a project does not make a period longer: its specification, its audit records and its protected tests end too, a year (or what the file says) after
+  the day on which they were written, also while a trial works with them. The job names them 30 days before (`ends_soon`). If you need them longer, sign a legal hold
+  on that class or project before that day; QA can register a protected test again.
+* Each deletion ends with a signed proof, once no copy of the key can exist any more: see "Why seven days" above (`proofs_waiting`). Once the signer runs as a service of its own (`tools/setup_zones.md`), take `--signer-zone ...` out
   of the timer's command: the job then uses that service. If the signing service does not start, nothing is deleted; the backups, drills and
   checks still run, and the job ends with a failure that says why.
 * The verification controller keeps protected tests, product copies and outcomes in a store of its own. Once it is set up
@@ -237,7 +251,9 @@ The commands run in `~/asmh-data-protection` (above).
    the log you need.
 4. `sudo $JOB restore --config CONFIG --backup backup-... --to /srv/asmh/data/restored`. The target must be
    empty and on an encrypted volume. The command checks every file, the event chain, and that the state, the newest evidence and
-   artifacts open with the custodian's keys. (`sudo` because the keys are the signer's; the result belongs to the runner's user.) If anything does not verify it says so and ends with 1: take the backup before. Lines
+   artifacts open with the custodian's keys. (`sudo` because the keys are the signer's; the result belongs to the runner's user.) What was deleted, or is past its retention period now, does not
+   come back: `restore.json` names it (`left_out`, `ended`). A legal hold in that log keeps its content; for one that you signed after the last saved moment add
+   `--since-backup held:PROJECT`. The command needs a synchronised clock ("The clock"). If anything does not verify it says so and ends with 1: take the backup before. Lines
    that begin with `PROBLEM` name evidence or artifacts that are missing or do not open, while the rest is whole.
 5. Look at `restore.json` in the target: `events_shipped` events after the backup are included, and `newest_event` is
    the last moment that was saved. Evidence made after the backup is not in it. The gates that need it say so, and the

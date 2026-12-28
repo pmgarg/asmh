@@ -135,17 +135,6 @@ def test_what_was_written_with_a_wrong_clock_ends_a_period_after_the_clock_is_ri
     assert SM.problems({"t": day(92)}) == [] and not _there(t, opened)              # and not kept for the 400 days it was ahead
 
 
-def test_a_project_that_was_used_with_a_wrong_clock_was_in_use_until_the_clock_was_right(tmp_path, lifecycle_signer, inventory, opened):  # noqa: F811
-    """The specification is kept for its period after the last use. That use is dated years too early here."""
-    t = _waiting(tmp_path, lifecycle_signer, inventory)
-    expiry = opened(t).data_protection.expiry
-    kms, right = expiry.dp.kms, t.at.timestamp() + 5000 * 86400
-    assert expiry.last()[t.trial] < right - 4000 * 86400
-    kms.note_undated(t.trial, f"PROMPT_TRACE/d{t.at:%Y-%m-%d}")
-    kms.clock, expiry.dp.cipher.today = (lambda: right), (lambda: right)
-    assert expiry.last()[t.trial] == right and (t.trial, "SPEC/state-1") not in expiry.due()
-
-
 def test_the_plane_goes_by_the_later_of_its_own_date_and_the_verification_services(tmp_path, lifecycle_signer, inventory, opened):  # noqa: F811
     t = _waiting(tmp_path, lifecycle_signer, inventory)
     expiry = opened(t).data_protection.expiry

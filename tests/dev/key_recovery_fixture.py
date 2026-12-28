@@ -13,7 +13,7 @@ from asmh.evals import key_recovery as KR
 EARLIER = datetime(2026, 12, 1, tzinfo=timezone.utc)         # before every clock of the tests
 
 
-SAID = {"kept": "synthetic", "backup_kept": "synthetic", "custody_passphrase": KR.OWN_PASSPHRASE}
+SAID = {"kept": "synthetic", "backup_kept": "synthetic", "custody_passphrase": KR.OWN_PASSPHRASE, "older_backups": KR.DESTROYED}
 
 
 def key_service(doc: dict, status, projects=None):
@@ -58,7 +58,7 @@ def sign(config: Path, ops: str, target: dict, *, at: datetime = EARLIER, key=No
 def attest(config: Path, doc: dict) -> None:
     demo = {"format": KR.DEMONSTRATION_FORMAT, "operations_project": doc[D.OPERATIONS_PROJECT], "keys": KR._fingerprints(doc),
             "copy": "sha256:synthetic", "at": EARLIER.timestamp(), "events": 1, "evidence": 1,
-            "away": {"sha256": "sha256:synthetic", "made_at": EARLIER.timestamp()}}
+            "deletions_applied": {}, "away": {"sha256": "sha256:synthetic", "made_at": EARLIER.timestamp()}}
     (config.parent / KR.DEMONSTRATION_FILE).write_text(json.dumps(demo))
     ops, target = KR.attestation_target(config.parent / KR.DEMONSTRATION_FILE, SAID)
     sign(config, ops, target)

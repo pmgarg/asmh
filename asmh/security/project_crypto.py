@@ -18,13 +18,12 @@ one scope's key, everywhere, so what it sealed is gone from the stores and from 
 stays. The scope is part of the associated data: a value cannot be moved to another scope or lose its own. A value without a
 scope (written before there were any) is under the project's content key and ends only with the whole project. Epochs:
 
-* `d<YYYY-MM-DD>`: the UTC day of writing. Artifacts, evidence, logs and stored answers, and in a project's event log and the state
-  derived from it every record of a class that is not in STATE_CLASSES (prompt traces, memory, test data): it ends with its period,
-  also while the project is in use. A record that is written again is under the day of its newest version.
-* `state-<n>`: the records of STATE_CLASSES in a project's log and state: its specification and its audit trail, which every decision
-  of the project rests on as long as it goes on. One key per class; its period counts from the project's last event. n grows
-  when a project goes on after such a scope was destroyed. What is kept beyond its period because of that is reported
-  (`retention_scan.in_use_beyond`), never silently.
+* `d<YYYY-MM-DD>`: the UTC day of writing: everything of every project. It ends with its period, also while the project is in use:
+  nothing that a project does renews the period of what was written before (DEC28-05, NFR-PR-02). A record that is written again is
+  under the day of its newest version. Only a legal hold that the owner signs keeps anything longer.
+* `state-<n>`: the records of STATE_CLASSES in the state of the operations project (`lasting`): the legal holds, the key orders and the
+  notes and proofs of deletion, which say what may not come back. They do not end. Other projects have such scopes from before 28
+  December 2026 only: their period counts from the first look at them, once (`ContentExpiry`).
 
 UNDATED (V-ZB-03). The day of writing is the machine's word. While that may not be believed (`Kms.clock_check`), a scope that is written to
 is noted as undated in the KMS and in every custodian copy, and its period counts from the first look with a right clock, whatever its
@@ -79,7 +78,7 @@ VERSION = "v1"
 ALG = "A256GCM"
 
 
-STATE_CLASSES = frozenset({"SPEC", "EVIDENCE_AUDIT"})      # module doc: kept as long as the project goes on
+STATE_CLASSES = frozenset({"SPEC", "EVIDENCE_AUDIT"})      # module doc: what the operations project's state consists of
 _EPOCH = re.compile(r"state-[1-9][0-9]*|d[0-9]{4}-[0-9]{2}-[0-9]{2}(-[2-9]|-[1-9][0-9]+)?")
 _HEAD = 1024                              # base64 characters that always hold a sealed value's clear header
 
@@ -100,31 +99,23 @@ def _day_of(scope: str) -> float | None:
     return datetime.strptime(epoch[:11], "d%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp()
 
 
-def scope_begins(scope: str, last_event: float | None) -> float | None:
+def scope_begins(scope: str) -> float | None:
     """When the retention period of a scope begins, in epoch seconds: the start of its day, so nothing written on that day is kept longer
-    than the period, or the project's last event (None: no event)."""
-    day = _day_of(scope)
-    return last_event if day is None else day
+    than the period. None: its name says no day (`state-<n>`)."""
+    return _day_of(scope)
 
 
-def scope_due(scope: str, last_event: float | None, days: int) -> float | None:
+def scope_due(scope: str, days: int) -> float | None:
     """From when the daily job ends a scope: a day before its period is over, so that it is over on time (NFR-PR-02 "within the
-    configured period"), and never while its day still runs."""
-    begin, day = scope_begins(scope, last_event), _day_of(scope)
-    if begin is None:
-        return None
-    return max(begin + (days - 1) * DAY_S, begin + DAY_S if day is not None else begin)
+    configured period"), and never while its day still runs. None: its name says no day."""
+    day = _day_of(scope)
+    return None if day is None else day + max(days - 1, 1) * DAY_S
 
 
-def undated_due(scope: str, since: float | None, last_event: float | None, now: float, days: int) -> float | None:
-    """`scope_due` for a scope that was written to while the time could not be believed (V-ZB-03): the day in its name says nothing. `since`:
-    from when it counts (Kms.undated). A project's state counts from its last use after that, a use dated later than now not. None: not
-    to be said yet."""
-    if since is None:
-        return None
-    if _day_of(scope) is None and last_event is not None and last_event <= now:
-        since = max(since, last_event)
-    return since + (days - 1) * DAY_S
+def undated_due(since: float | None, days: int) -> float | None:
+    """`scope_due` for a scope whose name does not say its day (V-ZB-03: written to while the time could not be believed). `since`: from
+    when it counts (Kms.undated); None: not to be said yet."""
+    return None if since is None else since + (days - 1) * DAY_S
 
 
 def list_digest(idents: Iterable[str]) -> str:
@@ -153,6 +144,7 @@ class ProjectCipher:
         self.days: Callable[[str, str], int] = lambda _project, tag: DEFAULT_RETENTION_DAYS[tag]
         # the time of writing, in epoch seconds, that names the day a value is sealed under: the retention period counts from it
         self.today: Callable[[], float] = kms.clock
+        self.lasting: frozenset[str] = frozenset()          # the operations project (module doc), named by the control plane
         self._blocked: dict[str, str] = {}
         # V-ZB-02, V-ZB-05: whether the job of another trial ended a scope of what the trials share (the control plane's word)
         self.ended_elsewhere: Callable[[str, str], bool] = lambda _project, _scope: False
@@ -181,7 +173,7 @@ class ProjectCipher:
         """The scope a record of the project's log and state is sealed in; None without a data class (content nothing classed)."""
         if data_class not in DEFAULT_RETENTION_DAYS:
             return None
-        if data_class not in STATE_CLASSES:
+        if project not in self.lasting or data_class not in STATE_CLASSES:
             return self.day_scope(data_class, project)
         n = 1
         while (project, f"{data_class}/state-{n}") in self._expired:

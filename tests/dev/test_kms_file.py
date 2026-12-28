@@ -156,8 +156,12 @@ def test_a_snapshot_rotated_out_leaves_no_key_in_the_journal(tmp_path):
     kms, prj = Kms(tmp_path / "kms.sqlite", clock=lambda: now[0], backup_window_s=10), new_id("prj")
     kms.new_data_key(prj, "art_1")
     rec = sqlite3.connect(tmp_path / "kms.sqlite").execute("SELECT wrapped FROM dek WHERE record='art_1'").fetchone()[0]
+    kms.new_data_key(prj, "art_2")
     kms.backup()
-    kms.destroy("art_1")
+    kms.destroy("art_1")                                             # DEC28-05: the snapshots lose it at once
+    assert rec.hex().encode() not in _files(tmp_path) and kms.copies("art_1") == [] and "the KMS" in kms.copies("art_2")
+    rec = sqlite3.connect(tmp_path / "kms.sqlite").execute("SELECT wrapped FROM dek WHERE record='art_2'").fetchone()[0]
+    kms._c.execute("DELETE FROM dek WHERE record='art_2'")           # so that only the snapshot holds it
     assert rec.hex().encode() in _files(tmp_path)
     now[0] = 11
     assert kms.rotate_backups() == 1 and rec.hex().encode() not in _files(tmp_path)

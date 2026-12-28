@@ -126,6 +126,10 @@ class TrialStateError(RuntimeError):
     """The kept state cannot be used as asked: nothing was loaded and nothing was changed."""
 
 
+class TrialHeld(TrialStateError):
+    """Another process holds the trial's lock. The only TrialStateError that says nothing is wrong (DEC28-09)."""
+
+
 @dataclass(frozen=True)
 class Environment:
     """What a process runs the trial under. Every value must be JSON data (compared in canonical form)."""
@@ -460,7 +464,7 @@ def lock_state(state_dir: Path, *, purpose: str = "", wait_s: float = 0.0) -> St
                 time.sleep(0.2)
     except BlockingIOError:
         os.close(fd)
-        raise TrialStateError(f"state directory {state_dir.name} is held by another process ({holder or 'unknown'}): "
+        raise TrialHeld(f"state directory {state_dir.name} is held by another process ({holder or 'unknown'}): "
                               "two processes never drive or resume one trial at once") from None
     except BaseException:
         os.close(fd)
