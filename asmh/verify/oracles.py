@@ -23,6 +23,7 @@ PUBLIC_OPS = {"BROWSER": ("page", "click", "restart"), "DESKTOP": ("page", "clic
               "HARDWARE": ("device",)}
 # read-only white-box inspections: they may turn a PASS into FAIL (a contradiction), never make a criterion verified
 WHITE_BOX_OPS = ("logs", "db", "probe", "sitemap", "config", "source")
+NO_DATABASE = "no database at this path"               # what the look into the store answers when the manifest's file is not there
 NORMALISERS: dict[str, Callable] = {
     "strip": lambda v: v.strip() if isinstance(v, str) else v,
     "upper": lambda v: v.upper() if isinstance(v, str) else v,
@@ -83,10 +84,12 @@ def _num(x, what) -> float:
 
 
 def _number(obs, path) -> float:
-    x = _get(obs, path)
-    if isinstance(x, bool) or not isinstance(x, (int, float)):
-        raise NotShown(f"observed value is not a finite number: {x!r}", obs, path)
-    return _num(x, "observed value")
+    try:
+        return _num(_get(obs, path), "observed value")
+    except NotShown:
+        raise
+    except Unverifiable as e:
+        raise NotShown(str(e), obs, path) from None
 
 
 def _pick(observations, spec, key="observe"):
@@ -136,7 +139,15 @@ def _property(obs, spec):
     name = spec.get("property")
     if name not in PROPERTIES:
         raise Unverifiable(f"unknown property {name!r}")
-    return ("PASS", "") if PROPERTIES[name](_vals(obs, spec)) else ("FAIL", f"property {name} does not hold for {spec.get('field')}")
+    values = _vals(obs, spec)
+    try:
+        holds = PROPERTIES[name](values)
+    except Unverifiable as e:                                          # the first value that is no number has no order
+        for i, x in zip(spec["observations"], values):
+            if isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x):
+                raise NotShown(str(e), _pick(obs, {"observe": i}), spec.get("field")) from None
+        raise
+    return ("PASS", "") if holds else ("FAIL", f"property {name} does not hold for {spec.get('field')}")
 
 
 def _sequence(obs, field):
@@ -300,22 +311,27 @@ SEQUENCE_FIELD = {"STATE_MACHINE": "state", "PROTOCOL": "message", "TEMPORAL": "
 
 
 # the parts of an observation that hold what the product said; the adapter itself writes the others (code, status, exit, latency_ms ...)
-SAID_BY_PRODUCT = ("body", "id", "items", "record", "records", "network", "response", "rows", "result")
+SAID_BY_PRODUCT = ("body", "controls", "id", "items", "record", "records", "network", "response", "rows", "result", "text")
 
 
 def _left_out(o, path) -> bool:
     """FR-06-1: whether the product itself left out the value at ``path`` of the observation ``o``: it answered (or went down) and
-    this part is the product's to give. False: no answer was observed, or this kind of action never shows such a part."""
-    a, action, root = o["observation"], o.get("action") or {}, path.split(".")[0]
-    if root not in SAID_BY_PRODUCT or not isinstance(a, dict):
+    this part is the product's to give. False: no answer was observed, this kind of action never shows such a part, or the look was
+    the verifier's own into the store or the logs, where a wrong name in the oracle is no answer of the product (V-F1-4)."""
+    a, action, root = o["observation"], o.get("action") or {}, str(path or "").split(".")[0]
+    if root not in SAID_BY_PRODUCT or not isinstance(a, dict) or action.get("op") in WHITE_BOX_OPS:
         return False
     status, code = _said(o)
     if root in a or status in ("DOWN", "TIMEOUT") or a.get("crash"):
         return True
     if action.get("op") == "page":
-        return root == "rows" and (status == "PASS" or bool(code))             # a page that shows no record has no such part
+        return root == "rows" and (status == "PASS" or bool(code)) or code >= 400    # a page that shows no record has no such part
+    if action.get("op") == "click":
+        return root == "response" and not a.get("network")                     # the control is dead: it asked the product nothing
     if not code:
         return False
+    if root in ("text", "controls"):
+        return code >= 400                                     # a refusal in another form; an accepted JSON answer just has no text part
     if action.get("op") == "api" and action.get("name") is None:
         return root == "body"
     return "error" in a or root == "id" and not any(k in a for k in ("items", "records", "record"))
@@ -327,6 +343,8 @@ def _readable(oracle) -> bool:
         normalise(None, oracle.get("normalise"))
         if oracle["type"] == "NUMERICAL":
             return _num(oracle.get("reference"), "reference") is not None and all(_num(oracle.get(k, 0.0), k) >= 0 for k in ("abs_tol", "rel_tol"))
+        if oracle["type"] == "VISUAL":
+            return isinstance(oracle.get("expected_elements"), list) and bool(oracle["expected_elements"])
     except (Unverifiable, TypeError):
         return False
     return "expected" in oracle or oracle["type"] != "EXPECTED_OUTPUT"
@@ -361,7 +379,7 @@ def decide(oracle, observations) -> tuple[str, str]:
         if field == "code" and kind != "PROPERTY" else []
     failed = [(i, s if s in ("DOWN", "TIMEOUT") else c or s) for i, (s, c) in enumerate(map(_said, observations))
               if s in ("DOWN", "TIMEOUT") or observations[i]["observation"].get("crash") or (c >= 500 and c not in named)
-              or (s == "FAIL" and not c)]
+              or (s == "FAIL" and not c and (observations[i].get("action") or {}).get("op") not in WHITE_BOX_OPS)]
     if failed:
         return "FAIL", f"{len(failed)} of {len(observations)} actions not answered or answered with a server error: {failed[:3]}"
     if kind in ("STATE_MACHINE", "PROTOCOL"):

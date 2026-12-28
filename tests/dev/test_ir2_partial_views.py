@@ -106,6 +106,49 @@ def test_a_view_that_loses_or_invents_records_still_fails(kw, lists):
     assert s["verdict"] == "FAIL", (s["verdict"], s["reasons"])
 
 
+# ------------------------------------------------------------------------------------------------ the journeys and checks of QA close a record
+def closing(by, own, out=(), **kw):
+    """The verdict when a journey or a check of QA settles a record: one that it made itself, or one that was there before."""
+    spec, m = expenses(out=out)
+    steps = [("create_expense", {"amount": 5, "payer": "bo"})] * own + [("settle_expense", {"id": "expense-2" if own else "expense-1"})]
+    if by == "journey":
+        m["journeys"] = [*m["journeys"], {"id": "J-X", "criteria": m["journeys"][0]["criteria"], "mandatory": True,
+                                          "steps": [*({"do": "api", "op": n, "body": b} for n, b in steps), {"do": "restart"}]}]
+    else:
+        m["profile"]["oracles"].append("EXPECTED_OUTPUT")
+        m["checks"] = [{"id": "C-X", "criteria": m["journeys"][0]["criteria"], "channel": "API",
+                        "actions": [{"op": "api", "name": n, "body": b} for n, b in steps],
+                        "oracle": {"type": "EXPECTED_OUTPUT", "field": "code", "expected": 200}}]
+    obs = J.validate(m, product(**kw)(TPV.RPV.SimProduct(spec, set(), packaged=True).act))
+    assert [x["verdict"] for x in (*obs["journeys"], *obs["checks"]) if x["id"] in ("J-X", "C-X")] == ["PASS"]
+    return J.derive_product_verdict(obs, m)
+
+
+QA = pytest.mark.parametrize("by,own", [("journey", True), ("journey", False), ("check", True), ("check", False)])
+
+
+@QA
+@pytest.mark.parametrize("kw,out", [
+    ({"lists": {"list_expenses": opened}}, ("list_expenses",)), ({"page": opened}, ("page:expenses",)),
+    ({"page": opened, "lists": {"list_expenses": opened}}, ("list_expenses", "page:expenses")), ({"page": closed}, ()), ({}, ())],
+                         ids=["open list", "open page", "both", "archive page", "all records"])
+def test_a_record_that_qa_closed_may_leave_the_views_of_open_ones(by, own, kw, out):
+    """The product was right and failed with STATE_LOST_ON_RESTART: nobody had looked at the views before QA changed the record."""
+    s = closing(by, own, out, **kw)
+    assert s["verdict"] == "PASS", s["reasons"]
+
+
+@QA
+@pytest.mark.parametrize("kw,out", [
+    ({"settle": "loses"}, ()), ({"settle": "loses"}, ("list_expenses", "page:expenses")),
+    ({"lists": {"list_expenses": lambda ids, s: opened(ids, s)[:-1]}}, ("list_expenses",)), ({"page": lambda ids, s: []}, ("page:expenses",)),
+    ({"lists": {"list_expenses": opened}}, ())],
+                         ids=["settling loses it", "settling loses it, open views", "open list hides another one", "empty page", "open list, not declared"])
+def test_a_record_that_qa_closed_and_the_product_lost_is_still_a_fault(by, own, kw, out):
+    s = closing(by, own, out, **kw)
+    assert s["verdict"] == "FAIL", (s["verdict"], s["reasons"])
+
+
 # ------------------------------------------------------------------------------------------------ an edit is no reason to leave a record out
 def edited(page=(), lists=(), settle=False):
     """A product with ``edit_expense`` (an amount): the page and the lists named here drop a record once it was edited (``page``/``lists``

@@ -287,10 +287,17 @@ def escalations(view: Any, project_id: str) -> list[dict[str, Any]]:
 
 def unsettled(view: Any, project_id: str) -> list[str]:
     """SW3-05: why the specification of the project is not submitted yet: each constraint that waits for its rewrite or for
-    the owner's decision, in words."""
-    what = {"REFUSED": "waits for its rewrite", "ESCALATED": "waits for the owner's decision"}
+    the owner's decision, in words. One whose requirement was withdrawn is asked about next (`uncarried`)."""
+    what = {"REFUSED": "waits for its rewrite", "ESCALATED": "waits for the owner's decision",
+            "REWRITTEN": "waits for the owner's decision: the requirement that carried it was withdrawn"}
     return [f"refused constraint {r['id']} (\"{str(r['statement'])[:160]}\") {what[r['status']]}"
-            for r in refused_constraints(view, project_id) if r["status"] in what]
+            for r in refused_constraints(view, project_id) if r["status"] in what and (r["status"] != "REWRITTEN" or uncarried(view, r))]
+
+
+def uncarried(view: Any, data: Mapping[str, Any]) -> bool:
+    """FR-04-6: the constraint was rewritten as a requirement that is WITHDRAWN, so nothing of the specification says it any more."""
+    p = _get(view, "requirement", str(data.get("rewritten_as"))) if data.get("status") == "REWRITTEN" else None
+    return p is not None and p.state == "WITHDRAWN"
 
 
 def sent_back(view: Any, project_id: str) -> tuple[str, dict[str, Any]] | None:
@@ -340,12 +347,13 @@ def open_findings(view: Any, project_id: str) -> list[str]:
 
 def rewrite_check(view: Any, project_id: str, body: Mapping[str, Any], *, requirement_id: str
                   ) -> tuple[list[str], list[tuple[str, dict[str, Any]]]]:
-    """(refusals, updates) for a requirement.draft body that cites refused constraints, before anything is recorded.
+    """(refusals, updates) for a requirement.draft body that cites refused constraints, or that revises the requirement one was rewritten
+    as (FR-04-6: it carries that constraint, whether it still cites it or not), before anything is recorded.
     `requirement_id`: the requirement the draft becomes (its own id, or the DRAFT it revises). `updates` are
     (record id, new data) for the caller to write: an escalation on a failed rewrite, whatever else happens."""
     refusals: list[str] = []
     updates: list[tuple[str, dict[str, Any]]] = []
-    for cid in cited_constraints(body):
+    for cid in sorted({*cited_constraints(body), *(r["id"] for r in rewrites_of(view, requirement_id) if r["status"] == "REWRITTEN")}):
         p = _get(view, f"record:{REFUSED_RECORD}", cid)
         d = thaw(p.data) if p is not None else None
         if d is None or d.get("project_id") != project_id:

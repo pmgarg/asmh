@@ -32,11 +32,12 @@ WARN_AT = 3
 SUSPEND_AT = 4
 MAX_MALFORMED = 3
 FILE_CHANGES = frozenset({"write", "edit", "write_file", "edit_file"})     # the runtime's names and the registered ones
+# FR-13-7: a scan stops where its own word stands again, as the search goes on from there: linear, and the same answer
 _SHELL_WRITE = re.compile(
-    r"\b(?:sed|perl)\s(?:[^|;&\n]*\s)?-(?:\w*i|-in-place)|\b(?:patch|tee|cp|mv|rm|ln|install|touch)\s"
+    r"\b(?:sed|perl)\s(?:(?:(?!\b(?:sed|perl)\s)[^|;&\n])*\s)?-(?:\w*i|-in-place)|\b(?:patch|tee|cp|mv|rm|ln|install|touch)\s"
     r"|\bgit\s+(?:apply|am|checkout|restore|revert|reset|cherry-pick|mv|rm|stash)\b"
     r"|(?<![\d&>=-])>{1,2}\s*(?!/dev/)[\w./~$\"']"
-    r"|write_text|write_bytes|writeFile|open\([^)]*,\s*(?:mode\s*=\s*)?['\"][wax+]")
+    r"|write_text|write_bytes|writeFile|open\((?:(?!open\()[^)])*,\s*(?:mode\s*=\s*)?['\"][wax+]")
 
 
 @dataclass(frozen=True)

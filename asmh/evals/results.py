@@ -735,6 +735,27 @@ def resolve_batch(p: Mapping[str, Any], register: Any, *, preregistration: Mappi
     return res
 
 
+def observed_class(values: Iterable[str]) -> str:
+    """The one value all executions of a trial show, or ``MIXED:`` and every value; :data:`NO_AGENT_RUN` when there is none."""
+    seen = sorted(set(values))
+    return seen[0] if len(seen) == 1 else "MIXED:" + ",".join(seen) if seen else NO_AGENT_RUN
+
+
+def _never_ran(body: Mapping[str, Any]) -> frozenset:
+    """FR-09-1: which kinds of execution the signed record of a trial may lack. A trial that is not DONE and names no product may have ended before
+    its first agent run or its first verification (CP18-06: it counts as unsuccessful, with its cost); any other trial had both."""
+    if body.get("outcome", OUTCOMES_DONE) == OUTCOMES_DONE or (body.get("grading") or {}).get("candidate") is not None:
+        return frozenset()
+    return NOT_RUN & set(str(body["isolation"]).removeprefix("MIXED:").split(","))
+
+
+def _isolation_holds(body: Mapping[str, Any], seen: set[str] | None = None) -> bool:
+    """Whether every execution that took place (``seen``: as the committed state shows it) ran in the required isolation, and none is missing
+    that must have taken place."""
+    signed = set(str(body["isolation"]).removeprefix("MIXED:").split(","))
+    return (seen is None or seen == signed) and signed - _never_ran(body) <= {REQUIRED_ISOLATION}
+
+
 def execution_compliance_problems(pre: Preregistration, arm: str, trial_id: str, body: Mapping[str, Any]) -> list[str]:
     """CP17-03 item 4/5, POST-execution compliance (distinct from the pre-execution eligibility `authorize_qualified_trial`
     establishes): what one trial's signed execution record says it actually ran on, reconciled with the arm
@@ -746,16 +767,17 @@ def execution_compliance_problems(pre: Preregistration, arm: str, trial_id: str,
     if body["config_digest"] != conf["config_digest"]:
         problems.append(f"trial {t}: ran configuration {body['config_digest']}, preregistered "
                         f"{conf['config_digest']}")
-    if body["isolation"] != conf["isolation"] or body["isolation"] != REQUIRED_ISOLATION:
+    if conf["isolation"] != REQUIRED_ISOLATION or not _isolation_holds(body):
         problems.append(f"trial {t}: isolation {body['isolation']}, arm {e_arm} requires {REQUIRED_ISOLATION} "
                         f"(M01, N04, E11)")
-    if body["model"] != conf["model"] or body["model"] != REQUIRED_MODEL:
+    no_run = NO_AGENT_RUN in _never_ran(body)             # then no model answered and no control was there to be observed, which the record says
+    if conf["model"] != REQUIRED_MODEL or body["model"] != (NO_AGENT_RUN if no_run else REQUIRED_MODEL):
         problems.append(f"trial {t}: model provenance {body['model']}, arm {e_arm} requires {REQUIRED_MODEL} "
                         f"(M01, N04, C6)")
-    if body.get("model_id") != conf["model_id"]:
+    if body.get("model_id") != (NO_AGENT_RUN if no_run else conf["model_id"]):
         problems.append(f"trial {t}: model id {body.get('model_id')}, the batch's model is {conf['model_id']} "
                         f"(M01, governance.same_model)")
-    missing = sorted((set(conf["controls"]) | set(MANDATORY_CONTROLS)) - set(body["controls"]))
+    missing = [] if no_run else sorted((set(conf["controls"]) | set(MANDATORY_CONTROLS)) - set(body["controls"]))
     if missing:
         problems.append(f"trial {t}: mandatory controls {missing} not in force (M01, N04)")
     if thaw(body.get("harness_candidate")) != thaw(pre.harness_candidate):
@@ -827,12 +849,13 @@ def _cross_check(trial_id: str, body: Mapping[str, Any], registration: str, plan
         out.append(f"trial {trial_id}: outcome {body['outcome']} but the committed completion facts say "
                    f"{'DONE' if done else sorted(failed) or 'incomplete'}")
     runs, ids = st.get("model_provenance") or {}, st.get("model_ids") or {}
-    if not runs or any(v != body["model"] for v in runs.values()):
+    no_run = NO_AGENT_RUN in _never_ran(body) and not st.get("candidate")
+    if (not runs and not no_run) or any(v != body["model"] for v in runs.values()):
         out.append(f"trial {trial_id}: recorded model provenance of its runs {dict(runs)} is not {body['model']}")
     if set(ids) != set(runs) or any(v != body.get("model_id") for v in ids.values()):
         out.append(f"trial {trial_id}: recorded model ids of its runs {dict(ids)} are not {body.get('model_id')}")
     iso = set(st.get("isolation") or ())
-    if iso != {body["isolation"]}:
+    if iso != {body["isolation"]} and (st.get("candidate") or not _isolation_holds(body, iso)):
         bad = {k: v for k, v in (st.get("isolation_detail") or {}).items() if v != body["isolation"]}
         out.append(f"trial {trial_id}: execution isolation {sorted(iso)} is not {body['isolation']} for every agent "
                    f"run and verification job (CP15-01){': ' + str(dict(list(bad.items())[:3])) if bad else ''}")
@@ -908,6 +931,10 @@ def _sandbox_isolation_problems(d: Mapping[str, Any]) -> list[str]:
     MICROVM, pinned firecracker and kernel, identity digest recomputes, no network device)."""
     from asmh.security.api import isolation_problems
     return list(isolation_problems(d))
+
+
+NO_AGENT_RUN, NO_VERIFICATION_JOB = "NO_AGENT_RUN", "NO_VERIFICATION_JOB"        # no execution of that kind took place
+NOT_RUN = frozenset({NO_AGENT_RUN, NO_VERIFICATION_JOB})
 
 
 def _records_by(u: Any, project_id: str, record_type: str, writer: Mapping[str, str]) -> dict[str, dict]:
@@ -1211,22 +1238,24 @@ def trial_state(cp: Any, project_id: str, *, authorization: Mapping[str, Any] | 
     record:verified_baseline of the highest sequence) and the project's model spend in the budget ledger, split into
     provider-settled spend and the conservative estimates booked by restart recovery (settle_orphans)."""
     from asmh.adapters.api import MODEL_RECORD, model_provenance_of
-    from asmh.context.api import context_scan_problems
+    from asmh.context.api import context_scan_problems, started_runs
     from asmh.evals.conductor import LIMITS_RECORD, completion_facts, event_of
     with cp.store.read() as u:
         view = ReadView(u)
         p = u.projections.get("project", project_id)
         if p is None:
             return {}
-        runs = [r.entity_id for r in u.projections.list("execution_run") if r.data.get("project_id") == project_id]
         # section 7 sweep (classes 1 and 3): a run's model provenance counts only as the runtime adapter's one
         # record of it; a second version or another writer makes it UNAUTHENTICATED
         model_recs = _records_by(u, project_id, MODEL_RECORD, RUNTIME_ADAPTER)
+        run_iso = _run_isolation_records(u, project_id)
+        # FR-09-1: a run that never began is no execution (one that left any trace of a sandbox or a model is)
+        began = started_runs(u, project_id) | set(model_recs) | set(run_iso)
+        runs = [r.entity_id for r in u.projections.list("execution_run") if r.data.get("project_id") == project_id and r.entity_id in began]
         provs = {r: (thaw(model_provenance_of(view, r)) if model_recs.get(r, {}).get("by_writer")
                      and model_recs[r]["versions"] == 1 else
                      ({"model_source": "UNAUTHENTICATED"} if r in model_recs else {"model_source": "UNRECORDED"}))
                  for r in sorted(runs)}
-        run_iso = _run_isolation_records(u, project_id)
         acc = budget_account(view, "project", project_id) or {}
         evaluation = thaw(evaluation_of(p.data)) or {}
         recovered = sum(float(((r.data.get("actual") or {}).get("cost_usd")) or 0.0)
@@ -1254,8 +1283,8 @@ def trial_state(cp: Any, project_id: str, *, authorization: Mapping[str, Any] | 
     store = cp.evidence_store_of(project_id) if getattr(cp, "evidence_store_of", None) else None
     history = verification_history(cp, project_id, store)
     detail.update(history["detail"])
-    iso = sorted(set(detail.values()) | ({"NO_AGENT_RUN"} if not runs else set())
-                 | ({"NO_VERIFICATION_JOB"} if not history["jobs"] or not history["executed"] else set()))
+    iso = sorted(set(detail.values()) | ({NO_AGENT_RUN} if not runs else set())
+                 | ({NO_VERIFICATION_JOB} if not history["jobs"] or not history["executed"] else set()))
     spent = float((acc.get("spent") or {}).get("cost_usd", 0.0))
     base = max(bases, key=lambda b: b.get("sequence", -1), default=None)
     exposure = {r: _run_exposure(run_iso[r]["data"]) for r in sorted(runs) if r in run_iso and run_iso[r]["by_manager"]}

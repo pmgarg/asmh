@@ -217,16 +217,16 @@ def _escalations(p):
 def test_the_composed_dispatcher_completes_a_tree_less_tag_without_parking_or_holding(p):
     """Pre-fix: the row was retried to PARKED and B7 held the project with an owner ESCALATION (cp20 drill, real runs
     41-43)."""
-    research = p.task_of("RESEARCH")
-    run = research.data["current_run_id"]
+    read_only = p.task_of("DISCOVERY")                # an expert wrote the research here (phase 2), so that task had no run
+    run = read_only.data["current_run_id"]
     _force(p, "execution_run", run, "COMPLETED")
-    _force(p, "task", research.entity_id, "SUCCEEDED", obligation_set=_settled(run))
-    _tag_row(p, research.entity_id)
+    _force(p, "task", read_only.entity_id, "SUCCEEDED", obligation_set=_settled(run))
+    _tag_row(p, read_only.entity_id)
     _drain(p)
     row = _row(p)
     assert row.state == "DONE" and row.attempts == 0, (row.state, row.attempts, row.last_error)
     assert not _escalations(p) and not p.proj("project", p.prj).data.get("on_hold")
-    assert p.cp.checkpoints.last_good(research.entity_id)["outcome"] == "NO_WORK_TREE"
+    assert p.cp.checkpoints.last_good(read_only.entity_id)["outcome"] == "NO_WORK_TREE"
 
 
 def test_a_genuine_tagging_failure_still_parks_and_escalates(p):

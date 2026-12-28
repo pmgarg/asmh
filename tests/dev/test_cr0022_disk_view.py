@@ -213,7 +213,8 @@ def test_no_new_files_passes_only_when_nothing_changed():
 def test_required_changes_and_allow_other():
     want = dict(NONE_NEW, created=["data/*.json"])
     start = lst({})
-    assert J(want, start, lst({"data": ("dir", None), "data/a.json": ("file", "x")}))[0] == "FAIL"
+    assert J(want, start, lst({"data": ("dir", None), "data/a.json": ("file", "x")}))[0] == "PASS"      # FR-05-2: the file needs its folder
+    assert J(want, start, lst({"data": ("dir", None), "data/a.json": ("file", "x"), "log": ("dir", None)}))[0] == "FAIL"
     want = dict(want, created=["data", "data/*.json"])
     assert J(want, start, lst({"data": ("dir", None), "data/a.json": ("file", "x")}))[0] == "PASS"
     v, why, _ = J(want, start, lst({}))

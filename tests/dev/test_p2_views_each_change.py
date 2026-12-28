@@ -71,13 +71,15 @@ def product(ops, page_only=False, unique=False, once=False, allowed=None, values
     return act
 
 
-def judged(sq, monkeypatch, ops, says, *, page_views=True, journeys=(), **kw):  # noqa: F811
+def judged(sq, monkeypatch, ops, says, *, page_views=True, journeys=(), checks=(), **kw):  # noqa: F811
     """(session, the exploration's findings). ``says``: operation -> takes_out_of, or the members it has; ``journeys``: more of them."""
     spec, m, seen, judge = copy.deepcopy(TPV.RPV.SAMPLE_PRODUCT), copy.deepcopy(TPV.SIM_MANIFEST), [], J.derive_product_verdict
     for x in (spec, m):
         x["interfaces"]["api"] += [{"name": n, "kind": "update", "entity": "expense", "required": ["id", *fields],
                                     **(says[n] if isinstance(says[n], dict) else {"takes_out_of": says[n]})} for n, (fields, _e) in ops.items()]
     m["journeys"] += [{"criteria": m["journeys"][0]["criteria"], **j} for j in journeys]
+    m["checks"] = [*(m.get("checks") or []), *({"criteria": m["journeys"][0]["criteria"], **c} for c in checks)]
+    m["profile"]["oracles"] = sorted({*m["profile"]["oracles"], *(c["oracle"]["type"] for c in checks)})
     if page_views:
         m["interfaces"]["page_views"] = {"expenses": "expense"}
     assert declaration_problems(m["interfaces"]) == []
@@ -116,6 +118,27 @@ def test_a_correct_product_passes_and_stops_for_nobody(sq, monkeypatch, ops, say
 def test_a_change_that_loses_a_record_is_found_beside_a_declared_one(sq, monkeypatch, ops, says, kw, where):  # noqa: F811
     s, found = judged(sq, monkeypatch, ops, says, **kw)
     assert s.verdict == "FAIL" and where in {f["where"] for f in found if f["mandatory"]}, (s.verdict, s.record["reasons"])
+
+
+@pytest.mark.parametrize("rid", ["expense-1", "expense-2"], ids=["a journey's record", "its own"])
+@pytest.mark.parametrize("effect, verdict", [("out", "PASS"), ("lost", "FAIL")])
+def test_a_check_may_use_a_change_that_takes_its_record_out_of_a_view(sq, monkeypatch, effect, verdict, rid):  # noqa: F811
+    """V-F1-5 in phase 2: what QA's checks write belongs to the expected state, and so does what the interface declares of the views afterwards."""
+    acts = [{"op": "api", "name": "create_expense", "body": {"amount": 5, "payer": "bo"}}, {"op": "api", "name": "close_expense", "body": {"id": rid}}]
+    s, found = judged(sq, monkeypatch, {"close_expense": ([], effect)}, {"close_expense": BOTH},
+                      checks=[{"id": "C-close", "channel": "API", "actions": acts, "oracle": {"type": "EXPECTED_OUTPUT", "field": "code", "expected": 200}}])
+    assert s.verdict == verdict and not any("C-close" in r for r in s.record["reasons"]), (s.record["reasons"], found)
+
+
+@pytest.mark.parametrize("effect, verdict", [("out", "PASS"), ("lost", "FAIL")])
+@pytest.mark.parametrize("made", [True, False], ids=["its own", "an older one"])
+def test_a_journey_may_use_a_change_that_takes_its_record_out_of_a_view(sq, monkeypatch, effect, verdict, made):  # noqa: F811
+    """A right product failed when a journey closed a record and no list had been read since the record was made."""
+    steps = [{"do": "api", "op": "create_expense", "body": {"amount": 5, "payer": "bo"}}] * made + [
+        {"do": "api", "op": "close_expense", "body": {"id": "expense-2" if made else "expense-1"}}, {"do": "expect_listed", "op": "list_expenses"},
+        {"do": "restart"}, {"do": "expect_listed", "op": "list_expenses"}]
+    s, found = judged(sq, monkeypatch, {"close_expense": ([], effect)}, {"close_expense": BOTH}, journeys=[{"id": "J-CLOSE", "mandatory": True, "steps": steps}])
+    assert s.verdict == verdict and not any("J-CLOSE" in r for r in s.record["reasons"]), (s.record["reasons"], found)
 
 
 def test_a_lost_record_is_not_explained_with_what_is_declared_already(sq, monkeypatch):  # noqa: F811
@@ -177,3 +200,27 @@ def test_an_id_is_the_same_as_a_number_and_as_text():
             {"code": 200, "record": answer} if a.get("name") == "get_e" else {"status": "PASS", "rows": ["1"]}
     assert model.diff(do({"id": 1, "amount": 5}), "e") == [] == model.diff(do({"id": "1", "amount": 5}), "e")
     assert [d[0] for d in model.diff(do({"id": 2, "amount": 5}), "e")] == ["get_e"]
+
+
+def test_a_record_that_a_check_made_and_deleted_by_an_unknown_address_is_not_expected():
+    """V-RE-02: the delete is no operation that the interface names, so only the store can say that the record is gone on purpose."""
+    ops = [{"name": "add_note", "kind": "create", "entity": "note"}, {"name": "list_notes", "kind": "list", "entity": "note"}]
+    rows: dict = {}
+
+    def act(a):
+        if a.get("name") == "add_note":
+            rows[f"n{len(rows) + 1}"] = {"text": a["body"]["text"]}
+            return {"code": 200, "id": f"n{len(rows)}"}
+        if a.get("method") == "DELETE":
+            rows.pop("n1")
+            return {"code": 204}
+        return {"code": 200, "records": copy.deepcopy(rows), "rows": list(rows), "items": list(rows)}
+    m = {"interfaces": {"api": ops}, "checks": [{"id": "C", "actions": []}]}
+    model, sent = J.ShadowModel(ops), []
+    f = J.watched(act, m, model, sent)
+    for a in ({"op": "api", "name": "add_note", "body": {"text": "a"}}, {"op": "api", "name": "add_note", "body": {"text": "b"}},
+              {"op": "api", "method": "DELETE", "path": "/n/1"}):
+        f(a)
+    model.adopt({"note": {}}, model.snapshot(act), {"create", None})
+    model.hear(m, sent, act)
+    assert model.state["note"] == {"n2": {"text": "b"}}

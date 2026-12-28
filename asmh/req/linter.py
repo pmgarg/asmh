@@ -76,22 +76,29 @@ def _blank(text: str) -> str:
     return _QUOTED.sub(lambda m: " " * len(m.group(0)), text)
 
 
+BEFORE = 300                    # how far back a word's place in its sentence is read: a few words (FR-13-7: not the whole text for each word)
+
+
+def _before(text: str, m: re.Match) -> str:
+    return text[max(0, m.start() - BEFORE):m.start()]
+
+
 def vague_words(text: str, context: str = "") -> list[str]:
     """The vague quantifiers a text uses as such: not in quoted text or code, not as the name of a value (a word quoted in
     `context`, the whole criterion; a capitalised name; the word after "size", "plan", "named" ...)."""
     t = text
     for m in reversed(list(_QUOTED.finditer(text))):         # a quoted judgement ("loads \"fast\"") is still one
         word = next(g for g in m.groups() if g is not None)
-        if word.lower() in VAGUE and not _HOLDS.search(text[:m.start()]) and text[m.start()] != "`" \
+        if word.lower() in VAGUE and not _HOLDS.search(_before(text, m)) and text[m.start()] != "`" \
                 and not _WHICH.match(" x" + text[m.end():]):
             t = t[:m.start()] + f" {word} " + t[m.end():]
         else:
             t = t[:m.start()] + " " * len(m.group(0)) + t[m.end():]
     values = {" ".join(next(g for g in m.groups() if g is not None).lower().split()) for source in (text, context)
-              for m in _QUOTED.finditer(source) if _HOLDS.search(source[:m.start()]) or source[m.start()] == "`" or _WHICH.match(" x" + source[m.end():])}
+              for m in _QUOTED.finditer(source) if _HOLDS.search(_before(source, m)) or source[m.start()] == "`" or _WHICH.match(" x" + source[m.end():])}
 
     def names_a_value(w: str, m: re.Match) -> bool:
-        before, word, after = t[:m.start()], m.group(0), t[m.end():]
+        before, word, after = _before(t, m), m.group(0), t[m.end():]
         if w in ("many", "few", "several"):
             return w == "many" and bool(_COUNTED.search(before) or _TOLD.search(before))
         named = bool(_NAMED.search(before)) and not re.match(r"\s+to\s+\w", after) or bool(_NAMED_CHANGE.search(before))

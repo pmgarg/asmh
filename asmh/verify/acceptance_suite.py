@@ -147,11 +147,22 @@ def without_answers(got: tuple, full: Mapping, hidden: set[str]) -> tuple:
         for r in said:
             reason = reason.replace(r, shown(r))
         return reason
-    checks = [{**c, "reason": shown(c["reason"]) if c.get("reason") else c.get("reason"), "trace": []} if str(c.get("id")) in hidden else c
+
+    def silent(v: Any) -> Any:
+        """``v`` without the ends of the product's log: it names each request the product got, with the answer's code (FR-04-5)."""
+        if isinstance(v, Mapping):
+            return {k: shown(x) if k == "tail" and x else silent(x) for k, x in v.items()}
+        return [silent(x) for x in v] if isinstance(v, (list, tuple)) else v
+    checks = [{**c, "reason": shown(c["reason"]) if c.get("reason") else c.get("reason"), "trace": []} if str(c.get("id")) in hidden else silent(c)
               for c in obs.get("checks") or []]
-    kept = [{"action": {"op": e["action"].get("op")}, "withheld": record_digest(json.dumps(e, sort_keys=True, default=str))}
-            if {k: v for k, v in e["action"].items() if k != "timed"} in asked else e for e in log]
-    return ({**obs, "checks": checks, "logs": [shown(obs["logs"])] if obs.get("logs") else obs.get("logs", [])},
+    kept, begun = [], False
+    for e in log:
+        secret = {k: v for k, v in e["action"].items() if k != "timed"} in asked
+        begun = begun or secret                                      # before the first hidden request the log holds none
+        kept.append({"action": {"op": e["action"].get("op")}, "withheld": record_digest(json.dumps(e, sort_keys=True, default=str))}
+                    if secret or begun and e["action"].get("op") == "logs" else silent(e) if begun else e)
+    more = {"exploration": silent(obs["exploration"])} if obs.get("exploration") else {}
+    return ({**obs, **more, "checks": checks, "logs": [shown(obs["logs"])] if obs.get("logs") else obs.get("logs", [])},
             {**verdict, "reasons": [plain(r) for r in verdict.get("reasons") or []]}, separation, artifact, kept)
 
 

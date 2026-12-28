@@ -6,6 +6,8 @@ import time
 import pytest
 
 import tests.dev.test_product_validation as PVT
+from asmh.core.api import new_id
+from asmh.evals.source_review import product_questions
 from asmh.verify import journeys as J
 from asmh.verify import oracles as OR
 from asmh.verify.product_runtime import PHASES, _HtmlPage, runtime_verdict
@@ -62,6 +64,42 @@ def test_an_oracle_or_an_observation_that_cannot_be_read_stays_undecided(oracle,
     assert ran(oracle, answer, action=action)[0] == "UNVERIFIABLE"
 
 
+PAGE_ACT, CLICK = {"op": "page", "page": "p"}, {"op": "click", "control": "c"}
+
+
+@pytest.mark.parametrize("action, answer, field", [
+    (GET, {"code": 500, "body": {"error": "x"}}, "text"), (GET, {"code": 404, "body": {"error": "x"}}, "text"), (GET, {"code": None, "status": "DOWN"}, "text"),
+    (PAGE_ACT, {"status": "FAIL", "code": 500, "error": "page answered 500"}, "controls.0.id"), (PAGE_ACT, {"status": "FAIL", "code": 500, "error": "x"}, "rows.0"),
+    (CLICK, {"status": "PASS", "network": []}, "response.code"), (CLICK, {"status": "PASS", "network": [], "error": "no such control"}, "response.id")])
+def test_v_f1_1_a_refusal_in_another_form_and_a_dead_control_are_answers(action, answer, field):
+    assert ran({"type": "EXPECTED_OUTPUT", "field": field, "expected": "1"}, answer, action=action)[0] == "FAIL"
+    assert ran({"type": "VISUAL", "field": field, "expected_elements": ["Total"]}, answer, action=action)[0] == "FAIL"
+    assert ran({"type": "VISUAL", "field": field}, answer, action=action)[0] == "UNVERIFIABLE"                            # the oracle names nothing
+
+
+@pytest.mark.parametrize("order", ["non_decreasing", "strictly_increasing"])
+def test_v_f1_1_a_value_without_an_order_is_a_wrong_answer(order):
+    def said(*values, **more):
+        return ran({"type": "PROPERTY", "property": order, "field": "body.n", "observations": list(range(len(values))), **more},
+                   *({"code": 200, "body": {"n": x}} for x in values))[0]
+    assert [said(1, x) for x in (None, "4", True, float("inf"))] == ["FAIL"] * 4 and said(None, 1) == "FAIL"
+    assert said(1, 2, 3) == "PASS" and said(2, 1) == "FAIL"
+    assert said(1, None, observations=[0, 7]) == said(1, None, field="code.n") == "UNVERIFIABLE"                          # the oracle is wrong
+
+
+def test_v_f1_4_the_verifiers_own_look_into_the_store_is_no_answer_of_the_product():
+    db = {"op": "db", "entity": "e"}
+    for answer in ({"status": "PASS", "rows": ["1"], "records": {"1": {"payer": "bo"}}}, {"status": "FAIL", "error": OR.NO_DATABASE}):
+        for oracle in ({"type": "EXPECTED_OUTPUT", "field": "records.1.paier", "expected": "bo"},
+                       {"type": "PROPERTY", "property": "equal", "field": "records.9.payer", "observations": [0, 0]}):
+            assert ran(oracle, answer, action=db)[0] == "UNVERIFIABLE"
+    assert ran({"type": "EXPECTED_OUTPUT", "field": "records.1.payer", "expected": "al"}, {"status": "PASS", "records": {"1": {"payer": "bo"}}}, action=db)[0] == "FAIL"
+    check = {"id": "C", "channel": "API", "actions": [GET], "oracle": STATE, "corroborate": [db],
+             "corroboration_oracle": {"type": "EXPECTED_OUTPUT", "field": "records.4711.payer", "expected": "bo"}}
+    said = {"api": {"code": 200, "body": {"state": "PAID"}}, "db": {"status": "PASS", "rows": ["1"], "records": {"1": {"payer": "bo"}}}}
+    assert OR.run_checks(lambda a: said[a["op"]], {"checks": [check]})[0]["verdict"] == "PASS"
+
+
 def test_right_answers_still_pass():
     assert ran(STATE, {"code": 200, "body": {"state": "PAID"}}) == ("PASS", "")
     assert ran({**STATE, "field": "body.error", "expected": "x"}, {"code": 500, "body": {"error": "x"}}) == ("PASS", "")
@@ -80,6 +118,13 @@ def test_a_failure_is_definite_whatever_its_text_says(verdict, derive, cid, why)
     assert derive({**obs, "phases": {**obs["phases"], "HEALTH": "UNKNOWN"}, "checks": [{"id": cid, "verdict": "PASS"}]}, m)["verdict"] == "UNVERIFIABLE"
 
 
+@pytest.mark.parametrize("derive", [J.derive_product_verdict, runtime_verdict])
+def test_a_failed_phase_is_definite_and_one_that_did_not_run_is_not(derive):
+    def verdict(state):
+        return derive({"phases": {**dict.fromkeys(PHASES, "PASS"), PHASES[-1]: state}, "exploration": {"completed": True}}, {})["verdict"]
+    assert [verdict(x) for x in ("FAIL", "NOT_RUN", "UNKNOWN", "PASS")] == ["FAIL", "UNVERIFIABLE", "UNVERIFIABLE", "PASS"]
+
+
 def test_a_failed_journey_or_finding_named_missing_is_definite():
     m = {"checks": [], "journeys": [{"id": "J-MISSING"}]}
     obs = {"phases": dict.fromkeys(PHASES, "PASS"), "journeys": [{"id": "J-MISSING", "verdict": "FAIL"}], "exploration": {"completed": True, "findings": []}}
@@ -89,35 +134,59 @@ def test_a_failed_journey_or_finding_named_missing_is_definite():
 
 
 # ------------------------------------------------------------------ FR-06-3
-def twice(html):
+def shown(html):
     p = _HtmlPage()
     p.feed(html)
     p.close()
-    return p.twice
+    return p
+
+
+def twice(html):
+    return shown(html).twice
+
+
+def asked(html):
+    """What the page's answer asks a person about: shown more than once and not certainly wrong."""
+    p = shown(html)
+    return {r: n for r, n in p.shown().items() if n > 1 and r not in p.twice}
+
+
+ROW, LINE = '<tr data-record-id="1"><td>a</td></tr>', '<li data-record-id="1">a</li>'
 
 
 @pytest.mark.parametrize("html", [
-    '<table><tr data-record-id="1"><td>a</td></tr><tr data-record-id="1"><td>a</td></tr></table>',
-    '<table><tr data-record-id=1><td>a<tr data-record-id=2><td>b<tr data-record-id=1><td>a</table>',
-    '<ul><li data-record-id="1">a<br>b<li data-record-id="1">a<br>b</ul>',
-    '<div><div class="card" data-record-id="1"><p>a</p></div>\n<div data-record-id="1" class="card"><p>a </p></div></div>'])
-def test_the_same_row_again_is_seen(html):
-    assert twice(html) == {"1"}
+    f"<table>{ROW}{ROW}</table>", f"<table><tbody>\n{ROW}\n<!-- x -->{ROW}</tbody></table>", '<table><tr data-record-id=1><td>a<tr data-record-id=1><td>a</table>',
+    '<ul><li data-record-id="1">a<br>b<li data-record-id="1">a<br>b</ul>', f"<ol>{LINE}{LINE}{LINE}</ol>",
+    '<table>' + '<tr data-record-id="1"><td><input value="5"></td></tr>' * 2 + '</table>'])
+def test_the_same_row_right_behind_the_first_is_certain(html):
+    assert twice(html) == {"1"} and asked(html) == {}
+
+
+@pytest.mark.parametrize("html, times", [
+    (f"<table><tr><th>Largest</th></tr>{ROW}<tr><th>All</th></tr>{ROW}</table>", 2), (f"<ul><li>Fiction</li>{LINE}<li>Travel</li>{LINE}</ul>", 2),
+    (f"<div><h2>Largest</h2>{LINE}<h2>All</h2>{LINE}</div>", 2), (f"<ul>{LINE}Travel{LINE}</ul>", 2), (f"<table>{ROW}</table><table>{ROW}</table>", 2),
+    (f'<table>{ROW}<tr data-record-id="2"><td>b</td></tr>{ROW}</table>', 2), (f"<table><tbody>{ROW}</tbody><tbody>{ROW}</tbody></table>", 2),
+    ('<table><tr class="odd" data-record-id="1"><td>a</td></tr><tr class="even" data-record-id="1"><td>a</td></tr></table>', 2),
+    ('<table><tr data-record-id="1"><td><input value="5"></td></tr><tr data-record-id="1"><td><input value="6"></td></tr></table>', 2),
+    ('<div><div class="col"><div data-record-id="1">a</div></div><div class="col"><div data-record-id="1">a</div></div></div>', 2),
+    ('<div data-record-id="1">0</div>' * 3, 3), ('<ul>' + '<li><a data-record-id="1">a</a></li>' * 2 + '</ul>', 2), ('<p data-record-id="1">a</p>' * 2, 2),
+    ('<div>' + '<img data-record-id="1" src="a">' * 2 + '</div>', 2)])
+def test_any_other_record_that_is_shown_again_is_a_question_and_no_verdict(html, times):
+    assert twice(html) == set() and asked(html) == {"1": times}
 
 
 @pytest.mark.parametrize("html", [
     '<table><tr data-record-id="1"><td data-record-id="1">5</td><td data-record-id="1">5</td><td><button data-record-id="1">x</button><button data-record-id="1">x</button></td></tr></table>',
-    '<table><tr data-record-id="1"><td>a</td></tr><tr class="detail" data-record-id="1"><td>a</td></tr></table>',            # a row and its details
-    '<table><tr data-record-id="1"><td>a</td></tr></table><table><tr data-record-id="1"><td>a</td></tr></table>',            # two views of one record
-    '<ul><li data-record-id="1">a<ul><li data-record-id="1">a</ul></ul>', '<div data-record-id="1"></div><div data-record-id="1"></div>',
-    '<table><tr data-record-id="1"><td>a</td></tr><tr data-record-id="2"><td>a</td></tr></table>', '</div></p><li data-record-id="1">a', "<<x>"])
+    '<div><a data-record-id="1">open</a> <button data-record-id="1">delete</button></div>', '<table><tr><td data-record-id="1">a</td><td data-record-id="1">5</td></tr></table>',
+    '<ul><li data-record-id="1">a<ul><li data-record-id="1">a</ul></ul>', '<table><tr data-record-id="1"><td>a</td></tr><tr data-record-id="2"><td>a</td></tr></table>',
+    '</div></p><li data-record-id="1">a', "<<x>"])
 def test_an_id_on_a_row_and_its_parts_is_no_second_row(html):
-    assert twice(html) == set()
+    assert twice(html) == set() and asked(html) == {}
 
 
 def test_a_page_nested_without_end_costs_no_more_than_its_length():
     n, start = 40_000, time.monotonic()
-    assert twice('<li data-record-id="1">a</li><li data-record-id="1">a</li>' + '<div data-record-id="2">x' * n + "</i>x" * n) == {"1"}
+    assert twice('<ul><li data-record-id="1">a</li><li data-record-id="1">a</li></ul>' + '<div data-record-id="2">x' * n + "</i>x" * n) == {"1"}
     assert time.monotonic() - start < 10
 
 
@@ -161,3 +230,105 @@ def test_a_real_product_that_leaves_the_asked_field_out_goes_back_to_the_builder
     assert r["verdict"] == "FAIL" and [s.tickets[t].record["class"] for t in r["defect_tickets"]] == ["CHECK_FAILED"], r["reasons"]
     ok, why, _ = s.merge_check(PVT.REQV, PVT.ENV)("t1", r["binding"]["artifact"])
     assert not ok and why.code == "PV_SESSION_FAILED"
+
+
+@needs_grader
+def test_a_page_that_shows_the_whole_list_twice_is_a_question_for_the_person(tmp_path, monkeypatch):
+    s, r = session(tmp_path, monkeypatch, (*PAGE[:2], "logic.home_page(STORE.list() + [{'id': 0, 'payer': 'All', 'amount': ''}] + STORE.list())"))
+    asked = [s.tickets[t].record for t in r["defect_tickets"]]
+    named = [t for t in asked if t["where"].startswith("records shown more than once on ")]
+    assert named and not named[0]["mandatory"] and "shown 2 times on" in named[0]["reproduction"][0]["question"], r["reasons"]
+    held = [{"status": "OPEN", "record": t} for t in asked]
+    assert product_questions(held, [r["binding"]["artifact"]]) and product_questions(held, ["another tree"]) == []
+
+
+@needs_grader
+def test_a_wrong_store_path_in_the_manifest_is_named_and_blames_no_lost_data(tmp_path, monkeypatch):
+    m = PVT.real_manifest()
+    m["environment"]["store"]["path"] = "/tmp/data/no-such.db"
+    monkeypatch.setattr(PVT, "real_manifest", lambda: m)
+    s = PVT.real_service()
+    r = s.validate(PVT.real_sample(tmp_path), "INCREMENT", PVT.REQV, environment=PVT.ENV).record
+    found = [s.tickets[t].record for t in r["defect_tickets"]]
+    assert r["verdict"] == "FAIL" and {t["class"] for t in found} <= {"JOURNEY_FAILED", "OBSERVATION_FAILED"}, found
+    assert any("no-such.db" in x and "no database" in x for x in r["reasons"]), r["reasons"]
+
+
+# ------------------------------------------------------------------ FR-06-4: the store path; V-F1-5: what QA's checks write
+def model():
+    return J.ShadowModel([{"name": "list", "kind": "list", "entity": "e"}, {"name": "make", "kind": "create", "entity": "e", "required": ["a"]}])
+
+
+def test_no_database_is_no_fault_before_the_first_write_and_the_named_cause_after_it():
+    def do(a):
+        return {"status": "FAIL", "error": OR.NO_DATABASE, "path": "/x.db"} if a["op"] == "db" else {"code": 200, "items": sorted(m.state.get("e", {}))}
+    m = model()
+    m.baseline(do)
+    assert m.diff(do, "e", durable=True) == []
+    m.state["e"] = {"1": {}, "2": {}}
+    assert m.diff(do, "e", durable=True) == [("db", "/x.db", J.NO_STORE)]
+    ex = J.Explorer(do, {})
+    ex.M = m
+    assert not ex._check("e", "restart", "STATE_LOST_ON_RESTART", durable=True)
+    assert [(f["class"], f["where"]) for f in ex.findings] == [("OBSERVATION_FAILED", "restart")] and sorted(m.state["e"]) == ["1", "2"]
+
+
+BODY = {"amount": 5, "payer": "bo"}
+
+
+@pytest.mark.parametrize("actions, expected", [
+    ([{"op": "api", "name": "create_expense", "body": BODY}], 201), ([{"op": "api", "name": "create_expense", "body": BODY}] * 3, 201),
+    ([{"op": "api", "name": "create_expense", "body": {"amount": 5}}], 422), ([{"op": "api", "name": "list_expenses"}], 200)])
+@pytest.mark.parametrize("faults, verdict", [((), "PASS"), (("LOST_ON_RESTART",), "FAIL"), (("NO_PERSIST",), "FAIL")])
+def test_v_f1_5_a_check_that_creates_a_record_fails_no_right_product_and_hides_no_wrong_one(actions, expected, faults, verdict):
+    m = json.loads(json.dumps(PVT.SIM_MANIFEST))
+    m["profile"]["oracles"].append("EXPECTED_OUTPUT")
+    m["checks"] = [{"id": "C-w", "criteria": [PVT.C1], "channel": "API", "actions": actions,
+                    "oracle": {"type": "EXPECTED_OUTPUT", "field": "code", "expected": expected}}]
+    r = PVT.service({"x": faults}, manifest=m).validate(PVT.Snap("x"), "INCREMENT", PVT.REQV, environment=PVT.ENV).record
+    assert r["verdict"] == verdict, r["reasons"]
+
+
+def test_v_f1_5_only_what_the_checks_changed_is_taken_over():
+    m = model()
+    m.state["e"] = {"1": {"a": 1}, "2": {"a": 2}, "3": {"a": 3}}                             # 3 was lost, and 2 stored wrong, before the checks
+    before = {"e": {"1": {"a": 1}, "2": {"a": 9}}}
+    for writes, after, want in (({"create"}, {"1": {"a": 1}, "2": {"a": 9}, "4": {"a": 4}}, {"1": {"a": 1}, "2": {"a": 2}, "3": {"a": 3}, "4": {"a": 4}}),
+                                ({"create"}, {"1": {"a": 7}}, {"1": {"a": 1}, "2": {"a": 2}, "3": {"a": 3}}),
+                                ({"merge"}, {"1": {"a": 7}}, {"1": {"a": 7}, "2": {"a": 2}, "3": {"a": 3}}),
+                                ({"delete"}, {"2": {"a": 9}}, {"2": {"a": 2}, "3": {"a": 3}}), ({None}, {"2": {"a": 8}}, {"2": {"a": 8}, "3": {"a": 3}})):
+        n = model()
+        n.state["e"] = json.loads(json.dumps(m.state["e"]))
+        n.adopt(before, {"e": after}, writes)
+        assert n.state["e"] == want, writes
+
+
+def test_v_f1_5_which_actions_of_a_check_may_write():
+    ops = {o["name"]: o for o in [{"name": "make", "kind": "create", "entity": "e", "http": {"method": "POST", "path": "/e"}}, {"name": "list", "kind": "list", "entity": "e"}]}
+    def of(*actions):
+        return J.check_writes({"checks": [{"actions": list(actions)}], "interfaces": {"pages": {"p": [{"id": "add", "api": "make"}]}}}, ops)
+    assert of({"op": "page", "page": "p"}, {"op": "api", "path": "/e"}, {"op": "api", "name": "list"}, {"op": "restart"}) == set()
+    assert of({"op": "click", "control": "add"}) == of({"op": "api", "name": "make"}) == of({"op": "api", "method": "POST", "path": "/e"}) == {"create"}
+    for unknown in ({"op": "api", "method": "DELETE", "path": "/e/1"}, {"op": "cli", "args": []}, {"op": "click", "control": "x"}):
+        assert of(unknown) == {None}
+
+
+# ------------------------------------------------------------------ the question reaches the person who reviews the product
+def test_a_question_of_the_validation_stands_in_the_review_packet(tmp_path, capsys):
+    from tests.dev.test_cp21_source_review_files import World, _items
+    from tools import reviewer_cli
+    w = World(tmp_path)
+    tree = w.record()["tree"]
+    said = [{"record": "7", "times": 2, "question": "7 is shown 2 times on /notes: intended?"}]
+    old = {"status": "OPEN", "ticket_id": "a", "record": {"mandatory": False, "subject": "earlier", "reproduction": [{"question": "old?"}],
+                                                        "occurrences": [{"subject": "earlier"}, {"subject": tree, "reproduction": said}]}}
+    w.p.eng.put_record("defect_ticket", new_id("art"), old, project_id=w.p.prj, actor=dict(PVT.CONTROLLER), idempotency_key="t1", expected_version=0)
+    w.reviewer().decide(w.ask)
+    packet = w.packet()
+    assert packet["questions"] == ["7 is shown 2 times on /notes: intended?"]
+    signed = reviewer_cli.source_review(w.cred, packet, verdicts=[f"{i}=PASS" for i in _items(packet)], notes="",
+                                        confirm=lambda text: text.strip().rpartition("Type exactly: ")[2])
+    assert "7 is shown 2 times on /notes: intended?" in capsys.readouterr().err
+    w.place(signed)
+    w.reviewer().decide(w.ask)
+    assert w.record()["status"] == "DECIDED"

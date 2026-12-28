@@ -82,10 +82,10 @@ _TOK = re.compile(r"\s*(\(|\)|===|==|!=|<=|>=|~=|<|>|not\s+in\b|in\b|and\b|or\b|
 def _tokens(marker: str) -> list[str]:
     out, pos = [], 0
     while pos < len(marker):
-        if marker[pos:].strip() == "":
-            break
         m = _TOK.match(marker, pos)
         if not m:
+            if marker[pos:].strip() == "":                  # asked once: before each token it took the square of the length (FR-13-7)
+                break
             raise ValidationError(f"marker {marker!r} is not understood (fail closed)")
         out.append(re.sub(r"\s+", " ", m.group(1)))
         pos = m.end()
