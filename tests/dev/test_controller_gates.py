@@ -81,9 +81,9 @@ def gate(zone, tmp_path):  # noqa: F811
         tree = git("merge-tree", "--write-tree", w.target, commit).splitlines()[0]
         return SimpleNamespace(commit=commit, tree=tree, integrated=git("commit-tree", tree, "-p", w.target, "-p", commit, "-m", "merge"))
 
-    def verify(c):
-        run = verifier.verify(repo=repo, commit=c.commit, plan=TVS.plan(project_id=PRJ, criteria=(TVS.C1, TVS.C2, N1)), builder=TVS.BUILDER, candidate_run=RUN,
-                              verifying_run="run_v")
+    def verify(c, whole=False, **kw):
+        run = verifier.verify(repo=repo, commit=c.commit, plan=TVS.plan(project_id=PRJ, criteria=(TVS.C1, TVS.C2, N1), **kw), builder=TVS.BUILDER, candidate_run=RUN,
+                              verifying_run="run_v", release_scope=whole)
         assert run.outcome == "PASS", run.results
         ids = w.publisher.publish(run, requirement_versions={TVS.REQ: 1, SIZE: 1}, attempt_id=new_id("art"),
                                   suite={"suite_id": "asmh-protected", "digest": store.suite_digest()})
@@ -250,7 +250,7 @@ def test_a_builders_statement_counts_only_for_a_symbol_that_is_there(gate):
 
 def test_only_a_gate_of_the_table_is_asked_about(gate):
     c = gate.candidate()
-    assert set(GATES) == {"ARCHITECTURE", "QUALITY", "TRACE"}
+    assert set(GATES) == {"ARCHITECTURE", "QUALITY", "TRACE", "RELEASE_PRODUCT", "RELEASE_SUPPLY", "RELEASE_SECURITY"}
     with pytest.raises(ValidationError, match="evaluates no gate RELEASE"):
         gate.ask("RELEASE", c, {})
     for name in GATES:

@@ -872,7 +872,11 @@ def semantic_check(view: Any, project_id: str, commit: str) -> dict:
     """FUN-2: the same question about a release, for every approved criterion of its product on the integrated commit (a task's review saw only
     that task's candidate)."""
     from asmh.verify.system import in_scope_criteria
-    criteria = in_scope_criteria(view, project_id)[0]
+    return release_check(commit, in_scope_criteria(view, project_id)[0])
+
+
+def release_check(commit: str, criteria: Sequence[str]) -> dict:
+    """The question itself, for the control plane that asks it and the verification controller's service that checks the signed answer to it."""
     return {"id": f"level4:release:{commit}", "criteria": list(criteria),
             "oracle": {"family": LEVEL4_FAMILY, "checklist": [
                 {"item": c, "critical": True, "text": f"the released product, built and run, meets acceptance criterion {c} as the approved "

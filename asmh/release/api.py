@@ -7,12 +7,12 @@ from asmh.release.deploy_verifier import (DATA_CHECKS, LEVEL5_CHECKS, Deployment
                                           signed_checks)
 from asmh.release.drill_copy import DrillCopy
 from asmh.release.facts import ReleaseFacts
-from asmh.release.gate_evidence import ReleaseGateEvidence, ReleaseJudge, gate_suites
+from asmh.release.gate_evidence import ReleaseGateEvidence, ReleaseJudge, ServiceJudge, gate_suites
 from asmh.release.guards import confirmed_intent, deployed_to_staging, release_guards
 from asmh.release.health import HEALTH, HealthReading, HealthRule, HealthWatch
 from asmh.release.licensing import CodeIndex, licence_refusal, notice, obligations, verbatim_refusal
 from asmh.release.merge_licences import merge_licences
-from asmh.release.model import (CONTROLLER, MANIFEST, PRODUCTION, STAGING, Unsigned, BuildResult, BuiltArtifact, Composition, intent_params,
+from asmh.release.model import (CONTROLLER, MANIFEST, PRODUCTION, STAGING, UNSIGNED, Unsigned, BuildResult, BuiltArtifact, Composition, intent_params,
                                 manifest_digest, manifest_of, manifest_record, release_params_digest, signer, tree_digest)
 from asmh.release.pipeline import ReleasePipeline
 from asmh.release.project_end import Credential, ProjectEnd, end_refusal
@@ -22,9 +22,9 @@ from asmh.release.targets import ContainerTarget, DeployFailed, DeployTarget, Re
 from asmh.release.trust import problem as trust_problem
 from asmh.release.trust import project_trust, signed_body, verified_trust
 
-__all__ = ["Unsigned", "signer", "BUILD_IDENTITY", "BuildRecords", "BuildResult", "BuildService", "BuildZone", "BuiltArtifact", "CONTROLLER", "CodeIndex", "Composition", "Credential",
+__all__ = ["UNSIGNED", "Unsigned", "signer", "BUILD_IDENTITY", "BuildRecords", "BuildResult", "BuildService", "BuildZone", "BuiltArtifact", "CONTROLLER", "CodeIndex", "Composition", "Credential",
            "ContainerTarget", "DATA_CHECKS", "DatasetBook", "DeployFailed", "DeployTarget", "DeploymentVerifier", "DrillCopy", "HEALTH", "HealthReading",
-           "HealthRule", "HealthWatch", "LEVEL5_CHECKS", "MANIFEST", "PRODUCTION", "PROVENANCE", "ProjectEnd", "ReleaseFacts", "ReleaseGateEvidence", "ReleaseJudge",
+           "HealthRule", "HealthWatch", "LEVEL5_CHECKS", "MANIFEST", "PRODUCTION", "PROVENANCE", "ProjectEnd", "ReleaseFacts", "ReleaseGateEvidence", "ReleaseJudge", "ServiceJudge",
            "ReleasePipeline", "Revision", "STAGING", "StagingChecks", "StagingController", "VerifyDecision", "confirmed_intent", "dataset_version",
            "datasets", "deciding", "deletion_tested", "deployed_to_staging", "end_refusal", "gate_suites", "intent_params", "level5_records", "level5_suites",
            "licence_refusal", "manifest_digest", "manifest_of", "manifest_record", "manifest_refusal", "merge_licences", "notice", "obligations", "opened",

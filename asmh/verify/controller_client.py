@@ -276,11 +276,13 @@ class RemotePublisher(EvidencePublisher):
         except NotFound as e:                                                # V-P1A-03: as a job that it lost (`job`); the verification is done again
             raise ExecutorUnavailable(f"the verification service lost this run before its evidence was signed: {e.detail}") from None
 
-    def publish_constraints(self, *, repo: Path | str, commit: str, target: str, **asked: Any) -> str:
-        """The evidence of the service's own evaluation of a merge tree's constraints (asmh/verify/controller_constraints.py), stored."""
+    def publish_constraints(self, *, repo: Path | str, commit: str, target: str, shipped: str | None = None, **asked: Any) -> str:
+        """The evidence of the service's own evaluation of a merge tree's constraints (asmh/verify/controller_constraints.py), stored. ``shipped``: of the
+        tree of this later commit instead, which holds that merge."""
         self.service.before("constraint_evidence")
         return self.store.append_evidence(self.service.job("constraint_evidence", {
-            "repository": packed(self.service, repo, commit, target), "commit": commit, "target": target, "phase": self.phase,
+            "repository": packed(self.service, repo, commit, target) if shipped is None else packed(self.service, repo, shipped, commit),
+            **({} if shipped is None else {"shipped": shipped}), "commit": commit, "target": target, "phase": self.phase,
             "tasks": self.tasks_of and self.tasks_of(self.project_id), "policy_bundle": self.bundle_in_force(), "created_at": self.clock(), **asked}))
 
     def publish_gate(self, *, gate: str, repo: Path | str, commit: str, other: str, **asked: Any) -> dict[str, Any]:

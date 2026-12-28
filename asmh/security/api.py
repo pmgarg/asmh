@@ -34,8 +34,9 @@ from asmh.security.telemetry import redact as telemetry_redact  # noqa: F401,E40
 __all__ += ["REDACTION_MARK", "TELEMETRY_REDACTOR", "Redactor", "RedactingSink", "canary_hits", "telemetry_redact"]
 from asmh.security.admission import (Admission, OrgContext, admit, admit_closure, licence_outcome, licence_terms,  # noqa: F401,E402
                                      verified_policy)
+from asmh.security.admission import POLICY_KEY as DEPENDENCY_POLICY_KEY  # noqa: F401,E402
 
-__all__ += ["Admission", "OrgContext", "admit", "admit_closure", "licence_outcome", "licence_terms", "verified_policy"]
+__all__ += ["Admission", "OrgContext", "admit", "admit_closure", "licence_outcome", "licence_terms", "verified_policy", "DEPENDENCY_POLICY_KEY"]
 from asmh.security.source_track import (INTEGRATION_CONTROLLER, ProtectedBranchGuard,  # noqa: F401,E402
                                         SourceProvenanceLog, guarded_update)
 

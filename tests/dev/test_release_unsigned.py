@@ -1,5 +1,6 @@
 """DEC28B-03 for phase 4: where the verification controller is a service of its own, the control plane signs no evidence of a release in its place.
-Until that service computes and signs it, every place that would sign refuses by name, before it does anything, and the release waits."""
+It asks the service for the items that the service finds itself (tests/dev/test_controller_release_product.py, _gates.py); for the rest, which is
+staging and the drills, every place that would sign refuses by name, before it does anything, and the release waits before staging."""
 from __future__ import annotations
 
 from contextlib import nullcontext
@@ -9,13 +10,15 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from asmh.core.api import PolicyDenied
 from asmh.release.api import ReleaseJudge, ReleasePipeline, StagingController, Unsigned, signer
 from asmh.sched import release_path
-from asmh.sched.release_gates import ReleaseGates
+from asmh.sched.release_gates import Answer, ReleaseGates, tree_digest
 from asmh.sched.release_path import ReleasePath
 from asmh.verify.api import RemotePublisher
 
 PID, WHY = "prj_01J00000000000000000000001", "OPEN: the verification service"
+BUNDLE = {"version": "1", "digest": "sha256:p"}
 MAN = {"project_id": PID, "source_commit": "c", "source_tree": "t", "artifacts": [{"digest": "sha256:a"}], "changes_data": False}
 
 
@@ -38,13 +41,64 @@ def test_the_plane_has_no_signing_session_beside_the_service():
     assert signer(own := object()) is own
 
 
-def gates():
+ANSWERS = {("REQUIREMENTS", "REQ-1"): Answer("PASS", ""), ("SECURITY", "SEC-2"): Answer("PASS", "", {"risky": ["tsk_9"]}), ("REGRESSION", "RGR-1"): Answer(None, ""),
+           ("FUNCTIONALITY", "APV-2"): Answer("PASS", "", {"tickets": ["DEF-1"]}), ("FUNCTIONALITY", "APV-3"): Answer("PASS", "")}
+
+
+def gates(monkeypatch, *records, answer=lambda what: {"evidence": ["evd_1"]}, now="2026-12-28T10:00:00.000Z"):
+    """The gates of a release on a plane with the service, `records`: those it holds already; what it asks the service is in `asked`."""
+    held = [{"id": f"evd_{n}", "created_at": "2026-12-28T09:00:00.000Z", "environment_digest": "sha256:e", "policy_bundle": BUNDLE, **r} for n, r in enumerate(records)]
+    store = SimpleNamespace(revoked_ids=set, by_subject=lambda q: [r for r in held if r["subject"] == q["subject"]], envelope=lambda i: {"of": i},
+                            append_evidence=lambda _r: pytest.fail("the plane kept a record that it made itself"))
+    publisher = RemotePublisher(Untouched(), store, PID, lambda: now, lambda: BUNDLE, "1")
     it = object.__new__(ReleaseGates)
-    it.cp = SimpleNamespace(store=SimpleNamespace(read=nullcontext))
-    it._manifest = lambda *_a: MAN
-    it._ports = lambda _pid: {"publisher": on_a_protected_plane(), "environment": SimpleNamespace(current_digest=lambda: "sha256:e")}
-    it.measure = it.validate = it.ask_review = it.judge = lambda *_a: pytest.fail("work was done that nobody can sign")
+    it.asked = []
+
+    def ask(**what):
+        it.asked.append(what)
+        return answer(what)
+    it.cp = SimpleNamespace(store=SimpleNamespace(read=nullcontext), clock=SimpleNamespace(dt=lambda: datetime.fromisoformat(now)),
+                            phase2=SimpleNamespace(gates=SimpleNamespace(gate_signer=lambda _pid: ask)))
+    it._manifest, it.judge = lambda *_a: MAN, lambda *_a: ANSWERS
+    it._ports = lambda _pid: {"publisher": publisher, "environment": SimpleNamespace(current_digest=lambda: "sha256:e")}
+    it._reviewer = lambda: SimpleNamespace(verdict_of=lambda *_a: {"signed": "by a person"})
+    module = "asmh.sched.release_gates."
+    monkeypatch.setattr(module + "ReadView", lambda _u: SimpleNamespace(projection=lambda *_a: None))
+    monkeypatch.setattr(module + "release_run", lambda *_a: {"evidence": {"C1": "evd_a", "C2": "evd_b"}})
+    monkeypatch.setattr(module + "semantic_check", lambda *_a: {})
     return it
+
+
+def kept(item, outcome="PASS", gate="REQUIREMENTS"):
+    answer = ANSWERS[gate, item]
+    return {"subject": {"source_commit": "c", "artifact_digests": sorted(["sha256:a", tree_digest("t")]), "gate_item": {"gate": gate, "item": item}},
+            "test_suite": {"tier": 2, "suite_id": "release-gate:" + item, "digest": answer.digest(gate, item)}, "result": {"outcome": outcome}}
+
+
+def test_the_plane_asks_the_service_and_says_no_result(monkeypatch):
+    """Only what it answers itself is asked about, by the digest under which it finds the signed answer again; an item of staging is asked of nobody."""
+    it = gates(monkeypatch)
+    assert it.sign("r") == ["evd_1"]
+    (what,) = it.asked
+    about = what.pop("about")
+    assert what == {"gate": "RELEASE_PRODUCT", "commit": "c", "other": "c", "tree": "t", "task": ""}
+    assert about == {"manifest": MAN, "asked": {i: ANSWERS[g, i].digest(g, i) for g, i in (("REQUIREMENTS", "REQ-1"), ("SECURITY", "SEC-2"), ("FUNCTIONALITY", "APV-2"))},
+                     "review": {"signed": "by a person"}, "evidence": [{"of": "evd_a"}, {"of": "evd_b"}], "defects": ["DEF-1"], "risky": ["tsk_9"]}
+
+
+@pytest.mark.parametrize("outcome, now, again", [("PASS", "2026-12-28T10:00:00.000Z", False), ("FAIL", "2026-12-28T10:00:00.000Z", False),
+                                                 ("UNVERIFIABLE", "2026-12-28T09:05:00.000Z", False), ("UNVERIFIABLE", "2026-12-28T09:10:00.000Z", True)])
+def test_what_the_service_answered_is_asked_again_only_where_it_could_not_say(monkeypatch, outcome, now, again):
+    it = gates(monkeypatch, kept("REQ-1", outcome), now=now)
+    it.sign("r")
+    assert ("REQ-1" in it.asked[0]["about"]["asked"]) is again
+
+
+def test_a_refusal_of_the_service_leaves_the_release_waiting(monkeypatch):
+    def refused(_what):
+        raise PolicyDenied("this service has not run the release file")
+    with pytest.raises(Unsigned, match="signed nothing about this release: this service has not run the release file"):
+        gates(monkeypatch, answer=refused).sign("r")
 
 
 def judge():
@@ -63,23 +117,23 @@ def drilled(monkeypatch):
 
 
 @pytest.mark.parametrize("place", [
-    lambda mp: (mp.setattr("asmh.sched.release_gates.ReadView", lambda _u: SimpleNamespace(projection=lambda *_a: None)), gates().evaluate("r")),
     lambda mp: StagingController(Untouched(), producer=None, policy_bundle={}, clock=Untouched()).run(MAN, b"x"),
-    lambda mp: judge()._signed(MAN, "SUP-1", "PASS", "", "i"), drilled], ids=["gate items", "level 5", "the release's own gates", "drills"])
+    lambda mp: judge()._signed(MAN, "SUP-1", "PASS", "", "i"), drilled], ids=["level 5", "the release's own gates", "drills"])
 def test_every_place_that_signs_for_a_release_refuses_by_name(monkeypatch, place):
     with pytest.raises(Unsigned, match=WHY):
         place(monkeypatch)
 
 
-def test_nothing_is_composed_and_the_owner_is_told_once(monkeypatch):
-    monkeypatch.setattr(release_path, "ReadView", lambda _u: SimpleNamespace(projection=lambda *_a: SimpleNamespace(state="RELEASE")))
-    monkeypatch.setattr(release_path, "releases", lambda *_a: [])
-    path, said, out = object.__new__(ReleasePath), [], []
-    path.project_id, path.producer, path._refused, path.newest, path.pipeline = PID, None, ("", 0), lambda _view: None, Untouched()
-    path.cp = SimpleNamespace(store=SimpleNamespace(read=nullcontext), release_machine=Untouched(),
-                              waits=SimpleNamespace(escalate=lambda *a, **_k: said.append(a[2]), settle=lambda *_a: None))
-    assert [path._compose(out) for _ in range(5)] == [None] * 5
-    assert len(said) == 1 and WHY in said[0] and all(WHY in row["reason"] for row in out)
+@pytest.mark.parametrize("problems, said", [(["SECURITY is OPEN"], []), ([], [WHY])], ids=["gates open", "gates passed"])
+def test_a_release_waits_before_staging_and_the_owner_is_not_asked_for_a_deploy(monkeypatch, problems, said):
+    monkeypatch.setattr(release_path, "ReadView", lambda _u: SimpleNamespace(projection=lambda *_a: "release"))
+    path, told = object.__new__(ReleasePath), []
+    path.project_id, path.producer = PID, None
+    path.cp = SimpleNamespace(store=SimpleNamespace(read=nullcontext), approvals=Untouched(), waits=SimpleNamespace(escalate=lambda *a, **_k: told.append(a[2])),
+                              release_machine=SimpleNamespace(gate_problems=lambda *_a: problems, policy_allows_staging=Untouched()))
+    path._ask_staging("r")
+    assert len(told) == len(said) and all(w in t for w, t in zip(said, told))
+    assert path._staging_allowed(None, "r") is False                           # whatever the policy or an older approval allows
 
 
 def test_a_release_that_exists_already_waits_with_the_reason(monkeypatch):
@@ -98,8 +152,9 @@ def test_a_release_that_exists_already_waits_with_the_reason(monkeypatch):
 def test_a_session_handed_to_the_path_signs_nothing_beside_the_service(monkeypatch, service):
     """The way around: whoever composes the path hands it a signing session although the controller is a service of its own."""
     given, session = [], object()
-    for name in ("StagingController", "ReleaseJudge"):
-        monkeypatch.setattr(release_path, name, lambda *_a, producer, **_k: given.append(producer) or MagicMock())
+    judge = "ReleaseJudge" if service is None else "ServiceJudge"               # that one signs nothing: it asks
+    monkeypatch.setattr(release_path, judge, lambda *_a, producer=None, **_k: given.append(producer) or MagicMock())
+    monkeypatch.setattr(release_path, "StagingController", lambda *_a, producer, **_k: given.append(producer) or MagicMock())
     cp = MagicMock(verification_service=service)
     path = ReleasePath(cp, PID, build=MagicMock(), records=MagicMock(), envelope=MagicMock(), trust={}, licences=({}, "P"), owner=MagicMock(), target=MagicMock(),
                        producer=session, runtime=MagicMock())
