@@ -10,9 +10,12 @@ from asmh.sched.integration.controller import BaselineSources, IntegrationContro
 from asmh.sched.integration.githost import GitHost
 from asmh.sched.integration.worker import IntegrationWorker
 from tests.dev import test_integration_flow as IF
+from tests.dev.path_on_github import KEPT
 from tests.dev.test_intake_baseline import CAPREG, CFG, checks, discovery_approval, git, greenfield_repo
+from tools.repository_host_check import FILE, TEXT
 
 RULES = {".github/CODEOWNERS": "* @olivia\n", ".github/workflows/tests.yml": "on: pull_request\n"}
+TEST_REPOSITORY = {**RULES, "README.md": "# The test repository\n", FILE: TEXT}          # as the one on GitHub (TEAM's stand-in of it: Town)
 
 
 class World:
@@ -50,11 +53,12 @@ class World:
         return self.ctl.record_intake_baseline(discovery_approval(self.p), approvals=self.p.approvals, approval_problems=lambda rec: [])
 
 
-def test_the_product_starts_from_the_hosts_rules_once_the_owner_took_them(tmp_path, monkeypatch, phase6_data):
+@pytest.mark.parametrize("files", [RULES, TEST_REPOSITORY], ids=["rules", "test repository"])
+def test_the_product_starts_from_the_hosts_rules_once_the_owner_took_them(tmp_path, monkeypatch, phase6_data, files):
     """AT-FR-CX-05, AT-FR-IN-02 (honest case): asked once, answered by the owner, recorded with the owner's approval."""
-    w = World(tmp_path, monkeypatch)
+    w = World(tmp_path, monkeypatch, files=files)
     (said,) = w.worker.work(w.p.prj)
-    assert said["action"] == "OWNER_ASKED" and all(name in said["reason"] for name in RULES)
+    assert said["action"] == "OWNER_ASKED" and all(name in said["reason"] for name in files)
     assert w.worker.work(w.p.prj) == [] and len(w.questions()) == 1
     with pytest.raises(PolicyDenied, match="has not said yet"):
         w.start()
@@ -88,7 +92,7 @@ def test_the_owners_no_ends_it(tmp_path, monkeypatch, phase6_data):
     assert w.worker.work(w.p.prj) == []
 
 
-@pytest.mark.parametrize("files", [{**RULES, "server.py": "x = 1\n"}, {"github/CODEOWNERS": "* @o\n"}, {**RULES, ".githubx/a": "x"}])
+@pytest.mark.parametrize("files", [{**RULES, "server.py": "x = 1\n"}, {**TEST_REPOSITORY, "tests/test_other.py": ""}, {"README.md": "a"}, {"github/CODEOWNERS": "* @o\n"}, {**RULES, ".githubx/a": "x"}])
 def test_anything_else_in_the_repository_is_no_new_product(tmp_path, monkeypatch, phase6_data, files):
     """AT-FR-CX-05 (NEGATIVE): product code is taken in as an existing product, never by this question."""
     w = World(tmp_path, monkeypatch, files=files)
@@ -113,3 +117,8 @@ def test_before_phase_3_nothing_is_asked_and_nothing_starts(tmp_path, monkeypatc
     assert w.worker.work(w.p.prj) == [] and w.questions() == []
     with pytest.raises(PolicyDenied, match="not the empty initial commit"):
         w.start()
+
+
+def test_what_may_stand_beside_the_rules_is_what_a_start_over_leaves():
+    """AT-FR-CX-05: the test repository without a product (tests/dev/path_on_github.py) is a starting point, file for file."""
+    assert {intake.RULES, *intake.BESIDE} == set(KEPT) and FILE in intake.BESIDE
