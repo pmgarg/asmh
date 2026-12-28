@@ -645,7 +645,7 @@ def _whole_trial(tmp_path, services, base_registry, monkeypatch, *, done=True, r
         p, rec, _op, _ = F.trial(InMemoryStateStore(), evidence=evidence, rounds=rounds, work=tmp_path / "w", merges=True,
                                  policy_registry=base_registry, project_id=PRJ, verification_service=controller.service,
                                  requirement_review=SA.owner_signs(monkeypatch, tmp_path / "requirement-review"))
-        assert p.prj == PRJ and (rec.outcome == "DONE") is done, (rec.outcome, rec.blockers, rec.errors)
+        assert p.prj == PRJ and (rec.outcome == "DONE") is done, (rec.outcome, rec.blockers, rec.errors, [a for a in rec.actions if a["actor"] != "scheduler"][-25:])
         assert signed and not [e for e in rec.errors if e.get("unexpected")], rec.errors
         log = [json.loads(line) for line in services.log.read_text().splitlines()]
         assert len(log) > 3 and {(e["result"], e["requester"], e["project_id"]) for e in log} == {("SIGNED", PC.CONTROLLER, PRJ)}
@@ -679,11 +679,11 @@ def _with(monkeypatch, *constraints, target=None):
     elicit = F.TRIAL_SCRIPT["ELICITATION"]
 
     def more(p, t):
-        nfr = [("requirement.draft", "artifact", {
+        nfr = target and [("requirement.draft", "artifact", {
             "title": "Quality", "statement": "The service meets its quality target.", "kind": "NON_FUNCTIONAL", "priority": "MANDATORY",
             "quality_characteristic": target[0], "target": target[1], "source_refs": F._cite(p, "S4"), "assumption_ids": [], "acceptance_criteria": [
                 {"given": "the service has answered before", "when": "a client sends GET /health", "then": 'the response is HTTP 200 with JSON body {"status": "UP"}'}]})]
-        return [*[("constraint.add", "artifact", dict(c)) for c in constraints], *(nfr if target else []), *elicit(p, t)]
+        return [*[("constraint.add", "artifact", dict(c)) for c in constraints], *(nfr or []), *elicit(p, t)]
     monkeypatch.setitem(F.TRIAL_SCRIPT, "ELICITATION", more)
 
 

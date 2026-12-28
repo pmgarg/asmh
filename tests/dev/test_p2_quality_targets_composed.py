@@ -134,7 +134,7 @@ def test_where_only_the_service_signs_a_merge_waits_for_its_evaluation(flow):  #
             scope="GATE_ITEM", commit=commit, tree=tree, outcome=outcome, suite={"suite_id": name, "digest": suites[name]}, environment_digest=environment_digest,
             details="measured", logs_digest="sha256:" + "0" * 64, gate_item={"gate": gate, "item": i}))) for i in items]
         rows = [{"target": f.nfrs[0], "verdict": outcome, "why": "measured", "measured": 1.0}] if gate == "QUALITY" else []
-        return {"evidence": ids, "outcomes": {i: outcome for i in items}, "value": {"verdict": outcome, "rows": rows}}
+        return {"evidence": ids, "outcomes": {i: outcome for i in items}, "value": {"verdict": outcome, "rows": rows} if gate == "QUALITY" else {"results": []}}
     pub.publish_gate = service
     acts = f.worker("phase2")
     assert {a["item"] for a in acts if a["action"] == "GATE_EVIDENCE"} >= {"ARC-1", "ARC-3", "QLT-1"}, acts
