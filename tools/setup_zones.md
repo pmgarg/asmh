@@ -100,7 +100,18 @@ sudo apt-get install -y python3.12-venv
 sudo git clone https://github.com/pmgarg/asmh /opt/asmh-zones/src        # not when tools/setup_data_protection.md made it; then: fetch origin COMMIT
 sudo git -C /opt/asmh-zones/src checkout --detach COMMIT
 sudo chmod -R go-w /opt/asmh-zones
-sudo /opt/asmh-zones/src/tools/setup_data_protection.sh open --user "$USER"
+```
+
+Open the volumes in root's own terminal, because the runner's user could read a passphrase in any other. In Windows PowerShell:
+
+```powershell
+wsl -d Ubuntu -u root /opt/asmh-zones/src/tools/setup_data_protection.sh open --user prateek
+```
+
+Then in Ubuntu again:
+
+```bash
+cd /
 sudo python3 /opt/asmh-zones/src/tools/setup_zones.py install --runner "$USER" --total-usd N --max-run-usd M --dry-run
 sudo python3 /opt/asmh-zones/src/tools/setup_zones.py install --runner "$USER" --total-usd N --max-run-usd M
 ```
@@ -121,7 +132,8 @@ only under a manifest that one of them signed. After a change of your key or of 
 
 It also shows the independent verifiers of that branch and the commit that it installs, and gives both to the verification controller. The
 controller signs evidence only for a trial whose evaluation protocol you signed for exactly this commit, and counts a person's review of a
-protected test or of the source only with that person's own signature, which it checks against these keys. So check out the commit that your
+protected test or of the source only with that person's own signature, which it checks against these keys. The broker too takes your protocol for this commit only, and for the one
+project that belongs to the reservation; your command shows it when you sign. So check out the commit that your
 protocol names before you install, and install again whenever either changes. A setup from before December 28 names neither: the controller then
 refuses every protected trial and asks for this command.
 
@@ -165,7 +177,7 @@ run `wrapping-keys` again first: from a certain point on it needs only the new f
 Later installs keep this. After a `recover-keys` run both commands again. When it names files that end in `.next` as not used, a renewal had
 failed before, or a program of the runner's user put them there: delete them when all works.
 
-**Now make the copy of the keys** on your drive (`tools/restore.md`, "Before a paid run: the copy of the keys", step 2). An older copy does
+**Now make the copy of the keys** on your drive or on your Mac (`tools/restore.md`, "Before a paid run: the copy of the keys", step 2 or "The Mac keeps them"). An older copy does
 not open what is under the new keys. Take `--signer-zone ...` out of the timer's command (`tools/restore.md`, "The standing job"). Then
 start the timer again (`systemctl --user daemon-reload && systemctl --user start asmh-data-protection.timer`), and the runner service.
 
@@ -217,9 +229,12 @@ rights and keeps a container's limits, and then, as the runner's user, what a pr
   commit that is installed. Sign it for this commit, or do "For another commit" below.
 * **A question about a protected test.** Your yes counts only when you sign it: `questions.json` in the project's folder for your operations has the
   whole command under `tests`, for `tools/reviewer_cli.py owner-operation` (`PROTECTED_TEST`, `accept`). The request names the file with the test.
-* **"This project is closed, begin a new trial":** three different texts for a worker held text of a protected test. The controller checks
-  no further text and signs nothing more for that trial, because its tests may be known. Its sealed log names the items.
-* **After a reboot:** `sudo /opt/asmh-zones/src/tools/setup_data_protection.sh open --user "$USER"`, then
+* **"The verification controller signs nothing more for this project: begin a new trial under a new reservation":** a context for a worker held text
+  of a protected test, so its tests may be known. Nothing can be repaired in that trial. The answer to the trial does not say which text it was,
+  because that would tell what a test holds; the controller's own sealed log names the item.
+* **A protected test that has to leave the suite.** When you sign a new version of its requirement or withdraw it, that is enough. For any other
+  reason the controller needs your signature, the same way as above: `PROTECTED_TEST`, `retire`. Without it the test stays mandatory.
+* **After a reboot:** in Windows PowerShell `wsl -d Ubuntu -u root /opt/asmh-zones/src/tools/setup_data_protection.sh open --user prateek`, then in Ubuntu
   `sudo python3 /opt/asmh-zones/src/tools/setup_zones.py start`. Before `close`: `setup_zones.py stop`.
 * **For another commit**, also when trials of two branches take turns on this computer: between the two trials, about ten minutes, most of
   them waiting, with the same `N` and `M` as before. Keys, books, logs and protected tests stay. A trial whose code differs from the services' says so and does not start.
@@ -256,6 +271,28 @@ rights and keeps a container's limits, and then, as the runner's user, what a pr
   cd / && sudo /opt/asmh-zones/venv/bin/python -I -B -m asmh.verify.controller_reading packet prj_...
   ```
 * **Also needed for a protected trial:** one passed run of the workflow `kvm-role-sandbox` for exactly that commit (no spend).
+* **Revoke** a key of yours, of a verifier or of a QA person, or your approval of one trial. Do step 1 at once, before anything else. When you cannot reach this
+  computer, cancel the run on GitHub first, and do step 1 as soon as you can.
+
+  1. On this computer. It works at any time, also while a trial runs, and needs no fetch, no install and no restart:
+
+     ```bash
+     cd /
+     sudo python3 /opt/asmh-zones/src/tools/setup_zones.py revoke --key-id KEY --reason "TEXT"
+     ```
+
+     For one trial only: `--reservation RESERVATION` in place of `--key-id KEY`, and nothing else is to be done. The command must say `REVOKED`. The
+     broker reads this before every call: it ends the trial's session and sends nothing more; a call that is already under way still ends and is
+     counted. The controller reads it at every use: it takes no signature of that key any more and ends the session of a trial that you approved with
+     it. `KEY` is the key's id as `install` showed it; a wrong one is refused and the right ones are shown.
+  2. Have the key marked `REVOKED` in `governance/reviewers/register.json`, by a pull request to the protected branch that you merge
+     (`tools/reviewer_cli.py revoke`); a QA key in the register of QA signers beside it. A new key is added in the same way.
+  3. Install and start as in "For another commit" above, at the commit that is installed now or a newer one. Until this step the broker sends
+     no call **for anybody**: the register installed here still names the revoked key as in use, and each refusal says so.
+  4. What the revoked key had approved stays refused for good. Sign the protocol again with the new key, for a new reservation when the old
+     one was revoked.
+
+  A revocation is never taken back, and no later install forgets it, not even one with an older register.
 * **What each trial spent:** `sudo cat /srv/asmh/custody/asmh-broker/spend.json`; every call without its text: `calls.jsonl` beside it.
 * **"The key register is gone", "names signatures, but ... holds no key", "the signature log cannot be counted" or "line N of the signature log cannot be read":** the signer stops
   rather than start again with new keys or forget what was signed. Do not delete anything in `/srv/asmh/custody/asmh-signer`. With a backup all its

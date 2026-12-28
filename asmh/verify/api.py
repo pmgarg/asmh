@@ -167,11 +167,12 @@ from asmh.verify.env_currency import (EnvironmentChange, EnvironmentCurrency, en
 __all__ += ["EnvironmentChange", "EnvironmentCurrency", "environment_identity", "pinned", "recover_environment", "verification_config"]
 from asmh.verify.qualification import sign_result as sign_qualification  # noqa: E402
 # the owner's signed approval and aggregate result of a held-out suite (CR-0073, asmh.evals.heldout_approval)
+from asmh.verify.validation import MANDATORY_LEVELS as QUALIFICATION_MANDATORY_LEVELS  # noqa: E402
 from asmh.verify.qualification import (REPORT_SCHEMA as QUALIFICATION_REPORT_SCHEMA,  # noqa: E402
                                        RESULT_FORMAT as QUALIFICATION_RESULT_FORMAT,
                                        approval_packet as qualification_approval_packet,
                                        result_problems as qualification_result_problems)
-__all__ += ["QUALIFICATION_REPORT_SCHEMA", "QUALIFICATION_RESULT_FORMAT", "qualification_approval_packet",
+__all__ += ["QUALIFICATION_MANDATORY_LEVELS", "QUALIFICATION_REPORT_SCHEMA", "QUALIFICATION_RESULT_FORMAT", "qualification_approval_packet",
             "qualification_result_problems"]
 from asmh.verify.typed_records import sign_typed_record, verify_typed_record  # noqa: E402
 
@@ -193,12 +194,14 @@ __all__ += ["HumanJudgedReview", "judged_review_binds"]
 # real-model run 19: a refused T12 routes to T13 (one sanitized defect report) or T10; defect_report.deliver owner
 from asmh.verify.failure_route import (DELIVERY_RECORD, DefectDelivery, delivered_reports, failed_obligations,  # noqa: E402
                                        route_failed_verification)
-from asmh.verify.build_jobs import task_expected  # noqa: E402
+from asmh.verify.approved_records import Presenter  # noqa: E402
+from asmh.verify.build_jobs import live_tasks, task_expected  # noqa: E402
+from asmh.verify.controller_service import PURE as PROTECTED_LOOK_UPS  # noqa: E402
 from asmh.verify.owner_test_review import OwnerTestReviews, signature_of as test_signature_of  # noqa: E402
 from asmh.verify.test_jobs import accepted_test, suite_status  # noqa: E402
 
 __all__ += ["DELIVERY_RECORD", "DefectDelivery", "delivered_reports", "failed_obligations", "route_failed_verification",
-            "task_expected", "suite_status", "accepted_test"]
+            "PROTECTED_LOOK_UPS", "Presenter", "live_tasks", "task_expected", "suite_status", "accepted_test"]
 from asmh.verify.proposals import BLACKBOX_TARGET_VARS, blackbox_target_problem, mode_problem  # noqa: E402
 
 __all__ += ["BLACKBOX_TARGET_VARS", "blackbox_target_problem", "mode_problem"]
@@ -333,7 +336,10 @@ __all__ += ["ANSWER_FORMAT", "SUITE_FORMAT", "load_suite", "suite_checks", "suit
             "Deployed", "RemoteAbi", "RemoteCommandRunner", "RemoteToolchain", "recorders", "ExecutorCommandRunner", "session_script", "toolchain_of"]
 from asmh.verify.controller_backup import kept_tests  # noqa: F401,E402
 from asmh.verify.controller_restored import end_restored  # noqa: F401,E402
-__all__ += ["end_restored", "kept_tests"]
+from asmh.verify.controller_records import SERVICE as ENDED_BY_SERVICE  # noqa: F401,E402
+from asmh.verify.controller_records import note_backup_away  # noqa: F401,E402
+from asmh.verify.controller_records import of as deletion_records_of  # noqa: F401,E402
+__all__ += ["ENDED_BY_SERVICE", "deletion_records_of", "end_restored", "kept_tests", "note_backup_away"]
 from asmh.verify.controller_orders import SHRED_DAYS  # noqa: E402
 
 __all__ += ["SHRED_DAYS"]

@@ -1,0 +1,148 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "https://schemas.asmh.local/v1/proposals/coordination-notice-submit.cr-0150.schema.json",
+ "title": "Proposal body: coordination_notice.submit (CR-0150)",
+ "description": "A worker submits a coordination notice. The control plane assigns notice_id, from_task (the submitting run's task), the interface version, status, acks and routing; none of them is accepted from the body.",
+ "type": "object",
+ "additionalProperties": false,
+ "required": [
+  "kind",
+  "subject",
+  "body",
+  "needs_ack_from"
+ ],
+ "properties": {
+  "kind": {
+   "type": "string",
+   "enum": [
+    "BLOCKER",
+    "INTERFACE_CHANGE_REQUEST",
+    "DEPENDENCY_READY",
+    "CLARIFICATION",
+    "CANCELLATION",
+    "HANDOFF"
+   ]
+  },
+  "subject": {
+   "type": "object",
+   "additionalProperties": false,
+   "properties": {
+    "type": {
+     "type": "string",
+     "enum": [
+      "INTERFACE",
+      "TASK"
+     ]
+    },
+    "interface_id": {
+     "type": "string",
+     "minLength": 1
+    },
+    "task_id": {
+     "$ref": "../common.schema.json#/$defs/id"
+    }
+   },
+   "required": [
+    "type"
+   ],
+   "allOf": [
+    {
+     "if": {
+      "properties": {
+       "type": {
+        "const": "INTERFACE"
+       }
+      }
+     },
+     "then": {
+      "required": [
+       "interface_id"
+      ],
+      "not": {
+       "required": [
+        "task_id"
+       ]
+      }
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "type": {
+        "const": "TASK"
+       }
+      }
+     },
+     "then": {
+      "required": [
+       "task_id"
+      ],
+      "not": {
+       "required": [
+        "interface_id"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  "body": {
+   "type": "string",
+   "minLength": 1,
+   "maxLength": 4000
+  },
+  "needs_ack_from": {
+   "type": "array",
+   "items": {
+    "$ref": "../common.schema.json#/$defs/id"
+   },
+   "uniqueItems": true
+  }
+ },
+ "allOf": [
+  {
+   "if": {
+    "properties": {
+     "kind": {
+      "const": "INTERFACE_CHANGE_REQUEST"
+     }
+    }
+   },
+   "then": {
+    "properties": {
+     "subject": {
+      "properties": {
+       "type": {
+        "const": "INTERFACE"
+       }
+      }
+     }
+    }
+   }
+  },
+  {
+   "if": {
+    "properties": {
+     "kind": {
+      "enum": [
+       "CANCELLATION",
+       "HANDOFF",
+       "DEPENDENCY_READY"
+      ]
+     }
+    }
+   },
+   "then": {
+    "properties": {
+     "subject": {
+      "properties": {
+       "type": {
+        "const": "TASK"
+       }
+      }
+     }
+    }
+   }
+  }
+ ]
+}

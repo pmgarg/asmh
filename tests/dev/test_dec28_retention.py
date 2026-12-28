@@ -2,8 +2,9 @@
 the computer may still hold the key, and nothing that was deleted, shredded, revoked or is past its period comes back from an older backup.
 That use renews no period is in test_sec01_content_expiry.py and test_vub_data_protection.py. Synthetic keys and content only.
 
-Probes: ABSENT (no key record left, no words of the owner), EMPTY (no backup away), OLDER COPY (key records older than the backup, a KMS file from
-before it), ALTERED (a key that came back between the end and the proof), ALTERNATE PATH (the KMS file, the custodian's copies, the services' part)."""
+Probes: ABSENT (no key record left, no statement of the owner), EMPTY (no backup away), OLDER COPY (key records older than the backup, a KMS file from
+before it), ALTERED (a key that came back between the end and the proof), ALTERNATE PATH (the KMS file, the custodian's copies, the services' part). Which records count as current:
+test_dec28_current_records.py."""
 from __future__ import annotations
 
 import json
@@ -15,14 +16,14 @@ from pathlib import Path
 
 import pytest
 
-from asmh.core.api import PolicyDenied, SqliteStateStore, ValidationError, new_id
+from asmh.core.api import PolicyDenied, SqliteStateStore, new_id
 from asmh.evals import current_deletions as CD
 from asmh.evals import key_recovery as KR
 from asmh.evals import service_backup as SB
 from asmh.evals import standing_maintenance as SM
 from asmh.security.api import Kms, KmsCustody, ProjectCipher
 from tests.dev import zone_services as Z
-from tests.dev.key_recovery_fixture import SAID, sign
+from tests.dev.key_recovery_fixture import SAID, nothing_since, sign
 from tests.dev.test_at_production_root import ROOT, _project, lifecycle_signer, lived_in  # noqa: F401
 from tests.dev.test_controller_retention import Session
 from tests.dev.test_cp20_trial_identity import runner_key_file  # noqa: F401
@@ -153,12 +154,12 @@ def test_a_backup_that_was_never_written_is_not_waited_for(d, monkeypatch):
 
 
 # ------------------------------------------------------------------------------------------------ the way back
-def _back(d, away, since=(), restore=()):
+def _back(d, away, **said):
     to = d.dep.enc / f"back-{new_id('art')[-6:]}"
-    out = KR.unpack_away(d.dep.config, d.copy, PASS, away, to, since=since, **d.kw)
+    out = KR.unpack_away(d.dep.config, d.copy, PASS, away, to, **nothing_since(d.dep.config, away, d.cp.clock.dt(), **said), **d.kw)
     there = {**d.dep.doc, "backups_root": str(to / "backups"), "kms_custody_root": str(to / "kms")}
     name = sorted(b["backup"] for b in SM.backups_in(there) if b["files"].get("evidence"))[-1]
-    got = SM.restore_in(there, name, to / "restored", keys=_keys(d), records=CD.stated(restore) or CD.Records())
+    got = SM.restore_in(there, name, to / "restored", keys=_keys(d), records=CD.Records(held=frozenset(f"{p} project" for p in [said.get("held")] if p)))
     kms = Kms(to / "restored" / "data" / "kms.sqlite", master=_keys(d)[1])
     return out, got, kms, to
 
@@ -214,11 +215,11 @@ def test_after_the_loss_of_the_key_records_only_the_owners_words_bring_something
     if left == "older records":
         Kms(live, master=_keys(d)[1]).import_state(older)
     to = d.dep.enc / "refused"
-    with pytest.raises(PolicyDenied, match="nobody but you knows what was deleted since"):
+    with pytest.raises(PolicyDenied, match="only you can say what was deleted"):
         KR.unpack_away(d.dep.config, d.copy, PASS, away, to, **d.kw)
     assert not to.exists()
-    out, got, kms, to = _back(d, away, since=[f"deleted:{gone}"])
-    assert out["deleted_since_by"] == "the owner's words" and kms.project_status(gone) == "SHREDDED" and gone not in _in_copies(d, to)[1]
+    out, got, kms, to = _back(d, away, deleted=gone)
+    assert out["deleted_since_by"] == CD.STATEMENT and kms.project_status(gone) == "SHREDDED" and gone not in _in_copies(d, to)[1]
     assert _text(d, to, kms, "run_context", d.run)["prompt"] == TEXT and got["ended"] == []
 
 
@@ -231,7 +232,7 @@ def test_what_is_past_its_period_does_not_come_back_although_no_record_says_so(d
     with pytest.raises(PolicyDenied):
         _text(d, to, kms, "run_context", d.run)
     assert _text(d, to, kms, "note", d.note)["text"] == "SYNTHETIC-NOTE" and got["content_problems"] == []
-    _out, got, kms, to = _back(d, away, restore=[f"held:{d.trial}"])                                  # signed after the backup: the owner says it
+    _out, got, kms, to = _back(d, away, held=d.trial)                                  # signed after the backup: the owner says it
     assert f"{TRACE} of {d.trial}" in got["kept_by_a_legal_hold"] and _text(d, to, kms, "run_context", d.run)["prompt"] == TEXT
     monkeypatch.undo()
     monkeypatch.setattr(CD, "clock_check", lambda: "the clock is not synchronised")
@@ -275,13 +276,6 @@ def test_a_restored_plane_goes_on_with_the_next_job(d, lifecycle_signer):  # noq
     cp.store.close()
 
 
-@pytest.mark.parametrize("words", [["none", "deleted:prj_01ARZ3NDEKTSV4RRFFQ69G5FAV"], ["gone:prj_01ARZ3NDEKTSV4RRFFQ69G5FAV"], ["deleted:x"], [""],
-                                   ["held:prj_01ARZ3NDEKTSV4RRFFQ69G5FAV", "deleted:prj_01ARZ3NDEKTSV4RRFFQ69G5FAV"]])
-def test_words_that_say_nothing_clear_are_refused(words):
-    with pytest.raises(ValidationError):
-        CD.stated(words)
-
-
 # ------------------------------------------------------------------------------------------------ what the verification controller keeps
 def _scope_of(h):
     return next(s for s in _controller_scopes(h) if s.startswith("TEST_DATA"))
@@ -300,7 +294,7 @@ def test_the_services_part_loses_what_was_deleted_before_the_service_can_open_it
     from types import SimpleNamespace
     scope = _scope_of(host)
     away, _ = _services_away(host, tmp_path)
-    ended = DELETED._replace(destroyed=frozenset({f"scope:{host.prj}:{scope}"}))
+    ended = DELETED._replace(ended_there=frozenset({f"scope:{host.prj}:{scope}"}))
     tried = SB.try_out(host.doc, KEY, away, project=OPS, records=ended, encryption_status=OPEN)
     assert tried["controller"]["left_out"]["ended"] == [f"{scope} of {host.prj}"] and tried["controller"]["protected_tests"] == 0
     _lose(host, "c")
@@ -325,33 +319,16 @@ def test_the_services_part_of_a_shredded_or_revoked_project_stays_closed(host, t
         assert [(p, s) for p, s, *_ in status] == [(host.prj, "SHREDDED" if said == "projects_shredded" else "REVOKED")]
 
 
-def test_what_is_past_its_period_in_the_services_part_needs_the_owners_word(host, tmp_path, monkeypatch):  # noqa: F811
+def test_what_is_past_its_period_in_the_services_part_goes_unless_the_owner_holds_it(host, tmp_path, monkeypatch):  # noqa: F811
     scope = _scope_of(host)
     with closing(sqlite3.connect(host.root / "c" / "kms" / "kms.sqlite", isolation_level=None)) as c:
         c.execute("UPDATE undated SET since=?", (NOW.timestamp(),))                # no container has a synchronised clock: it was written undated
     away, _ = _services_away(host, tmp_path)
     monkeypatch.setattr(CD, "now", lambda: (datetime.now(timezone.utc) + timedelta(days=400)).timestamp())
     _lose(host, "c")
-    with pytest.raises(PolicyDenied, match=f"--since-backup expired:{host.prj}"):
-        _put_back(host, away)
-    assert (host.root / "c" / SB.S.RESTORING).exists() and not (host.root / "c" / "stores").exists()     # the service does not start on it
-    assert _put_back(host, away, DELETED._replace(held=frozenset({host.prj})))["left_out"]["ended"] == [] and scope in _controller_scopes(host)
-    _lose(host, "c")
-    assert f"{scope} of {host.prj}" in _put_back(host, away, DELETED._replace(expired=frozenset({host.prj})))["left_out"]["ended"]
-    assert scope not in _controller_scopes(host)
-
-
-def test_the_records_of_this_computer_reach_the_services_part(d):
-    """What `restore-services` passes on, read as the runner's user; and the owner's words where there is no record."""
-    away = _away(d)
-    assert _day(d, 100) == "RAN"
-    d.cp.store.close()                                      # its thread ships events: a process forked at that moment would wait for a lock for ever
-    keys = dict(zip(KR.KEY_FILES, _keys(d)))
-    assert f"scope:{d.trial}:{TRACE}" in KR._records(d.dep.config, d.dep.doc, keys, away, ()).destroyed
-    json.dumps(KR._records(d.dep.config, d.dep.doc, keys, away, [f"held:{d.trial}"]).plain())
-    d.dp.kms._c.execute("DELETE FROM away_copy")
-    for f in d.dp.custody.root.glob("*.bin"):
-        f.unlink()
-    with pytest.raises(PolicyDenied, match="--since-backup"):
-        KR._records(d.dep.config, d.dep.doc, keys, away, ())
-    assert KR._records(d.dep.config, d.dep.doc, keys, away, ["none"]).destroyed == frozenset()
+    for on in ("project", "class:TEST_DATA", "art_a-test"):
+        assert scope not in str(_put_back(host, away, DELETED._replace(held=frozenset({f"{host.prj} {on}"})))["left_out"]["ended"])
+        assert scope in _controller_scopes(host)
+        _lose(host, "c")
+    other = DELETED._replace(held=frozenset({f"{host.prj} class:SPEC"}), destroyed=frozenset({f"scope:{host.prj}:nothing"}))
+    assert f"{scope} of {host.prj}" in _put_back(host, away, other)["left_out"]["ended"] and scope not in _controller_scopes(host)

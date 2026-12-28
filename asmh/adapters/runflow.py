@@ -467,8 +467,9 @@ class EngineRunSink:
                  monitor: Any = None, trajectory: TrajectoryRecorder | None = None,
                  task_context: Callable[[Mapping[str, Any]], Any] | None = None,
                  renew: Callable[[str, Any], Any] | None = None,
-                 admission: Callable[[str], str | None] | None = None):
+                 admission: Callable[[str], str | None] | None = None, loops: Any = None):
         self.engine, self.pipeline, self._telemetry = engine, pipeline or RejectAllProposals(), telemetry
+        self._loops = loops                    # the loop monitor: it learns what the control plane or a result establishes (CR-0075)
         self._renew, self._admission = renew, admission
         self._log = log or (lambda rec: None)
         self._monitor, self._trajectory, self._task_context = monitor, trajectory, task_context
@@ -529,6 +530,8 @@ class EngineRunSink:
                                                  "kind": p.get("kind"), "idempotency_key": p["idempotency_key"],
                                                  "ack": ack},
                                project_id=run.project_id, actor=SINK_ACTOR, idempotency_key=p["idempotency_key"])
+        if self._loops is not None and prior is None and ack["status"] == "ACCEPTED":
+            self._loops.accepted(run.run_id, str(p.get("kind")))
         return ack
 
     def _current_admission_refusal(self, run: RunView, what: str) -> str | None:
@@ -685,6 +688,8 @@ class EngineRunSink:
     def telemetry(self, uow, run, batch) -> None:
         if self._telemetry is not None:
             self._telemetry.telemetry(uow, run, batch)
+        if self._loops is not None:
+            self._loops.telemetry(run.run_id, batch["spans"])
 
     def proposal(self, uow, run, proposal):
         raise ValidationError("EngineRunSink records proposals in prepare(); the endpoint must call it first")

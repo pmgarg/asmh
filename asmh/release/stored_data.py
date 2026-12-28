@@ -7,11 +7,10 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-import tempfile
 from pathlib import Path
 from typing import Any, Mapping
 
-from asmh.core.api import Unavailable, ValidationError
+from asmh.core.api import Unavailable, ValidationError, workdirs
 from asmh.verify.api import HARDENING, RUNNER_IMAGE
 
 DATA = "/data"
@@ -123,7 +122,7 @@ def columns(store: bytes, *, image: str = RUNNER_IMAGE) -> dict[str, list[str]]:
 
 
 def _read(image: str, script: str, **files: bytes) -> dict[str, Any]:
-    with tempfile.TemporaryDirectory(prefix="asmh-data-") as d:
+    with workdirs.held("release-data") as d:
         for name, data in files.items():
             (Path(d) / name).write_bytes(data)
             (Path(d) / name).chmod(0o644)

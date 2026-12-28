@@ -11,8 +11,11 @@ builds, installs, starts and exercises the product in sandboxes of its own, and 
   only in a session whose execution scope an owner signed, under the policy bundle of that scope.
 * :func:`environment` and :func:`commit`: what the sandboxes are now, and what a commit holds.
 
-What the control plane says and the service cannot check: which criterion an obligation of the design covers, which
-approved mandatory criteria are about uniqueness, the names those criteria use, and the version of a requirement that no protected test names. All of it is in the ledger or in the record."""
+Which approved mandatory criteria are about uniqueness and the names those criteria use, the service reads from the approved requirements
+that it authenticated itself (asmh/verify/controller_approved.py, DEC28-19).
+
+From the same records come the criterion that an obligation covers, the version of its requirement and the set of requirements that the manifest must
+be signed for; a manifest that a later signed one replaced gives no evidence (DEC28-02)."""
 from __future__ import annotations
 
 import json
@@ -27,9 +30,11 @@ from asmh.verify.acceptance_suite import without_answers, withheld_ids
 from asmh.verify.cli_runtime import CXX_IMAGE
 from asmh.verify.controller_acceptance import full
 from asmh.verify.controller_phase2 import handed
-from asmh.verify.controller_reviews import person_verdict, scope_problems
+from asmh.verify.controller_reviews import person_verdict, scope_problems, time_of as _time
 from asmh.verify.manifest import digest as record_of, runs_cli_then_file
 from asmh.verify.native_verify import NATIVE_IMAGE
+from asmh.verify.obligations import cli_only_criteria
+from asmh.verify.oracles import words_of
 from asmh.verify.phase2_product import Phase2Session, session_identity
 from asmh.verify.product_loop import docker_image_id, product_environment
 from asmh.verify.product_runtime import BROWSER_IMAGE
@@ -39,6 +44,7 @@ from asmh.verify.service import RUNNER_IMAGE, ExecutorUnavailable, VerificationS
 from asmh.verify.signed_evidence import PRODUCT_SUITE_ID, EvidencePublisher
 
 IMAGES = (RUNNER_IMAGE, BROWSER_IMAGE, CXX_IMAGE, NATIVE_IMAGE, ABI_IMAGE)
+MANIFEST = "MANIFEST"
 
 
 # ------------------------------------------------------------------------------------------------------ what the sandboxes are
@@ -68,7 +74,8 @@ def signed_use(session: Any, record: Mapping, signed: Mapping | None) -> str | N
     if path is None:
         return None
     try:
-        register = QaSignerRegister.load(path)
+        register, gone = QaSignerRegister.load(path), session.service.revoked_keys()
+        register = QaSignerRegister([{**e, "status": "REVOKED"} if e["key_id"] in gone else e for e in register.entries])
     except (OSError, ValueError, AsmhError) as e:
         raise Unavailable(f"the QA signer register of the verification service cannot be read ({type(e).__name__})") from None
     problems = verify_attestation(signed or {}, register, fmt=PROJECT_FORMAT)
@@ -80,21 +87,36 @@ def signed_use(session: Any, record: Mapping, signed: Mapping | None) -> str | N
             ("manifest", body.get("manifest_digest") == template_digest(manifest))) if not ok]
     if problems:
         raise PolicyDenied("the verification service runs no product under this manifest: " + "; ".join(problems), issues=problems)
+    mine, lines = record_digest(signed["body"]), [e for e in session.service.entries(session.project) if e["kind"] == MANIFEST]
+    if any(_time(e["attested_at"]) > _time(signed["body"]["attested_at"]) for e in lines):
+        raise PolicyDenied("the verification service runs no product under this manifest: QA signed a later one, which replaced it")
+    if not any(e["signed"] == mine for e in lines):
+        session.service.ledger(session.project, {"kind": MANIFEST, "session": session.id, "signed": mine, "attested_at": signed["body"]["attested_at"]})
     return str(signed["body"]["use"])
 
 
 # ------------------------------------------------------------------------------------------------------ one run
+def _names(session: Any) -> list[str] | None:
+    """The words of the approved criteria; None: the service was shown none. They decide only between FAIL and UNVERIFIABLE
+    (asmh.verify.oracles.known_names), never for a PASS."""
+    from asmh.verify.controller_approved import approved
+    try:
+        return sorted(words_of(approved(session).texts))
+    except AsmhError:
+        return None
+
+
 def run(session: Any, job: Any, *, repository: str, commit: str, record: Mapping, signed: Mapping | None, packaged: bool, replay: bool, browser: bool,
-        judged: bool, phase2: Mapping | None = None, installs: bool = False, names: list | None = None) -> tuple:
+        judged: bool, phase2: Mapping | None = None, installs: bool = False) -> tuple:
     """(observations, verdict, separation, artifact, log) of the product built from ``commit``. A ``replay`` of replaced obligations is of no
     manifest that anybody signed, and no evidence ever comes of it. ``phase2``: what the session explores and which regression scenarios it replays
-    (asmh.verify.phase2_product.Phase2Product.plan); the bodies of the admitted ones are compared with this service's own store. ``names``: the words of the approved
-    criteria as the caller has them; they decide only between FAIL and UNVERIFIABLE (asmh.verify.oracles.known_names), never for a PASS."""
+    (asmh.verify.phase2_product.Phase2Product.plan); the bodies of the admitted ones are compared with this service's own store."""
     if not isinstance(record.get("manifest"), Mapping) or record.get("project_id") != session.project:
         raise ValidationError("a product is run under a registered manifest of this session's project")
     record, hidden = {**record, "manifest": full(session, record["manifest"])}, withheld_ids(record["manifest"])
     use = None if replay else signed_use(session, record, signed)
     env = digest({**environment(session, browser=browser), **({"phase2": session_identity(record["manifest"], phase2)} if phase2 else {})})
+    names = _names(session)
     with workdirs.held("product", session._sub("product")) as d:
         candidate = freeze(session.repository(repository), commit, d / "tree")
         judge = (lambda check, observations: person_verdict(session, check, candidate, job.ask(
@@ -122,6 +144,26 @@ def _newest(entries: list[dict], tree: str, manifest: str) -> dict | None:
     return next((e for e in reversed(entries) if e["kind"] == "PRODUCT" and e["counts"] and e["tree"] == tree and e["manifest"] == manifest), None)
 
 
+def _not_approved(session: Any, record: Mapping, requirement: Mapping, crit: str, obligation_id: str, use: str | None) -> list[str]:
+    """What the caller says of the criterion and the approved requirements and design do not."""
+    from asmh.verify.controller_approved import PHASE, approved
+    try:
+        what = approved(session, design=True)
+        obligation = what.obligation(obligation_id)
+    except PolicyDenied as e:
+        return [e.detail]
+    out = []
+    if crit not in what.criteria or crit not in (what.requirements.get(str(requirement.get("id"))) or {}).get("criteria", ()):
+        out.append(f"criterion {crit} is none of the approved requirement {requirement.get('id')}")
+    if what.versions.get(str(requirement.get("id"))) != requirement.get("version"):
+        out.append(f"requirement {requirement.get('id')} is not approved at version {requirement.get('version')}")
+    if crit not in (obligation.get("criteria") or ()) or crit not in cli_only_criteria(what.design.get("interfaces"), phase=PHASE):
+        out.append(f"{obligation_id} of the approved design is no obligation that only a product session shows for {crit}")
+    if use is not None and record.get("requirements_digest") != what.digest:
+        out.append("the manifest was signed for another set of requirements than the approved one")
+    return out
+
+
 def publish_journey(session: Any, *, record: Mapping, signed: Mapping | None, requirement: Mapping, candidate: str, candidate_digest: str, merged: str,
                     suite: Mapping[str, str], environment_digest: str, obligation_id: str, attempt_id: str, policy_bundle: Mapping[str, str],
                     created_at: str) -> dict:
@@ -139,8 +181,7 @@ def publish_journey(session: Any, *, record: Mapping, signed: Mapping | None, re
         problems.append("the named suite is not this manifest")
     if facts["digest"] != candidate_digest:
         problems.append("the candidate's digest is another one")
-    if not crit.startswith(f"{requirement.get('id')}."):
-        problems.append(f"criterion {crit} is none of requirement {requirement.get('id')}")
+    problems += _not_approved(session, record, requirement, crit, obligation_id, use)
     problems += session.store.requirement_version_problems({requirement["id"]: requirement.get("version")})
     runs = []
     for what, tree in (("merge tree", merged), ("candidate alone", facts["tree"])):

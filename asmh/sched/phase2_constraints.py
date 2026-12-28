@@ -136,6 +136,7 @@ class ConstraintControl:
         self.register = ConstraintRegister(cp.engine, roles=self._roles, current=self._version,
                                            task_state=self._task_state)
         self.held: Any = None                      # (project, what an evaluation states) -> its signed evidence is stored (asmh.sched.phase2)
+        self.signs: Any = None                     # project -> whether this plane signs evidence of its own
 
     # ------------------------------------------------------------------------------------------- register ports
     def _roles(self, principal: str) -> set[str]:
@@ -242,7 +243,9 @@ class ConstraintControl:
         with self.cp.store.read() as u:
             data = thaw(u.projections.get(f"record:{EVALUATION_RECORD}", self._evaluation_id(pid, task_id, tree, cons)).data)
         if self.held is None or not self.held(pid, **self._statement(data, cons)):
-            return f"UNSIGNED: the evaluation of tree {tree} has no signed CONSTRAINTS evidence yet"
+            return f"UNSIGNED: the evaluation of tree {tree} has no signed CONSTRAINTS evidence" + (
+                " yet" if self.signs is None or self.signs(pid) else ", and the verification controller's service signs only what it ran itself: this "
+                "version merges no task with an accepted constraint there")
         return got
 
     def _statement(self, data: Mapping[str, Any], cons: list[dict]) -> dict[str, Any]:

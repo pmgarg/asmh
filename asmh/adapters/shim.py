@@ -31,6 +31,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping, Sequence
 
+from asmh.core.api import RUNTIME_PHASE
 from asmh.core.interfaces import ValidationError, bytes_digest, new_id, record_digest
 from asmh.adapters.sdk import (HEARTBEAT_INTERVAL_S, OP_BY_ENDPOINT, lease_lost, PERMISSION_TIMEOUT_S, message_issues, proposal_message_issues,
                                rfc3339,
@@ -73,6 +74,7 @@ class ShimConfig:
     files_root: Path | None = None   # where the harness's own files (.asmh/) go when the workspace is read-only
     files_prefix: str = ""           # how the model's file tools name that place
     files_shell: str = ""            # how its shell names it, where that is another name (a read-only run's outputs)
+    phase: int = RUNTIME_PHASE       # the phase the plane is enabled at: which proposal kinds there are (CR-0150)
 
 
 @dataclass(frozen=True)
@@ -126,7 +128,7 @@ class Shim:
             raise RunRevoked(self._stopped)
         op = OP_BY_ENDPOINT[endpoint]
         if endpoint == "proposals":                       # CR-0013 planning members (workstream A's overlay)
-            issues = proposal_message_issues(op.request, body)
+            issues = proposal_message_issues(op.request, body, phase=self.cfg.phase)
             if issues:
                 raise ValidationError(f"shim {endpoint} message fails {op.request}", issues=issues)
         else:

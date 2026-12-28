@@ -14,6 +14,7 @@ and false-alarm variants. This module
 """
 from __future__ import annotations
 
+import hashlib
 import math
 import re
 import subprocess
@@ -27,7 +28,7 @@ from typing import Any, Callable, Mapping, Sequence
 
 import yaml
 
-from asmh.core.api import SEPARATE_GRADING, AsmhError, FrozenDict, PolicyDenied, Unavailable, ValidationError, freeze, named_in, record_digest, same_json, thaw
+from asmh.core.api import SEPARATE_GRADING, AsmhError, FrozenDict, PolicyDenied, Unavailable, ValidationError, freeze, named_in, new_id, record_digest, same_json, thaw
 from asmh.evals.capabilities import CapabilityRegistry
 from asmh.evals.trials import HUMAN_COST_PARTS, QA_PREPARATION_METHOD, REQUIRED_LABELS as RUN_LABELS, require_parts
 from asmh.evals.stats import (ACCEPTANCE_MIN_TASKS, DEFAULT_MMI, MIN_TRIALS, bootstrap_mean_interval,
@@ -417,12 +418,18 @@ def _signed_parts(record: Any, fmt: str, what: str) -> tuple[dict, dict, Any]:
     return body, signer, r["signature"]
 
 
+def project_of(reservation: str) -> str:
+    """The one project of a base reservation (CR-0098, DEC28-18). It follows from the reservation, so no run chooses it, no two signatures can
+    name different ones, and whoever checks an approval needs no list that could be lost or put back."""
+    return new_id("prj", ms=0, rand=hashlib.sha256(f"asmh-reservation-project\x00{reservation}".encode()).digest()[:10])
+
+
 def paid_run_scope(*, reservation: str, commit: str, tree: str, policy_digest: str, budget_usd: float, program: str, model: str,
                    settings: Mapping[str, str] | None = None) -> dict:
-    """One run as the owner's approval names it (owner's condition on CR-0098, 2026-12-27): the base reservation, the exact candidate, the
+    """One run as the owner's approval names it (owner's condition on CR-0098, 2026-12-27): the base reservation, its project, the candidate, the
     policy bundle in force, the budget of the whole trial and what is executed: the program, the model ("none": no provider call) and every
     choice of the program that is made outside the candidate (`settings`: which request, which tasks, how many trials)."""
-    return {"reservation": reservation, "candidate": {"commit": commit, "tree": tree}, "policy_digest": policy_digest,
+    return {"reservation": reservation, "project_id": project_of(reservation), "candidate": {"commit": commit, "tree": tree}, "policy_digest": policy_digest,
             "budget_usd": float(budget_usd), "execution": {"program": program, "model": model, "settings": dict(settings or {})}}
 
 
@@ -446,14 +453,14 @@ def checkout_scope(root: Path, *, reservation: str, budget_usd: float, program: 
 
 
 def _scope_entry(e: Any) -> bool:
-    if not isinstance(e, Mapping) or set(e) != {"reservation", "candidate", "policy_digest", "budget_usd", "execution"}:
+    if not isinstance(e, Mapping) or set(e) != {"reservation", "project_id", "candidate", "policy_digest", "budget_usd", "execution"}:
         return False
     c, x, usd = e["candidate"], e["execution"], e["budget_usd"]
     if not isinstance(x, Mapping) or set(x) != {"program", "model", "settings"} or not isinstance(x["settings"], Mapping):
         return False
     named = [e["reservation"], x["program"], x["model"], *x["settings"], *x["settings"].values()]
     return (isinstance(c, Mapping) and set(c) == {"commit", "tree"} and all(_COMMIT.match(str(v)) for v in c.values()) and
-            all(isinstance(v, str) and v and v == v.strip() for v in named) and
+            all(isinstance(v, str) and v and v == v.strip() for v in named) and e["project_id"] == project_of(e["reservation"]) and
             bool(_SHA.match(str(e["policy_digest"]))) and type(usd) in (int, float) and 0 < usd < float("inf"))
 
 
@@ -465,7 +472,7 @@ def scope_problems(review: "ProtocolReview", run: Mapping[str, Any]) -> list[str
     if len(signed) != 1:
         return [f"the owner's approval of the evaluation protocol is not for {run['reservation']} but for "
                 f"{sorted(e['reservation'] for e in review.scope) or 'no paid run'}"]
-    e, what = signed[0], {"candidate": "another candidate", "policy_digest": "another policy bundle", "execution": "another execution"}
+    e, what = signed[0], {"project_id": "another project", "candidate": "another candidate", "policy_digest": "another policy bundle", "execution": "another execution"}
     out = [f"the owner approved {run['reservation']} for {text} ({thaw(e[k])}), not for {thaw(run[k])}"
            for k, text in what.items() if k in run and not same_json(e[k], run[k])]
     if not 0 < run["budget_usd"] <= e["budget_usd"]:
@@ -501,7 +508,7 @@ def verify_protocol_review(record: Mapping[str, Any], trust: Any) -> ProtocolRev
         raise PolicyDenied("protocol review: closed_items is a list of item ids")
     scope = body.get("scope") or []
     if not isinstance(scope, list) or not all(map(_scope_entry, scope)) or len({e["reservation"] for e in scope}) != len(scope):
-        raise PolicyDenied("protocol review: scope is a list of runs, each with its reservation, candidate, policy digest, budget and execution")
+        raise PolicyDenied("protocol review: scope is a list of runs, each with its reservation, that reservation's project, candidate, policy digest, budget and execution")
     return seal_snapshot(ProtocolReview(body["protocol_digest"], body["reviewer"], body["decision"],
                                         body["reviewed_at"], tuple(closed), signer_key_id=str(signer.get("key_id")),
                                         scope=tuple(freeze(e) for e in scope)),
@@ -530,18 +537,21 @@ def review_problems(review: Any, protocol: Mapping[str, Any], run: Mapping[str, 
     return out + scope_problems(review, run) + review.authority_problems(trust)
 
 
-def protocol_review_problems(record: Any, entries: Sequence[Mapping[str, Any]], *, reservation: str, budget_usd: float,
-                             models: Sequence[str] | None) -> list[str]:
+def protocol_review_problems(record: Any, entries: Sequence[Mapping[str, Any]], *, reservation: str, project: str, commit: str,
+                             budget_usd: float, models: Sequence[str] | None) -> list[str]:
     """The same of a record that somebody else brings, for the protocol packaged here, as far as a service can know the run: its reservation,
-    its budget and the models it wants to call (None: it only looks). The candidate, the policy and the program are the caller's to ask.
+    the project it is for, the `commit` that is installed, its budget and the models it wants to call (None: it only looks). The policy and the
+    program are the caller's to ask.
     `entries`: the register entries that count."""
     from asmh.core.api import AsmhError
     from asmh.evals.reviewers import ReviewerRegister, ReviewerTrust
     try:
         trust = ReviewerTrust(ReviewerRegister(list(entries)))
         review = verify_protocol_review(record, trust)
-        out = review_problems(review, load_protocol(), {"reservation": reservation, "budget_usd": budget_usd}, trust)
+        out = review_problems(review, load_protocol(), {"reservation": reservation, "project_id": project, "budget_usd": budget_usd}, trust)
         signed = [e["execution"]["model"] for e in review.scope if e["reservation"] == reservation]
+        out += [f"the owner approved {reservation} for candidate {e['candidate']['commit'][:12]}, and {str(commit)[:12] or 'no commit'} is installed here"
+                for e in review.scope if e["reservation"] == reservation and e["candidate"]["commit"] != commit]
         if models is not None and signed and sorted(models) != signed:
             out.append(f"the owner approved {reservation} for the model {signed[0]}, not for {sorted(models)}")
         return out

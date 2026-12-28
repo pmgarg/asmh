@@ -24,7 +24,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import RUNTIME_PHASE, ValidationError, evaluation_of, thaw
+from asmh.core.api import RUNTIME_PHASE, ReadView, ValidationError, evaluation_of, thaw
 from asmh.sched import phase2_compat, phase2_product
 from asmh.sched.integration.controller import IntegrationController
 from asmh.sched.turns import sandbox_worker
@@ -34,7 +34,7 @@ from asmh.verify.api import (NATIVE_PHASE, Deployed, EnvironmentChange, Environm
                              RemoteVerifier, SystemVerification, VerifierEnvironment, VerifierService, build_jobs, cxx_profile, discovery_toolchains,
                              product_qualification, recorders, system_evidence, system_jobs, test_plan, verification_config, verification_versions)
 from asmh.verify.api import HttpTimingCalibrations, executor_digest
-from asmh.verify.api import PRODUCT_SESSION_IMAGES, PlaneEngine
+from asmh.verify.api import PRODUCT_SESSION_IMAGES, PlaneEngine, live_tasks
 
 PLANE_FORMAT = "asmh-verification-plane/1"
 
@@ -113,6 +113,11 @@ def _need(**ports: Any) -> None:
 def _roots(cp: Any) -> tuple:
     r = getattr(cp, "sandbox_roots", ()) or ()
     return (r,) if isinstance(r, (str, os.PathLike)) else tuple(r)
+
+
+def _tasks_in_force(cp: Any, project_id: str) -> dict[str, dict]:
+    with cp.store.read() as u:
+        return live_tasks(ReadView(u), project_id)
 
 
 def verification_plane(cp: Any, project_id: str, *, executor: Any = None, workdir: Path, evidence_producer: Any,
@@ -230,7 +235,8 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any = None, workdi
                                         http_timing=None if calibrations is None else calibrations.http)
     else:
         verifier = RemoteVerifier(service, store, env.verification_identity, semantic,
-                                  Deployed(deployed, calibrations, dependencies, place if native is not None else None))
+                                  deployed=Deployed(deployed, calibrations, dependencies, place if native is not None else None),
+                                  tasks_of=lambda pid: _tasks_in_force(cp, pid))
     # FR-POL-04: with a policy engine on the plane, every record binds the signed bundle in force when it is made (a
     # later activation is bound by later records); `policy` is used only by a plane without a policy engine
     in_force = getattr(cp, "policy_bundle_in_force", None) if getattr(cp, "policy_engine", None) is not None else None
@@ -363,6 +369,9 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any = None, workdi
         from asmh.sched.phase2_constraints import merge_port
         graph_of = merge_port(phase2.constraints, pv.prohibition_review)
         merge_ports = {"quality_targets_of": phase2.gates.unmet, "outside_code_of": candidate_outside_code, **dict(merge_ports or {})}
+    if cp.engine.enabled_phase >= 4:                         # S4.5.4: licensed code is found before it is merged
+        from asmh.release.api import merge_licences
+        merge_ports = {"licences": merge_licences(cp, project_id, host=host, target=next(iter(protected_branches))), **dict(merge_ports or {})}
     host_of = cp.repository_hosts.get if cp.engine.enabled_phase >= 3 else None      # S3.1.1: the project's own host, composed later or never
     plane.checks = merge_checks(cp.engine, evidence_store_of=evidence_store_of, evidence_status=evidence_status,
                                 current_versions_of=lambda pid, d: versions(pid, d), policy_allows=policy_allows,

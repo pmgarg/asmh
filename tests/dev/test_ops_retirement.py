@@ -476,9 +476,13 @@ def test_what_the_verification_controller_keeps_is_not_said_to_be_deleted(plane_
 
     def end_scope(scope, days, *, ask=False):
         raise PolicyDenied(f"the retention period of {scope} is not over by the clock of the service")
-    x.service = SimpleNamespace(project=w.prj, holdings=holdings, end_scope=end_scope)
+
+    def records():
+        holdings()                                                                  # a service that does not answer notes nothing either
+        return {"away": {}, "holds": []}
+    x.service = SimpleNamespace(project=w.prj, holdings=holdings, end_scope=end_scope, deletion_records=records, record_end=lambda _record: records() and None)
     r = w.round()
-    assert not r.complete and r.waits[0].startswith("data: ") and ("does not answer" if answers == "silent" else "is not over") in r.waits[0], r
+    assert not r.complete and r.waits[0].startswith("data: ") and ("no connection" if answers == "silent" else "is not over") in r.waits[0], r
     assert w.plane.dp.artifact_store(w.prj).get(w.test) == b"SYNTHETIC-TEST" and _status(w, scope) is None
     x.service = None
     assert w.round().complete

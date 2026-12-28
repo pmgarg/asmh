@@ -28,7 +28,7 @@ from functools import lru_cache
 from importlib import resources
 from typing import Any, Mapping
 
-from asmh.core.api import RUNTIME_PHASE, proposal_kinds
+from asmh.core.api import RUNTIME_PHASE, added_body_schema, proposal_kinds
 from asmh.core.interfaces import ValidationError, new_id
 from asmh.schemas import k5, validator_for
 
@@ -51,7 +51,7 @@ def kinds_for(role: str, task_kind: str, composed: Collection[str] | None = None
 
 
 def schema_key(kind: str) -> str:
-    if not isinstance(kind, str) or kind not in _contract():
+    if not isinstance(kind, str) or (kind not in _contract() and added_body_schema(kind) is None):
         raise ValidationError(f"unknown proposal kind {kind!r}")
     return "proposals/" + kind.replace(".", "-").replace("_", "-") + ".schema.json"
 
@@ -70,7 +70,7 @@ OVERLAYS = {"task_graph.update": ("asmh.sched", "contracts/task-graph-update.cr-
 def _overlay(kind: str) -> dict[str, Any] | None:
     spec = OVERLAYS.get(kind)
     if spec is None:
-        return None
+        return added_body_schema(kind)
     try:
         src = resources.files(spec[0]).joinpath(*spec[1].split("/"))
         return json.loads(src.read_text(encoding="utf-8"))
@@ -170,9 +170,9 @@ def body_schema(kind: str, *, frozen: bool = False) -> dict[str, Any]:
     return json.loads(_body_schema(kind, frozen))
 
 
-def proposal_config(role: str, task_kind: str, composed: Collection[str] | None = None) -> dict[str, Any]:
+def proposal_config(role: str, task_kind: str, composed: Collection[str] | None = None, *, phase: int = RUNTIME_PHASE) -> dict[str, Any]:
     """The runtime-config entries for the proposal tools of one run (empty kinds: the tools are not offered)."""
-    kinds = kinds_for(role, task_kind, composed)
+    kinds = kinds_for(role, task_kind, composed, phase=phase)
     return {"proposal_kinds": kinds, "proposal_schemas": {k: body_schema(k) for k in kinds}}
 
 

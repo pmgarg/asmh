@@ -51,6 +51,8 @@ is registered only when another person than its author approved that. The regist
 
 PROTECTED_TEST / ``accept``, target ``{test, digest, reason}`` (CR-0093, FR-VR-06): the owner's yes to one protected test, or to the questions
 that are open about it. The verification controller's service takes a person's answer about a test in this signed form only.
+``retire``, the same target: the test leaves the suite. Needed only for a test that was set aside without a signed change of its
+requirement (it failed on several candidates, or a new design cannot start it); its criterion gets no evidence until then.
 ``questions.json`` lists what waits, with the command (``tests``).
 
 RISK_ASSESSMENT / ``record``, target ``{assessment, reason}`` (CR-0089, FR-POL-13): the project's risks were assessed: ``assessment`` is
@@ -66,9 +68,17 @@ DATASET / ``declare``, target ``{dataset, reason}`` (S4.5.3, FR-OP-08): what one
 statement anew. ``dataset`` is the JSON of asmh.release.api.DatasetBook.declare: name, table (null: a derived set), made_by, derived_from,
 fields, source_commit. It waits while the project has no release path.
 
+PROJECT_TRUST / ``record``, target ``{signed, reason}`` (FR-RL-04, trust policy `per_project_values`): the owner's statement of who builds the
+project's releases, from which repository and by which workflow, or its next version. ``signed`` is the JSON of ``{record, signed_by,
+signature}`` as asmh.release.trust keeps it: the statement carries the owner's signature itself, because every deployment verifies it
+again, long after this file has expired. It is the signer's own, and it waits while the project has no release path.
+
 NVERSION / ``approve``, target ``{candidates, reason}`` (FR-TG-11, LLD C03.8): the critical parts of this project may be built in up to so
 many versions (2 to 5), at as many times the cost. ``withdraw``, target ``{reason}``. `nversion_approved` reads it, and verifies the
 signature again each time.
+
+PROJECT_END / ``ask``, target ``{reason}`` (S6.1.5, FR-OP-05): the owner wants a project in operation to end. The file ends nothing: the
+plane then asks, in so many words and with the legal holds listed, and only the yes to that question (an approval like every other) ends it.
 
 CALIBRATION_LABELS / ``answer``, target ``{family, examples, answers, reason}`` (S4.3.1, FR-VR-18, LLD C13.9): one person's answers to the
 labelling sheet of a rubric family, signed with their own key: whoever signed is the labeller, and nothing in the file can name another.
@@ -81,10 +91,7 @@ decision of a person with the role expert on one clean replay of a paper's resul
 digest to sign and the file that holds the record. ``decision`` is ACCEPT, ACCEPT_WITH_LIMITATIONS or REJECT; ``scores`` a JSON object with a
 number from 0 to 1 for each leaf that an expert scores, ``{}`` when there is none. The verdict follows from it and is not in the file.
 
-PROJECT_END / ``ask``, target ``{reason}`` (S6.1.5, FR-OP-05): the owner wants a project in operation to end. The file ends nothing: the
-plane then asks, in so many words and with the legal holds listed, and only the yes to that question (an approval like every other) ends it.
-
-Of two files about one research, one data set or the versions of one project, the one signed later holds, also when the earlier one
+Of two files about one research, one data set, one project's trust statement or its versions, the one signed later holds, also when the earlier one
 arrives after it.
 
 PROJECT_KEY_CONTROL (``revoke``, ``reinstate``, ``shred``; target ``{reason}``) and LEGAL_HOLD (``place``, ``release``;
@@ -154,16 +161,18 @@ class OwnerOperations:
             ("REQUIREMENT_CHANGE", "withdraw"): self._withdraw_change,
             ("QA_REPLACEMENT", "approve"): self._approve_replacement,
             ("PROTECTED_TEST", "accept"): self._accept_test,
+            ("PROTECTED_TEST", "retire"): self._retire_test,
             ("RISK_ASSESSMENT", "record"): self._assess_risks,
             ("RISK_ASSESSMENT", "accept"): self._accept_risk,
             ("RESEARCH_ROUTE", "expert"): lambda pid, target, grant: self._route(pid, target, grant, withdraw=False),
             ("RESEARCH_ROUTE", "automated"): lambda pid, target, grant: self._route(pid, target, grant, withdraw=True),
             ("DATASET", "declare"): self._declare_dataset,
+            ("PROJECT_TRUST", "record"): self._record_trust,
             ("NVERSION", "approve"): self._approve_versions,
             ("NVERSION", "withdraw"): self._withdraw_versions,
+            ("PROJECT_END", "ask"): self._ask_end,
             ("CALIBRATION_LABELS", "answer"): self._answer_labels,
-            ("REPLAY_DECISION", "decide"): self._decide_replay,
-            ("PROJECT_END", "ask"): self._ask_end}
+            ("REPLAY_DECISION", "decide"): self._decide_replay}
 
     # ------------------------------------------------------------------------------------------------ the files
     def step(self, project_id: str) -> list[str]:
@@ -400,6 +409,9 @@ class OwnerOperations:
     def _accept_test(self, project_id: str, target: dict, grant: dict) -> dict:
         return self.cp.test_reviews.apply(project_id, target, self._owner(project_id, grant))
 
+    def _retire_test(self, project_id: str, target: dict, grant: dict) -> dict:
+        return self.cp.test_reviews.retire(project_id, target)
+
     def _raise_budget(self, project_id: str, target: dict, grant: dict) -> dict:
         return self.cp.budget_raises.apply(project_id, target, {"id": grant["decided_by"], "kind": "human"})
 
@@ -485,6 +497,33 @@ class OwnerOperations:
             raise Unavailable("the project has no release path on this plane yet: nothing keeps its data sets")
         return {"dataset": d["name"], "record": book.declare(project_id, actor=self._owner(project_id, grant), **d), "signed_at": grant["granted_at"]}
 
+    def _record_trust(self, project_id: str, target: dict, grant: dict) -> dict:
+        from asmh.release.api import verified_trust
+        _exactly(target, "signed", "reason")
+        try:
+            signed = json.loads(target["signed"], parse_constant=_no_constant, object_pairs_hook=_no_name_twice)
+        except (ValueError, RecursionError) as e:
+            raise ValidationError(f"not a signed trust statement: {e}") from None
+        if not isinstance(signed, dict) or set(signed) != {"record", "signed_by", "signature"} or not isinstance(signed["signed_by"], dict) \
+                or set(signed["signed_by"]) != {"identity", "key_id"}:
+            raise ValidationError("not a signed trust statement: it names exactly record, signed_by (identity, key_id) and signature")
+        owner = self._owner(project_id, grant)
+        if signed["signed_by"]["identity"] != owner["id"]:
+            raise PolicyDenied("the trust statement is signed by another person than this file")
+        self._not_overtaken(project_id, "PROJECT_TRUST", "trust_of", project_id, grant)
+        path = self.cp.release_paths.get(project_id)
+        if path is None:
+            raise Unavailable("the project has no release path on this plane yet: no trust policy to hold the statement against")
+        with self.cp.store.read() as u:
+            now = u.projections.get("record:project_trust", project_id)
+        held = 0 if now is None else now.version
+        again = now is not None and {k: thaw(now.data).get(k) for k in signed} == signed   # a crash before this operation's own record
+        verified_trust(signed, project_id, held if again else held + 1, owner=self.trust_of(), policy=path.verifier.policy)
+        if not again:
+            self.cp.engine.put_record("project_trust", project_id, signed, project_id=project_id, actor=owner, expected_version=held,
+                                      idempotency_key=f"project-trust:{grant['authorization']}")
+        return {"trust_of": project_id, "version": signed["record"]["version"], "signed_at": grant["granted_at"]}
+
     def _approve_versions(self, project_id: str, target: dict, grant: dict) -> dict:
         _exactly(target, "candidates", "reason")
         if target["candidates"] not in CANDIDATES:
@@ -520,6 +559,22 @@ class OwnerOperations:
             return type(candidates) is int and 2 <= candidates <= int(claim["target"]["candidates"])
         except (AsmhError, KeyError, TypeError, ValueError):
             return False
+
+    def _ask_end(self, project_id: str, target: dict, grant: dict) -> dict:
+        from asmh.core.api import PreconditionFailed, ReadView
+        from asmh.sched.composition import project_binds
+        _exactly(target, "reason")
+        if self.cp.engine.enabled_phase < 6:
+            raise PolicyDenied("the retirement of a project is phase 6 work and this plane does not enable it (FR-OP-05)")
+        plane = getattr(self.cp.late, "retirement", None)
+        if plane is None:
+            raise Unavailable("the retirement of projects is not composed on this plane")
+        with self.cp.store.read() as u:
+            binds = project_binds(ReadView(u), project_id)
+        try:
+            return {"asked": plane.ask(project_id, target["reason"], binds)}
+        except PreconditionFailed as e:
+            raise PolicyDenied(f"this project cannot be ended now: {e.detail}") from None
 
     # ---- the labels of a judge's calibration (S4.3.1)
     def _signer(self, capability: str) -> Callable[[str, dict], dict[str, str]]:
@@ -666,22 +721,6 @@ class OwnerOperations:
                 out.append({"replay": w["replay_id"], "digest": w["digest"], "commit": w["commit"], "verdict": w["record"]["verdict"], "read": f"replays/{f.name}",
                             "scores": sorted(x["id"] for x in w["record"]["rubric"] if x["scoring_rule"] == "EXPERT")})
         return out
-
-    def _ask_end(self, project_id: str, target: dict, grant: dict) -> dict:
-        from asmh.core.api import PreconditionFailed, ReadView
-        from asmh.sched.composition import project_binds
-        _exactly(target, "reason")
-        if self.cp.engine.enabled_phase < 6:
-            raise PolicyDenied("the retirement of a project is phase 6 work and this plane does not enable it (FR-OP-05)")
-        plane = getattr(self.cp.late, "retirement", None)
-        if plane is None:
-            raise Unavailable("the retirement of projects is not composed on this plane")
-        with self.cp.store.read() as u:
-            binds = project_binds(ReadView(u), project_id)
-        try:
-            return {"asked": plane.ask(project_id, target["reason"], binds)}
-        except PreconditionFailed as e:
-            raise PolicyDenied(f"this project cannot be ended now: {e.detail}") from None
 
     def _not_overtaken(self, project_id: str, capability: str, name: str, subject: str, grant: dict) -> None:
         """A file about something is refused once one that was signed later was applied to it."""
