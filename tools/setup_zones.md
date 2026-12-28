@@ -121,7 +121,8 @@ only under a manifest that one of them signed. After a change of your key or of 
 
 It also shows the independent verifiers of that branch and the commit that it installs, and gives both to the verification controller. The
 controller signs evidence only for a trial whose evaluation protocol you signed for exactly this commit, and counts a person's review of a
-protected test or of the source only with that person's own signature, which it checks against these keys. So check out the commit that your
+protected test or of the source only with that person's own signature, which it checks against these keys. The broker too takes your protocol for this commit only, and for the one
+project that belongs to the reservation; your command shows it when you sign. So check out the commit that your
 protocol names before you install, and install again whenever either changes. A setup from before December 28 names neither: the controller then
 refuses every protected trial and asks for this command.
 
@@ -238,6 +239,27 @@ rights and keeps a container's limits, and then, as the runner's user, what a pr
   sudo python3 /opt/asmh-zones/src/tools/setup_zones.py check
   ```
 * **Also needed for a protected trial:** one passed run of the workflow `kvm-role-sandbox` for exactly that commit (no spend).
+* **Revoke** a key of yours or of a verifier, or your approval of one trial. Do step 1 at once, before anything else. When you cannot reach this
+  computer, cancel the run on GitHub first, and do step 1 as soon as you can.
+
+  1. On this computer. It works at any time, also while a trial runs, and needs no fetch, no install and no restart:
+
+     ```bash
+     cd /
+     sudo python3 /opt/asmh-zones/src/tools/setup_zones.py revoke --key-id KEY --reason "TEXT"
+     ```
+
+     For one trial only: `--reservation RESERVATION` in place of `--key-id KEY`, and nothing else is to be done. The command must say `REVOKED`. The
+     broker reads this before every call: it ends the trial's session and sends nothing more; a call that is already under way still ends and is
+     counted. `KEY` is the key's id as `install` showed it; a wrong one is refused and the right ones are shown.
+  2. Have the key marked `REVOKED` in `governance/reviewers/register.json`, by a pull request to the protected branch that you merge
+     (`tools/reviewer_cli.py revoke`). A new key is added in the same way.
+  3. Install and start as in "For another commit" above, at the commit that is installed now or a newer one. Until this step the broker sends
+     no call **for anybody**: the register installed here still names the revoked key as in use, and each refusal says so.
+  4. What the revoked key had approved stays refused for good. Sign the protocol again with the new key, for a new reservation when the old
+     one was revoked.
+
+  A revocation is never taken back, and no later install forgets it, not even one with an older register.
 * **What each trial spent:** `sudo cat /srv/asmh/custody/asmh-broker/spend.json`; every call without its text: `calls.jsonl` beside it.
 * **"The key register is gone", "names signatures, but ... holds no key", "the signature log cannot be counted" or "line N of the signature log cannot be read":** the signer stops
   rather than start again with new keys or forget what was signed. Do not delete anything in `/srv/asmh/custody/asmh-signer`. With a backup all its

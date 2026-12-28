@@ -524,14 +524,14 @@ def _(tmp, mp):
 
 
 # ------------------------------------------------------------------------------------------------ approvals, reviews, qualification
-@row("approvals of held-out suites", "evals/heldout_approval:qualification_report", names="approvals")
+@row("approvals of held-out suites", names="approvals")
 def _(tmp, mp):
     from asmh.evals import heldout_approval as H
     f = put(tmp / "approvals.json", {"format": H.APPROVALS_FORMAT, "approvals": [], "revocations": []})
     return f, lambda: H.load_approvals(f)
 
 
-@row("signed qualification result", "evals/heldout_approval:qualification_report", names="qualification result")
+@row("signed qualification result", "evals/heldout_approval:signed_result", names="qualification result")
 def _(tmp, mp):
     from asmh.evals import heldout_approval as H
     approvals = put(tmp / "approvals.json", {"format": H.APPROVALS_FORMAT, "approvals": [], "revocations": []})

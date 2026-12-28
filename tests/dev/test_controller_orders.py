@@ -19,6 +19,7 @@ from asmh.sched.api import OwnerOperations
 from asmh.verify import controller_orders as O
 from asmh.verify.api import CONTROLLER, VerificationService
 from asmh.verify.controller_service import _Look
+from tests.dev import zone_services as Z
 from tests.dev.conftest import *  # noqa: F401,F403
 from tests.dev.owner_signing import owner_key, owner_register, signed_operation
 from tests.dev.test_controller_retention import Session, _fill, svc  # noqa: F401

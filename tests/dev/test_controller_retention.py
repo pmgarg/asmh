@@ -508,7 +508,8 @@ def test_a_projects_file_that_is_gone_is_not_its_beginning(svc, what, said):
 def _ledgered(service, project):
     """As the control plane has a test admitted: through the call, which writes the ledger's line."""
     s, body = Session(service, project).real, TVS.PROT1
-    s.id, s.approved = "s1", Approved({TVS.REQ: SA.requirement(TVS.REQ)}, "sha256:0", design=SA.design(project, {"TO-ADD": [TVS.C1]}, {TVS.REQ: 1}))
+    s.id, s.approved = "s1", Approved({TVS.REQ: SA.requirement(TVS.REQ)}, "sha256:0", design=SA.design(project, {"TO-ADD": [TVS.C1]}, {TVS.REQ: 1}),
+                                      key=SA.owner_key()[0]["key_id"])
     s._store(method="admit", args=[CONTROLLER, {**TVS.ptest(TVS.C1, body, "TO-ADD"), "project_id": project}, body])
     assert len(s.store.inventory(CONTROLLER, purpose="test")) == 1
 

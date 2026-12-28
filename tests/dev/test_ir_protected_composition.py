@@ -30,7 +30,7 @@ from tests.dev import signed_approvals as SA
 from tests.dev import test_verify_service as TVS
 from tests.dev import zone_services as Z
 from tests.dev.policy_fixtures import ensure_tools
-from tests.dev.test_cp20_trial_identity import RES, runner_key_file  # noqa: F401 (autouse: the trial key per test)
+from tests.dev.test_cp20_trial_identity import runner_key_file  # noqa: F401 (autouse: the trial key per test)
 from tests.dev.test_cp33_paid_preflight import HOLDS, ProbeReached, _drive, _route, candidate, policy  # noqa: F401 (fixtures)
 from tests.dev.test_evidence import producer, record, signer, verifier  # noqa: F401 (fixtures)
 
@@ -199,7 +199,7 @@ def test_a_trial_does_not_go_on_with_a_signer_older_than_its_evidence(services, 
     for _ in range(2):
         with pytest.raises(PolicyDenied, match="nothing was spent: the signer's log has fewer signatures.*older copy.*new reservation"):
             _again(**mine_only)
-    other = _again(reservation="reservation:zone-tests-2", sessions=tmp_path / "another.json")                    # another project's trial goes on
+    other = _again(reservation="reservation:another", sessions=tmp_path / "another.json")                    # another project's trial goes on
     _close(*other)
     signer_with(newest)
     _close(*_again(**mine_only))
@@ -230,7 +230,7 @@ def test_a_trial_does_not_go_on_when_both_services_forgot_the_same(services, mad
     for _ in range(2):
         with pytest.raises(PolicyDenied, match="nothing was spent: the verification controller has 2 of the 3 tests, results and signatures.*new reservation"):
             _again(**mine_only)
-    _close(*_again(reservation="reservation:zone-tests-2", sessions=tmp_path / "another.json"))
+    _close(*_again(reservation="reservation:another", sessions=tmp_path / "another.json"))
 
 
 @pytest.mark.parametrize("spent, booked, why", [
@@ -409,7 +409,7 @@ def test_a_protected_trial_signs_with_the_zone_and_a_paid_one_needs_the_qualific
     assert _signed(signing)[2] == 0
     kept = json.loads((tmp_path / "s" / PC.SESSIONS).read_text())
     assert kept["controller"] == signing["signatures"]["own_sessions"] and kept["signer"]
-    _close(*_again(reservation=K.base_reservation(RES)))                                                    # the trial's session ended with it
+    _close(*_again(reservation=rec["reservation"]))                                                    # the trial's session ended with it
     if in_force:
         assert isinstance(exc, ProbeReached), exc
         return
@@ -533,8 +533,7 @@ def test_a_trial_that_has_spent_most_of_its_budget_is_resumed(services, tmp_path
         for n, spent in enumerate((0.0, 1.5, 2.5, 4.0, 4.9)):
             name = f"reservation:t{n}"
             suspended(K.run_state(name), budget=5.0, charged=spent, reservation=name)
-            signed = Z.signed_for(name)["body"]["scope"][0]
-            broker.book.open(name, 5.0, scope={"project": signed["project_id"], "execution": signed["execution"]})
+            broker.book.open(name, 5.0, scope={"project": project_of(name), "execution": Z.signed_for(name)["body"]["scope"][0]["execution"]})
             broker.book.settle(name, broker.book.reserve(name, spent, "s1"), spent)
             with pytest.raises(Opened, match=str(round(5.0 - spent, 6))):
                 start(name, round(5.0 - spent, 6))
