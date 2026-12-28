@@ -55,6 +55,10 @@ class Deployer:
         return a.observe(intent)
 
 
+NO_RELEASE_WAIT = "release-composition"
+REFUSED_TURNS = 3
+
+
 class ReleasePath:
     """`build`: asmh.release BuildService; `records`: BuildRecords; `envelope(ref)`: the bytes of a stored signed statement; `trust`: the trust
     policy; `licences`: (approved dependency policy, the project's licence profile); `owner`: asmh.evals ReviewerTrust; `target`: a DeployTarget; `producer`: the verification controller's signing session; `runtime(project
@@ -64,6 +68,7 @@ class ReleasePath:
                  licences: tuple[Mapping[str, Any], str], owner: Any, target: Any, producer: Any, runtime: Callable[[str], tuple[int, Mapping[str, Any]]], rule: HealthRule = HealthRule()):
         self.cp, self.project_id, self.target, self.runtime = cp, project_id, target, runtime
         self.why: str | None = None
+        self._refused = ("", 0)                                 # why nothing could be composed, and for how many turns in a row
         clock: Callable[[], datetime] = cp.clock.dt
         gates = self.gates = ReleaseGates(cp, file=build.file, more=self._more, targets=lambda pid: {
             f"{e}/{pid}" for e in ("staging", "production")} if pid == project_id else ())
@@ -217,11 +222,19 @@ class ReleasePath:
             return None
         try:
             c = self.cp.release_machine.tree.compose(self.project_id)
-            if c.source_commit in tried:
-                return None                                     # it serves already, or it was tried and refused
-            rid = self.pipeline.create(c, name=f"release {c.sequence}")
+            # None: it serves already, or it was tried and refused
+            rid = None if c.source_commit in tried else self.pipeline.create(c, name=f"release {c.sequence}")
         except AsmhError as e:
-            out.append({"action": "NO_RELEASE", "reason": f"{e.detail} {e.extensions.get('failed') or ''}"[:900], "after": newest and newest.entity_id})
+            why = f"{e.detail} {e.extensions.get('failed') or ''}".strip()[:900]
+            out.append({"action": "NO_RELEASE", "reason": why, "after": newest and newest.entity_id})
+            n = self._refused[1] + 1 if self._refused[0] == why else 1
+            if n == REFUSED_TURNS:                              # no passing fault: the owner is told once. It holds nothing, so that the cause can be repaired
+                self.cp.waits.escalate(self.project_id, NO_RELEASE_WAIT, f"what is merged cannot be released: {why}", hold=False)
+            self._refused = (why, n)
+            return None
+        self._refused = ("", 0)
+        self.cp.waits.settle(self.project_id, NO_RELEASE_WAIT)
+        if rid is None:
             return None
         out.append({"action": "COMPOSED", "release": rid, "commit": c.source_commit})
         return rid
