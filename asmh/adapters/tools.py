@@ -90,8 +90,10 @@ def language(path: str, text: str) -> str | None:
     notebook, then Python-parsing content that defines or imports something."""
     m = re.search(r"(\.[A-Za-z0-9]+)$", path or "")
     e = m.group(1).lower() if m else ""
-    if e in PY_EXT or e in SH_EXT or e == ".json":
+    if e in PY_EXT or e == ".json":
         return e
+    if e in SH_EXT:                                       # R31 P17-c: the interpreter named in the file runs it, whatever the name says
+        return ".py" if _PY_SHEBANG.match(_nobom(text or "").split("\n", 1)[0]) else e
     if (path or "").rsplit("/", 1)[-1] in PY_NAMES:
         return ".py"
     head = _nobom(text or "").split("\n", 3)

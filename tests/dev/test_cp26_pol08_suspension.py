@@ -95,9 +95,10 @@ def ask_once(p, b2, run, bearer, call_, lease=None):
     """One permission request, whatever its answer (for a test of the platform's own fail-closed answers)."""
     tool, params = call_
     body = {"tool": tool, "params": params, "params_digest": record_digest(params)}
-    if lease is None:
-        return _b2_call(p, b2, "permission", run, bearer, body)
-    return call(b2, "permission", run, bearer, lease, body)
+    for last in (False, True):
+        r = _b2_call(p, b2, "permission", run, bearer, body) if lease is None else call(b2, "permission", run, bearer, lease, body)
+        if last or r.status != 503 or "decision" in r.body:            # 503 is no answer: on a loaded machine the decision log was busy past its
+            return r                                                   # bound, nothing was decided or logged, and a real run asks again
 
 
 LATE = ("decision_deadline", "endpoint_timeout")

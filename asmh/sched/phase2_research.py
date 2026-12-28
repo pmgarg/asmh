@@ -144,8 +144,8 @@ class ResearchDependencyGuards(SchedulerGuards):
 
     def __init__(self, resolved: Callable[[Any, str, str], tuple[bool, str]],
                  design_waits: Callable[[Any, str], str | None] | None = None,
-                 discovery_waits: Callable[[Any, str], str | None] | None = None):
-        super().__init__(design_waits=design_waits, discovery_waits=discovery_waits)
+                 discovery_waits: Callable[[Any, str], str | None] | None = None, **kw: Any):
+        super().__init__(design_waits=design_waits, discovery_waits=discovery_waits, **kw)
         self.resolved = resolved
 
     def dependencies(self, ctx: GuardContext) -> list[str]:
@@ -304,10 +304,10 @@ class ResearchPlane:
         return lambda run: run_profile_of(self.cp.engine)(run)
 
     def dependency_guards(self, design_waits: Callable[[Any, str], str | None] | None = None,
-                          discovery_waits: Callable[[Any, str], str | None] | None = None) -> ResearchDependencyGuards:
+                          discovery_waits: Callable[[Any, str], str | None] | None = None, **kw: Any) -> ResearchDependencyGuards:
         def resolved(view, project_id, task_id):
             return R.research_dependency(self.ctl, self.cp._research_approvals)(view, project_id, task_id)
-        return ResearchDependencyGuards(resolved, design_waits, discovery_waits)
+        return ResearchDependencyGuards(resolved, design_waits, discovery_waits, **kw)
 
     def capability_guards(self, base: Callable[[GuardContext], tuple[bool, str]]) -> dict[str, Callable]:
         def capability_available(ctx: GuardContext) -> tuple[bool, str]:
