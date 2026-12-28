@@ -12,7 +12,7 @@ from asmh.sched.parallel.coordination import KINDS, MAX_NOTICES, RECORD, Coordin
 from tests.dev import test_integration_flow as IF
 from tests.dev.test_p2_ancestor_adaptation import adder, build, commit, end, only, page, report
 from tests.dev.test_phase2_design import review_design
-from tests.dev.test_p5_parallel_builders import at_work, put, why, world
+from tests.dev.test_p5_parallel_builders import CONTROLLER, at_work, put, why, world
 
 
 class Pair:
@@ -116,7 +116,10 @@ def test_a_request_the_design_owner_does_not_follow_ends_refused_and_nobody_is_s
 def test_every_kind_of_notice_is_a_typed_record_with_its_version(monkeypatch):
     """AT-FR-TG-14: the six kinds of the requirement, no other; each recorded by the control plane and valid by the schema of CR-0150."""
     w = Pair()
-    done = build(w.p, w.p.c[1], "SUCCEEDED")                 # nothing asked for a merge of it, or the merge is in the baseline
+    done, merged = build(w.p, w.p.c[1], "SUCCEEDED"), new_id("art")
+    w.p.eng.put_record("merge_request", merged, {"task": done, "status": "MERGED"}, project_id=w.p.prj, actor=CONTROLLER, idempotency_key="mr")
+    w.p.eng.put_record("verified_baseline", new_id("art"), {"sequence": 2, "commit": "e" * 40, "tree": "f" * 40, "merge_request": merged},
+                       project_id=w.p.prj, actor=CONTROLLER, idempotency_key="vb")
     task, sent = lambda t: {"type": "TASK", "task_id": t}, {}                                        # noqa: E731
     for kind, frm, subject in (("BLOCKER", w.a, task(w.b)), ("CLARIFICATION", w.a, ADD), ("DEPENDENCY_READY", w.a, task(done)),
                                ("INTERFACE_CHANGE_REQUEST", w.a, ADD), ("HANDOFF", w.b, task(w.b)), ("CANCELLATION", w.a, task(w.a))):
@@ -161,11 +164,11 @@ def test_a_worker_cannot_end_another_workers_task_and_giving_up_its_own_leases_i
 
 def test_a_dependency_is_ready_only_when_it_is_in_the_product():
     w = Pair()
-    done = build(w.p, w.p.c[1])
+    done, never = build(w.p, w.p.c[1]), build(w.p, w.p.c[1], "SUCCEEDED")                # never: verified, but nobody asked for its merge
     put(w.p, done, "SUCCEEDED")
     w.p.eng.put_record("merge_request", new_id("art"), {"task": done, "status": "AUTHORISED"}, project_id=w.p.prj, actor=IF.SVC,
                        idempotency_key="mr")
-    for t in (w.b, done):
+    for t in (w.b, done, never):
         with pytest.raises(PolicyDenied):
             w.send(w.a, "DEPENDENCY_READY", {"type": "TASK", "task_id": t}, ack=[w.b])
 

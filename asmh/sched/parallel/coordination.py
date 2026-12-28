@@ -130,8 +130,10 @@ class Coordination:
                 raise ValidationError(f"task {t} cannot acknowledge a notice: only another build task that has not ended can")
         if kind == "DEPENDENCY_READY":
             t = view.projection("task", subject["task_id"])
-            if t.state != "SUCCEEDED" or (why := unreconciled_merge(view, t.entity_id)):
-                raise PolicyDenied(f"task {t.entity_id} is not merged into a verified baseline" + (f": {why}" if t.state == "SUCCEEDED" else ""))
+            asked = any(m.data.get("task") == t.entity_id and m.data.get("project_id") == pid for m in view.projections("record:merge_request"))
+            why = f"it is {t.state}" if t.state != "SUCCEEDED" else unreconciled_merge(view, t.entity_id) if asked else "nobody asked for its merge"
+            if why:
+                raise PolicyDenied(f"task {t.entity_id} is not merged into a verified baseline: {why}")
         return {"kind": kind, "from_task": tid, "run_id": run_id, "subject": subject, "body": body["body"], "needs_ack_from": body["needs_ack_from"],
                 "acks": [], "status": "OPEN", "created_at": self.clock(), "request": body}
 

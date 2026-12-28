@@ -982,7 +982,6 @@ ELSEWHERE = {
     **dict.fromkeys(("release/bundle:opened", "release/targets:ContainerTarget._start", "release/targets:ContainerTarget.runtime"),
                     "out of a release file whose bytes were compared with their signed digest a moment before (test_build_service.py)"),
     "release/build_service:_own_name": CANDIDATE,
-    "sched/parallel/coordination:_form": "the schema of a notice, a file of the package; without it no notice is written (test_p5_coordination.py)",
     "release/attack:_attacked": "the report a container that this process started has just written; without one that reads there is no answer",
     "release/build_service:main": "the configuration that its starter wrote a moment before; without it the service does not start",
     "release/build_service:BuildZone.__init__": "the answer of a process this one has just started; written whole under another name first",
