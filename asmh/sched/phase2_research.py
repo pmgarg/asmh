@@ -41,6 +41,7 @@ from asmh.research import api as R
 from asmh.sched.design_stage import adr_evidence, adr_refusal, artifact_binds, content_digest, granted_on
 from asmh.sched.experiments import LIVE_RUN as WORKING_RUN, SPIKE_REPLAY, WAITING, WANTED, Experiments
 from asmh.sched.leases import lease_of
+from asmh.sched.paper_plane import ORDER as PAPER_ORDER, PaperPlane, denied_on
 from asmh.sched.research_decisions import OPTIONAL_KEYS, ResearchDecisions, owner_catalog, requirement_tags
 from asmh.sched.project import CONTROL_PLANE_PRINCIPAL
 from asmh.sched.scheduler import SchedulerGuards
@@ -172,8 +173,13 @@ class ResearchDependencyGuards(SchedulerGuards):
 
 
 class ResearchPlane:
+    LIKE = LIKE_ITS_RESEARCH
+
     def __init__(self, cp: Any, settings: ResearchSettings):
         self.cp, self.s = cp, settings
+        # level 3 paper-to-code, from enabled phase 5 (asmh.sched.paper_plane); None: nothing of it exists
+        self.paper: PaperPlane | None = PaperPlane(self) if cp._enabled_phase() >= 5 else None
+        self.approvals = _StoreApprovals(cp)
         self._level2 = CapabilityRegister(deployed_phase=cp.deployed_phase, research_depth=lambda view, pid: 2)
         self._brokers: dict[str, tuple[Any, R.ResearchBroker]] = {}
         # the runtime's experiment stores and replay (asmh.adapters.experiments), set when a runtime is bound to the plane
@@ -182,7 +188,7 @@ class ResearchPlane:
         self.stands = Experiments(clock=lambda: cp.clock.dt(), unpaid=self._unpaid, run_stands=lambda tid, view: cp.phase2.trajectory.stands(tid, view),
                                   replays=lambda: "REPORT" if self.s.replayer is not None else "FILES" if self.experiments is not None else None,
                                   refused=lambda view, t: cp.lapsed_questions.refused_stop(view, "task", t.entity_id),
-                                  research=lambda view: self.ctl.on_view(view))
+                                  research=lambda view: self.ctl.on_view(view), paper=lambda: self.paper)
         # (run id, digest) -> the bytes a run uploaded under that digest (the runtime's output store)
         self.output_of: Callable[[str, str], bytes | None] = lambda _run_id, _digest: None
 
@@ -190,10 +196,11 @@ class ResearchPlane:
     def controller(self, engine: Any) -> R.ResearchController:
         """ControlPlane.research_factory in phase 2."""
         return R.ResearchController(
-            engine, catalog=lambda pid: self.sources(pid)[0], approvals=_StoreApprovals(self.cp),
+            engine, catalog=lambda pid: self.sources(pid)[0], approvals=self.approvals,
             judge_route=self._judge_route, human_roles=self.cp.directory.human_roles,
             indexed_repositories=self.s.indexed_repositories, clock=self.cp.clock.dt, phase=self.cp.deployed_phase,
             selected_level=selected_level, report_body=lambda run_id, digest: self.output_of(run_id, digest),
+            **({"reproduction": self.paper.reproduction} if self.paper is not None else {}),
             rounds_open=True, experiment_open=lambda pid, task_id, view: self._viewed(view, lambda v: self.stands.open(v, pid, task_id)))
 
     def _viewed(self, view: Any, read: Callable[[Any], Any]) -> Any:
@@ -643,6 +650,7 @@ class ResearchPlane:
                                                  if self.stands.of_report(v, p).state in (WANTED, WAITING)})
             for t in self._research_tasks(project_id):
                 if not (t.data.get(R.RESEARCH_OF) and t.state in TERMINAL_TASK and t.data[R.RESEARCH_OF] not in keep
+                        and not (self.paper is not None and self._viewed(None, lambda v, t=t: self.paper.wants(v, t)))
                         and self._sandbox_gone(t.data.get("current_run_id"))):
                     continue
                 try:
@@ -771,6 +779,8 @@ class ResearchPlane:
         """(ref, text) context of a CLAIM_CHECK job: the claims, each cited passage inside the untrusted-data envelope with
         the snapshot around it, the questions and the report. Nothing of the research agent's session. None: not a claim
         check, or its ledger moved on (then the run has nothing to judge and its submission would be refused)."""
+        if self.paper is not None and task.get(PAPER_ORDER):
+            return self.paper.review_items(task)
         order = task.get(CLAIM_CHECK_ORDER)
         if task.get("assurance_type") != "CLAIM_CHECK" or not isinstance(order, Mapping):
             return None
@@ -839,7 +849,7 @@ class ResearchPlane:
         with self.cp.store.read() as u:              # a repeated question is answered by the task that repeats it
             view = ReadView(u)
             named = {R.repeated_by(view, pid, str(d)) for d in task.get("depends_on") or ()}
-        out = []
+        out = self.paper.writer_items(task) if self.paper is not None else []
         brief = self.ctl.brief(pid, task)                        # level 2 and 3 from phase 5: what this run is held to and where the research stands
         for t in self._questions(pid):
             if t.entity_id in (task.get("id"), task.get(R.ROUND_OF)) or not (kind == "DESIGN" or t.entity_id in named):
@@ -1082,6 +1092,11 @@ class _StoreApprovals:
     def granted(self, project_id: str, kinds: Iterable[str], subject_id: str, digest: str) -> str | None:
         with self.cp.store.read() as u:
             return self.cp._research_approvals(ReadView(u)).granted(project_id, kinds, subject_id, digest)
+
+    def denied(self, project_id: str, kinds: Iterable[str], subject_id: str, digest: str) -> str | None:
+        """A person's no to exactly this content that no later yes replaced."""
+        with self.cp.store.read() as u:
+            return denied_on(ReadView(u), project_id, kinds, subject_id, digest)
 
 
 def _budget_id(run_id: Any) -> str:

@@ -89,6 +89,12 @@ STAGE_OBLIGATIONS: dict[str, StageObligation] = {o.kind: o for o in (
         "none in the stage: the controller replays each spike", RUN_BOUND,
         "the controller's spike replay (SR-16) and the expert review of the plan"),
     StageObligation(
+        "RESEARCH/REPRODUCTION", ("artifact.register",),
+        "an artifact.register of this run is ACCEPTED: the implementation provenance of the commit it ends with",
+        ("k5_body", "id_refs", "derived_fields"), IN_RUN,
+        "none in the stage: the controller checks the product and orders its repair (C13.12)", RUN_BOUND,
+        "the independent requirement review, the runtime checks and the clean replay (C13.11)"),
+    StageObligation(
         "DESIGN", ("design_compilation.submit",),
         "a design_compilation.submit of this run is ACCEPTED",
         ("k5_body", "id_refs", "derived_fields", "design_coverage"), IN_RUN,
@@ -154,6 +160,8 @@ STAGE_OBLIGATIONS: dict[str, StageObligation] = {o.kind: o for o in (
 
 def stage_key(task: Mapping[str, Any]) -> str:
     kind = str(task.get("kind"))
+    if kind == "RESEARCH" and task.get("research_of") and task.get("paper_order"):      # written by the controller only (C09.12)
+        return "RESEARCH/REPRODUCTION"
     if kind == "RESEARCH" and task.get("research_of"):
         return "RESEARCH/EXPERIMENT"
     if kind == "RESEARCH" and task.get("research_level") == 1:          # written by the controller only (C09.1)

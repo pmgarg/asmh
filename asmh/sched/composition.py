@@ -1007,6 +1007,8 @@ class ControlPlane:
             self.subject_binds = {**phase2_binds(self), **self.subject_binds}
         self.late: LatePhases | None = None     # phases 3 and 6, from enabled phase 3 (composed below)
         self.subject_binds = {**late_binds(self), **self.subject_binds}
+        if self._paper is not None:
+            self.subject_binds = {**self._paper.subject_binds(), **self.subject_binds}
         self.leases = LeaseManager(None, clock=self.clock.ts, ttl=self.lease_ttl)
         self.lifecycle = ProjectLifecycle()
         self.task_effects = TaskRunEffects(runtime_for=self.runtime_for, profile_for=(_run_profile if self.phase2_research is None else
@@ -4606,6 +4608,7 @@ class ControlPlane:
                             *((("A", research_committers(self.research, run_profile=self.research_run_profile)),)
                               if self.research is not None else ()),
                             *((("D", self.phase2_research.committers()),) if self.phase2_research is not None else ()),
+                            *((("D", self._paper.committers()),) if self._paper is not None else ()),      # phase 5 (S5.2.3)
                             *((("B", self.phase2.trace.committers()),) if self.phase2 is not None else ()),     # S2.5.1
                             ("B", thread_committers(self.engine, current_of=self._trace_versions, clock=self.clock.iso)),
                             # CP18 policy signing 9.1: the agent's dependency proposals reach the project's composed
@@ -4619,6 +4622,8 @@ class ControlPlane:
                     raise ValidationError(f"proposal kind {kind} offered twice ({offered[kind]}, then {owner})")
                 committers[kind], offered[kind] = fn, owner
         self.proposal_owners = offered
+        if self._paper is not None:
+            committers["rubric_score.submit"] = self._paper.score_committer(committers.get("rubric_score.submit"))
         if "protected_test.submit" in committers:
             # checkpoint 30 (D7, FR-SM-07): an admitted protected test is a new version of the project's protected suite;
             # it is announced (fan-out) as soon as D's committer returns, outside the protected store's call
@@ -4648,6 +4653,11 @@ class ControlPlane:
                 self.announce_test_suite(pid)
             return out
         return submit
+
+    @property
+    def _paper(self) -> Any:
+        """Paper-to-code on this plane (asmh.sched.paper_plane), or None below phase 5."""
+        return None if self.phase2_research is None else self.phase2_research.paper
 
     # ------------------------------------------------------------------------------------------- D rubric scoring
     def judge_registry(self, project_id: str) -> JudgeRegistry:
@@ -4731,6 +4741,8 @@ class ControlPlane:
             raise NotFound(f"verification job {job_id} not found")
         if self.phase2_research is not None and t.data.get("assurance_type") == "CLAIM_CHECK":
             return self.phase2_research.decide(t, verdict, rationale, actor)
+        if self._paper is not None and t.data.get("paper_order"):
+            return self._paper.decide(t, verdict, rationale, actor)
         pid = t.data.get("project_id")
         scorer = self.rubric_scorer(pid)
         found = self.judge_job_of({"id": job_id, "project_id": pid})

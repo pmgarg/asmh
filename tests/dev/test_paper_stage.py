@@ -4,6 +4,7 @@ replays, the git repository and the snapshots are the real ones."""
 from __future__ import annotations
 
 import copy
+import json
 import hashlib
 import subprocess
 import threading
@@ -405,3 +406,16 @@ def test_a_contract_of_another_run_task_or_level_is_refused(tmp_path, ctx, level
     with pytest.raises(PolicyDenied, match=says):
         p.stage.committers()["paper_contract.submit"](_ctx(p, **ctx))
     assert p.turn() == []
+
+
+def test_a_unit_that_breaks_the_invariant_is_a_failure_of_its_own():
+    """AT-FR-VR-21: all verdicts PASS and every check ran well, but an empty predicate names a unit: it is diagnosed, and it is part of the failure's key."""
+    from asmh.verify.scientific import failures
+    d = "sha256:" + "a" * 64
+    args = dict(project_id="prj_01ARZ3NDEKTSV4RRFFQ69G5FAV", task_id="tsk_01ARZ3NDEKTSV4RRFFQ69G5FAV", contract_digest=d, commit="c" * 40, attempt=1,
+                created_at="2026-12-28T12:00:00.000Z", verdicts={"unit_001": {"verdict": "PASS"}},
+                runtime=[{"check": "smoke", "outcome": "PASS", "observed": None, "log_digest": d}])
+    with pytest.raises(PolicyDenied, match="has not failed"):
+        failures.diagnose(**args, violations=[])
+    one, other = (failures.diagnose(**args, violations=[{"unit_id": u, "predicate": "Resp"}]) for u in ("unit_001", "unit_002"))
+    assert one["recovery_action"] == "REPAIR" and "unit_001: Resp" in json.dumps(one["record"]) and one["failure_key"] != other["failure_key"]

@@ -156,7 +156,7 @@ class PaperBuilds:
             r["verdicts"].update(rows)
         else:
             r["pending"] = rows
-        self._save(project_id, bid, b, version, f"review:{idempotency_key}")
+        self._save(project_id, bid, b, version, f"review:{run_id}:{idempotency_key}")
         return self.step(project_id, contract_id)
 
     @staticmethod
@@ -184,6 +184,29 @@ class PaperBuilds:
         r["reviewed"], r["pending"] = r["pending"], None
         self._save(project_id, bid, b, version, f"decide:{idempotency_key}", who)
         return self.step(project_id, contract_id)
+
+    def refuse_review(self, *, project_id: str, contract_id: str, commit: str, principal: Mapping[str, str], reason: str, idempotency_key: str) -> Step:
+        """A person does not accept what an uncalibrated judge read: nothing of it counts, and another review is asked for."""
+        self._on("refuse_review")
+        if principal.get("kind") != "human" or not REVIEW_ROLES & set(self.human_roles(str(principal.get("id")))):
+            raise PolicyDenied("a requirement review is decided by a registered person with the qa or expert role")
+        _, bid, b, version = self._open(project_id, contract_id)
+        r = self._base(b)
+        if r is None or r["commit"] != commit or r["pending"] is None:
+            raise Conflict(f"no review of {commit} waits for a person")
+        who = {"id": str(principal["id"]), "kind": "human"}
+        r["refused_reviews"] = [*(r.get("refused_reviews") or ()), {"review": r["pending"], "by": who, "reason": reason[:MAX_TEXT], "at": self._now()}]
+        r["pending"] = None
+        self._save(project_id, bid, b, version, f"refuse:{version}:{idempotency_key}", who)
+        return self.step(project_id, contract_id)
+
+    def asked(self, project_id: str, contract_id: str) -> dict[str, int]:
+        """What tells one ask from the next: how many candidates came, and how many reviews of the last one a person refused."""
+        return self.asked_in(self._open(project_id, contract_id)[2])
+
+    @classmethod
+    def asked_in(cls, b: Mapping[str, Any]) -> dict[str, int]:
+        return {"round": len(b["rounds"]), "refused_reviews": len((cls._base(b) or {}).get("refused_reviews") or ())}
 
     def pending(self, project_id: str, contract_id: str) -> dict[str, Any]:
         """The verdicts of an uncalibrated judge that a person decides on (state PERSON)."""
@@ -293,7 +316,11 @@ class PaperBuilds:
 
     def stuck(self, project_id: str, contract_id: str) -> dict[str, Any] | None:
         """The diagnosis that leaves the build to a person: neither a repair, nor another run of the checks that is still allowed."""
-        r = self._base(self._open(project_id, contract_id)[2]) or {}
+        return self.stuck_in(self._open(project_id, contract_id)[2])
+
+    @classmethod
+    def stuck_in(cls, b: Mapping[str, Any]) -> dict[str, Any] | None:
+        r = cls._base(b) or {}
         d = r.get("diagnosis")
         return d if d and (d["recovery_action"] not in ("REPAIR", "RETRY") or d["recovery_action"] == "RETRY" and len(r.get("reruns") or ()) >= MAX_RERUNS) else None
 

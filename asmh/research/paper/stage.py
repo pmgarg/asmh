@@ -254,7 +254,7 @@ class PaperStage:
     def brief(self, project_id: str, contract_id: str, step: Step) -> dict[str, Any]:
         """What an agent is asked for: the frozen contract, how a product hands in its results, the failed units and the admitted ticket."""
         frozen = self.contracts.frozen(project_id, contract_id)
-        return {"asked": step.state, "contract_id": contract_id, "contract_digest": frozen["digest"], "contract": frozen["contract"],
+        return {"asked": step.state, **self.builds(project_id).asked(project_id, contract_id), "contract_id": contract_id, "contract_digest": frozen["digest"], "contract": frozen["contract"],
                 "file_contracts": frozen["file_contracts"], "output_rules": _rules().OUTPUT_RULES, "commit": step.commit, "units": list(step.units),
                 "why": step.why, "ticket": thaw(step.ticket["ticket"]) if step.state == "REPAIR" else None}
 
@@ -283,6 +283,13 @@ class PaperStage:
                                 "record": r["record"], "remarks": r["remarks"]})
         return out
 
+    def stands(self, view: Any, project_id: str, contract_id: str, held: Mapping[str, Any]) -> tuple[Step, dict[str, Any]]:
+        """(what is next, the build's record) of a frozen contract, as `view` has it."""
+        bid = derived_id("art", f"{BUILD}:{contract_id}:{held['digest']}")
+        p = view.projection(f"record:{BUILD}", bid)
+        b = thaw(p.data) if p is not None and p.data.get("project_id") == project_id else {"rounds": [], "tickets": []}
+        return self.builds(project_id).stands(project_id, held, bid, b), b
+
     # ---------------------------------------------------------------- the port of the research controller
     def reproduction(self, view: Any, project_id: str, research_task_id: str) -> dict[str, Any] | None:
         """{contract, frozen, problems} of the reproduction this research rests on. None: there is no result yet, so the decision waits. A build that
@@ -298,11 +305,7 @@ class PaperStage:
         if held["status"] != FROZEN or held.get("digest") != record_digest(held["contract"]):
             return {"contract": cid, "frozen": False, "problems": []}
         said = lambda *why: {"contract": cid, "frozen": True, "problems": list(why)}
-        bid = derived_id("art", f"{BUILD}:{cid}:{held['digest']}")
-        b = view.projection(f"record:{BUILD}", bid)
-        if b is None or b.data.get("project_id") != project_id:
-            return None
-        s = self.builds(project_id).stands(project_id, held, bid, thaw(b.data))
+        s, _ = self.stands(view, project_id, cid, held)
         if s.state == "STOPPED":
             return said(f"the paper was not reproduced: {s.why}"[:MAX_WHY])
         if s.state != "REPLAY":
