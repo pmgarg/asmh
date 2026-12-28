@@ -64,6 +64,10 @@ class DeployTarget(Protocol):
     def ask(self, environment: str, release_id: str, requests: Sequence[Mapping[str, Any]]) -> Mapping[str, Any]: ...
 
 
+# by name; `docker volume ls` and `network ls` name them by default
+LISTINGS = {"container": ("ps", "-a", "--format", "{{.Names}}"), "network": ("network", "ls", "--format", "{{.Name}}"), "volume": ("volume", "ls", "--format", "{{.Name}}")}
+
+
 class ContainerTarget:
     """`file(digest)`: the bytes of a release file from the plane's store. `ports`: {environment: the port on 127.0.0.1 its door has}; none
     given: a free one, kept as long as the door exists."""
@@ -308,6 +312,41 @@ class ContainerTarget:
                 self._ok(*end, name)
         shutil.rmtree(self.root, ignore_errors=True)
 
+    # -- the end of the project. What the product stored is data, not infrastructure: it goes in its own step, after the legal holds
+    def left(self) -> list[str]:
+        """Everything of the project the engine and this folder still have, asked now, whatever made it (also the copies of drills)."""
+        out = [f"{kind} {n}" for kind, listing in LISTINGS.items() if kind != "volume" for n in self._listed(listing)]
+        return sorted(out + [f"file {p.relative_to(self.root)}" for p in self.root.rglob("*") if p.is_file() and p.parent.name != "backups"])
+
+    def data_left(self) -> list[str]:
+        """The volumes with stored data, and the copies made before a change of production."""
+        return sorted([f"volume {n}" for n in self._listed(LISTINGS["volume"])] + [f"backup {p.relative_to(self.root)}" for p in self.root.glob("*/backups/*")])
+
+    def dismantle(self) -> None:
+        """The containers, networks and files of environments in which nothing serves any more."""
+        if busy := [e for e in ENVIRONMENTS if self._state(e)["active"]]:
+            raise ValidationError(f"a release still serves in {', '.join(busy)}")
+        for kind in ("container", "network"):
+            for name in self._listed(LISTINGS[kind]):
+                self._ok(*((kind, "rm", "-f", "-v") if kind == "container" else (kind, "rm")), name)
+        for p in self.root.iterdir():
+            for q in p.iterdir() if p.is_dir() else ():
+                if q.name != "backups":
+                    shutil.rmtree(q) if q.is_dir() and not q.is_symlink() else q.unlink()
+            if p.is_dir() and not any(p.iterdir()):
+                p.rmdir()
+            elif not p.is_dir():
+                p.unlink()
+
+    def delete_data(self) -> None:
+        for name in self._listed(LISTINGS["volume"]):
+            self._ok("volume", "rm", name)
+        for at in self.root.glob("*/backups"):
+            shutil.rmtree(at)
+
+    def _listed(self, listing: Sequence[str]) -> list[str]:
+        return self._ok(*listing, "--filter", f"label=asmh.project={self.project_id}").split()
+
     # -------------------------------------------------------------------------------------------------- containers
     def _start(self, environment: str, revision: Revision, state: Mapping[str, Any]) -> dict[str, Any]:
         digest, name = revision.digests[0], self._name(environment, revision.key)
@@ -451,10 +490,10 @@ class ContainerTarget:
         return state
 
     def _save(self, environment: str, state: Mapping[str, Any]) -> None:
-        _replace(self._at(environment) / "state.json", state)
+        replace_file(self._at(environment) / "state.json", state)
 
     def _route(self, environment: str, active: Sequence[Mapping[str, Any]]) -> None:
-        _replace(self._at(environment) / "route" / "route.json",
+        replace_file(self._at(environment) / "route" / "route.json",
                  {"revisions": [{"key": r["key"], "host": r["container"], "port": r["port"], "percent": r["percent"]} for r in active]})
 
     def _discard(self, containers: Sequence[str]) -> None:
@@ -475,7 +514,7 @@ class ContainerTarget:
         return r.stdout.decode(errors="replace")
 
 
-def _replace(file: Path, content: Mapping[str, Any]) -> None:
+def replace_file(file: Path, content: Mapping[str, Any]) -> None:
     part = file.with_name(f".{file.name}.part")
     with open(part, "w", encoding="utf-8") as f:
         json.dump(content, f)

@@ -18,7 +18,7 @@ are (it asks for all of this file, and the latest of a check decides) and that t
 verifier reads that again in its own transaction."""
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
@@ -175,8 +175,8 @@ class ReleaseGateEvidence:
 
     def __init__(self, engine: Any, *, judge: Any, envelope: Callable[[str], Mapping[str, Any]], file: Callable[[str], bytes], evidence: Callable[[str], Any],
                  admitted: Callable[[Mapping[str, Any]], Iterable[tuple[str, str, str]]], current: Callable[[Any, str], Any],
-                 clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc)):
-        self.clock = clock
+                 clock: Callable[[], datetime] | None = None):
+        self.clock = clock or judge.clock
         self.engine, self.judge, self.envelope, self.file, self.evidence = engine, judge, envelope, file, evidence
         self.admitted, self.current = admitted, current
 
