@@ -42,7 +42,7 @@ import shlex
 from pathlib import Path
 from typing import Any, Callable
 
-from asmh.core.api import AsmhError, ValidationError, documents, key_counts, thaw
+from asmh.core.api import AsmhError, ValidationError, documents, key_counts, same_json, thaw
 from asmh.evals.review_files import move_aside, placed, refuse_aside, write_json_atomic, write_text_atomic
 
 PACKET_FILE, DECISION_FILE, REFUSAL_FILE = "packet.json", "decision.json", "refused.txt"
@@ -187,7 +187,7 @@ class SignedRequirementReview:
             self._acks_ready(d)
         pf = d / PACKET_FILE
         old = self._read(pf) if pf.exists() else None
-        if old is None or old[0] != json.loads(json.dumps(packet)):
+        if old is None or not same_json(old[0], json.loads(json.dumps(packet))):
             # P2-RV-03: the packet names the ask now open; a re-ask (expiry, the owner's re-open) gets a new packet
             write_json_atomic(pf, packet)
             self._acks_ready(d)

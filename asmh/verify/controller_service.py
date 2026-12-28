@@ -288,10 +288,14 @@ class ControllerSession:
         """A pack of commits, kept as a repository of this service: bare, with git's own settings and no reference."""
         repo = Path(tempfile.mkdtemp(prefix="candidate-", dir=self.dir))
         env = {"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "HOME": "/nonexistent"}
-        for argv, data in ((["init", "-q", "--bare", "."], None), (["index-pack", "--stdin"], pack)):
-            r = subprocess.run(["git", *argv], cwd=repo, env=env, input=data, capture_output=True, timeout=600)
-            if r.returncode:
-                raise ValidationError(f"the candidate's pack is refused: {r.stderr.decode(errors='replace')[:300]}")
+        try:
+            for argv, data in ((["init", "-q", "--bare", "."], None), (["index-pack", "--stdin"], pack)):
+                r = subprocess.run(["git", *argv], cwd=repo, env=env, input=data, capture_output=True, timeout=600)
+                if r.returncode:
+                    raise ValidationError(f"the candidate's pack is refused: {r.stderr.decode(errors='replace')[:300]}")
+        except BaseException:                                        # a refused pack fills nothing until the session ends
+            workdirs.remove_tree(repo)
+            raise
         return repo.name
 
     def repository(self, name: str) -> Path:

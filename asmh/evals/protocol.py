@@ -27,7 +27,7 @@ from typing import Any, Callable, Mapping, Sequence
 
 import yaml
 
-from asmh.core.api import SEPARATE_GRADING, AsmhError, FrozenDict, PolicyDenied, Unavailable, ValidationError, freeze, named_in, record_digest, thaw
+from asmh.core.api import SEPARATE_GRADING, AsmhError, FrozenDict, PolicyDenied, Unavailable, ValidationError, freeze, named_in, record_digest, same_json, thaw
 from asmh.evals.capabilities import CapabilityRegistry
 from asmh.evals.trials import HUMAN_COST_PARTS, QA_PREPARATION_METHOD, REQUIRED_LABELS as RUN_LABELS, require_parts
 from asmh.evals.stats import (ACCEPTANCE_MIN_TASKS, DEFAULT_MMI, MIN_TRIALS, bootstrap_mean_interval,
@@ -110,7 +110,7 @@ def check_protocol(p: Mapping[str, Any], registry: CapabilityRegistry | None = N
         out.append("budget.tolerance must be a number in [0, 0.05]")
     if sorted(b.get("matched_spend_kinds") or []) != sorted(MATCHED_SPEND_KINDS):
         out.append(f"budget.matched_spend_kinds must be {list(MATCHED_SPEND_KINDS)} (owner decision CP15-04)")
-    if isinstance(tol, (int, float)) and thaw(b.get("spend_bounds")) != spend_bounds_for(tol):
+    if isinstance(tol, (int, float)) and not same_json(b.get("spend_bounds"), spend_bounds_for(tol)):
         out.append(f"budget.spend_bounds must be {spend_bounds_for(tol)}: spend is measured against "
                    f"{b.get('matched_to')}'s preregistered budget only, never compounded (owner decision CP15-04)")
     missing = REQUIRED_BUDGET_PARTS - set(b.get("includes") or [])
@@ -461,7 +461,7 @@ def scope_problems(review: "ProtocolReview", run: Mapping[str, Any]) -> list[str
                 f"{sorted(e['reservation'] for e in review.scope) or 'no paid run'}"]
     e, what = signed[0], {"candidate": "another candidate", "policy_digest": "another policy bundle", "execution": "another execution"}
     out = [f"the owner approved {run['reservation']} for {text} ({thaw(e[k])}), not for {thaw(run[k])}"
-           for k, text in what.items() if k in run and thaw(e[k]) != thaw(run[k])]
+           for k, text in what.items() if k in run and not same_json(e[k], run[k])]
     if not 0 < run["budget_usd"] <= e["budget_usd"]:
         out.append(f"the owner approved {run['reservation']} for at most USD {e['budget_usd']}, not for USD {run['budget_usd']}")
     return out
@@ -1192,7 +1192,7 @@ def analyse(p: Mapping[str, Any], scores: Mapping[str, Mapping[str, Sequence[flo
         if not getattr(resolved, "verified", False):
             raise PolicyDenied("analysis refused: the resolved batch was not built by asmh.evals.results.resolve_batch "
                                "or changed after it was (M05)")
-        if scores is not None and thaw(scores) != thaw(resolved.scores):
+        if scores is not None and not same_json(scores, resolved.scores):
             raise PolicyDenied("analysis refused: the scores differ from the resolved trial executions (N03)")
         check_records_match(resolved, records)
         if register is not None and register.digest != resolved.register_digest:
@@ -1204,7 +1204,7 @@ def analyse(p: Mapping[str, Any], scores: Mapping[str, Mapping[str, Sequence[flo
         res_problems = resolved_problems(p, resolved, list(slice_ids or REQUIRED_SLICES))
     if register is not None:
         derived = register.scores()
-        if scores is not None and thaw(scores) != derived:
+        if scores is not None and not same_json(scores, derived):
             raise PolicyDenied("analysis refused: the scores differ from the trial register (no silent discards)")
         scores = derived
     if scores is None:

@@ -30,7 +30,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import PolicyDenied, Unavailable, ValidationError, screen
+from asmh.core.api import PolicyDenied, Unavailable, ValidationError, same_json, screen
 from asmh.policy.bundle import PolicyTrust
 from asmh.security.api import IN_TOTO_PAYLOAD_TYPE, verify_envelope
 
@@ -241,10 +241,10 @@ def log_anchor_recovery_authorizer(trust: Any, *, clock: Callable[[], datetime] 
         auth, predicate = _bound_operation(envelope, trust, LOG_ANCHOR_RECOVERY, request, now_of())
         if request.get("store_id") not in auth.projects:
             raise PolicyDenied(f"the owner's authorization does not cover store {request.get('store_id')!r}")
-        if predicate.get("head") != dict(request.get("head") or {}):
+        if not same_json(predicate.get("head"), dict(request.get("head") or {})):
             raise PolicyDenied("the owner's authorization names another store head than the one present (the log "
                                "changed after the owner validated it)")
-        if request.get("operation") == "restore" and predicate.get("replaces") != dict(request.get("replaces") or {}):
+        if request.get("operation") == "restore" and not same_json(predicate.get("replaces"), dict(request.get("replaces") or {})):
             # checkpoint 23 fix Fpolicy-07: bound to the exact damaged anchor and witness the owner inspected, so the
             # envelope cannot restore any later state (a log cut back to the same head after more work)
             raise PolicyDenied("the owner's restore authorization names other anchor/witness files than the ones "
