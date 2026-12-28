@@ -87,6 +87,7 @@ class ProductValidation:
             owner = (view.projection("project", project_id).data or {}).get("owner")
             raise ValidationError(f"nobody can accept as {', '.join(unable)}: contact_ref names a person of the trusted directory who may "
                                   f"decide reviews, for example the project's owner {owner!r}; the owner adds others there")
+        out["summary"]["accepts_each_increment"] = [{"role": a.role, "person": a.person} for a in plan.acceptance]
         return out
 
     def plan(self, view: Any, project_id: str) -> ProductValidationPlan:
@@ -122,14 +123,15 @@ class ProductValidation:
         results = {f"{o['standard']}:{o['journey_id']}": state for o in obligations(plan)}
         return promotion_refusal(plan, increment_digest(release), _approvals(view, plan.project_id), results, now=now)
 
-    def check(self, view: Any, project_id: str, now: Any) -> tuple[str, str]:
-        """Gate check of PVP-1: PASS only when every release past staging is accepted as its plan demands."""
+    def check(self, view: Any, project_id: str, now: Any, release_id: str | None = None) -> tuple[str, str]:
+        """Gate check of PVP-1: PASS only when the release is accepted as the plan demands; without a named release, every release
+        past staging (a refused one then blocks until it is abandoned)."""
         at = now if isinstance(now, str) else now.strftime("%Y-%m-%dT%H:%M:%SZ")
         try:
             plan = self.plan(view, project_id)
         except ValidationError as e:
             return "FAIL", str(e)
-        releases = self._releases(view, project_id)
+        releases = [r for r in self._releases(view, project_id) if release_id in (None, r[0])]
         if not releases:
             return "FAIL", "no release of this project has passed staging: there is no increment to accept"
         for rid, release in releases:
@@ -139,6 +141,7 @@ class ProductValidation:
 
     def ask(self, project_id: str) -> list[dict[str, Any]]:
         """Ask for every acceptance still missing (safe to repeat). Returns what is open, each with the way on."""
+        now = self.now()
         with self.engine.store.read() as u:
             view = ReadView(u)
             releases = self._releases(view, project_id)
@@ -155,13 +158,13 @@ class ProductValidation:
         for rid, release in releases:
             for who in plan.acceptance:
                 one = replace(plan, acceptance=(who,), accessibility=())
-                if promotion_refusal(one, increment_digest(release), approvals, {}, now=self.now()):
-                    out.append(self._ask_one(plan, who, rid, release, approvals, targets[rid]))
+                if promotion_refusal(one, increment_digest(release), approvals, {}, now=now):
+                    out.append(self._ask_one(plan, who, rid, release, approvals, targets[rid], now))
         return out
 
     def _ask_one(self, plan: ProductValidationPlan, who: Acceptance, release_id: str, release: Mapping[str, Any],
-                 approvals: list[dict[str, Any]], targets: list[str]) -> dict[str, Any]:
-        increment, now = increment_digest(release), self.now()
+                 approvals: list[dict[str, Any]], targets: list[str], now: str) -> dict[str, Any]:
+        increment = increment_digest(release)
         bound = binds_digest(acceptance_binds(plan, increment))
         item = {"release": release_id, "increment": increment, "person": who.person, "role": who.role}
         role = self._role_of(who.person)
@@ -177,15 +180,21 @@ class ProductValidation:
             return {**item, "why": f"{who.person} refused this increment: only another build can be accepted"}
         if len([p for _, p in decided_by if p != who.person]) >= MAX_FOREIGN:
             return {**item, "why": f"the question was answered by somebody else {MAX_FOREIGN} times: only {who.person} can accept"}
-        self.engine.put_record(SUBJECT, record_id, {
+        self._show(plan.project_id, record_id, {
             "project_id": plan.project_id, "release": release_id, "increment": increment, "discovery_report": plan.report_digest,
             "person": who.person, "role": who.role, "staging": targets,
-            "question": f"Does this increment do what {who.role} needs? A yes counts only from {who.person}, for exactly these bytes."},
-            project_id=plan.project_id, actor=CONTROLLER, idempotency_key="acceptance")
+            "question": f"Does this increment do what {who.role} needs? A yes counts only from {who.person}, for exactly these bytes."})
         return {**item, "approval": self.approvals.request(
             project_id=plan.project_id, kind=ACCEPTANCE_APPROVAL_KIND, scope={"action": "accept.increment", "target": f"release/{release_id}"},
             binds=acceptance_binds(plan, increment), subject=(SUBJECT, record_id), requested_by=CONTROLLER, required_role=role,
             expires_in_s=WINDOW_S, idempotency_key=f"{record_id}:{len(mine)}")}
+
+    def _show(self, project_id: str, record_id: str, data: dict[str, Any]) -> None:
+        with self.engine.store.read() as u:
+            old = u.projections.get(f"record:{SUBJECT}", record_id)
+        if old is None or thaw(old.data) != data:
+            self.engine.put_record(SUBJECT, record_id, data, project_id=project_id, actor=CONTROLLER,
+                                   idempotency_key=record_digest(data), expected_version=0 if old is None else old.version)
 
     # ------------------------------------------------------------------------------------------------ after the release
     def released_at(self, view: Any, project_id: str) -> str | None:
