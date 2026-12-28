@@ -122,7 +122,7 @@ def supply(session: Any, job: Any, a: Any) -> Any:
         admitted = [tuple(str(x) for x in row) for row in b["admitted"]]
     except TypeError:
         raise ValidationError("an admitted package is named by its name, its version and its digest") from None
-    inputs = record_digest([m, b["trust"], b["reports"], [list(x) for x in admitted]])
+    inputs = record_digest([m, b["trust"], b["reports"], [list(x) for x in admitted], b["profile"]])
     got = _judge(session, a, b["profile"]).supply_chain(manifest=m, trust_record=b["trust"], trust_version=_newest(session, b["trust"]), envelopes=b["envelopes"],
                                                         reports=b["reports"], file=b["file"], admitted=admitted, inputs="")
     return _found(got, inputs, f"by the control plane: {len(admitted)} packages admitted now, the licence profile {b['profile'][:60]}, and that no newer report or trust record exists")

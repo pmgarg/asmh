@@ -55,7 +55,7 @@ class Deployer:
         return a.observe(intent)
 
 
-NO_RELEASE_WAIT, NO_STAGING_WAIT = "release-composition", "release-staging"
+NO_RELEASE_WAIT, NO_STAGING_WAIT, GATE_WAIT = "release-composition", "release-staging", "release-gate:"
 REFUSED_TURNS = 3
 
 
@@ -68,6 +68,7 @@ class ReleasePath:
                  licences: tuple[Mapping[str, Any], str], owner: Any, target: Any, producer: Any, runtime: Callable[[str], tuple[int, Mapping[str, Any]]], rule: HealthRule = HealthRule()):
         self.cp, self.project_id, self.target, self.runtime = cp, project_id, target, runtime
         self.why: str | None = None
+        self._failed: dict[str, tuple[tuple[str, ...], int]] = {}               # {release: (its failed gates before staging, for how many turns)}
         if cp.verification_service is not None:                 # then the controller is that service, and no session of this process is its own
             producer = None
         self._refused = ("", 0)                                 # why nothing could be composed, and for how many turns in a row
@@ -193,7 +194,11 @@ class ReleasePath:
                         out.append({"action": "DRILLS", "release": rid, "outcomes": drilled})
                 except Unsigned as e:
                     out.append({"action": "DRILLS", "release": rid, "reason": e.detail})
+            self._tell_gates(rid, state)
             out.append({"action": "RELEASE", "release": rid, "state": state, "waiting": self.pipeline.waiting(rid)})
+        for key in self.cp.waits.escalated(self.project_id, GATE_WAIT):
+            if not self._failed.get(key.removeprefix(GATE_WAIT)):               # it passed, or the release ended
+                self.cp.waits.settle(self.project_id, key)
         return out + [{"action": "PROJECT", "transition": t} for t in self._project()]
 
     def _manifest_of(self, release_id: str) -> Mapping[str, Any]:
@@ -274,6 +279,24 @@ class ReleasePath:
             except (Conflict, PreconditionFailed):
                 pass                                            # it changed meanwhile: the next turn looks again
         return fired
+
+    def _tell_gates(self, release_id: str, state: str) -> None:
+        """A gate before staging that stays failed is told to the owner by its name with its reasons, once for the same gates. It holds nothing: what is
+        repaired meanwhile goes on by itself. A gate that is only not decided yet is told by whoever is asked for it."""
+        said: dict[str, Any] = {}
+        if state == "PRE_STAGING_CHECKS":
+            with self.cp.store.read() as u:
+                said = {g: e for g, e in sorted(self._gates(ReadView(u), release_id).items()) if e.stage == "PRE_STAGING" and e.state == "FAIL"}
+        if not said:
+            self._failed.pop(release_id, None)
+            return
+        was, n = self._failed.get(release_id, ((), 0))
+        n = n + 1 if was == tuple(said) else 1
+        self._failed[release_id] = (tuple(said), n)
+        if n == REFUSED_TURNS:
+            self.cp.waits.settle(self.project_id, GATE_WAIT + release_id)       # told about other gates before
+            why = "; ".join(f"{g}: {', '.join(e.reasons) or 'failed'}" for g, e in said.items())
+            self.cp.waits.escalate(self.project_id, GATE_WAIT + release_id, f"release {release_id} does not pass before staging: {why}"[:900], hold=False)
 
     def _ask_staging(self, release_id: str) -> None:
         """One STAGING_DEPLOY question to the owner about exactly these files and this evidence, once the gates before staging pass and K6 does

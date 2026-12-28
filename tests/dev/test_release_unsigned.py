@@ -94,6 +94,47 @@ def test_what_the_service_answered_is_asked_again_only_where_it_could_not_say(mo
     assert ("REQ-1" in it.asked[0]["about"]["asked"]) is again
 
 
+class Seen:
+    """What the plane reads: the requirements that are approved now."""
+
+    def __init__(self, **approved):
+        self.rows = [SimpleNamespace(entity_id=r, state="APPROVED", data={"project_id": PID, "version": v, "criteria": []}) for r, v in approved.items()]
+
+    def projection(self, _kind, _id):
+        return None
+
+    def projections(self, kind):
+        return self.rows if kind == "requirement" else []
+
+
+def asked(monkeypatch, view=Seen(req_1=1), session="ses_1", record="art_1"):
+    """{item: the digest under which the answer to it is found again} of a release whose product, review and run are as given."""
+    it, man = gates(monkeypatch), {**MAN, "requirement_versions": [{"id": "req_1", "version": 1}], "merges": []}
+    it._pv = lambda _pid: SimpleNamespace(requirements=lambda _p: None, environment=lambda _p: None, service=lambda _p: SimpleNamespace(apv_items=lambda *_a: {
+        "APV-1": {"outcome": "UNVERIFIABLE", "session": session, "reason": ""}, "APV-2": {"outcome": "PASS", "tickets": [], "reason": ""},
+        "APV-3": {"outcome": "UNVERIFIABLE", "session": None, "reason": ""}}))
+    it.cp.release_machine = SimpleNamespace(requirement_problems=lambda *_a: [])
+    it.cp.currency_ports = {PID: (None, lambda *_a, **_kw: {"PASS"})}
+    monkeypatch.setattr("asmh.sched.release_gates.release_run", lambda *_a: {
+        "id": record, "outcome": "PASS", "criteria": ["C1"], "evidence": {"C1": "evd_a"}, "level_selection": {"levels": [1, 2], "security_relevant": False},
+        "regression": {"release": True, "scope": "FULL_SUITE", "build": "PASS", "suite": ["t"], "tests": ["t"], "outcomes": {"t": "PASS"}}})
+    said = {("REQUIREMENTS", "REQ-1"): it._requirements(view, "r", man), **it._verified(view, PID, man), **it._product(view, PID, man)}
+    return {i: a.digest(g, i) for (g, i), a in said.items() if a.outcome == "PASS"}
+
+
+def test_a_question_names_whatever_its_answer_can_change_with(monkeypatch):
+    """So that it is a new question, asked at once, when that has changed: a service that could not say is otherwise asked again only after a pause, and one
+    that said FAIL never."""
+    first, run = asked(monkeypatch), {"FUN-1", "RGR-1", "SEC-2", "REQ-3", "FUN-3"}
+    assert set(first) == run | {"REQ-1", "APV-2"} and asked(monkeypatch) == first
+
+    def changed(**kw):
+        return {i for i, d in asked(monkeypatch, **kw).items() if d != first[i]}
+    assert changed(session="ses_2") == {"APV-2"}                                 # a new product session of the same file
+    assert changed(record="art_2") == run                                        # a new run of the whole product at the same commit
+    assert changed(view=Seen(req_1=1, req_2=1)) == changed(view=Seen(req_1=2)) == run | {"REQ-1"}
+
+
 def test_a_refusal_of_the_service_leaves_the_release_waiting(monkeypatch):
     def refused(_what):
         raise PolicyDenied("this service has not run the release file")
@@ -159,3 +200,32 @@ def test_a_session_handed_to_the_path_signs_nothing_beside_the_service(monkeypat
     path = ReleasePath(cp, PID, build=MagicMock(), records=MagicMock(), envelope=MagicMock(), trust={}, licences=({}, "P"), owner=MagicMock(), target=MagicMock(),
                        producer=session, runtime=MagicMock())
     assert [*given, path.producer] == [session if service is None else None] * 3
+
+
+def test_a_gate_that_stays_failed_is_told_to_the_owner_by_name(monkeypatch):
+    """Not a passing fault, once for the same gates, and nothing any more when it passes or the release ended."""
+    path, told, gates_ = object.__new__(ReleasePath), {}, {}
+    path.project_id, path._failed = PID, {}
+    said: list = []
+
+    def escalate(_pid, key, why, hold):
+        assert hold is False and key not in told
+        told[key] = why
+        said.append(why)
+    path.cp = SimpleNamespace(store=SimpleNamespace(read=nullcontext), waits=SimpleNamespace(escalate=escalate, settle=lambda _p, key: told.pop(key, None)))
+    path._gates = lambda _v, _r: gates_
+    monkeypatch.setattr(release_path, "ReadView", lambda _u: None)
+
+    def gate(state, stage="PRE_STAGING"):
+        return SimpleNamespace(stage=stage, state=state, reasons=(f"APV-2 is {state}",))
+    gates_ |= {"FUNCTIONALITY": gate("FAIL"), "QUALITY": gate("PASS"), "SECURITY": gate("PENDING"), "DATA": gate("FAIL", "PRODUCTION")}
+    for turn in range(6):
+        path._tell_gates("rel_1", "PRE_STAGING_CHECKS")
+        assert len(said) == (turn >= 2)
+    assert told == {"release-gate:rel_1": "release rel_1 does not pass before staging: FUNCTIONALITY: APV-2 is FAIL"}
+    gates_["SECURITY"] = gate("FAIL")
+    for _ in range(3):
+        path._tell_gates("rel_1", "PRE_STAGING_CHECKS")
+    assert len(said) == 2 and "SECURITY" in said[-1]
+    path._tell_gates("rel_1", "CANCELLED")
+    assert path._failed == {}                                                    # and `work` ends the wait that is left

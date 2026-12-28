@@ -19,6 +19,7 @@ verifier reads that again in its own transaction."""
 from __future__ import annotations
 
 from datetime import datetime
+from importlib import resources
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
@@ -43,7 +44,8 @@ def gate_suites() -> dict[str, str]:
     """{suite id: digest} of these judgements as this code makes them, for the versions in force (CurrentVersions.suites)."""
     code = record_digest({Path(str(m)).name: bytes_digest(Path(str(m)).read_bytes()) for m in (
         m.__file__ for m in (attack, bundle, code_scan, deploy_verifier, licensing, operations, router, scanners, targets, trust))} | {
-            "judge": bytes_digest(Path(__file__).read_bytes())})
+            "judge": bytes_digest(Path(__file__).read_bytes()),
+            "policies": bytes_digest(resources.files("asmh.core").joinpath("contracts/approved-policies.json").read_bytes())})
     return {SUITE + i: record_digest({"item": i, "code": code}) for i in GATE}
 
 
@@ -188,7 +190,7 @@ class ReleaseGateEvidence:
             reports = {a["digest"]: build.newest_report(view, release_id, a) for a in m["artifacts"]}
         admitted = sorted(self.admitted(m))
         record, version = (thaw(p.data), p.version) if p is not None else ({}, 0)
-        inputs = record_digest([m, record, reports, [list(x) for x in admitted]])
+        inputs = record_digest([m, record, reports, [list(x) for x in admitted], self.judge.profile])
         if self._held(m, now, ("SUP-1", "SUP-2"), inputs):
             return
         refs = {r for a in m["artifacts"] for r in (a["signature_ref"], a["provenance_ref"], a["sbom_ref"])} | set(reports.values())

@@ -47,6 +47,11 @@ class Answer:
         return record_digest({"rules": RULES, "gate": gate, "item": item, "outcome": self.outcome, "facts": dict(self.facts)})
 
 
+def _approved(view: Any, pid: str) -> dict[str, int]:
+    """{requirement: version} approved now. An answer names everything it rests on that can change: whoever signed it is then asked again at once."""
+    return {p.entity_id: int(p.data.get("version", 1)) for p in view.projections("requirement") if p.data.get("project_id") == pid and p.state == "APPROVED"}
+
+
 def tree_digest(tree: str) -> str:
     from asmh.sched.phase2_gates import tree_digest as of
     return of(tree)
@@ -121,7 +126,7 @@ class ReleaseGates:
         rows = [view.projection("requirement", r["id"]) for r in man["requirement_versions"]]
         bad += [f"requirement {p.entity_id} is stale" for p in rows if p is not None and p.data.get("stale")]
         return Answer("FAIL" if bad else "PASS", "; ".join(bad) or f"{len(rows)} requirements in scope are approved in the released version",
-                      {"requirements": [dict(r) for r in man["requirement_versions"]], "problems": bad})
+                      {"requirements": [dict(r) for r in man["requirement_versions"]], "problems": bad, "approved": _approved(view, str(man["project_id"]))})
 
     def _merged(self, view: Any, pid: str, man: Mapping[str, Any]) -> dict[tuple[str, str], Answer]:
         """The items a merge decides are about a tree, a rule set, an environment and a policy bundle. The merge that made this tree has them for
@@ -176,7 +181,7 @@ class ReleaseGates:
         if rec is None:
             return dict.fromkeys(items, Answer(None, "no verification of the whole product at this commit"))
         states = reader(view, pid, commit=man["source_commit"])
-        facts = {"record": rec["id"], "evidence": dict(rec["evidence"])}
+        facts = {"record": rec["id"], "evidence": dict(rec["evidence"]), "approved": _approved(view, pid)}
         if rec["outcome"] == "PASS" and set(states) != {"PASS"}:
             return dict.fromkeys(items, Answer(None, f"the verification {rec['id']} is not current any more: {sorted(set(states) - {'PASS'})}"))
         if rec["outcome"] != "PASS":
@@ -244,7 +249,8 @@ class ReleaseGates:
             row = got[item]
             decided = row["outcome"] in ("PASS", "FAIL") and (item != "APV-2" or got["APV-1"]["session"] is not None)
             out[gate, item] = Answer(row["outcome"] if decided else None, f"{item}: {row['reason'] or row['outcome']}"[:900] if decided or item != "APV-2"
-                                     else "no product session of this file yet", {k: row[k] for k in ("session", "tickets") if k in row})
+                                     else "no product session of this file yet",
+                                     {**{k: row[k] for k in ("session", "tickets") if k in row}, **({"session": got["APV-1"]["session"]} if item == "APV-2" else {})})
         return out
 
     def _pv(self, pid: str) -> Any:
