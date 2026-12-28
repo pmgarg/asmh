@@ -44,6 +44,25 @@
         },
         {
           "op": "add",
+          "path": "/properties/derived_from",
+          "value": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 20,
+            "uniqueItems": true,
+            "items": {
+              "$ref": "../common.schema.json#/$defs/id"
+            },
+            "description": "entries of the same project that this one repeats, rewords or concludes from; it is no younger than they are and ends with them"
+          }
+        },
+        {
+          "op": "add",
+          "path": "/properties/text/description",
+          "value": "A verified run proves only a LESSON or COMPATIBILITY that says '<criterion id> passed.' or '<criterion id> passed with <name@version>, <name@version>.', the versions as in bound_versions. Everything else waits for a person."
+        },
+        {
+          "op": "add",
           "path": "/allOf",
           "value": [
             {

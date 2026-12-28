@@ -275,7 +275,9 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any = None, workdi
         raise ValidationError("verification plane: the control plane offers no active_profiles reader (fail closed)")
     system.test_plan_of = lambda view, pid: test_plan.project_test_plan(cp.engine, view, pid, profiles_of(view, pid),
                                                                         phase=deployed,
-                                                                        native=(product_of(pid) or {}).get("native") is not None)
+                                                                        native=(product_of(pid) or {}).get("native") is not None,
+                                                                        validation=None if (late := getattr(cp, "late", None)) is None
+                                                                        else late.validation.compile)
     system.environments_of = lambda: test_plan.runner_environments(executor, native)
     if getattr(cp, "phase2", None) is not None:
         system.quality_of = cp.phase2.gates.system_targets               # S2.2.3: QLT-1 over the release scope

@@ -10,7 +10,7 @@
     {
       "gate": "OPERATIONS",
       "id": "PVP-1",
-      "text": "Every acceptance role of the approved product validation plan accepted exactly this increment, and every accessibility check the plan declares is PASS (FR-RQ-14)",
+      "text": "Every acceptance role of the approved product validation plan accepted exactly this increment, and every usability and accessibility obligation of the plan was compiled for it and passed its own independent evaluation (FR-RQ-14)",
       "mandatory": true,
       "waivable": false,
       "check": "product_validation.accepted"

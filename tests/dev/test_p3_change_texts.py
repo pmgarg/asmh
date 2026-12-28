@@ -11,7 +11,7 @@ from asmh.discovery.api import CHECK
 from asmh.gates import catalogue as C
 from asmh.knowledge.lifecycle import EntryKind
 from asmh.schemas import overlays
-from asmh.schemas.registry import SchemaSet, load_k5_files
+from asmh.schemas.registry import SchemaSet
 
 HERE = Path(__file__).resolve().parents[2] / "candidates" / "phase3"
 MEMORY = "proposals/memory-propose.cr-0122.schema.json"
@@ -23,7 +23,8 @@ def schemas():
 
 
 def overlaid_forms():
-    files = load_k5_files()
+    deployed = overlays.k5_with_overlays()
+    files = {k: deployed.schema(k) for k in deployed.keys()}
     for name in ("CR-0121.k5-validation-plan.json", "CR-0122.k5-knowledge-kinds.json"):
         text = json.loads((HERE / name).read_text())
         assert set(text) == overlays.SET_FIELDS and text["status"].startswith("PROPOSED")

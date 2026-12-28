@@ -7,7 +7,10 @@ incident it belongs to.
 
 CR-0150 (FR-TG-14, S5.4.3; not approved): the kind `coordination_notice.submit`, from phase 5 on. The frozen message form
 (events/proposal.schema.json) names every kind, so a proposal of an added kind is checked by a copy of that form with the kind and its
-body schema added (`proposal_form`); every other proposal, and every proposal below that phase, is checked by the frozen one."""
+body schema added (`proposal_form`); every other proposal, and every proposal below that phase, is checked by the frozen one.
+
+An approved addition to the body of a kind that exists (`changed_body_key`; the texts CR-0121 and CR-0122 ask for one each) counts at every place that
+reads a proposal: the agent's form, the shim, the run endpoint and the pipeline. Without it the agent could never send what the text allows."""
 from __future__ import annotations
 
 import json
@@ -18,7 +21,8 @@ from typing import Any
 import yaml
 
 from asmh.core.enablement import RUNTIME_PHASE
-from asmh.schemas import k5, validator_for
+from asmh.core.interfaces import ValidationError
+from asmh.schemas import SchemaSet, k5, overlays, validator_for
 
 OVERLAY = "CR-0110.k1-incident-repair-planner.json"
 NOTICE_OVERLAY = "CR-0150.k1-coordination-notice.json"
@@ -51,9 +55,38 @@ def added_body_schema(kind: str) -> dict[str, Any] | None:
     return None if name is None else json.loads(resources.files("asmh.schemas").joinpath("overlays", name).read_text(encoding="utf-8"))
 
 
-@lru_cache(maxsize=64)                  # `kind` may be any text an agent sent
+def changed_body_key(kind: str) -> str | None:
+    """The key (in overlays.k5_with_overlays()) of the approved addition to the body of `kind`; None: the frozen body is in force."""
+    if kind not in proposal_kinds():
+        return None
+    stem = "proposals/" + kind.replace(".", "-").replace("_", "-")
+    found = [k for k in overlays.k5_with_overlays().keys() if k.startswith(stem + ".cr-")]
+    if len(found) > 1:                      # two texts that change the same body: which one counts is nobody's guess
+        raise ValidationError(f"{kind}: more than one approved addition to its form: {sorted(found)}")
+    return found[0] if found else None
+
+
+@lru_cache(maxsize=16)
+def _changed_form(schemas: SchemaSet, frozen: str, key: str) -> Any:
+    """The frozen form with the body of one kind read as `key`."""
+    form = schemas.schema(FORM)
+    refs = [c["then"]["properties"]["body"] for c in form["allOf"] if c["then"]["properties"]["body"]["$ref"] == f"../{frozen}"]
+    if len(refs) != 1:
+        raise ValidationError(f"the frozen proposal form does not name {frozen} once")
+    refs[0]["$ref"] = f"../{key}"
+    form["$id"] = form["$id"].replace("proposal.schema", f"proposal.{key.split('.')[1]}.schema")
+    return validator_for(form, registry=schemas.registry)
+
+
 def proposal_form(kind: str, phase: int = RUNTIME_PHASE) -> Any | None:
-    """The validator of a whole proposal of the added `kind`, where it is in force at `phase`; None: the frozen form decides."""
+    """The validator of a whole proposal of `kind` where an approved text adds the kind at `phase`, or adds to its body; None: the frozen form decides."""
+    if (key := changed_body_key(kind)) is not None:
+        return _changed_form(overlays.k5_with_overlays(), key.split(".cr-")[0] + ".schema.json", key)
+    return _added_form(kind, phase)
+
+
+@lru_cache(maxsize=64)                  # `kind` may be any text an agent sent
+def _added_form(kind: str, phase: int) -> Any | None:
     body = added_body_schema(kind)
     if body is None or kind not in proposal_kinds(phase):
         return None
@@ -65,4 +98,4 @@ def proposal_form(kind: str, phase: int = RUNTIME_PHASE) -> Any | None:
     return validator_for(form, registry=k5().registry.with_contents([(body["$id"], body)]))
 
 
-__all__ = ["NOTICE_OVERLAY", "OVERLAY", "added_body_schema", "proposal_form", "proposal_kinds"]
+__all__ = ["NOTICE_OVERLAY", "OVERLAY", "added_body_schema", "changed_body_key", "proposal_form", "proposal_kinds"]

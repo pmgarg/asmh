@@ -4,20 +4,21 @@ phase 3; below it nothing of this exists and the plane works as before.
 Phase 3: the full discovery review (S3.2.1), the acceptance of increments by the people the discovery plan names (S3.3.2), the project's
 knowledge (S3.2.2, S3.3.1) and their owner operations. Phase 6: the binds of the operations loop's own approvals and its round.
 
-CR-0121 is not approved: until it is, `ProductValidation.review` (which demands a validation plan in every discovery report) does not decide a
-submission; `review_report` does, and a project whose report declares no plan has none in force, which its check says."""
+CR-0121 is not approved: until it is approved and deployed (`takes_plans`), `ProductValidation.review` (which demands a validation plan in every
+discovery report) does not decide a submission; `review_report` does, and a project whose report declares no plan has none in force, which its check says."""
 from __future__ import annotations
 
 from typing import Any, Callable, Mapping
 
 from asmh.arch.api import current_design_record
-from asmh.core.api import AsmhError, ReadView, thaw
-from asmh.discovery.api import SUBJECT, ProductValidation, review_report
+from asmh.core.api import AsmhError, ReadView, Unavailable, thaw
+from asmh.discovery.api import EVALUATION, SUBJECT, UPDATE, ProductValidation, review_report, takes_plans
 from asmh.discovery.api import CAPABILITY as VALIDATION
 from asmh.knowledge.api import CAPABILITY as KNOWLEDGE
 from asmh.knowledge.api import CITATIONS, KnowledgeService, approved_names, context_entries, stack_text
 from asmh.ops.api import BUDGET_RISK, ITEM
 from asmh.sched.design_stage import ADR, ADR_ACCEPTANCE, acceptance_id, adr_problems, content_digest
+from asmh.verify.api import DEPS_FILE, compiled_validation, declared_versions, release_run
 
 
 def subject_binds(cp: Any) -> dict[str, Callable[[Any, str], Any]]:
@@ -25,7 +26,7 @@ def subject_binds(cp: Any) -> dict[str, Callable[[Any, str], Any]]:
     phase = cp._enabled_phase()
     out: dict[str, Callable[[Any, str], Any]] = {}
     if phase >= 3:
-        out[SUBJECT] = lambda view, i: cp.late.validation.binds(view, i)
+        out |= {k: (lambda view, i, k=k: cp.late.validation.binds(view, i, k)) for k in (SUBJECT, EVALUATION, UPDATE)}
     if phase >= 6:
         out |= {k: (lambda view, i, k=k: None if cp.operations is None else cp.operations.subject_binds()[k](view, i)) for k in (BUDGET_RISK, ITEM)}
     return out
@@ -35,11 +36,11 @@ class LatePhases:
     def __init__(self, cp: Any):
         self.cp, self.phase = cp, cp.engine.enabled_phase
         self.validation = ProductValidation(cp.engine, cp.approvals, clock=cp.clock.iso, human_roles=cp.directory.human_roles,
-                                            profiles_of=cp._profiles)
-        self.knowledge = KnowledgeService(cp.engine, clock=cp.clock.iso, evidence_of=self._evidence_of, revoked=self._revoked,
+                                            profiles_of=cp._profiles, compiled=lambda view, pid, commit: compiled_validation(release_run(view, pid, commit)))
+        self.knowledge = KnowledgeService(cp.engine, clock=cp.clock.iso, evidence_of=self._evidence_of, versions_of=self._versions_of, revoked=self._revoked,
                                           adr_accepted=self._adr, keep_days=self._keep_days)
         self.retirement: Any = None                             # asmh.ops RetirementRound (S6.1.5), where the plane's data protection is composed
-        cp.requirements.discovery_review = review_report
+        cp.requirements.discovery_review = lambda *a: (self.validation.review if takes_plans() else review_report)(*a)
 
     # ---------------------------------------------------------------------------------------------- what the plane knows
     def _evidence_of(self, task_id: str) -> list[Mapping[str, Any]]:
@@ -48,6 +49,22 @@ class LatePhases:
             t = u.projections.get("task", task_id)
         ctl = None if t is None or self.cp.phase2 is None else self.cp.phase2.controller(t.data["project_id"])
         return [] if ctl is None else list(ctl.checks.evidence(task_id))
+
+    def _versions_of(self, project_id: str, commit: str) -> dict[str, str]:
+        """What the commit declares for the product (asmh.deps.json, the only file that may: CP16-04)."""
+        ctl = None if self.cp.phase2 is None else self.cp.phase2.controller(project_id)
+        if ctl is None:
+            raise Unavailable("no integration controller is composed: the versions of a commit cannot be read")
+        return declared_versions(ctl.host.file_reader(commit)(DEPS_FILE))
+
+    def _data_statement(self, project_id: str) -> dict[str, Any] | None:
+        """A later request that a person accepted has no data statement yet (CR-0029); no task of it starts before."""
+        with self.cp.store.read() as u:
+            project = ReadView(u).projection("project", project_id)
+        if project is None or project.data.get("change_request") is None or self.cp.data_admission_recorded(project_id):
+            return None
+        return {"change_request": project.data["change_request"], "request_ref": thaw(project.data["request_ref"]),
+                "action": "sign where the data of this request come from, as for the first one (tools/reviewer_cli.py data-admission)"}
 
     def _revoked(self, project_id: str) -> list[str]:
         store = self.cp.evidence_store_of(project_id) if self.cp.evidence_store_of else None
@@ -113,7 +130,7 @@ class LatePhases:
     # ---------------------------------------------------------------------------------------------- the rounds
     def register_jobs(self, jobs: Any, project_id: str, every: float) -> None:
         jobs.register("knowledge", every, lambda: len(self.knowledge.round(project_id)) + self.cite(project_id))
-        jobs.register("increment_acceptance", every, lambda: len(self.validation.ask(project_id)))
+        jobs.register("increment_acceptance", every, lambda: self.validation.round(project_id))
         if (paper := self.cp._paper) is not None:      # its checks and the clean replay take long: a job of its own
             jobs.register("paper_to_code", every, lambda: None if self.ending(project_id) else paper.turn(project_id))
         if self.phase >= 5:                                     # S5.4.3 (CR-0150): change requests that are answered, notices nobody waits for
@@ -150,7 +167,8 @@ class LatePhases:
             return got if got["entries"] else None
         out: dict[str, Any] = {}
         for name, read in (("knowledge", entries), ("outcomes", lambda: self.validation.outcome_items(project_id)),
-                           ("discovery_report", lambda: self.validation.report_question(project_id))):
+                           ("discovery_report", lambda: self.validation.report_question(project_id)),
+                           ("data_statement", lambda: self._data_statement(project_id))):
             try:
                 if got := read():
                     out[name] = got

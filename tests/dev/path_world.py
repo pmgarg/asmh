@@ -203,12 +203,15 @@ def planning(p: Any, t: Any) -> list:
 BY_HAND = {"build.sh": TPC.FIRST["build.sh"].replace("${ASMH_BUILD_OUT:?}", "${ASMH_BUILD_OUT:-.}")}
 
 
+FIRST_BUILD = {**TPC.FIRST, **BY_HAND, **SECURITY}
+
+
 def build(p: Any, t: Any) -> list:
     """The whole installable product first, then its port setting and its health answer by two builders beside each other (S5.1.1)."""
     part = part_of(p, t)
     if not getattr(p, "in_containers", False):                    # there a run is at work from its first question to the model (Containers)
         Agents.building.append((part, t.entity_id, sorted(x.entity_id for x in p.tasks("IMPLEMENTATION") if x.state in ("LEASED", "RUNNING"))))
-    return write(p, t, {**TPC.FIRST, **BY_HAND, **SECURITY} if part == "first" else TPC.GOOD[part], f"build {part}")
+    return write(p, t, FIRST_BUILD if part == "first" else TPC.GOOD[part], f"build {part}")
 
 
 def operations(p: Any, t: Any) -> list:

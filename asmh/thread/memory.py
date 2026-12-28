@@ -18,7 +18,7 @@ from __future__ import annotations
 import re
 from typing import Any, Callable, Iterable, Mapping
 
-from asmh.core.api import PolicyDenied, ValidationError, is_id, new_id, thaw
+from asmh.core.api import PolicyDenied, ValidationError, changed_body_key, is_id, new_id, thaw
 from asmh.security.api import redact_text, require_project
 
 RECORD = "memory_entry"
@@ -104,8 +104,9 @@ _FOREIGN_ID = re.compile(r"\b(prj)_[0-9A-HJKMNP-TV-Z]{26}\b")
 
 
 def _validator() -> Any:
-    from asmh.schemas import k5
-    return k5().validator("proposals/memory-propose.schema.json")
+    """The form in force: the frozen one, or the approved text that adds to it (CR-0122)."""
+    from asmh.schemas import overlays
+    return overlays.k5_with_overlays().validator(changed_body_key("memory.propose") or "proposals/memory-propose.schema.json")
 
 
 def _schema_errors(body: Mapping[str, Any]) -> list[str]:
@@ -162,7 +163,7 @@ class ProjectMemory:
         if reason:
             rec["reason"] = reason                      # the text of a refused proposal is not kept
         else:
-            rec |= {k: body[k] for k in ("text", "bound_versions", "supersedes") if k in body}           # the last two: CR-0122
+            rec |= {k: body[k] for k in ("text", "bound_versions", "supersedes", "derived_from") if k in body}           # the last three: CR-0122
         self.engine.put_record(RECORD, entry_id, rec, project_id=project_id, actor=CONTROL_PLANE,
                                idempotency_key=f"memory:{entry_id}")
         if reason:

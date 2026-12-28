@@ -28,9 +28,9 @@ from functools import lru_cache
 from importlib import resources
 from typing import Any, Mapping
 
-from asmh.core.api import RUNTIME_PHASE, added_body_schema, proposal_kinds
+from asmh.core.api import RUNTIME_PHASE, added_body_schema, changed_body_key, proposal_kinds
 from asmh.core.interfaces import ValidationError, new_id
-from asmh.schemas import k5, validator_for
+from asmh.schemas import k5, overlays, validator_for
 
 DIALECT = "https://json-schema.org/draft/2020-12/schema"
 # FR-RT-12 (owner, 2026-12-24; CR-0049): a builder is offered at most six tools, so the body schema of a kind is a
@@ -110,13 +110,13 @@ def _controller_only(schema: Any) -> bool:
 
 
 @lru_cache(maxsize=None)
-def _body_schema(kind: str, frozen: bool = False) -> str:
+def _body_schema(kind: str, frozen: bool = False, changed: str | None = None) -> str:
     """Self-contained copy of the kind's body schema (its overlay when one is in force, unless `frozen`): every
     reference (other files, local `$defs`) becomes an entry of the root `$defs` and a `#/$defs/<name>` reference, so
     recursive definitions stay exact. Unless `frozen`, a field that only the control plane sets (SR-00, SW4-09) is left
-    out: an agent that sends one is refused, so it is not offered."""
-    schemas = k5()
-    root_key = schema_key(kind)
+    out: an agent that sends one is refused, so it is not offered. `changed`: the key of an approved addition to the body."""
+    schemas = k5() if changed is None else overlays.k5_with_overlays()
+    root_key = changed or schema_key(kind)
     root = None if frozen else _overlay(kind)
     defs: dict[str, Any] = {}
 
@@ -167,7 +167,7 @@ def _strip(node: Any) -> Any:
 
 
 def body_schema(kind: str, *, frozen: bool = False) -> dict[str, Any]:
-    return json.loads(_body_schema(kind, frozen))
+    return json.loads(_body_schema(kind, frozen, None if frozen else changed_body_key(kind)))
 
 
 def proposal_config(role: str, task_kind: str, composed: Collection[str] | None = None, *, phase: int = RUNTIME_PHASE) -> dict[str, Any]:

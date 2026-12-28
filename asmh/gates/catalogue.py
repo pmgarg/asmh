@@ -76,7 +76,7 @@ GATE_ITEM_OVERLAYS = ("CR-0041.gate-high-residual-risk.json",)
 GATE_ITEM_OVERLAY_SHA256 = {"CR-0041.gate-high-residual-risk.json":
                             "ee2273bdca1b5d87c6c1355ee9c6f92e5650f29842f8887ebe476b7415ea6747"}
 # the controller checks an overlay item may name (each is computed by the composition root from committed records)
-KNOWN_CHECKS = frozenset({"risk_register.high_residual_accepted"})
+KNOWN_CHECKS = frozenset({"risk_register.high_residual_accepted", "product_validation.accepted"})
 _OVERLAY_FIELDS = {"cr", "status", "decision", "contract", "base", "base_version", "base_sha256", "add_items"}
 _ITEM_FIELDS = {"gate", "id", "text", "mandatory", "waivable", "check"}
 

@@ -53,7 +53,7 @@ from asmh.core.statemachines import MACHINES
 
 SYNTHETIC_FIXTURE = "SYNTHETIC_FIXTURE"
 PUBLIC = "PUBLIC"
-ADMISSION_RECORD = "data_admission"            # record:data_admission, id = the project id
+ADMISSION_RECORD = "data_admission"            # record:data_admission, id = admission_id
 
 # ------------------------------------------------------------------------------------------- the phase profile
 PHASE_PROFILE_FORMAT = "asmh-phase-profile/1"
@@ -193,6 +193,16 @@ SSH_ED25519 = "SSH-ED25519"                    # the plane verifies with the pub
 STATEMENT_FIELDS = ("project_id", "request_ref_digest", "repository", "provenance", "dataset", "phase",
                     "phase_profile_digest")
 _TEXT_MAX = 2000
+
+
+def admission_id(view: Any, project: Any) -> str:
+    """The id of the `record:data_admission` that covers the project's present request. The first request: the project's id. A later request that
+    a person accepted (K2 P15: the project names the `record:change_request`): that record's id, so each accepted request needs the owner's own signed
+    statement, and each statement is written once. Anything else leads to the first statement, which another request does not fit."""
+    cid = project.data.get("change_request")
+    c = view.projection("record:change_request", cid) if isinstance(cid, str) else None
+    mine = c is not None and c.data.get("project_id") == project.entity_id and thaw(c.data.get("request_ref")) == thaw(project.data.get("request_ref"))
+    return cid if mine else project.entity_id
 
 
 def request_ref_digest(request_ref: Any) -> str:
@@ -574,7 +584,7 @@ def data_refusal(entity_type: str, data: Mapping[str, Any], previous_state: str 
                 return f"{entity_type} write refused: {why}"
     if entity_type == f"record:{ADMISSION_RECORD}":
         if previous_state is not None:
-            return "a project's data admission is written once (record:data_admission): it is never rewritten"
+            return "a data admission is written once (record:data_admission): it is never rewritten"
         why = provenance_refusal(data.get("provenance"), phase)
         if why:
             return why

@@ -68,8 +68,8 @@ __all__ = list(_if_all) + ["EVALUATION_KEYS", "TRIAL_RUNNER", "evaluation_of", "
 from asmh.core.entities import (CORE_ENTITY_SCHEMAS, EntitySchemaViolation, EntityVersion,  # noqa: F401,E402
                                  k5_record as entity_k5_record, problems as entity_problems)
 __all__ += ["CORE_ENTITY_SCHEMAS", "EntitySchemaViolation", "EntityVersion", "entity_k5_record", "entity_problems"]
-from asmh.core.proposal_kinds import added_body_schema, proposal_form, proposal_kinds  # noqa: F401,E402  (CR-0110, CR-0150)
-__all__ += ["added_body_schema", "proposal_form", "proposal_kinds"]
+from asmh.core.proposal_kinds import added_body_schema, changed_body_key, proposal_form, proposal_kinds  # noqa: F401,E402  (CR-0110, CR-0150)
+__all__ += ["added_body_schema", "changed_body_key", "proposal_form", "proposal_kinds"]
 from asmh.core.gitobjects import GitObjects  # noqa: F401,E402  (V-XE-01)
 from asmh.core.gittree import GITLINK_PAX, TreeRefused, extract_tree, read_blobs, shown_path, tar_tree_id, tree_archive, tree_id_of  # noqa: F401,E402  (FEVALS-01)
 from asmh.core.agent_repo import ENV as AGENT_GIT_ENV, AgentRepository, agent_repository, commit_product  # noqa: F401,E402  (P0A-04)
@@ -79,7 +79,7 @@ __all__ += ["close_again", "hand_back", "open_to_owner"]
 __all__ += ["AGENT_GIT_ENV", "AgentRepository", "agent_repository", "commit_product"]
 __all__ += ["GITLINK_PAX", "TreeRefused", "extract_tree", "shown_path", "tar_tree_id", "tree_archive", "tree_id_of"]
 # checkpoint 27 CP26-02 (CR-0025, NFR-PR-06), CR-0029: the governance phase profile and the owner-signed statement
-from asmh.core.data_admission import (ADMISSION_RECORD, PUBLIC as PUBLIC_PROVENANCE,  # noqa: F401,E402
+from asmh.core.data_admission import (ADMISSION_RECORD, admission_id, PUBLIC as PUBLIC_PROVENANCE,  # noqa: F401,E402
                                       SYNTHETIC_FIXTURE, DataProfile, class_refusal, data_profile,
                                       provenance_refusal, phase_profile_problem, store_class_refusal)
 from asmh.core.data_admission import (SIGNER_ROLES as DATA_ADMISSION_SIGNER_ROLES,  # noqa: F401,E402
@@ -90,7 +90,7 @@ from asmh.core.data_admission import (PACKET_FORMAT as DATA_ADMISSION_PACKET_FOR
                                       sign_statement as sign_data_statement, statement_of as data_statement_of,
                                       statement_summary as data_statement_summary,
                                       verify_statement as verify_data_statement)
-__all__ += ["ADMISSION_RECORD", "PUBLIC_PROVENANCE", "SYNTHETIC_FIXTURE", "DataProfile",
+__all__ += ["ADMISSION_RECORD", "admission_id", "PUBLIC_PROVENANCE", "SYNTHETIC_FIXTURE", "DataProfile",
             "class_refusal", "data_profile", "provenance_refusal", "phase_profile_problem", "store_class_refusal",
             "DATA_ADMISSION_PACKET_FORMAT", "DATA_ADMISSION_STATEMENT_FORMAT", "data_admission_packet",
             "check_data_packet", "sign_data_statement", "data_statement_of", "data_statement_summary",
