@@ -5501,6 +5501,7 @@ class ControlPlane:
             if run_identity is None:
                 raise ValidationError("the API needs verify_token or run_identity (fail closed)")
             verify_token = api_token_verifier(run_identity, human_tokens)
+        from asmh.evals.api import FeedbackBook                          # evals imports this package
         # checkpoint 24 round 3 (FR-VR-17): verification-jobs/{id}:human-decision -> verification_decision
         # checkpoint 30 (owner decision 5, FR-VR-28; CR-0040 K4 overlay): threat-models submit / {id}:review -> D's
         # ThreatModelDesk over this plane's engine and trusted directory, serialized by the plane's mutation lock
@@ -5512,6 +5513,8 @@ class ControlPlane:
                                 "threat_models": self.threat_model_desk(),
                                 **({"statements": self.phase2.statements, "owner_operations": OwnerOperations(self),
                                     "trace_validation": self.phase2.trace.latest_report} if self.phase2 is not None else {}),
+                                **({"feedback": FeedbackBook(self.engine, lambda _pid, who: self.directory.human_roles(who), self.clock.dt)}
+                                   if self.engine.enabled_phase >= 6 else {}),             # S6.2.1; its routes exist from the same phase (CR-0141)
                                 **dict(extra or {})})
 
     def risk_register(self, project_id: str) -> RiskRegister:

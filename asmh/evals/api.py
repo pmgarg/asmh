@@ -38,3 +38,5 @@ from asmh.evals.review_files import (holds, move_aside, placed, refuse_aside, se
 __all__ += ["holds", "move_aside", "placed", "refuse_aside", "settling", "write_json_atomic", "write_text_atomic"]
 from asmh.evals.reviewers import OWNER_APPROVER, ReviewerRegister, ReviewerTrust  # noqa: E402  (whose signature counts)
 __all__ += ["OWNER_APPROVER", "ReviewerRegister", "ReviewerTrust"]
+from asmh.evals.feedback import FeedbackBook  # noqa: E402  (S6.2.1)
+__all__ += ["FeedbackBook"]

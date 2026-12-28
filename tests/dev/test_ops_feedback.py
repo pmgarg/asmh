@@ -258,3 +258,20 @@ def test_the_overlay_keeps_the_rules_of_the_contract(monkeypatch):
     monkeypatch.setattr(A, "K4_PROPOSED", ((since, name, "0" * 64),))
     with pytest.raises(ValidationError, match="pinned"):
         A.read_k4_overlay(name)
+
+
+def test_the_plane_offers_feedback_from_phase_6_only_and_asks_its_own_directory_for_the_roles():
+    """AT-FR-EV-18 on the composed plane; below phase 6 neither the part nor its routes exist."""
+    from asmh.core.api import InMemoryStateStore
+    from tests.dev.test_integration_flow import Platform
+    cp = Platform(InMemoryStateStore(), deployed_phase=2).cp
+
+    def routes(app):
+        return [o for o in app.authorizer.ops if "feedback" in o.path]
+    app = cp.api(verify_token={}.get)
+    assert "feedback" not in app.c and routes(app) == []  # AT-FR-EV-18: NEGATIVE below-phase-6
+    cp.engine.enabled_phase = 6
+    app = cp.api(verify_token={}.get)
+    book, person = app.c["feedback"], next(p for p in cp.directory.principals if cp.directory.human_roles(p))
+    assert len(routes(app)) == 2 and book.engine is cp.engine
+    assert book.roles("prj_1", person) == cp.directory.human_roles(person) != frozenset() == book.roles("prj_1", "stranger")
