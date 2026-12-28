@@ -17,16 +17,23 @@ asks over it (asmh/verify/controller_client.py):
 * **publish**: evidence only for such a number, once, against the store's own suite and requirement versions. No call signs a record or
   a result that the caller sends.
 
+What it establishes itself (external review of 2026-12-28; asmh/verify/controller_reviews.py): the scope of the evaluation, from the owner's
+signed protocol, without which the evaluation operator decides nothing and no evidence is signed; a person's review of a protected test and a
+person's PASS on the source, from their own signature; and which tests are mandatory (DEC28-02): all usable tests of its store of every
+obligation that the run gives a result for. A run that left one out gets no evidence, and each record says which tests ran, which of the
+suite did not, and which are set aside.
+
 What it takes from the control plane, as the architecture has it (HLD Z1: the control plane says what is verified): the plan, the tests it
-admits, the approvals of their reviews, the person's answer to a level 4 review, the policy bundle in force and the plane's time. All of
-it is in the service's ledger, by digest, and the plan itself in the sealed log. A lying control plane can so have the wrong thing verified;
-it cannot have a result that no run here gave, and the command that starts the product must begin with a file of the candidate
+admits and what it says about their author and requirement, and the plane's time. All of it is in the service's ledger, by digest, and the
+plan itself in the sealed log. A lying control plane can so have the wrong thing verified; it cannot have a result that no run here gave,
+nor a part of an obligation's tests pass for all of them, and the command that starts the product must begin with a file of the candidate
 (:func:`start_command_problem`). What this does not stop (V-XCC-02): when the candidate itself has a script that runs its arguments, such as
 the usual ``docker-entrypoint.sh`` with ``exec "$@"``, a lying control plane can hand it another program. The command is in the sealed log."""
 from __future__ import annotations
 
 import argparse
 import hmac
+import inspect
 import json
 import logging
 import os
@@ -54,10 +61,12 @@ from asmh.verify import controller_orders as orders
 from asmh.verify import controller_phase2 as phase2
 from asmh.verify import controller_product as product
 from asmh.verify import controller_retention as retention
+from asmh.verify import controller_reviews as reviews
 from asmh.verify import wire
 from asmh.verify.controller_bodies import BODY_CALLS
 from asmh.verify.env_currency import DEFAULT_LOCKFILE, environment_identity, verification_config
 from asmh.verify.product_vm import PlaneEngine
+from asmh.verify.failure_route import DISPUTE_AFTER
 from asmh.verify.protected_persist import access_entries, persistent_protected_store
 from asmh.verify.protected_store import CONTROLLER, EVAL_OPERATOR
 from asmh.verify.service import ExecutorUnavailable, VerificationRun, VerificationStopped, VerifierService
@@ -191,22 +200,25 @@ class _Job:
 
 
 class _AskedReview:
-    """Level 4 (S1.9.6): the verdict is a person's and lies in the control plane, which is asked for it."""
+    """Level 4 (S1.9.6): the verdict is a person's and lies in the control plane, which is asked for it; a PASS counts with their signature."""
 
-    def __init__(self, job: _Job):
-        self.job = job
+    def __init__(self, session: "ControllerSession", job: _Job):
+        self.session, self.job = session, job
 
     def bind(self, project_id: str, candidate: Any) -> Callable[[Mapping, list], Any]:
-        return lambda check, _observations: self.job.ask("semantic_review", project=project_id, candidate=candidate, check=check)
+        return lambda check, _observations: reviews.person_verdict(self.session, check, candidate, self.job.ask(
+            "semantic_review", project=project_id, candidate=candidate, check=check))
 
 
 class ControllerSession:
     """One control plane's session for one project."""
 
-    def __init__(self, service: "ControllerService", number: str, project: str, harness_version: str):
+    def __init__(self, service: "ControllerService", number: str, project: str, harness_version: str, protocol: Any = None):
+        """`protocol`: the reservation and the owner's signed protocol review that this session evaluates under (controller_reviews.scope_of)."""
         self.service, self.id, self.project, self.harness_version = service, number, project, harness_version
+        self.scope = reviews.scope_of(service, protocol)
         self.dir = workdirs.make("vsession", service.state / "work")
-        self._lock, self._operator = threading.Lock(), threading.local()
+        self._lock = threading.Lock()
         self._jobs: dict[str, _Job] = {}
         self._runs: dict[str, dict[str, Any]] = {}
         self._attempts: set[str] = set()
@@ -218,6 +230,7 @@ class ControllerSession:
             orders.prepare(service, project)
             retention.prepare(service, project)
             self.reload()
+            reviews.enter(self)
             self.signing = _Signing(lambda: service.open_signer(project), project, self._signs_in)
         except BaseException:
             self.close()
@@ -229,7 +242,7 @@ class ControllerSession:
             return
         self.service.begin(self.project)
         self.store = persistent_protected_store(self.service.stores, self.project, now_iso, seal_key=self.service.seal_key, cipher=self.service.cipher,
-                                                operator_allowed=lambda _p: getattr(self._operator, "on", False))
+                                                operator_allowed=lambda _p: self.scope is not None)
 
     @contextmanager
     def idle(self, wait: float = 0.5) -> Iterator[None]:                 # a job that has just answered ends now
@@ -262,9 +275,9 @@ class ControllerSession:
             raise NotFound(f"no call {name}")
         if self.project in self.service.withheld and name not in orders.WHILE_WITHHELD:
             orders.refuse(self.service.withheld[self.project])
-        return wire.encode(fn(body) if fn == self._candidate else fn(**_named(wire.decode(body))))
+        return wire.encode(fn(body) if fn == self._candidate else fn(**_fit(fn, wire.decode(body))))
 
-    def _store(self, *, method: str, args: Sequence[Any] = (), kwargs: Mapping[str, Any] | None = None, operator: bool = False) -> Any:
+    def _store(self, *, method: str, args: Sequence[Any] = (), kwargs: Mapping[str, Any] | None = None) -> Any:
         if method not in STORE:
             raise PolicyDenied(f"the protected store does not answer {str(method)[:60]} outside the verification controller (tier 2)")
         kwargs = _named(kwargs or {})
@@ -272,18 +285,32 @@ class ControllerSession:
             raise PolicyDenied("the control plane asks the protected store as the controller or the evaluation operator only")
         if method == "record_qualification_evidence":
             kwargs["evidence_problems"] = self._not_signed_here
+        shown, said = {}, bytes_digest(wire.encode([list(args), {k: v for k, v in kwargs.items() if not callable(v)}]))
         if method == "analyse_test" and kwargs.get("timing") is not None:
             kwargs["timing"] = phase2.timed(self, kwargs["timing"])[0].port
-        self._operator.on = operator is True
-        try:
-            out = getattr(self.store, method)(*args, **kwargs)
-        finally:
-            self._operator.on = False
-        if method in ("admit", "record_review", "dispute"):
-            self.service.ledger(self.project, {"kind": "STORE", "session": self.id, "method": method, "operator": operator is True,
+        if method == "record_review":
+            shown = {"review": reviews.require_review(self, *_review_of(*args[1:], **kwargs))}
+        elif method == "dispute":
+            self._failed_often(*args[1:], **kwargs)
+        out = getattr(self.store, method)(*args, **kwargs)
+        if method in ("admit", "record_review", "dispute", "analyse_test"):              # what an analysis was given is the caller's word
+            self.service.ledger(self.project, {"kind": "ANALYSIS" if method == "analyse_test" else "STORE", "session": self.id, "method": method, **shown,
                                                "uses": access_entries(self.service.stores, self.project),
-                                               "args": bytes_digest(wire.encode([list(args), {k: v for k, v in kwargs.items() if not callable(v)}]))})
+                                               "args": said})
         return out
+
+    def _failed_often(self, obligation_id: str, *, criteria: Sequence[str] | None = None, **_: Any) -> None:
+        """A dispute takes tests out of the suite. The caller's reason is not enough: under each criterion a test of the obligation failed here,
+        by its assertions, on as many distinct candidates as the failure route needs (failure_route.DISPUTE_AFTER)."""
+        failed: dict[str, set[str]] = {}
+        for e in self.service.entries(self.project):
+            for ob, crit, outcome, why in (e.get("tests") or {}).values() if e["kind"] == "RUN" else ():
+                if ob == obligation_id and outcome == "FAIL" and why == "TEST_FAILED":
+                    failed.setdefault(crit, set()).add(e["candidate"])
+        aside = {t["criterion"] for t in self.store.usable_tests(CONTROLLER, obligation_id, purpose="verification.dispute")}
+        few = sorted(c for c in (aside if criteria is None else aside & set(criteria)) if len(failed.get(c, ())) < DISPUTE_AFTER)
+        if few:
+            raise PolicyDenied(f"the tests of {obligation_id} for {few} did not fail here on {DISPUTE_AFTER} distinct candidates: they stay in the suite")
 
     def _not_signed_here(self, ids: Sequence[str], candidate: str) -> list[str]:
         known = {e["evidence"]: e["candidate"] for e in self.service.entries(self.project) if e["kind"] == "EVIDENCE"}
@@ -306,9 +333,10 @@ class ControllerSession:
         work = {"verify": self._verify, "vacuity": self._run_vacuity}.get(kind) or (partial(JOBS[kind], self) if kind in JOBS else None)
         if work is None:
             raise NotFound(f"no job {kind}")
+        given = _fit(work, args, None)
         if not self._slots.acquire(blocking=False):
             raise Unavailable(f"the verification service runs {JOBS_AT_ONCE} jobs of this session already")
-        job, number = _Job(lambda j: work(j, **_named(args))), "job_" + secrets.token_hex(12)
+        job, number = _Job(lambda j: work(j, **given)), "job_" + secrets.token_hex(12)
 
         def run() -> None:
             try:
@@ -334,8 +362,8 @@ class ControllerSession:
                                     lambda: {**verification_config(self.harness_version), **phase2.recorders(phase)}, executor_errors=True)
 
     def _verify(self, job: _Job, *, repository: str | None, commit: str, plan: Any, builder: Mapping, candidate_run: str | None, verifying_run: str,
-                impact_report: Mapping | None, test_components: Mapping[str, str] | None, protected_handles: Sequence[str], release_scope: bool,
-                refused: str | None, deployed: Mapping) -> dict[str, Any]:
+                impact_report: Mapping | None, test_components: Mapping[str, str] | None, release_scope: bool, refused: str | None,
+                deployed: Mapping) -> dict[str, Any]:
         if plan.project_id not in (None, self.project):
             raise PolicyDenied("the plan is of another project than this session")
         repo = self.dir / "none" if repository is None else self.repository(repository)
@@ -343,24 +371,33 @@ class ControllerSession:
             raise ValidationError("a verification names the candidate's repository or why it is refused")
         if repository is not None and plan.service_command and (why := start_command_problem(plan.service_command, _files(repo, commit))):
             raise PolicyDenied(f"the plan's start command {list(plan.service_command)!r:.300} is refused: {why}")
-        verifier = VerifierService(self.service.executor, self.store, self._sub("verify"), semantic_review=_AskedReview(job),
+        verifier = VerifierService(self.service.executor, self.store, self._sub("verify"), semantic_review=_AskedReview(self, job),
                                    identity_of=partial(self.verification_identity, phase2.phase_of(deployed), plan.native), **phase2.verifier(self, job, deployed))
-        suite = self.store.suite_digest()
+        suite, before = self.store.suite_digest(), self.store.suite_parts(CONTROLLER, purpose="the mandatory tests of a run")
         run = verifier.verify(repo=repo, commit=commit, plan=plan, builder=builder, candidate_run=candidate_run, verifying_run=verifying_run,
-                              impact_report=impact_report, test_components=test_components, protected_handles=protected_handles,
-                              stop=job.stop.is_set, release_scope=release_scope is True, refused=refused if repository is None else None)
+                              impact_report=impact_report, test_components=test_components, stop=job.stop.is_set,
+                              release_scope=release_scope is True, refused=refused if repository is None else None)
         if job.stop.is_set():
             raise VerificationStopped("verification stopped by the controller")
         number, shown = "vrun_" + secrets.token_hex(12), without_test_text(run)
+        plan_digest = bytes_digest(wire.encode(plan))
+        executed, omitted = executed_tests(run, before, self.store.suite_parts(CONTROLLER, purpose="the mandatory tests of a run"),
+                                           f"run {number}, plan {plan_digest}")
+        versions = {}
+        for r in run.results:
+            if r.level == 2 and r.obligation_id:
+                q = self.store.record_of(CONTROLLER, r.check, purpose="the requirement of an executed test")["requirement"]
+                versions[q["id"]] = self.store.current_requirement_version(q["id"], q["version"])
         self.service.details.append(self.project, {"run": number, "candidate": commit, "plan": json.loads(wire.encode(plan)), "results": [
             {"level": r.level, "check": r.check, "outcome": r.outcome, "detail": r.detail} for r in run.results if r.detail and r.level in (2, 3)]})
         self.service.ledger(self.project, {"kind": "RUN", "session": self.id, "run": number, "candidate": commit, "outcome": run.outcome, "suite": suite,
-                                           "plan": bytes_digest(wire.encode(plan)), "verifying_run": verifying_run, "phase": deployed["phase"],
-                                           **({"took": job.took} if job.took else {})})
+                                           "plan": plan_digest, "verifying_run": verifying_run, "phase": deployed["phase"], "omitted": omitted,
+                                           **({"took": job.took} if job.took else {}), "tests": {
+            r.check: [r.obligation_id, r.criterion, r.outcome, r.failure_class] for r in run.results if r.level == 2 and r.obligation_id}})
         with self._lock:
             while len(self._runs) >= KEPT_RUNS:
                 self._runs.pop(next(iter(self._runs)))
-            self._runs[number] = {"run": shown, "suite": suite, "published": False}
+            self._runs[number] = {"run": shown, "suite": suite, "published": False, "executed": executed, "omitted": omitted, "versions": versions}
         return {"number": number, "run": shown}
 
     def _sub(self, name: str) -> Path:
@@ -393,7 +430,10 @@ class ControllerSession:
                 raise NotFound("this service has no such run in this session")
             if kept["published"]:
                 raise PolicyDenied("evidence is signed once, for a run of this session: this one has its evidence already")
-            problems = self._suite_problems(suite, kept["suite"], requirement_versions, [r.check for r in kept["run"].results if r.level == 2])
+            problems = reviews.scope_problems(self, policy_bundle)
+            if kept["omitted"]:
+                problems.append(f"the run left mandatory tests out: {kept['omitted'][:10]}")
+            problems += self._suite_problems(suite, kept["suite"], requirement_versions, [r.check for r in kept["run"].results if r.level == 2])
             if not isinstance(attempt_id, str) or not attempt_id:
                 problems.append("evidence belongs to a verification attempt")
             elif attempt_id in self._attempts or \
@@ -405,7 +445,8 @@ class ControllerSession:
             self._attempts.add(attempt_id)                               # V-YAA-05: the ledger's line comes only after the lock
         run: VerificationRun = kept["run"]
         publisher = EvidencePublisher(EvidenceProducer(self.signing), None, self.project, lambda: created_at, dict(policy_bundle), self.harness_version)
-        out = list(publisher.signed(run, requirement_versions=requirement_versions, suite=suite, attempt_id=attempt_id))
+        out = list(publisher.signed(run, requirement_versions={**kept["versions"], **requirement_versions}, suite=suite, attempt_id=attempt_id,
+                                    executed=kept["executed"]))
         for key, envelope in out:
             self.signed_evidence(run=number, attempt=attempt_id, key=key, candidate=run.candidate.commit, envelope=envelope, bundle=policy_bundle,
                                  created_at=created_at)
@@ -447,6 +488,45 @@ class ControllerSession:
         if self.signing is not None:
             self.signing.close()
         workdirs.release(self.dir)
+
+
+def _fit(fn: Callable[..., Any], doc: Any, *first: Any) -> dict[str, Any]:
+    """The arguments of a call, refused when it takes no such argument or lacks one: an answer, not an outage that is asked again."""
+    given = _named(doc)
+    try:
+        inspect.signature(fn).bind(*first, **given)
+    except TypeError as e:
+        raise ValidationError(f"the verification service has no such call: {e}") from None
+    return given
+
+
+def _review_of(handle: str, approval: Mapping[str, Any], *, purpose: str = "", signed: Any = None) -> tuple[str, Mapping[str, Any], Any]:
+    return handle, approval, signed
+
+
+def executed_tests(run: VerificationRun, before: Mapping[str, Mapping[str, Mapping]], after: Mapping[str, Mapping[str, Mapping]],
+                   what: str) -> tuple[dict[str, str], list[str]]:
+    """({obligation: what its records say about the tests behind them}, the mandatory tests that did not run). `before`, `after`: the store's
+    own parts (suite_parts) around the run; mandatory is every test of a reported obligation that was usable all the time."""
+    ran: dict[str, dict[str, Any]] = {}
+    for r in run.results:
+        if r.level == 2 and r.obligation_id:
+            ran.setdefault(r.obligation_id, {})[r.check] = r
+    usable = {ob: {h for h, t in tests.items() if t["state"] == "USABLE" and before.get(ob, {}).get(h, {}).get("state") == "USABLE"}
+              for ob, tests in after.items()}
+    omitted = sorted(h for ob in ran for h in usable.get(ob, set()) - set(ran[ob]))
+    left = sorted(ob for ob, hs in usable.items() if hs and ob not in ran)
+    total, levels, out = sum(map(len, usable.values())), sorted({r.level for r in run.results}), {}
+    for ob, tests in ran.items():
+        kinds = [after.get(ob, {}).get(h, {}).get("review", "NONE") for h in tests]
+        aside = [t["state"] for h, t in after.get(ob, {}).items() if h not in tests]
+        out[ob] = (f"{len(tests)} tests ran for {ob}, all that decide it, set {record_digest(sorted([h, r.test_digest] for h, r in tests.items()))}, reviews "
+                   + ", ".join(f"{k} {kinds.count(k)}" for k in sorted(set(kinds)))
+                   + (", set aside " + ", ".join(f"{k} {aside.count(k)}" for k in sorted(set(aside))) if aside else "")
+                   + f"; {sum(map(len, ran.values()))} of the {total} usable tests of the suite ran"
+                   + (f", none of the obligations {', '.join(left[:8])}{f' and {len(left) - 8} more' if len(left) > 8 else ''}" if left else "")
+                   + f"; levels {levels}; {what}")
+    return out, omitted
 
 
 def _named(doc: Any) -> dict[str, Any]:
@@ -589,6 +669,8 @@ class ControllerService:
         self.acceptance = self.state / "acceptance"                  # what the owner gave (asmh/verify/controller_acceptance.py)
         self._lock, self._ledger_lock = threading.Lock(), threading.Lock()
         self.owners = tuple(entry.get("owners") or ())               # whose signed operation counts: copied at the owner's setup, root's file
+        self.reviewers = tuple(entry.get("reviewers") or self.owners)          # whose signed review counts: the owners and the independent verifiers
+        self.commit = str(entry.get("commit") or "")                 # what the setup installed: the only candidate a scope may name
         self.withheld: dict[str, str] = {}                           # project -> REVOKED or SHREDDED, by the ledger
         self.orders = threading.Lock()
         self._held: dict[str, str] = {}
@@ -737,9 +819,10 @@ class ControllerService:
 
     def _open(self, request: dict, _pid: int, _uid: int) -> tuple[dict, Any, Any]:
         project, version = request.get("project"), request.get("harness_version")
-        if set(request) != {"project", "harness_version"} or not (project is None or isinstance(project, str) and S.PROJECT_ID.fullmatch(project)) or \
+        protocol = request.pop("protocol", None)
+        if set(request) != {"project", "harness_version"} or project is None and protocol is not None or not (project is None or isinstance(project, str) and S.PROJECT_ID.fullmatch(project)) or \
                 not isinstance(version, str) or not 0 < len(version) <= 60:
-            raise ValidationError("a session names its project and the harness version")
+            raise ValidationError("a session names its project, the harness version and the protocol it evaluates under")
         lost = S.lost_limits()                                       # of this user's own engine, where the candidates run
         if lost:
             raise Unavailable("OWNER: " + "; ".join(lost))
@@ -758,11 +841,12 @@ class ControllerService:
             finally:
                 self._release(project)
         try:
-            session = _Look(self) if project is None else ControllerSession(self, number, project, version)
+            session = _Look(self) if project is None else ControllerSession(self, number, project, version, protocol)
             self.calls.renew()
             client, mark = self.ca.credential(f"session-{number}", identity=CLIENT, projects=[] if project is None else [project])
             self._live[mark] = session
             return {**self.calls.where(), "client": client, "code": self._code, "session": number, "qa_signers": self.qa_signers is not None,
+                    "reservation": getattr(session, "scope", None) and session.scope["reservation"],
                     **session.status()}, session.status, end
         except BaseException:
             end()

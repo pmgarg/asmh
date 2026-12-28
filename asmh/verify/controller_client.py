@@ -119,7 +119,7 @@ class RemoteStore:
         self.operator_allowed = operator or (lambda _project: False)
 
     def _ask(self, method: str, *args: Any, **kwargs: Any) -> Any:
-        return self._service.ask("store", method=method, args=list(args), kwargs=kwargs, operator=self.operator_allowed(self.project_id) is True)
+        return self._service.ask("store", method=method, args=list(args), kwargs=kwargs)
 
     def vacuity_job(self, principal: Mapping, handle: str, purpose: str = "") -> _VacuityJob:
         return _VacuityJob(self._service, principal, handle)
@@ -180,7 +180,7 @@ class RemoteVerifier:
         return self.service.executor
 
     def verify(self, *, repo: Path, commit: str, plan: Any, builder: Mapping, candidate_run: str | None, verifying_run: str,
-               impact_report: Mapping | None = None, test_components: Mapping[str, str] | None = None, protected_handles: Iterable[str] = (),
+               impact_report: Mapping | None = None, test_components: Mapping[str, str] | None = None,
                stop: Callable[[], bool] | None = None, release_scope: bool = False) -> VerificationRun:
         pinned = record_digest(dict(self.identity_of()))
         repository, refused = None, None
@@ -199,7 +199,7 @@ class RemoteVerifier:
             return self.semantic_review.bind(question["project"], question["candidate"])(question["check"], [])
         got = self.service.job("verify", {
             "repository": repository, "commit": commit, "plan": plan, "builder": builder, "candidate_run": candidate_run, "verifying_run": verifying_run,
-            "impact_report": impact_report, "test_components": test_components, "protected_handles": sorted(protected_handles),
+            "impact_report": impact_report, "test_components": test_components,
             "release_scope": release_scope, "refused": refused, "deployed": self._deployed()}, stop=stop or (lambda: False), answer=answer)
         run = got["run"]
         if run.candidate.commit != commit or record_digest(dict(run.executor)) != pinned:

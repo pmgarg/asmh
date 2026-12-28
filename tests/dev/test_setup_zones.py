@@ -39,7 +39,7 @@ def test_the_brokers_prices_are_the_trials_own():
 
 
 def document(**kw):
-    return S.document(1000, Path("/srv/asmh/custody"), Path("/srv/asmh/data"), total_usd=20.0, max_run_usd=5.0, owners=[], **kw)
+    return S.document(1000, Path("/srv/asmh/custody"), Path("/srv/asmh/data"), total_usd=20.0, max_run_usd=5.0, **{"owners": [], "reviewers": [], "commit": "c" * 40, **kw})
 
 
 def test_the_document_is_what_the_services_read(tmp_path):
@@ -147,7 +147,7 @@ def custody(tmp_path, monkeypatch):
                                                   getpwuid=lambda u: pwd.struct_passwd(("runner", "x", u, u, "", "/home/runner", ""))))
     c = tmp_path / "custody"
     c.mkdir()
-    doc = S.document(runner, c, tmp_path / "data", total_usd=20.0, max_run_usd=5.0, owners=[])
+    doc = S.document(runner, c, tmp_path / "data", total_usd=20.0, max_run_usd=5.0, owners=[], reviewers=[], commit="c" * 40)
     monkeypatch.setattr(S, "ETC", tmp_path)
     monkeypatch.setattr(S, "installed", lambda: json.loads((tmp_path / "zones.json").read_text()))
     (tmp_path / "zones.json").write_text(json.dumps(doc))
@@ -160,6 +160,17 @@ def custody(tmp_path, monkeypatch):
     return SimpleNamespace(dir=c, signer=signer, runner=runner, root=tmp_path, runners=runners, take=lambda do: S.make_wrapping_keys(SimpleNamespace(config=None), do),
                            keys=lambda: [(c / f).read_bytes() for f in S.WRAPPING_KEYS.values()],
                            named=lambda: json.loads((tmp_path / "zones.json").read_text())["signer"].get("key_files"))
+
+
+def test_the_controller_gets_the_reviewers_of_the_governance_branch_and_the_commit(tmp_path, monkeypatch):
+    """DEC28-01: whose signature the controller counts, and for which candidate, comes from root's file alone."""
+    entry = {"identity": "a", "key_id": "k", "status": "ACTIVE"}
+    register = {"entries": [{**entry, "role": r} for r in ("OWNER_APPROVER", "INDEPENDENT_VERIFIER", "SUITE_AUTHOR")]}
+    monkeypatch.setattr(S, "governed", lambda file, source=None: json.dumps(register) if file == S.REGISTER else pytest.fail(file))
+    got = S.reviewers()
+    assert [e["role"] for e in got] == ["OWNER_APPROVER", "INDEPENDENT_VERIFIER"] and [e["role"] for e in S.owners()] == ["OWNER_APPROVER"]
+    entry = S.document(1, tmp_path, tmp_path, total_usd=1, max_run_usd=1, owners=S.owners(), reviewers=got, commit="c" * 40)["controller"]
+    assert (entry["reviewers"], entry["commit"]) == (got, "c" * 40)
 
 
 def _the_signers(custody):
@@ -180,7 +191,7 @@ def test_the_wrapping_keys_are_made_for_the_signer_and_stay(custody):
     keys = custody.keys()
     custody.take(do)                                                                          # safe to repeat, also after `recover-keys`
     assert custody.keys() == keys and do.ran == []
-    assert S.document(1, custody.dir, custody.root, total_usd=1, max_run_usd=1, owners=[], wrapping=True)["signer"]["key_files"] == custody.named()
+    assert S.document(1, custody.dir, custody.root, total_usd=1, max_run_usd=1, owners=[], reviewers=[], commit="c" * 40, wrapping=True)["signer"]["key_files"] == custody.named()
 
 
 @needs_root

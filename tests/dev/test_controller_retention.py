@@ -525,7 +525,7 @@ def _ledgered(service, project):
 
 
 @pytest.mark.parametrize("how, said", [("empty", "are not whole: 0 of the 1 uses"), ("no table", "are not whole: 0 of the 1 uses"),
-                                       ("cut off", "truncated|are not whole"), ("older", "are not whole: 2 of the 4 uses")])
+                                       ("cut off", "truncated|are not whole"), ("older", "are not whole: 2 of the 5 uses")])
 def test_a_projects_store_with_fewer_uses_than_the_ledger_names_is_a_loss(svc, how, said):
     """V-XBB-02: an empty file in the place of the protected tests opened as a new store, and the session began with 0 of 2 tests."""
     prj, other = new_id("prj"), new_id("prj")

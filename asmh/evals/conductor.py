@@ -877,6 +877,7 @@ class Conductor:
         out["task budget to raise"] = self._budget_needs                    # SW3-12, CR-0082
         if getattr(self.cp, "phase2_research", None) is not None:
             out["research"] = self.cp.phase2_research.human_needs     # C09.15 sources, SR-12 claim checks: a person's, no approval
+        out["protected test to accept"] = self._test_needs                  # CR-0093, DEC28-01
         pv = (getattr(self.cp, "products", None) or {}).get(self.project_id)
         if callable(getattr(pv, "human_needs", None)):
             out["defect ticket to close"] = pv.human_needs                  # VER-04
@@ -904,6 +905,14 @@ class Conductor:
         if getattr(self.cp, "owner_operations", None) is None:
             return []
         return self.cp.budget_raises.needs(project_id)
+
+    def _test_needs(self, project_id: str) -> list[dict]:
+        """The protected tests that wait for a person's signature; none where no signed operation is taken."""
+        reviews = getattr(self.cp, "test_reviews", None)
+        if reviews is None or getattr(self.cp, "owner_operations", None) is None:
+            return []
+        return [{"kind": "PROTECTED_TEST", "action": n["sign"], **{k: n[k] for k in ("test", "digest", "criterion", "question")}}
+                for n in reviews.needs(project_id)]
 
     def _seq(self) -> int:
         with self.cp.store.read() as u:

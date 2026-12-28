@@ -1254,7 +1254,8 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
         if acceptance is not None:
             project = meta["project_id"] or new_id("prj")
             zone = PC.SignerZone(project=project, operations=PC.operations_project(), sessions=state / PC.SESSIONS, store=anchor.genesis_project)
-            controller = PC.ControllerZone(project=project, signer=zone, sessions=state / PC.SESSIONS)
+            controller = PC.ControllerZone(project=project, signer=zone, reservation=base_reservation(ledger_run),
+                                          protocol_review=getattr(protocol, "record", None), sessions=state / PC.SESSIONS)
             producer, verifier, report["evidence_signing"] = controller.producer, zone.verifier, controller.report()
         else:
             from asmh.evals.deployment import DATA_PROTECTION_ENV

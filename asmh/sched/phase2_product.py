@@ -34,7 +34,7 @@ from asmh.sched import phase2_adaptation as AD
 from asmh.sched.design_stage import MAX_REWORK
 from asmh.sched.project import is_control_plane_task, open_planning_task
 from asmh.verify.api import (PHASE2_PRODUCT, SESSION_RECORD, TICKET_RECORD, VERIFICATION_CONTROLLER,
-                             Phase2Product, committed_writes, request_test_review, route_work_item)
+                             Phase2Product, committed_writes, request_test_review, route_work_item, test_signature_of)
 
 ROUTE_RECORD = "defect_route"
 TICKET_REASON = "DEFECT_TICKET"
@@ -157,8 +157,13 @@ class ProductDefects:
             return [{"action": "TEST_REVIEW_REQUESTED", "scenario": sid, "approval": suite.entries[sid].approval}]
         a = self._view(lambda v: v.projection("approval", str(e.approval)))
         rec = None if a is None or a.data.get("project_id") != self.pid else {**thaw(a.data), "id": a.entity_id, "state": a.state}
-        now = suite.bind_review(store, sid, rec)
+        now = suite.bind_review(store, sid, rec, partial(self._signature, store))
         return [] if now == "SUBMITTED" else [{"action": {"REVIEWED": "TEST_REVIEW_LAPSED"}.get(now, now), "scenario": sid}]
+
+    def _signature(self, store: Any, handle: str) -> dict | None:
+        """The owner's signed yes to this test in the log, for the verification controller's service (CR-0093, DEC28-01)."""
+        facts = store.review_facts(VERIFICATION_CONTROLLER, handle, purpose="TEST_REVIEW binding of a regression scenario (FR-VR-06)")
+        return self._view(lambda v: test_signature_of(v, self.pid, facts))
 
     def _gone(self, review: Mapping) -> str:
         """What the acceptance bound the test to and is not in force any more ('' = all of it still is)."""

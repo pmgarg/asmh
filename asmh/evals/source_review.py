@@ -284,7 +284,7 @@ class RunnerSourceReviewer:
         try:
             body = verify_decision(signed, packet, self.trust)
             who = {"kind": "human", "id": str(body["reviewer"]["identity"])}
-            self._judged().decide(pid, rid, who, body["items"], notes=body.get("notes", ""))
+            self._judged().decide(pid, rid, who, body["items"], notes=body.get("notes", ""), signed={"packet": packet, "decision": signed})
         except (PolicyDenied, ValidationError, KeyError, TypeError) as exc:
             now = self._record(rid)
             if now is not None and now.get("status") == "DECIDED":

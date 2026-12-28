@@ -124,7 +124,7 @@ from asmh.verify.api import QUALIFICATION_SUBJECT, qualification_test_binds
 from asmh.verify.api import REVIEW_FAMILIES, HeldEvidence, JudgeJob, JudgeRegistry, RubricScorer, StoreHeldEvidence
 from asmh.thread.api import proposal_committers as thread_committers
 from asmh.verify.api import (task_verification_guards, DEFECT_GUARDS, RECOVERY_GUARDS, DefectReportDesk, DiagnosisBook, FailureFacts,
-                             EVAL_OPERATOR, MonitorEnforcer, ProtectedTestJobs, ReviewJobService, VerificationController,
+                             EVAL_OPERATOR, MonitorEnforcer, OwnerTestReviews, ProtectedTestJobs, ReviewJobService, VerificationController,
                              protected_test_binds, review_request_port,
                              resolved_observations,
                              threat_model, verification_executor, verification_outcome)
@@ -1179,6 +1179,8 @@ class ControlPlane:
             baseline=lambda pid: latest_verified_baseline(self.engine, pid),
             resolutions=lambda pid: set(self.requirements.proposed_resolutions(pid)))
         self.budget_raises = BudgetRaise(self.engine, self.approvals, self.directory, clock=self.clock.iso)    # SW3-12, CR-0082
+        self.test_reviews = OwnerTestReviews(self.engine, self.approvals, self.waits,                         # CR-0093, DEC28-01
+                                             lambda pid: self.protected_store_of(pid) if self.protected_store_of else None)
         self.dispatcher = OutboxDispatcher(self.store, clock=self.clock.ts, alert=self._outbox_parked)
         self._reconciler: Reconciler | None = None
         self._gates: dict[str, GateService] = {}

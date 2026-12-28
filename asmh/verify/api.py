@@ -194,6 +194,7 @@ __all__ += ["HumanJudgedReview", "judged_review_binds"]
 from asmh.verify.failure_route import (DELIVERY_RECORD, DefectDelivery, delivered_reports, failed_obligations,  # noqa: E402
                                        route_failed_verification)
 from asmh.verify.build_jobs import task_expected  # noqa: E402
+from asmh.verify.owner_test_review import OwnerTestReviews, signature_of as test_signature_of  # noqa: E402
 from asmh.verify.test_jobs import accepted_test, suite_status  # noqa: E402
 
 __all__ += ["DELIVERY_RECORD", "DefectDelivery", "delivered_reports", "failed_obligations", "route_failed_verification",
@@ -275,11 +276,12 @@ __all__ += ["CLAIM_CHECK_ORDER", "ClaimCheckJobService"]
 # phase 2 product validation (S2.8.1, S2.8.3, S2.7.4), composed by asmh.sched.phase2_product
 from asmh.verify.phase2_product import PHASE as PHASE2_PRODUCT, Phase2Product, native_adapter  # noqa: E402
 from asmh.verify.product_validation import SESSION_RECORD, TICKET_RECORD  # noqa: E402
-from asmh.verify.regression_scenarios import REVIEW_ROLES, SCENARIO_RECORD, RegressionSuite, committed_writes, route_work_item  # noqa: E402
+from asmh.verify.regression_scenarios import (REVIEW_ROLES, SCENARIO_RECORD, RegressionSuite, committed_writes, route_work_item,  # noqa: E402
+                                               scenario_reviews)
 from asmh.verify.service import CONTROLLER as VERIFICATION_CONTROLLER  # noqa: E402
 from asmh.verify.test_jobs import request_test_review  # noqa: E402
 
-__all__ += ["PHASE2_PRODUCT", "Phase2Product", "native_adapter", "SESSION_RECORD", "TICKET_RECORD", "SCENARIO_RECORD",
+__all__ += ["scenario_reviews", "test_signature_of", "PHASE2_PRODUCT", "Phase2Product", "native_adapter", "SESSION_RECORD", "TICKET_RECORD", "SCENARIO_RECORD",
             "REVIEW_ROLES", "RegressionSuite", "committed_writes", "route_work_item", "VERIFICATION_CONTROLLER", "request_test_review"]
 
 # phase 2 (S2.7.4, K06): the ABI_API analyzer and its seeded qualification, composed by asmh.sched.phase2_compat
