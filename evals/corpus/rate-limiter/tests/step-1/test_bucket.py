@@ -20,6 +20,9 @@ def test_bad_parameters(cap, rate):
 def test_starts_full_and_consumes():
     b = TokenBucket(3, 1, Clock())
     assert b.tokens == 3
+    assert isinstance(b.tokens, float)                       # B3: a float, also when full
+    with pytest.raises(AttributeError):
+        b.tokens = 2.0                                       # B3: read-only
     assert [b.allow() for _ in range(4)] == [True, True, True, False]
 
 
@@ -36,6 +39,12 @@ def test_refusal_takes_nothing():
     b = TokenBucket(4, 0, c)
     b.allow(3)
     assert not b.allow(2) and b.tokens == 1 and b.allow(1)
+    b = TokenBucket(4, 2, c)
+    b.allow(4)
+    c.t += 0.25
+    assert not b.allow(1)                                    # half a token is there: the refusal does not take it
+    c.t += 0.25
+    assert b.allow(1)
 
 
 def test_refill_capped():
@@ -45,7 +54,12 @@ def test_refill_capped():
     c.t += 1.5
     assert b.tokens == pytest.approx(3.0)
     c.t += 100
-    assert b.tokens == 10
+    assert b.tokens == 10 and isinstance(b.tokens, float)
+    b.allow(10)
+    c.t += 0.25
+    assert b.tokens == pytest.approx(0.5)                    # B3: continuously, not in whole tokens
+    c.t += 100
+    assert b.allow(10) and not b.allow(1)                    # allow refills by itself, and never above capacity
 
 
 @pytest.mark.parametrize("cap,rate,cost", [(True, 1, 1), (2, True, 1), (2, False, 1), (2, 1, True), (2, 1, False)],

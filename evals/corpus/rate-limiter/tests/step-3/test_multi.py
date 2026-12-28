@@ -14,6 +14,13 @@ def test_all_or_nothing():
     assert k.allow_all(["a", "b"]) is False      # a refuses
     assert k.retry_after("b") == 0.0             # b kept its remaining token: nothing was taken
     assert k.allow("b") and not k.allow("b")
+    assert k.allow_all(["d", "e"], cost=2) is True
+    assert not k.allow("d") and not k.allow("e")  # cost tokens were taken from each
+    now = [0.0]
+    r = KeyedLimiter(2, 1, 10, lambda: now[0])
+    assert r.allow_all(["a", "b"], cost=2) is True
+    now[0] = 2.0
+    assert r.allow_all(["a", "b"], cost=2) is True           # both have refilled
 
 
 def test_duplicates_count_once_and_bad_input():

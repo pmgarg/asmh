@@ -33,6 +33,8 @@ def test_tenant_isolation():
     assert s.list_notes("ann") == []
     with pytest.raises(KeyError):
         s.delete_note(a, "ann", tenant="globex")
+    with pytest.raises(KeyError):
+        s.delete_note(a, "bob", tenant="globex")          # another tenant's note: KeyError, whoever asks
     assert s.get_note(a, tenant="acme")["id"] == a
 
 
@@ -43,3 +45,7 @@ def test_tenants_listing():
     s.create_note("x", "t", "b", tenant="alpha")
     s.create_note("x", "u", "b", tenant="alpha")
     assert s.tenants() == ["alpha", "zeta"]
+    a = s.create_note("x", "t", "b")
+    assert s.tenants() == ["alpha", "default", "zeta"]
+    s.delete_note(a, "x")
+    assert s.tenants() == ["alpha", "zeta"]               # B6: only tenants that have a note
