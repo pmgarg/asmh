@@ -28,6 +28,7 @@ from asmh.security.api import INTEGRATION_CONTROLLER, CallClient, LiveKeyRegiste
 from asmh.security.signer_deploy import LocalZone
 from asmh.thread.api import ArtifactStore, EvidenceProducer, EvidenceStore
 from tests.dev import release_world as W
+from tests.dev.path_host import CodeHost
 from tests.dev import test_integration_flow as IF
 from tests.dev import test_p5_parallel_composed as TPC
 from tests.dev.release_run import DEPENDENCIES
@@ -165,8 +166,9 @@ def bound(manifest: dict[str, Any]) -> dict[str, Any]:
 
 
 class PathWorld:
-    def __init__(self, at: Path, *, policy_registry: Any):
+    def __init__(self, at: Path, *, policy_registry: Any, on_github: bool = True):
         self.at, self.pid, self.clock, self.policy_registry = at, new_id("prj"), WallClock(), policy_registry
+        self.host = CodeHost(at) if on_github else None
         self.signer = LocalZone(at / "signer", {BUILD_IDENTITY: [self.pid], VERIFIER: [self.pid]})
         self.build_zone: Any = None
         self.register = Path(self.signer.ready["key_register"])
@@ -189,16 +191,28 @@ class PathWorld:
         """The request, taken by the scripted agents to the merged and verified product."""
         Agents.building = []
         more = {"script": SCRIPT, "rounds": 400, "conductor_opts": TPC.WAIT, "plane_kw": {"enabled_phase": 6},
-                "extra_workers": lambda p: {"phase2": p.plane.workers()["phase2"]}, **more}      # as every plane runs it: the rules measured on a merge tree
-        plain, IF.ScriptedAgents = (IF.ScriptedAgents, IF.trial_manifest), Agents
-        IF.trial_manifest = lambda criteria: bound(plain[1](criteria))
+                "extra_workers": self._workers, **more}
+        swapped = {"ScriptedAgents": Agents, "trial_manifest": lambda criteria, plain=IF.trial_manifest: bound(plain(criteria))}
+        if self.host is not None:
+            swapped |= {"_new_trial_project": self.host.new_project, "_product_repo": lambda root, plain=IF._product_repo: self.host.owned(plain(root)),
+                        "project_request": lambda pid, plain=IF.project_request: self.host.requests.get(pid) or plain(pid)}
+        plain = {name: getattr(IF, name) for name in swapped}
+        for name, value in swapped.items():
+            setattr(IF, name, value)
         try:
             self.p, self.record, self.operator, self.agents = IF.trial(
                 InMemoryStateStore(), evidence=self.evidence, work=self.at / "work", merges=True, policy_registry=self.policy_registry,
                 project_id=self.pid, clock=self.clock, **more)
         finally:
-            IF.ScriptedAgents, IF.trial_manifest = plain
+            for name, value in plain.items():
+                setattr(IF, name, value)
         return self.record
+
+    def _workers(self, p: Any) -> dict[str, Any]:
+        """Beside the plane's workers: the rules measured on a merge tree, as every plane runs them, and the persons on GitHub."""
+        if self.host is not None:
+            self.host.compose(p)
+        return {"phase2": p.plane.workers()["phase2"], **({"github": self.host.persons} if self.host is not None else {})}
 
     # ------------------------------------------------------------------------------------------------ the release path
     def releases(self) -> Any:
@@ -295,7 +309,7 @@ class PathWorld:
             return self.path.newest(ReadView(u))
 
     def close(self) -> None:
-        for part in (self.build_zone, self.signer):
+        for part in (self.host, self.build_zone, self.signer):
             try:
                 if part is not None:
                     part.close()

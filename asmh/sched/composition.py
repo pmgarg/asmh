@@ -71,6 +71,7 @@ from asmh.req.api import proposal_committers as req_committers
 from asmh.req.api import spec_binding, status_only_problem
 from asmh.req.api import recovery_consultation
 from asmh.research.api import proposal_committers as research_committers, research_found, research_resolved
+from asmh.sched.code_host import HostedMerge, Tickets, authorisation
 from asmh.sched.late_phases import LatePhases, subject_binds as late_binds
 from asmh.sched.nversion import NVersion
 from asmh.sched.parallel.api import ParallelWriters
@@ -2464,6 +2465,16 @@ class ControlPlane:
             raise Conflict(f"project {project_id} has an issue tracker already")
         self._trackers[project_id] = tracker
 
+    def compose_repository_host(self, project_id: str, host: Any) -> None:
+        """S3.1.1: the project's repository host. From here on its merges go through pull requests, and what else is written there is decided
+        by the policy in force (CR-0120), whatever the adapter was made with."""
+        if self.engine.enabled_phase < 3:
+            raise ValidationError("a repository host belongs to phase 3, which is not enabled")
+        if project_id in self.repository_hosts:
+            raise Conflict(f"project {project_id} has a repository host already")
+        host.authorise = authorisation(self, project_id)
+        self.repository_hosts[project_id] = host
+
     def _ticket_claim(self, ctx: Any) -> tuple[bool, str]:
         data = thaw(ctx.entity.data)
         tracker = self._trackers.get(data.get("project_id"))
@@ -4522,6 +4533,8 @@ class ControlPlane:
             self.phase2_research.register_jobs(jobs, project_id, HEARTBEAT)
         if self.late is not None and not operations:
             self.late.register_jobs(jobs, project_id, HEARTBEAT)
+        if self.engine.enabled_phase >= 3 and not operations:
+            jobs.register("issue_tracker", HEARTBEAT, lambda: len(self._trackers[project_id].work()) if project_id in self._trackers else 0)
         if self.engine.enabled_phase >= 4 and not operations:
             jobs.register("release_path", HEARTBEAT, lambda: len(self.release_paths[project_id].work()) if project_id in self.release_paths else 0)
         jobs.register("projection_consistency", 7 * 86400.0, self._projection_consistency)
@@ -4539,6 +4552,9 @@ class ControlPlane:
             if own := sorted(set(DEPLOYS) & set(adapters)):
                 raise ValidationError(f"{own} are the release path's: compose it (asmh.sched.release_path.compose)")
             adapters = {**adapters, **{k: Deployer(k, self.release_paths) for k in DEPLOYS}}
+        if self.engine.enabled_phase >= 3:                         # S3.1.1, S3.1.2: composed per project, at any time after this
+            adapters = {"TICKET": Tickets(self._trackers), **adapters,
+                        **({"MERGE": HostedMerge(adapters["MERGE"], self.repository_hosts, self.store)} if "MERGE" in adapters else {})}
         self.dispatcher.register("intent.execute", SideEffectExecutor.owner,
                                  SideEffectExecutor(self.engine, adapters, clock=self.clock.ts).handle)
         self._reconciler = Reconciler(self.engine, adapters, clock=self.clock.ts)
