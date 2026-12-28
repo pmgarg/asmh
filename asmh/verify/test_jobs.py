@@ -542,7 +542,8 @@ class ProtectedTestJobs:
                 view = {k: v for k, v in d.items() if k != "subject"}
                 view.update({"id": rid, "state": "GRANTED"})
                 try:
-                    store.record_review(CONTROLLER, h, view)
+                    signed = self._signature(project_id, store, h)
+                    store.record_review(CONTROLLER, h, view, **({"signed": signed} if signed else {}))
                     out.append({"handle": h, "approval": rid, "action": "BOUND"})
                 except AsmhError as e:
                     out.append({"handle": h, "approval": rid, "action": "REFUSED", "reason": str(e)})
@@ -588,6 +589,13 @@ class ProtectedTestJobs:
                 continue
             out.append(self._after_denial(project_id, it, rid, newer_pending=o in pending, criterion=o[1]))
         return out
+
+    def _signature(self, project_id: str, store: Any, handle: str) -> dict | None:
+        """The owner's signed yes to this test, for the verification controller's service, which takes no person's word unsigned (DEC28-01)."""
+        from asmh.verify.owner_test_review import signature_of
+        facts = store.review_facts(CONTROLLER, handle, purpose="TEST_REVIEW binding (FR-VR-06)")
+        with self.engine.store.read() as u:
+            return signature_of(ReadView(u), project_id, facts)
 
     def _unexercised(self, project_id: str, store: Any) -> set[str]:
         """The criteria the current design's tier-2 obligations serve that no usable test exercises (E2E-04)."""
@@ -820,6 +828,8 @@ class ProtectedTestJobs:
             except AsmhError as e:
                 where = f"it cannot be laid out now ({type(e).__name__}: {e.detail[:120]})"
         head, asked = question_words(body, criterion, short=300)
+        if callable(getattr(self.protected_store_of(project_id), "owner_questions", None)):
+            head += "YES counts with your signature: the command is in questions.json under tests. "
         head += f"READ THE TEST FIRST: {where or 'this run has no folder for the owner, ask for the text'}. The question: "
         room = MAX_WORDS - len(head)
         return head + (asked if len(asked) <= room else asked[:max(room - 30, 0)] + " ... (all of it in that file)")

@@ -26,7 +26,7 @@ from tests.dev import zone_services as Z
 from tests.dev.policy_fixtures import ensure_tools
 
 PRJ, OPS = new_id("prj"), new_id("prj")
-BUNDLE = {"version": "1.0.0", "digest": "sha256:" + "1" * 64}
+BUNDLE = Z.BUNDLE
 NOW = "2026-12-27T00:00:00.000Z"
 
 
@@ -38,7 +38,7 @@ def zone(monkeypatch):
     signer, controller = Z.start_signer(path), Z.start_controller(path)
     monkeypatch.setattr(zones, "DEPLOYMENT", path)
     sz = PC.SignerZone(project=PRJ, operations=OPS)
-    cz = PC.ControllerZone(project=PRJ, signer=sz, harness_version="0.1.0")
+    cz = PC.ControllerZone(project=PRJ, signer=sz, harness_version="0.1.0", **Z.under_protocol())
     it = SimpleNamespace(path=path, root=d, signer=signer, controller=controller, sz=sz, cz=cz, service=cz.service)
     yield it
     for x in (cz, sz, it.controller, signer):
@@ -274,11 +274,11 @@ def product(zone, tmp_path, monkeypatch):
     from asmh.verify import controller_product as P
     from asmh.verify.api import RegisteredManifest, RemoteProduct
     from asmh.verify.manifest import digest
-    said = SimpleNamespace(verdict="PASS", journey="PASS", image="sha256:1", judged=None)
+    said = SimpleNamespace(verdict="PASS", journey="PASS", image="sha256:1", judged=None, check={"id": "j"}, candidate=None)
 
     def ran(candidate, manifest, packaged, replay, *, judge, **kw):
         assert (candidate.root / "calc/__init__.py").exists()
-        said.judged = judge({"id": "j"}, [{"seen": 1}]) if judge else None
+        said.candidate, said.judged = candidate, judge(said.check, [{"seen": 1}]) if judge else None
         return {"journeys": [{"id": j["id"], "verdict": said.journey} for j in manifest["journeys"]]}, {"verdict": said.verdict, "reasons": []}, {}, None, []
     monkeypatch.setattr(P, "run_product", ran)
     monkeypatch.setattr(P, "docker_image_id", lambda tag: said.image)
