@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import shutil
+from dataclasses import replace
 
 import pytest
 
@@ -260,6 +261,16 @@ def test_a_paid_baseline_without_qualified_isolation_stops_the_slice_before_anyt
     with pytest.raises(RuntimeError, match="the full run is not started.*microVM"):
         drive(controls=lambda root, cp, budget: baseline_agent(root, paid=True), plane=lambda *a: started.append(a) or {})
     assert not started and not (tmp_path / "archive").exists() and not (tmp_path / "s" / "trial.db").exists()
+
+
+@pytest.mark.parametrize("own, why", [(None, "not measured"), (("build",), "build")])
+def test_a_grader_that_takes_the_products_word_stops_the_slice_before_the_full_run_is_paid(drive, tmp_path, monkeypatch, own, why):
+    """CR-0097 clause 2: the arm refused it only after the full run (the rehearsals of 28 December ended so)."""
+    monkeypatch.setattr(S, "CASE", replace(S.CASE, own_report=own))
+    started = []
+    with pytest.raises(RuntimeError, match=f"the full run is not started.*own report.*{why}"):
+        drive(plane=lambda *a: started.append(a) or {})
+    assert not started and not (tmp_path / "s" / "trial.db").exists()
 
 
 SERVER = """import json, os
