@@ -56,7 +56,8 @@ TABLE: dict[str, dict[str, object]] = {
         "authored_by": "SHOWN: who wrote the test is known to the control plane alone; the ledger holds what it said, by digest, and CR-0093 says so",
         **CLOSED(obligation={"id": "TO-X", "criteria": [TVS.C1]}, approved_criteria=[TVS.C1], critical=False, configuration=[])},
     "store.analyse_test": {"principal": WHO, "handle": HANDLE, "purpose": LOG,
-                           **CLOSED(obligation={"id": "TO-X"}, compilation={}, criteria_texts={}, values=["1"], polarity="ERROR")},
+                           "timing": "SHOWN: its calibrations count only under the service's own register (asmh/verify/controller_phase2.py)",
+                           **CLOSED(phase=1, obligation={"id": "TO-X"}, compilation={}, criteria_texts={}, values=["1"], polarity="ERROR")},
     "store.record_review": {
         "principal": WHO, "handle": HANDLE, "approval": (lambda s, h: approval(s, h, {"kind": "human", "id": "x"}), "signed by olivia-owner"),
         "purpose": LOG, "signed": (None, "own signature only")},

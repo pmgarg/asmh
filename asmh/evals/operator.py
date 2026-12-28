@@ -632,7 +632,7 @@ def design_checks(record: Any, criteria: Sequence[str], *, alternatives_approved
     out = {"design_compilation_k5_valid": why}
     if comp is None:
         return out
-    cov = derive_coverage(comp, criteria) if criteria else {"verdict": "NO_CRITERIA"}
+    cov = derive_coverage(comp, criteria, alternatives_approved=alternatives_approved, phase=phase) if criteria else {"verdict": "NO_CRITERIA"}
     out["design_coverage_complete"] = "" if cov.get("verdict") == "COMPLETE" else (
         "no APPROVED criteria" if not criteria else
         "coverage INCOMPLETE: " + ", ".join(k for k, v in cov.items() if v and k != "verdict"))

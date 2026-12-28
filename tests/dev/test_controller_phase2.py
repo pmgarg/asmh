@@ -29,7 +29,8 @@ from tests.dev import test_native_verify as TNV
 from tests.dev import test_performance_calibration as TPC
 from tests.dev import test_testhost_product as TTH
 from tests.dev import test_verify_service as TVS
-from tests.dev.test_controller_service import PRJ, product, zone  # noqa: F401
+from tests.dev import signed_approvals as SA
+from tests.dev.test_controller_service import OBLIGATIONS, PRJ, TASKS, product, zone  # noqa: F401
 from tests.dev.test_native_verify import needs_native
 
 
@@ -47,16 +48,16 @@ def _entries(zone, kind):  # noqa: F811
 @pytest.fixture
 def library(zone, tmp_path):  # noqa: F811
     store = zone.service.store()
+    SA.keep_shown(zone.service, SA.requirement(TVS.REQ), obligations=OBLIGATIONS)
     for crit, body, oid in ((TVS.C1, TNV.MEDIAN, "TO-ADD"), (TVS.C2, TNV.MEAN, "TO-MUL")):
-        store.admit(CONTROLLER, {**TNV._record(crit, body, oid), "project_id": PRJ}, body, critical=False, approved_criteria=[TVS.C1, TVS.C2],
-                    obligation={"id": oid, "criteria": [crit], "contract": TNV.CONTRACT})
+        store.admit(CONTROLLER, {**TNV._record(crit, body, oid), "project_id": PRJ}, body)
     pinned = _pinned(zone.service)
 
     def verify(name="a", files=None, deployed=None, project=PRJ, **kw):
         (tmp_path / name).mkdir()
         repo, sha = TNV._commit(tmp_path / name, {**TNV.GOOD, **(files or {})})
         plan = TVS.plan(project_id=project, build_command=("sh", "build.sh"), timeout_s=300, native=native_plan(TNV.PRODUCT, 2), **kw)
-        v = RemoteVerifier(zone.service, store, lambda: pinned, deployed=deployed or Deployed(2))
+        v = RemoteVerifier(zone.service, store, lambda: pinned, deployed=deployed or Deployed(2), tasks_of=lambda _project: TASKS)
         return v, repo, sha, plan
     return verify
 

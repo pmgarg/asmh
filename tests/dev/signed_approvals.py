@@ -112,6 +112,8 @@ def owner_signs(monkeypatch: Any, folder: Path) -> Any:
             if not shown.exists() or given.exists() and given.read_bytes() == shown.read_bytes():
                 continue
             packet = json.loads(shown.read_text())
+            if packet.get("format") not in (SR.PACKET_FORMAT, SR.MAP_PACKET_FORMAT):
+                continue                                             # another question of the trial, asmh.evals.approval_review
             if is_map:
                 body = SR.map_body(packet, identity=cred.identity, role=entry["role"], key_id=cred.key_id)
                 signed = SR.sign_map(body, cred, lambda _shown, body=body: SR.confirmation_phrase(body))
