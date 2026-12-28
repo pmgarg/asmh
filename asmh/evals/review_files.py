@@ -23,6 +23,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
+from asmh.core.api import same_json
+
 DECISION_SETTLE_S = 5.0     # a decision file that is still not complete JSON this long after its last change: refused
 
 
@@ -68,7 +70,7 @@ def placed(path: Any, log: Callable[[str], None]) -> tuple[bytes, float] | None:
 def holds(path: Any, document: Mapping[str, Any]) -> bool:
     """Whether the file holds exactly this JSON document. One that is not there, cut off or not readable does not: it is written again."""
     try:
-        return json.loads(Path(path).read_bytes().decode("utf-8")) == json.loads(json.dumps(dict(document)))
+        return same_json(json.loads(Path(path).read_bytes().decode("utf-8")), json.loads(json.dumps(dict(document))))
     except (OSError, ValueError, RecursionError):
         return False
 

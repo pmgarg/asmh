@@ -47,6 +47,7 @@ def admit(task, sealed=False):
 def cspec(id_, cand, cfgs, tasks, purpose="DESCRIPTIVE", **kw):
     adm = tuple(admit(t, sealed=purpose == "ACCEPTANCE") for t in tasks)
     kw.setdefault("grading", GRADING)
+    kw.setdefault("own_report", ())
     return ComparisonSpec(id_, cand, tuple(cfgs), tuple(tasks), purpose=purpose, admissions=adm, **kw)
 
 
@@ -355,7 +356,7 @@ def test_public_issuer_cannot_admit_sealed_and_public_reviews_cannot_authorise_a
                      admitted_tests=_tests_of("t"), manifest=manifest("t", "SEALED"))
     s = spec()                                                    # public TRAINING admissions
     acc = ComparisonSpec(s.id, s.candidate, s.configurations, s.tasks, purpose="ACCEPTANCE", admissions=s.admissions,
-                         environment_digest=ENV, grading=GRADING)
+                         environment_digest=ENV, grading=GRADING, own_report=())
     with pytest.raises(PolicyDenied, match="ACCEPTANCE needs SEALED"):
         run(acc, Table(RATES))
     with pytest.raises(PolicyDenied, match="never count toward acceptance"):
@@ -616,6 +617,27 @@ def test_an_acceptance_comparison_needs_the_separated_grading_and_every_trial_sa
     good = run(spec(purpose="ACCEPTANCE"), Table(RATES))
     assert good["status"] == "COMPLETE" and good["grading"] == GRADING and "QUARANTINED" not in render_markdown(good)
     assert spec(grading=None).digest() != spec().digest()
+
+
+@pytest.mark.parametrize("own, why", [(None, "nobody measured"), (("task-00::test_x",), "task-00::test_x")])
+def test_a_separate_process_alone_qualifies_no_score(own, why):
+    """External review of 28 December, CR-0097: what rests only on the candidate's own report is not established."""
+    from asmh.evals.api import grading_problem, sr23_promotion
+    from asmh.evals.protocol import require_separated_grader
+    from asmh.router.api import check_routing_change
+    from tests.dev.test_router import table
+    with pytest.raises(PolicyDenied, match=why):
+        run(spec(purpose="ACCEPTANCE", own_report=own), Table(RATES))
+    rep = run(spec(own_report=own), Table(RATES))                       # a descriptive report may be made, and says so
+    assert why in grading_problem(rep) and "QUARANTINED scores" in render_markdown(rep) and any(why in e for e in sr23_promotion(rep, "asmh")["errors"])
+    new = copy.deepcopy(table())
+    new["entries"]["IMPLEMENTATION"]["model_version"] = "2026-12-01"
+    new["eval_report_ref"] = rep["report_digest"]
+    assert any("own report" in e for e in check_routing_change(table(), new, reports=lambda r: rep, verify_report=lambda r: True))
+    grader = type("G", (), {"grading": GRADING, **({} if own is None else {"own_report": own})})()
+    with pytest.raises(PolicyDenied, match="own report"):
+        require_separated_grader(grader)
+    assert spec(own_report=own).digest() != spec().digest() and grading_problem(run(spec(), Table(RATES))) is None
 
 
 @pytest.mark.parametrize("path", ["candidates/cr-0006-baseline/report.json", "candidates/review-05/regrade-report.json",

@@ -9,6 +9,8 @@
 * `gave_up`: the run itself ended because these trials were lost to the provider, the reservation or the grader (V-ZC-01). They go back to
   "not run" when the run goes on. A trial that somebody else ended (a kill, a cut, a cancelled job) does not: who may end a trial at will
   must not get another try for it. A trial lost while the run went on stays a failure of the infrastructure with score 0 (P08#03);
+  No trial begins more than 1 + RERUNS times, whatever ended its attempts (CR-0097 clause 8: the bound is fixed before the first trial and is
+  one of the settings). After the last attempt it stays a failure of the infrastructure with score 0;
 * `set_aside`: what such a trial had cost, under which reservation. The money is in the report, outside every trial.
 
 What a reservation's account in the runner's registry holds beyond the usage logs of its trials is a call that was in flight when the
@@ -31,6 +33,7 @@ from asmh.core.api import line_log
 from asmh.security import reservation_registry
 
 FILE = "starts.jsonl"
+RERUNS = 2                             # how often one trial may begin again after its attempts were lost
 
 
 def logged(log: Path) -> tuple[int, float | None]:
@@ -72,7 +75,7 @@ class BaselineFolder:
             before = [x["settings"] for x in self.lines[:1]]
         except (ValueError, KeyError, TypeError):
             raise SystemExit(f"refused: {self.path} is not the record of a baseline; use a new --out folder") from None
-        settings = json.loads(json.dumps(dict(settings)))
+        settings = json.loads(json.dumps({**settings, "reruns_per_trial": RERUNS}))
         if before and before[0] != settings:
             other = sorted(k for k in {*before[0], *settings} if before[0].get(k) != settings.get(k))
             raise SystemExit(f"refused: {self.out} was started with other settings ({', '.join(other)}): half of its trials would not be "
@@ -113,14 +116,17 @@ class BaselineFolder:
     def gave_up(self, trials: list[str], why: str) -> None:
         self._add({"gave_up": trials, "why": why})
 
+    def _used_up(self, trial: str) -> bool:
+        return sum(x.get("trial") == trial and "stopped" not in x for x in self.lines) > RERUNS
+
     def not_run(self) -> dict[str, str]:
-        """trial -> why, for each whose loss ended the run and that was not begun again since."""
+        """trial -> why, for each whose loss ended the run and that was not begun again since; without those that may not begin again."""
         out: dict[str, str] = {}
         for x in self.lines:
             if "trial" in x:
                 out.pop(x["trial"], None)
             out |= dict.fromkeys(x.get("gave_up", ()), x.get("why", ""))
-        return out
+        return {t: why for t, why in out.items() if not self._used_up(t)}
 
     def run_again(self) -> dict[str, list[str]]:
         """trial -> why each earlier attempt was lost, for each that was begun again after its loss had ended the run (V-WAA-03)."""
@@ -174,13 +180,14 @@ class BaselineFolder:
             return None
         seen = [logged(p) for p in sorted((self.out / trial).glob("sample-*/usage.jsonl"))]
         share = self._shares.get(trial, 0.0)
-        if not share and not any(calls for calls, _ in seen):
+        if not share and not any(calls for calls, _ in seen) and not self._used_up(trial):
             self._put_aside(trial)
             return None
         known = budget_usd if any(charged is None for _, charged in seen) else sum(charged for _, charged in seen)
         leak = next((x["stopped"] for x in self.lines if "stopped" in x and x["trial"] == trial), None)
         return {"spend": min(budget_usd, known + share), "samples": [{"calls": calls, "spend": charged} for calls, charged in seen],
                 "why": (f"the run was stopped: {leak}" if leak else "the run was interrupted during this trial")
+                + (f"; it began {1 + RERUNS} times, the most that was fixed before the run" if self._used_up(trial) else "")
                 + (f"; a call in flight then is counted with its maximum, USD {share:.6f}" if share else "")}
 
     def account(self, in_trials_usd: float) -> dict:
@@ -196,4 +203,4 @@ class BaselineFolder:
         self._file.close()
 
 
-__all__ = ["BaselineFolder", "FILE", "logged"]
+__all__ = ["BaselineFolder", "FILE", "RERUNS", "logged"]

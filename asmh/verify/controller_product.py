@@ -11,8 +11,8 @@ builds, installs, starts and exercises the product in sandboxes of its own, and 
   only in a session whose execution scope an owner signed, under the policy bundle of that scope.
 * :func:`environment` and :func:`commit`: what the sandboxes are now, and what a commit holds.
 
-What the control plane says and the service cannot check: which criterion an obligation of the design covers and
-the version of a requirement that no protected test names. All of it is in the ledger or in the record."""
+What the control plane says and the service cannot check: which criterion an obligation of the design covers, which
+approved mandatory criteria are about uniqueness, the names those criteria use, and the version of a requirement that no protected test names. All of it is in the ledger or in the record."""
 from __future__ import annotations
 
 import json
@@ -80,9 +80,10 @@ def signed_use(session: Any, record: Mapping, signed: Mapping | None) -> str | N
 
 # ------------------------------------------------------------------------------------------------------ one run
 def run(session: Any, job: Any, *, repository: str, commit: str, record: Mapping, signed: Mapping | None, packaged: bool, replay: bool, browser: bool,
-        judged: bool) -> tuple:
+        judged: bool, names: list | None = None) -> tuple:
     """(observations, verdict, separation, artifact, log) of the product built from ``commit``. A ``replay`` of replaced obligations is of no
-    manifest that anybody signed, and no evidence ever comes of it."""
+    manifest that anybody signed, and no evidence ever comes of it. ``names``: the words of the approved criteria as the caller has them; they
+    decide only between FAIL and UNVERIFIABLE (asmh.verify.oracles.known_names), never for a PASS."""
     if not isinstance(record.get("manifest"), Mapping) or record.get("project_id") != session.project:
         raise ValidationError("a product is run under a registered manifest of this session's project")
     record, hidden = {**record, "manifest": full(session, record["manifest"])}, withheld_ids(record["manifest"])
@@ -93,7 +94,7 @@ def run(session: Any, job: Any, *, repository: str, commit: str, record: Mapping
         judge = (lambda check, observations: person_verdict(session, check, candidate, job.ask(
             "judged", check=check, observations=observations))) if judged else None
         got = run_product(candidate, record["manifest"], packaged, replay, engine=session.service.product_engine, judge=judge,
-                          browser_image=BROWSER_IMAGE if browser else None)
+                          browser_image=BROWSER_IMAGE if browser else None, names=names)
     if job.stop.is_set():
         raise VerificationStopped("product validation stopped by the controller")
     obs, verdict = got[0], got[1]

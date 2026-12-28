@@ -24,7 +24,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import PolicyDenied, ValidationError, record_digest, screen, thaw
+from asmh.core.api import PolicyDenied, ValidationError, record_digest, same_json, screen, thaw
 
 PACKET_FORMAT = "asmh-requirement-review-packet/1"
 DECISION_FORMAT = "asmh-requirement-review/1"
@@ -285,7 +285,7 @@ def sign_again(signed: Mapping[str, Any], credential: Any, confirm: Callable[[st
 def verify_map_of(record: Mapping[str, Any], signed: Any, trust: Any, *, project_id: str) -> dict:
     """The confirmation's body when it verifies now and is exactly what the map record holds, by the person the record names."""
     body = verify_map(signed, trust, project_id=project_id)
-    if thaw(body["map"]) != record.get("map") or (record.get("recorded_by") or {}).get("id") != body["confirmed_by"]["identity"]:
+    if not same_json(body["map"], record.get("map")) or (record.get("recorded_by") or {}).get("id") != body["confirmed_by"]["identity"]:
         raise PolicyDenied("the stakeholder map record is not what its owner signed")
     return body
 

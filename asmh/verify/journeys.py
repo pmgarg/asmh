@@ -21,8 +21,9 @@ from __future__ import annotations
 
 import copy
 import json
-from typing import Callable, Mapping
+from typing import Any, Callable, Iterable, Mapping
 
+from asmh.core.api import same_json
 from asmh.verify import oracles as OR
 from asmh.verify.manifest import PURE_KINDS, file_expectation, has_restart_check, needs_restart_check
 from asmh.verify.partial_views import ShownSoFar, narrowed_lists
@@ -34,6 +35,8 @@ LIST_ANSWER_KEYS = ("code", "items", "records", "error", "twice")
 RECORD_ANSWER_KEYS = ("code", "record", "error", "id")
 PAGE_PROTOCOL_KEYS = ("status", "controls", "error", "twice", "shown_again")
 TWICE = "shown more than once"
+UNIQUENESS = "record_uniqueness"       # the family of the question whether a doubling breaks an approved criterion (asmh.verify.judged_review)
+SHOWS_TWICE = " shows a record more than once. "
 NO_STORE = "no database at the store path of the manifest"
 EFFECTS = {"create": "create", "update": "merge", "patch": "merge", "put": "merge", "edit": "merge", "upsert": "upsert",
            "delete": "delete", "remove": "delete"}
@@ -180,7 +183,7 @@ def redefined_operations(approved, reported) -> list[tuple[str, str]]:
     for n, o in sorted(merged_operations((), reported).items()):
         said = {k: o[k] for k in ("kind", "entity", "required") if n in own and o.get(k) is not None}
         diff = {k: v for k, v in said.items() if (sorted(map(str, v)) != sorted(map(str, own[n].get(k) or ()))
-                                                  if isinstance(v, list) else v != own[n].get(k))}
+                                                  if isinstance(v, list) else not same_json(v, own[n].get(k)))}
         if diff:
             out.append((n, f"the sitemap states {diff}, the approved manifest { {k: own[n].get(k) for k in diff} }"))
     return out
@@ -440,9 +443,9 @@ class ShadowModel:
         return out + list(dict.fromkeys(self.twice))
 
 
-def run_journeys(act: Callable[[dict], dict], manifest: Mapping, model: ShadowModel | None = None) -> list[dict]:
-    """The manifest's journeys through the product's own interfaces; the model is SESSION-wide."""
-    ctl_op = _controls(manifest)
+def run_journeys(act: Callable[[dict], dict], manifest: Mapping, model: ShadowModel | None = None, names: Iterable[str] | None = None) -> list[dict]:
+    """The manifest's journeys through the product's own interfaces; the model is SESSION-wide. ``names``: as in OR.run_checks."""
+    ctl_op, known = _controls(manifest), None if names is None else OR.known_names(manifest, names)
     if model is not None:
         model.baseline(act)
     out = []
@@ -509,7 +512,7 @@ def run_journeys(act: Callable[[dict], dict], manifest: Mapping, model: ShadowMo
                 obs_j.append({"action": st.get("action"), "observation": o, "t_ms": o.get("t_ms"), "latency_ms": o.get("latency_ms"),
                               "unauthenticated": bool((st.get("action") or {}).get("unauthenticated"))})
             elif d == "check":
-                v, w = OR.decide(st.get("oracle"), obs_j)
+                v, w = OR.decide(st.get("oracle"), obs_j, known)
                 trace.append(("check", (st.get("oracle") or {}).get("type"), v))
                 if v != "PASS":
                     ok, why, unv = False, f"check {(st.get('oracle') or {}).get('type')}: {v} {w}", unv or v == "UNVERIFIABLE"
@@ -564,6 +567,7 @@ class Explorer:
     def __init__(self, act, surfaces, budget=None):
         self.act, self.surfaces, self.budget = act, surfaces, budget
         self.trajectory, self.findings = [], []
+        self.questions: list[dict] = []                         # {page, its remark}: only a person can say whether that is meant
         self.complete = self.exhausted = False
         self.used = 0
         self.write_ops, self.verified_writes, self.unclassified = set(), set(), set()
@@ -601,6 +605,7 @@ class Explorer:
             self._find("VIEW_MISMATCH", f"records shown more than once on {page}", [
                 {"record": r, "times": k, "question": f"{r} is shown {k} times on {page}: intended?"} for r, k in sorted(n.items())[:20]],
                 "a question for the person who reviews the product", mandatory=False)
+            self.questions.append({"page": page, "finding": self.findings[-1]})
         return self
 
     def _check(self, ent, where, cls_missing="NOT_PERSISTED", durable=False):
@@ -861,18 +866,19 @@ class Explorer:
             self._restart_check(wrote_by)
 
 
-def replay(manifest: Mapping, act: Callable[[dict], dict]) -> dict:
+def replay(manifest: Mapping, act: Callable[[dict], dict], names: Iterable[str] | None = None) -> dict:
     """Only the lifecycle and the listed journeys and checks: the replay of replaced obligations (VER-04). No judge: what a person has to
     judge is UNVERIFIABLE here."""
     from asmh.verify.product_runtime import run_lifecycle
     ph = run_lifecycle(act, manifest)
     if ph.get("START") != "PASS":
         return {"phases": ph, "journeys": [], "checks": []}
-    return {"phases": ph, "journeys": run_journeys(act, manifest), "checks": OR.run_checks(act, manifest)}
+    return {"phases": ph, "journeys": run_journeys(act, manifest, names=names), "checks": OR.run_checks(act, manifest, names=names)}
 
 
-def validate(manifest: Mapping, act: Callable[[dict], dict], judge=None, lifecycle=None) -> dict:
-    """One validation session over act(): lifecycle, journeys, checks and exploration, sharing ONE expected-state model."""
+def validate(manifest: Mapping, act: Callable[[dict], dict], judge=None, lifecycle=None, names: Iterable[str] | None = None) -> dict:
+    """One validation session over act(): lifecycle, journeys, checks and exploration, sharing ONE expected-state model. ``names``: the words of the
+    approved criteria (OR.words_of)."""
     from asmh.verify.product_runtime import run_lifecycle
     ph = (lifecycle or run_lifecycle)(act, manifest)
     obs = {"phases": ph, "journeys": [], "exploration": None}
@@ -884,10 +890,10 @@ def validate(manifest: Mapping, act: Callable[[dict], dict], judge=None, lifecyc
                             page_views=manifest["interfaces"].get("page_views"),
                             transforms={o["name"]: dict(o.get("transform") or {}) for o in approved if isinstance(o, dict) and o.get("name")}) \
             if state_model_applies(manifest) else None
-        obs["journeys"] = run_journeys(act, manifest, model)
+        obs["journeys"] = run_journeys(act, manifest, model, names)
         writes = check_writes(manifest, model.ops) if model is not None else set()
         before = model.snapshot(act) if writes else {}
-        obs["checks"] = OR.run_checks(watched(act, manifest, model) if writes else act, manifest, judge)
+        obs["checks"] = OR.run_checks(watched(act, manifest, model) if writes else act, manifest, judge, names)
         if writes:
             model.adopt(before, model.snapshot(act), writes, act)
         if ph.get("HEALTH") == "PASS":
@@ -899,10 +905,46 @@ def validate(manifest: Mapping, act: Callable[[dict], dict], judge=None, lifecyc
         obs["persistence_check_declared"] = has_restart_check(manifest) or not needs_restart_check(manifest, sm, rep_deps)
         obs["unverified_writes"] = sorted((set(ex.write_ops) - set(ex.verified_writes) - journey_restart_ops(manifest)) | set(ex.unclassified))
         obs["unverified_views"] = sorted(f"{v}: {why}" for v, why in model.unverified) if model is not None else []
+        obs["open_questions"] = uniqueness_questions(ex.questions, set(manifest["interfaces"].get("pages", {})), judge)
         obs["exploration"] = {"completed": ex.complete or bool(_failing(ex.findings)), "incomplete": not ex.complete, "budget": ex.budget,
                               "actions": ex.used, "trajectory": ex.trajectory, "findings": ex.findings}
     obs["logs"] = act({"op": "logs"}).get("lines", [])
     return obs
+
+
+OTHER_PAGES = "another page of the product"            # the product's own sitemap names it, not the approved design
+
+
+def _told(page: str, said: Mapping) -> tuple[str, str, str | None]:
+    """(verdict, reason, the approval it waits for) of the judge's answer about one page, read from the person's items only."""
+    criteria, check = said.get("criteria"), said.get("check") if isinstance(said.get("check"), Mapping) else {}
+    items = (check.get("oracle") or {}).get("checklist") or []
+    if not criteria or len(items) != len(criteria) or not all(i.get("critical") is True and str(i.get("item")).startswith(page + SHOWS_TWICE) for i in items):
+        return "UNVERIFIABLE", "no review is composed here that knows the approved criteria and asks a person", None
+    verdict, why = OR.judged_verdict(check["oracle"], said.get("answer"))
+    return verdict, why, OR.awaiting_review_of(said.get("answer")) if verdict == "UNVERIFIABLE" else None
+
+
+def uniqueness_questions(asked: list[dict], pages: set, judge) -> list[dict]:
+    """DEC28-C1 (FR-06-3): the pages that show a record more than once, where an approved mandatory criterion is about uniqueness and nobody has
+    decided yet: {page, criteria, reason, awaiting_review}; each keeps the session from PASS. The judge port, which stands beside the approved
+    criteria, says which criteria that are, and what a person decided for exactly this candidate, page and criteria: {criteria, check, answer}, `check` the JUDGED check that the person answered. A person who says that
+    the criterion is broken makes the remark a failure at that page; one who says it is kept leaves the remark."""
+    out, told = [], {}
+    for q in asked:
+        page = q["page"] if q["page"] in pages else OTHER_PAGES      # stable from run to run: a page of the product may be named by a new id
+        if page not in told:
+            told[page] = judge({"id": f"{UNIQUENESS}:{page}", "mandatory": True, "criteria": [], "actions": [],
+                                "oracle": {"type": "JUDGED", "family": UNIQUENESS, "checklist": [{"item": page, "critical": True}]}}, []) if judge else None
+        said = told[page] if isinstance(told[page], Mapping) else {}
+        if said.get("criteria") == []:                                 # no approved mandatory criterion is about uniqueness
+            continue
+        verdict, why, waits = _told(page, said)
+        if verdict == "FAIL":
+            q["finding"].update(mandatory=True, where=q["page"], detail=why[:300])
+        elif verdict != "PASS":
+            out.append({"page": page, "criteria": list(said.get("criteria") or ()), "reason": why[:600], **({OR.AWAITING_REVIEW: waits} if waits else {})})
+    return [q for i, q in enumerate(out) if q not in out[:i]]
 
 
 def _failing(findings) -> list:
@@ -955,7 +997,11 @@ def derive_product_verdict(obs, manifest) -> dict:
             if f.get("mandatory", True):
                 definite = True
                 reasons.append(f"exploration finding {f.get('class')} at {f.get('where')}")
-    pending = OR.pending_review_reasons((obs or {}).get("checks"), reasons)
+    waiting = []
+    for q in (obs or {}).get("open_questions") or []:                  # DEC28-C1: never PASS over it, and no failure either
+        reasons.append(f"records shown more than once on {q['page']}: NOT_RUN (UNVERIFIABLE) criteria {q['criteria']}: {q['reason']}")
+        waiting += reasons[-1:] if q.get(OR.AWAITING_REVIEW) else []
+    pending = OR.pending_review_reasons((obs or {}).get("checks"), reasons) + waiting
     # cp30 (V06): the reasons that only wait on a requested human review (compare_sessions: not a regression); named only
     # when there are any, so a verdict without a pending review is exactly the reference kernel's
     return {"verdict": "PASS" if not reasons else ("FAIL" if definite else "UNVERIFIABLE"), "reasons": reasons,

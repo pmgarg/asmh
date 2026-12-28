@@ -270,8 +270,8 @@ def check_request(cfg: GatewayConfig, path: str, body: bytes) -> tuple[str, int]
     if not isinstance(req, dict):
         raise ValidationError("request body must be a JSON object")
     model = req.get("model")
-    if model not in cfg.prices:
-        raise PolicyDenied(f"model {model!r} not in the price table")
+    if not isinstance(model, str) or model not in cfg.prices:
+        raise PolicyDenied(f"model {str(model)[:200]!r} not in the price table")
     mt = req.get("max_tokens")
     if not isinstance(mt, int) or isinstance(mt, bool) or not 0 < mt <= cfg.max_output_tokens:
         raise PolicyDenied(f"max_tokens must be an integer in 1..{cfg.max_output_tokens}")
