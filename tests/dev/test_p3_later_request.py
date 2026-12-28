@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from asmh.core.api import ADMISSION_RECORD, PolicyDenied, ReadView, sign_data_statement
+from asmh.core.api import ADMISSION_RECORD, PolicyDenied, ReadView, admission_id, sign_data_statement
 from asmh.req import coverage as cov
 from asmh.req.api import request_ref_of
 from asmh.sched.late_phases import LatePhases
@@ -49,6 +49,9 @@ def test_what_was_approved_for_the_earlier_request_stays_and_the_new_request_is_
 
 def test_only_a_request_that_a_person_accepted_before_counts_as_an_earlier_one():
     view, pid, report = second_round(change_request=None)                               # the text changed, and nobody accepted a change
+    assert any(f.startswith("STALE_CITATION") for f in cov.project_findings(view, pid)) and cov.report_stale(view, pid, report, of_approved=True)
+    view, pid, report = second_round()
+    view.by_type["record:project_request"][0].data |= {"status": "SUBMITTED"}                      # handed in, and no person accepted it
     assert any(f.startswith("STALE_CITATION") for f in cov.project_findings(view, pid)) and cov.report_stale(view, pid, report, of_approved=True)
     view, pid, report = second_round()
     view.by_type["record:project_request"][0].data |= {"text": RUN37 + " It also sings."}          # not the text the report was made for
@@ -104,3 +107,14 @@ def test_the_owner_signs_a_data_statement_for_the_later_request_and_nothing_runs
     assert {r.entity_id for r in world.p.listing("record:" + ADMISSION_RECORD)} == {pid, change}
     with pytest.raises(PolicyDenied, match="already admitted"):
         cp.admit_project_data(pid, signed())
+
+
+def test_only_the_change_request_of_this_project_and_its_present_request_has_its_own_statement():
+    first, second = {"artifact_id": "art_1"}, {"artifact_id": "art_2"}
+    project = proj("prj_A", "REQUIREMENTS", {"change_request": "art_C", "request_ref": second})
+
+    def covers(**change):
+        view = SimpleNamespace(projection=lambda t, i: proj(i, "RECORDED", {"project_id": "prj_A", "request_ref": second, **change}))
+        return admission_id(view, project)
+    assert covers() == "art_C"
+    assert covers(request_ref=first) == covers(project_id="prj_B") == "prj_A"            # the first statement, which this request does not fit
