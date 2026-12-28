@@ -29,6 +29,7 @@ from asmh.security.signer_deploy import LocalZone
 from asmh.thread.api import ArtifactStore, EvidenceProducer, EvidenceStore
 from tests.dev import release_world as W
 from tests.dev import test_integration_flow as IF
+from tests.dev.release_run import DEPENDENCIES
 
 VERIFIER = "asmh-verification-controller"
 MERGER = {"id": INTEGRATION_CONTROLLER, "kind": "service"}
@@ -68,7 +69,7 @@ def elicitation(p: Any, t: Any) -> list:
     out = IF._trial_elicitation(p, t)
     small = {"title": "Small source files", "statement": "The service stays small: no source file grows beyond 400 lines.", "kind": "NON_FUNCTIONAL",
              "priority": "MANDATORY", "quality_characteristic": "maintainability", "target": "max module lines <= 400 count",
-             "acceptance_criteria": [IF._gwt("the small service is ready", "a client sends GET /health", 'the response is HTTP 200 with JSON body {"status": "UP"}')],
+             "acceptance_criteria": [IF._gwt("the packaged service is ready", "a client sends GET /health", 'the response is HTTP 200 with JSON body {"status": "UP"}')],
              "source_refs": IF._cite(p, "S1"), "assumption_ids": []}
     return [out[0], ("requirement.draft", "artifact", small), *out[1:]]
 
@@ -150,7 +151,7 @@ class PathWorld:
         service = BuildService(CallClient(self.build_zone, timeout=900), store=self.artifacts, records=self.records, repository=repo)
         self.target = ContainerTarget(self.at / "target", self.pid, file=service.file)
         self.trusted()
-        self.path = compose(cp, self.pid, build=service, records=self.records, envelope=self.artifacts.get, trust=W.TRUST,
+        self.path = compose(cp, self.pid, build=service, records=self.records, envelope=self.artifacts.get, trust=W.TRUST, licences=(DEPENDENCIES, "COMMERCIAL_SAAS"),
                             owner=ReviewerTrust(ReviewerRegister([self.owner])), target=self.target, producer=self.producer, runtime=self.runtime, rule=RULE)
         return self.path
 

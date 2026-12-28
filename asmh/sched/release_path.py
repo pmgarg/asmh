@@ -15,8 +15,8 @@ from datetime import datetime
 from typing import Any, Callable, Mapping
 
 from asmh.core.api import AsmhError, Command, Conflict, OutcomeUnknown, PreconditionFailed, ReadView, ValidationError, record_digest, thaw
-from asmh.release.api import (CONTROLLER, DeploymentVerifier, HealthRule, HealthWatch, ReleaseFacts, ReleasePipeline, StagingChecks,
-                              StagingController, deployed_to_staging, level5_records, level5_suites, release_adapters, release_guards,
+from asmh.release.api import (CONTROLLER, DatasetBook, DeploymentVerifier, HealthRule, HealthWatch, ReleaseFacts, ReleaseGateEvidence, ReleaseJudge,
+                              ReleasePipeline, StagingChecks, StagingController, deployed_to_staging, gate_suites, level5_records, level5_suites, release_adapters, release_guards,
                               staging_environment)
 from asmh.sched.release_gates import ReleaseGates
 from asmh.sched.release_tree import releases, sequence_of, serving_release
@@ -54,11 +54,11 @@ class Deployer:
 
 class ReleasePath:
     """`build`: asmh.release BuildService; `records`: BuildRecords; `envelope(ref)`: the bytes of a stored signed statement; `trust`: the trust
-    policy; `owner`: asmh.evals ReviewerTrust; `target`: a DeployTarget; `producer`: the verification controller's signing session; `runtime(project
+    policy; `licences`: (approved dependency policy, the project's licence profile); `owner`: asmh.evals ReviewerTrust; `target`: a DeployTarget; `producer`: the verification controller's signing session; `runtime(project
     id)`: (version, content) of the runtime manifest in force."""
 
-    def __init__(self, cp: Any, project_id: str, *, build: Any, records: Any, envelope: Callable[[str], bytes], trust: Mapping[str, Any], owner: Any,
-                 target: Any, producer: Any, runtime: Callable[[str], tuple[int, Mapping[str, Any]]], rule: HealthRule = HealthRule()):
+    def __init__(self, cp: Any, project_id: str, *, build: Any, records: Any, envelope: Callable[[str], bytes], trust: Mapping[str, Any],
+                 licences: tuple[Mapping[str, Any], str], owner: Any, target: Any, producer: Any, runtime: Callable[[str], tuple[int, Mapping[str, Any]]], rule: HealthRule = HealthRule()):
         self.cp, self.project_id, self.target, self.runtime = cp, project_id, target, runtime
         self.why: str | None = None
         clock: Callable[[], datetime] = cp.clock.dt
@@ -74,13 +74,20 @@ class ReleasePath:
         if pv is None:
             raise PreconditionFailed("no product validation is composed for the project: its releases could never pass")
         pv.deployed = deployed_to_staging(cp.engine)
-        controller = StagingController(target, producer=producer, policy_bundle=ports["publisher"].bundle_in_force(), clock=cp.clock.iso, rule=rule)
+        self.datasets = DatasetBook(cp.engine, human_roles=cp.directory.human_roles, clock=cp.clock.iso)
+        self.controller = StagingController(target, producer=producer, policy_bundle=ports["publisher"].bundle_in_force(), records=records,
+                                            clock=cp.clock.iso, rule=rule)
+        self.judge = ReleaseJudge(producer=producer, owner=owner, records=records, policy=trust, dependency_policy=licences[0], profile=licences[1],
+                                  environment=ports["environment"].current_digest, policy_bundle=ports["publisher"].bundle_in_force(), clock=clock)
+        judged = ReleaseGateEvidence(cp.engine, judge=self.judge, envelope=lambda ref: json.loads(envelope(ref)), file=build.file, evidence=self._evidence,
+                                     admitted=self._admitted, current=gates.current)
         self.adapters = release_adapters(cp.engine, target, self.verifier, self.watch)
         self.pipeline = ReleasePipeline(
             cp.engine, build=build, runtime_manifest=lambda c: runtime(c.project_id), verifier=self.verifier, watch=self.watch,
-            staging=StagingChecks(cp.engine, controller=controller.run, file=build.file, evidence=self._evidence, serving=serving_release),
+            staging=StagingChecks(cp.engine, controller=self.controller.run, file=build.file, evidence=self._evidence, serving=serving_release,
+                                                 stated=self.datasets.stated),
             validate_staging=lambda rid: gates.validate(rid, "STAGING"), evidence=self._evidence, current=gates.current,
-            evaluate_gates=self._evaluate, clock=clock)
+            evaluate_gates=self._evaluate, gate_evidence=judged, clock=clock)
         self.facts = ReleaseFacts(cp.engine, records=records, envelope=envelope, watch=self.watch, pipeline=self.pipeline, rescan=build.rescan,
                                   clock=clock, **self._looks())
         cp.compose_release(guards={
@@ -100,7 +107,19 @@ class ReleasePath:
 
     def _more(self, view: Any, _man: Mapping[str, Any]) -> tuple[Mapping[str, str], Mapping[str, str]]:
         suites = level5_suites()
-        return suites, dict.fromkeys(suites, staging_environment(self.target))
+        return {**suites, **gate_suites()}, dict.fromkeys(suites, staging_environment(self.target))
+
+    def _admitted(self, man: Mapping[str, Any]) -> list[tuple[str, str, str]]:
+        """The packages of the released commit whose admission holds now, asked of the project's dependency controller; the others are left out."""
+        raw = self.gates._ports(self.project_id)["host"].file_reader(man["source_tree"])("asmh.deps.json")
+        listed = [] if raw is None else json.loads(raw).get("dependencies", [])
+        ctl, out = self.cp._dependencies.get(self.project_id), []
+        for admission in sorted({str(d.get("admission_id")) for d in listed}) if ctl is not None else ():
+            try:
+                out += [(a.name, a.version, a.sha256) for a in ctl.current(admission, subject=dict(CONTROLLER)).artifacts]
+            except AsmhError:
+                pass                                            # refused or not answered now: not shown to be admitted, and SUP-2 says so
+        return out
 
     def _gates(self, _view: Any, release_id: str) -> dict[str, Any]:
         svc = self.cp.phase2.gates._service(self.project_id)
@@ -132,7 +151,8 @@ class ReleasePath:
 
     # ------------------------------------------------------------------------------------------------ a turn
     def work(self) -> list[dict[str, Any]]:
-        out = [{"action": "PROJECT", "transition": t} for t in self._project()]
+        self.controller.policy_bundle = self.judge.policy_bundle = dict(self.gates._ports(self.project_id)["publisher"].bundle_in_force())
+        out: list[dict[str, Any]] = [{"action": "PROJECT", "transition": t} for t in self._project()]
         with self.cp.store.read() as u:
             view = ReadView(u)
             rows = [r for r in releases(view, self.project_id) if r.state in LIVE]
