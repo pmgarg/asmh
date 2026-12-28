@@ -953,8 +953,9 @@ SCREEN = "for the owner's listing only; what counts is read by a function with a
 DEVELOPMENT_SET = "a set of the repository, compared with the digests of its list: every case is loaded by CI (tests/dev/test_p2_design_eval.py, test_p2_domain_projects.py)"
 LOCK = "None is refused by every caller (no lock, no identity): tests/dev/test_cp23_trusted_manifest.py"
 ELSEWHERE = {
-    "release/staging_access:_handed": ("absent, cut off, altered or senseless: the check gets no PASS and the text says why "
-                                       "(test_controller_release_data.py)"),
+    "release/build_service:source_proof": "the trust policy: the shared reader, and verified_trust_policy holds it against its approved digest",
+    "release/source_proof:SourceProof._kept": "the shared reader; test_a_state_that_cannot_be_read_builds_nothing (test_source_proof.py): empty, a list, senseless",
+    "release/deploy_service:DeployDesk.apply": "the shared reader: from which commit a release file was built; without it nothing is deployed (test_deploy_service.py)",
     "release/deploy_service:main": "the configuration of the deployer's program; the shared reader names the file, and without it the program does not start",
     "release/staging_access:main": "the configuration of the way to staging; the shared reader names the file, and without it the program does not start",
     "ops/disposal:WorkFolders.delete": "test_a_damaged_note_of_a_deletion_stops_the_end_and_names_the_file (test_ops_retirement.py)",

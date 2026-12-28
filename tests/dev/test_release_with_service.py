@@ -19,12 +19,13 @@ import pytest
 
 from asmh.core.api import ReadView
 from asmh.ops.resilience import INTAKE, RECOVERY, RESTORE
-from asmh.release.api import DATA_CHECKS, LEVEL5_CHECKS, DeployDesk, DeployDoor, StagingDesk
+from asmh.release.api import DATA_CHECKS, LEVEL5_CHECKS, DeployDesk, DeployDoor, StagingDesk, rehearsal_admitted
 from asmh.release.statements import BUILD_IDENTITY, BuildRecords
 from asmh.sched.release_path import GATE_WAIT, NO_STAGING_WAIT, compose
 from asmh.sched.release_tree import manifest_of
 from asmh.security.api import LiveKeyRegister, latest_statement, merge_chain
 from asmh.security.signer_deploy import LocalZone
+from asmh.verify import controller_reviews as reviews
 from asmh.verify.qa_signers import REGISTER_FORMAT
 from tests.dev import path_world
 from tests.dev import release_world as W
@@ -168,7 +169,13 @@ def test_a_release_goes_to_production_on_nothing_but_what_the_service_signed(wor
     try:
         doc = json.loads(services.path.read_text())
         doc["controller"]["staging"] = {PRJ: {"socket": str(desk.path), "uid": os.geteuid()}}
+        # in an installation the setup and the plane read one governance register; here the owner of the plane has a key of its own
+        mine = [e for e in w.p.cp.reviewer_trust.register.entries if e["role"] == "OWNER_APPROVER"]
+        for whose in ("owners", "reviewers"):
+            there = {e["key_id"] for e in doc["controller"][whose]}
+            doc["controller"][whose] += [e for e in mine if e["key_id"] not in there]
         services.path.write_text(json.dumps(doc))
+        rehearsal_admitted(w.path._statement(), reviews.trust(services.controller), project_id=PRJ)           # refused here and not minutes later
 
         def state():
             assert (now := w.newest()).entity_id == rel.entity_id

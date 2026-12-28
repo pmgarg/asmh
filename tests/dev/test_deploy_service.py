@@ -72,6 +72,11 @@ def test_a_signed_file_is_taken_and_its_bytes_are_the_signed_ones(handed):
     assert os.stat(it.desk.inbox).st_mode & 0o077 == 0
     with pytest.raises(NotFound):
         it.desk.apply("STAGING", "int_x", "rel_x", "sha256:" + "0" * 64, 100, {})
+    source = it.desk._at(FILE).with_suffix(".source")
+    for text in ("", "[]", None):                                             # from what it was built, that no longer can be read
+        source.unlink() if text is None else source.write_text(text)
+        with pytest.raises(Unavailable):
+            it.desk.apply("STAGING", "int_x", "rel_x", FILE, 100, {})
 
 
 @pytest.mark.parametrize("change, error", [
