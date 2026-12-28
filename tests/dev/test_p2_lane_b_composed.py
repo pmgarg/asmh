@@ -457,6 +457,51 @@ def test_a_violated_constraint_a_layering_break_and_a_missing_implementation_nev
 
 
 @needs_grader
+@pytest.mark.parametrize("broken", [False, True])
+def test_an_evaluation_whose_signing_was_interrupted_is_signed_before_the_merge_decision(flow, monkeypatch, broken):
+    """DEC28-13 (FR-VR-11): the plane stops after the evaluation is stored and before its evidence is signed. Neither the merge nor the
+    refusal goes on without the signed record; the next round signs exactly what is stored, once."""
+    f = flow(constraints=[NO_PICKLE], extra={"calc/store.py": "import pickle\n"} if broken else None)
+    f.maintain()
+    for a in f.reviews("constraint"):
+        f.p.grant(a.entity_id, OWNER)
+    f.maintain()
+    assert f.verify()[0]["action"] == "T12"
+    f.worker("integration")
+    gates, control, real, lost = f.p.cp.phase2.gates, f.p.cp.phase2.constraints, f.p.cp.phase2.gates.publish, []
+
+    def stops(project_id, **kw):
+        if kw["scope"] == "CONSTRAINTS":
+            lost.append(kw)
+            raise RuntimeError("the process ends here")
+        return real(project_id, **kw)
+
+    def signed():
+        return [r["result"]["outcome"] for r in f.evidence.store(f.p.prj).all_evidence() if r["scope"] == "CONSTRAINTS"]
+    monkeypatch.setattr(gates, "publish", stops)
+    tree = f.request().integration.record["tree"]
+    assert [a["action"] for a in f.worker("phase2") if a.get("merge_request") == f.mr] == ["ERROR"] and len(lost) == 1
+    assert control.graph_of(f.task, tree) == ("FAIL" if broken else None) and signed() == []          # decided, and nobody signed it
+    (a,) = f.worker("integration")
+    assert a["action"] == "WAITING" and "UNSIGNED" in str(a) and f.request().intent is None, a
+    monkeypatch.setattr(gates, "publish", real)
+    f.worker("phase2")
+    f.worker("phase2")
+    want = "FAIL" if broken else "PASS"
+    assert signed() == [want] and control.for_merge(f.task, tree) == ("FAIL" if broken else None)
+    (rec,) = [r for r in f.evidence.store(f.p.prj).all_evidence() if r["scope"] == "CONSTRAINTS"]
+    assert rec["subject"]["source_commit"] == f.request().requested_commit
+    assert f.p.cp.phase2.constraints.register.check_for(f.p.prj, next(iter(
+        f"{c['id']}@{c['version']}" for c in control.applicable(f.p.prj, f.task))), tree)["verdict"] == want
+    if broken:
+        f.worker("integration")
+        assert f.request().status == "REFUSED"
+    else:
+        f.p.cp.clock.advance(hours=1)
+        f.merge()
+
+
+@needs_grader
 def test_an_interface_no_symbol_implements_fails_arc2_and_req2_on_the_integrated_tree(flow):
     f = flow(signature={"symbol": "calc.add", "parameters": {"a": "integer", "b": "integer", "scale": "integer"},
                         "returns": "integer"})

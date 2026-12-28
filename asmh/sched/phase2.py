@@ -15,10 +15,10 @@ from __future__ import annotations
 from functools import partial
 from pathlib import Path
 from subprocess import SubprocessError
-from typing import Any, Mapping
+from typing import Any
 
 from asmh.core.api import workdirs
-from asmh.core.api import AsmhError, Outage, ReadView, ValidationError
+from asmh.core.api import AsmhError, Outage, ValidationError
 from asmh.sched import performance_calibrations
 from asmh.sched.phase2_constraints import CHECK_SUBJECT, SUBJECT, ConstraintControl, tree_texts
 from asmh.sched.phase2_gates import MERGE_REQUEST, GateControl
@@ -51,6 +51,7 @@ class Phase2:
         self.trajectory = TrajectoryControl(cp)
         self.statements = Statements(cp)
         self.gates = GateControl(cp)
+        self.constraints.held = lambda project_id, **statement: self.gates.recorded(project_id, **statement) is not None
         self.trace = TraceControl(cp)
         self.package = PackageControl(cp)
         self._tree: tuple[str, str, dict[str, str]] | None = None          # the tree last read (immutable by its id)
@@ -111,16 +112,10 @@ class Phase2:
         """The constraint checks and gate evidence of one request's tested tree."""
         tree = mr.integration.record["tree"]
         files = self.files(host, tree)
-        r = self.constraints.check(project_id, mr, host, files, publish=self._constraints_evidence)
+        r = self.constraints.check(project_id, mr, host, files, publish=self.gates.publish)
         with workdirs.held("p2") as d:             # rule commands never see a used tree
             return ([r] if r and not r.get("unchanged") else []) + \
                 self.gates.check(project_id, mr, files, host.export_tree(tree, Path(d) / "tree"))
-
-    def _constraints_evidence(self, *, scope: str, mr: Any, outcome: str, suite: Mapping[str, str], details: str) -> None:
-        with self.cp.store.read() as u:
-            pid = ReadView(u).projection("task", mr.task).data["project_id"]
-        self.gates.publish(pid, scope=scope, commit=mr.requested_commit, tree=mr.integration.record["tree"],
-                           outcome=outcome, suite=suite, details=details)
 
 
 __all__ = ["OPEN", "Phase2", "subject_binds"]

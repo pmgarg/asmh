@@ -135,6 +135,7 @@ class ConstraintControl:
         self.cp = cp
         self.register = ConstraintRegister(cp.engine, roles=self._roles, current=self._version,
                                            task_state=self._task_state)
+        self.held: Any = None                      # (project, what an evaluation states) -> its signed evidence is stored (asmh.sched.phase2)
 
     # ------------------------------------------------------------------------------------------- register ports
     def _roles(self, principal: str) -> set[str]:
@@ -227,6 +228,32 @@ class ConstraintControl:
     def _evaluation_id(self, project_id: str, task_id: str, tree: str, cons: list[dict]) -> str:
         return derived("art", EVALUATION_RECORD, project_id, task_id, tree, self._set_digest(cons))
 
+    def for_merge(self, task_id: str, tree: str) -> str | None:
+        """The merge decision's answer: `graph_of`, and a decided evaluation counts only once its signed evidence is held (FR-VR-11). A stop
+        or a signer that was away between the two leaves UNSIGNED, a wait: the next `check` signs what is stored."""
+        got = self.graph_of(task_id, tree)
+        if got not in (None, "FAIL"):
+            return got
+        with self.cp.store.read() as u:
+            pid = u.projections.get("task", task_id).data.get("project_id")
+        cons = self.applicable(pid, task_id)
+        if not cons:
+            return got
+        with self.cp.store.read() as u:
+            data = thaw(u.projections.get(f"record:{EVALUATION_RECORD}", self._evaluation_id(pid, task_id, tree, cons)).data)
+        if self.held is None or not self.held(pid, **self._statement(data, cons)):
+            return f"UNSIGNED: the evaluation of tree {tree} has no signed CONSTRAINTS evidence yet"
+        return got
+
+    def _statement(self, data: Mapping[str, Any], cons: list[dict]) -> dict[str, Any]:
+        """What the signed evidence of a stored evaluation says: the same at every call, so a repeat signs nothing twice."""
+        rec = data["evaluation"]
+        undecided = any(r["verdict"] == "UNVERIFIABLE" for r in rec["results"]) and self._verdict(rec, cons) != "FAIL"
+        return {"scope": "CONSTRAINTS", "commit": rec["candidate"]["source_commit"], "tree": data["tree"],
+                "outcome": "PASS" if rec["strict_all_mandatory"] == "PASS" else "UNVERIFIABLE" if undecided else "FAIL",
+                "suite": {"suite_id": "asmh-constraints", "digest": rec["constraint_set_digest"]},
+                "details": json.dumps([{k: r[k] for k in ("constraint", "verdict", "evidence")} for r in rec["results"]], sort_keys=True)}
+
     def graph_of(self, task_id: str, tree: str) -> str | None:
         with self.cp.store.read() as u:
             t = u.projections.get("task", task_id)
@@ -245,6 +272,10 @@ class ConstraintControl:
         if (d.get("project_id"), d.get("task"), d.get("tree")) != (pid, task_id, tree) \
                 or d.get("digest") != record_digest(ev) or d.get("set_digest") != self._set_digest(cons):
             return f"UNKNOWN: the stored evaluation of tree {tree} does not match what it names"
+        return self._verdict(ev, cons)
+
+    @staticmethod
+    def _verdict(ev: Mapping[str, Any], cons: list[dict]) -> str | None:
         if ev.get("strict_all_mandatory") == "PASS":
             return None
         mandatory = {f"{c['id']}@{c['version']}" for c in cons if str(c.get("priority")).strip().upper() != "PREFERRED"}
@@ -301,16 +332,22 @@ class ConstraintControl:
 
     def check(self, project_id: str, mr: Any, host: Any, files: Mapping[str, str], publish: Any = None) -> dict | None:
         """Evaluate the merge request's tested tree. A decided evaluation (every mandatory check PASS or one FAIL) is
-        final for its constraint set and tree; an undecided one is evaluated again each round."""
+        final for its constraint set and tree; an undecided one is evaluated again each round. What follows a stored evaluation (the rule
+        checks of the register, the signed evidence) is finished from what is stored at every call: a stop in between loses none of it."""
         cons = self.applicable(project_id, mr.task)
         tree = mr.integration.record["tree"]
-        if not cons or (self.graph_of(mr.task, tree) in (None, "FAIL")):
+        if not cons:
+            return None
+        rid = self._evaluation_id(project_id, mr.task, tree, cons)
+        if self.graph_of(mr.task, tree) in (None, "FAIL"):
+            with self.cp.store.read() as u:
+                stored = thaw(u.projections.get(f"record:{EVALUATION_RECORD}", rid).data)
+            self._complete(stored, cons, publish)
             return None
         recorded = {f"{c['id']}@{c['version']}": r for c in cons
                     if not c.get("relation") and c["check_kind"] in ("MANUAL", "LLM_JUDGE")
                     and (r := self._manual(project_id, c, tree, mr)) is not None}
         ev = self.evidence(project_id, mr, host, files)
-        rid = self._evaluation_id(project_id, mr.task, tree, cons)
         with self.cp.store.read() as u:
             prior = u.projections.get(f"record:{EVALUATION_RECORD}", rid)
             run = u.projections.get("task", mr.task).data.get("current_run_id")
@@ -320,25 +357,26 @@ class ConstraintControl:
         rows = [{k: r[k] for k in ("constraint", "verdict", "evidence")} for r in rec["results"]]
         if prior is not None and [{k: r[k] for k in ("constraint", "verdict", "evidence")}
                                   for r in thaw(prior.data)["evaluation"]["results"]] == rows:
+            self._complete(thaw(prior.data), cons, publish)
             return {"action": "CONSTRAINTS", "merge_request": mr.id, "result": rec["strict_all_mandatory"], "unchanged": True}
         data = {"project_id": project_id, "task": mr.task, "tree": tree, "merge_request": mr.id,
                 "set_digest": self._set_digest(cons), "evaluation": rec, "digest": record_digest(rec)}
         self.cp.engine.put_record(EVALUATION_RECORD, rid, data, project_id=project_id, actor=VERIFIER,
                                   idempotency_key=f"constraints:{rid}:{rec['version']}",
                                   expected_version=prior.version if prior else 0)
-        for r in rec["results"]:
+        self._complete(data, cons, publish)
+        return {"action": "CONSTRAINTS", "merge_request": mr.id, "result": rec["strict_all_mandatory"]}
+
+    def _complete(self, data: Mapping[str, Any], cons: list[dict], publish: Any) -> None:
+        project_id, tree = data["project_id"], data["tree"]
+        for r in data["evaluation"]["results"]:
             key = f"{r['constraint']['id']}@{r['constraint']['version']}"
             c = next(x for x in cons if f"{x['id']}@{x['version']}" == key)
             if not c.get("relation") and c["check_kind"] == "RULE" and r["verdict"] in ("PASS", "FAIL") \
                     and self.register.check_for(project_id, key, tree) is None:
                 self.register.record_check(project_id, key, tree, r, actor=VERIFIER)
         if publish is not None:
-            undecided = any(r["verdict"] == "UNVERIFIABLE" for r in rec["results"]) and self.graph_of(mr.task, tree) != "FAIL"
-            publish(scope="CONSTRAINTS", mr=mr, outcome="PASS" if rec["strict_all_mandatory"] == "PASS" else
-                    "UNVERIFIABLE" if undecided else "FAIL", suite={"suite_id": "asmh-constraints",
-                                                                    "digest": rec["constraint_set_digest"]},
-                    details=json.dumps(rows, sort_keys=True))
-        return {"action": "CONSTRAINTS", "merge_request": mr.id, "result": rec["strict_all_mandatory"]}
+            publish(project_id, **self._statement(data, cons))
 
 
 def merge_port(control: ConstraintControl, prohibition: Any) -> Any:
@@ -347,7 +385,7 @@ def merge_port(control: ConstraintControl, prohibition: Any) -> Any:
     def graph(task_id: str, tree: str) -> str | None:
         first = prohibition(task_id, tree) if prohibition is not None else None
         try:
-            second = control.graph_of(task_id, tree)
+            second = control.for_merge(task_id, tree)
         except AsmhError as e:
             second = f"UNKNOWN: {e}"
         if second == "FAIL" or str(first or "").startswith("FAIL"):

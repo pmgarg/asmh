@@ -119,3 +119,47 @@ def test_each_dispatched_tool_asks_before_it_reads_the_provider_key(tmp_path, mo
         pb.VmExecutor(tmp_path, tmp_path, tmp_path / "o3", "m", pb.Price(1.0, 5.0), "anthropic", tmp_path, reservation="r:bench", ledger_path=ledger,
                       signed=dict.fromkeys(T.SETTINGS["pipeline_baseline"], "x"))
     assert not any((tmp_path / o).exists() for o in ("o", "o2", "o3"))
+
+
+@pytest.mark.parametrize("name", sorted(T.DATA))
+def test_every_file_that_can_hold_what_a_tool_sends_is_in_the_digest(tmp_path, name):
+    """DEC28-15 (CR-0029): change any one of them and the owner's admission no longer holds."""
+    files = T.admitted_files(name)
+    for f in files:
+        at = tmp_path / f.relative_to(ROOT)
+        at.parent.mkdir(parents=True, exist_ok=True)
+        at.write_bytes(f.read_bytes())
+    before = T.data_digest(name, tmp_path)
+    assert before == T.data_digest(name)
+    for f in files:
+        at = tmp_path / f.relative_to(ROOT)
+        at.write_bytes(f.read_bytes() + b"\n#")
+        assert T.data_digest(name, tmp_path) != before, f
+        at.write_bytes(f.read_bytes())
+    assert T.data_digest(name, tmp_path) == before
+
+
+def test_the_admission_of_the_exploration_covers_every_file_its_products_are_made_from(tmp_path):
+    """What is really read while the clean product and each seeded one are prepared, not a list of names."""
+    import subprocess
+    import sys
+    code = f"""
+import sys
+from pathlib import Path
+seen = set()
+sys.addaudithook(lambda event, args: seen.add(str(args[0])) if event == "open" and isinstance(args[0], (str, Path)) else None)
+from tests.dev import kvm_explorer_model_run as E
+E.real_manifest()
+for n, variant in enumerate([None, *E.REAL_EXPECT]):
+    at = Path({str(tmp_path)!r}) / str(n)
+    at.mkdir()
+    E.real_snapshot(at, variant)
+print("\\n".join(sorted(seen)))
+"""
+    r = subprocess.run([sys.executable, "-B", "-c", code], cwd=ROOT, capture_output=True, text=True, check=True)
+    read = {(ROOT / x).resolve() for x in r.stdout.splitlines()}
+    ours = {p for p in read if p.is_file() and p.is_relative_to(ROOT / "tests") and p.suffix != ".pyc"}
+    assert any("product_sample" in p.parts for p in ours) and ours <= set(T.admitted_files("kvm_explorer_model_run")), sorted(ours)[:5]
+    said = {ROOT / name for name in ("tests/dev/test_explorer_job.py", "tests/dev/test_product_validation.py", "tests/dev/test_product_runtime.py")}
+    assert said <= set(T.admitted_files("kvm_explorer_model_run"))                       # the seeded defects and the manifest
+    assert ROOT / "tests/dev/phase2_research_world.py" in T.admitted_files("research_level1_run")
