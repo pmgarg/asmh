@@ -31,6 +31,7 @@ class DrillTarget(Protocol):
     def restore(self) -> None: ...              # by the product's own recovery procedure, from the backup
     def cut(self, dependency: str) -> None: ...
     def mend(self, dependency: str) -> None: ...
+    def reaches(self, dependency: str) -> bool: ...  # tried now from where the product runs, not from what `cut` or `mend` noted
     def published(self) -> str: ...             # what the release publishes about reporting a vulnerability
     def describe(self) -> Mapping[str, Any]: ...    # what the copy ran on, for the environment digest
     def stop(self) -> None: ...
@@ -75,8 +76,12 @@ class Drills:
         return rto <= drills["rto_s"] and rpo <= drills["rpo_s"], {"rto_s": round(rto, 3), "rpo_s": round(rpo, 3)}
 
     def _fault(self, target: DrillTarget, name: str, dep: Mapping[str, Any]) -> tuple[bool, dict[str, Any]]:
+        if not target.reaches(name):
+            return False, {"problem": "the dependency could not be reached before it was cut, so its loss was not shown"}
         target.cut(name)
         try:
+            if target.reaches(name):
+                return False, {"problem": "the dependency could still be reached, so its loss was not shown"}
             during = target.ask()
         finally:
             target.mend(name)

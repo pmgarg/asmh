@@ -115,7 +115,7 @@ class Retiring(World):
             self.task = self.retirement_task()
 
     def ask_end(self):
-        return self.ops.ask_end(self.prj, "no users", holds=["class:SPEC"], binds=self.read(lambda v: project_binds(v, self.prj)))
+        return self.ops.ask_end(self.prj, "no users", target=self.t, binds=self.read(lambda v: project_binds(v, self.prj)))
 
     def end_by_the_owner(self):
         apr = self.ask_end()
@@ -250,6 +250,7 @@ def test_a_yes_to_another_question_about_the_project_ends_nothing():
 
 def test_a_no_ends_nothing_and_the_question_lists_the_holds():
     w = Retiring(by="P16", start=False)
+    w.t.held = ["class:SPEC"]  # the target finds it
     apr = w.ask_end()
     assert "Legal holds: class:SPEC" in w.approvals.record(apr)["scope"]["target"]
     w.answer(apr, yes=False)
