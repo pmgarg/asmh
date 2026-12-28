@@ -209,6 +209,20 @@ def test_every_canary_is_looked_at_and_a_failing_one_is_rolled_back(w):
     assert w.opened()[0].required_action == "ROLLBACK" and w.incident(w.opened()[0].incident_id)["state"] == "MITIGATED"
 
 
+def test_a_replaced_release_is_no_longer_looked_at_and_an_unreadable_list_hides_none(w):
+    """The promotion has taken all of its traffic: nobody could answer for it any more, and that silence is no fault of it."""
+    r1 = w.serve()
+    c = w.serve(exposed_only=True)
+    w.facts.answers[r1] = OSError("no route")
+    w.facts.refused = {r1: ["fastfmt is flagged"]}
+    w.facts.replaced = True
+    rep = w.tick()
+    assert {x.release_id for x in rep.looked} == {c} and not rep.opened and rep.problems == ()
+    w.facts.exposed = lambda view, pid: (_ for _ in ()).throw(OSError("busy"))
+    rep = w.tick()
+    assert [i.release_id for i in w.opened("DEPLOYED_RELEASE_REFUSED")] == [r1] and any("busy" in p for p in rep.problems)
+
+
 def test_a_running_release_that_the_decision_refuses_now_gets_an_incident(w):
     """R31 OPS-a: serving, and a canary; the health answer does not matter."""
     r1 = w.serve()

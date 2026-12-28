@@ -50,8 +50,8 @@ TOKEN = 'KEY = "gh' + 'p_abcdefghijklmnopqrstuvwxyz0123456789"\n'
 
 @needs_analysers
 def test_a_clean_release_passes_and_says_who_looked(tmp_path):
-    """AT-FR-RL-03, the honest case."""
-    s = code_scan.scan(release(tmp_path, CLEAN))
+    """AT-FR-RL-03, the honest case; the owners' file of a repository on a host is no code."""
+    s = code_scan.scan(release(tmp_path, {**CLEAN, ".github/CODEOWNERS": "* @shop/owners\n"}))
     assert (s.findings, s.defects, s.open) == ([], [], []) and set(s.tools) == {S.RUFF, S.BIOME, S.TRIVY}
     assert "install.sh was not analysed" in " ".join(s.noted) and "build.sh was not analysed" in " ".join(s.noted)
 

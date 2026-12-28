@@ -604,6 +604,18 @@ class RepositoryHostAdapter:
             self._put(b["task"], {**rec, "merge_commit": mc, "intent": intent_id}, version, f"merged:{mc}")
         return "PRESENT", said
 
+    def adopt(self) -> str:
+        """The first copy of the release branch in an empty mirror. A mirror that has the branch keeps it: later changes come by refresh()."""
+        branch = self.config.release_branch
+        here = self.mirror.head(branch)
+        if here is not None:
+            return here
+        there = self._fetch(branch)
+        if there is None:
+            raise Conflict(f"{self.config.repository} has no branch {branch}")
+        self._git("update-ref", f"refs/heads/{branch}", there, "0" * 40)
+        return there
+
     def refresh(self) -> dict[str, Any]:
         """Commits that others put on the release branch, brought into the mirror (the integration controller then names them as outside
         commits). A merge of the harness that is still being settled stays with its intent; a rewritten history is told, never followed."""
