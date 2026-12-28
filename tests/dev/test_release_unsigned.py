@@ -5,6 +5,7 @@ from __future__ import annotations
 from contextlib import nullcontext
 from datetime import datetime, timezone
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -91,3 +92,15 @@ def test_a_release_that_exists_already_waits_with_the_reason(monkeypatch):
         signer(None)
     it._step = step
     assert it.run("r") == "PRE_STAGING_CHECKS" and WHY in it.waiting("r")
+
+
+@pytest.mark.parametrize("service", [None, object()], ids=["the controller in this process", "a service of its own"])
+def test_a_session_handed_to_the_path_signs_nothing_beside_the_service(monkeypatch, service):
+    """The way around: whoever composes the path hands it a signing session although the controller is a service of its own."""
+    given, session = [], object()
+    for name in ("StagingController", "ReleaseJudge"):
+        monkeypatch.setattr(release_path, name, lambda *_a, producer, **_k: given.append(producer) or MagicMock())
+    cp = MagicMock(verification_service=service)
+    path = ReleasePath(cp, PID, build=MagicMock(), records=MagicMock(), envelope=MagicMock(), trust={}, licences=({}, "P"), owner=MagicMock(), target=MagicMock(),
+                       producer=session, runtime=MagicMock())
+    assert [*given, path.producer] == [session if service is None else None] * 3

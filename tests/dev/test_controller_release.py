@@ -53,7 +53,7 @@ def zone(world, monkeypatch):
     controller.key_register = world.register
     monkeypatch.setattr(zones, "DEPLOYMENT", path)
     sz = PC.SignerZone(project=W.PROJECT, operations=new_id("prj"))
-    cz = PC.ControllerZone(project=W.PROJECT, signer=sz, harness_version="0.1.0", **Z.under_protocol())
+    cz = PC.ControllerZone(project=W.PROJECT, signer=sz, harness_version="0.1.0")
     yield SimpleNamespace(controller=controller, service=cz.service, entries=lambda: [e for e in controller.entries(W.PROJECT) if e["kind"] == "PRODUCT"])
     for x in (cz, sz, controller, signer):
         x.close()
