@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from asmh.verify import journeys as J
+from tests.dev.kernel_differences import left_out
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "design" / "baseline" / "tools"))
 from asmh_ref import generative_apv as G  # noqa: E402
@@ -48,7 +49,7 @@ def same(ro, rv, oo, ov, m):
     remarks = [f["where"] for f in ex_o.get("findings") or [] if not f["mandatory"]]
     about = {entity_of(m, w) for w in remarks}
     missing = theirs - ours
-    assert all(w.startswith("view ") for w in remarks) and (remarks or not missing), (missing, ours)
+    assert left_out("view_of_some_records", all(w.startswith("view ") for w in remarks) and (remarks or not missing)), (missing, ours)
     assert all(None in about or entity_of(m, w) in about | {None} for _c, w in missing), (missing, remarks)
     # what the reference takes for lost at a write, the check after the restart finds again
     assert all(c == "STATE_LOST_ON_RESTART" and missing for c, _w in ours - theirs), (ours - theirs, missing)

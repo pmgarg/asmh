@@ -2,7 +2,7 @@
 
 RUN-08 (CR-0075, owner decision 16): edit, test, edit, test ... was suspended as a loop on the fourth test run. Identical calls count
 together only while the work is in the same state; blank space, comments, caches, logs and a state the run was in before are no
-progress. And LLD C12.3's reminder now stands at the start of the next
+progress. A change of docstrings, prose numbers or notes alone is progress three times (DEC28). And LLD C12.3's reminder now stands at the start of the next
 model turn, not in tool output, and stays there in every later request.
 RUN-04: the pinned route's reasoning effort is sent, and thinking is asked for with a summary (Pi drops a thinking block with
 empty text when it sends the conversation again)."""
@@ -116,7 +116,7 @@ def test_every_new_state_of_the_work_is_progress(tmp_path):
 
 @pytest.mark.parametrize("rel,text", [
     ("app.py", "def total(a, b):\n    return a  # attempt {n}\n"), ("app.py", "# try {n}\ndef total(a, b):\n\n    return a{pad}\n"),
-    ("app.py", "def total(a,{pad} b):\n    return a\n"), ("src/app.ts", "let a = 1; // try {n}\n/* {n} */"), ("NOTES.md", "attempt {n}\n"),
+    ("app.py", "def total(a,{pad} b):\n    return a\n"), ("src/app.ts", "let a = 1; // try {n}\n/* {n} */"),
     ("test.log", "{n}"), ("tmp/x.py", "x = {n}"), (".pytest_cache/v", "{n}"), ("__pycache__/app.pyc", "{n}")])
 def test_a_trivial_change_between_identical_calls_does_not_hide_the_loop(tmp_path, rel, text):
     w, got = Work(tmp_path), []
@@ -164,7 +164,6 @@ def test_an_indentation_a_value_or_a_mode_is_a_change(tmp_path):
     lambda n: ("edit_file", {"path": "a.py", "old": "x = 1", "new": "x = 1" + " " * (n + 1)}),
     lambda n: ("edit_file", {"path": "a.py", "old": "x = 1", "new": f"x = 1  # attempt {n}"}),
     lambda n: ("write_file", {"path": "a.py", "content": f"x = 1\n# attempt {n}\n"}),
-    lambda n: ("write_file", {"path": "notes.md", "content": f"attempt {n}"}),
     lambda n: ("write_file", {"path": "run.log", "content": f"line {n}"}),
     lambda n: ("write_file", {"path": f"tmp/x{n}.py", "content": "x"})])
 def test_the_control_plane_is_not_misled_by_a_trivial_change_either(trivial):
@@ -295,12 +294,51 @@ def test_a_new_value_is_progress_in_every_file_of_the_work(tmp_path, rel, text):
 
 @pytest.mark.parametrize("rel,text", [
     ("a.html", "<p>a</p><!-- try {n} -->\n"), ("a.vue", "<!-- {n} --><p/>\n"), ("a.sql", "select 1; -- try {n}\n"), ("a.py", "x = 1  # don't, try {n}\n"),
-    ("a.py", "x = 1;# try {n}\n"), ("a.py", 'def f():\n    """try {n}"""\n    return 1\n'), ("a.js", "let a = 1;// try {n}\n"),
-    ("Dockerfile", "# try {n}\nFROM a\n"), ("Makefile", "# try {n}\nall:\n"), ("a.py", "x{pad}={pad}1\n"), ("NOTES.md", "tried {words}\n"),
+    ("a.py", "x = 1;# try {n}\n"), ("a.js", "let a = 1;// try {n}\n"),
+    ("Dockerfile", "# try {n}\nFROM a\n"), ("Makefile", "# try {n}\nall:\n"), ("a.py", "x{pad}={pad}1\n"),
     ("junit.xml", "<t time='{n}'/>\n"), ("dist/app.js", "{n}")])
 def test_no_kind_of_comment_note_or_report_hides_a_loop(tmp_path, rel, text):
-    got = both_sides(tmp_path, lambda n: (rel, text.format(n=n, pad=" " * n, words="abcdefgh"[n])), 8)
+    got = both_sides(tmp_path, lambda n: (rel, text.format(n=n, pad=" " * n)), 8)
     assert got == (3, 3), got
+
+
+# ------------------------------------------------------------------------------------- DEC28: prose, numbers and docstrings
+PROSE = [("README.md", "The limit is {n} orders.\n"), ("docs/api.rst", "Version {n}\n"), ("README", "port 80{n}\n"), ("NOTES.md", "tried {w}\n"),
+         ("a.py", 'def f():\n    """Answers within {n} seconds."""\n    return 1\n'), ("a.py", '"""Usage: tool --max {n}"""\nx = 1\n')]
+
+
+@pytest.mark.parametrize("rel,text", PROSE)
+def test_a_change_of_prose_numbers_or_docstrings_is_progress_and_a_counter_there_still_ends(tmp_path, rel, text):
+    """Three new versions are progress like any other change; a run that changes nothing else is stopped at the fourth test after them."""
+    got = both_sides(tmp_path, lambda n: (rel, text.format(n=n, w="abcdefghijklmn"[n])), 14)
+    assert got == ((6, 5) if rel == "NOTES.md" else (7, 6)), got                # a new note is no new state of the work, a new file is
+
+
+@pytest.mark.parametrize("rel,text", PROSE)
+def test_such_a_change_between_four_tests_suspends_nothing(tmp_path, rel, text):
+    assert both_sides(tmp_path, lambda n: (rel, text.format(n=n, w="abcd"[n])), 4) == (None, None)
+
+
+@pytest.mark.parametrize("rel,text", PROSE)
+def test_after_another_change_new_versions_of_prose_are_progress_again(tmp_path, rel, text):
+    """Ten rounds of a new value and, tested too, the page or docstring that says it."""
+    w, m = Work(tmp_path), RunLoopMonitor(SimpleNamespace())
+    for n in range(10):
+        for path, said in (("b.py", f"LIMIT = {n}\n"), (rel, text.format(n=n, w="abcdefghij"[n]))):
+            m.verdict(run_id="r", tool="write_file", params={"path": path, "content": said})
+            w.write(path, said)
+            assert w.test() == m.verdict(run_id="r", tool=TEST[0], params=TEST[1]).action == "CONTINUE", (n, path)
+
+
+@pytest.mark.parametrize("rel,text", [
+    ("cli.py", '"""Usage: tool --max {n}"""\nprint(__doc__)\n'), ("a.py", 'def f():\n    """\n    >>> f()\n    {n}\n    """\n    return 1\n'),
+    ("docs/use.md", ">>> f()\n{n}\n")])
+def test_a_docstring_or_page_that_the_file_itself_runs_is_a_value(tmp_path, rel, text):
+    assert both_sides(tmp_path, lambda n: (rel, text.format(n=n)), 10) == (None, None)
+
+
+def test_going_back_and_forth_between_two_versions_of_a_page_is_a_loop(tmp_path):
+    assert both_sides(tmp_path, lambda n: ("README.md", f"limit {n % 2}\n"), 10)[0] == 6
 
 
 @pytest.mark.parametrize("states,reads", [(2, 0), (2, 2), (3, 0), (3, 2), (4, 1), (5, 3), (7, 8)])

@@ -23,6 +23,7 @@ from asmh.verify.manifest import (RequirementsView, RuntimeManifestRegistry, des
 from asmh.verify.product_runtime import ServiceSpec, compare_sessions, run_lifecycle, runtime_verdict, sandbox_isolated
 from asmh.verify.product_store import ProductEvidenceStore, run_runtime_session
 from asmh.verify.service import CONTROLLER, RUNNER_IMAGE, DockerExecutor, freeze, parse_junit
+from tests.dev.kernel_differences import left_out
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "design" / "baseline" / "tools"))
 from asmh_ref import oracles as ROR  # noqa: E402
@@ -277,8 +278,10 @@ def test_oracle_evaluate_matches_reference(oracle, obs):
         # observation or a finite value
         assert ours[0] == "UNVERIFIABLE" and ref[0] in ("PASS", "FAIL"), (ours, ref)
         # VER-05: the reference counts every number as a latency, also one that is infinite, a boolean or below 0
-        assert ours[1] in ("no expected value in the oracle", "no observation", "oracle could not be evaluated: ValueError") \
-            or oracle["type"] == "PERFORMANCE" and ours[1].startswith("no answer code or no latency measured for request(s)"), ours
+        assert left_out("oracle_without_expectation", ours[1] in ("no expected value in the oracle", "no observation",
+                                                                  "oracle could not be evaluated: ValueError")) \
+            or left_out("latency_not_measured", oracle["type"] == "PERFORMANCE" and ours[1].startswith(
+                "no answer code or no latency measured for request(s)")), ours
 
 
 CHECK = st.fixed_dictionaries({"id": st.text(max_size=2)}, optional={
@@ -296,10 +299,10 @@ CHECK = st.fixed_dictionaries({"id": st.text(max_size=2)}, optional={
 @given(CHECK, st.lists(st.sampled_from(list(ROR.ORACLE_TYPES)), max_size=4))
 def test_check_spec_errors_match_reference(check, profile):
     try:
-        ref = ROR.check_spec_errors(check, profile)
+        ref = bool(ROR.check_spec_errors(check, profile))
     except Exception:
-        return                                           # malformed beyond what the reference handles
-    assert bool(OR.check_spec_errors(check, profile)) == bool(ref)
+        ref = True                                       # the reference crashed on it: ours must refuse it
+    assert bool(OR.check_spec_errors(check, profile)) == ref
 
 
 STEP = st.fixed_dictionaries({"do": st.sampled_from(["ui", "api", "restart", "expect_listed", "expect_stored", "check", "observe", "cli"])})

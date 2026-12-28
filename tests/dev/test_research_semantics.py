@@ -13,6 +13,7 @@ import pytest
 
 from asmh.research import api as R
 from asmh.research import semantics as S
+from tests.dev.kernel_differences import left_out
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -311,7 +312,7 @@ def test_differential_sr09_and_outcome():
             want = "INCONCLUSIVE"
         deviations += want is not None and want != ref
         got = S.derive_outcome(plan, led_mine, audit)
-        assert got == (want or ref)
+        assert got == (want if left_out("decisive_claim_not_supported", want is not None) else ref)
         rest = dict(plan, outcome=None)
         assert S.sr09_research_plan(rest, led_mine, audit) == RS.sr09_research_plan(rest, led_ref, audit)
         extra = [f"SR-09: SUFFICIENT but derived {got}"] if plan["outcome"] == "SUFFICIENT" and got != "SUFFICIENT" else []

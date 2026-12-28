@@ -8,7 +8,10 @@ edit, test, edit, test ... is not a loop. The state is what the files of the wor
 reports and logs are no state, so a trivial edit counts as standing still. Going back is no progress either: the same call made each time
 the run comes back to a state it had left is counted over the whole run, not only the window (:meth:`LoopDetector._returned`). The runtime
 sees the files. The control plane sees only the calls and judges the change by its text (:func:`change_of`): new for the whole run, more
-than blank space and comments, in a file of the work. Identical changes are counted like any other call. The limits on tokens, wall clock, retries and rework hold whatever the detector says. Also suspended: 3 consecutive
+than blank space and comments, in a file of the work. A change only of docstrings, of numbers in prose or of the run's own notes may
+change an approved contract or what the program does, and may also be a counter ("attempt 7"); nothing in the text tells the two apart.
+It is therefore progress (DEC28), but at most ``PROSE_STEPS`` times while everything else stays as it is, so a counter hides no loop
+(:meth:`LoopDetector._known_state`). Identical changes are counted like any other call. The limits on tokens, wall clock, retries and rework hold whatever the detector says. Also suspended: 3 consecutive
 malformed model responses (MALFORMED_RESPONSES) and a run whose wall clock exceeds its cap (WALL_CLOCK_CAP). The detector is
 deterministic code; no model call decides a loop.
 """
@@ -31,6 +34,7 @@ WINDOW = 20
 WARN_AT = 3
 SUSPEND_AT = 4
 MAX_MALFORMED = 3
+PROSE_STEPS = 3          # new versions of docstrings, prose numbers and notes that are progress while nothing else changes
 FILE_CHANGES = frozenset({"write", "edit", "write_file", "edit_file"})     # the runtime's names and the registered ones
 # FR-13-7: a scan stops where its own word stands again, as the search goes on from there: linear, and the same answer
 _SHELL_WRITE = re.compile(
@@ -91,10 +95,17 @@ _DOCSTRING = re.compile(rf"(?<![(\[{{,=+%\\:])(?P<gap>\n|\A|^[ \t]*(?:(?:async[ 
 MAX_TEXT, MAX_FILES = 1 << 20, 20_000
 
 
+_READS_ITS_TEXT = re.compile(r"__doc__|\bgetdoc\(|^[ \t]*>>>[ \t]", re.M)          # the program or doctest reads the docstrings (or the page)
+
+
 def of_the_work(path: str) -> bool:
     p = PurePosixPath(path)
-    return not (_NO_WORK_DIRS & set(p.parts[:-1]) or (len(p.parts) > 1 and p.parts[0] in _NO_WORK_TOP) or _NO_WORK_FILES.search(p.name)
-                or (len(p.parts) == 1 and _OWN_NOTES.match(p.name)))
+    return not (_NO_WORK_DIRS & set(p.parts[:-1]) or (len(p.parts) > 1 and p.parts[0] in _NO_WORK_TOP) or _NO_WORK_FILES.search(p.name))
+
+
+def own_note(path: str) -> bool:
+    p = PurePosixPath(path)
+    return len(p.parts) == 1 and _OWN_NOTES.match(p.name) is not None
 
 
 def _rule_of(path: str) -> re.Pattern | None:
@@ -104,13 +115,25 @@ def _rule_of(path: str) -> re.Pattern | None:
     return _COMMENTS.get(p.suffix.lower())
 
 
-def meaning(path: str, text: str) -> str:
-    """`text` of a file without what changes nothing: comments, a Python file's docstrings, blank lines, space at the end or inside a
-    line (the indentation stays), and in prose which number it says. A value anywhere else is a change, whatever the file is called."""
-    p, rule = PurePosixPath(path), _rule_of(path)
+def _is_prose(path: str) -> bool:
+    p = PurePosixPath(path)
+    return p.suffix.lower() in _PROSE or _PROSE_NAMES.match(p.name) is not None
+
+
+def _two_readings(path: str) -> bool:
+    """The kinds of file for which ``exact`` makes a difference."""
+    return _is_prose(path) or own_note(os.path.normpath(path)) or _rule_of(path) is _PYTHON
+
+
+def meaning(path: str, text: str, *, exact: bool = False) -> str:
+    """`text` of a file without what changes nothing: comments, blank lines, space at the end or inside a line (the indentation stays). A
+    Python file's docstrings and the numbers in prose are left out too unless ``exact``, or the file itself reads them (`__doc__`, a
+    doctest). A value anywhere else is a change, whatever the file is called."""
+    rule, prose = _rule_of(path), _is_prose(path)
+    exact = exact or (prose or rule is _PYTHON) and _READS_ITS_TEXT.search(text) is not None
     if rule is not None:
-        text = "".join(_said_in(rule, _DOCSTRING.sub(r"\g<gap>", text) if rule is _PYTHON else text))
-    if p.suffix.lower() in _PROSE or _PROSE_NAMES.match(p.name):
+        text = "".join(_said_in(rule, _DOCSTRING.sub(r"\g<gap>", text) if rule is _PYTHON and not exact else text))
+    if prose and not exact:
         text = re.sub(r"\d+", "0", text)
     lines = (re.sub(r"(?<=\S)[ \t]+", " ", x.rstrip()) for x in text.splitlines())
     return "\n".join(x for x in lines if x.strip())
@@ -130,30 +153,32 @@ def _tight(rule: re.Pattern, code: str) -> str:
     return re.sub(r"(?<=[^\s\w])[ \t]+(?=\S)|(?<=\S)[ \t]+(?=[^\s\w])", "", code) if rule in _FREE_SPACE else code
 
 
-def change_of(args: Mapping[str, Any]) -> tuple | None:
-    """What a write or edit call changes, as far as its own text says it: None when that is nothing of the work."""
+def change_of(args: Mapping[str, Any], *, exact: bool = False) -> tuple | None:
+    """What a write or edit call changes, as far as its own text says it: None when that is nothing of the work. ``exact``: docstrings,
+    numbers in prose and the run's own notes count too (:func:`meaning`)."""
     path = os.path.normpath(str(args.get("path") or ""))
-    if not of_the_work(path):
+    if not of_the_work(path) or own_note(path) and not exact:
         return None
     if isinstance(args.get("old"), str) and isinstance(args.get("new"), str):
-        old, new = meaning(path, args["old"]), meaning(path, args["new"])
+        old, new = meaning(path, args["old"], exact=exact), meaning(path, args["new"], exact=exact)
         return None if old == new else (path, old, new)
     if isinstance(args.get("content"), str):
-        return path, meaning(path, args["content"])
+        return path, meaning(path, args["content"], exact=exact)
     edits = args.get("edits")
     if isinstance(edits, (list, tuple)) and all(isinstance(e, (list, tuple)) and len(e) == 3 for e in edits):
-        return path, tuple((e[0], e[1], meaning(path, str(e[2]))) for e in edits)
+        return path, tuple((e[0], e[1], meaning(path, str(e[2]), exact=exact)) for e in edits)
     return path, canonical_json(dict(args)).decode()
 
 
 class WorkState:
-    """A digest of what the files under `roots` say (:func:`meaning`), read again only where a file changed. None: too many files to tell."""
+    """What the files under `roots` say, as two digests in one text: ``<without docstrings, prose numbers and own notes>:<with them>``
+    (:func:`meaning`). A file is read again only where it changed. None: too many files to tell."""
 
     def __init__(self, *roots: Path | str):
         self.roots = [str(r) for r in roots]
-        self._known: dict[str, tuple[tuple, str]] = {}
+        self._known: dict[str, tuple[tuple, tuple[str, str]]] = {}
 
-    def _said(self, full: str, rel: str, st: os.stat_result) -> str:
+    def _said(self, full: str, rel: str, st: os.stat_result) -> tuple[str, str]:
         key = (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
         if (had := self._known.get(full)) and had[0] == key:
             return had[1]
@@ -161,18 +186,20 @@ class WorkState:
         with os.fdopen(fd, "rb") as f:
             data = f.read(MAX_TEXT + 1)
         if len(data) > MAX_TEXT:
-            said = f"size {st.st_size} {hashlib.sha256(data).hexdigest()}"
+            said = (f"size {st.st_size} {hashlib.sha256(data).hexdigest()}",) * 2
         else:
             try:
-                data = meaning(rel, data.decode("utf-8")).encode()
+                text = data.decode("utf-8")
+                plain = meaning(rel, text).encode()
+                both = [plain, meaning(rel, text, exact=True).encode() if _two_readings(rel) else plain]
             except UnicodeDecodeError:
-                pass
-            said = hashlib.sha256(data).hexdigest()
+                both = [data, data]
+            said = tuple(hashlib.sha256(x).hexdigest() for x in both)
         self._known[full] = (key, said)
         return said
 
     def digest(self) -> str | None:
-        rows = []
+        rows: tuple[list[str], list[str]] = ([], [])
         for n, root in enumerate(self.roots):
             for d, dirs, files in os.walk(root):
                 dirs[:] = sorted(x for x in dirs if x not in _NO_WORK_DIRS)
@@ -181,17 +208,18 @@ class WorkState:
                     rel = os.path.relpath(full, root)
                     if not of_the_work(rel):
                         continue
-                    if len(rows) >= MAX_FILES:
+                    if len(rows[1]) >= MAX_FILES:
                         return None
                     st = None
                     try:
                         st = os.lstat(full)
-                        said = (os.readlink(full) if stat.S_ISLNK(st.st_mode) else
-                                self._said(full, rel, st) if stat.S_ISREG(st.st_mode) else "special")
+                        said = ((os.readlink(full),) * 2 if stat.S_ISLNK(st.st_mode) else
+                                self._said(full, rel, st) if stat.S_ISREG(st.st_mode) else ("special",) * 2)
                     except OSError as e:                              # unreadable for the run itself, or gone since the listing
-                        said = type(e).__name__
-                    rows.append(f"{n}/{rel}\0{said}\0{st.st_mode & 0o111 if st else 0}")
-        return hashlib.sha256("\n".join(sorted(rows)).encode("utf-8", "surrogateescape")).hexdigest()
+                        said = (type(e).__name__,) * 2
+                    for exact in (1,) if own_note(rel) else (0, 1):
+                        rows[exact].append(f"{n}/{rel}\0{said[exact]}\0{st.st_mode & 0o111 if st else 0}")
+        return ":".join(hashlib.sha256("\n".join(sorted(r)).encode("utf-8", "surrogateescape")).hexdigest() for r in rows)
 
 
 class LoopDetector:
@@ -212,12 +240,39 @@ class LoopDetector:
         self._state: str | None = None               # the state of the work at the last call
         self._comings: Counter[str] = Counter()      # state -> how often the run came to it
         self._made_at: dict[str, set[int]] = {}      # a call in one state -> at which of its comings it was made
+        self._prose: dict[str, list[str]] = {}       # state without prose -> its versions with prose that count as states of their own
+        self._prose_steps = 0                        # without the files: changes of prose alone that were progress since the last other one
         self._again = 0                              # without the files: changes made before that were made again since the last new one
         self.suspended: LoopVerdict | None = None
 
     def _suspend(self, v: LoopVerdict) -> LoopVerdict:
         self.suspended = v
         return v
+
+    def _known_state(self, state: str) -> str:
+        """The state that counts. Versions that differ only in docstrings, prose numbers or own notes are states of their own up to
+        ``PROSE_STEPS`` after the first; all further ones are one state together."""
+        core, sep, exact = state.partition(":")
+        if not sep:
+            return state
+        versions = self._prose.setdefault(core, [])
+        if exact not in versions and len(versions) <= PROSE_STEPS:
+            versions.append(exact)
+        return f"{core}:{exact if exact in versions else 'more'}"
+
+    def _new_change(self, args: Mapping[str, Any]) -> tuple[bool, bool]:
+        """(the change is new for the run, it changes more than prose), as far as the call's own text says it."""
+        change = exact = change_of(args)
+        if _two_readings(str(args.get("path") or "")):
+            exact = change_of(args, exact=True)
+        new = change is not None and ("", change) not in self._made
+        if new:
+            self._prose_steps = 0
+        elif exact is not None and ("exact", exact) not in self._made and self._prose_steps < PROSE_STEPS:
+            self._prose_steps += 1
+            new = True
+        self._made |= {(k, x) for k, x in (("", change), ("exact", exact)) if x is not None}
+        return new, change is not None
 
     def _returned(self, fp: str, coming: int) -> int:
         """At how many comings to this state (now the `coming`th) the call was made: over the whole run, because a cycle of many states, or
@@ -239,6 +294,7 @@ class LoopDetector:
             self._changes.add(fp)
         returned = 0
         if state is not None:
+            state = self._known_state(state)
             if state != self._state:
                 self._state = state
                 self._comings[state] += 1
@@ -246,18 +302,16 @@ class LoopDetector:
                 fp = f"{fp}@{state}"
                 returned = self._returned(fp, self._comings[state])
         else:
-            change = change_of(args) if by_tool else None
-            if (change is not None and change not in self._made) or (by_shell and fp not in self._shell_writes):
+            new, ours = self._new_change(args) if by_tool else (False, False)
+            if new or (by_shell and fp not in self._shell_writes):
                 self._window = deque((x for x in self._window if x in self._changes), maxlen=self._window.maxlen)
                 self._warned &= self._changes
                 self._again = 0
                 self._made_at.clear()
-            elif change is not None or by_shell:
+            elif ours or by_shell:
                 self._again += 1
             if not by_tool and not by_shell and self._again:
                 returned = self._returned(fp, self._again)
-            if change is not None:
-                self._made.add(change)
             if by_shell:
                 self._shell_writes.add(fp)
         self._window.append(fp)

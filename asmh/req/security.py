@@ -6,8 +6,9 @@ field for it, so the answer is part of the requirement's independent review (C06
 
 * :func:`certain`: a security characteristic, the data class SECRET or CUSTOMER_DATA, HTTP 401, 403 or 407. Nobody's "no" takes these back.
 * :func:`proposal`: the rule's own answer, from `certain` and from a fixed list of ENGLISH words (_TOPICS). It misses many ordinary
-  sentences and every other language, and a word can mean something else. So a person decides: the review packet shows each proposal, the
-  signer corrects it with a reason, and the signed decision carries every answer.
+  sentences and every other language, and a word can mean something else. So a person decides: the review packet shows each proposal, and
+  the signed decision carries the answers. A proposed "yes" is signed as shown or corrected. A "no" exists only when the signer gives it
+  with a reason of their own (DEC28, CR-0084 clause 4): a "no" that the rule proposed and nobody answered is no answer, which counts as YES.
 * :func:`answer_in_force`: the answer recorded with the decided review that covers the requirement's present content. None means that
   there is none, which counts as YES (asmh/verify/security_relevance.py).
 
@@ -152,31 +153,39 @@ def proposal(rid: str, data: Mapping[str, Any], parent: Mapping[str, Any] | None
     return {"requirement": rid, "relevant": why is not None, "why": why or _UNSEEN, "fixed": sure is not None}
 
 
-def corrected(proposals: Iterable[Mapping[str, Any]], corrections: Mapping[str, Mapping[str, Any]] | None = None) -> dict[str, dict[str, Any]]:
-    """{requirement: {relevant, why}}: each answer as proposed, or as the person corrects it. A correction names a requirement of the
-    review and its reason, and never takes back what is certain. Raises ValueError with what to do instead."""
+def corrected(proposals: Iterable[Mapping[str, Any]], corrections: Mapping[str, Mapping[str, Any]] | None = None, *, by: str = PERSON) -> dict[str, dict[str, Any]]:
+    """{requirement: {relevant, why}}: each "yes" as proposed, and what the person answers. A proposed "no" that the person does not answer is
+    left out: silence is no determination (the requirement then counts as security-relevant). An answer names a requirement of the review and
+    its reason, and never takes back what is certain. ``by`` RULE: a development run, where every proposal is recorded as the rule's.
+    Raises ValueError with what to do instead."""
     shown = {str(p["requirement"]): p for p in proposals}
     given = {str(k): v for k, v in dict(corrections or {}).items()}
     if extra := sorted(set(given) - set(shown)):
         raise ValueError(f"security answers for {extra}: not a requirement of this review")
     out = {}
     for rid, p in shown.items():
+        if by == PERSON and rid not in given and p.get("relevant") is False:
+            continue
         x = given.get(rid, p)
         if x.get("relevant") is False and p.get("fixed"):
             raise ValueError(f"{rid} is security-relevant whatever is answered ({p['why']}); if that is wrong, fail the requirement and have it revised")
         out[rid] = {"relevant": x.get("relevant"), "why": " ".join(str(x.get("why") or "").split())[:500]}
-    if why := answers_problem(out, shown):
+    if why := answers_problem(out, shown, by=by):
         raise ValueError(why)
     return out
 
 
-def answers_problem(answers: Any, members: Iterable[str]) -> str | None:
-    """Why the security answers of a decision may not stand, or None. A requirement without an answer is allowed: it counts as yes."""
+def answers_problem(answers: Any, members: Iterable[str], *, by: str = PERSON) -> str | None:
+    """Why the security answers of a decision may not stand, or None. A requirement without an answer is allowed: it counts as yes. A person's
+    "no" that only repeats the rule's sentence is not the person's own reason."""
     if not isinstance(answers, Mapping) or set(answers) - set(members):
         return "the security answers are not a list of the requirements of this review"
     bad = sorted(str(r) for r, x in answers.items() if not isinstance(x, Mapping) or not isinstance(x.get("relevant"), bool)
                  or not isinstance(x.get("why"), str) or not x["why"].strip())
-    return f"a security answer is yes or no with a reason: {bad}" if bad else None
+    if bad:
+        return f"a security answer is yes or no with a reason: {bad}"
+    echoed = sorted(str(r) for r, x in answers.items() if by == PERSON and not x["relevant"] and _UNSEEN in " ".join(x["why"].split()))
+    return f"a \"no\" needs the person's own reason, not the rule's sentence: {echoed}" if echoed else None
 
 
 def answer_in_force(view: Any, project_id: str, rid: str, data: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -191,7 +200,7 @@ def answer_in_force(view: Any, project_id: str, rid: str, data: Mapping[str, Any
         return None
     if [e.get("spec_binding") for e in rec.get("set") or () if e.get("id") == rid] != [spec_binding(data)]:
         return None
-    got = rec["security"].get(rid)
-    if got is None or answers_problem({rid: got}, [rid]):
+    got, by = rec["security"].get(rid), PERSON if rec.get("security_by") == PERSON else RULE
+    if got is None or answers_problem({rid: got}, [rid], by=by):
         return None
-    return {**got, "by": PERSON if rec.get("security_by") == PERSON else RULE, "who": (rec.get("reviewer") or {}).get("id")}
+    return {**got, "by": by, "who": (rec.get("reviewer") or {}).get("id")}

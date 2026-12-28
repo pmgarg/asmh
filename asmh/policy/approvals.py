@@ -35,7 +35,7 @@ from typing import Any, Callable, Iterable, Mapping
 
 import yaml
 
-from asmh.core.api import (AsmhError, DISABLED, k2, one_person, RUNTIME_PHASE, Command, Conflict, EffectContext, GuardContext, NotFound,
+from asmh.core.api import (AsmhError, DISABLED, GATE_RESTRICTIONS, closed_items, k2, one_person, RUNTIME_PHASE, Command, Conflict, EffectContext, GuardContext, NotFound,
                            PolicyDenied, PreconditionFailed, Projection, ReadView, refusal,
                            TransitionEngine, TransitionResult, Unavailable, ValidationError, new_id, record_digest,
                            thaw)
@@ -184,10 +184,11 @@ def gate_items() -> dict[str, dict[str, bool]]:
     return {g["id"]: {i["id"]: bool(i.get("waivable", False)) for i in g["items"]} for g in yaml.safe_load(text)["gates"]}
 
 
-def non_waivable(gate: str, items: Iterable[str]) -> list[str]:
-    """Items that may not be waived: declared `waivable: false`, or unknown to the gate (fail closed)."""
-    known = gate_items().get(gate, {})
-    return [i for i in items if not known.get(i, False)]
+def non_waivable(gate: str, items: Iterable[str], closed: Iterable[str] = ()) -> list[str]:
+    """Items that may not be waived: declared `waivable: false`, unknown to the gate (fail closed), or in ``closed``, the items that the
+    project's configuration closes (DEC28-06: `gates.non_waivable_items`; asmh.core.plane_config)."""
+    known, shut = gate_items().get(gate, {}), set(closed)
+    return [i for i in items if i in shut or not known.get(i, False)]
 
 
 # ------------------------------------------------------------------------------------------------ records
@@ -398,6 +399,8 @@ class ApprovalGuards:
     # Q02 through approval_current(SPEC)) needs a current, complete, all-PASS human REQUIREMENT_REVIEW. None: every
     # such SPEC approval is refused (fail closed).
     spec_quality: Callable[[ReadView, str, "str | None"], "str | None"] | None = None
+    # DEC28-06: the gate items the plane's own configuration closes to waivers, beside those committed for the project
+    closed_by_plane: frozenset[str] = frozenset()
 
     def __post_init__(self):
         if self.waivers_enabled:
@@ -600,9 +603,12 @@ class ApprovalGuards:
                 return False, why
         return _r(stored_ok and want == data["binds_digest"] == current, "approval binds a superseded digest")
 
+    def closed(self, view: Any, project_id: str | None) -> frozenset[str]:
+        return self.closed_by_plane | closed_items(view, project_id)
+
     def items_waivable(self, ctx: GuardContext):
         w = thaw(ctx.entity.data).get("waiver") or {}
-        bad = non_waivable(w.get("gate", ""), w.get("items", []))
+        bad = non_waivable(w.get("gate", ""), w.get("items", []), self.closed(ctx.view, ctx.entity.data.get("project_id")))
         return _r(bool(w.get("items")) and not bad, f"non-waivable items {bad}")
 
     def deny_authorised_or_rule(self, ctx: GuardContext):
@@ -919,8 +925,40 @@ class ApprovalService:
     """Requests and decisions. Every decision is a K2 transition whose guards (above) decide; the service adds the
     checks that need the request itself (409 on a stale expected_binds_digest, SPEC acknowledgements, expiry)."""
 
-    def __init__(self, engine: TransitionEngine, *, clock: Callable[[], datetime] = _now):
-        self.engine, self.clock = engine, clock
+    def __init__(self, engine: TransitionEngine, *, clock: Callable[[], datetime] = _now, closed_by_plane: Iterable[str] = ()):
+        self.engine, self.clock, self.closed_by_plane = engine, clock, frozenset(closed_by_plane)
+
+    def close_gate_items(self, project_id: str, items: Iterable[str] | None = None) -> frozenset[str]:
+        """DEC28-06 (FR-GT-03, CR-0003 tighten-only): commit that nobody waives these items of the project (none given: those of the
+        plane's configuration). Items are only added. Every open request that names a closed item is denied by the rule; an ACTIVE waiver
+        of one stops counting at the next gate evaluation. Safe to repeat. Returns all closed items."""
+        want = self.closed_by_plane if items is None else frozenset(items)
+        etype = f"record:{GATE_RESTRICTIONS}"
+        while True:
+            with self.engine.store.read() as u:
+                have, p = closed_items(u, project_id), u.projections.get(etype, project_id)
+            if want <= have:
+                break
+            version = p.version if p is not None else 0
+            try:
+                self.engine.put_record(GATE_RESTRICTIONS, project_id, {"project_id": project_id, "non_waivable_items": sorted(have | want)},
+                                       project_id=project_id, actor=CONTROL_PLANE, expected_version=version,
+                                       idempotency_key=record_digest([sorted(have | want), version]))
+            except Conflict:                         # another process added items meanwhile: read again
+                continue
+        have |= self.closed_by_plane
+        with self.engine.store.read() as u:
+            hit = [p.entity_id for p in u.projections.list("waiver") if p.state == "REQUESTED" and p.data.get("project_id") == project_id
+                   and set((p.data.get("waiver") or {}).get("items") or ()) & have]
+        for rid in hit if have else ():
+            self._deny_by_rule(rid)
+        return have
+
+    def _deny_by_rule(self, rid: str) -> None:
+        """W02's rule branch: no human decides it; the denial records when and by which rule, the K5 `denial_rule` in place of an approver
+        (FR-DT-01, owner decision 4, CR-0039 item 2)."""
+        self._transition("waiver", rid, "W02", CONTROL_PLANE, {}, {"rule": DENIAL_RULE},
+                         data_patch={"decided_at": _ts(self.clock()), "denial_rule": DENIAL_RULE})
 
     def _get(self, machine: str, rid: str) -> Projection:
         with self.engine.store.read() as u:
@@ -968,6 +1006,7 @@ class ApprovalService:
             role = waiver.get("authority")
             if role not in WAIVER_AUTHORITIES:
                 raise ValidationError(f"waiver authority must be one of {sorted(WAIVER_AUTHORITIES)}")
+            closed = self.close_gate_items(project_id)
         now = self.clock()
         rid = new_id("apr")
         data: dict[str, Any] = {
@@ -986,11 +1025,9 @@ class ApprovalService:
                    "state": "REQUESTED"})
         self.engine.create(machine, rid, project_id=project_id, actor=requested_by,
                            idempotency_key=idempotency_key or rid, data=data)
-        if waiver is not None and non_waivable(waiver["gate"], waiver["items"]):
-            # rule branch: no human decides it; the denial records when and by which rule, the K5 `denial_rule`
-            # in place of an approver (FR-DT-01, owner decision 4, CR-0039 item 2)
-            self._transition(machine, rid, "W02", CONTROL_PLANE, {}, {"rule": DENIAL_RULE},
-                             data_patch={"decided_at": _ts(self.clock()), "denial_rule": DENIAL_RULE})
+        if waiver is not None and self._get(machine, rid).state == "REQUESTED" and non_waivable(waiver["gate"], waiver["items"],
+                                                                                                closed):
+            self._deny_by_rule(rid)
         return rid
 
     def _transition(self, machine: str, rid: str, tid: str, actor: Mapping[str, str], guard_inputs: Mapping[str, Any],

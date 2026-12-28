@@ -15,6 +15,7 @@ from asmh.core.shared_db import SharedConnection  # noqa: F401
 from asmh.core.config import (ConfigModel, ConfigSnapshot, KeySpec, apply_overrides, config_model,  # noqa: F401
                               loosening, snapshot, validate_config, validate_partial)
 from asmh.core.frozen import FrozenDict, freeze, thaw  # noqa: F401
+from asmh.core.plane_config import GATE_RESTRICTIONS, NON_WAIVABLE_ITEMS, closed_by, closed_items  # noqa: F401
 from asmh.core.eventlog import (ChainProblem, ChainReport, Event, EventDraft, checkpoint,  # noqa: F401
                                 checkpoint_signature_ok, genesis_hash, sign_checkpoint, verify_chain)
 from asmh.core.store import (DuplicateEvent, EventRepository, IdempotencyRecord, IdempotencyRepository,  # noqa: F401
@@ -46,7 +47,7 @@ from asmh.core.storage_guard import (AccessFinding, audit_store_access, is_under
 
 __all__ = list(_if_all) + ["EVALUATION_KEYS", "TRIAL_RUNNER", "evaluation_of", "evaluation_refusal",
                            "evaluation_shape_problems", "ConfigModel", "ConfigSnapshot", "KeySpec", "apply_overrides", "config_model", "loosening",
-                           "snapshot", "validate_config", "validate_partial", "FrozenDict", "freeze", "thaw",
+                           "snapshot", "validate_config", "validate_partial", "GATE_RESTRICTIONS", "NON_WAIVABLE_ITEMS", "closed_by", "closed_items", "FrozenDict", "freeze", "thaw",
                            "ChainProblem", "ChainReport", "Event", "EventDraft", "checkpoint", "checkpoint_signature_ok",
                            "genesis_hash", "sign_checkpoint", "verify_chain", "DuplicateEvent", "EventRepository",
                            "IdempotencyRecord", "IdempotencyRepository", "InMemoryStateStore", "OutboxItem",

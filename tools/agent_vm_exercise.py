@@ -371,6 +371,7 @@ def cancel_timeout_cells(rt, eng, fresh_run, image) -> dict:
         _cell(cells, "isolation_record_failed_not_booting",
               (rec or {}).get("status") == "FAILED" and ver == 2 and bool(av.isolation_problems(rec)),
               f"{(rec or {}).get('status')} v{ver}")
+        _cell(cells, "killed_run_still_shown_isolated", av.execution_isolation_problems(rec) == [], av.execution_isolation_problems(rec))
         _cell(cells, "vm_forgotten", not rt.exists(name) and not rt.running(name))
         _cell(cells, "forced_without_grace", took < rt.remove_grace_s, f"{took:.1f}s (grace {rt.remove_grace_s}s)")
         return cells
