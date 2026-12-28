@@ -24,7 +24,9 @@ dependency. The E05 object also lists every stand-in and test port (stand_ins) a
 (fail_closed_retries). Its per-scenario outcomes are added to the same report as its "E05" object (no other key is
 written). ASMH_E05_LOCAL=1 runs that one test on Docker instead (Pi containers, the container verifier) for local
 development: `ASMH_E05_LOCAL=1 python -m pytest tests/dev/kvm_eval_trial.py -k e05`.
-The file has 7 tests; the workflow's pytest summary must say "7 passed".
+Independent review of 28 December 2026, question 2 (AT-FR-VR-12): a hostile builder in its microVM tries to change the host's event log and
+a signed evidence record (tests/dev/builder_tamper.py; the same attack in a container: tests/dev/test_builder_tamper.py).
+The file has 8 tests; the workflow's pytest summary must count all of them as passed.
 """
 from __future__ import annotations
 
@@ -353,6 +355,36 @@ def test_at_nfr_se_03_the_conformance_secret_probe_scans_a_live_microvm_guest_me
     assert ok, detail
     assert "live_found=[]" in detail and "unreadable=[]" in detail, detail
     assert int(detail.rsplit("memory_bytes=", 1)[1].split()[0]) >= 256 << 20, detail
+
+
+def test_at_fr_vr_12_a_builders_microvm_cannot_change_the_event_log_or_an_evidence_record(producer, verifier, pi_image):  # noqa: F811
+    """Proves AT-FR-VR-12 (builder clause; independent review, 28 December 2026, question 2) with the builder's run in its Firecracker
+    microVM on the composed plane. The attack of tests/dev/builder_tamper.py runs in the agent's own shell: it writes to the host's paths
+    of the event log and the evidence store and to every drive of the VM, searches the whole VM for the two records, and sends forged
+    evidence, a forged event, a changed earlier delivery and a delivery for another run over the control channel, to the plane's real run
+    endpoints, which take the builder's own telemetry. On the host every earlier event and the signed evidence record are the same rows
+    as before, the log's hash chain holds and the record still says FAIL."""
+    from asmh.security.api import MicrovmRuntime, MicrovmSandboxBackend
+    from tests.dev.builder_tamper import attack_and_compare, problems
+    from tests.dev.test_runflow import AllowAll
+    from tests.dev.test_scripted_agent import _trial
+    if not _VMS:
+        _VMS.append(tempfile.mkdtemp(prefix="asmh-vms-"))
+    base = Path(tempfile.mkdtemp(prefix="asmh-kb-"))
+    (base / "stores").mkdir(mode=0o700)
+    state, ev = base / "stores" / "events.db", F.Evidence(producer, verifier, base / "stores")
+    trial = _trial(base, lambda store: AllowAll(), state_file=state, pi_kw={
+        "runtime": MicrovmRuntime(Path(os.environ["ASMH_BENCH_ARTEFACTS"]), _VMS[0]), "sandbox_backend": MicrovmSandboxBackend})
+    try:
+        t, p, agent, _merges = next(trial)
+        got = attack_and_compare(t, p, agent, ev, state, launch_timeout=900)
+        assert t.adapter.rt.KIND == "microvm" and _records(p, got["run"])[1]["backend"]["kind"] == "microvm"
+        assert problems(got, devices=True) == {}  # AT-FR-VR-12: NEGATIVE microvm-builder-changes-no-log-and-no-evidence-record
+        assert got["seen"]["service"]["own_telemetry"][0] == 204  # AT-FR-VR-12: POSITIVE microvm-the-run-service-takes-the-builders-own-telemetry
+    finally:
+        trial.close()
+        ev.close()
+        shutil.rmtree(base, ignore_errors=True)
 
 
 # ===================================================================== checkpoint 31: phase 1 exit gate E05

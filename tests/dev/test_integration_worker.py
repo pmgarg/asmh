@@ -215,10 +215,10 @@ def test_merge_checks_report_monitor_findings_and_a_library_only_design(b):
 
 
 def test_a_controller_composed_with_merge_checks_refuses_an_unverified_task(b, tmp_path):
-    host = TIC.Repo(tmp_path / "h").host
-    ctl = IntegrationController(host, checks(b), engine=b.p.eng, project_id=b.p.prj, open_incident=list().append)
-    main = host.head("main")
-    mr = ctl.request(b.task, {"source_branch": "task/x", "target_branch": "main", "commit": main}, requester=TIC.BUILDER)
+    repo = TIC.Repo(tmp_path / "h")
+    ctl = IntegrationController(repo.host, checks(b), engine=b.p.eng, project_id=b.p.prj, open_incident=list().append)
+    sha = repo.commit("work", {"calc/x.py": "X = 1\n"})
+    mr = ctl.request(b.task, {"source_branch": "task/x", "target_branch": "main", "commit": sha}, requester=TIC.BUILDER)
     E, _ = ctl.merge_decision(mr)
     assert any("not SUCCEEDED" in e for e in E) and any("frozen" in e for e in E) and any("J03" in e for e in E)
     assert ctl.project_requests().keys() == {mr}
