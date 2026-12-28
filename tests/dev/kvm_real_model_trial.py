@@ -40,6 +40,7 @@ import time
 from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
+from typing import Any, Callable
 
 import pickle
 import signal
@@ -954,9 +955,10 @@ def _pi_carry(p, agents) -> dict:
 
 
 def _drive(producer, verifier, policy_trust, signed_base, tmp_path, monkeypatch, pi_image, acceptance=None,
-           program="tests/dev/kvm_real_model_trial.py", plane_kw=None):  # noqa: F811
-    """`plane_kw`: what a driver of a later phase composes its plane with (F.trial's own parameter), e.g. {"deployed_phase": 5, "enabled_phase": 5};
-    None: today's run."""
+           program=None, plane_kw=None, finish=None):  # noqa: F811
+    """`program`: the driver's own file, which the owner's signed protocol names (None: this one, or E07's for an acceptance trial).
+    `plane_kw`: what a driver of a later phase composes its plane with (F.trial's own parameter), e.g. {"deployed_phase": 5, "enabled_phase": 5};
+    None: today's run. `finish(p, report)`: what a driver takes out of the plane once the run's outcome stands in the report (drive_trial)."""
     # checkpoint 22 FEVALS-05 (owner 2026-12-18): a first generation AND every continuation (<base>-resume-<N>) of the
     # paid trial runs only after a fresh passing $0 replay of the current checks of this commit in this dispatch
     # (tools/replay_checks.py records it; asmh.evals.replay_gate), before the trial is opened or anything is spent
@@ -985,7 +987,8 @@ def _drive(producer, verifier, policy_trust, signed_base, tmp_path, monkeypatch,
     from tests.dev.owner_protocol import PaidRun, owner_signed_protocol
     # EV2-09, CR-0098: signed for exactly this run (candidate, policy, budget, program, model), or it does not open
     whole = whole_budget(ledger_run, budget)
-    protocol = owner_signed_protocol(PaidRun(base_reservation(ledger_run), whole, program if acceptance is None else "tests/dev/kvm_real_e07_trial.py",
+    protocol = owner_signed_protocol(PaidRun(base_reservation(ledger_run), whole, program or (
+        "tests/dev/kvm_real_model_trial.py" if acceptance is None else "tests/dev/kvm_real_e07_trial.py"),
                                              MODEL_ID, {"request": request_variant()}))
     PC.with_deployed_keys(require_protected_runner)
     require_product_vm(artefacts, rootfs)
@@ -1006,7 +1009,7 @@ def _drive(producer, verifier, policy_trust, signed_base, tmp_path, monkeypatch,
                          plane=plane, carry_of=_pi_carry,
                          process={"github_run": os.environ.get("GITHUB_RUN_ID")}, policy_activation=activation,
                          anchor_witness=owner_checkpointed_anchor_problems, acceptance=acceptance, protocol=protocol,
-                         prechecks=prechecks)
+                         prechecks=prechecks, finish=finish)
     resume, allowance, trial_budget = is_resume(ledger_run), report["budget_usd"], report["trial_budget_usd"]
     assert resume or report["model_calls"] > 0, report
     # the adapter records a run's provenance when it starts the run, before any model call (asmh/adapters/pi/adapter.py):
@@ -1103,7 +1106,7 @@ def drive_trial(*, ledger_run: str, budget: float, state: Path, report_path: Pat
                 rounds: int | None = None, provider: bool = True, conductor_opts: dict | None = None, process: dict | None = None,
                 requirement_review=None, policy_activation: dict | None = None, anchor_witness=None,
                 data_protection_required: bool = False, acceptance: dict | None = None, protocol=None,
-                prechecks: dict | None = None) -> dict:
+                prechecks: dict | None = None, finish: Callable[[Any, dict], None] | None = None) -> dict:
     """One generation of a persistent development trial, everything but the KVM/provider specifics (checkpoint 21
     cold review P2-2: a $0 scripted kill-and-resume drives this same code, tests/dev/cp21_trial_drive_drill.py).
 
@@ -1125,6 +1128,8 @@ def drive_trial(*, ledger_run: str, budget: float, state: Path, report_path: Pat
     driver showed before the trial opened, for the report.
     `protocol` (tests/dev/owner_protocol.OwnerProtocol, owner decision EV2-09): the owner's signed review of the evaluation protocol
     for this reservation; a paid generation without it makes no provider call. None: a development run on a synthetic review.
+    `finish(p, report)`: called once the run's outcome is in the report and before the stores close, also after a failure; its own error is
+    reported (`finish_error`) and changes neither outcome nor spend. None: nothing.
 
     Order (P2-3): this process takes the trial's exclusive lock; the generation opens (record RUNNING only if every
     check passed); from then on EVERY step runs inside the try whose finally ends the generation in order: a failure
@@ -1166,7 +1171,7 @@ def drive_trial(*, ledger_run: str, budget: float, state: Path, report_path: Pat
                             monkeypatch=monkeypatch, plane=plane, carry_of=carry_of, source_review=source_review,
                             rounds=rounds, conductor_opts=conductor_opts, requirement_review=requirement_review,
                             data_protection_required=data_protection_required, acceptance=acceptance, protocol=protocol,
-                            witnessed=anchor_witness is not None, stop=stop)
+                            witnessed=anchor_witness is not None, stop=stop, finish=finish)
     finally:
         lock.release()
     if report.get("resume_blocked"):
@@ -1214,7 +1219,7 @@ class OrderlyStop:
 def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, report_path, producer, verifier,  # noqa: F811
                     policy_bundle, monkeypatch, plane, carry_of, source_review, rounds, conductor_opts,
                     requirement_review, data_protection_required: bool = False, acceptance: dict | None = None,
-                    protocol=None, witnessed: bool = False, stop: OrderlyStop | None = None) -> None:
+                    protocol=None, witnessed: bool = False, stop: OrderlyStop | None = None, finish=None) -> None:
     """The generation after its record is RUNNING: nothing here runs outside the finally that ends it in order. What a resume
     needs is kept first (the log anchor's inventory entry, then the identity record with the carried state); the diagnostics
     come after it and cannot cost the trial its resume (CORE-01). `witnessed`: a resume of this trial is checked against the
@@ -1380,6 +1385,11 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
                     _plane_report(report, p, op, settle_s=0.0 if stop.signals else 120.0)
                 except Exception as exc:      # the report never hides the run's own outcome, spend or kept state
                     report["plane_report_error"] = f"{type(exc).__name__}: {str(exc)[:600]}"
+                if finish is not None:            # the stores are still open; what fails here never hides the run's outcome or its spend
+                    try:
+                        finish(p, report)
+                    except Exception as exc:  # noqa: BLE001 - reported
+                        report["finish_error"] = f"{type(exc).__name__}: {str(exc)[:600]}"
                 if qa is not None:
                     from tests.dev.acceptance_run import qa_report
                     try:

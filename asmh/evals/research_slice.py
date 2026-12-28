@@ -48,8 +48,8 @@ CATEGORIES = {"SLICE-1": "New web application", "SLICE-2": "Existing C++ reposit
 
 REQUEST = (
     "Implement the matrix exponential of real square matrices as published by Awad H. Al-Mohy and Nicholas J. Higham, A New Scaling and Squaring "
-    "Algorithm for the Matrix Exponential, SIAM J. Matrix Anal. Appl. 31(3), 2009 (DOI 10.1137/09074721X), and reproduce one of its published numerical "
-    "experiments. Use Python 3.12 and its standard library only, in double precision. The product is the program reproduce.py. Without an argument it "
+    "Algorithm for the Matrix Exponential, SIAM J. Matrix Anal. Appl. 31(3), 2009 (https://doi.org/10.1137/09074721X), and reproduce one of its published numerical "
+    "experiments. Use Python 3.12 and its standard library only, in double precision. The product is the program reproduce.py. Started alone, it "
     "reproduces the experiment. With the path of a JSON file {\"matrices\": [matrix, ...]}, each matrix a list of rows, it writes raw/result.json with "
     "{\"results\": [matrix, ...]}, the exponentials in the same order. Matrices have up to 10 rows; the relative error in the 1-norm stays below 1e-10, "
     "also where scaling by the norm alone would lose accuracy.")
@@ -176,13 +176,16 @@ def run_research_slice(*, reservation_id: str, engine: Any, project_id: str, dri
                        experts: Sequence[str] = (), phase: int = RUNTIME_PHASE) -> dict[str, Any]:
     """One paid run of the slice. `drive(request, reservation id)` takes the request through the composed control plane (`plane_drive`) and gives {commit,
     candidate, contract, replay, problems}: the snapshot of the replayed commit, the frozen paper contract, the final replay data and what speaks against
-    the result; no candidate and no replay when the plane gave the product up. Nothing starts while `missing` names anything.
+    the result; no candidate and no replay when the plane gave the product up. A trial that stops for its people gives {waiting: [who is waited for]}: that run has
+    no result, neither passed nor failed, and goes on under a reservation of its own. Nothing starts while `missing` names anything.
     `engine`: the control plane's lasting store, where the reservation is claimed for `project_id`."""
     why = missing(protocol=protocol, review=review, qualification=qualification, ledger=ledger, reservation_id=reservation_id, experts=experts, drive=drive, phase=phase)
     if why:
         raise PolicyDenied("the paid run of slice 3 does not start: " + " ".join(why), issues=why)
     claim(engine, reservation_id, project_id)
     got = drive(REQUEST, reservation_id)
+    if got.get("waiting"):
+        return {"label": "IMPLEMENTED", "reservation": reservation_id, "commit": None, "verdict": None, "numbers": None, "problems": [], "passed": False, "waiting": list(got["waiting"])}
     missing_parts = {"commit", "candidate", "contract", "replay", "problems"} - set(got)
     if missing_parts:
         raise ValidationError(f"the control plane's result lacks {', '.join(sorted(missing_parts))}")
@@ -448,8 +451,8 @@ def rehearse(executor: Any) -> tuple[dict[str, Any], str]:
 
 
 def main(argv: Sequence[str], compose: Callable[[], Mapping[str, Any]] | None = None) -> int:
-    """`compose` is the control plane's: it gives `run_research_slice` its drive, executor, engine, project_id, review, qualification, experts and phase. Without it nothing
-    paid can start."""
+    """`compose` is the control plane's: it gives `run_research_slice` its drive, executor, engine, project_id, review, qualification, experts and phase, and `ended`, which
+    is told the result. Without it nothing paid can start. Exit code: 0 passed, 1 not, 3 it waits for people and goes on later."""
     ap = argparse.ArgumentParser(prog="python -m asmh.evals.research_slice", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("what", choices=("status", "rehearse", "start"))
     ap.add_argument("--reservation")
@@ -463,6 +466,7 @@ def main(argv: Sequence[str], compose: Callable[[], Mapping[str, Any]] | None = 
         print("The rehearsal " + ("passed." if facts["passed"] else "FAILED."))
         return 0 if facts["passed"] else 1
     parts = dict(compose()) if compose else {}
+    ended = parts.pop("ended", None)
     run = {k: parts.pop(k, None) for k in ("executor", "engine", "project_id")}
     why = missing(reservation_id=a.reservation, **parts)
     if why:
@@ -473,7 +477,9 @@ def main(argv: Sequence[str], compose: Callable[[], Mapping[str, Any]] | None = 
         return 0
     result = run_research_slice(reservation_id=a.reservation, **run, **parts)
     print(json.dumps(result, indent=1, sort_keys=True))
-    return 0 if result["passed"] else 1
+    if ended is not None:
+        ended(result)
+    return 0 if result["passed"] else 3 if result.get("waiting") else 1
 
 
 if __name__ == "__main__":

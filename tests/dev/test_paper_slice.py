@@ -90,6 +90,31 @@ def ready(p, **over):
             "phase": 5} | over
 
 
+def test_a_run_that_waits_for_people_is_neither_passed_nor_failed(monkeypatch, capsys):
+    """AT-FR-EV-20: the exit code is its own (3), the result names who is waited for and claims nothing, and `ended` is told the same."""
+    told, checks = [], []
+    monkeypatch.setattr(S, "missing", lambda **_kw: [])
+    monkeypatch.setattr(S, "claim", lambda *_a: None)
+    monkeypatch.setattr(S, "check_numbers", lambda *a: checks.append(a))
+    got = {"waiting": ["SCIENTIFIC_REPLAY: an expert signs"]}
+    code = S.main(["start", "--reservation", "slice3-1"], lambda: {"drive": lambda *_a: got, "engine": None, "executor": None, "project_id": "prj_x", "ended": told.append})
+    r, = told
+    assert code == 3 and r["waiting"] == got["waiting"] and not r["passed"] and r["commit"] is r["verdict"] is r["numbers"] is None and not checks
+    assert "SCIENTIFIC_REPLAY" in capsys.readouterr().out
+    got.clear()
+    with pytest.raises(ValidationError, match="lacks"):                 # nobody waits and nothing came: that is not a result either
+        S.main(["start", "--reservation", "slice3-1"], lambda: {"drive": lambda *_a: got, "engine": None, "executor": None, "project_id": "prj_x"})
+
+
+def test_the_requirements_of_the_request_can_say_all_of_it():
+    """AT-FR-EV-20: a value that the specification review never finds again (a bare DOI is one), or a harmless "without" that it reads as a prohibition,
+    would end a paid run at its requirements."""
+    from asmh.req.api import request_parts
+    from asmh.req.coverage import _carries
+    parts = request_parts(S.REQUEST)
+    assert not [p["id"] for p in parts if p["negative"]] and not [(p["id"], v) for p in parts for v in p["values"] if not _carries(p["text"], v)]
+
+
 @pytest.mark.parametrize("over, says", [({"phase": 2}, "Phase 5 is not switched on"), ({"review": None}, "protocol does not allow"), ({"qualification": None}, "qualification"),
                                         ({"reservation_id": None}, "No money"), ({"reservation_id": "none"}, "No money"), ({"reservation_id": "used"}, "used by an earlier run"),
                                         ({"reservation_id": "big"}, "not between 0 and 5 USD"), ({"experts": []}, "role expert"), ({"drive": None}, "No control plane")])
