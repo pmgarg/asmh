@@ -24,6 +24,7 @@ from typing import Any, Callable, Mapping
 
 from asmh.core.api import AsmhError, Conflict, Outage, PolicyDenied, TreeRefused, ValidationError, new_id, record_digest, submit_intent, thaw
 from asmh.schemas import k5
+from asmh.sched.integration import intake
 from asmh.sched.nversion import unselected
 from asmh.security.api import FOREIGN_MANIFESTS, foreign_manifest
 from asmh.security.api import INTEGRATION_CONTROLLER as SOURCE_CONTROLLER
@@ -236,6 +237,7 @@ class IntegrationController:
         self.host, self.checks, self.engine, self.project_id = host, checks, engine, project_id
         self.open_incident = open_incident
         self.baseline = baseline
+        self.waits: Any = None                       # CR-0151: the owner's questions, composed by the verification plane
         self._cache: dict[str, MergeRequest] = {}
 
     @property
@@ -735,6 +737,7 @@ class IntegrationController:
         E += [f"approval not current: {x}" for x in approval_problems(rec)]
         if E:
             raise PolicyDenied("baseline 0 refused (CR-0010)", issues=E)
+        more: dict[str, str] = {}
         bf = report.get("brownfield_baseline") if isinstance(report, Mapping) else None
         if bf:
             commit, kind = bf["repo_commit"], "BROWNFIELD_BASELINE_INDEX"
@@ -748,14 +751,17 @@ class IntegrationController:
                 raise PolicyDenied(f"baseline 0 refused: {target_branch} has no initial commit")
             tree = self.host.tree_of(commit)
             if self.host.parents_of(commit) or tree != EMPTY_TREE:
-                raise PolicyDenied("baseline 0 refused: greenfield head is not the empty initial commit")
+                yes, why = intake.accepted(self.engine, self.waits, self.host, self.project_id, commit)        # CR-0151
+                if yes is None:
+                    raise PolicyDenied(f"baseline 0 refused: {why}")
+                kind, more = intake.KIND, {"intake_approval_id": yes}
         data = {"commit": commit, "tree": tree, "verified_commit": commit, "target_branch": target_branch,
                 "evidence": [], "sequence": 0, "intake": kind,
                 **({"config_digest": self.baseline.config_digest(self.project_id),
                     "capability_register_digest": self.baseline.capability_register_digest(self.project_id),
                     "build_artifacts": {}} if self.baseline is not None else {}),
                 "basis": {"kind": "OWNER_ACCEPTED_INTAKE", "approval_id": approval_id,
-                          "binds_digest": rec["binds_digest"], "discovery_report_digest": rdigest}}
+                          "binds_digest": rec["binds_digest"], "discovery_report_digest": rdigest, **more}}
         rid = "art_" + approval_id.split("_", 1)[-1]
         p = self.engine.put_record(BASELINE_RECORD, rid, data, project_id=self.project_id, actor=INTEGRATION_CONTROLLER,
                                    idempotency_key=f"baseline0:{approval_id}")
