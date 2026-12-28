@@ -29,7 +29,7 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any, Callable, Iterator, Mapping, Sequence
 
 from asmh.core.interfaces import ValidationError, bytes_digest, new_id, record_digest
 from asmh.adapters.sdk import (HEARTBEAT_INTERVAL_S, OP_BY_ENDPOINT, lease_lost, PERMISSION_TIMEOUT_S, message_issues, proposal_message_issues,
@@ -390,45 +390,45 @@ class Shim:
 
 
 class _Output:
-    """A command's output as it comes: up to `cap` characters in memory, from then on in the file `path()` names (FR-13-2)."""
+    """A command's output: at most MAX_OUTPUT_BYTES of it in memory while the command runs, and above `cap` characters in the file that
+    `path()` names once it has ended (FR-13-2). Not before: the file lies in the workspace, and a command that searches the workspace
+    would read its own output, print it again and never end (V-F3-1)."""
 
     def __init__(self, cap: int, path: Callable[[], Path]):
-        self.size = self.chars = 0                   # bytes that came, characters kept
-        self._cap, self._path, self._file, self._error = cap, path, None, None
-        self._decode = codecs.getincrementaldecoder("utf-8")("replace").decode
-        self._text, self._ended, self._lock = "", False, threading.Lock()
+        self.size = 0                                # bytes that came, also those that are not kept
+        self._cap, self._path = cap, path
+        self._kept, self._ended, self._lock = bytearray(), False, threading.Lock()
 
     def add(self, data: bytes) -> None:
         with self._lock:
-            room = 0 if self._ended else MAX_OUTPUT_BYTES - self.size
+            if not self._ended:
+                self._kept += data[:max(0, MAX_OUTPUT_BYTES - self.size)]
             self.size += len(data)
-            if room > 0:
-                self._keep(self._decode(data[:room]))
-
-    def _keep(self, text: str) -> None:
-        self.chars += len(text)
-        try:
-            if self._file is None and self.chars > self._cap:
-                self._file = open(self._path(), "w", encoding="utf-8", newline="")
-                self._file.write(self._text)
-            if self._file is not None:
-                self._file.write(text)
-        except OSError as e:                         # told at the end: the command's output is still read, or it would hang
-            self._error = self._error or e
-        if len(self._text) <= self._cap:
-            self._text += text[:self._cap + 1 - len(self._text)]
 
     def end(self, note: str) -> tuple[str, int, Path | None]:
         """(the beginning of the text, or all of it; its characters; the file that has it, if one does), `note` included. What a
         process that got away still prints is left out."""
         with self._lock:
             self._ended = True
-            self._keep(self._decode(b"", True) + note)
-            if self._file is not None:
-                self._file.close()
-            if self._error is not None:
-                raise self._error
-            return self._text, self.chars, self._file and Path(self._file.name)
+            kept, self._kept = self._kept, bytearray()
+        text, chars = "", 0
+        for part in self._parts(kept, note):
+            chars += len(part)
+            text += part[:max(0, self._cap + 1 - len(text))]
+        if chars <= self._cap:
+            return text, chars, None
+        path = self._path()
+        with open(path, "w", encoding="utf-8", newline="") as f:
+            f.writelines(self._parts(kept, note))
+        return text, chars, path
+
+    @staticmethod
+    def _parts(kept: bytearray, note: str) -> Iterator[str]:
+        """As text piece by piece: 16 MB of bytes can be 64 MB as one text."""
+        decode = codecs.getincrementaldecoder("utf-8")("replace").decode
+        for i in range(0, len(kept), 1 << 16):
+            yield decode(bytes(kept[i:i + (1 << 16)]))
+        yield decode(b"", True) + note
 
 
 def _kill_group(proc: subprocess.Popen) -> None:
