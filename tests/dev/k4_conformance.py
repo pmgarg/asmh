@@ -15,12 +15,13 @@ from asmh.schemas.overlays import k5_with_overlays
 # an owner-approved overlay schema stands for the frozen one it derives from (CR-0039)
 OVERLAYS = {"entities/execution-run.schema.json": ENTITY_OVERLAY_SCHEMAS["execution_run"],
             "entities/approval.schema.json": ENTITY_OVERLAY_SCHEMAS["approval"]}
+LATEST = 6                                          # with the operations that a plane of phase 6 has beside the approved ones (CR-0141, proposed)
 
 
 def expected(method: str, path_template: str) -> dict[str, Any]:
     """{status: response schema or None} of the operation's successes."""
     out = {}
-    for code, r in enforced_openapi()["paths"][path_template][method.lower()]["responses"].items():
+    for code, r in enforced_openapi(LATEST)["paths"][path_template][method.lower()]["responses"].items():
         if str(code).startswith("2"):
             out[str(code)] = ((r.get("content") or {}).get("application/json") or {}).get("schema")
     return out

@@ -149,3 +149,112 @@ def test_no_gate_release_or_agent_context_reads_feedback():
     users = {str(f.relative_to(root)) for f in root.rglob("*.py") if "engineer_feedback" in f.read_text() or "FeedbackBook" in f.read_text()}
     allowed = {"evals/feedback.py", "evals/api.py", "security/data_protection.py", "sched/composition.py"}
     assert users <= allowed or all(u.startswith("api/") for u in users - allowed), users
+
+
+# ---------------------------------------------------------------------------------------------------------- over the API (CR-0141, proposed)
+from tests.dev.test_api_cli import cli  # noqa: E402
+
+WHO = {"erin": "contributor", "rob": "reviewer", "olivia": "owner", "aud": "auditor"}
+
+
+class Api:
+    """The real server, authorizer and command line; STAND-IN: the verifier of the sign-in is a table of tokens."""
+
+    def __init__(self, w, **parts):
+        from asmh.api.compose import build_api
+        from asmh.api.http import serve_in_thread
+        from asmh.policy.api import HumanToken, RunToken
+        w.book.roles = lambda pid, who: frozenset({WHO[who]} if who in WHO and pid == w.prj else ())
+        tokens = {who: HumanToken(who, project_roles={w.prj: frozenset({role})}) for who, role in WHO.items()}
+        tokens |= {"stranger": HumanToken("stranger"), "agent": RunToken(new_id("run"), w.prj, 1)}
+        self.w, self.app = w, build_api(w.eng, verify_token=tokens.get, extra={"feedback": w.book, **parts})
+        self.srv, self.url = serve_in_thread(self.app)
+
+    def __call__(self, who, *argv, body, key=None):
+        import io
+        out = io.StringIO()
+        cli(["--url", self.url, "--token", who, *argv, "--body", json.dumps(body), *(["--idempotency-key", key] if key else [])], out=out)
+        return json.loads(out.getvalue())
+
+    def give(self, who, body, **kw):
+        return self(who, "feedback", "give", self.w.prj, body=body, **kw)
+
+    def review(self, who, fid, fair=True):
+        return self(who, "feedback", "review", self.w.prj, fid, body={"fair": fair})
+
+
+@pytest.fixture
+def api(w):
+    a = Api(w)
+    yield a
+    a.srv.shutdown()
+
+
+def test_at_fr_ev_18_a_signed_in_person_gives_feedback_and_a_reviewer_judges_it(w, api):
+    """AT-FR-EV-18 from the command line to the backlog: the author is who signed in, never who the body names."""
+    said = api.give("erin", _body(w), key="feedback-1")
+    assert said == {"feedback_id": said["feedback_id"], "backlog": "ROUTING_AND_PLANNING"} == api.give("erin", _body(w), key="feedback-1")
+    (rec,) = w.read(lambda v: w.book.backlog(v, "ROUTING_AND_PLANNING", w.prj))
+    assert rec["feedback_id"] == said["feedback_id"] and rec["produced_by"]["principal"] == {"id": "erin", "kind": "human"}
+    assert api.review("rob", said["feedback_id"]) == {"feedback_id": said["feedback_id"], "fair": True}  # AT-FR-EV-18: POSITIVE over-the-api
+    (rec,) = w.read(lambda v: w.book.backlog(v, "ROUTING_AND_PLANNING", w.prj))
+    assert rec["fairness_flag"] is True and rec["reviewed_by"]["id"] == "rob"
+    assert api.review("rob", said["feedback_id"], False)["status"] == 412                    # said once
+
+
+@pytest.mark.parametrize("who, change, status", [
+    ("aud", {}, 403), ("stranger", {}, 403), ("agent", {}, 403), ("nobody", {}, 401), ("erin", {"backlog": "ELICITATION"}, 400),
+    ("erin", {"produced_by": {"principal": {"id": "olivia", "kind": "human"}}}, 400), ("erin", {"tag": "BAD_MOOD"}, 400),
+    ("erin", {"cited_words": "key " + "sk-ant-" + "api03-" + "A1b2" * 24}, 403), ("erin", {"subject": {"type": "RUN", "id": new_id("run")}}, 404)])
+def test_at_fr_ev_18_the_api_refuses_what_nobody_may_give(w, api, who, change, status):
+    """AT-FR-EV-18: NEGATIVE; nothing is written."""
+    assert api.give(who, _body(w, **change))["status"] == status and _all(w) == []
+
+
+def test_at_fr_ev_18_only_another_person_in_the_reviewing_role_judges(w, api):
+    mine = api.give("rob", _body(w))["feedback_id"]
+    for who in ("olivia", "erin", "aud", "agent"):
+        assert api.review(who, mine)["status"] == 403
+    assert "their own" in api.review("rob", mine)["detail"]
+    assert api.review("rob", new_id("art"))["status"] == 404
+    assert "fairness_flag" not in _all(w)[0].data["record"]
+
+
+def test_below_phase_6_the_two_operations_do_not_exist(w):
+    """CR-0141 is not approved: no plane of an earlier phase knows the paths, and the approved contract is unchanged."""
+    from asmh.policy import authz as A
+    path = "/v1/projects/{projectId}/feedback"
+    for phase in range(6):
+        assert not any(o.path.startswith(path) for o in A.operations(A.enforced_openapi(phase))) and A.enforced_openapi(phase)["paths"] == A.enforced_openapi()["paths"]
+    assert {p for p in A.enforced_openapi(6)["paths"]} - set(A.enforced_openapi()["paths"]) == {path, path + "/{feedbackId}:review"}
+    w.eng.enabled_phase = 5
+    a = Api(w)
+    try:
+        assert a.give("erin", _body(w))["status"] == 404 and _all(w) == []
+    finally:
+        a.srv.shutdown()
+
+
+def test_a_plane_without_the_book_says_so(w):
+    a = Api(w, feedback=None)
+    try:
+        assert a.give("erin", _body(w))["status"] == 503
+    finally:
+        a.srv.shutdown()
+
+
+def test_the_overlay_keeps_the_rules_of_the_contract(monkeypatch):
+    """The contract validator's own check, over the document of phase 6; an overlay whose bytes changed is refused."""
+    import copy
+    import sys
+    from asmh.policy import authz as A
+    from tests.dev.test_api_authz import ROOT
+    monkeypatch.syspath_prepend(str(ROOT / "design/baseline/tools"))
+    import validate_contracts as V
+    m = V.load_model(str(ROOT / "design/baseline"))
+    m["openapi"], m["schemas"] = copy.deepcopy(A.enforced_openapi(6)), {**m["schemas"], **copy.deepcopy(A.api_request_schema_files(6))}
+    assert V.chk03(m) == [] and "validate_contracts" in sys.modules
+    ((since, name, _),) = A.K4_PROPOSED
+    monkeypatch.setattr(A, "K4_PROPOSED", ((since, name, "0" * 64),))
+    with pytest.raises(ValidationError, match="pinned"):
+        A.read_k4_overlay(name)
