@@ -157,7 +157,7 @@ def test_revoked_merge_tree_evidence_drops_out_and_changes_the_digest(q):
     (bad,) = first["evidence"]["TO-LIST"]
     q.evidence.store(q.p.prj).append_revocation(q.evidence.producer.revoke(bad, "VERIFIER_DEFECT", dict(IF.VERIFIER)))
     s = q.scope()
-    assert not s["qualifying"] and s["evidence"]["TO-LIST"] == [] and s["digest"] != first["digest"]
+    assert not s["qualifying"] and s["evidence"]["TO-LIST"] == [] and s["digest"] != first["digest"]  # AT-FR-VR-11: NEGATIVE revoked-evidence-leaves-the-system-scope
     assert any(f"evidence {bad} is REVOKED" in p for p in s["problems"])
     assert any("TO-LIST: no current authenticated PASS evidence" in p for p in s["problems"])
 
