@@ -161,7 +161,27 @@ TABLE: dict[str, dict[str, object]] = {
         "repository": NO_REPOSITORY, "old": NO_COMMIT, "new": NO_COMMIT, "interface_id": "SHOWN: the record names it", "at": "SHOWN: the plane's time, in the record",
         **dict.fromkeys(("old_manifest", "new_manifest"), "SHOWN: the approved designs' build of each side; the ledger's line names both commits and the verdict")},
     "abi_qualification": {"at": "SHOWN: the plane's time, in the record"},
+    # phases 4 and 5 (asmh.verify.controller_science): tried in tests/dev/test_controller_science.py, test_a_false_value_is_refused_and_nothing_is_signed.
+    # Which phase the service runs is its own (ControllerService.enabled_phase): no argument names one.
+    "calibrate": {
+        "family": ("requirement_review", "are of claim_check"), "examples": ({"family": "claim_check", "question": "Another one?", "examples": [
+            {"content": {"Statement": "x"}}]}, "other examples"),
+        "files": ([], "names the files"), "item_sets": (["art_one", "art_one"], "two item sets"), "thresholds": ({"max_fpr": 9.0}, "the run is not valid"),
+        "judge": "SHOWN: its answers come through the control plane, and the signed report says so (judge_asked_through); it counts for the judge it names alone",
+        "policy_bundle": ({"version": "1.0.0", "digest": "sha256:" + "0" * 64}, "policy bundle")},
+    "paper_runtime": {
+        "repository": NO_REPOSITORY, "commit": NO_COMMIT, "held": ({"contract": {}, "rubric": [], "digest": "sha256:0"}, "."), "timeout_s": (10 ** 6, "at most 3600"),
+        "datasets": ([{"name": "d", "digest": "sha256:" + "0" * 64, "substituted": False, "there": True}], "did not hand over")},
+    "scientific_replay": {
+        "repository": NO_REPOSITORY, "commit": NO_COMMIT, "held": ({"contract": {}, "rubric": [], "digest": "sha256:0"}, "."), "timeout_s": (10 ** 6, "at most 3600"),
+        "contract_id": "SHOWN: a name of the control plane for the contract; the replay's id, record and signature rest on the contract's digest",
+        "units": "SHOWN: the verdicts of the requirement review; the signed record says that they are the control plane's (from_control_plane), and one that is "
+                 "missing or too many is refused (test_at_fr_vr_20_what_does_not_belong_together_is_not_run)",
+        "datasets": ([{"name": "d", "digest": "sha256:" + "0" * 64, "substituted": False, "there": True}], "did not hand over"),
+        "policy_bundle": ({"version": "1.0.0", "digest": "sha256:" + "0" * 64}, "policy bundle")},
+    "replay_decision": {"envelope": ({}, "not an owner operation file"), "policy_bundle": ({"version": "1.0.0", "digest": "sha256:" + "0" * 64}, "policy bundle")},
 }
+SCIENCE = ("calibrate", "paper_runtime", "scientific_replay", "replay_decision")
 READS = sorted(CS.STORE - {"admit", "analyse_test", "record_review", "dispute", "record_qualification_evidence"})
 
 
@@ -308,7 +328,7 @@ def test_a_false_value_for_any_other_call_is_refused(zone):  # noqa: F811
             "check_context": {"run": new_id("run"), "task": new_id("tsk"), "items": {"objective": "Add two numbers."}}}
     admit(zone.service.store())
     left = {c for c in TABLE if _false(c) and not c.startswith("store.")} - {"verify", "verify.plan", "vacuity", "publish", "product", "publish_journey", "commit",
-                                                                                 "profile_checks", "repository_commands", "library_change"}
+                                                                                 "profile_checks", "repository_commands", "library_change", *SCIENCE}
     assert left == {*good, "candidate"}
     with pytest.raises(AsmhError, match=TABLE["candidate"]["pack"][1]):
         zone.service.candidate(TABLE["candidate"]["pack"][0])

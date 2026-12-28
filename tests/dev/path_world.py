@@ -234,7 +234,13 @@ ANSWERED = ("operating targets of the product", "serves, is healthy and passes t
 
 
 class PathWorld:
-    def __init__(self, at: Path, *, policy_registry: Any, on_github: bool | Callable[[Path], CodeHost] = True):
+    """`request`, `qa`: another product than the adding service, with its own request text and what QA adds to its runtime manifest
+    (tests/dev/path_storing.py); its scripted agents come as `script` of `product`."""
+
+    def __init__(self, at: Path, *, policy_registry: Any, on_github: bool | Callable[[Path], CodeHost] = True, request: str | None = None, qa: Callable[[dict[str, Any]], dict[str, Any]] | None = None):
+        if request is not None and on_github:
+            raise ValueError("the stand-in of GitHub brings the issue of the adding service: another request comes without it")
+        self.request, self.qa = request, qa
         self.at, self.pid, self.clock, self.policy_registry = at, new_id("prj"), WallClock(), policy_registry
         self.store: Any = InMemoryStateStore()
         self.host = None if not on_github else CodeHost(at) if on_github is True else on_github(at)
@@ -262,6 +268,10 @@ class PathWorld:
         more = {"script": SCRIPT, "rounds": 400, "conductor_opts": TPC.WAIT, "plane_kw": {"enabled_phase": 6},
                 "extra_workers": self._workers, **more}
         swapped = {"ScriptedAgents": Agents, "trial_manifest": lambda criteria, plain=IF.trial_manifest: bound(plain(criteria))}
+        if self.request is not None:
+            swapped["TRIAL_REQUEST"] = {"text": self.request}
+        if self.qa is not None:
+            swapped["dev_qa_manifest"] = lambda criteria, plain=IF.dev_qa_manifest, **about: self.qa(plain(criteria, **about))
         if self.host is not None:
             swapped |= {"TRIAL_REQUEST": {"text": ISSUE_TEXT}, "_new_trial_project": self.host.new_project, "_product_repo": lambda root, plain=IF._product_repo: self.host.owned(plain(root)),
                         "project_request": lambda pid, plain=IF.project_request: self.host.requests.get(pid) or plain(pid)}

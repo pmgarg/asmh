@@ -15,6 +15,7 @@ A record is final at once when no expert could make it better than NOT_REPRODUCE
 from __future__ import annotations
 
 import ast
+import json
 import platform
 import secrets
 import time
@@ -36,6 +37,23 @@ CONTROLLER = {"id": "asmh-verification-controller", "kind": "service"}
 ACCEPTS = ("ACCEPT", "ACCEPT_WITH_LIMITATIONS")
 DECISIONS = (*ACCEPTS, "REJECT")
 MAX_COMMENT = 8000
+
+
+def decision_of(target: Mapping[str, str]) -> dict[str, Any]:
+    """The arguments of :meth:`ScientificReplays.review` in the target of the signed operation REPLAY_DECISION decide: replay, digest, decision,
+    tolerances_approved (true or false), scores (the JSON object {leaf: 0 to 1} of the EXPERT leaves, {} when there are none) and reason."""
+    if set(target) != {"replay", "digest", "decision", "tolerances_approved", "scores", "reason"} or not all(isinstance(v, str) and v.strip() for v in target.values()) \
+            or len(target["reason"]) > MAX_COMMENT:
+        raise ValidationError("a decision on a replay names exactly replay, digest, decision, tolerances_approved, scores and reason, of at most 8000 characters")
+    try:
+        scores = json.loads(target["scores"])
+        approved = {"true": True, "false": False}[target["tolerances_approved"]]
+        if not isinstance(scores, dict):
+            raise ValueError("no object")
+    except (KeyError, ValueError, RecursionError):
+        raise ValidationError("tolerances_approved is true or false, and scores a JSON object of the leaves that an expert scores") from None
+    return {"replay_id": target["replay"], "expected_digest": target["digest"], "decision": target["decision"], "tolerances_approved": approved,
+            "scores": scores, "comments": target["reason"]}
 
 
 class ScientificReplays:
@@ -188,8 +206,9 @@ class ScientificReplays:
         return with_verdict({**rec, "rubric": rubric, "expert_review": dict(review)}, contract=contract, phase=self.phase)
 
     def review(self, *, project_id: str, replay_id: str, expected_digest: str, principal: Mapping[str, str], decision: str, tolerances_approved: bool,
-               scores: Mapping[str, float] | None = None, comments: str = "") -> dict[str, Any]:
-        """The expert's decision on exactly the record they read (`expected_digest` is its digest). The verdict is computed from it, not given."""
+               scores: Mapping[str, float] | None = None, comments: str = "", signed: Mapping[str, Any] | None = None) -> dict[str, Any]:
+        """The expert's decision on exactly the record they read (`expected_digest` is its digest). The verdict is computed from it, not given.
+        `signed`: the file they signed it with; the verification controller's own process takes nothing else (controller_science_client.py)."""
         require_phase(self.phase, "review", STORY)
         if principal.get("kind") != "human" or "expert" not in set(self.human_roles(str(principal.get("id")))):
             raise PolicyDenied("a scientific replay is reviewed by a registered person with the role expert")

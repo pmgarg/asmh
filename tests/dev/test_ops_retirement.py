@@ -689,6 +689,18 @@ def test_a_deletion_of_folders_that_broke_off_still_gets_its_one_proof(with_fold
     assert w.round().complete and len(_of_folders(w)) == 1 and w.folders.left(w.prj) == []
 
 
+@pytest.mark.parametrize("content", [b"", b"{not json", b'{"folders": "all"}', b"[]"])
+def test_a_damaged_note_of_a_deletion_stops_the_end_and_names_the_file(with_folders, content):
+    """AT-FR-OP-05: what the note held cannot be proven, so nothing is signed over it and the folders stay for a person to look at."""
+    w = with_folders
+    note = w.folders._note(w.prj)
+    note.parent.mkdir(parents=True, exist_ok=True)
+    note.write_bytes(content)
+    r = w.round()
+    assert not r.complete and any("the note of a deletion" in x and note.name in x for x in r.waits), r.waits
+    assert all(p.exists() for p in w.mine) and not _of_folders(w) and note.read_bytes() == content
+
+
 def test_a_link_in_place_of_a_folder_is_taken_away_and_not_followed(with_folders, tmp_path):
     import shutil
     w = with_folders

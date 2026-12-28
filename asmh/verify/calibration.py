@@ -20,7 +20,7 @@ import sys
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
-from asmh.core.api import Unavailable, ValidationError, bytes_digest, canonical_json, documents, new_id
+from asmh.core.api import PolicyDenied, Unavailable, ValidationError, bytes_digest, canonical_json, documents, new_id
 from asmh.verify.judges import CALIBRATED_JUDGE_FROM_PHASE, COUNT_KEYS, POLICY, JudgeRegistry, judge_identity, min_n_for_bound
 
 LABELS = {"PASS": "POSITIVE", "FAIL": "NEGATIVE"}
@@ -73,6 +73,50 @@ def agreement(examples: Mapping[str, Any], first: Mapping[str, str], second: Map
     have = {v: sum(x == v for x in agreed.values()) for v in LABELS.values()}
     return {"agreed": agreed, "disputed": [d for d in both if d not in agreed], "missing": [d for d in examples if d not in a or d not in b],
             "kappa": round((po - pe) / (1 - pe), 4) if n and pe < 1 else None, "still_needed": {k: max(0, NEEDED[k] - have[k]) for k in NEEDED}}
+
+
+def sheet_answers(family: str, text: str) -> dict[str, str]:
+    """{example: answer} of the file a labelling sheet saves. It names no person, and a file that does is refused."""
+    def once(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        if len(out := dict(pairs)) != len(pairs):
+            raise ValueError("a name stands in it twice")
+        return out
+    try:
+        d = json.loads(text, object_pairs_hook=once)
+        if set(d) != {"family", "answers"} or d["family"] != family or not all(isinstance(v, str) for v in d["answers"].values()):
+            raise ValueError("it names exactly family and answers, of the family that was signed")
+        return dict(d["answers"])
+    except (ValueError, TypeError, AttributeError, RecursionError) as e:
+        raise ValidationError(f"not the answers of a labelling sheet: {e}") from None
+
+
+def rounds(examples: Mapping[str, Any], files: Sequence[tuple[str, Mapping[str, str]]], *, accepted: int = 0) -> dict[str, Any]:
+    """Where the labelling stands after these files of answers, [(person, answers)] in the order they were given: {answers: {person: {digest: answer}},
+    missing: n, again: [digest], kappa, left_out: n}. The last three are there once two people answered; the labels are ready when nothing is
+    missing or asked again. A file that breaks the rules is refused: a third person, or an answer given before, which only a difference between the two
+    opens again, once. `accepted`: so many of the first files were held against the rules when they came."""
+    told: dict[str, list[dict[str, str]]] = {}
+
+    def now() -> dict[str, dict[str, str]]:
+        return {who: {d: v for a in given for d, v in a.items()} for who, given in told.items()}
+    for n, (who, mine) in enumerate(files):
+        agreement(examples, mine, {})                                       # every answer is about an example of the file, and is one of the three
+        if not mine:
+            raise ValidationError("the file holds no answer")
+        if who not in told and len(told) == 2:
+            raise PolicyDenied(f"these examples are labelled by two people already: {', '.join(sorted(told))}")
+        had, said, other = told.setdefault(who, []), now(), next((x for x in told if x != who), None)
+        open_ = set(agreement(examples, said[who], said[other])["disputed"]) if other else set()
+        again = [d for d in mine if d in said[who] and (d not in open_ or sum(d in a for a in had) > 1)]
+        if again and n >= accepted:
+            raise PolicyDenied(f"you answered {len(again)} of these examples before; only what the two of you see differently is asked again, once")
+        had.append(dict(mine))
+    out: dict[str, Any] = {"answers": now()}
+    if len(told) == 2:
+        got = agreement(examples, *out["answers"].values())
+        out |= {"missing": len(got["missing"]), "kappa": got["kappa"], "left_out": len(got["disputed"]),
+                "again": [d for d in got["disputed"] if any(sum(d in a for a in given) < 2 for given in told.values())]}
+    return out
 
 
 def register_labels(registry: JudgeRegistry, examples: Mapping[str, Mapping[str, Any]], answers: Sequence[tuple[Mapping[str, str], Mapping[str, str]]]) -> list[str]:

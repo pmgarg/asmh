@@ -66,7 +66,8 @@ OWNER_APPROVER = "OWNER_APPROVER"                   # checkpoint 12 E04/E07: sig
 SECURITY_APPROVER = "SECURITY_APPROVER"             # CR-0079 (phase 2): answers the ASK approvals of the role security_approver.
 #   Both phases read one register: phase 1 knows the role so that it can still read it, and takes no signature of it
 LABELLER = "LABELLER"                               # CR-0170 (proposed): a person who answers labelling sheets (S4.3.1), and signs nothing else
-ROLES = (RELEVANCE_REVIEWER, HELDOUT_TASK_AUTHOR, EVALUATION_SERVICE, INDEPENDENT_VERIFIER, OWNER_APPROVER, SECURITY_APPROVER, LABELLER)
+EXPERT = "EXPERT"                                   # CR-0170 (proposed): a person who decides on a paper's clean replay (S5.2.4), and signs nothing else
+ROLES = (RELEVANCE_REVIEWER, HELDOUT_TASK_AUTHOR, EVALUATION_SERVICE, INDEPENDENT_VERIFIER, OWNER_APPROVER, SECURITY_APPROVER, LABELLER, EXPERT)
 HMAC, SSH_ED25519 = "HMAC-SHA256", "SSH-ED25519"
 ALGORITHMS = (HMAC, SSH_ED25519)
 SSH_NAMESPACE = "asmh-review"                       # SSHSIG namespace: a signature for anything else never verifies
@@ -180,7 +181,7 @@ def _check_identity(identity: str, role: str) -> None:
         raise ValidationError("identity must be a string of at most 128 characters")
     if named_in(identity, BUILDER_IDENTITIES):
         raise PolicyDenied("a builder identity cannot hold a reviewer or author credential")
-    if role in (OWNER_APPROVER, SECURITY_APPROVER, LABELLER) and named_in(identity, ("asmh-eval-operator", "asmh-evaluation-service")):
+    if role in (OWNER_APPROVER, SECURITY_APPROVER, LABELLER, EXPERT) and named_in(identity, ("asmh-eval-operator", "asmh-evaluation-service")):
         raise PolicyDenied(f"the {role.lower().replace('_', ' ')} is a human, never the evaluation operator or service")
     if role not in ROLES:
         raise ValidationError(f"role must be one of {ROLES}")
