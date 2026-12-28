@@ -265,9 +265,9 @@ def test_the_custodian_target_must_be_separate_from_the_data_and_backups(plane):
         _compose(plane, kms_custodian_key=None)
 
 
-def test_a_shredded_record_is_unrecoverable_from_every_backup_after_the_window(plane):
-    """Crypto-shredding is preserved with the custodian backup: within the KMS backup window a shredded key may sit
-    in a custodian copy; after it, no custodian copy and no KMS snapshot holds it, and no data backup decrypts."""
+def test_a_shredded_record_is_unrecoverable_from_every_backup_on_this_computer_at_once(plane):
+    """Crypto-shredding is preserved with the custodian backup: no custodian copy and no KMS snapshot holds the key when the proof is
+    signed (DEC28-05: they kept it for the KMS backup window), and no data backup decrypts."""
     import sqlite3
     from asmh.security.api import restored_sample_problems
     p, pid, signer, tmp = plane
@@ -280,8 +280,9 @@ def test_a_shredded_record_is_unrecoverable_from_every_backup_after_the_window(p
     keep = dp.store.write(pid, "SPEC", b"managers approve expenses")
     first = dp.backups.backup()
     dp.kms.backup()
-    dp.store.delete(pid, [gone], reason="erasure request", signer=signer)
-    assert dp.custody.backups_containing(gone) == 1                       # still inside the window
+    assert dp.custody.backups_containing(gone) == 1 and dp.kms.backups_containing(gone) == 1         # the control
+    assert dp.store.delete(pid, [gone], reason="erasure request", signer=signer)["proof"] is not None
+    assert dp.custody.backups_containing(gone) == 0 and dp.kms.backups_containing(gone) == 0
     p.clock.advance(days=2)
     second = dp.backups.backup()
     dp.lifecycle.run()                                                    # rotates KMS snapshots and custody

@@ -73,19 +73,10 @@ def test_the_production_root_seals_by_the_machines_clock_when_the_plane_keeps_it
     assert {f() for f in (dp.cipher.today, dp.kms.clock, dp.custody.clock, dp.store.clock, cp.maintenance(dp.project).clock)} == {now}
 
 
-def test_the_record_of_a_trial_says_when_it_really_ended_and_its_state_is_kept_from_then(tmp_path, lifecycle_signer, monkeypatch):  # noqa: F811
-    from asmh.sched.content_expiry import ContentExpiry
-    ended, seen = datetime(2027, 3, 12, 12, tzinfo=timezone.utc), {}
+def test_the_record_of_a_trial_says_when_it_really_ended(tmp_path, lifecycle_signer):  # noqa: F811
+    ended = datetime(2027, 3, 12, 12, tzinfo=timezone.utc)
     t = _trial(Deployment(tmp_path), lifecycle_signer, outcome="DONE", now=ended)
-    real = ContentExpiry.last
-
-    def last(self, *a):
-        seen.update(real(self, *a))
-        return real(self, *a)
-    monkeypatch.setattr(ContentExpiry, "last", last)
     assert TR.read_record(t.state)["ended_at"] == ended.isoformat()
-    t.run(now=lambda: ended + timedelta(hours=1), signer=lifecycle_signer, owner_trust_of=owner_register)
-    assert seen[t.trial] == ended.timestamp()
     record = t.state / TR.IDENTITY_FILE
     os.chmod(record, 0o600)
     record.write_text(record.read_text().replace("2027-03-12T12", "2020-03-12T12"))                 # ALTERED: refused, nothing is done

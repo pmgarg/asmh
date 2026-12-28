@@ -7,6 +7,7 @@ def test_stepped_ranges():
     assert strutils.parse_int_list("1-9:2") == [1, 3, 5, 7, 9]
     assert strutils.parse_int_list("9-1:4") == [1, 5, 9]
     assert strutils.parse_int_list("1-10:3,20") == [1, 4, 7, 10, 20]
+    assert strutils.parse_int_list("10-1:4") == [1, 5, 9]                    # from the lower limit, also when reversed
 
 
 def test_custom_step_delim():

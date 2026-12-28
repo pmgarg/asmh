@@ -274,7 +274,7 @@ def profile_checks(session: Any, job: Any, *, repository: str, commit: str, plan
         native = toolchain(session, job, deployed)
         out = run_profile_checks(_Verifier(None if native is None else native.stoppable(job.stop.is_set), session.store, d),
                                  session.repository(repository), commit, plan, accepted)
-    _done(session, job, "PROFILE", candidate=commit, outcomes={c: r["outcome"] for c, r in out.items()})
+    _done(session, job, "PROFILE", candidate=commit, accepted=accepted, outcomes={c: r["outcome"] for c, r in out.items()})
     return out
 
 

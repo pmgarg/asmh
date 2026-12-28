@@ -7,13 +7,14 @@ from __future__ import annotations
 
 import json
 import stat
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from asmh.context.api import plane_protected_of
-from asmh.core.api import AsmhError, NotFound, PolicyDenied, ValidationError
+from asmh.core.api import AsmhError, NotFound, PolicyDenied, ValidationError, new_id
 from asmh.evals import test_review_packet as TRP
 from asmh.evals.run_archive import write_archive
 from asmh.verify.api import CONTROLLER, packet_test
@@ -60,13 +61,15 @@ def test_a_context_is_compared_in_the_service(held):
                                  grader_material_of=lambda _p: [])
     got = sources.read(PRJ)
     texts = {"a": f"see: {LINE}", "b": "nothing of the kind is said here", "c": "the  reference criterion says\nforty-two."}
-    assert got.leaks(texts) == ["a", "c"] and got.leaks(texts, public=[LINE]) == ["c"]
-    assert got.reveals(f'the test says "{LINE}"') and not got.reveals("please check the error handling again")
+    who = {"run": new_id("run"), "task": new_id("tsk")}
+    assert got.leaks(texts, **who) == ["c"] and got.leaks({"b": texts["b"]}, **who) == [] == got.leaks({"a": texts["a"]}, [LINE], **who)
+    (said,) = got.leaks({"a": texts["a"], "b": texts["b"]}, **who)
+    assert "the verification controller's log names the items" in said
     # the record of the scan is the one a store in this process gives
     ps = held.zone.controller._live[next(iter(held.zone.controller._live))].store
     here = plane_protected_of(_NoRequirements(), lambda _p: ps, CONTROLLER, qa_reference_of=sources.qa_reference_of, grader_material_of=sources.grader_material_of)
     assert got.inventory == here.read(PRJ).inventory and got.inventory["protected_tests"]["count"] == 2
-    assert sources.binding == here.binding and here.read(PRJ).leaks(texts) == ["a", "c"]
+    assert sources.binding == here.binding and here.read(PRJ).leaks(texts, **who) == ["a", "c"]
     with pytest.raises(PolicyDenied, match="no body leaves it"):
         sources.sources(PRJ)
     _no_body_in(held.answers)
@@ -121,10 +124,9 @@ def test_a_run_archive_never_holds_what_it_cannot_read(held, tmp_path):
     with pytest.raises(PolicyDenied, match="no body leaves it"):
         write_archive(tmp_path / "archive", "r1", SimpleNamespace(), PRJ, held.store, CONTROLLER)
     assert not (tmp_path / "archive").exists()
-    with pytest.raises(NotFound):
-        held.zone.service.ask("test_bodies")
-    with pytest.raises(AsmhError):
-        held.zone.service.ask("context_leaks", texts="no mapping", public=[])
+    for gone in ("test_bodies", "context_leaks", "context_words"):
+        with pytest.raises(NotFound):
+            held.zone.service.ask(gone, texts={"": "is this in a test?"}, public=[])
 
 
 class _There:
@@ -132,7 +134,7 @@ class _There:
 
     def __init__(self, store, state):
         self._at, self._session = store, SimpleNamespace(store=store, project=store.project_id, id="s", service=SimpleNamespace(
-            state=state, ledger=lambda _p, _e: None))
+            state=state, ledger=lambda _p, _e: None, entries=lambda _p: [], contexts=threading.Lock()))
 
     def __getattr__(self, name):
         if name in ("read_body", "record_of", "criterion_subset", "blackbox_subset"):

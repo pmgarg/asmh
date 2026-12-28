@@ -145,9 +145,9 @@ def deciders(no_defects: Mapping[str, Iterable[str]] | None) -> list[str]:
     return sorted({sid for sids in (no_defects or {}).values() for sid in sids})
 
 
-def native_runner(manifest: Mapping, *, judge: Any = None, extend: Any = None, engine: Any = None) -> Callable | None:
+def native_runner(manifest: Mapping, *, judge: Any = None, extend: Any = None, engine: Any = None, names: Any = None) -> Callable | None:
     a = native_adapter(manifest)
-    return {"CLI": cli_runner, "TEST_HOST": testhost_runner}[a](judge=judge, extend=extend, engine=engine) if a else None
+    return {"CLI": cli_runner, "TEST_HOST": testhost_runner}[a](judge=judge, extend=extend, engine=engine, names=names) if a else None
 
 
 @dataclass(frozen=True)

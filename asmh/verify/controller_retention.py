@@ -57,7 +57,7 @@ def _records(service: Any, project: str) -> dict[str, dict[str, Any]]:
     return {e["scope"]: e for e in service.entries(project) if e["kind"] in (INTENT, DONE)}
 
 
-def _withhold(service: Any, project: str, scope: str, lists: Mapping[str, Mapping[str, str]]) -> None:
+def withhold(service: Any, project: str, scope: str, lists: Mapping[str, Mapping[str, str]]) -> None:
     for store in ("cipher", *LOGS):
         cipher = service.cipher if store == "cipher" else getattr(service, store).cipher
         cipher.expire(project, scope, lists.get(store))
@@ -66,12 +66,26 @@ def _withhold(service: Any, project: str, scope: str, lists: Mapping[str, Mappin
 def prepare(service: Any, project: str) -> None:
     """Before anything of the project is read: what the ledger says has ended is withheld, and a deletion that a crash stopped is finished."""
     for scope, e in _records(service, project).items():
-        _withhold(service, project, scope, e["lists"])
+        withhold(service, project, scope, e["lists"])
         if e["kind"] == INTENT:
-            _finish(service, project, scope, e)
+            finish(service, project, scope, e)
 
 
-def _finish(service: Any, project: str, scope: str, intent: Mapping[str, Any]) -> dict[str, Any]:
+def intent(service: Any, project: str, scope: str, days: int) -> dict[str, Any]:
+    """The entry in the ledger, written before anything of the scope is destroyed: what it holds."""
+    items = [x for x in _items(service, project) if x.scope == scope]
+    lists: dict[str, dict[str, str]] = {log: {} for log in LOGS}
+    for log in LOGS:
+        mine = [x.ident for x in items if x.ident.startswith(f"{getattr(service, log).path(project).name}:")]
+        if mine:
+            lists[log]["logs"] = S.list_digest(mine)
+    entry = {"kind": INTENT, "scope": scope, "days": days, "records": dict(sorted(Counter(x.store for x in items).items())), "lists": lists,
+             "list_digest": S.list_digest(f"{x.store}/{x.ident}" for x in items)}
+    service.ledger(project, entry)
+    return entry
+
+
+def finish(service: Any, project: str, scope: str, intent: Mapping[str, Any]) -> dict[str, Any]:
     if S.scope_class(scope) == "TEST_DATA":
         drop_packet(service, project)
     destroyed = service.kms.destroy_scope(project, scope)
@@ -126,7 +140,7 @@ def end_scope(session: Any, *, project: str, scope: str, days: int, ask: bool = 
     if type(days) is not int or days < 1:
         raise ValidationError("a retention period is a whole number of days")
     try:
-        cls, at = S.scope_class(scope), S.scope_due(scope, None, days)
+        cls, at = S.scope_class(scope), S.scope_due(scope, days)
         default = S.DEFAULT_RETENTION_DAYS[cls]
     except (KeyError, ValueError, IndexError, AttributeError, TypeError):
         raise ValidationError("not a scope of this service (a data class and a day)") from None
@@ -141,31 +155,23 @@ def end_scope(session: Any, *, project: str, scope: str, days: int, ask: bool = 
                                f"(tools/setup_zones.md)")
         else:
             days = max(days, service.retention_days.get(cls, days))
-        at = S.scope_due(scope, None, days)
+        at = S.scope_due(scope, days)
         if old is None or old["kind"] == INTENT or service.kms.scope_copies(project, scope):
             why = service.clock_check()
             if why is not None:
                 raise Unavailable(why)
             undated = _undated(service, project)
             if scope in undated:
-                at = S.undated_due(scope, undated[scope], None, service.clock(), days)
+                at = S.undated_due(undated[scope], days)
             if at is None or at > service.clock():
                 raise PolicyDenied(f"the retention period of {scope} is not over by the clock of the verification controller's service: "
                                    f"it is kept for {days} days")
             if ask:
                 return {"project": project, "scope": scope, "over": True}
             if old is None:
-                items = [x for x in _items(service, project) if x.scope == scope]
-                lists: dict[str, dict[str, str]] = {log: {} for log in LOGS}
-                for log in LOGS:
-                    mine = [x.ident for x in items if x.ident.startswith(f"{getattr(service, log).path(project).name}:")]
-                    if mine:
-                        lists[log]["logs"] = S.list_digest(mine)
-                old = {"kind": INTENT, "scope": scope, "days": days, "records": dict(sorted(Counter(x.store for x in items).items())), "lists": lists,
-                       "list_digest": S.list_digest(f"{x.store}/{x.ident}" for x in items)}
-                service.ledger(project, old)
-            _withhold(service, project, scope, old["lists"])
-            old = _finish(service, project, scope, old)
+                old = intent(service, project, scope, days)
+            withhold(service, project, scope, old["lists"])
+            old = finish(service, project, scope, old)
             if hasattr(session, "reload"):
                 session.reload()
     receipt = {k: old[k] for k in ("scope", "records", "list_digest", "days", "destroyed", "emptied")}
@@ -195,4 +201,4 @@ def master_key(entry: Mapping[str, Any]) -> bytes | None:
 
 CALLS = {"holdings": holdings, "end_scope": end_scope}
 
-__all__ = ["CALLS", "end_scope", "holdings", "master_key", "periods_problem", "prepare"]
+__all__ = ["CALLS", "end_scope", "finish", "holdings", "intent", "master_key", "periods_problem", "prepare", "withhold"]

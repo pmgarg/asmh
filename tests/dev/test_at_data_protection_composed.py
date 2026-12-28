@@ -187,5 +187,5 @@ def test_at_nfr_pr_04_the_composed_planes_api_speaks_only_tls_1_3_and_its_store_
                    if __import__("os").path.exists(f"{p.store.path}{s}"))
     assert marker.encode() not in raw and other_owner.encode() not in raw
     assert all(ev.sealed for ev in p.store.iter_events())
-    k1, k2 = (dp.kms.scope_key(x, "SPEC/state-1", create=False) for x in (pid, other))
+    k1, k2 = (dp.kms.scope_key(x, next(s for s in dp.kms.scopes(x) if s.startswith("SPEC/")), create=False) for x in (pid, other))
     assert k1[1] != k2[1] and k1[0] != k2[0] and dp.kms.project_keys_distinct()

@@ -271,15 +271,20 @@ class BrokerService:
             self._renew()
             credential, _ = self.ca.credential(f"look-{pid}-{session_id}", identity=self.identity)
             return {**facts, **self._where(), "client": credential, **room}, dict, lambda: None
+        # DEC28-03: a session's gateway knows the models of the owner's signed review for this reservation and no other of the deployment, so a
+        # call for any other is refused before anything is held or sent; the review itself (its key's end, too) is asked again at each call
+        approved = {m: self.config["prices"][m] for m in request["prices"]}
         with self._lock:
             if self._session is not None:
                 raise PolicyDenied("another session calls the provider now")
-            self._session = session = {"id": session_id, "reservation": reservation, "calls": 0, "print": None}
+            self._session = session = {"id": session_id, "reservation": reservation, "calls": 0, "print": None, "still_signed": lambda: self._signed_for(
+                reservation, request["protocol_review"], budget_usd=budget, models=list(approved))}
         try:
             self._renew()
             credential, session["print"] = self.ca.credential(f"session-{pid}-{os.urandom(6).hex()}", identity=self.identity)
             room = self.book.open(reservation, budget, session=session_id)
-            session["gateway"] = G.ModelGateway(G.GatewayConfig(budget_usd=room["limit_usd"], **self.config), transport=self._transport)
+            session["gateway"] = G.ModelGateway(G.GatewayConfig(budget_usd=room["limit_usd"], **{**self.config, "prices": approved}),
+                                                transport=self._transport)
             self._log(event="session", session=session_id, reservation=reservation, pid=pid, **room)
         except BaseException as e:                                   # FR-10-6: whatever failed, the next session is not refused for it
             self._session = None
@@ -323,6 +328,10 @@ class BrokerService:
         session = self._session
         if session is None or session["print"] != mark:
             return 403, "text/plain", b"", NOT_SENT, "the session of this client certificate has ended"
+        try:
+            session["still_signed"]()
+        except PolicyDenied as e:
+            return 403, "text/plain", b"", NOT_SENT, str(e)
         clean, _ = redact_request(body)
         own: list = []
         status, ctype, answer = session["gateway"].handle(path, headers, clean, authority=_Account(self.book, session["reservation"], session["id"]),

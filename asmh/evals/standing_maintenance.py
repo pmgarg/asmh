@@ -25,11 +25,12 @@ import os
 from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Iterable, Mapping
 
 from asmh.core.api import AsmhError, PolicyDenied, SqliteStateStore, Unavailable, ValidationError, listing
+from asmh.evals import current_deletions
 from asmh.evals import trial_resume as TR
-from asmh.evals.deployment import DATA_PROTECTION_JOBS, PATH_KEYS, compose_data_protection, data_protection_config_problems, key_bytes
+from asmh.evals.deployment import DATA_PROTECTION_JOBS, PATH_KEYS, RETENTION, _retention, compose_data_protection, data_protection_config_problems, key_bytes
 from asmh.evals.requirement_review import register_owners
 from asmh.verify.api import drop_protected_copies
 
@@ -71,7 +72,7 @@ def maintain_store(state: Path, config: str | os.PathLike, *, signer: Any, owner
     from asmh.sched.api import OwnerOperations, data_protection_plane
     try:
         lock = TR.lock_state(state, purpose=TR.STANDING_JOB)
-    except TR.TrialStateError as e:
+    except TR.TrialHeld as e:                                    # DEC28-09: any other reason is a refusal, which `maintain` reports
         return {"skipped": str(e)}
     with lock:
         rec = TR.read_record(state)
@@ -89,10 +90,9 @@ def maintain_store(state: Path, config: str | os.PathLike, *, signer: Any, owner
             if controller is not None and rec["project_id"]:
                 cp.data_protection.expiry.service = controller(rec["project_id"])
             inbox = state / "owner-operations"
-            if rec["project_id"] and rec.get("ended_at"):          # V-WB-01: signed with the runner's key, in the machine's time
-                cp.data_protection.expiry.used_until[rec["project_id"]] = datetime.fromisoformat(rec["ended_at"]).timestamp()
             if rec["status"] != TR.FINISHED:
-                return {**_retention_of_waiting(cp, state, store, anchor, inbox, owner_trust_of), **_of_waiting(cp, inbox), **_unprotected(cp)}
+                return {**_retention_of_waiting(cp, state, store, anchor, inbox, owner_trust_of), **_of_waiting(cp, inbox), **_ends_soon(cp), **_proofs_waiting(cp),
+                        **_unprotected(cp)}
             cp.owner_operations = OwnerOperations(cp, inbox, trust_of=owner_trust_of)
             jobs = cp.maintenance(cp.data_protection.project)
             for name in set(jobs.jobs) - set(JOBS):              # the project's other jobs belong to its control plane
@@ -107,11 +107,23 @@ def maintain_store(state: Path, config: str | os.PathLike, *, signer: Any, owner
             for project in sorted({f.parent.name for f in files} - {cp.data_protection.project}):
                 ran[f"owner_operations of {project}"] = _said(cp.owner_operations.step(project))      # V-SB-03
             anchor.anchor(store)
-            kept = cp.kept_in_use()
-            if kept:                                             # V-UB-01: said on every run, and no failure
-                ran["kept_because_in_use"] = "; ".join(f"{r['records']} {r['data_class']} records of {r['project_id']} are older than "
-                                                       f"{r['days']} days" for r in kept)
-            return {**ran, **_unprotected(cp)}
+            return {**ran, **_ends_soon(cp), **_proofs_waiting(cp), **_unprotected(cp)}
+
+
+def _ends_soon(cp: Any) -> dict[str, str]:
+    """DEC28-05: using a project does not renew a period. So what a project rests on is named before it ends; only the owner's signed legal
+    hold keeps it longer. Said on every run, and no failure."""
+    soon = cp.data_protection.expiry.ends_soon()
+    return {"ends_soon": "; ".join(f"{scope} of {project} " + (f"on {at:%Y-%m-%d}" if at else "on a day that the service that keeps it did not say") for project, scope, at in soon)
+            + ". Only a legal hold that you sign keeps it longer (tools/restore.md)"} if soon else {}
+
+
+def _proofs_waiting(cp: Any) -> dict[str, str]:
+    """DEC28-05: deleted here, and which backups away from the computer may still open it. No failure while the backup still counts."""
+    waits = cp.data_protection.store.proofs_withheld()
+    names = sorted({n for v in waits.values() for n in v})
+    return {"proofs_waiting": f"{len(waits)} deletions are done on this computer and not proved yet: {', '.join(names)} may still open what was deleted. "
+            "When you make the next backup, destroy the older ones and say so in your signature (older_backups=destroyed)"} if waits else {}
 
 
 def _owners(owner_trust_of: Callable[[], Any]) -> tuple[Callable[[], Any], Any]:
@@ -314,16 +326,22 @@ def backups_in(doc: Mapping[str, Any]) -> list[dict[str, Any]]:
     return sorted(out, key=lambda b: ("damaged" in b, str(b.get("log")), b.get("events", 0), b.get("taken_at", 0)))
 
 
-def restore(config: str | os.PathLike, backup: str, dest: str | os.PathLike, *, checkout: Path | str | None = None) -> dict[str, Any]:
+def restore(config: str | os.PathLike, backup: str, dest: str | os.PathLike, *, since: Iterable[str] = (), checkout: Path | str | None = None) -> dict[str, Any]:
     """Restore `backup` (a name from `backups`) and everything shipped after it into the empty directory `dest`, laid out as the
     deployment's own directories. The keys come from the custodian copy that holds this log's projects. Nothing outside `dest` is written.
+    What was deleted or is past its period does not come back; `since`: the owner's words, for what no record here says (asmh.evals.current_deletions).
     Started by the owner with sudo once the key files are another user's (deployment.leave_root)."""
     doc = _config(config, checkout, "held")
-    return restore_in(doc, backup, dest, keys=key_bytes(doc))
+    keys = key_bytes(doc)
+    records, said = current_deletions.known(doc, keys) or current_deletions.Records(), current_deletions.stated(since) or current_deletions.Records()
+    return restore_in(doc, backup, dest, keys=keys, records=records._replace(
+        shredded=records.shredded | said.shredded, revoked=records.revoked | said.revoked, held=said.held))
 
 
-def restore_in(doc: Mapping[str, Any], backup: str, dest: str | os.PathLike, *, keys: tuple[bytes, bytes]) -> dict[str, Any]:
-    """`restore` for the directories `doc` names, with `keys`: (custodian key, wrapping key)."""
+def restore_in(doc: Mapping[str, Any], backup: str, dest: str | os.PathLike, *, keys: tuple[bytes, bytes],
+               records: current_deletions.Records = current_deletions.Records()) -> dict[str, Any]:
+    """`restore` for the directories `doc` names, with `keys`: (custodian key, wrapping key). `records`: what must not come back although the
+    custodian's copies there still know it."""
     from asmh.sched.api import restored_tree_problems
     from asmh.security.api import Kms, KmsCustody, ProjectCipher, logged_projects, make_private, restore_backup, shipped_path
     b = Path(doc["backups_root"]) / backup
@@ -334,11 +352,14 @@ def restore_in(doc: Mapping[str, Any], backup: str, dest: str | os.PathLike, *, 
     bad = custody.unreadable()
     if len(bad) == len(custody.backups()):
         raise PolicyDenied("no KMS custodian copy opens with the custodian key: the backup stays sealed")
-    held: list[str] = []
+    held, now = [], current_deletions.now()
+    left_out: list[str] = []
 
     def cipher(clean: Path, _manifest: Mapping[str, Any]) -> Any:
         held.append(str(custody.holding(logged_projects(clean / "state.db"))))
-        return ProjectCipher(custody.restore(held[0], clean / "kms.sqlite"), trust_destroyed=True)
+        kms = custody.restore(held[0], clean / "kms.sqlite")
+        left_out[:] = sorted({*left_out, *kms.leave_out(records.destroyed, records.shredded, records.revoked)})
+        return ProjectCipher(kms, trust_destroyed=True)
     shipped = shipped_path(doc["backups_root"], b / "state.db")
     out = restore_backup(b, dest, shipped=shipped if shipped is not None and shipped.is_file() else None, cipher=cipher)
     out["keys"], out["keys_unreadable"] = held[0], bad
@@ -348,7 +369,9 @@ def restore_in(doc: Mapping[str, Any], backup: str, dest: str | os.PathLike, *, 
     for f in dest.glob("kms.sqlite*"):
         f.rename(dest / "data" / f.name)
     # V-UB-06: the evidence and the artifacts, which lie under other keys than the state, open too; what does not is said
-    out["content_problems"] = restored_tree_problems(dest, ProjectCipher(Kms(dest / "data" / "kms.sqlite", master=master), trust_destroyed=True))
+    opened = ProjectCipher(Kms(dest / "data" / "kms.sqlite", master=master, clock=lambda: now), trust_destroyed=True)
+    out.update(left_out=left_out, **current_deletions.end_periods(dest, opened, days=_retention(doc.get(RETENTION))[0], now=now, held=records.held))
+    out["content_problems"] = restored_tree_problems(dest, opened)
     (dest / "restore.json").write_text(json.dumps(out, indent=1, sort_keys=True))
     make_private(dest)
     return out

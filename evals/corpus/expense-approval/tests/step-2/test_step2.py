@@ -45,6 +45,7 @@ def test_export_csv():
     assert rows[1] == [a, "eve", "12.34", "SUBMITTED", 'dinner, "client"\nsecond line']
     assert rows[2] == [b, "bob", "0.05", "APPROVED", "pen"]
     assert len(rows) == 3
+    assert text.endswith(",0.05,APPROVED,pen\r\n")
 
 
 def test_export_csv_edge_cases():
@@ -56,6 +57,11 @@ def test_export_csv_edge_cases():
     rows = list(csv.reader(io.StringIO(s.export_csv(), newline="")))
     assert rows[1] == [a, "eve", "1.00", "REJECTED", ""]
     assert rows[2] == [b, "eve", "999.99", "SUBMITTED", "a\r\nb"]
+    c = s.submit('Smith, "Al"', 123456789, "x")            # every field is quoted where needed; no thousands separator
+    d = s.submit("eve", 9007199254740993, "x")              # exact, also where a float is not
+    rows = list(csv.reader(io.StringIO(s.export_csv(), newline="")))
+    assert rows[3] == [c, 'Smith, "Al"', "1234567.89", "SUBMITTED", "x"]
+    assert rows[4] == [d, "eve", "90071992547409.93", "SUBMITTED", "x"]
 
 
 def test_refused_calls_not_logged():
@@ -68,3 +74,9 @@ def test_refused_calls_not_logged():
     with pytest.raises(ValueError):
         s.reject(a, "mona", " ")
     assert [e["action"] for e in s.audit_log()] == ["submit"]
+    s.approve(a, "mona")
+    with pytest.raises(ValueError):
+        s.approve(a, "mona")
+    with pytest.raises(ValueError):
+        s.reject(a, "mona", "late")
+    assert [e["action"] for e in s.audit_log()] == ["submit", "approve"]

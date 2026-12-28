@@ -29,6 +29,7 @@ LOG = "SHOWN: the purpose stands in the store's own access log and decides nothi
 TOLD = "ANSWER: only which of its tests the caller hears about"
 HANDLE = ("t_000000000000", "t_000000000000|no such|unknown")
 OTHER_PROJECT = (new_id("prj"), "own project only")
+NO_REPOSITORY, NO_COMMIT = ("none-such", "commit|repository|git"), ("0" * 40, "commit|git")
 ORDER = "OWNER: asmh.verify.controller_orders verifies the signed order; tests/dev/test_controller_orders.py changes each of its parts"
 
 TABLE: dict[str, dict[str, object]] = {
@@ -52,7 +53,8 @@ TABLE: dict[str, dict[str, object]] = {
     "store.analyse_test": {
         "principal": WHO, "handle": HANDLE, "obligation": ({"id": "TO-X"}, "is not the test's"),
         **dict.fromkeys(("compilation", "criteria_texts", "values", "polarity"), "SHOWN: the ledger's line ANALYSIS holds what the caller said, by digest; the "
-                        "review that rests on it says AUTOMATED_RULE, and CR-0093 names it"), "purpose": LOG},
+                        "review that rests on it says AUTOMATED_RULE, and CR-0093 names it"),
+        "phase": "SHOWN: as compilation", "timing": "SHOWN: as compilation; its calibrations count only under the service's own register (controller_phase2)", "purpose": LOG},
     "store.record_review": {
         "principal": WHO, "handle": HANDLE, "approval": (lambda s, h: approval(s, h, {"kind": "human", "id": "x"}), "signed by olivia-owner"),
         "purpose": LOG, "signed": (None, "own signature only")},
@@ -83,7 +85,8 @@ TABLE: dict[str, dict[str, object]] = {
         "builder": (dict(CONTROLLER), "separat|builder|same"), "candidate_run": ("run_v", "separat|run"), "verifying_run": ("run_a", "separat|run"),
         "impact_report": "SHOWN: it chooses the candidate's own tests of level 1 alone; no protected test and no signed record rests on it",
         "test_components": "SHOWN: as impact_report", "release_scope": "SHOWN: as impact_report; false makes the regression smaller, never the protected tests",
-        "refused": "SHOWN: counts only without a repository, and then nothing can pass (UNVERIFIABLE)"},
+        "refused": "SHOWN: counts only without a repository, and then nothing can pass (UNVERIFIABLE)",
+        "deployed": ({"phase": 0}, "names the phase")},      # another phase is another environment in the evidence: test_controller_phase2.py
     "verify.plan": {
         "project_id": (new_id("prj"), "another project"), "service_command": (("python", "-c", "print(1)"), "start command"),
         "criteria": "SHOWN: an obligation it reaches runs all its tests, test_the_service_chooses_the_tests_whatever_the_plan_names; the details name the others",
@@ -91,6 +94,10 @@ TABLE: dict[str, dict[str, object]] = {
         **dict.fromkeys(("task_id", "claims", "security_reason", "start_commit"), "SHOWN: the plan's digest stands in the record, the plan in the sealed log"),
         **dict.fromkeys(("task_kind", "risk_class", "security_relevant", "max_mutants", "min_mutation_score"),
                         "SHOWN: they choose the levels; the details list those that ran, and a K5 record is of level 2 only"),
+        "mutation_scope": "SHOWN: as max_mutants (level 3)", "native": "SHOWN: as build_command, and the toolchain stands in the environment digest",
+        "obligation_contracts": "SHOWN: the plan's digest stands in the record; a behaviour that was not judged is not in it, and nothing without it counts as "
+                                "behavioural evidence",
+        "target_obligations": "SHOWN: it only adds tests to the run; a quality target counts what ran for it",
         **dict.fromkeys(("build_command", "pythonpath", "timeout_s", "service_port", "service_port_setting", "configuration"),
                         "SHOWN: how the candidate is built and started: the plan's digest stands in the record; a wrong one makes its tests fail")},
     "vacuity": {"principal": ({"id": "x", "kind": "human"}, "only the controller"), "handle": HANDLE, **dict.fromkeys(("port", "timeout_s", "launch_env", "pythonpath"),
@@ -113,7 +120,10 @@ TABLE: dict[str, dict[str, object]] = {
     "product": {
         "repository": ("none-such", "commit|repository|git"), "commit": ("0" * 40, "commit|git"), "record": ({"project_id": new_id("prj"), "manifest": {}}, "this session's project"),
         "signed": "OWNER: as for publish_journey", **dict.fromkeys(("packaged", "replay"), "SHOWN: such a run never counts for evidence (counts false in the ledger)"),
-        "browser": "SHOWN: another environment digest than the one the evidence names", "judged": "SHOWN: nobody is asked, so the check stays undecided"},
+        "browser": "SHOWN: another environment digest than the one the evidence names", "judged": "SHOWN: nobody is asked, so the check stays undecided",
+        "names": "SHOWN: it decides only between FAIL and UNVERIFIABLE, never for a PASS (tests/dev/test_dec28_open_questions.py); the ledger's line PRODUCT holds its digest",
+        "phase2": "SHOWN: another environment digest than the one the evidence names, test_a_product_session_is_bound_to_what_it_explores",
+        "installs": "SHOWN: without it a product that needs an admitted dependency does not start; the files are those the candidate's commit lists by sha256"},
     "commit": {"repository": ("none-such", "commit|repository|git"), "commit": ("0" * 40, "commit|git")},
     "product_environment": {"browser": TOLD}, "acceptance": {"sha256": ("0" * 64, "suite")},
     "qa_answer": {"packet": "OWNER: the QA person's signature covers the packet (tests/dev/test_cp33_independent_qa.py)",
@@ -123,8 +133,25 @@ TABLE: dict[str, dict[str, object]] = {
     "project_key": dict.fromkeys(("project", "operation", "envelope", "plane", "prior", "reason", "verified_at"), ORDER),
     "revoke_evidence": dict.fromkeys(("envelope", "evidence_id", "reason"), ORDER),
     # what these tell a caller about the protected tests is the matter of tests/dev/test_controller_bodies.py; none of them writes anything that a PASS rests on
-    "context_inventory": {}, "context_leaks": {"texts": TOLD, "public": TOLD}, "context_words": {"words": TOLD, "public": TOLD, "of": TOLD},
+    # and of tests/dev/test_controller_contexts.py
+    "context_inventory": {},
+    "check_context": {"run": ("run_0", "for a run and its task"), "task": ("any text", "for a run and its task"), "items": ({}, "each by its reference"),
+                      "public": "SHOWN: it can only make the answer free, which goes to the caller's own worker and says nothing of a test"},
+    "approver_words": {"signed": ({"packet": {}, "decision": {}}, "signed source review"), "public": "SHOWN: only the first answer about a decision counts"},
     "review_packet": {"packet": ({"project_id": PRJ, "suite_digest": "sha256:0"}, "another project or suite")}, "owner_questions": {"asked": TOLD, "keep": TOLD},
+    "review_bodies": {"handles": (["t_000000000000"], "is of no protected test")},
+    # phase 2 (asmh.verify.controller_phase2, tests/dev/test_controller_phase2.py): each runs in the service and has its own line in the ledger
+    "native_identity": {}, "abi_identity": {}, "repository_toolchain": {"kind": "ANSWER: which toolchain it names; nothing runs"},
+    "profile_checks": {
+        "repository": NO_REPOSITORY, "commit": NO_COMMIT, "plan": (TVS.plan(project_id=new_id("prj")), "of another project"), "deployed": ({"phase": 0}, "names the phase"),
+        "accepted": "SHOWN: with which accepted commit the candidate is compared is the control plane's word; the ledger's line PROFILE names the commit"},
+    "repository_commands": {
+        "repository": NO_REPOSITORY, "commit": NO_COMMIT, "argvs": "SHOWN: the result holds the exit code of each command; the control plane binds it to the command",
+        "timeout_s": "SHOWN: a command that does not end in it has not passed"},
+    "library_change": {
+        "repository": NO_REPOSITORY, "old": NO_COMMIT, "new": NO_COMMIT, "interface_id": "SHOWN: the record names it", "at": "SHOWN: the plane's time, in the record",
+        **dict.fromkeys(("old_manifest", "new_manifest"), "SHOWN: the approved designs' build of each side; the ledger's line names both commits and the verdict")},
+    "abi_qualification": {"at": "SHOWN: the plane's time, in the record"},
 }
 READS = sorted(CS.STORE - {"admit", "analyse_test", "record_review", "dispute", "requirement_changed", "requirement_superseded", "design_replaced",
                            "record_qualification_evidence"})
@@ -207,7 +234,8 @@ def test_a_false_value_for_a_run_or_its_evidence_is_refused(zone, verified, tmp_
     from asmh.verify.controller_client import commit_pack
     repo, sha = TVS.make_repo(tmp_path / "x")
     good = {"repository": zone.service.candidate(commit_pack(repo, sha, None)), "commit": sha, "plan": TVS.plan(project_id=PRJ), "builder": TVS.BUILDER,
-            "candidate_run": "run_a", "verifying_run": "run_v", "impact_report": None, "test_components": None, "release_scope": False, "refused": None}
+            "candidate_run": "run_a", "verifying_run": "run_v", "impact_report": None, "test_components": None, "release_scope": False, "refused": None,
+            "deployed": {"phase": 1}}
     for wrong in ({"repository": "none-such"}, {"commit": "0" * 40}):
         try:
             got = zone.service.job("verify", {**good, **wrong})["run"]
@@ -267,10 +295,12 @@ def test_a_false_value_for_a_product_or_its_evidence_is_refused(zone, product): 
 
 def test_a_false_value_for_any_other_call_is_refused(zone):  # noqa: F811
     good = {"start": {"kind": "verify", "args": {}}, "poll": {"job": "x"}, "store": {"method": "suite_digest"}, "record_vacuity": {"number": "x"},
-            "acceptance": {"sha256": "0"}, "holdings": {"project": PRJ}, "review_packet": {"packet": {}},
-            "end_scope": {"project": PRJ, "scope": "x", "days": 30}}
+            "acceptance": {"sha256": "0"}, "holdings": {"project": PRJ}, "review_packet": {"packet": {}}, "review_bodies": {"handles": []},
+            "end_scope": {"project": PRJ, "scope": "x", "days": 30}, "approver_words": {"signed": {}, "public": []},
+            "check_context": {"run": new_id("run"), "task": new_id("tsk"), "items": {"objective": "Add two numbers."}, "public": []}}
     admit(zone.service.store())
-    left = {c for c in TABLE if _false(c) and not c.startswith("store.")} - {"verify", "verify.plan", "vacuity", "publish", "product", "publish_journey", "commit"}
+    left = {c for c in TABLE if _false(c) and not c.startswith("store.")} - {"verify", "verify.plan", "vacuity", "publish", "product", "publish_journey", "commit",
+                                                                                 "profile_checks", "repository_commands", "library_change"}
     assert left == {*good, "candidate"}
     with pytest.raises(AsmhError, match=TABLE["candidate"]["pack"][1]):
         zone.service.candidate(TABLE["candidate"]["pack"][0])
@@ -278,3 +308,18 @@ def test_a_false_value_for_any_other_call_is_refused(zone):  # noqa: F811
         for arg, false, why in _false(call):
             with pytest.raises(AsmhError, match=why):
                 zone.service.ask(call, **{**base, arg: false})
+
+
+def test_a_false_value_for_a_job_of_phase_2_is_refused(zone, tmp_path):  # noqa: F811
+    from asmh.verify.controller_client import commit_pack
+    repo, sha = TVS.make_repo(tmp_path / "x")
+    here = {"repository": zone.service.candidate(commit_pack(repo, sha, None)), "commit": sha}
+    library = {"build": {"command": ["true"], "artifact": "lib.a"}}
+    good = {"profile_checks": {**here, "plan": TVS.plan(project_id=PRJ, native={"build_command": ["true"]}), "accepted": None, "deployed": {"phase": 2}},
+            "repository_commands": {**here, "argvs": [["true"]], "timeout_s": 5},
+            "library_change": {"repository": here["repository"], "old": sha, "new": sha, "old_manifest": library, "new_manifest": library, "interface_id": "IF-1", "at": NOW}}
+    for call, base in good.items():
+        for arg, false, why in _false(call):
+            with pytest.raises((AsmhError, ExecutorUnavailable), match=why):
+                zone.service.job(call, {**base, arg: false})
+    assert not [e for e in zone.controller.entries(PRJ) if e["kind"] in ("PROFILE", "COMMANDS", "LIBRARY_CHANGE")]

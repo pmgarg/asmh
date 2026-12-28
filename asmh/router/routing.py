@@ -158,6 +158,8 @@ def check_routing_change(old: Mapping[str, Any] | None, new: Mapping[str, Any], 
         errs.append(f"evaluation report status is {rep.get('status')}, not COMPLETE")
     if rep.get("grading") != SEPARATE_GRADING:         # P0EV-01: scores the candidate's process could write decide no route
         errs.append(f"evaluation report is graded by {rep.get('grading')!r}, not {SEPARATE_GRADING}: descriptive only")
+    if rep.get("own_report") != []:                    # CR-0097 clause 2: not measured, or tests that rest on the candidate's own report
+        errs.append("evaluation report does not show that no hidden test rests only on the candidate's own report: descriptive only")
     if int(rep.get("trials_per_task") or 0) < MIN_REPEATED_RUNS:
         errs.append(f"evaluation used fewer than {MIN_REPEATED_RUNS} repeated runs per task")
     evaluated = {str(c.get("model")) for c in rep.get("configurations", ())}

@@ -147,6 +147,7 @@ class World:
         self.graded.append((task, cand))
         return self.grade(task, cand, suite)
     _grade.grading = GRADING              # P0EV-01: the port says how it grades
+    _grade.own_report = ()                # CR-0097: and that no test rests only on the candidate's own report
 
     def create(self, a, registration, budget):
         # the stand-in numbers projects in creation order; two trials creating at once took the same number (CI

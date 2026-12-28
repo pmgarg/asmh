@@ -119,7 +119,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Mapping
 
 from asmh.core.api import (Conflict, DuplicateEvent, EventDraft, ReadView, StateStore, Unavailable, ValidationError,
-                           new_id, record_digest, thaw)
+                           new_id, record_digest, same_json, thaw)
 from asmh.policy.bundle import PolicyBundleRegistry
 from asmh.policy.floor import Confinement, deny_floor
 from asmh.policy.pdp import PdpError
@@ -185,7 +185,7 @@ def platform_cause(payload: Mapping[str, Any]) -> str | None:
         stage = PLATFORM_CAUSES.get(cause) or next((s for p, s in PLATFORM_CAUSE_PREFIXES.items()
                                                     if cause.startswith(p)), None)
         enf = payload.get("enforcement")
-        if stage is None or not isinstance(enf, Mapping) or thaw(enf) != enforcement(stage):
+        if stage is None or not isinstance(enf, Mapping) or not same_json(thaw(enf), enforcement(stage)):
             return None
         if stage == "settlement":
             rec = payload.get("settlement")

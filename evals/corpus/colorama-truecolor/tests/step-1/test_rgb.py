@@ -8,6 +8,8 @@ from colorama import AnsiToWin32, Back, Fore
 def test_fore_back_rgb():
     assert Fore.rgb(255, 128, 0) == "\033[38;2;255;128;0m"
     assert Back.rgb(0, 0, 64) == "\033[48;2;0;0;64m"
+    assert Fore.rgb(1, 2, 3) == "\033[38;2;1;2;3m" and Back.rgb(1, 2, 3) == "\033[48;2;1;2;3m"
+    assert Fore.rgb(0, 0, 255) == "\033[38;2;0;0;255m" and Back.rgb(255, 255, 255) == "\033[48;2;255;255;255m"
 
 
 @pytest.mark.parametrize("args", [(256, 0, 0), (-1, 0, 0), (1.0, 2, 3), (True, 0, 0), ("1", 2, 3)],

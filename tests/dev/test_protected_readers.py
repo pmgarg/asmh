@@ -456,7 +456,7 @@ def _(tmp, mp):
     from asmh.evals import key_recovery as KR
     mp.setattr(KR, "_fingerprints", lambda doc, keys: {"k": "1"})
     f = put(tmp / KR.DEMONSTRATION_FILE, {"format": KR.DEMONSTRATION_FORMAT, "keys": {"k": "1"}, "at": NOW.timestamp(), "copy": "c", "events": 3,
-                                          "evidence": 1, "operations_project": "prj_ops", "away": {"made_at": NOW.timestamp()}})
+                                          "evidence": 1, "operations_project": "prj_ops", "away": {"made_at": NOW.timestamp()}, "deletions_applied": {}})
 
     def read():
         why = KR.recovery_problems(tmp / "dp.json", {KR.OPERATIONS_PROJECT: "prj_ops"}, trust_of=None, now=NOW)
@@ -471,11 +471,11 @@ def _(tmp, mp):
     from asmh.core.api import record_digest
     mp.setattr(KR, "_fingerprints", lambda doc, keys: {"k": "1"})
     demo = {"format": KR.DEMONSTRATION_FORMAT, "keys": {"k": "1"}, "at": NOW.timestamp(), "copy": "c", "events": 3, "evidence": 1,
-            "operations_project": "prj_ops", "away": {"made_at": NOW.timestamp()}}
+            "operations_project": "prj_ops", "away": {"made_at": NOW.timestamp()}, "deletions_applied": {}}
     put(tmp / KR.DEMONSTRATION_FILE, demo)
     mp.setattr(PA, "verify_attestation", lambda envelope, trust, **k: dict(envelope["said"]))
     f = put(tmp / KR.ATTESTATION_FILE, {"said": {"demonstration": record_digest(demo), "kept": "safe", "backup_kept": "drive",
-                                                 "custody_passphrase": KR.OWN_PASSPHRASE, "granted_at": NOW.timestamp()}})
+                                                 "custody_passphrase": KR.OWN_PASSPHRASE, "older_backups": KR.DESTROYED, "granted_at": NOW.timestamp()}})
     return f, lambda: told(KR.recovery_problems(tmp / "dp.json", {KR.OPERATIONS_PROJECT: "prj_ops"}, trust_of=lambda: None, now=NOW))
 
 
@@ -908,6 +908,9 @@ SCREEN = "for the owner's listing only; what counts is read by a function with a
 DEVELOPMENT_SET = "a set of the repository, compared with the digests of its list: every case is loaded by CI (tests/dev/test_p2_design_eval.py, test_p2_domain_projects.py)"
 LOCK = "None is refused by every caller (no lock, no identity): tests/dev/test_cp23_trusted_manifest.py"
 ELSEWHERE = {
+    "evals/key_recovery:_records": "the answer of a process this one has just started, over a pipe",
+    "security/signer_deploy:new_keys_sign": "a copy of the register in a folder of the try-out; the reader names the file",
+    "evals/key_recovery:older_backups_destroyed": "a file that does not read proves no deletion, so the proofs wait; `recovery_problems` (its rows) names the file",
     "security/broker_zone:_ended": "a line that does not read ends no session, so what was spent since counts: "
                                    "test_what_was_spent_since_the_backup_counts_for_the_trial_that_was_working (test_service_backup.py)",
     "security/broker_zone:SpendBook._names_all": "test_the_books_name_every_reservation_that_had_a_session (test_zones.py): the log can only "

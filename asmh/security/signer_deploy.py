@@ -115,6 +115,30 @@ def keys_after_a_loss(state: Path, published: Path) -> dict[str, Any]:
     return {"new_keys": len(made), "register's public copy": "used" if newer else "not there"}
 
 
+def new_keys_sign(state: Path, published: Path) -> dict[str, int]:
+    """The try-out of `keys_after_a_loss` on a copy of the records (DEC28-05): a new key for each that was in use, a signature with every new one that verifies
+    under the register, and the public half of every old one still there."""
+    from asmh.security.dsse import sign_envelope, verify_envelope
+    from asmh.security.signer import SignerKeyRegister
+    before = {e["keyid"] for e in documents.read(state / "keys" / "keyring.json", "the key register", shape=list, refuse=Unavailable)} \
+        if (state / "keys" / "keyring.json").exists() else set()
+    made = keys_after_a_loss(state, published)
+    if not made["new_keys"]:
+        return {"new_keys": 0, "signed_and_verified": 0}
+    ring = keyring(state)
+    records = ring.records()
+    if not before <= {e["keyid"] for e in records}:
+        raise Unavailable("the register lost the public half of an older key")
+    keys, signed = SignerKeyRegister.from_records(records).keys(), 0
+    for e in records:
+        if e["status"] == "ACTIVE":
+            key, _entry = ring.active(e["project_id"], e["identity"])
+            signed += e["keyid"] in verify_envelope(sign_envelope(b"{}", "application/vnd.asmh.recovery-demonstration+json", [key]), keys).keyids
+    if signed != made["new_keys"]:
+        raise Unavailable(f"{made['new_keys']} new signing keys were made and {signed} of them signed")
+    return {"new_keys": made["new_keys"], "signed_and_verified": signed}
+
+
 def _private_dir(p: Path) -> Path:
     p.mkdir(parents=True, exist_ok=True)
     os.chmod(p, 0o700)

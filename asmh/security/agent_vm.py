@@ -45,11 +45,12 @@ import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from asmh.security.drive_tree import MadeOfHoles, NoFolder, dump_tree
-from asmh.core.api import Conflict, PolicyDenied, Unavailable, ValidationError, documents, holes, record_digest, thaw, workdirs
+from asmh.core.api import AsmhError, Conflict, PolicyDenied, Unavailable, ValidationError, documents, holes, record_digest, thaw, workdirs
 
 KIND = "microvm"
 ISOLATION_CLASS = "MICROVM"
@@ -491,48 +492,59 @@ class MicrovmRuntime:
                 if m.get("image_id") == image_id and sha256_file(img) == m.get("sha256"):
                     return img, m["sha256"], image_id
             workdirs.remove_tree(d)
-            d.mkdir(parents=True)
-            tree = d / "tree"
-            tree.mkdir()
-            cid = subprocess.run([*self.docker, "create", image, "/bin/true"], capture_output=True, text=True,
-                                 timeout=120)
-            if cid.returncode != 0:
-                raise ValidationError(f"docker create failed: {cid.stderr.strip()[:200]}")
             try:
-                exp = subprocess.Popen([*self.docker, "export", cid.stdout.strip()], stdout=subprocess.PIPE)
-                tar = subprocess.run(["tar", "-x", "--no-same-owner", "--no-same-permissions", "--delay-directory-restore",
-                                      "--exclude=dev/*", "-C", str(tree)], stdin=exp.stdout, capture_output=True,
-                                     timeout=1200)
-                exp.wait(timeout=60)
-            finally:
-                subprocess.run([*self.docker, "rm", "-f", cid.stdout.strip()], capture_output=True, timeout=60)
-            if exp.returncode != 0 or tar.returncode not in (0, 2):
-                raise ValidationError(f"image export failed: {tar.stderr.decode(errors='replace')[-300:]}")
-            py = self._guest_python(tree, self._image_config(image))
-            init = in_tree(tree, INIT_PATH)
-            if os.path.lexists(init):
-                raise ValidationError(f"the image already has {INIT_PATH}")
-            init.write_text(f"#!{py}\n" + INIT_SRC.read_text())
-            os.chmod(init, 0o755)
-            for p in ("spec", "status", "proc", "sys", "dev", "tmp"):
-                in_tree(tree, "/" + p, make=True)
-            for kind, guest in targets:
-                t = in_tree(tree, guest)
-                if kind == "file":
-                    in_tree(tree, str(Path(guest).parent), make=True)
-                    if not os.path.lexists(t):
-                        t.write_bytes(b"")
-                    elif not t.is_file() or t.is_symlink():
-                        raise ValidationError(f"file mount point {guest} is not a regular file in the image")
-                else:
-                    in_tree(tree, guest, make=True)
-            for i in range(12):
-                in_tree(tree, f"/asmh-files/vd{chr(ord('d') + i)}", make=True)
-            make_drive(img, tree, spare_mib=256)
-            workdirs.remove_tree(tree)
-            digest = sha256_file(img)
-            meta.write_text(json.dumps({"image_id": image_id, "sha256": digest}))
+                digest = self._build_rootfs(d, image, targets)
+                meta.write_text(json.dumps({"image_id": image_id, "sha256": digest}))
+            except BaseException:                             # DEC28-12: a half-unpacked image is not left on the disk until somebody asks again
+                workdirs.remove_tree(d)
+                raise
             return img, digest, image_id
+
+    def _build_rootfs(self, d: Path, image: str, targets: Sequence[tuple[str, str]]) -> str:
+        """The image's files with B's init and the mount points as `d`/rootfs.ext4; its digest."""
+        img, tree = d / "rootfs.ext4", d / "tree"
+        tree.mkdir(parents=True)
+        cid = subprocess.run([*self.docker, "create", image, "/bin/true"], capture_output=True, text=True,
+                             timeout=120)
+        if cid.returncode != 0:
+            raise ValidationError(f"docker create failed: {cid.stderr.strip()[:200]}")
+        exp = None
+        try:
+            exp = subprocess.Popen([*self.docker, "export", cid.stdout.strip()], stdout=subprocess.PIPE)
+            tar = subprocess.run(["tar", "-x", "--no-same-owner", "--no-same-permissions", "--delay-directory-restore",
+                                  "--exclude=dev/*", "-C", str(tree)], stdin=exp.stdout, capture_output=True,
+                                 timeout=1200)
+            exp.wait(timeout=60)
+        finally:
+            if exp is not None and exp.poll() is None:        # tar broke off: the export would wait for a reader for ever
+                exp.kill()
+                exp.wait()
+            subprocess.run([*self.docker, "rm", "-f", cid.stdout.strip()], capture_output=True, timeout=60)
+        if exp.returncode != 0 or tar.returncode not in (0, 2):
+            raise ValidationError(f"image export failed: {tar.stderr.decode(errors='replace')[-300:]}")
+        py = self._guest_python(tree, self._image_config(image))
+        init = in_tree(tree, INIT_PATH)
+        if os.path.lexists(init):
+            raise ValidationError(f"the image already has {INIT_PATH}")
+        init.write_text(f"#!{py}\n" + INIT_SRC.read_text())
+        os.chmod(init, 0o755)
+        for p in ("spec", "status", "proc", "sys", "dev", "tmp"):
+            in_tree(tree, "/" + p, make=True)
+        for kind, guest in targets:
+            t = in_tree(tree, guest)
+            if kind == "file":
+                in_tree(tree, str(Path(guest).parent), make=True)
+                if not os.path.lexists(t):
+                    t.write_bytes(b"")
+                elif not t.is_file() or t.is_symlink():
+                    raise ValidationError(f"file mount point {guest} is not a regular file in the image")
+            else:
+                in_tree(tree, guest, make=True)
+        for i in range(12):
+            in_tree(tree, f"/asmh-files/vd{chr(ord('d') + i)}", make=True)
+        make_drive(img, tree, spare_mib=256)
+        workdirs.remove_tree(tree)
+        return sha256_file(img)
 
     @staticmethod
     def _guest_python(tree: Path, config: Mapping[str, Any]) -> str:
@@ -661,7 +673,7 @@ class MicrovmRuntime:
                 return True, "already started"
         try:
             vm = self._boot(name, image, argv, parse_flags(flags))
-        except (PolicyDenied, ValidationError, OSError, subprocess.SubprocessError) as e:
+        except (AsmhError, OSError, RuntimeError, subprocess.SubprocessError) as e:      # RuntimeError: no thread could be started
             return False, f"microVM not started: {e}"
         with self._lock:
             self._vms[name] = vm
@@ -697,7 +709,52 @@ class MicrovmRuntime:
             raise PolicyDenied("agent microVMs boot a read-only root filesystem (--read-only required)")
         rootfs, rootfs_sha, image_id = self.rootfs(image, rootfs_targets(spec))
         d = Path(tempfile.mkdtemp(prefix=f"{name}-", dir=self.root))
-        os.chmod(d, 0o700)
+        vm = _Vm(name, run_id, d, keep_console=self.root / f"{name}.console.log", rootfs=rootfs)
+        con, rec, recorded = None, {}, False
+        try:                                              # DEC28-12: until the harvest owns the VM, whatever fails takes its folder, drives and relays with it
+            os.chmod(d, 0o700)
+            rec, drives = self._prepare(vm, image, argv, spec, kernel, rootfs, rootfs_sha, image_id)
+            if run_id is not None:
+                try:
+                    recorded = True                       # said before the write: whether an interrupted one arrived, nobody knows
+                    self.recorder.write(run_id, rec)
+                except Conflict:                          # another run's record stands there: it is not ours to end
+                    recorded = False
+                    raise
+            con = open(d / "console.log", "wb")
+            vm.proc = subprocess.Popen([str(fc), "--no-api", "--config-file", str(d / "vm.json"), "--level",
+                                        "Warning"], stdout=con, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                       env={"PATH": "/usr/bin:/bin"}, cwd=str(d))
+            vm.state = "running"
+            threading.Thread(target=self._harvest, args=(vm, rec, rootfs, drives, con), daemon=True).start()
+        except BaseException as e:
+            vm.error, vm.state = f"{'the VM was not prepared' if con is None else 'firecracker did not start'}: {e}", "failed"
+            try:
+                self._undo(vm, con)
+            finally:
+                if recorded:                              # the BOOTING record never stays: the boot failed
+                    self._final(vm, rec, "FAILED")
+            raise
+        return vm
+
+    @staticmethod
+    def _undo(vm: _Vm, con: Any) -> None:
+        """What a boot that failed has made: its process, its relays, its folder with the drives. Every step, also after one that fails."""
+        steps: list[Callable[[], Any]] = [partial(_close_relay, s) for s in vm.relays]
+        if vm.proc is not None:
+            steps[:0] = [vm.proc.kill, vm.proc.wait]
+        if con is not None:
+            steps.append(con.close)
+        for step in [*steps, vm.cleanup]:
+            try:
+                step()
+            except OSError as e:
+                sys.stderr.write(f"asmh agent_vm {vm.name}: a failed boot was not cleaned up whole: {e!r}\n")
+
+    def _prepare(self, vm: _Vm, image: str, argv: Sequence[str], spec: RunSpec, kernel: Path, rootfs: Path, rootfs_sha: str,
+                 image_id: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        """Drives, configuration and relays of a VM in its folder: (its isolation record, its drives)."""
+        d = vm.dir
         env = {k.split("=", 1)[0]: k.split("=", 1)[1] for k in (self._image_config(image).get("Env") or [])
                if "=" in k}
         env.update(spec.env)
@@ -761,10 +818,8 @@ class MicrovmRuntime:
         if problems:
             raise PolicyDenied(f"agent VM config refused: {problems}")
         (d / "vm.json").write_text(json.dumps(cfg, indent=1))
-        vm = _Vm(name, run_id, d, keep_console=self.root / f"{name}.console.log", rootfs=rootfs,
-                 drives=[{"drive_id": "status", "image": str(d / "status.ext4")}]
-                 + [{"drive_id": x["drive_id"], "image": x["image"]} for x in drives],
-                 env=dict(env), hosts=[m["host"] for m in spec.mounts if m["kind"] in ("dir", "file")], mem_mib=mem)
+        vm.drives = [{"drive_id": "status", "image": str(d / "status.ext4")}] + [{"drive_id": x["drive_id"], "image": x["image"]} for x in drives]
+        vm.env, vm.hosts, vm.mem_mib = dict(env), [m["host"] for m in spec.mounts if m["kind"] in ("dir", "file")], mem
         for s in sockets:
             vm.relays.append(_relay(f"{d / 'v.sock'}_{s['port']}", s["host"]))
         rec = {"status": "BOOTING", "isolation_class": ISOLATION_CLASS, "executor": EXECUTOR,
@@ -781,27 +836,7 @@ class MicrovmRuntime:
         rec["identity_digest"] = identity_digest(rec)
         if sha256_file(rootfs) != rootfs_sha:
             raise PolicyDenied("rootfs changed after it was checked (fail closed)")
-        if run_id is not None:
-            self.recorder.write(run_id, rec)
-        con = open(d / "console.log", "wb")
-        try:
-            vm.proc = subprocess.Popen([str(fc), "--no-api", "--config-file", str(d / "vm.json"), "--level",
-                                        "Warning"], stdout=con, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                                       env={"PATH": "/usr/bin:/bin"}, cwd=str(d))
-        except OSError as e:                          # the BOOTING record never stays: the boot failed
-            con.close()
-            vm.error = f"firecracker did not start: {e}"
-            for s in vm.relays:
-                s.close()
-            try:
-                if run_id is not None:
-                    self._final(vm, rec, "FAILED")
-            finally:
-                vm.cleanup()
-            raise
-        vm.state = "running"
-        threading.Thread(target=self._harvest, args=(vm, rec, rootfs, drives, con), daemon=True).start()
-        return vm
+        return rec, drives
 
     def _harvest(self, vm: _Vm, rec: dict[str, Any], rootfs: Path, drives: list[dict[str, Any]], con) -> None:
         written = False
@@ -811,10 +846,7 @@ class MicrovmRuntime:
             con.close()
             vm.state = "harvesting"
             for s in vm.relays:
-                try:
-                    s.close()
-                except OSError:
-                    pass
+                _close_relay(s)
             code = _debugfs_cat(vm.dir / "status.ext4", "/exit_code")
             vm.output = (_debugfs_cat(vm.dir / "status.ext4", "/output.log") or "")[-200_000:]
             vm.exit_code = int(code) if code and code.strip().lstrip("-").isdigit() else None
@@ -884,10 +916,17 @@ def _guest_mapped(pid: int, size: int) -> bool:
     return False
 
 
+def _close_relay(srv: socket.socket) -> None:
+    """A close alone does not wake the thread that waits in accept(): it would stay, and the socket with it."""
+    for step in (partial(srv.shutdown, socket.SHUT_RDWR), srv.close):
+        try:
+            step()
+        except OSError:
+            pass
+
+
 def _relay(listen_path: str, target: str) -> socket.socket:
     srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    srv.bind(listen_path)
-    srv.listen(64)
 
     def loop():
         while True:
@@ -903,7 +942,13 @@ def _relay(listen_path: str, target: str) -> socket.socket:
                 continue
             threading.Thread(target=_pump, args=(c, t), daemon=True).start()
             threading.Thread(target=_pump, args=(t, c, True), daemon=True).start()
-    threading.Thread(target=loop, daemon=True).start()
+    try:
+        srv.bind(listen_path)
+        srv.listen(64)
+        threading.Thread(target=loop, daemon=True).start()
+    except BaseException:
+        srv.close()
+        raise
     return srv
 
 

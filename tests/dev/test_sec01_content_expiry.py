@@ -176,14 +176,24 @@ def test_a_period_is_never_exceeded(w):
     assert _states(w) == {(w.trial, TRACE): "DONE"}
 
 
-def test_what_is_kept_because_its_project_is_in_use_is_reported_and_is_no_failure(w):
-    w.cp.clock.advance(days=3650 + 30)
-    spec = _put(w, "spec_note", {"text": "still at work", "data_class": "SPEC"})
-    assert w.jobs.run_due()["data_lifecycle"] == "RAN" and w.cp.data_protection_problems() == []
-    kept = {(r["project_id"], r["data_class"]) for r in w.cp.kept_in_use()}
-    assert {(w.trial, "SPEC"), (w.trial, "EVIDENCE_AUDIT")} <= kept and all(t in ("SPEC", "EVIDENCE_AUDIT") for _p, t in kept)
-    assert any("SPEC records of " + w.trial in s for s in w.cp.data_protection_status()["kept_because_in_use"])
-    assert _get(w, "spec_note", spec).data["text"] == "still at work"
+@pytest.mark.parametrize("tag", ["SPEC", "EVIDENCE_AUDIT", "PROMPT_TRACE"])
+def test_a_project_at_work_does_not_make_an_older_period_longer(w, tag):
+    """DEC28-05: whatever the class, what was written on a day ends with the period of that day, however much is written later."""
+    first = _put(w, "early_note", {"text": "of the first day", "data_class": tag})
+    period = w.dp.store._days(w.trial, tag)
+    day = f"{tag}/d{NOW:%Y-%m-%d}"
+    for _ in range(3):
+        w.cp.clock.advance(days=(period - 10) // 3)
+        _put(w, "note", {"text": "at work"})
+        assert w.jobs.run_due()["data_lifecycle"] == "RAN" and _get(w, "early_note", first).data["text"] == "of the first day"
+    if tag != "PROMPT_TRACE":
+        assert (w.trial, day) in {(p, s) for p, s, _at in w.dp.expiry.ends_soon()}        # said while a legal hold can still be signed
+    w.cp.clock.advance(days=12)
+    late = _put(w, "early_note", {"text": "of the last day", "data_class": tag})
+    assert w.jobs.run_due()["data_lifecycle"] == "RAN" and _states(w)[(w.trial, day)] == "DONE"
+    with pytest.raises(KeyUnavailable):
+        _get(w, "early_note", first)
+    assert _get(w, "early_note", late).data["text"] == "of the last day" and w.cp.data_protection_problems() == [] and w.cp.overdue_records() == []
 
 
 @pytest.mark.parametrize("kind", ["run_context", "run_context_strategy", "run_result", "run_trajectory", "arm_session_history", "loop_warning",
@@ -195,15 +205,17 @@ def test_every_record_with_what_a_model_saw_or_said_is_sealed_by_its_day(w, kind
     assert w.dp.cipher.scope_of(json.loads(text)["sealed"]).endswith(f"/d{NOW:%Y-%m-%d}")
 
 
-def test_state_sealed_before_v_ub_01_still_opens_and_ends_with_its_project(w, monkeypatch):
+def test_state_sealed_without_a_day_ends_once_its_period_counted_from_the_first_look(w, monkeypatch):
+    """From before DEC28-05: nobody noted the day. The use of the project does not begin the period again."""
     monkeypatch.setattr(w.dp.cipher, "state_scope", lambda project, tag: f"{tag}/state-1")
     old = _put(w, "run_context", {"prompt": "older"})
     monkeypatch.undo()
-    w.cp.clock.advance(days=60)
-    _put(w, "note", {"text": "at work"})
-    w.cp.clock.advance(days=60)
-    assert w.jobs.run_due()["data_lifecycle"] == "RAN" and _get(w, "run_context", old).data["prompt"] == "older"
-    w.cp.clock.advance(days=40)
+    assert _run(w) == "RAN"
+    for _ in range(2):
+        w.cp.clock.advance(days=44)
+        _put(w, "note", {"text": "at work"})
+        assert w.jobs.run_due()["data_lifecycle"] == "RAN" and _get(w, "run_context", old).data["prompt"] == "older"
+    w.cp.clock.advance(days=2)
     assert w.jobs.run_due()["data_lifecycle"] == "RAN" and _states(w)[(w.trial, "PROMPT_TRACE/state-1")] == "DONE"
 
 
@@ -226,7 +238,7 @@ def test_the_holds_and_the_proofs_outlive_every_period(w):
     assert w.jobs.run_due()["data_lifecycle"] == "RAN" and w.cp.overdue_records() == []
     assert {p for p, _s in _states(w)} == {w.trial} and w.cp.legal_holds(w.trial)[0]["scope"] == w.note
     assert _get(w, "note", w.note).data["text"] == "SYNTHETIC-NOTE"
-    assert _states(w)[(w.trial, "SPEC/state-1")] == "DONE"          # the plane's own upkeep does not keep a project in use
+    assert _states(w)[(w.trial, "SPEC/d2026-12-12")] == "DONE"                                    # its state, of the day it began
     assert w.cp.data_protection_problems() == []
 
 
@@ -267,10 +279,9 @@ def test_protected_tests_out_of_use_expire_and_their_audit_stays(w, tmp_path):
     path = root / f"{PROJECT}.protected-tests.sqlite"
     assert {x.scope for x in content_items({"protected tests": root}, operations_project=w.dep.ops)} == {f"TEST_DATA/d{NOW:%Y-%m-%d}"}
     w.cp.clock.advance(days=370)
-    assert _run(w) == "RAN" and not path.exists()
-    (kept,) = root.glob("*.expired-tests.d*.sqlite")
-    with closing(sqlite3.connect(kept)) as c:
-        assert c.execute("SELECT DISTINCT record, body, authored_by FROM tests").fetchall() == [("", b"", None)]
+    assert _run(w) == "RAN" and not list(root.glob("*.expired-tests.*"))
+    with closing(sqlite3.connect(path)) as c:
+        assert all(ProjectCipher.header(v)["_end"] == len(v) for row in c.execute("SELECT record, body, authored_by FROM tests") for v in row if v is not None)
         assert c.execute("SELECT COUNT(*) FROM access_log").fetchone()[0] > 0
     assert w.cp.overdue_records() == [] and w.cp.data_protection_problems() == []
 
@@ -389,6 +400,7 @@ def test_a_run_that_stops_halfway_is_finished_by_the_next_with_one_proof(w, monk
 # ------------------------------------------------------------------------------------------------ altered, older, missing
 def test_the_scope_of_a_sealed_value_can_be_neither_changed_nor_removed(w):
     c, aad = w.dp.cipher, {"store": "x"}
+    c.kms.scope_key(w.trial, "SPEC/state-1", create=True)
     blob = c.seal(w.trial, aad, b"x", scope=TRACE)
     head = c.header(blob)
     for new in ({"scope": "SPEC/state-1"}, {}):

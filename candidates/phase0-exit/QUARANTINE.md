@@ -11,5 +11,5 @@ The files are unchanged, and their digests still verify. The full list of the re
 [candidates/cr-0006-baseline/QUARANTINE.md](../cr-0006-baseline/QUARANTINE.md). What replaces the scores is the remeasurement
 S1.15.2 with the separated grader (`asmh/evals/separate_grader.py`).
 
-Since 28 December 2026 the figures that contain the tasks `notes-saas` and `rate-limiter` are quarantined for a second reason: their
-hidden tests let wrong products pass (DEC28-17). The same list names each of them. The acceptance of phase 0 stays as it is.
+Since 28 December 2026 the scores are quarantined for a second reason: the hidden tests of all 11 tasks let wrong products pass (DEC28-17). The
+same list names each score. The acceptance of phase 0 stays as it is.

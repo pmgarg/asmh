@@ -39,6 +39,7 @@ import subprocess
 import tempfile
 import time
 import xml.etree.ElementTree as ET
+from functools import partial
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Protocol
@@ -519,15 +520,15 @@ class DockerExecutor:
         vol = f"asmh-vb-{tag}-work" if disk is not None else None
         listing: dict | None = None
         env = {"PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(Path.home())}
-        out = Path(workdirs.make("vout"))
-        out.chmod(0o777)
         nets = frozenset({net})
         # CR-0020: a setting may move the service's port; readiness accepts the default port or any port-shaped
         # integer value the launch applied (the test itself decides where it must answer: ASMH_TARGET_HOST + port)
         extra_ports = sorted({int(v) for v in (launch_env or {}).values() if str(v).isdigit()
                               and 1 <= int(v) <= 65535 and int(v) != int(port)})[:8]
         OWNED.sweep_once(env)
+        out = Path(workdirs.make("vout"))
         try:
+            out.chmod(0o777)
             work = ["-v", f"{vol}:/work:rw,nocopy", "-w", "/work"] if vol else ["-w", "/ws"]
             command = DISK.service_command_for(service_command, disk, workspace) if vol else list(service_command)
             cand_cmd = ["docker", "run", "-d", "--name", cand, "--network", net, "--network-alias", "candidate",
@@ -610,12 +611,11 @@ class DockerExecutor:
                               (logs.stdout + logs.stderr).decode(errors="replace")[-1000:] if not_ready else "",
                               listing, _recorded(out) if observe else None, peak)
         finally:
-            remove_container(cand, env)
-            subprocess.run(["docker", "network", "rm", net], capture_output=True, env=env, timeout=60)
+            steps = [partial(remove_container, cand, env), partial(subprocess.run, ["docker", "network", "rm", net], capture_output=True, env=env, timeout=60)]
             if vol:
-                remove_container(f"{vol}-hold", env)
-                subprocess.run(["docker", "volume", "rm", "-f", vol], capture_output=True, env=env, timeout=60)
-            workdirs.remove_tree(out)
+                steps += [partial(remove_container, f"{vol}-hold", env),
+                          partial(subprocess.run, ["docker", "volume", "rm", "-f", vol], capture_output=True, env=env, timeout=60)]
+            workdirs.each_of(*steps, partial(workdirs.remove_tree, out))
 
     def pytest(self, workspace: Path, targets: list[str], pythonpath: list[str], timeout_s: int,
                protected: Path | None = None, record: bool = False) -> ExecResult:

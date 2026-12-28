@@ -10,8 +10,9 @@ Runs on the runner machine as the runner user. How to set the timer and how to r
       does not start: the backups, drills and checks still run, nothing is deleted, exit 1.
   data_protection_job.py backups [--config FILE]
       the backups on the volume, oldest first, with the number of events shipped after them.
-  data_protection_job.py restore [--config FILE] --backup NAME --to DIR
-      the backup and the events shipped after it, verified, into the empty directory DIR. Nothing else is written.
+  data_protection_job.py restore [--config FILE] --backup NAME --to DIR [--since-backup held:PROJECT]
+      the backup and the events shipped after it, verified, into the empty directory DIR. Nothing else is written. What was deleted, or is
+      past its retention period without a legal hold in that log, does not come back; held: a hold that you signed after what is restored.
 
 The recovery copy of the two wrapping keys and the backup away from the computer (tools/restore.md). The passphrase is asked on the
 terminal, never an argument. Once the keys belong to the signer's user (tools/setup_zones.md), run these and `restore` with sudo, from
@@ -27,9 +28,11 @@ As root it refuses a copy that is not root's, reads the two keys, and then goes 
   data_protection_job.py recover-keys  [--config FILE] --copy FILE
       after the loss of the custody volume: writes the missing key files, as files of the signer's user where that service is set up.
       Stays root to its end; what the runner's user could have prepared is read as that user.
-  data_protection_job.py unpack-away   [--config FILE] --copy FILE --away FILE --to DIR
+  data_protection_job.py unpack-away   [--config FILE] --copy FILE --away FILE --to DIR [--since-backup WORD ...]
       after the loss of the disk: the backups and the KMS copies from the drive, into the new directory DIR on an encrypted volume.
-  data_protection_job.py restore-services [--config FILE] --copy FILE --away FILE [--spent-since USD]
+      WORD: what you ordered after that backup, because then nothing on this computer knows it: none, or once for each project
+      deleted:PROJECT, revoked:PROJECT. Without it nothing is restored.
+  data_protection_job.py restore-services [--config FILE] --copy FILE --away FILE [--spent-since USD] [--since-backup WORD ...]
       after a loss: what the three services keep, from the drive, for each of them that has nothing. They are stopped meanwhile.
       USD: what the provider's console shows as spent since the backup. Stays root to its end: each file is written by its service's user.
   data_protection_job.py renew-keys    [--config FILE]
@@ -201,11 +204,13 @@ def main(argv: list[str] | None = None) -> int:
             s.add_argument("--away", required=True)
         if name == "restore-services":
             s.add_argument("--spent-since", type=float)
+        if name in ("restore", "unpack-away", "restore-services"):
+            s.add_argument("--since-backup", action="append", default=[], metavar="none|deleted:PROJECT|revoked:PROJECT|held:PROJECT|expired:PROJECT")
     a, ask = ap.parse_args(argv), cache(_passphrase)                        # typed once, also where two steps need it
     try:
         if a.cmd == "restore-services":                                # stays root: every file is written by its service's own user
             refuse_foreign_code_as_root()
-            print(json.dumps(KR.restore_services(a.config, a.copy, ask(new=False), a.away, spent_since=a.spent_since, checkout=ROOT),
+            print(json.dumps(KR.restore_services(a.config, a.copy, ask(new=False), a.away, spent_since=a.spent_since, since=a.since_backup, checkout=ROOT),
                              indent=1, sort_keys=True))
             return 0
         if a.cmd == "recover-keys":
@@ -228,11 +233,11 @@ def main(argv: list[str] | None = None) -> int:
         elif a.cmd == "away-backup":
             out, bad = KR.make_away_backup(a.config, a.to, checkout=ROOT, services=services), []
         elif a.cmd == "unpack-away":
-            out, bad = KR.unpack_away(a.config, a.copy, ask(new=False), a.away, a.to, checkout=ROOT), []
+            out, bad = KR.unpack_away(a.config, a.copy, ask(new=False), a.away, a.to, since=a.since_backup, checkout=ROOT), []
         elif a.cmd == "renew-keys":
             out, bad = KR.renew_keys(a.config, services, checkout=ROOT), []
         else:
-            out = SM.restore(a.config, a.backup, a.to, checkout=ROOT)
+            out = SM.restore(a.config, a.backup, a.to, since=a.since_backup, checkout=ROOT)
             bad = out["content_problems"]
     except (AsmhError, OSError, ValueError) as e:
         print(f"REFUSED: {e}", file=sys.stderr)

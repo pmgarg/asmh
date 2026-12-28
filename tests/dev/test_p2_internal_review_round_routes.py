@@ -32,7 +32,7 @@ OWNER = F.OWNER["id"]
 # ---------------------------------------------------------------------------------------------- every kind has a route
 NEEDS = AR.NEED_ROUTES
 SIGNED_AS = {"owner-question": "owner-operation", "defect-ticket": "owner-operation", "unclear-charge": "owner-operation",
-             "task-budget": "owner-operation"}          # the command of the CLI that signs it, where its name differs
+             "task-budget": "owner-operation", "protected-test": "owner-operation"}          # the command of the CLI that signs it, where its name differs
 # approvals that have a channel of their own
 OWN_CHANNEL = {("REVIEW", "judged_review"): "source-review", ("REVIEW", "requirement_review"): "requirement-review"}
 # persistent waits, by the file that raises them: does an APPROVE or DENY of the packet answer it, or a statement (Statements.questions)?

@@ -113,15 +113,21 @@ class ComparisonSpec:
     admissions: tuple[SignedAdmission, ...] = ()
     environment_digest: str | None = None  # S0.3.7: every trial must report running in exactly this environment
     grading: str | None = None             # P0EV-01: every trial must report being graded by exactly this method
+    # CR-0097 clause 2: the admitted hidden tests whose result rests only on what the candidate says of itself ("task::test"), as they were
+    # measured before the run; None: not measured. Neither can decide anything: what such a test says is not established
+    own_report: tuple[str, ...] | None = None
 
     def __post_init__(self):
         object.__setattr__(self, "configurations", tuple(self.configurations))
         object.__setattr__(self, "tasks", tuple(str(t) for t in self.tasks))
         object.__setattr__(self, "admissions", tuple(self.admissions))
+        if self.own_report is not None:
+            object.__setattr__(self, "own_report", tuple(sorted(str(t) for t in self.own_report)))
 
     def digest(self) -> str:
         env = {} if self.environment_digest is None else {"environment_digest": self.environment_digest}
         how = {} if self.grading is None else {"grading": self.grading}
+        how |= {} if self.own_report is None else {"own_report": list(self.own_report)}
         return record_digest({**env, **how, "id": self.id, "candidate": self.candidate, "tasks": list(self.tasks),
                               "trials": self.trials, "mmi": self.mmi, "seed": self.seed, "purpose": self.purpose,
                               "admissions": [a.digest() for a in self.admissions],
@@ -201,6 +207,8 @@ def preflight(spec: ComparisonSpec, verifier: AdmissionVerifier | None = None) -
     if spec.purpose == "ACCEPTANCE" and spec.grading != GRADING:
         raise PolicyDenied(f"an ACCEPTANCE comparison needs grading {GRADING}: the candidate must not be able to write its own "
                            f"result (P0EV-01); this one says {spec.grading!r}")
+    if spec.purpose == "ACCEPTANCE" and (why := own_report_problem(spec.own_report)):
+        raise PolicyDenied(f"an ACCEPTANCE comparison: {why}")
     if spec.grading not in (None, GRADING):
         raise ValidationError(f"unknown grading method {spec.grading!r}")
     if spec.environment_digest is not None and (not isinstance(spec.environment_digest, str)
@@ -492,6 +500,7 @@ def _run_reserved(spec: ComparisonSpec, executor: TrialExecutor, admitted_by_tas
         "comparison_id": spec.id, "spec_digest": spec_digest, "purpose": spec.purpose,
         "status": "INVALID" if violations or env_violations else "COMPLETE", "budget_violations": violations,
         "environment_digest": spec.environment_digest, "environment_violations": env_violations, "grading": spec.grading,
+        "own_report": None if spec.own_report is None else list(spec.own_report),
         "budget_enforcement": "settlement-checked (hard cap before spending is the executor's and gateway's)",
         "matched": {"model": c0.model, "total_budget_usd": c0.total_budget_usd,
                     "mandatory_controls_digest": record_digest(c0.mandatory_controls())},
@@ -629,11 +638,18 @@ def verify_report_digest(report) -> bool:
         return False
 
 
+def own_report_problem(tests) -> str | None:
+    """CR-0097 clause 2: a separate process is necessary and not sufficient. Why the scores qualify nothing (None: they may)."""
+    if not isinstance(tests, (list, tuple)):
+        return "nobody measured which hidden tests rest only on the candidate's own report: not established, descriptive only (CR-0097)"
+    return f"the results of {list(tests)[:5]} rest only on the candidate's own report: not established, descriptive only (CR-0097)" if tests else None
+
+
 def grading_problem(report) -> str | None:
     """Why a report's scores decide nothing (None: they may). A report that does not name the separated method was graded where the
     candidate could write the result, as every report of phase 0 was."""
     how = report.get("grading") if isinstance(report, Mapping) else None
-    return None if how == GRADING else (f"graded by {how or 'the method of phase 0, in the process of the candidate'}: quarantined, "
+    return own_report_problem(report.get("own_report")) if how == GRADING else (f"graded by {how or 'the method of phase 0, in the process of the candidate'}: quarantined, "
                                         f"descriptive only (P0EV-01); a decision needs {GRADING}")
 
 
