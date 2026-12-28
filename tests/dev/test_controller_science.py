@@ -116,6 +116,10 @@ def test_at_fr_vr_18_the_service_counts_and_signs(desk):
     assert b["judge_asked_through"].startswith("the control plane") and len(b["labels"]["signed_files"]) == 2 and b["labels"]["examples"] == record_digest(DOC)
     assert desk.calibrate(files=files) == got and len(desk.asked) == 160 and desk.signed() == 1     # its answer was lost: the same one, for nothing
     assert desk.cz.status()["work"] == 1
+    kept = list(desk.controller.details.read(desk.project))
+    desk.controller.details.read = lambda _p: [{**d, "envelope": {**d["envelope"], "payload": "other"}} if "calibration" in d else d for d in kept]
+    with pytest.raises(PolicyDenied, match="not kept here any more"):                # the ledger names the envelope: another text is not the report
+        desk.calibrate(files=files)
 
 
 def test_at_fr_vr_18_a_judge_that_errs_is_not_calibrated_and_older_labels_do_not_help(desk):
