@@ -1,7 +1,8 @@
 diff --git a/tenacity/wait.py b/tenacity/wait.py
+index 497cd4a..677301c 100644
 --- a/tenacity/wait.py
 +++ b/tenacity/wait.py
-@@ -225,9 +225,26 @@
+@@ -225,9 +225,33 @@ class wait_exponential(wait_base):
  
      @override
      def __call__(self, retry_state: "RetryCallState") -> float:
@@ -26,7 +27,14 @@ diff --git a/tenacity/wait.py b/tenacity/wait.py
 +            exp = self.exp_base**exponent
 +            result = self.multiplier * exp
 +        except OverflowError:
-+            return max(low, self.max)
++            # The power alone may overflow while the product still fits.
++            part = exponent // 3
++            try:
++                result = float(self.multiplier)
++                for n in (part, part, exponent - 2 * part):
++                    result *= float(self.exp_base) ** n
++            except OverflowError:
++                return max(low, self.max)
 +        return max(low, min(result, self.max))
  
  

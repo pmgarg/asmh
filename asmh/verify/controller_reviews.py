@@ -21,6 +21,7 @@ from typing import Any, Callable, Mapping
 
 from asmh.core.api import AsmhError, PolicyDenied, ValidationError, record_digest, thaw
 from asmh.policy.api import PROTECTED_TEST, operation_claims, owner_operation_authorizer
+from asmh.verify.controller_contexts import closed
 from asmh.verify.judged_review import checklist_digest
 from asmh.verify.oracles import judged_verdict
 from asmh.verify.protected_store import CONTROLLER, EVAL_OPERATOR
@@ -66,6 +67,8 @@ def scope_problems(session: Any, policy_bundle: Any) -> list[str]:
     """Why no evidence is signed in this session under this policy bundle."""
     if session.scope is None:
         return ["this session has no execution scope that an owner signed (the evaluation protocol for its reservation)"]
+    if closed(session):
+        return closed(session)
     said = policy_bundle.get("digest") if isinstance(policy_bundle, Mapping) else None
     return [] if said == session.scope["policy_digest"] else [
         f"the owner approved {session.scope['reservation']} under the policy bundle {session.scope['policy_digest']}, not {str(said)[:80]}"]

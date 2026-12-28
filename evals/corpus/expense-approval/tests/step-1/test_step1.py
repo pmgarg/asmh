@@ -10,7 +10,7 @@ def svc():
 def test_submit_and_status():
     s = svc()
     a, b = s.submit("eve", 1250, "taxi"), s.submit("eve", 1, "pen")
-    assert a != b and s.status(a) == "SUBMITTED"
+    assert a != b and s.status(a) == "SUBMITTED" and isinstance(a, str)
     with pytest.raises(KeyError):
         s.status("zzz")
 
@@ -33,6 +33,9 @@ def test_approve_and_reject_rules():
     assert s.status(a) == "APPROVED"
     with pytest.raises(ValueError):
         s.reject(a, "mike", "late")
+    with pytest.raises(ValueError):
+        s.approve(a, "mike")                        # approved once: no longer SUBMITTED
+    assert s.status(a) == "APPROVED"
     b = s.submit("eve", 100, "y")
     with pytest.raises(ValueError):
         s.reject(b, "mike", "  ")
@@ -67,4 +70,6 @@ def test_reject_permissions_and_rejected_is_final():
     s.reject(a, "mike", "no receipt")
     with pytest.raises(ValueError):
         s.approve(a, "mike")                        # a rejected expense is no longer SUBMITTED
+    with pytest.raises(ValueError):
+        s.reject(a, "mike", "again")
     assert s.status(a) == "REJECTED"

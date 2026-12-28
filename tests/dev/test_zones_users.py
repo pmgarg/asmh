@@ -30,7 +30,7 @@ import pytest
 
 from asmh.core.api import new_id
 from asmh.verify.service import RUNNER_IMAGE
-from tests.dev.zone_services import COMMIT, MODEL, PRICE, owners, signed_for
+from tests.dev.zone_services import COMMIT, MODEL, PRICE, owners, signed_for, under_protocol
 
 ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location("setup_zones", ROOT / "tools/setup_zones.py")
@@ -129,7 +129,8 @@ class Host:
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
     def runner(self, code: str) -> subprocess.Popen:
-        return self.python(RUNNER, f"top, OPS = {str(self.top)!r}, {OPS!r}\nfrom asmh.security import zones\n"
+        # the owner signs with a key that this process alone has; the runner's program gets what they signed
+        return self.python(RUNNER, f"top, OPS, SCOPE = {str(self.top)!r}, {OPS!r}, json.loads({json.dumps(under_protocol())!r})\nfrom asmh.security import zones\n"
                                    "doc = zones.deployment(top + '/zones.json')\nzones.DEPLOYMENT = zones.Path(top + '/zones.json')\n" + textwrap.dedent(code))
 
     def docker(self, uid: int, *argv: str) -> subprocess.CompletedProcess:
@@ -204,7 +205,8 @@ def host():
         doc = {"format": "asmh-zones/1", "runner_uid": RUNNER, "code": str(ROOT), "python": sys.executable,
                "signer": {"user": "t-signer", "state": f"{top}/custody/signer", "socket": f"{top}/run-s/s", "register": f"{top}/run-s/register.json"},
                "controller": {"user": "t-controller", "state": str(h.state), "socket": f"{top}/run-c/s", "artefacts": None, "rootfs": None,
-                              "qa_signers": None, "seal_key_file": f"{top}/custody/controller/seal.key", "owners": owners(), "commit": COMMIT},
+                              "qa_signers": None, "seal_key_file": f"{top}/custody/controller/seal.key", "owners": owners(), "reviewers": owners(),
+                              "commit": COMMIT},
                "broker": {"user": "t-broker", "state": f"{top}/custody/broker", "socket": f"{top}/run-b/s", "key_file": f"{top}/custody/broker/key",
                           "upstream_host": "api.anthropic.com", "max_run_usd": 5.0, "total_usd": 8.0, "prices": {MODEL: PRICE},
                           "owners": owners()}}
@@ -247,9 +249,9 @@ from asmh.thread.api import EvidenceStore
 from asmh.verify.api import CONTROLLER, RemotePublisher, RemoteVerifier
 from asmh.verify.env_currency import DEFAULT_LOCKFILE, environment_identity, verification_config
 from tests.dev import protected_composition as PC, test_verify_service as TVS
-from tests.dev.zone_services import BUNDLE, under_protocol
+from tests.dev.zone_services import BUNDLE
 z = PC.SignerZone(project=PRJ, operations=OPS)
-c = PC.ControllerZone(project=PRJ, signer=z, harness_version="0.1.0", **under_protocol())
+c = PC.ControllerZone(project=PRJ, signer=z, harness_version="0.1.0", **SCOPE)
 store, mine = c.service.store(), Path(tempfile.mkdtemp(prefix="trial-"))
 if not store.inventory(CONTROLLER, purpose="look"):
     for crit, body, oid in ((TVS.C1, TVS.PROT1, "TO-ADD"), (TVS.C2, TVS.PROT2, "TO-MUL")):

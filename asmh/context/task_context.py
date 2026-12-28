@@ -770,7 +770,7 @@ class ProtectedSources:
         """What a context of the project is compared with now, and the record of it. Owner decision I: a store whose bodies lie with the
         verification controller's service is asked there; a body never comes here."""
         ps = self._store_of(pid)
-        if hasattr(ps, "context_leaks"):
+        if hasattr(ps, "check_context"):
             at, tests, there = ps.context_inventory(), [], ps
         else:
             tests, there = self._tests(ps, pid), None
@@ -783,7 +783,7 @@ class ProtectedSources:
     def sources(self, pid: str) -> dict[str, list[str | bytes]]:
         """Every text itself, for a composition whose store is in this process."""
         ps = self._store_of(pid)
-        if hasattr(ps, "context_leaks"):
+        if hasattr(ps, "check_context"):
             raise PolicyDenied(f"the protected tests of project {pid} lie with the verification controller's service: no body leaves it")
         tests = self._tests(ps, pid)
         return {"protected_tests": tests, **self._others(pid, {"count": len(tests), "suite_digest": ps.suite_digest()})}
@@ -847,7 +847,8 @@ class ProtectedSources:
 @dataclasses.dataclass(frozen=True)
 class ProtectedMaterial:
     """Protected texts of a project to compare words with: those held here and, for tests that lie with the verification controller's
-    service, the store that asks it. `inventory`: count and digest per source."""
+    service, the store that asks it. That service answers for one whole context of a run, and for words that a person signed, never for a text
+    on its own (DEC28-04; asmh/verify/controller_contexts.py). `inventory`: count and digest per source."""
     held: Sequence[str | bytes]
     there: Any = None
     inventory: Mapping[str, Any] | None = None
@@ -855,16 +856,24 @@ class ProtectedMaterial:
     def __bool__(self) -> bool:
         return bool(self.held) or self.there is not None
 
-    def leaks(self, texts: Mapping[str, str], public: Sequence[str] = ()) -> list[str]:
-        out = set(protected_leaks(texts, self.held, public))
-        if self.there is not None:
-            out |= set(self.there.context_leaks(texts=dict(texts), public=list(public)))
-        return [ref for ref in texts if ref in out]
+    def leaks(self, texts: Mapping[str, str], public: Sequence[str] = (), *, run: str, task: str) -> list[str]:
+        """Which items of the context `texts` of `run` for `task` carry the material; the service says only that some item does."""
+        here = protected_leaks(texts, self.held, public)
+        if here or self.there is None or self.there.check_context(run=run, task=task, items=dict(texts), public=list(public)) is True:
+            return here
+        return ["the context (the verification controller's log names the items)"]
 
-    def reveals(self, words: str, public: Sequence[str] = (), *, of: str = "") -> bool:
-        """Whether a person's words quote the material or tell something of it (``words_reveal``)."""
-        return bool(self.leaks({"": words})) or words_reveal(words, self.held, public, of=of) or (
-            self.there is not None and self.there.context_words(words=words, public=list(public), of=of) is not False)
+    def without_revealing(self, words: str, public: Sequence[str] = (), signed: Mapping[str, Any] | None = None) -> str | None:
+        """A person's words as the worker may read them: without the sentences that quote the material or tell something of it
+        (``words_reveal``); None: nothing of them. `signed`: the signed review they stand in, which the service demands."""
+        if self.there is not None:
+            words = None if signed is None else self.there.approver_words(signed=signed, public=list(public))
+        if words is None:
+            return None
+
+        def reveals(part: str) -> bool:
+            return bool(protected_leaks({"": part}, self.held)) or words_reveal(part, self.held, public, of=words)
+        return without_revealing(words, reveals) if reveals(words) else words
 
 
 PROTECTED_DECLARATION = "protected_inputs"
@@ -1153,7 +1162,7 @@ class TaskContext:
         # denial item (reviewer findings) is scanned too: a finding that quotes the denied protected test refuses it.
         scanned = items if kind != "VERIFICATION_JOB" else rework
         if scanned:
-            self._refuse_leaks(pid, scanned, approved)
+            self._refuse_leaks(run, task, scanned, approved)
             if self.scan_evidence is not None:
                 self.scan_evidence(run, dict(self.last_scan or {}))
         h = hashlib.sha256(str(run.get("id") or run.get("run_id") or "").encode() + b"\0" + pid.encode()).digest()
@@ -1209,10 +1218,11 @@ class TaskContext:
                           "binding": dict(getattr(self.protected_of, "binding", {}).get(pid) or {})}
         return got
 
-    def _refuse_leaks(self, pid: str, items: Sequence[CandidateItem], approved: Sequence[str]) -> None:
+    def _refuse_leaks(self, run: Mapping[str, Any], task: Mapping[str, Any], items: Sequence[CandidateItem], approved: Sequence[str]) -> None:
         """``approved``: ``_approved_text`` of the project. Fail closed when any item carries protected material (`protected_of(project)`: D's protected test bodies,
         QA reference criteria, hidden grader data; plane_protected_of builds it from the plane). Checkpoint 13 C4: the
         port is required for every task kind but VERIFICATION_JOB; without it no worker context is built at all."""
+        pid = str(task["project_id"])
         if self.protected_of is None:
             raise PolicyDenied(f"no protected-source port composed for project {pid}: a worker context is built only "
                                "after it is checked for protected test, reference-criterion and grader material "
@@ -1225,7 +1235,7 @@ class TaskContext:
         # to launder protected text into a context (checkpoint 13 C4)
         public = [*approved] + [i.text for i in items if i.kind == "REQUIREMENT" and i.ref.startswith("requirement/")
                   and "[state: APPROVED]" in i.text.split("\n", 1)[0]]
-        leaks = protected.leaks({i.ref: i.text for i in items}, public)
+        leaks = protected.leaks({i.ref: i.text for i in items}, public, run=str(run.get("id") or run.get("run_id") or ""), task=str(task.get("id") or ""))
         if leaks:
             raise PolicyDenied(f"context for project {pid} would carry protected test, reference-criterion or grader "
                                f"material in {leaks} (C4, SR-15): refused")
@@ -1834,7 +1844,8 @@ class TaskContext:
         """An approver's words that quote protected material, or tell a value or name only it holds (V-SDD-04,
         ``words_reveal``), are replaced by a line that says so, sentence by sentence where the rest tells nothing
         (``without_revealing``): before the scan of the whole context, which refuses it (a refused context would stop the
-        rework for good). `public`: the approved text."""
+        rework for good). `public`: the approved text. Tests that lie with the verification controller's service: only words that stand in a
+        person's signed source review are shown, as that service gives them back; others are withheld whole (DEC28-04)."""
         out = []
         for i in items:
             if i.ref.endswith(DENIAL_NOTES):
@@ -1843,16 +1854,25 @@ class TaskContext:
                     protected = None if self.protected_of is None else self._protected(pid)
                 except PolicyDenied:
                     protected = None                                         # nothing to compare with: withheld
-
-                def reveals(words: str) -> bool:
-                    return protected.reveals(words, public, of=said)
-                if protected is None or reveals(said):
-                    rest = None if protected is None else without_revealing(said, reveals)
+                try:
+                    rest = None if protected is None else protected.without_revealing(said, public, self._signed_review(pid, i.ref, said))
+                except (PolicyDenied, ValidationError):                      # a signature that counts no more
+                    rest = None
+                if rest != said:
                     i = dataclasses.replace(i, text=f"{head}\n{rest}" if rest is not None else
-                                            "The approver's words on this denial tell what a protected test holds and are "
-                                            "withheld. Check your work against every criterion in your inputs.")
+                                            "The approver's words on this denial tell what a protected test holds, or could not be checked for it, and "
+                                            "are withheld. Check your work against every criterion in your inputs.")
             out.append(i)
         return out
+
+    def _signed_review(self, pid: str, ref: str, said: str) -> dict[str, Any] | None:
+        """The signed source review (asmh.evals.source_review) whose denial holds these words, for the service that checks the signature."""
+        with self.store.read() as u:
+            for r in u.projections.list("record:judged_review"):
+                d = thaw(r.data)
+                if d.get("project_id") == pid and d.get("signed") and f"rework/{d.get('approval')}{DENIAL_NOTES}" == ref:
+                    return d["signed"] if d["signed"]["decision"]["body"].get("notes") == said else None
+        return None
 
     def _test_review_rework(self, u, pid: str, task: Mapping[str, Any]) -> list[CandidateItem]:
         """CR-0016 rev 2 (D cp27): a rework TEST_AUTHORING job after a DENIED TEST_REVIEW. The reason {type

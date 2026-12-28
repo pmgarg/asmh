@@ -1,3 +1,5 @@
+import hashlib
+
 import pytest
 
 from itsdangerous import BadSignature, Signer, TimestampSigner
@@ -9,6 +11,13 @@ def test_key_index():
     assert s.unsign_with_key_index(old) == (b"hello", 0)
     assert s.unsign_with_key_index(s.sign("x")) == (b"x", 2)
     assert s.unsign_with_key_index(Signer(["k2"]).sign("y")) == (b"y", 1)
+    assert s.unsign_with_key_index(old.decode()) == (b"hello", 0)               # a str, as unsign takes it
+    assert s.unsign_with_key_index(s.sign("a.b.c")) == (b"a.b.c", 2)
+    own = dict(salt="s", sep=":", key_derivation="hmac", digest_method=hashlib.sha512)      # the signer's own settings
+    t = Signer(["k1", "k2"], **own)
+    assert t.unsign_with_key_index(Signer(["k1"], **own).sign("v")) == (b"v", 0)
+    with pytest.raises(BadSignature):
+        t.unsign_with_key_index(Signer(["k1"], **{**own, "salt": "other"}).sign("v"))
 
 
 def test_needs_rotation():
@@ -17,6 +26,9 @@ def test_needs_rotation():
     assert s.needs_rotation(s.sign("a")) is False
     with pytest.raises(BadSignature):
         s.needs_rotation(Signer(["other"]).sign("a"))
+    with pytest.raises(BadSignature):
+        s.needs_rotation("nosep")
+    assert Signer(["k1", "k2", "k3"]).needs_rotation(Signer(["k2"]).sign("a")) is True      # any key but the newest
 
 
 def test_bad_values():

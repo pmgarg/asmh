@@ -123,7 +123,11 @@ TABLE: dict[str, dict[str, object]] = {
     "project_key": dict.fromkeys(("project", "operation", "envelope", "plane", "prior", "reason", "verified_at"), ORDER),
     "revoke_evidence": dict.fromkeys(("envelope", "evidence_id", "reason"), ORDER),
     # what these tell a caller about the protected tests is the matter of tests/dev/test_controller_bodies.py; none of them writes anything that a PASS rests on
-    "context_inventory": {}, "context_leaks": {"texts": TOLD, "public": TOLD}, "context_words": {"words": TOLD, "public": TOLD, "of": TOLD},
+    # and of tests/dev/test_controller_contexts.py
+    "context_inventory": {},
+    "check_context": {"run": ("run_0", "for a run and its task"), "task": ("any text", "for a run and its task"), "items": ({}, "each by its reference"),
+                      "public": "SHOWN: it can only make the answer free, which goes to the caller's own worker and says nothing of a test"},
+    "approver_words": {"signed": ({"packet": {}, "decision": {}}, "signed source review"), "public": "SHOWN: only the first answer about a decision counts"},
     "review_packet": {"packet": ({"project_id": PRJ, "suite_digest": "sha256:0"}, "another project or suite")}, "owner_questions": {"asked": TOLD, "keep": TOLD},
 }
 READS = sorted(CS.STORE - {"admit", "analyse_test", "record_review", "dispute", "requirement_changed", "requirement_superseded", "design_replaced",
@@ -268,7 +272,8 @@ def test_a_false_value_for_a_product_or_its_evidence_is_refused(zone, product): 
 def test_a_false_value_for_any_other_call_is_refused(zone):  # noqa: F811
     good = {"start": {"kind": "verify", "args": {}}, "poll": {"job": "x"}, "store": {"method": "suite_digest"}, "record_vacuity": {"number": "x"},
             "acceptance": {"sha256": "0"}, "holdings": {"project": PRJ}, "review_packet": {"packet": {}},
-            "end_scope": {"project": PRJ, "scope": "x", "days": 30}}
+            "end_scope": {"project": PRJ, "scope": "x", "days": 30}, "approver_words": {"signed": {}, "public": []},
+            "check_context": {"run": new_id("run"), "task": new_id("tsk"), "items": {"objective": "Add two numbers."}, "public": []}}
     admit(zone.service.store())
     left = {c for c in TABLE if _false(c) and not c.startswith("store.")} - {"verify", "verify.plan", "vacuity", "publish", "product", "publish_journey", "commit"}
     assert left == {*good, "candidate"}
