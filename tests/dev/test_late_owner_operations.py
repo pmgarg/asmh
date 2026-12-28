@@ -193,7 +193,7 @@ def test_at_fr_op_08_a_file_of_nobody_states_nothing_and_one_without_a_release_p
     for what, bad in box.refused_forms(*args):
         assert "refused" in box.put(bad) and held(f, book) == {}, what
     path = f.cp.release_paths.pop(f.prj)
-    assert "waits" in box.give(*args)
+    assert "waits: the project has no release path" in box.give(*args)
     f.cp.release_paths[f.prj] = path
     assert "applied" in box.ops.step(f.prj)[0] and set(held(f, book)) == {"customer"}
 
