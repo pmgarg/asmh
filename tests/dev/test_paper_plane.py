@@ -30,6 +30,10 @@ FAKED = {"reproduce.py": FILES["reproduce.py"].replace("sqrt(2.0)", "sqrt(2.0) +
 
 class Paper:
     """One level 3 research of a new product whose plan has a reproduction; its agents, run by run."""
+    text, files, of = PAPER, FILES, OF
+
+    def contract(self, digest):
+        return contract(self.prj, digest)
 
     def __init__(self, f, root, executor=None):
         self.f, self.paper = f, f.research.paper
@@ -68,8 +72,8 @@ class Paper:
         self.say(self.task, run, tok, "research_plan.update", {"plan": f.by_run(run, w.set(plan, ["ST-1"], **{"ST-1": "RUNNING"}))})
         f.research.fetch(run, tok, LAB_DOC)
         with f.p.store.read() as u:
-            digest, = {p.data["digest"] for p in u.projections.list(f"record:{R.SOURCE_RECORD}") if "Newton" in p.data["text"]}
-        no = self.say(self.task, run, tok, "paper_contract.submit", {"contract": f.by_run(run, change(contract(self.prj, digest)))}, status)
+            digest, = {p.data["digest"] for p in u.projections.list(f"record:{R.SOURCE_RECORD}") if self.text.splitlines()[0] in p.data["text"]}
+        no = self.say(self.task, run, tok, "paper_contract.submit", {"contract": f.by_run(run, change(self.contract(digest)))}, status)
         self.say(self.task, run, tok, "research_plan.update", {"plan": f.by_run(run, w.set(plan, ["ST-1"], **{"ST-1": "SUCCEEDED"}))})
         assert f.finish(self.task, run, tok) == "SUCCEEDED", f.result
         return no
@@ -103,7 +107,7 @@ class Paper:
         self.f.research.experiments.prepare({"id": tid, "project_id": self.prj})
         run, tok = self.f.start(tid)
         ws = store_paths(self.f.research.experiments.root, tid)["scratch_workspace"]
-        files = {**(FILES if asked == "GENERATE" else {}), **(change or {})}
+        files = {**(self.files if asked == "GENERATE" else {}), **(change or {})}
         for p, text in files.items():
             (ws / p).parent.mkdir(parents=True, exist_ok=True)
             (ws / p).write_text(text)
@@ -118,7 +122,7 @@ class Paper:
         d = {"artifact_type": "ImplementationProvenance", "schema_version": "1.0.0-draft.3", "project_id": self.prj, "version": 1,
              "created_at": "2026-12-28T12:00:00.000Z", "produced_by": {"principal": {"id": f"research:{run}", "kind": "agent_role"}}, "source_commit": commit,
              "run_id": run, "regions": [{"path": p, "lines": f"1-{len(files[p].splitlines())}", "realises": u, "evidence_ids": ["REF-1"] if "noise" in p else [],
-                                         "inferred_choices": []} for p, u in OF.items() if p in files], **change}
+                                         "inferred_choices": []} for p, u in self.of.items() if p in files], **change}
         data = json.dumps(d).encode()
         self.outputs[run, bytes_digest(data)] = data
         return self.say(tid, run, tok, "artifact.register", {"kind": "TYPED_RECORD", "path": "outputs/provenance.json", "digest": bytes_digest(data),
@@ -179,10 +183,10 @@ def paper(plane, tmp_path, monkeypatch, producer, verifier):  # noqa: F811
     from asmh.policy.api import Directory
     from tests.dev import phase2_research_world as W
 
-    def make(executor=None, level=3, signs=True, **kw):
+    def make(executor=None, level=3, signs=True, world=Paper, **kw):
         later_machines(monkeypatch)
         monkeypatch.setattr(W, "DIRECTORY", Directory({**W.DIRECTORY.principals, "erin": {"kind": "human", "roles": ["expert"]}}))
-        x = Paper(plane(contested_settings(lab=PAPER, experiment_budget=EXPERIMENT_BUDGET), phase=5, enabled_phase=5), tmp_path / "runtime", executor)
+        x = world(plane(contested_settings(lab=world.text, experiment_budget=EXPERIMENT_BUDGET), phase=5, enabled_phase=5), tmp_path / "runtime", executor)
         (tmp_path / "ev").mkdir()
         x.ev = IF.Evidence(producer, verifier, tmp_path / "ev")
         x.f.cp.evidence_store_of = x.ev.store

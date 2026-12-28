@@ -60,6 +60,8 @@ class PaperStage:
                       (run id, judge, {unit: {verdict, evidence}}). The plane takes both from the records of the runs it leased
     ask               (project_id, question of `open_questions`): asks a person for the approval; called again in every turn, so it asks once
 
+    `science_of(project_id)` -> its RemoteScience when the verification controller is a process of its own, which then runs the checks and the replay and
+    signs; None: `executor` runs them here.
     `sign(record, bindings)` seals a final replay and `sealed(envelope, record, bindings)` says that a seal is good; both or neither."""
 
     def __init__(self, engine: Any, *, approvals: Approvals, clock: Callable[[], datetime], human_roles: Callable[[str], Iterable[str]], research: Research,
@@ -68,13 +70,14 @@ class PaperStage:
                  generate: Callable[[str, str, Mapping[str, Any]], tuple[str, str, list] | None],
                  review: Callable[[str, str, Mapping[str, Any]], tuple[str, Mapping, Mapping] | None], ask: Callable[[str, Mapping[str, Any]], Any],
                  sign: Callable[[Mapping, Mapping], Mapping] | None = None, sealed: Callable[[Any, Mapping, Mapping], bool] | None = None,
-                 timeout_s: int = 3600, phase: int = RUNTIME_PHASE):
+                 science_of: Callable[[str], Any] = lambda _project: None, timeout_s: int = 3600, phase: int = RUNTIME_PHASE):
         if (sign is None) != (sealed is None):
             raise ValidationError("a plane that seals its replays also checks the seals: give `sign` and `sealed` together")
         self.engine, self.approvals, self.clock, self.human_roles, self.research, self.executor = engine, approvals, clock, human_roles, research, executor
         self.repo_of, self.judges, self.datasets_of = repo_of, judges, datasets_of
         self.generate, self.review, self.ask, self.sign, self.sealed, self.timeout_s, self.phase = generate, review, ask, sign, sealed, timeout_s, phase
         self.contracts = PaperContracts(engine, approvals=approvals, clock=clock, human_roles=human_roles, licence_of=licence_of, phase=phase)
+        self.science_of = science_of
         self._busy: dict[str, Lock] = {}
         self._one = Lock()
 
@@ -86,7 +89,8 @@ class PaperStage:
 
     def replays(self, project_id: str, candidate_of: Callable[[str, str], Any] | None = None) -> Any:
         """The clean replays of a project. The expert's `review` goes here."""
-        return _rules().ScientificReplays(
+        remote = self.science_of(project_id)
+        return (_rules().ScientificReplays if remote is None else remote.replays)(
             self.engine, executor=self.executor, contract_of=self.contracts.frozen, candidate_of=candidate_of or _outside,
             unit_verdicts=self.builds(project_id).verdicts, clock=self.clock, datasets_of=self.datasets_of, human_roles=self.human_roles, sign=self.sign,
             timeout_s=self.timeout_s, phase=self.phase)
@@ -206,9 +210,13 @@ class PaperStage:
                 run, judge, verdicts = read
                 builds.record_review(**where, commit=s.commit, run_id=run, judge=judge, verdicts=verdicts, idempotency_key=mark)
             elif s.state == "RUNTIME":
-                c = candidate_of(project_id, s.commit)
-                checks = _rules().validate_runtime(c.root, c.files, contract=self.contracts.frozen(project_id, cid)["contract"], executor=self.executor,
-                                                   timeout_s=self.timeout_s, datasets=self.datasets_of(project_id, cid), phase=self.phase)
+                remote, held, datasets = self.science_of(project_id), self.contracts.frozen(project_id, cid), self.datasets_of(project_id, cid)
+                if remote is not None:
+                    checks = remote.runtime(held, s.commit, datasets, self.timeout_s)
+                else:
+                    c = candidate_of(project_id, s.commit)
+                    checks = _rules().validate_runtime(c.root, c.files, contract=held["contract"], executor=self.executor, timeout_s=self.timeout_s,
+                                                       datasets=datasets, phase=self.phase)
                 builds.record_runtime(**where, commit=s.commit, checks=checks, idempotency_key=mark)
             elif s.state == "TICKET":
                 d = builds.diagnose(**where, idempotency_key=mark)
@@ -320,6 +328,20 @@ class PaperStage:
         if d["contract_digest"] != held["digest"] or d["commit"] != s.commit or rec["submission"]["source_commit"] != s.commit:
             return said("the replay on record is of another contract or commit")
         return said() if rec["verdict"] == "REPRODUCED" else said(f"the clean replay of the paper's results ended {rec['verdict']}")
+
+    def result(self, project_id: str, research_task_id: str, into: Path) -> dict[str, Any] | None:
+        """The ended reproduction for whoever measures the product: {commit, contract, candidate, replay, problems}, all read at one moment. `candidate`: the
+        frozen snapshot of the commit that was replayed, written below `into`; it and `replay` are None when the repairs were used up. None: it goes on."""
+        from asmh.verify.api import freeze
+        with self.engine.store.read() as u:
+            view, cid = ReadView(u), self.contracts.id_of(research_task_id)
+            if (said := self.reproduction(view, project_id, research_task_id)) is None or not said["frozen"]:
+                return None
+            held = thaw(view.projection(f"record:{CONTRACT}", cid).data)
+            s, _ = self.stands(view, project_id, cid, held)
+            r = view.projection(f"record:{REPLAY_RECORD}", _rules().ScientificReplays.id_of(held["digest"], s.commit)) if s.state == "REPLAY" else None
+        out = {"commit": s.commit, "contract": held["contract"], "candidate": None, "replay": None, "problems": said["problems"]}
+        return out if r is None else {**out, "replay": thaw(r.data), "candidate": freeze(Path(self.repo_of(project_id)), s.commit, into)}
 
 
 def texts(candidate: Any) -> dict[str, str]:
