@@ -50,7 +50,7 @@ from types import SimpleNamespace
 from typing import Any, Callable, Mapping
 
 from asmh.arch.api import current_design_record
-from asmh.core.api import AsmhError, Outage, PolicyDenied, ReadView, Unavailable, ValidationError, new_id, thaw
+from asmh.core.api import AsmhError, Conflict, Outage, PolicyDenied, ReadView, Unavailable, ValidationError, new_id, thaw
 from asmh.sched.integration.controller import (DEPENDENCY_MANIFESTS, DEPS_FILE, INTEGRATION_CONTROLLER,
                                                HOST_HUMAN_WAITS, WAIT, IntegrationController, MergeNotReady, MergeSuperseded, MergeChecks,
                                                is_dependency_manifest, refusal_kind)
@@ -423,9 +423,10 @@ class IntegrationWorker:
             self.waits.clear(project_id, "host:release-branch")
         return [got] if got.get("action") == "OUTSIDE_COMMITS" else []
 
-    def _delivered(self, ctl: IntegrationController, project_id: str, mr_id: str, mr) -> dict | None:
+    def _delivered(self, ctl: IntegrationController, project_id: str, mr_id: str, mr, integrated: str | None) -> dict | None:
         """S3.1.1 (FR-IN-02): the verified candidate's branch and pull request on the repository host, with the ids of its requirements and
-        its evidence. None: done, or no host. A refusal about the candidate itself (a coded PLAN reason: the pull request was closed, the
+        its evidence. ``integrated``: the merge commit the integration verification ran on, which the pull request shows when the release branch
+        moved on since the candidate began. None: done, or no host. A refusal about the candidate itself (a coded PLAN reason: the pull request was closed, the
         candidate changes the host's automation) sends the task back to planning; anything else is a wait of this request."""
         adapter = None if self.repository_host_of is None else self.repository_host_of(project_id)
         if adapter is None:
@@ -435,7 +436,7 @@ class IntegrationWorker:
                     and e.get("outcome") == "PASS"]
         try:
             adapter.deliver(mr.task, mr.requested_commit, requirement_ids=[r["id"] for r in t.data.get("requirement_refs") or []],
-                            evidence_ids=evidence)
+                            evidence_ids=evidence, integrated=integrated)
         except PolicyDenied as e:
             why = list((e.extensions or {}).get("issues") or [])
             if not why or any(refusal_kind(r) == WAIT for r in why):
@@ -446,6 +447,8 @@ class IntegrationWorker:
             return self._refused(ctl, project_id, mr_id, cur, why)
         except Unavailable as e:                         # an outage of the host too: it is not one of the plane's own tooling
             return {"action": "WAITING", "reason": f"the repository host did not take the pull request: {e.detail}"}
+        except Conflict as e:                            # the release branch moved on, or somebody else moved the task's branch
+            return {"action": "WAITING", "reason": f"the pull request does not fit the repository host's branches: {e}"}
         return None
 
     def _stopped(self, ctl: IntegrationController, project_id: str, mr_id: str, mr, key: str) -> dict | None:
@@ -635,7 +638,7 @@ class IntegrationWorker:
         if open_n > 0:
             return {"action": "WAITING", "reason": f"{open_n} side-effect intents on {mr.target_branch} are not "
                                                    "reconciled yet (merge policy: reconcile first)", **note}
-        if cur.outcome == "PASS" and (undelivered := self._delivered(ctl, project_id, mr_id, mr)) is not None:
+        if cur.outcome == "PASS" and (undelivered := self._delivered(ctl, project_id, mr_id, mr, cur.commit)) is not None:
             return {**undelivered, **note}
         try:
             iid = ctl.authorise(mr_id)

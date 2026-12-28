@@ -4,11 +4,12 @@ adapter's three operations: the adapter itself is proven by its owner's tests, s
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
 
-from asmh.core.api import Outage, PolicyDenied
+from asmh.core.api import Conflict, Outage, PolicyDenied
 from asmh.sched.integration import worker as W
 from asmh.sched.integration.controller import HOST_HUMAN_WAITS, PLAN, REASON_KINDS
 from asmh.sched.integration.worker import IntegrationWorker
@@ -18,6 +19,7 @@ from tests.dev.test_integration_controller import A, World, task
 from tests.dev.test_integration_worker import CLOCK, job
 from tests.dev.test_verify_service import needs_grader
 
+MERGE = "e" * 40
 REQ = "req_01J00000000000000000000001"
 
 
@@ -32,10 +34,10 @@ class Host:
             raise self.fresh
         return self.fresh
 
-    def deliver(self, task_id, commit, *, requirement_ids, evidence_ids):
+    def deliver(self, task_id, commit, *, requirement_ids, evidence_ids, integrated=None):
         if self.fault:
             raise self.fault
-        self.delivered.append((task_id, commit, list(requirement_ids), list(evidence_ids)))
+        self.delivered.append((task_id, commit, list(requirement_ids), list(evidence_ids), integrated))
 
     def review(self, task_id, commit, target_revision):
         self.asked.append((task_id, commit, target_revision))
@@ -64,6 +66,8 @@ class Waits:
 
 @pytest.fixture
 def m(tmp_path, monkeypatch):
+    verify = W.verify_merge_tree                             # the commit it ran on is kept only with a signed attempt, which this small world has not
+    monkeypatch.setattr(W, "verify_merge_tree", lambda *a, **kw: replace(verify(*a, **kw), attempt_id="art_x", commit=MERGE))
     w, host, waits = World(tmp_path), Host(), Waits()
     monkeypatch.setattr(W, "_task", lambda _e, t: SimpleNamespace(data={"requirement_refs": [{"id": REQ, "version": 1}]}, state="SUCCEEDED", version=1))
     w.ctl.checks.host = host.review
@@ -83,6 +87,7 @@ def test_at_fr_in_02_the_verified_candidate_is_delivered_with_its_ids_and_merged
     assert a["action"] == "WAITING" and "code owner" in a["reason"], a
     (d,) = m.host.delivered
     assert d[:3] == (m.t, m.c, [REQ]) and d[3] == [e["id"] for e in m.w.facts.evidence[m.t]] and d[3]
+    assert d[4] == MERGE
     assert m.host.asked[-1] == (m.t, m.c, m.w.repo.host.head("main"))
     assert m.waits.counted == [] and m.w.ctl.requests[m.mr].intent is None           # a person is asked on the host: not counted
     m.host.says = []
@@ -107,13 +112,14 @@ def test_a_no_of_the_host_about_the_candidate_refuses_the_request(m, code):
 
 @needs_grader
 def test_a_delivery_that_is_refused_for_the_candidate_refuses_and_any_other_failure_waits(m):
-    for fault in (Outage("the host did not answer"), PolicyDenied("no policy decision is composed"),
+    for fault in (Outage("the host did not answer"), Conflict("integrate and verify again"), PolicyDenied("no policy decision is composed"),
                   PolicyDenied("later", issues=[Reason("HOST_PROTECTION", "not protected")])):
         m.host.fault = fault
         (a,) = m.round()                                   # an outage of the host is not raised as one of the plane's own tooling
+        assert "error" not in a and "pull request" in a["reason"], a
         assert a["action"] == "WAITING" and m.w.ctl.requests[m.mr].status == "AWAITING_VERIFICATION", a
         assert m.host.asked == []                          # nothing was authorised: the merge decision was not even asked
-    assert len(m.waits.counted) == 3
+    assert len(m.waits.counted) == 4
     m.host.fault = PolicyDenied("no", issues=[Reason("HOST_AUTOMATION_CHANGED", "the candidate changes .github/workflows/ci.yml")])
     (a,) = m.round()
     assert m.w.ctl.requests[m.mr].status == "REFUSED" and "workflows" in a["reasons"][0], a
