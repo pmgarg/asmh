@@ -383,7 +383,8 @@ def gate_evidence(session: Any, job: Any, *, gate: str, repository: str, commit:
     number = "gate_" + secrets.token_hex(12)
     session.service.ledger(session.project, {
         "kind": GATE, "session": session.id, "run": number, "gate": gate, "candidate": commit, "tree": tree, "task": task, "suite": found.suite["digest"],
-        "requirements": what.decision, "design": record_digest(what.design), "outcomes": {k: i["outcome"] for k, i in found.items.items()}, "taken": found.taken})
+        "requirements": what.decision, "design": record_digest(what.design), "outcomes": {k: i["outcome"] for k, i in found.items.items()}, "taken": found.taken,
+        **({"unmatched": T.unmatched_of(found.items["ARC-2"]["details"])} if "ARC-2" in found.items else {})})
     publisher = EvidencePublisher(EvidenceProducer(session.signing), None, session.project, lambda: created_at, dict(policy_bundle), session.harness_version)
     out = []
     for name, i in found.items.items():
