@@ -11,7 +11,7 @@ import asmh.thread.api as thread_api
 from asmh.adapters.api import proposal_kinds_for
 from asmh.adapters.trial import context_model_port
 from asmh.context.api import BundleStore, TaskContext, plane_protected_of
-from asmh.core.api import Conflict, PolicyDenied, PreconditionFailed, SqliteStateStore, ValidationError, new_id, thaw
+from asmh.core.api import Conflict, PolicyDenied, PreconditionFailed, SqliteStateStore, Unavailable, ValidationError, new_id, thaw
 from asmh.knowledge import api as K
 from asmh.sched.integration.worker import merge_checks
 from asmh.thread.api import evidence_status
@@ -131,6 +131,16 @@ def test_without_an_evidence_port_nothing_is_verified(s):
     assert s.round() == [(eid, "ADOPTED")] and s.shown() == {}
 
 
+def test_without_the_list_of_revoked_evidence_nothing_is_verified(s):
+    """Otherwise an entry would stay in use after its evidence was revoked, and nobody would be told."""
+    eid = s.propose()
+    s.finish()
+    s.k.revoked = None
+    assert s.round() == [(eid, "ADOPTED")]
+    with pytest.raises(Unavailable, match="revoked evidence"):
+        s.k.verified_run(s.prj, s.a.run)
+
+
 # ------------------------------------------------------------------------------------------ the owner
 def test_a_rule_needs_a_person_even_when_its_run_was_verified(s):
     eid = s.propose("amounts are stored in cents", "CONVENTION")
@@ -198,6 +208,29 @@ def test_stale_replaced_and_left_behind_entries_are_not_served(s):
     assert set(s.shown()) == {f"project-memory/{new}"}
     s.p.clock.advance(days=181)
     assert s.shown() == {} and s.k.open_items(s.prj)["entries"] == []
+
+
+def test_a_replacement_and_the_end_of_the_old_entry_are_one_write(s, monkeypatch):
+    """A stop between two writes would leave the old entry VERIFIED, and it would come back when its replacement is retired."""
+    old = _plant(s, "requests is used for http")
+    s.finish()
+    s.round()
+    new = _plant(s, "httpx is used for http", supersedes=old)
+    put = s.p.eng.put_record
+
+    def stops_before_the_old_entry(kind, rid, *a, **kw):
+        if rid == old:
+            raise Unavailable("the process stopped here")
+        return put(kind, rid, *a, **kw)
+    monkeypatch.setattr(s.p.eng, "put_record", stops_before_the_old_entry)
+    s.round()
+    monkeypatch.undo()
+    s.round()
+    s.k.entries.retire({"id": "olivia", "kind": "human"}, new, "we left httpx")
+    assert s.entry(old).status is K.EntryStatus.SUPERSEDED
+    with s.store.read() as u:
+        served, _ = K.context_entries(u, s.prj, now=s.p.clock.iso(), max_chars=10_000)
+    assert served == []
 
 
 def test_one_damaged_or_wrong_entry_stops_no_other(s):
