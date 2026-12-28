@@ -67,8 +67,8 @@ def test_another_obligation_s_evidence_for_a_shared_criterion_does_not_replace_i
     """DEC28B-01: TO-ADD and TO-LIST both cover a second criterion and only TO-LIST has a PASS for it."""
     extra, real_scope = q.crit[:-1] + "9", PQ.system_scope
 
-    def scope(comp_, criteria):
-        sc = real_scope(comp_, criteria)
+    def scope(comp_, criteria, **kw):
+        sc = real_scope(comp_, criteria, **kw)
         sc["obligation_criteria"] = {o: [*cs, extra] for o, cs in sc["obligation_criteria"].items()}
         return sc
 

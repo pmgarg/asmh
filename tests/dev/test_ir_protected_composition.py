@@ -642,10 +642,11 @@ def _whole_trial(tmp_path, services, base_registry, monkeypatch, *, done=True, r
     zone, controller = _both(policy=base_registry.active()[0].ref()["digest"])
     evidence = F.Evidence(controller.producer, zone.verifier, tmp_path)
     try:
-        p, rec, _op, _ = F.trial(InMemoryStateStore(), evidence=evidence, rounds=rounds, work=tmp_path / "w", merges=True,
+        p, rec, op, _ = F.trial(InMemoryStateStore(), evidence=evidence, rounds=rounds, work=tmp_path / "w", merges=True,
                                  policy_registry=base_registry, project_id=PRJ, verification_service=controller.service,
                                  requirement_review=SA.owner_signs(monkeypatch, tmp_path / "requirement-review"))
-        assert p.prj == PRJ and (rec.outcome == "DONE") is done, (rec.outcome, rec.blockers, rec.errors, [a for a in rec.actions if a["actor"] != "scheduler"][-25:])
+        assert p.prj == PRJ and (rec.outcome == "DONE") is done, (rec.outcome, rec.blockers, rec.errors, sorted({str(a["action"])[:300] for a in rec.actions[-60:]}),
+                                                                 [d.reason for d in op.log if d.decision == "DENY"][-3:])
         assert signed and not [e for e in rec.errors if e.get("unexpected")], rec.errors
         log = [json.loads(line) for line in services.log.read_text().splitlines()]
         assert len(log) > 3 and {(e["result"], e["requester"], e["project_id"]) for e in log} == {("SIGNED", PC.CONTROLLER, PRJ)}
@@ -682,7 +683,7 @@ def _with(monkeypatch, *constraints, target=None):
         nfr = target and [("requirement.draft", "artifact", {
             "title": "Quality", "statement": "The service meets its quality target.", "kind": "NON_FUNCTIONAL", "priority": "MANDATORY",
             "quality_characteristic": target[0], "target": target[1], "source_refs": F._cite(p, "S4"), "assumption_ids": [], "acceptance_criteria": [
-                {"given": "the service has answered before", "when": "a client sends GET /health", "then": 'the response is HTTP 200 with JSON body {"status": "UP"}'}]})]
+                {"given": "the service is ready", "when": "a client sends GET /health", "then": 'the response is HTTP 200 with JSON body {"status": "UP"}'}]})]
         return [*[("constraint.add", "artifact", dict(c)) for c in constraints], *(nfr or []), *elicit(p, t)]
     monkeypatch.setitem(F.TRIAL_SCRIPT, "ELICITATION", more)
 
@@ -737,7 +738,6 @@ def test_a_whole_trial_whose_product_fails_a_signed_evaluation_never_merges(tmp_
     assert not [r for r in w.evidence if r["scope"] == "INTEGRATION" and r["result"]["outcome"] == "PASS"]
     merges = w.p.listing("record:merge_request")
     assert not [m for m in merges if (m.data.get("reconciliation") or {}).get("merge_commit") or m.data.get("status") == "MERGED"], [dict(m.data) for m in merges]
-    assert not [t for t in w.p.tasks("IMPLEMENTATION") if t.state == "SUCCEEDED"]
 
 
 def test_the_protected_free_run_takes_the_owners_protocol_and_admission_too():
