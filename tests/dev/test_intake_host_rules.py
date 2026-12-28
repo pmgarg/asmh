@@ -111,10 +111,40 @@ def test_the_yes_binds_the_repository_the_commit_and_the_content(tmp_path, monke
     with w.p.eng.store.read() as u:
         (asked,) = [thaw(r.data) for r in ReadView(u).projections("record:persistent_wait") if r.data["key"].startswith("intake:")]
     esc = asked["escalation"]
-    assert esc["reason"] == said["reason"]                       # not cut off
+    assert esc["reason"] == said["reason"] and len(esc["reason"]) < 1000                       # not cut off
     assert thaw(a.data["binds"])["artifact_digests"] == [esc["digest"]]
     assert esc["details"]["files"] == {n: git(w.repo, "rev-parse", f"HEAD:{n}") for n in TEST_REPOSITORY}
     assert (esc["details"]["repository"]["number"], esc["details"]["commit"]) == (1001, head)
+
+
+CONFIRMED = ("the permitted files contain only repository administration, documentation, licensing and repository-protection checks, and no "
+             "implementation of the requested product or its acceptance-test solutions")
+OTHER_WAY = "a repository containing such implementation follows the existing-product intake path"
+
+
+def test_the_yes_confirms_that_the_files_hold_no_product_and_no_solution_of_its_tests(tmp_path, monkeypatch, phase6_data):
+    """AT-FR-CX-05: CR-0151 clause 3. The question says it, the digest that the approval binds holds it, and a longest list cuts none of it."""
+    files = {**TEST_REPOSITORY, **{f".github/workflows/a-check-with-a-long-name-{i:02}.yml": "a: 1\n" for i in range(15)}}
+    w = World(tmp_path, monkeypatch, files=files, history=[{"server.py": "x = 1\n"}, {"server.py": None}])
+    w.worker.work(w.p.prj)
+    (a,) = w.questions()
+    with w.p.eng.store.read() as u:
+        (asked,) = [thaw(r.data)["escalation"] for r in ReadView(u).projections("record:persistent_wait") if r.data["key"].startswith("intake:")]
+    assert f"GRANTED starts the product from this commit and confirms that {CONFIRMED}. DENIED starts no builder: {OTHER_WAY}." in asked["reason"]
+    assert asked["details"]["owner_confirms"] == CONFIRMED and thaw(a.data["binds"])["artifact_digests"] == [asked["digest"]]
+
+
+def test_a_yes_to_a_question_without_the_confirmation_starts_nothing(tmp_path, monkeypatch, phase6_data):
+    """AT-FR-CX-05 (NEGATIVE): a yes given before the question said it, or to other words, is no yes to this one."""
+    w = World(tmp_path, monkeypatch)
+    with monkeypatch.context() as m:
+        m.setattr(intake, "CONFIRMS", "it holds no product")
+        w.worker.work(w.p.prj)
+        w.p.grant(w.questions()[0].entity_id, IF.OWNER)
+    with pytest.raises(PolicyDenied, match="has not said yet"):
+        w.start()
+    w.adapter.intake_seen = None
+    assert [x["action"] for x in w.worker.work(w.p.prj)] == ["OWNER_ASKED"]
 
 
 @pytest.mark.parametrize("change", [lambda gh: setattr(gh, "number", 2002), lambda gh: setattr(gh, "name", "acme/other")], ids=["number", "name"])
@@ -204,7 +234,7 @@ def test_the_owners_no_ends_it(tmp_path, monkeypatch, phase6_data):
     w.worker.work(w.p.prj)
     a = w.questions()[0]
     w.p.approvals.deny(a.entity_id, dict(IF.OWNER))
-    with pytest.raises(PolicyDenied, match="refused"):
+    with pytest.raises(PolicyDenied, match=f"refused .*; {OTHER_WAY}"):
         w.start()
     assert w.worker.work(w.p.prj) == []
 

@@ -83,6 +83,39 @@ def test_the_four_steps_in_order(g):
     assert "tok" not in " ".join(g.said) and "PRIVATE" not in " ".join(g.said)
 
 
+def test_the_start_of_a_new_product_is_looked_at_without_a_write(g):
+    """AT-FR-IN-01 on the stand-in: the step `intake` shows the question of CR-0151 on a fit repository, refuses a product, and sends GET only."""
+    from asmh.sched.integration import intake
+    sent, answer = [], g.answer
+    g.answer = lambda m, path, q, b: (sent.append((m, path)), answer(m, path, q, b))[1]
+
+    def put(tree):
+        c = g.git("commit-tree", tree, "-p", g.head("main"), "-m", "x")
+        g.git("update-ref", "refs/heads/main", c)
+        return c
+    product = g.git("rev-parse", "main^{tree}")                # the stand-in begins with files of a product
+    rules = g.git("mktree", stdin=g.git("ls-tree", "main", ".github") + "\n")
+    first = put(rules)
+    assert g.step("intake") and g.said[-1] == "intake: the owner would be asked this question"
+    asked = "\n".join(g.said)
+    assert intake.CONFIRMS in asked and "number 1001" in asked and first in asked and "protection of main: complete" in asked
+    whole, g.protection = g.protection, {**g.protection, "enforce_admins": {"enabled": False}}
+    assert g.step("intake") is False and any(x.startswith("NOT NOW: ") and "administrators" in x for x in g.said)
+    g.protection = whole
+    put(product)
+    g.said.clear()
+    assert g.step("intake") is False and g.said[-1] == "intake: nothing would start"
+    assert g.said[0].startswith(f"REFUSED     {g.head('main')} (main now)") and any(f"not at {first}" in x for x in g.said)
+    assert {m for m, _p in sent} == {"GET", "POST"} and {p for m, p in sent if m == "POST"} == {"/app/installations/5/access_tokens"}
+    c = Check(Setup(REPO, "1", g.key, g.repo.parent / "state", check="tests", api=g.url, git_url=str(g.repo)), say=g.said.append)
+    try:
+        c.intake()
+        with pytest.raises(ValidationError, match="only reads"):
+            c.host.client.request("PUT", f"/repos/{REPO}/pulls/1/merge", {})
+    finally:
+        c.close()
+
+
 def test_a_merge_whose_answer_was_lost_is_found_by_the_next_try(g):
     g.step("propose")
     n, sha = head(g)
