@@ -12,7 +12,7 @@ import json
 import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 from asmh.core.api import AsmhError, InMemoryStateStore, new_id, record_digest, thaw
 from asmh.evals.reviewers import ReviewerRegister, ReviewerTrust, ssh_register_entry, ssh_sign
@@ -29,6 +29,7 @@ from asmh.security.signer_deploy import LocalZone
 from asmh.thread.api import ArtifactStore, EvidenceProducer, EvidenceStore
 from tests.dev import release_world as W
 from tests.dev import test_integration_flow as IF
+from tests.dev import test_p5_parallel_composed as TPC
 from tests.dev.release_run import DEPENDENCIES
 
 VERIFIER = "asmh-verification-controller"
@@ -66,7 +67,7 @@ def discovery(p: Any, _t: Any) -> list:
 
 def elicitation(p: Any, t: Any) -> list:
     """The phase 2 trial's requirements, and one quality target (without a target the QUALITY gate of a release has nothing to decide)."""
-    out = IF._trial_elicitation(p, t)
+    out = TPC._elicitation(p, t)
     small = {"title": "Small source files", "statement": "The service stays small: no source file grows beyond 400 lines.", "kind": "NON_FUNCTIONAL",
              "priority": "MANDATORY", "quality_characteristic": "maintainability", "target": "max module lines <= 400 count",
              "acceptance_criteria": [IF._gwt("the packaged service is ready", "a client sends GET /health", 'the response is HTTP 200 with JSON body {"status": "UP"}')],
@@ -110,19 +111,51 @@ def decide(p: Any, checks: list[dict]) -> str:
 CONTACT = "security@example.test"
 
 
-def build(p: Any, t: Any) -> list:
-    """The builder of the phase 2 trial, which also publishes where a vulnerability is reported."""
-    out = IF._build(p, t)
-    ws = p.repos[t.data["current_run_id"]]
-    (ws / "SECURITY.md").write_text(f"# Security\n\nReport a vulnerability to {CONTACT}. You get an answer within three working days.\n")
+SECURITY = {"SECURITY.md": f"# Security\n\nReport a vulnerability to {CONTACT}. You get an answer within three working days.\n"}
+
+
+class Agents(TPC.BuildsOnMergedWork):
+    """The scripted agents. A builder clones the product's main branch, writes its files, commits and asks for the merge. `building`: for every
+    build task, who else was at work when it began."""
+    building: list[tuple[str, str, list[str]]] = []
+
+    def __init__(self, p: Any, *a: Any, **kw: Any):
+        super().__init__(p, *a, **kw)
+        # what a clone of its own per task isolates; the runtime's own answer (container_isolation) needs Pi containers
+        p.cp.worker_isolation = lambda _view, t: {"worktree": str(p.work / t.entity_id), "network": "none", "database": t.entity_id}
+
+    def launch_all(self, pid: str) -> Any:
+        for a in self.p.listing("approval"):             # STAND-IN: the owner's answer to the open question of the example research plan
+            if a.state == "REQUESTED" and a.data["kind"] == "RISK_ACCEPTANCE":
+                self.p.grant(a.entity_id, OWNER)
+        return super().launch_all(pid)
+
+
+def write(p: Any, t: Any, files: Mapping[str, str], says: str) -> list:
+    """STAND-IN for a building agent: these files on the task's branch, pushed, with the request to merge them."""
+    ws, branch = p.work / t.entity_id, f"task/{t.entity_id}"
+    W.git(p.work, "clone", "-q", str(p.product_repo), str(ws))
+    W.git(ws, "checkout", "-q", "-B", branch, "origin/main")
+    for name, text in files.items():
+        (ws / name).parent.mkdir(parents=True, exist_ok=True)
+        (ws / name).write_text(text)
     W.git(ws, "add", "-A")
-    W.git(ws, "-c", "user.name=b", "-c", "user.email=b@x", "commit", "-q", "-m", "where to report a vulnerability")
-    W.git(ws, "push", "-q", "origin", "HEAD")
+    W.git(ws, "-c", "user.name=b", "-c", "user.email=b@x", "commit", "-q", "-m", says)
+    W.git(ws, "push", "-q", "origin", branch)
     sha = W.git(ws, "rev-parse", "HEAD")
-    return [(kind, how, {**body, "commit": sha} if "commit" in body else body) for kind, how, body in out]
+    p.repos[t.data["current_run_id"]] = ws
+    return [("merge.request", "task", {"source_branch": branch, "target_branch": "main", "commit": sha}),
+            ("result", None, {"commit": sha, "claims": [f"{c}: built" for c in thaw(t.data["acceptance_criteria_refs"])[:1]]})]
 
 
-SCRIPT = {**IF.TRIAL_SCRIPT, "DISCOVERY": discovery, "ELICITATION": elicitation, "DESIGN": design, "IMPLEMENTATION": build}
+def build(p: Any, t: Any) -> list:
+    """The whole installable product first, then its port setting and its health answer by two builders beside each other (S5.1.1)."""
+    part = next(k for k, v in TPC._parts(p).items() if v == sorted(thaw(t.data["acceptance_criteria_refs"])))
+    Agents.building.append((part, t.entity_id, sorted(x.entity_id for x in p.tasks("IMPLEMENTATION") if x.state in ("LEASED", "RUNNING"))))
+    return write(p, t, {**TPC.FIRST, **SECURITY} if part == "first" else TPC.GOOD[part], f"build {part}")
+
+
+SCRIPT = {**IF.TRIAL_SCRIPT, "DISCOVERY": discovery, "ELICITATION": elicitation, "DESIGN": design, "PLANNING": TPC._planning, "IMPLEMENTATION": build}
 
 
 class PathWorld:
@@ -148,11 +181,16 @@ class PathWorld:
     # ------------------------------------------------------------------------------------------------ until the merged product
     def product(self, **more: Any) -> Any:
         """The request, taken by the scripted agents to the merged and verified product."""
-        more = {"script": SCRIPT, "rounds": 400, "plane_kw": {"enabled_phase": 6},
+        Agents.building = []
+        more = {"script": SCRIPT, "rounds": 400, "conductor_opts": TPC.WAIT, "plane_kw": {"enabled_phase": 6},
                 "extra_workers": lambda p: {"phase2": p.plane.workers()["phase2"]}, **more}      # as every plane runs it: the rules measured on a merge tree
-        self.p, self.record, self.operator, self.agents = IF.trial(
-            InMemoryStateStore(), evidence=self.evidence, work=self.at / "work", merges=True, policy_registry=self.policy_registry,
-            project_id=self.pid, clock=self.clock, **more)
+        plain, IF.ScriptedAgents = IF.ScriptedAgents, Agents
+        try:
+            self.p, self.record, self.operator, self.agents = IF.trial(
+                InMemoryStateStore(), evidence=self.evidence, work=self.at / "work", merges=True, policy_registry=self.policy_registry,
+                project_id=self.pid, clock=self.clock, **more)
+        finally:
+            IF.ScriptedAgents = plain
         return self.record
 
     # ------------------------------------------------------------------------------------------------ the release path
