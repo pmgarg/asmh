@@ -59,7 +59,7 @@ STATEMENTS = {"REGRESSION_SCENARIO": {"ACCEPT": ("reason", "criterion", "obligat
 NEED_ROUTES = {
     "STAKEHOLDER_MAP": "stakeholder-map", "RESEARCH_SOURCES": "research-catalog", "CLAIM_CHECK": "claim-check", "QA_MANIFEST": "qa-manifest",
     "QA_REPLACEMENT": "qa-replacement", "OWNER_QUESTION": "owner-question", "DEFECT_TICKET": "defect-ticket", "UNCERTAIN_CHARGE": "unclear-charge",
-    "TASK_BUDGET": "task-budget", "STAGE_WORK_REFUSED": "approval-review",          # with the ESCALATION of its task, which it explains
+    "TASK_BUDGET": "task-budget", "PROTECTED_TEST": "protected-test", "STAGE_WORK_REFUSED": "approval-review",          # with the ESCALATION of its task, which it explains
     "OWNER_DENIED_ESCALATION": "approval-review",                                   # as DENIED_ESCALATION, a question of Statements.questions
     "VERIFIER_CAPABILITY_GAP_OWNER_CHANGE": "ENDS", "VERIFIER_CAPABILITY_GAP_UNDECIDED": "ENDS", "RESEARCH_SOURCE_DENIED": "ENDS",
     "REQUIREMENT_REVIEW_REVOKED": "ENDS", "OWNER_DENIED_STOP": "ENDS", "OWNER_DENIED_QUESTION": "ENDS",      # the last two: the owner's no was the answer
@@ -433,7 +433,7 @@ class RunnerApprovalReviewer:
             self.p.cp.approvals.grant(a["id"], who, str(a["binds_digest"]), decision=item,
                                       acknowledged_assumptions=body["acknowledged_assumptions"])
         else:
-            self.p.cp.approvals.deny(a["id"], who, decision=item)
+            self.p.cp.approvals.deny(a["id"], who, decision=item, notes=str(body.get("notes") or ""))    # CORE2-06: for the work that answers the no
 
     def settle(self, project_id: str) -> list[str]:
         """The owner's signed APPROVE of a FAILED_TERMINAL task's ESCALATION reopens the task (K2 T17, a human act no

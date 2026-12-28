@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import functools
 import json
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -86,6 +87,30 @@ def test_contested_research_is_put_to_the_person_and_the_dependant_goes_on(trial
     assert thaw(f.p.proj("approval", ask.entity_id).data)["approver"]["id"] == TP.RR.OWNER_ID and f.p.state("approval", ask.entity_id) == "GRANTED"
     f.step()
     assert f.state(build) == "LEASED"
+
+
+def test_the_persons_words_reach_the_work_that_answers_their_no(trial, monkeypatch):
+    """CORE2-06: a signed no without its reason has the author guess, at the price of another round."""
+    sys.path.insert(0, str(TP.ROOT / "tools"))
+    import reviewer_cli as CLI
+    x = trial(W.contested_settings())
+    f = x.f
+    res, _build = f.brownfield()
+    c = x.conductor()
+    f.step()
+    f.contested_research(res)
+    (ev,) = records(f, "research_evidence")
+    (ask,) = reviews(f, ev.entity_id)
+    c._answer_approvals()
+    at, typed = x.root / ask.entity_id, iter(["deny", "the lab measured another version"])
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: True))
+    monkeypatch.setattr("builtins.input", lambda *_a: next(typed))
+    got = CLI.approval_review(x.cred, json.loads((at / "packet.json").read_text()), verdict=None, acknowledged=[], notes="",
+                              confirm=lambda s: s.rsplit("Type exactly: ", 1)[1].strip())
+    (at / "decision.json").write_text(json.dumps(got))
+    c._answer_approvals()
+    no = f.p.proj("approval", ask.entity_id)
+    assert (no.state, no.data["decision_notes"]) == ("DENIED", "the lab measured another version")
 
 
 def test_a_lower_research_depth_is_put_to_the_person(trial):

@@ -609,6 +609,10 @@ def approval_review(cred, packet: dict, *, verdict: str | None, acknowledged: li
         sys.stderr.write(f"Your verdict on this approval ({' or '.join(verdicts_of(packet))}) ")
         sys.stderr.flush()
         verdict = input("> ").strip().upper()
+        if verdict == "DENY" and not notes:
+            sys.stderr.write("What is wrong? The agent that corrects it reads your words (one line; Enter alone gives none) ")
+            sys.stderr.flush()
+            notes = input("> ").strip()
     body = decision_body(packet, verdict, identity=cred.identity, role=cred.role, key_id=cred.key_id, notes=notes,
                          acknowledged=acknowledged, statement=statement)
     return sign_decision(body, cred, confirm)
