@@ -920,7 +920,7 @@ def _told(page: str, said: Mapping) -> tuple[str, str, str | None]:
     criteria, check = said.get("criteria"), said.get("check") if isinstance(said.get("check"), Mapping) else {}
     items = (check.get("oracle") or {}).get("checklist") or []
     if not criteria or len(items) != len(criteria) or not all(i.get("critical") is True and str(i.get("item")).startswith(page + SHOWS_TWICE) for i in items):
-        return "UNVERIFIABLE", "no review is composed here that knows the approved criteria and asks a person", None
+        return "UNVERIFIABLE", str(said.get("reason") or "no review is composed here that knows the approved criteria and asks a person"), None
     verdict, why = OR.judged_verdict(check["oracle"], said.get("answer"))
     return verdict, why, OR.awaiting_review_of(said.get("answer")) if verdict == "UNVERIFIABLE" else None
 

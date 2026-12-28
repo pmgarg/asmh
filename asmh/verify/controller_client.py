@@ -6,7 +6,7 @@ from __future__ import annotations
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Iterable, Mapping, Sequence
+from typing import Any, Callable, Iterable, Mapping
 
 from asmh.core.api import AsmhError, NotFound, PolicyDenied, TreeRefused, Unavailable, ValidationError, agent_repository, record_digest
 from asmh.security.api import call_raised
@@ -244,7 +244,7 @@ class RemoteProduct:
         return {env["image"] or RUNNER_IMAGE: env["image_id"], env["browser_image"]: env["browser_image_id"]}[tag]
 
     def run(self, repo: Path | str, commit: str, record: Mapping, signed: Mapping | None, *, packaged: bool, replay: bool,
-            judge: Callable[[Mapping, list], Any] | None, browser: bool, names: Sequence[str] | None = None) -> tuple:
+            judge: Callable[[Mapping, list], Any] | None, browser: bool) -> tuple:
         def answer(question: Mapping[str, Any]) -> Any:
             return judge(question["check"], question["observations"]) if question["kind"] == "judged" and judge is not None else None
         try:
@@ -252,7 +252,7 @@ class RemoteProduct:
         except Unavailable as e:
             raise ExecutorUnavailable(e.detail) from None
         return self.service.job("product", {"repository": repository, "commit": commit, "record": record, "signed": signed, "packaged": packaged,
-                                            "replay": replay, "browser": browser, "judged": judge is not None, "names": names}, answer=answer)
+                                            "replay": replay, "browser": browser, "judged": judge is not None}, answer=answer)
 
 
 def commit_pack(repo: Path | str, commit: str, start: str | None) -> bytes:

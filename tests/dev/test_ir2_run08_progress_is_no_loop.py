@@ -7,13 +7,17 @@ model turn, not in tool output, and stays there in every later request.
 RUN-04: the pinned route's reasoning effort is sent, and thinking is asked for with a summary (Pi drops a thinking block with
 empty text when it sends the conversation again)."""
 import json
+import sys
+from contextlib import nullcontext
 from types import SimpleNamespace
 
 import pytest
 
+from asmh.adapters.api import EngineRunSink
 from asmh.adapters.sdk import LaunchRefused
+from asmh.adapters.pi import runtime as R
 from asmh.adapters.pi.adapter import PiAdapter
-from asmh.context.api import LoopDetector, RunLoopMonitor, WorkState
+from asmh.context.api import LoopDetector, RunLoopMonitor, WorkState, fingerprint
 from tests.dev.test_pi_adapter import PI_LIMITS, Env, pi_image  # noqa: F401 - the fixture
 
 TEST = ("shell", {"command": "python -m pytest -q"})
@@ -370,3 +374,158 @@ def test_no_text_an_agent_writes_makes_the_reading_slow():
             t0 = time.process_time()
             meaning(rel, text)
             assert time.process_time() - t0 < 0.5, (piece, rel)
+
+
+# ------------------------------------------------------------------------------------- DEC28, second answer: what is shown to be material is never discarded
+def with_results(tmp_path, step, result, rounds, *, command="python -m pytest -q", accepted=(), hear=True):
+    """(after which round the runtime suspends, the control plane), when every test call also gives a result: `result(n)` = (output, exit code).
+    The runtime tells the control plane of a new result, unless not `hear`; in the rounds `accepted` a contract change was accepted."""
+    w, m, call = Work(tmp_path), RunLoopMonitor(SimpleNamespace()), ("shell", {"command": command})
+    asked = ("shell.run", {"argv": ["bash", "-c", command]})
+    first = {}
+    for n in range(rounds):
+        rel, text = step(n)
+        change = {"path": rel, "content": text}
+        w.d.observe_tool_call("write", change, w.state.digest())
+        m.verdict(run_id="r", tool="write_file", params=change)
+        w.write(rel, text)
+        if n in accepted:
+            w.d.observe_tool_call("view", {"path": str(n)}, w.state.digest())
+            w.d.established()
+            m.accepted("r", "interface_contract.update")
+        if w.d.observe_tool_call(*call, w.state.digest()).action == "SUSPEND":
+            first.setdefault("runtime", n)
+        if m.verdict(run_id="r", tool=asked[0], params=asked[1]).action == "SUSPEND":
+            first.setdefault("plane", n)
+        if shown := w.d.observe_result(command, *result(n)):
+            if hear:
+                m.telemetry("r", [{"name": "asmh.tool", "attributes": {"asmh.tool.name": "loop_progress", "loop_progress.call": fingerprint(*asked),
+                                                                       "loop_progress.result": shown}}])
+    return first.get("runtime"), first.get("plane")
+
+
+def doc(n):
+    return "a.py", f'def f():\n    """Answers within {n} seconds."""\n    return 1\n'
+
+
+PROGRESS = {
+    "fewer tests fail": lambda n: (f"F..\n{20 - n} failed, {n} passed in 0.{n}s\n", 1),
+    "another test fails": lambda n: (f"FAILED t.py::test_{'abcdefghijklmnopqrst'[n]}\n1 failed in 0.1s\n", 1),
+    "the program answers otherwise": lambda n: (f"the limit is {'abcdefghijklmnopqrst'[n]}\n", 0),
+}
+
+
+@pytest.mark.parametrize("how", PROGRESS)
+def test_a_change_of_prose_that_a_result_shows_to_be_material_is_never_discarded(tmp_path, how):
+    """The reviewer's words: "Independently established material changes ... shall not be discarded solely because this limit has been reached."
+    Twelve new versions of one docstring, and the same command answers differently after each."""
+    assert with_results(tmp_path, doc, PROGRESS[how], 12) == (None, None)
+
+
+def test_an_accepted_change_of_an_approved_contract_is_never_discarded(tmp_path):
+    same = lambda n: ("1 failed in 0.1s\n", 1)                                                                    # noqa: E731
+    assert with_results(tmp_path, doc, same, 14) == (7, 6)
+    assert with_results(tmp_path / "b", doc, same, 14, accepted=range(2, 14, 3)) == (None, None)
+
+
+NO_PROOF = {
+    "the same result": ("python -m pytest -q", lambda n: ("1 failed in 0.1s\n", 1)),
+    "only times, addresses and names of temporary files": (
+        "python -m pytest -q", lambda n: (f"1 failed in 0.{n}s\n<object at 0x7f{n}a{n}b2c>\n/tmp/tmpab{n}xy/out\n2026-12-28 07:{n:02}\n", 1)),
+    "a traceback that shows the docstring": (
+        "python -m pytest -q", lambda n: (f'    def f():\n>       """Answers within {n} seconds."""\nE   assert 0\n1 failed in 0.1s\n', 1)),
+    "a command that only shows files": ("cat a.py && git diff | head", lambda n: (f"+ word {'abcdefghijklmnopqrst'[n]}\n", 0)),
+    "two results by turns": ("python -m pytest -q", lambda n: ("ok\n", 0) if n % 2 else ("no\n", 1)),
+}
+
+
+@pytest.mark.parametrize("how", NO_PROOF)
+def test_what_proves_nothing_does_not_lift_the_limit(tmp_path, how):
+    command, result = NO_PROOF[how]
+    runtime, plane = with_results(tmp_path, doc, result, 14, command=command)
+    assert runtime in (7, 8) and plane in (6, 7, 8), (runtime, plane)
+
+
+def test_a_reworded_docstring_in_a_traceback_is_the_runs_own_word(tmp_path):
+    words = "abcdefghijklmnopqrst"
+    got = with_results(tmp_path, lambda n: ("a.py", f'def f():\n    """Try {words[n]}."""\n    return 1\n'),
+                       lambda n: (f'E   assert 0\n    """Try {words[n]}."""\n1 failed in 0.1s\n', 1), 14)
+    assert got == (7, 6)
+
+
+def test_a_change_that_nobody_classified_is_counted_anew_after_one_that_was(tmp_path):
+    """One new result in round 5; then nothing shows anything and the bound ends the run three versions later."""
+    got = with_results(tmp_path, doc, lambda n: (f"{1 + (n < 5)} failed in 0.1s\n", 1), 16)
+    assert got == (12, 11), got
+
+
+def test_the_control_plane_believes_a_result_only_for_a_call_it_saw_and_once():
+    d = LoopDetector()
+    for n in range(4):
+        d.observe_tool_call("write_file", {"path": "README.md", "content": f"limit {n}\n"})
+        d.observe_tool_call(*TEST)
+    call = fingerprint(*TEST)
+    assert not d.hear_result(fingerprint("shell.run", {"argv": ["other"]}), "sha256:a") and not d.hear_result(call, 7)
+    assert d.hear_result(call, "sha256:a")
+    d.observe_tool_call("write_file", {"path": "README.md", "content": "limit 9\n"})
+    d.observe_tool_call(*TEST)
+    assert not d.hear_result(call, "sha256:a")
+
+
+def test_an_identical_call_without_any_change_stays_a_loop_whatever_it_prints(tmp_path):
+    w = Work(tmp_path)
+    got = []
+    for n in range(4):
+        got.append(w.test())
+        w.d.observe_result("python poll.py", f"answer {'abcd'[n]}\n", 0)
+    assert got == LOOP
+
+
+def through_the_runtime(tmp_path, monkeypatch, check, rounds, accept=()):
+    """After which round the run is stopped: the real runtime and the real sink of the control plane, the transport and policy replaced."""
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    monkeypatch.setattr(R, "OUTPUTS", tmp_path / "out")
+    rt = R.Runtime({"run_id": "r", "task_id": "t", "project_id": "p", "lease_id": "l", "fencing_token": 1, "workspace": str(ws), "token": "x",
+                    "control_sock": str(tmp_path / "s"), "workspace_mode": "rw", "proposal_kinds": ["interface_contract.update"], "tools": [*R.T.TOOLS, *R.PT.TOOL_NAMES]})
+    monitor, run = RunLoopMonitor(SimpleNamespace()), SimpleNamespace(run_id="r", task_id="t", project_id="p")
+    monitor.record = lambda *a, **k: None
+    acks, engine = [], SimpleNamespace(put_record=lambda *a, **k: None, store=SimpleNamespace(read=lambda: nullcontext(
+        SimpleNamespace(projections=SimpleNamespace(get=lambda *a: None)))))
+    sink = EngineRunSink(engine, loops=monitor, admission=lambda r: None, pipeline=SimpleNamespace(
+        accept=lambda run, p: {"proposal_id": p["proposal_id"], "status": "ACCEPTED",
+                                "committed": {"entity": "InterfaceContract", "id": p["proposal_id"], "version": 1}}))
+    monkeypatch.setattr(sink, "_submission_findings", lambda run, p: [])
+    decide = {"CONTINUE": "ALLOW", "WARN": "ALLOW", "SUSPEND": "DENY"}
+    rt.shim.request_permission = lambda tool, params: {"decision": decide[monitor.verdict(run_id="r", tool=tool, params=params).action]}
+    rt.shim.allowed = lambda d: d["decision"] == "ALLOW"
+    rt.shim.emit = lambda batch: sink.telemetry(None, run, {"spans": batch})
+    rt.shim.propose = lambda kind, target, body, **k: acks.append(sink.prepare("proposals", run, {
+        "kind": kind, "body": body, "proposal_id": k["proposal_id"], "idempotency_key": k["idempotency_key"]})) or acks[-1]
+    monkeypatch.setattr(R.PT, "check_call", lambda *a: [])
+    (ws / "check.py").write_text(check)
+    for n in range(rounds):
+        assert not rt.tool("write", {"path": "a.py", "content": doc(n)[1]})["isError"]
+        if n in accept:
+            assert "ACCEPTED" in rt.tool(R.PT.TOOL_NAMES[0], {"kind": "interface_contract.update", "body": {"n": n}, "target": {"id": str(n)}})["text"]
+        text = rt.tool("shell", {"command": f"{sys.executable} check.py"})["text"]
+        if "LOOP_DETECTED" in text or "DENY" in text:
+            return n
+        assert "exit code" in text, text
+    return None
+
+
+SAME = "print('1 failed')\n"
+OTHER = "import re\nn = int(re.search(r'within (\\d+)', open('a.py').read())[1])\nprint(12 - n, 'failed')\nraise SystemExit(1)\n"
+
+
+def test_the_runtime_and_the_control_plane_never_stop_a_run_whose_results_show_progress(tmp_path, monkeypatch):
+    assert through_the_runtime(tmp_path, monkeypatch, OTHER, 12) is None
+
+
+def test_the_runtime_and_the_control_plane_still_stop_a_run_whose_results_stay_the_same(tmp_path, monkeypatch):
+    assert through_the_runtime(tmp_path, monkeypatch, SAME, 12) == 6
+
+
+def test_a_contract_change_the_control_plane_accepted_keeps_the_run_going(tmp_path, monkeypatch):
+    assert through_the_runtime(tmp_path, monkeypatch, SAME, 12, accept=range(2, 12, 3)) is None
