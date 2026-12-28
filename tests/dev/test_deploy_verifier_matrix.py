@@ -137,6 +137,8 @@ CASES = {
     "no RELEASE approval": (put(("approvals",), False), "approval.release", PRODUCTION),
     "no rollback rehearsal": (lambda c: c.level5.pop("rollback_rehearsal"), "evidence.staging_level5", PRODUCTION),
     "no rehearsed migration": (lambda c: c.level5.pop("migration"), "evidence.staging_level5", PRODUCTION),
+    "no restored backup": (lambda c: c.level5.pop("backup_restore"), "evidence.staging_level5", PRODUCTION),
+    "no reconciliation": (lambda c: c.level5.pop("reconciliation"), "evidence.staging_level5", PRODUCTION),
     "a smoke test that failed": (put(("level5", "smoke", "result", "outcome"), "FAIL"), "evidence.staging_level5", PRODUCTION),
     "level 5 evidence of another file": (put(("level5", "smoke", "subject", "artifact_digests"), [GONE]), "evidence.staging_level5", PRODUCTION),
     "revoked level 5 evidence": (lambda c: c.revoked.append(c.level5["smoke"]["id"]), "evidence.staging_level5", PRODUCTION),
@@ -195,7 +197,8 @@ def test_the_autonomy_matrix_can_allow_staging_and_never_production(tmp_path, si
 def test_a_release_without_stored_data_needs_no_migration_and_an_unstated_change_does(tmp_path, signers):
     for changes, outcome in ((False, V.ACCEPT), (None, V.REFUSE)):
         c = D.Case(tmp_path, signers)
-        c.level5.pop("migration")
+        for check in V.DATA_CHECKS:
+            c.level5.pop(check)
         c.manifest_change = lambda m, changes=changes: m.update(changes_data=changes)
         assert c.make().ask(PRODUCTION).outcome == outcome
 
