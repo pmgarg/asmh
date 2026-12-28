@@ -47,8 +47,10 @@ class Path36:
         return out
 
     def approval(self, kind: str, release: str) -> Any:
-        got = [a for a in self.all("approval") if a.data["kind"] == kind and (a.data.get("subject") or {}).get("id") == release and a.state == "GRANTED"]
-        assert len(got) == 1, f"{len(got)} granted {kind} approvals of {release}"
+        """The yes a person gave. It is STALE as soon as what it bound has moved on, which the deployment it allowed does itself."""
+        got = [a for a in self.all("approval") if a.data["kind"] == kind and (a.data.get("subject") or {}).get("id") == release
+               and a.state in ("GRANTED", "STALE") and (a.data.get("approver") or {}).get("kind") == "human"]
+        assert len(got) == 1, f"{len(got)} {kind} approvals of {release} by a person"
         return got[0]
 
     def incidents(self) -> list[dict[str, Any]]:
@@ -119,7 +121,7 @@ class Path36:
         assert states[-4:] == ["PRODUCTION_APPROVED", "CANARY", "PROMOTING", "DEPLOYED"], states
         assert self.w.p.proj("project", self.w.pid).state == "OPERATIONS"
         yes = self.approval("RELEASE", self.first)
-        assert yes.data["decided_by"]["id"] not in {"rita"}, "the reviewer of the source approved the release"
+        assert yes.data["approver"]["id"] not in {"rita"}, "the reviewer of the source approved the release"
         return yes.entity_id
 
     # ------------------------------------------------------------------------------------------------ phase 6: a fault in the serving product
