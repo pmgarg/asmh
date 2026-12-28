@@ -112,7 +112,7 @@ _SPEC += ("design_catalogue", "design_coverage_report", "design_implementation_s
           "trace_gap", "implementation_provenance", "design_in_force")
 _TEST_DATA += ("regression_scenario",)
 _EVIDENCE_AUDIT += ("constraint_evaluation", "constraint_check_request", "impact_analysis", "trace_validation_report",
-                    "defect_route", "library_compat", "analyzer_qualification", "quality_evaluation", "quality_route",
+                    "defect_route", "library_compat", "analyzer_qualification", "quality_evaluation", "quality_route", "gate_statement",
                     "performance_calibration", "performance_measurement", "http_timing_calibration")     # decision 9: the bound and the candidate it was used for
 _SPEC += ("spike_report", "research_report", "research_evidence", "research_source")
 # V-TA-02 (CR-0081): a further run that waited for an open approval request (asmh.policy.approvals.wait_for)

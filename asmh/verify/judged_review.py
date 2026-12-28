@@ -60,6 +60,20 @@ def about_uniqueness(text: Mapping) -> bool:
     return bool(UNIQUENESS_WORDS.search(said)) or any(c.isalpha() and not c.isascii() for c in said)
 
 
+def uniqueness_question(check: Mapping, mandatory: Iterable[str], texts: Mapping[str, Mapping]) -> dict:
+    """{criteria: the approved mandatory criteria about uniqueness, check: what a person is asked}; ``criteria`` empty: no such criterion, and
+    nobody is asked. The question names the page and the criteria as approved, never the records: their ids are new in every run. The control plane
+    asks with its records, and the verification service with those it authenticated itself (DEC28-19): the same texts give the same question."""
+    # a mandatory criterion whose text is not on record cannot be read either
+    found = sorted(c for c in mandatory if c not in texts or about_uniqueness(texts[c]))
+    if not found:
+        return {"criteria": []}
+    said = {c: " ".join(f"{k} {texts[c][k]}" for k in ("given", "when", "then") if (texts.get(c) or {}).get(k)) or "(text not on record)" for c in found}
+    page = str((check["oracle"].get("checklist") or [{}])[0].get("item"))
+    return {"criteria": found, "check": {"id": check.get("id"), "criteria": found, "oracle": {"type": "JUDGED", "family": UNIQUENESS, "checklist": [
+        {"item": f"{page}{SHOWS_TWICE}Is {c} kept? {said[c]}", "critical": True} for c in found]}}}
+
+
 def checklist_digest(oracle: Mapping) -> str:
     return record_digest({"family": oracle.get("family"), "checklist": thaw(oracle.get("checklist") or [])})
 
@@ -104,21 +118,13 @@ class HumanJudgedReview:
         return self._asked(check)
 
     def _doubled(self, check: Mapping) -> dict:
-        """{criteria: the approved mandatory criteria about uniqueness, check: what the person is asked, answer}; ``criteria`` empty: no such
-        criterion, and nobody is asked. The question names the page and the criteria as approved, never the records: their ids are new in every run."""
+        """:func:`uniqueness_question` of the approved records, with the person's ``answer`` where there is one to ask."""
         from asmh.verify.product_loop import criteria_texts, requirements_view
         with self.engine.store.read() as u:
             view = ReadView(u)
             mandatory, texts = requirements_view(view, self.project_id).mandatory_criteria, thaw(criteria_texts(view, self.project_id))
-        # a mandatory criterion whose text is not on record cannot be read either
-        found = sorted(c for c in mandatory if c not in texts or about_uniqueness(texts[c]))
-        if not found:
-            return {"criteria": []}
-        said = {c: " ".join(f"{k} {texts[c][k]}" for k in ("given", "when", "then") if (texts.get(c) or {}).get(k)) or "(text not on record)" for c in found}
-        page = str((check["oracle"].get("checklist") or [{}])[0].get("item"))
-        asked = {"id": check.get("id"), "criteria": found, "oracle": {"type": "JUDGED", "family": UNIQUENESS, "checklist": [
-            {"item": f"{page}{SHOWS_TWICE}Is {c} kept? {said[c]}", "critical": True} for c in found]}}
-        return {"criteria": found, "check": asked, "answer": self._asked(asked)}
+        asked = uniqueness_question(check, mandatory, texts)
+        return {**asked, "answer": self._asked(asked["check"])} if asked["criteria"] else asked
 
     def _asked(self, check: Mapping) -> dict:
         oracle = check.get("oracle") or {}

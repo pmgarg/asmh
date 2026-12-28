@@ -401,21 +401,75 @@ def test_an_install_keeps_the_owners_retention_periods(custody, monkeypatch):
     """Also the install for another commit, for which `installed()` refuses."""
     monkeypatch.setattr(S, "installed", lambda: pytest.fail("compares the commits"))
     doc = json.loads((custody.root / "zones.json").read_text())
-    S.keep_periods(doc)
+    S.keep_the_owners_words(doc)
     assert "retention_days" not in doc["controller"]
     (custody.root / "zones.json").write_text(json.dumps({**doc, "controller": {**doc["controller"], "retention_days": {"TEST_DATA": 730}}}))
-    S.keep_periods(doc)
+    S.keep_the_owners_words(doc)
     assert doc["controller"]["retention_days"] == {"TEST_DATA": 730}
     (custody.root / "zones.json").write_text(json.dumps({"signer": {}}))
-    S.keep_periods(fresh := document())
+    S.keep_the_owners_words(fresh := document())
     assert "retention_days" not in fresh["controller"]
     for broken in ("", "[]", "{"):
         (custody.root / "zones.json").write_text(broken)
-        with pytest.raises(S.Refused, match="retention periods in it are not known"):
-            S.keep_periods(document())
+        with pytest.raises(S.Refused, match="retention periods and the revocations in it are not known"):
+            S.keep_the_owners_words(document())
     (custody.root / "zones.json").unlink()
-    S.keep_periods(fresh := document())
+    S.keep_the_owners_words(fresh := document())
     assert "retention_days" not in fresh["controller"]
+
+
+@pytest.fixture
+def here(tmp_path, monkeypatch):
+    """The owner's command on a computer whose deployment file is the one of tests/dev/zone_services.py."""
+    from tests.dev import zone_services as Z
+    path = Z.deployment(tmp_path)
+    monkeypatch.setattr(S, "ETC", tmp_path)
+    monkeypatch.setattr(S.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(S, "installed", lambda: pytest.fail("compares the commits"))
+    return SimpleNamespace(path=path, owner=Z.owners()[0], doc=lambda: zones.deployment(path))
+
+
+def test_the_procedure_of_a_revoked_key(here, capsys):
+    """CR-0098, steps 1 and 3 of tools/setup_zones.md, "Revoke": the owner's word is in root's file at once; an install with an older register neither
+    forgets it nor lets a call through; one with the updated register does. The broker's side: tests/dev/test_zones.py."""
+    key, was = here.owner["key_id"], here.path.read_bytes()
+    revoke = ["revoke", "--key-id", key, "--reason", "the drive was lost"]
+    assert S.main([*revoke, "--dry-run"]) == 0 and here.path.read_bytes() == was
+    assert S.main(["revoke", "--key-id", "ssh-ed25519:other", "--reason", "x"]) == 1 and here.path.read_bytes() == was      # a wrong id says so
+    assert key in capsys.readouterr().err
+    assert S.main(revoke) == 0 and f"REVOKED {key} of {here.owner['identity']}" in capsys.readouterr().out
+    doc = here.doc()
+    assert zones.open_revocations(doc) == S.still_in_use(doc) == [key] and doc["revocations"]["keys"][key]["reason"] == "the drive was lost"
+    assert [e["status"] for whose in ("owners", "reviewers") for e in zones.register_now(doc, "controller", whose)] == ["REVOKED"] * 2
+    assert {k: v for k, v in doc.items() if k != "revocations"} == json.loads(was)                                        # and nothing else changed
+    for status, waits in (("ACTIVE", [key]), ("REVOKED", [])):
+        entries = [{**here.owner, "status": status}]
+        S.keep_the_owners_words(fresh := document(owners=entries, reviewers=entries))
+        assert zones.open_revocations(fresh) == S.still_in_use(fresh) == waits
+        assert [e["status"] for e in zones.register_now(fresh, "broker")] == ["REVOKED"]
+    S.keep_the_owners_words(fresh := document())                                                                         # the key left the register
+    assert zones.open_revocations(fresh) == [] and key in zones.revocations(fresh)["keys"]
+
+
+def test_a_qa_key_is_revoked_the_same_way(here, capsys):
+    """The controller's side: tests/dev/test_controller_service.py, test_with_a_register_only_a_signed_manifest_runs. The broker does not wait for it."""
+    doc = here.doc()
+    register = here.path.with_name("qa-signers.json")
+    register.write_text(json.dumps({"entries": [{"key_id": "ssh-ed25519:qa", "identity": "quinn-qa"}]}))
+    here.path.write_text(json.dumps({**doc, "controller": {**doc["controller"], "qa_signers": str(register)}}))
+    assert S.main(["revoke", "--key-id", "ssh-ed25519:qa", "--reason", "lost"]) == 0
+    said = capsys.readouterr().out
+    assert "REVOKED ssh-ed25519:qa of quinn-qa" in said and "register of QA signers" in said and "for anybody" not in said
+    assert set(here.doc()["revocations"]["keys"]) == {"ssh-ed25519:qa"} and zones.open_revocations(here.doc()) == []
+
+
+def test_one_reservation_is_revoked_by_its_name(here, capsys):
+    assert S.main(["revoke", "--reservation", "a b", "--reason", "x"]) == 1
+    assert S.main(["revoke", "--reservation", "reservation:one", "--reason", "x"]) == 0
+    assert set(here.doc()["revocations"]["reservations"]) == {"reservation:one"} and "do not know reservation:one" in capsys.readouterr().out
+    assert zones.open_revocations(here.doc()) == []
+    with pytest.raises(SystemExit):
+        S.main(["revoke", "--reason", "neither a key nor a reservation"])
 
 
 def test_the_controller_waits_for_both_volumes():

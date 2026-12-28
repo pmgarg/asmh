@@ -42,7 +42,8 @@ from asmh.adapters.sdk import warm_validators
 from asmh.adapters.shim import CHARS_PER_TOKEN, RunRevoked, Shim, ShimConfig
 from asmh.core.api import open_to_owner
 from asmh.core.interfaces import ValidationError, record_digest
-from asmh.context.api import SECRET_PATTERNS, ArchiveFailed, LoopDetector, Reminders, RepositoryContext, RunContext, WorkState, is_overflow, paths_in
+from asmh.context.api import (CONTRACT_KINDS, PROGRESS_STEP, SECRET_PATTERNS, ArchiveFailed, LoopDetector, Reminders, RepositoryContext, RunContext,
+                              WorkState, fingerprint, is_overflow, paths_in)
 
 MODEL_PORT = 18080
 TOOL_SOCK = "/tmp/asmh-tools.sock"
@@ -486,6 +487,11 @@ class Runtime:
                 text = f"{out.output}\n[exit code: {out.exit_code if out.exit_code is not None else out.killed}]"
                 err = out.exit_code != 0
                 code = out.exit_code if out.exit_code is not None else -9
+                with self._lock:
+                    shown = self.loop.observe_result(str(args["command"]), out.output, out.exit_code)
+                if shown:      # CR-0075: the control plane sees no results; it hears at once that this one is new, before the next call
+                    self.step_span(PROGRESS_STEP, {"call": fingerprint(*reqs[0]), "result": shown})
+                    self.flush_spans()
             else:
                 root, a = self.ws, args
                 if self.root_for(args) is OUTPUTS:
@@ -558,6 +564,9 @@ class Runtime:
                         shown["schema"] = schema
                     text, err = json.dumps(shown, indent=1), ack.get("status") == "REJECTED"
                     outcome = str(ack.get("status"))
+                    if outcome == "ACCEPTED" and kind in CONTRACT_KINDS:          # the control plane's own word (CR-0075)
+                        with self._lock:
+                            self.loop.established()
                 except RunRevoked as e:
                     return {"isError": True, "text": f"[asmh: run revoked: {e}]"}
                 except ValidationError as e:          # the shim's own K5 check: the message never left the sandbox

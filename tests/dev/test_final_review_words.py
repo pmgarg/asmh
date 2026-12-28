@@ -69,7 +69,7 @@ def test_a_check_that_breaks_on_one_approval_leaves_it_to_a_person():
     """The operator's rule never decides it, and the port around the operator, which asks a person for what the rule leaves, is reached."""
     def facts(_pid, handle, _a):
         raise ValueError("could not convert string to float: '1.2.3'")
-    nothing = NS(read=lambda: nullcontext(NS(projections=NS(get=lambda *_: None))))
+    nothing = NS(read=lambda: nullcontext(NS(projections=NS(get=lambda *_: None, list=lambda *_: []))))
     rule = type("Rule", (), {"rule": O.load_rule(), "__call__": lambda self, _p: (True, "")})()
     op = O.EvaluationOperator(nothing, rule, test_facts=facts, record=lambda *a, **k: pytest.fail("decided"))
     assert op.decide(_asks()["ap1"]) is None

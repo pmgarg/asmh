@@ -51,6 +51,8 @@ is registered only when another person than its author approved that. The regist
 
 PROTECTED_TEST / ``accept``, target ``{test, digest, reason}`` (CR-0093, FR-VR-06): the owner's yes to one protected test, or to the questions
 that are open about it. The verification controller's service takes a person's answer about a test in this signed form only.
+``retire``, the same target: the test leaves the suite. Needed only for a test that was set aside without a signed change of its
+requirement (it failed on several candidates, or a new design cannot start it); its criterion gets no evidence until then.
 ``questions.json`` lists what waits, with the command (``tests``).
 
 RISK_ASSESSMENT / ``record``, target ``{assessment, reason}`` (CR-0089, FR-POL-13): the project's risks were assessed: ``assessment`` is
@@ -142,6 +144,7 @@ class OwnerOperations:
             ("REQUIREMENT_CHANGE", "withdraw"): self._withdraw_change,
             ("QA_REPLACEMENT", "approve"): self._approve_replacement,
             ("PROTECTED_TEST", "accept"): self._accept_test,
+            ("PROTECTED_TEST", "retire"): self._retire_test,
             ("RISK_ASSESSMENT", "record"): self._assess_risks,
             ("RISK_ASSESSMENT", "accept"): self._accept_risk,
             ("RESEARCH_ROUTE", "expert"): lambda pid, target, grant: self._route(pid, target, grant, withdraw=False),
@@ -384,6 +387,9 @@ class OwnerOperations:
 
     def _accept_test(self, project_id: str, target: dict, grant: dict) -> dict:
         return self.cp.test_reviews.apply(project_id, target, self._owner(project_id, grant))
+
+    def _retire_test(self, project_id: str, target: dict, grant: dict) -> dict:
+        return self.cp.test_reviews.retire(project_id, target)
 
     def _raise_budget(self, project_id: str, target: dict, grant: dict) -> dict:
         return self.cp.budget_raises.apply(project_id, target, {"id": grant["decided_by"], "kind": "human"})
