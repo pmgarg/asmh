@@ -24,7 +24,7 @@ def makers(view: Any, manifest: Mapping[str, Any]) -> dict[str, list[str]]:
     authors = {p.entity_id for p in view.projections("run") if p.data.get("task_id") in tasks}
     if silent := sorted(tasks - {p.data.get("task_id") for p in view.projections("run")}):
         raise PreconditionFailed(f"nobody knows who made the changes of {', '.join(silent[:5])}: no run of the task is on record")
-    commits = {manifest["source_commit"]} | {d["requested_commit"] for d in requests.values()} | {
+    commits = {manifest["source_commit"]} | {d.get("requested_commit") for d in requests.values()} | {
         c for d in requests.values() if (c := (d.get("integration") or {}).get("commit"))} | {
         c for d in requests.values() if (c := (d.get("reconciliation") or {}).get("merge_commit"))}
     reviews = {p.entity_id: thaw(p.data) for p in view.projections("record:judged_review")
