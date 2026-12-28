@@ -176,7 +176,9 @@ def test_a_body_that_was_cut_off_reaches_no_handler(tmp_path, name):
     s.connect(str(tmp_path / name))
     s.sendall(b"POST /v1/x HTTP/1.1\r\nHost: x\r\nContent-Length: 9\r\n\r\n{}")
     s.shutdown(socket.SHUT_WR)
-    got = s.recv(65536)
+    got = b""
+    while chunk := s.recv(65536):                                             # the head and the body come in one piece or in two
+        got += chunk
     s.close()
     (srv[0] if isinstance(srv, tuple) else srv).shutdown()
     assert b" 400 " in got.split(b"\r\n")[0] and b"2 of 9 bytes" in got
