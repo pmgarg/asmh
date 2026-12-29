@@ -65,14 +65,12 @@ def zone(monkeypatch):
         if clock:
             controller.clock = clock
         keys = [{**key_as(p, role)[0], "person": f"{p} person"} for p, role in people]
-        fetched = lambda at=None: Z.installed(path, reviewers_as_of=datetime.fromtimestamp(controller.clock() if at is None else at, timezone.utc).isoformat())  # noqa: E731
-        Z.installed(path, reviewers=keys)
-        fetched()
+        branch = Z.Branch(path, keys)                                       # root's own file names other people: only the branch counts
         sz = PC.SignerZone(project=project, operations=new_id("prj"))
         cz = PC.ControllerZone(project=project, signer=sz, harness_version="0.1.0", **(Z.under_protocol() if scope else {}))
-        z = SimpleNamespace(people=lambda now: Z.installed(path, reviewers=[dict(e) for e in now]), controller=controller, fetched=fetched, path=path, sz=sz, cz=cz, service=cz.service, project=project,
+        z = SimpleNamespace(people=lambda now: setattr(branch, "entries", [dict(e) for e in now]), controller=controller, branch=branch, path=path, sz=sz, cz=cz, service=cz.service, project=project,
                             signed=lambda: cz.report()["signatures"]["by_signer"], ledger=lambda: controller.entries(project))
-        opened.append([cz, sz, controller, signer_])
+        opened.append([cz, sz, controller, signer_, branch])
         return z
     yield serve
     for x in (x for four in opened for x in four):
@@ -150,7 +148,7 @@ def test_at_fr_vr_18_a_judge_that_errs_is_not_calibrated_and_older_labels_do_not
 
 
 def _revoked(z):
-    z.people({**e, "status": "REVOKED"} if e["identity"] == "quinn" else e for e in z.controller.reviewers)
+    z.people({**e, "status": "REVOKED"} if e["identity"] == "quinn" else e for e in z.branch.entries)
 
 
 def _runs(z, phase):
@@ -159,7 +157,7 @@ def _runs(z, phase):
 
 
 def _one_person(z):
-    z.people({**e, "person": "the same"} for e in z.controller.reviewers)
+    z.people({**e, "person": "the same"} for e in z.branch.entries)
 
 
 REST = {k: v for n, (k, v) in enumerate(TRUTH.items()) if n}
@@ -355,6 +353,29 @@ def test_at_fr_vr_20_the_service_runs_the_replay_and_signs_the_experts_decision(
         x.decide(x.decision(got, decision="REJECT"))
 
 
+def test_at_fr_vr_18_a_signed_file_stands_only_while_the_branch_says_so(desk):
+    """AT-FR-VR-18, AT-FR-VR-20, CR-0170 point 6: the service says who signed each file, by the register at this moment, and nothing about a file that no person
+    with that role signed for this project."""
+    row = lambda capability, operation, envelope: {"capability": capability, "operation": operation, "envelope": envelope}  # noqa: E731
+    label, says = (lambda env: row("CALIBRATION_LABELS", "answer", env)), (lambda *rows: desk.service.ask("decisions_stand", files=list(rows)))
+    good, (own, _) = [label(f) for f in desk.files()], desk.statements()
+    assert says(*good, row("LABELLER_INDEPENDENCE", "attest", own)) == ["quinn", "olivia", "olivia"] and says() == []
+    env = good[0]["envelope"]
+    assert says(label({**env, "body": {**env["body"], "decided_by": "olivia"}}), label(answers(new_id("prj"), "quinn", at=desk.at)), label(None), label({}), label(own),
+                label(answers(desk.project, "quinn", at=desk.at + timedelta(hours=1))), row("LABELLER_INDEPENDENCE", "attest", env), good[1]) == [None] * 7 + ["olivia"]
+    for bad in ([{**good[0], "who": "quinn"}], "quinn", [None], [row("NVERSION", "allow", env)], [row("CALIBRATION_LABELS", "attest", env)]):
+        with pytest.raises(ValidationError, match="come as|only these"):
+            desk.service.ask("decisions_stand", files=bad)
+    entries = desk.branch.entries
+    _revoked(desk)
+    assert says(*good) == [None, "olivia"]
+    desk.people({**e, "role": "EXPERT"} if (e["identity"], e["role"]) == ("olivia", "LABELLER") else e for e in entries)
+    assert says(*good) == ["quinn", None]
+    desk.branch.up = False
+    with pytest.raises(Unavailable, match="cannot establish which keys"):
+        says(*good)
+
+
 def test_at_fr_vr_20_cached_results_and_wrong_numbers_earn_nothing_there_either(lab):
     """AT-FR-VR-20: a submission that copies what it brought is not reproduced, and an expert's yes changes no number."""
     x = lab({**FILES, **CACHED, "reproduce.py": "print('see metrics/')\n"})
@@ -462,7 +483,7 @@ def test_at_fr_vr_20_an_experts_own_key_decides_on_a_replay_and_signs_nothing_el
     """AT-FR-VR-20, CR-0170 (proposed): a person who only decides on replays holds no owner's key; a labeller's key decides nothing."""
     x = lab()
     own = {r: owner_key(f"nadia-{r.lower()}", r) for r in ("EXPERT", "LABELLER", "RELEVANCE_REVIEWER", "OWNER_APPROVER")}
-    x.z.people([*x.z.controller.reviewers, *({**k[0], "person": "Nadia"} for k in own.values())])
+    x.z.people([*x.z.branch.entries, *({**k[0], "person": "Nadia"} for k in own.values())])
     got = x.replay()
     for role in ("LABELLER", "RELEVANCE_REVIEWER", "OWNER_APPROVER"):            # an owner's key does not say that its holder is an expert
         with pytest.raises(PolicyDenied, match=f"not '{role}'"):

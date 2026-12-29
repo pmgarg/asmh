@@ -80,7 +80,7 @@ def test_at_fr_vr_20_the_service_counts_no_revoked_expert(lab):  # noqa: F811
     """AT-FR-VR-20: the verification service reads its own copy of the register: a key revoked there decides nothing, with a file from before too."""
     x = lab()
     got = x.replay()
-    good, entries = x.decision(got), list(x.z.controller.reviewers)
+    good, entries = x.decision(got), list(x.z.branch.entries)
     x.z.people({**e, "status": "REVOKED"} if e["identity"] == "erin" else e for e in entries)
     with pytest.raises(PolicyDenied, match="is revoked"):
         x.decide(good)

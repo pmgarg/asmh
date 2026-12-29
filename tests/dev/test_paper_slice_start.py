@@ -181,6 +181,8 @@ def start(world, monkeypatch, tmp_path, producer, verifier, policy_trust, signed
     zone = request.getfixturevalue("services")
     register = [e for e in json.loads(world.register.read_text())["entries"]]
     Z.installed(zone.path, reviewers=register)
+    branch = Z.Branch(zone.path, register)                       # STAND-IN for the governance branch (CR-0170 point 6): the service asks it each time
+    request.addfinalizer(branch.close)
     zone.controller.enabled_phase = 5
     monkeypatch.setattr(TOP, "POLICY", base_registry.active()[0].ref()["digest"])
     monkeypatch.setattr("asmh.evals.operator.load_protocol", lambda: world.p)         # the same made-up protocol for the service

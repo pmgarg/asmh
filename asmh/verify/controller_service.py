@@ -790,6 +790,7 @@ class ControllerService:
         self.acceptance = self.state / "acceptance"                  # what the owner gave (asmh/verify/controller_acceptance.py)
         self._lock, self._ledger_lock = threading.Lock(), threading.Lock()
         self._now = now or (lambda: {"controller": entry})
+        self.register = S.RegisterNow(lambda: self._now()["controller"].get("register_socket"), lambda: self.clock())      # CR-0170, proposed
         import asmh.evals.api                                        # noqa: F401  (what reads their signatures: loaded here, so that _code names it)
         self.commit = str(entry.get("commit") or "")                 # what the setup installed: the only candidate a scope may name
         self.withheld: dict[str, str] = {}                           # project -> REVOKED or SHREDDED, by the ledger
@@ -837,10 +838,11 @@ class ControllerService:
         """Whose signed review counts: the owners and the independent verifiers."""
         return tuple(S.register_now(self._now(), "controller", "reviewers")) or self.owners
 
-    @property
-    def register_as_of(self) -> Any:
-        """When root last fetched the register of these entries from the governance branch (`setup_zones.py register`); None: nobody said."""
-        return self._now()["controller"].get("reviewers_as_of")
+    def reviewers_now(self) -> list[dict[str, Any]]:
+        """CR-0170 (proposed): the same people as the protected governance branch names them at this moment, a key that was revoked here as revoked. Asked for
+        every use, and refused while it cannot be read (asmh/security/register_source.py)."""
+        gone = self.revoked_keys()
+        return [{**e, "status": "REVOKED"} if e.get("key_id") in gone else e for e in self.register.entries()]
 
     @property
     def staging(self) -> dict[str, Any]:
