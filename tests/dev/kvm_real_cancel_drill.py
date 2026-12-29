@@ -104,7 +104,8 @@ if "ASMH_DRILL_STATE" not in os.environ:
         threading.Thread(target=watch, daemon=True).start()
         done = run_private(Path(__file__).resolve(), "cp21_trial_drive_drill.py")
         say(f"the end of the drill's private log:\n{log_of(os.environ.get('GITHUB_RUN_ID') or 'local')}")
-        assert remove_tree(at), at                             # nothing to judge: the next job begins anew
+        if not (at / "holding").exists():                      # else this job was cancelled, and the next one judges what it left
+            assert remove_tree(at), at
         raise AssertionError(f"nobody cancelled this job while it held its container; the trial ended by itself: {done['exit']}")
 
     def _bootstrap(at: Path) -> None:
