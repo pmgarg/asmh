@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from asmh.core.api import PolicyDenied
 from asmh.verify.api import QaSignerRegister
 from tests.dev import acceptance_run as A
 from tests.dev import protected_run_product as P
@@ -165,6 +166,31 @@ def test_the_private_process_gets_no_bytecode_cache_of_its_launcher(tmp_path, ow
     r, _summary = launch(tmp_path, owner)
     assert r.returncode == 0, r.stdout[-1500:] + r.stderr[-1500:]
     assert set(json.loads(seen.read_text())) <= {"PYTHONPATH"}, "PYTHONPATH is this test's own"
+
+
+def test_no_process_that_a_protected_run_starts_inherits_its_bytecode_cache(tmp_path, monkeypatch):
+    """The same fault in the look at the boundaries, which would have stopped the protected free run next."""
+    from tests.dev import protected_composition as PC
+    monkeypatch.setenv("PYTHONPYCACHEPREFIX", str(tmp_path / "cache-of-the-launcher"))
+    seen = {}
+    monkeypatch.setattr(PC, "same_launcher", lambda *_a: [])
+    monkeypatch.setattr(PC.subprocess, "run", lambda *_a, env, **_kw: seen.update(env) or subprocess.CompletedProcess([], 1, b"", b""))
+    with pytest.raises(PolicyDenied):
+        PC.demonstrate_boundaries()
+    assert seen["PATH"] and "PYTHONPYCACHEPREFIX" not in seen
+
+
+def test_the_start_checks_ask_all_and_say_which_wait_for_the_owner():
+    from tests.dev import kvm_real_start_checks as S
+    from tests.dev.owner_protocol import OwnerProtocolRefused
+
+    def no(kind):
+        def f():
+            raise kind("because")
+        return f
+    lines = []
+    said = S.ask([("a", no(PolicyDenied)), ("b", no(OwnerProtocolRefused)), ("c", lambda: {"x": 1}), ("d", no(SystemExit)), ("e", lambda: None)], lines.append)
+    assert [s.split(":")[0] for s in said.values()] == ["REFUSED", "WAITS FOR THE OWNER", "ok", "REFUSED", "ok"] and len(lines) == 5
 
 
 def test_a_rehearsal_publishes_its_whole_report(tmp_path, owner):

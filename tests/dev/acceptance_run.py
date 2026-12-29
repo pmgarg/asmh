@@ -299,14 +299,12 @@ def run_private(outer: Path, body: str, *, publish_report: bool = False) -> dict
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     folder.chmod(0o700)
     argv = [f"pycache_prefix={tempfile.mkdtemp(dir=folder)}" if a.startswith("pycache_prefix=") else a for a in argv]
-    # this process's own private bytecode cache (execution_identity.isolate_bytecode) is no input of the child, which makes one of its own:
-    # its identity check refuses an inherited one, as it must (run 52462369724)
-    inherited = {k: v for k, v in os.environ.items() if k != "PYTHONPYCACHEPREFIX"}
+    from tests.dev.protected_composition import launchers_environment
     private, public = folder / "report.json", os.environ.get("ASMH_KVM_REPORT")
     private.unlink(missing_ok=True)
     with open(os.open(folder / "log.txt", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "ab") as log:
         code = _run_as_own(argv, cwd=ROOT, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-                           env={**inherited, PRIVATE_ENV: "1", "ASMH_KVM_REPORT": str(private)})
+                           env={**launchers_environment(), PRIVATE_ENV: "1", "ASMH_KVM_REPORT": str(private)})
     try:
         private.chmod(0o600)
         report = json.loads(private.read_text(encoding="utf-8"))
