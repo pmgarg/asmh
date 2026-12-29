@@ -586,10 +586,13 @@ def failure_class(verdict, observations):
     return "WRONG_ANSWER"
 
 
-def run_checks(act: Callable[[dict], dict], manifest: Mapping, judge=None, names: Iterable[str] | None = None) -> list[dict]:
+def run_checks(act: Callable[[dict], dict], manifest: Mapping, judge=None, names: Iterable[str] | None = None,
+               timing: Callable[..., tuple[str, str | None, str]] | None = None) -> list[dict]:
     """Execute every check of the manifest through the adapter and evaluate its oracle on the recorded observations. Black-box
     observations through public operations decide; white-box corroboration can only turn PASS into FAIL; resource limits turn PASS into
-    FAIL (or UNVERIFIABLE when not measured). ``names``: the words of the approved criteria (:func:`words_of`), None when the caller has none."""
+    FAIL (or UNVERIFIABLE when not measured). ``names``: the words of the approved criteria (:func:`words_of`), None when the caller has none.
+    ``timing(check, observations, act)``: (verdict, failure class, why) of a PERFORMANCE check by a calibrated measurement
+    (asmh.verify.product_timing), which every session of a control plane from phase 2 has (CR-0105)."""
     out, known = [], None if names is None else known_names(manifest, names)
     env = manifest.get("environment") if isinstance(manifest.get("environment"), dict) else {}
     env_limits = env.get("limits") or {}
@@ -616,6 +619,8 @@ def run_checks(act: Callable[[dict], dict], manifest: Mapping, judge=None, names
             res = judge(c, observations + wb) if judge is not None else None
             v, why = judged_verdict(c["oracle"], res)
             awaiting = awaiting_review_of(res) if v == "UNVERIFIABLE" else None
+        elif (c.get("oracle") or {}).get("type") == "PERFORMANCE" and timing is not None:
+            v, cls, why = timing(c, observations, act)
         else:
             v, why = decide(c.get("oracle"), observations, known)
             ended = next((o for o in (x["observation"] for x in observations) if o.get("timed_out") is True or o.get("crash") is True), None)

@@ -24,9 +24,9 @@ Three layers, all deterministic (owner principle 1: no LLM where code decides):
 `ConstraintRegister` is the lifecycle of FR-RQ-09's amendments: a proposal binds nothing; only the owner or an architect
 (human) accepts, and an acceptance that would create a MANDATORY conflict or a structural problem is refused;
 `applicable` resolves the scope (a scope naming a superseded requirement or criterion, or only dead tasks, applies to
-every task); `record_check` stores results per (constraint version, tree), and an automated result is never replaced
-by a manual one; MANUAL and LLM_JUDGE constraints need a QA human's recorded check for the tree. `gate` is the
-constraint gate's input: every applicable accepted MANDATORY constraint has a PASS for that exact tree.
+every task); `record_check` stores results per (constraint version, change: tree, commit and target), and an automated result is never replaced
+by a manual one; MANUAL and LLM_JUDGE constraints need a QA human's recorded check for the change. `gate` is the
+constraint gate's input: every applicable accepted MANDATORY constraint has a PASS for that exact change.
 
 Nothing to check is never a pass (phase 2 review R3): a checker whose parameters bound nothing (no allow/deny/require,
 no min/max, a minimum of 0, no package or host named, a host that cannot be canonicalised) is refused at registration,
@@ -1195,6 +1195,7 @@ def evaluation_record(constraints: Sequence[Mapping[str, Any]], ev: CheckEvidenc
 # ----------------------------------------------------------------------------------------------- register
 CONSTRAINT_RECORD = "constraint"
 CHECK_RECORD = "constraint_check"
+CHECKED = ("tree", "commit", "target")
 
 
 def constraint_problems(c: Mapping[str, Any]) -> list[str]:
@@ -1213,7 +1214,7 @@ def _derived_id(prefix: str, *parts: Any) -> str:
 class ConstraintRegister:
     """FR-RQ-04 / FR-RQ-09 constraint lifecycle over the core engine. One `constraint` record per constraint id holds
     every version with its status (PROPOSED, ACCEPTED, SUPERSEDED); one `constraint_check` record per
-    (constraint version, tree) holds its check result.
+    (constraint version, change: tree, commit and target) holds its check result.
 
     `roles(principal_id) -> set[str]` resolves human roles (C04 identity); `current(id) -> version | None` gives the
     current version of a requirement / criterion reference; `task_state(task_id) -> str | None` lets a scope that
@@ -1315,16 +1316,23 @@ class ConstraintRegister:
         return [r["constraint"] for r in self.accepted(project_id) if covers(
             r["constraint"], mine, current=self.current, dead=lambda t: self.task_state(t) in (None, *self.DEAD_TASK_STATES))]
 
-    def record_check(self, project_id: str, key: str, tree: str, result: Mapping[str, Any], *,
+    @staticmethod
+    def _subject(of: Mapping[str, str]) -> dict[str, str]:
+        """What a check is about: a tree, the candidate commit it holds and the revision that this was merged into. The same tree of another commit or
+        target is another subject, as a rule reads the commit's message and what the change adds to its target."""
+        if set(of) != set(CHECKED) or not all(re.fullmatch(r"[0-9a-f]{40}", str(of[k])) for k in CHECKED):
+            raise ValidationError(f"a check is about {CHECKED}, each a full commit or tree id")
+        return {k: str(of[k]) for k in CHECKED}
+
+    def record_check(self, project_id: str, key: str, of: Mapping[str, str], result: Mapping[str, Any], *,
                      actor: Mapping[str, str]) -> dict[str, Any]:
-        """Store the check of one accepted constraint for one tree. Automated (RULE/TEST) results come only from
+        """Store the check of one accepted constraint for one subject (:meth:`_subject`). Automated (RULE/TEST) results come only from
         the verification controller; MANUAL / LLM_JUDGE results only from a QA human. An automated result is never
         replaced by a manual one; a stored result is never overwritten."""
         rec = self.get(project_id, key)
         if rec is None or rec["status"] != "ACCEPTED":
             raise PolicyDenied(f"constraint {key} is not accepted")
-        if not re.fullmatch(r"[0-9a-f]{40}", tree or ""):
-            raise ValidationError("tree must be a full commit or tree id")
+        of = self._subject(of)
         if result.get("verdict") not in ("PASS", "FAIL", UNKNOWN):
             raise ValidationError("verdict is PASS, FAIL or UNKNOWN")
         auto = rec["constraint"]["check_kind"] in AUTOMATED
@@ -1332,26 +1340,26 @@ class ConstraintRegister:
             raise PolicyDenied("an automated constraint result comes only from the verification controller")
         if not auto and not (actor.get("kind") == "human" and QA_ROLE in set(self.roles(actor["id"]))):
             raise PolicyDenied("a MANUAL or LLM_JUDGE constraint check is recorded by a QA human")
-        rid = _derived_id("evd", "constraint_check", project_id, key, tree)
+        rid = _derived_id("evd", "constraint_check", project_id, key, of)
         with self.engine.store.read() as u:
             prior = u.projections.get(f"record:{CHECK_RECORD}", rid)
         if prior is not None:
-            raise Conflict(f"a check of {key} for {tree} is already recorded (results are never replaced)")
-        data = {"constraint": key, "tree": tree, "verdict": result["verdict"],
+            raise Conflict(f"a check of {key} for {of} is already recorded (results are never replaced)")
+        data = {"constraint": key, **of, "verdict": result["verdict"],
                 "evidence": list(result.get("evidence") or []), "automated": auto, "by": dict(actor)}
         self.engine.put_record(CHECK_RECORD, rid, data, project_id=project_id, actor=actor,
                                idempotency_key="check", expected_version=0)
         return data
 
-    def check_for(self, project_id: str, key: str, tree: str) -> dict[str, Any] | None:
+    def check_for(self, project_id: str, key: str, of: Mapping[str, str]) -> dict[str, Any] | None:
         with self.engine.store.read() as u:
-            p = u.projections.get(f"record:{CHECK_RECORD}", _derived_id("evd", "constraint_check", project_id, key, tree))
+            p = u.projections.get(f"record:{CHECK_RECORD}", _derived_id("evd", "constraint_check", project_id, key, self._subject(of)))
         return thaw(p.data) if p is not None else None
 
-    def gate(self, project_id: str, task: Mapping[str, Any] | None, tree: str) -> list[str]:
-        """Constraint gate input: reasons to refuse the merge / release of `tree` (empty = pass). Every applicable
+    def gate(self, project_id: str, task: Mapping[str, Any] | None, of: Mapping[str, str]) -> list[str]:
+        """Constraint gate input: reasons to refuse the merge / release of the subject `of` (empty = pass). Every applicable
         accepted MANDATORY constraint (all accepted ones when `task` is None: release tree) needs a recorded PASS for
-        exactly this tree; a MANDATORY composite needs every member's PASS."""
+        exactly this subject; a MANDATORY composite needs every member's PASS."""
         cons = self.applicable(project_id, task) if task is not None else [r["constraint"] for r in self.accepted(project_id)]
         why = []
         for c in cons:
@@ -1359,9 +1367,9 @@ class ConstraintRegister:
                 continue
             members = [_ref(m) for m in c["relation"]["members"]] if c.get("relation") else [_key(c)]
             for k in members:
-                chk = self.check_for(project_id, k, tree)
+                chk = self.check_for(project_id, k, of)
                 if chk is None:
-                    why.append(f"{k}: no recorded check for {tree}")
+                    why.append(f"{k}: no recorded check for {of}")
                 elif chk["verdict"] != "PASS":
-                    why.append(f"{k}: {chk['verdict']} for {tree}")
+                    why.append(f"{k}: {chk['verdict']} for {of}")
         return why

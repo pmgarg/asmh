@@ -8,6 +8,7 @@ import subprocess
 import pytest
 
 from asmh.core.api import ValidationError
+from asmh.sched.phase2_constraints import Change
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (fixtures)
 from tests.dev.test_p2_lane_b_composed import NO_PICKLE, OWNER, flow, needs_grader  # noqa: F401 (fixture)
 
@@ -38,9 +39,11 @@ def test_an_evaluation_of_what_ships_answers_for_the_release_alone(flow):  # noq
     with pytest.raises(ValidationError, match="and only that one"):
         control.check(f.p.prj, mr, ctl.host, {}, tree=own, shipped=shipped)
     assert check(shipped=shipped)["result"] == "FAIL"                          # the merge was good, what ships is not
-    assert control.decided(f.task, tree, shipped) == "FAIL"
-    assert control.for_merge(f.task, tree).startswith("UNCHECKED") and control.decided(f.task, tree, "0" * 40).startswith("UNCHECKED")
+    assert control.decided(Change.of(mr, tree, shipped)) == "FAIL"
+    assert control.for_merge(Change.of(mr, tree)).startswith("UNCHECKED") and control.decided(Change.of(mr, tree, "0" * 40)).startswith("UNCHECKED")
     (rec,) = [r for r in f.evidence.store(f.p.prj).all_evidence() if r["test_suite"]["suite_id"] == "asmh-constraints-shipped"]
     assert rec["result"]["outcome"] == "FAIL" and check(shipped=shipped) is None       # signed once
+    with pytest.raises(ValidationError, match="answers no merge"):
+        control.for_merge(Change.of(mr, tree, shipped))
     f.worker("phase2")
-    assert control.for_merge(f.task, own) is None                              # the merge has its own answer, as before
+    assert control.for_merge(Change.of(mr)) is None                              # the merge has its own answer, as before

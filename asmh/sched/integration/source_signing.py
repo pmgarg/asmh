@@ -13,7 +13,7 @@ from typing import Any, Callable, Mapping
 from asmh.core.api import AsmhError, PolicyDenied, ReadView, record_digest, thaw
 from asmh.security.api import SETTLED, merge_statement, source_statements_required
 
-from asmh.sched.phase2_constraints import derived
+from asmh.sched.phase2_constraints import Change, derived
 from asmh.verify.api import Held, attempts_of, evidence_row, expected_of, live_tasks, merge_needs, merge_parents
 
 RECORD, LOG = "source_statement", "record:source_provenance"
@@ -35,7 +35,7 @@ def own_records(cp: Any, project_id: str, claim: Mapping[str, Any], facts: Mappi
         tasks = live_tasks(ReadView(u), project_id)
     if task not in tasks:
         raise PolicyDenied(f"task {str(task)[:80]} is none of the build tasks in force")
-    if (said := cp.phase2.constraints.decided(task, facts["tree"])) not in (None, "PASS"):
+    if (said := cp.phase2.constraints.decided(Change(task, facts["tree"], facts["candidate"], facts["old"]))) not in (None, "PASS"):
         raise PolicyDenied(f"the accepted constraints on the tree {facts['tree'][:12]} are {said}")
     constraints = {f"{c['id']}@{c['version']}" for c in cp.phase2.constraints.applicable(project_id, task)}
     criteria = tasks[task]["acceptance_criteria_refs"]

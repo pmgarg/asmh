@@ -53,6 +53,10 @@ Windows programs and `/mnt/c` are then not reachable from this Ubuntu; use `~/as
 for other work; the check names it as long as it is there. `wsl --shutdown` also stops the GitHub runner: start it again as you did the
 first time.
 
+WSL opens the way to Windows programs again at every start, whatever that file says. The setup below therefore installs `asmh-no-windows.service`,
+which switches it off early at each start. The three services, the user managers and the GitHub runner's service need it: if it fails, none of them
+starts. Look then at `systemctl status asmh-no-windows.service`. When you install the runner as a service later, run `install` again; `check` says so.
+
 **Docker without root.** The Docker daemon that Ubuntu installs runs as root, and whoever may use it can read every file.
 
 ```bash

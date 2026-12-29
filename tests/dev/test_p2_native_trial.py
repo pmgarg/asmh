@@ -384,3 +384,29 @@ def test_a_bad_library_build_is_refused_and_never_merged(store, evidence, base_r
         assert "-MEAN'" not in refused[0] and "level 1" not in refused[0], refused
     assert not [a for a in rec.actions if a["actor"] == "integration" and a["action"].startswith(("AUTHORISED", "MERGED"))]
     assert not [t for t in p.tasks("IMPLEMENTATION") if t.state == "SUCCEEDED"] and rec.outcome != "DONE"
+
+
+# ------------------------------------------------------------------ CR-0105 clause 7: refused by the product's own check
+# The whole parts of the mean: the library's unit tests and every protected test still pass (their means are whole numbers); only the
+# QA person's check of the installed library, through the test host, sees 8/3.
+WHOLE_MEAN = ("src/numlib.cpp", "return s / static_cast<double>(xs.size());",
+              "return static_cast<double>(static_cast<long>(s / static_cast<double>(xs.size())));")
+
+
+@needs_native
+@pytest.mark.parametrize("store", ["memory"], indirect=True)
+def test_a_library_that_only_the_product_check_sees_wrong_is_refused(store, evidence, base_registry, tmp_path, library):  # noqa: F811
+    files = variant(NUM)
+    f, old, new = WHOLE_MEAN
+    assert files[f].count(old) == 1
+    files[f] = files[f].replace(old, new)
+    p, rec, op, agents = IF.trial(store, evidence=evidence, rounds=15, work=tmp_path / "w", merges=True, policy_registry=base_registry,
+                                  script=_script(IMPLEMENTATION=_builder(lambda p, t: files)))
+    sessions = [thaw(r.data)["record"] for r in p.listing("record:product_validation_session")]
+    assert not rec.errors, rec.errors
+    assert any(a["actor"] == "verification" and a["action"].startswith("T12 ") for a in rec.actions), rec.actions[-12:]    # its protected tests passed
+    assert sessions and {(s["stage"], s["verdict"]) for s in sessions} == {("MERGE_CANDIDATE", "FAIL")}, sessions
+    assert {c["id"]: c["verdict"] for c in sessions[0]["checks"]} == {"mean": "FAIL", "median-even": "PASS", "mean-empty-throws": "PASS"}
+    done = [a["action"] for a in rec.actions if a["actor"] == "integration"]
+    assert any("merge-tree session" in a and "is FAIL" in a for a in done), done
+    assert not [a for a in done if a.startswith(("AUTHORISED", "MERGED"))] and rec.outcome != "DONE", (rec.outcome, done)

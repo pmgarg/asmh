@@ -59,7 +59,8 @@ def compose(cp: Any) -> Phase2Product | None:
         return None
     return Phase2Product(cp.engine, cp.clock.iso, human_roles=cp.directory.human_roles,
                          protected_store_of=lambda pid: cp.protected_store_of(pid) if cp.protected_store_of else None,
-                         versions_of=partial(versions_in_force, cp), design_review_of=partial(signed_design_review, cp))
+                         versions_of=partial(versions_in_force, cp), design_review_of=partial(signed_design_review, cp),
+                         timings_of=lambda pid: cp.calibration_ports.get(pid))
 
 
 def versions_in_force(cp: Any, project_id: str) -> dict | None:

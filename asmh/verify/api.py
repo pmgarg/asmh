@@ -320,6 +320,8 @@ from asmh.verify.own_coverage import COLLECTOR_DIGEST  # noqa: E402  (S2.5.1)
 __all__ += ["stated_on_wire", "submitted_behaviour", "submitted_steps", "COLLECTOR_DIGEST", "NATIVE_COLLECTOR_DIGEST", "OBSERVER_DIGEST", "behaviour_stated", "expectation_digest", "expectations"]
 # where product sessions run, and the images one may use
 from asmh.verify.product_vm import PlaneEngine, engine_for  # noqa: E402
+from asmh.verify.product_timing import plane_timings, session_digests  # noqa: E402  (CR-0105)
+__all__ += ["plane_timings", "session_digests"]
 from asmh.verify.abi_analyzer import ABI_IMAGE  # noqa: E402
 from asmh.verify.cli_runtime import CXX_IMAGE  # noqa: E402
 from asmh.verify.native_verify import NATIVE_IMAGE  # noqa: E402

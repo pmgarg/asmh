@@ -35,6 +35,7 @@ from asmh.verify.controller_approved import approved
 from asmh.verify.controller_constraints import git, merged_tree, person_decided
 from asmh.verify.controller_orders import REVOCATION
 from asmh.verify.controller_reviews import scope_problems
+from asmh.verify.protected_store import CONTROLLER
 from asmh.verify.quality_route import measures
 from asmh.verify.signed_evidence import PRODUCT_SUITE_ID, EvidencePublisher
 
@@ -79,10 +80,13 @@ def _named(about: Any, shape: Mapping[str, type | tuple]) -> dict[str, Any]:
     return {k: thaw(about[k]) for k in shape}
 
 
-def _runs(session: Any, tree: str, task: str) -> list[dict[str, Any]]:
-    """This service's own whole verifications of the tree for the build task, the oldest first."""
-    return [{"attempt": e["run"], "outcome": e["outcome"], "tests": e["observed"], "coverage": e["coverage"]} for e in session.service.details.read(session.project)
-            if e.get("tree") == tree and e.get("task") == task]
+def _runs(session: Any, a: Asked, target: str, merge_request: str) -> list[dict[str, Any]]:
+    """This service's own verifications of the merge of the candidate into ``target`` for this merge request and build task, the oldest first (P2-IR03).
+    Every run was told its request before it had a result, and its commit names what it merges. A run of the same tree for another request, commit or
+    target is none of them."""
+    return [{"attempt": e["run"], "run": e["verifying_run"], "outcome": e["outcome"], "tests": e["observed"], "coverage": e["coverage"], "parents": e["parents"],
+             "environment": e["environment"], "approved": e["approved"]} for e in session.service.details.read(session.project)
+            if (e.get("merge_request"), e.get("tree"), e.get("task"), e.get("parents")) == (merge_request, a.tree, a.task, [target, a.commit])]
 
 
 # ------------------------------------------------------------------------------------------------------ ARCHITECTURE
@@ -100,7 +104,7 @@ def architecture(session: Any, job: Any, a: Asked) -> Found:
     results = G.architecture_results(checks, a.files, a.elsewhere, a.what.design, G.sandbox_commands(session.service.executor, a.root))
     items = {k: {"scope": "GATE_ITEM", "gate_item": {"gate": "ARCHITECTURE", "item": k}, **r} for k, r in G.architecture_items(
         decisions, checks, results, [*problems, *gaps]).items()}
-    return Found({"suite_id": G.ARCH_SUITE, "digest": G.architecture_suite(decisions, specs)}, items,
+    return Found({"suite_id": G.ARCH_SUITE, "digest": G.architecture_suite(decisions, specs, a.what.design)}, items,
                  f"the merge into {about['target']}; decisions {[d['id'] for d in decisions]} accepted and {sorted(about['ended'])} ended as the control plane has them",
                  {"results": results})
 
@@ -123,7 +127,9 @@ def _remembered(session: Any, a: Asked, decisions: Sequence[Mapping[str, Any]], 
 # ------------------------------------------------------------------------------------------------------ QUALITY
 def quality(session: Any, job: Any, a: Asked) -> Found:
     """QLT-1: every approved target, measured in the tree or in this service's own runs of it. ``dated``: {target: {set_at, late?}} by the control plane's
-    log (FR-AC-03, set before coding)."""
+    log (FR-AC-03, set before coding). ``merge_request``, ``attempt``: the request, and the run that verified it last ("" where no target is measured in
+    a run). Only what this service measured for that request counts, in the environment in force, under the approvals in force and with the protected
+    tests in force."""
     from asmh.req.api import tree_entries
     about = a.about
     reqs, dated = a.what.requirements, about["dated"]
@@ -131,14 +137,25 @@ def quality(session: Any, job: Any, a: Asked) -> Found:
     if set(dated) != {t["id"] for t in targets} or not all(isinstance(d, Mapping) and set(d) <= {"set_at", "late"} for d in dated.values()):
         raise PolicyDenied(f"the targets that are approved here are {[t['id'] for t in targets]}: for each of them, and no other, it is said when it was set")
     criteria = {t["id"]: set(reqs[t["id"]].get("criteria") or ()) for t in targets}
-    suite = G.quality_suite(targets, a.what.design, criteria)
+    approved_now = T.approved_inputs(reqs, a.what.design)
+    suite = G.quality_suite(G.quality_rules(targets, approved_now, a.phase), merge_request=about["merge_request"], commit=a.commit, target=about["target"],
+                            attempt=about["attempt"])
     scopes = {t: G.target_scope(a.what.design, cs, a.what.texts, a.phase) for t, cs in criteria.items() if measures(reqs[t]) not in (None, "TREE")}
-    runs = _runs(session, a.tree, a.task)
-    measured = G.measure_targets(targets, reqs, scopes, G.tree_measures(a.files, tree_entries(a.repo, a.tree), a.elsewhere), a.tree, runs)
+    mine = _runs(session, a, about["target"], about["merge_request"]) if scopes else []
+    if (last := mine[-1]["run"] if mine else "") != about["attempt"]:
+        raise PolicyDenied(f"the last verification of merge request {about['merge_request'][:60]} for this commit and target revision was the run "
+                           f"{last or 'none'} here, not {about['attempt'][:60] or 'none'}")
+    runs = G.of_these_inputs(mine, target=about["target"], commit=a.commit, environment=a.environment, approved=approved_now)
+
+    def in_force(obligation: str) -> list[tuple[str, str]]:
+        return [(t["handle"], t["body_digest"]) for t in session.store.usable_tests(CONTROLLER, obligation, purpose="the tests that measure a quality target")]
+    measured = G.measure_targets(targets, reqs, scopes, G.tree_measures(a.files, tree_entries(a.repo, a.tree), a.elsewhere), a.tree, runs, in_force)
     verdict, rows, text = G.quality_result([{**t, **dated[t["id"]]} for t in targets], measured)
     return Found({"suite_id": G.QUALITY_SUITE, "digest": suite}, {"QLT-1": {
         "scope": "GATE_ITEM", "gate_item": {"gate": "QUALITY", "item": "QLT-1"}, "outcome": verdict, "details": f"{len(rows)} targets, rows {record_digest(rows)}: {text}"}},
-        f"the merge into {about['target']}; when each target was set and coding began, as the control plane's log has it; runs {[r['attempt'] for r in runs]}",
+        f"the merge into {about['target']} for merge request {about['merge_request']}; when each target was set and coding began, as the control plane's log has it; "
+        f"its runs {[r['attempt'] for r in runs]}, not counted {[r['attempt'] for r in mine if r['attempt'] not in {x['attempt'] for x in runs}]} (another environment or "
+        "other approvals)",
         {"verdict": verdict, "rows": rows})
 
 
@@ -146,7 +163,8 @@ def quality(session: Any, job: Any, a: Asked) -> Found:
 def trace(session: Any, job: Any, a: Asked) -> Found:
     """The validator's report of the integrated tree, and REQ-2 and ARC-2 by it. ``integrated``: the commit on the protected branch; ``design``: the
     design's record; ``mapping``: {packet, signed} of the persons' reviews of designs and their mappings; ``evidence``: the signed records that the criteria rest on;
-    ``stated``: what builders said about their code; ``report``: {artifact_id, version,
+    ``stated``: what builders said about their code; ``merge_request``: the request that was
+    integrated, whose own verification shows what the tests executed; ``report``: {artifact_id, version,
     design} under which the control plane keeps the report and the design."""
     about = a.about
     design, comp, reqs, commit = about["design"], a.what.design, T.requirement_facts(a.what.requirements), a.commit
@@ -155,7 +173,8 @@ def trace(session: Any, job: Any, a: Asked) -> Found:
     changed = _changed(a, about["integrated"])
     unread: dict[str, str] = {}
     symbols = T.tree_symbols(a.files, unread)
-    runs = [r for r in _runs(session, a.tree, a.task) if r["outcome"] in ("PASS", "UNVERIFIABLE")]
+    target = git(a.repo, "rev-parse", "--verify", "-q", f"{about['integrated']}^1").stdout.decode().strip()
+    runs = [r for r in _runs(session, a, target, about["merge_request"]) if r["outcome"] in ("PASS", "UNVERIFIABLE")]
     run = runs[-1] if runs else {"attempt": None, "coverage": {}, "tests": {}}
     coverage, regions = T.executed_symbols(run["coverage"], symbols), T.changed_regions(changed, commit, symbols)
     version_of = _versions(a, reqs, comp, symbols, run, commit)
@@ -340,8 +359,9 @@ class Gate(NamedTuple):
 
 GATES = {
     "ARCHITECTURE": Gate(architecture, {"target": str, "decisions": (list, tuple), "rules": Mapping, "ended": Mapping}, merges=True),
-    "QUALITY": Gate(quality, {"target": str, "dated": Mapping}, merges=True),
-    "TRACE": Gate(trace, {"integrated": str, "design": Mapping, "mapping": (list, tuple), "evidence": (list, tuple), "stated": (list, tuple), "report": Mapping}),
+    "QUALITY": Gate(quality, {"target": str, "merge_request": str, "attempt": str, "dated": Mapping}, merges=True),
+    "TRACE": Gate(trace, {"integrated": str, "design": Mapping, "mapping": (list, tuple), "evidence": (list, tuple), "stated": (list, tuple), "merge_request": str,
+                          "report": Mapping}),
     "RELEASE_PRODUCT": Gate(R.product, R.PRODUCT, of_task=False),
     "RELEASE_SUPPLY": Gate(R.supply, R.SUPPLY, of_task=False), "RELEASE_SECURITY": Gate(R.security, R.SECURITY, of_task=False),
     "RELEASE_DATA": Gate(D.data, D.DATA, of_task=False), "RELEASE_STAGING": Gate(P.staging, P.STAGING, of_task=False),

@@ -227,14 +227,14 @@ def test_at_fr_vr_33_k01_state_protocol_and_security_oracles_judge_a_real_produc
 
 @needs_grader
 def test_at_fr_vr_33_k01_oracles_over_time_are_refused_by_the_plane_and_never_pass_unmeasured(tmp_path, producer, verifier):  # noqa: F811
-    """AT-FR-VR-33, K-01 limit: the plane registers no TEMPORAL and no PERFORMANCE obligation in phase 1 (CR-0022 owner direction). On the
-    running product, through the production adapter and outside the register, the PERFORMANCE oracle accepts the correct product, fails
-    one that answers every request 1.5 s late, and cannot decide on too few answers; the TEMPORAL oracle gets no named events and
-    cannot decide."""
+    """AT-FR-VR-33, K-01 limit: the plane registers no TEMPORAL obligation and no PERFORMANCE obligation without a calibration (CR-0022 owner
+    direction; with one: tests/dev/test_p2_product_timing.py). On the running product, through the production adapter and outside the register,
+    the PERFORMANCE oracle accepts the correct product, fails one that answers every request 1.5 s late, and cannot decide on too few answers;
+    the TEMPORAL oracle gets no named events and cannot decide."""
     with plane_service(tmp_path / "plane", producer, verifier) as svc:
         for check in (FAST, LATE):
             kind = check["oracle"]["type"]
-            with pytest.raises(ValidationError, match=f"the {kind} oracle is refused in phase 1"):  # AT-FR-VR-33: NEGATIVE composed-k01-uncalibrated-time-oracle-refused-at-registration
+            with pytest.raises(ValidationError, match=f"the {kind} oracle (of check T-sqrt )?is refused"):  # AT-FR-VR-33: NEGATIVE composed-k01-uncalibrated-time-oracle-refused-at-registration
                 _register(svc, "EMBEDDED_OR_PROTOCOL", [check])
     few = copy.deepcopy(FAST)
     few.update(id="T-few", actions=few["actions"][:5])

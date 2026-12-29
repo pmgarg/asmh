@@ -13,8 +13,11 @@ What it establishes itself:
 * **a check that a person makes**: from that person's signed decision about this constraint, this tree and this commit.
 
 What it takes from the control plane, and the signed text says so: which revision the candidate is merged into, how the build is cut into tasks (as for
-every evidence), and the tool calls of the task's runs, which only the control plane's log knows (HLD section 8). An evaluation that is undecided is
-not signed."""
+every evidence), and the tool calls of the task's runs, which only the control plane's log knows (HLD section 8).
+
+Whatever it finds is signed: PASS, FAIL or UNVERIFIABLE. An UNVERIFIABLE one decides nothing: it says that no merge can rest on this evaluation. The
+evidence is of one change (P2-IR01): its subject names the candidate commit and the tree, its suite's digest covers the constraints, the task and the
+target revision."""
 from __future__ import annotations
 
 import secrets
@@ -101,8 +104,8 @@ def applying(in_force: Mapping[str, Mapping[str, Any]], versions: Mapping[str, i
     return must | {f"{m['id']}@{m['version']}" for k in {*must, *named} for m in ((in_force.get(k) or {}).get("relation") or {}).get("members") or ()} & set(in_force)
 
 
-def _checks(session: Any, shown: Sequence[Mapping[str, Any]], constraints: Mapping[str, Mapping], commit: str, tree: str) -> dict[str, dict[str, str]]:
-    """What persons decided about this tree: {id@version: {verdict, ref}}, as the control plane records it."""
+def _checks(session: Any, shown: Sequence[Mapping[str, Any]], constraints: Mapping[str, Mapping], commit: str, tree: str, target: str) -> dict[str, dict[str, str]]:
+    """What persons decided about this change: {id@version: {verdict, ref}}, as the control plane records it."""
     out = {}
     for s in shown:
         body, what = person_decided(session, s, "constraint_check", "constraint_check_request", "reviewer")
@@ -110,8 +113,8 @@ def _checks(session: Any, shown: Sequence[Mapping[str, Any]], constraints: Mappi
         if c is None or c.get("relation") or c.get("check_kind") not in ("MANUAL", "LLM_JUDGE"):
             raise PolicyDenied(f"no person decides {str(a.get('constraint'))[:80]} here")
         asked = {k: v for k, v in a.items() if k != "project_id"}
-        if asked != {"constraint": _key(c), "statement": c["statement"], "tree": tree, "commit": commit} or what["binds"] != {"artifact_digests": [record_digest(a)]}:
-            raise PolicyDenied(f"the signed check of {_key(c)} is about another tree, commit or text")
+        if asked != {"constraint": _key(c), "statement": c["statement"], "tree": tree, "commit": commit, "target": target} or what["binds"] != {"artifact_digests": [record_digest(a)]}:
+            raise PolicyDenied(f"the signed check of {_key(c)} is about another tree, commit, target or text")
         out[_key(c)] = {"verdict": "PASS" if body["verdict"] == "APPROVE" else "FAIL", "ref": f"check by {body['reviewer']['identity']}"}
     return out
 
@@ -178,19 +181,17 @@ def constraint_evidence(session: Any, job: Any, *, repository: str, commit: str,
         _holds(repo, shipped, tree, target, own)
     elif own != tree:
         raise PolicyDenied(f"the candidate merged into {target[:12]} is the tree {own[:12]} here, not {str(tree)[:12]}")
-    recorded = _checks(session, checks, {_key(c): c for c in constraints}, commit, tree)
+    recorded = _checks(session, checks, {_key(c): c for c in constraints}, commit, tree, target)
     with workdirs.held("constraints", session._sub("verify")) as d:
         root = Path(d) / "tree"
         root.mkdir()
         extract_tree(tree_archive(repo, tree)[0], root, outside=False)
         evidence = RQ.checked_evidence(repo, target=target, tree=own, commit=commit, files=RQ.tree_texts(root), **facts, on=tree)
     found = RQ.constraint_evaluation(constraints, evidence, recorded)
-    mine_said = RQ.constraint_statement(found, constraints, commit=commit, tree=tree, shipped=shipped)
-    if mine_said["outcome"] == "UNVERIFIABLE":
-        raise PolicyDenied(f"these constraints are undecided here: {RQ.constraint_verdict(found, constraints)}"[:1000])
+    mine_said = RQ.constraint_statement(found, constraints, task=task, commit=commit, tree=tree, target=target, shipped=shipped)
     if {k: said.get(k) for k in ("outcome", "suite", "details")} != {k: mine_said[k] for k in ("outcome", "suite", "details")}:
         raise PolicyDenied(f"this service finds {mine_said['outcome']} for the constraints of tree {tree[:12]}, with other results than the control plane: "
-                           f"{mine_said['details']}"[:1000])
+                           f"{RQ.constraint_verdict(found, constraints) or 'every mandatory one passed'}: {mine_said['details']}"[:1000])
     if (env := record_digest(session.verification_identity(phase, native))) != environment_digest:
         raise PolicyDenied(f"the verification environment here is {env}, not {str(environment_digest)[:80]}")
     number, called = "cons_" + secrets.token_hex(12), bytes_digest(wire.encode(facts))

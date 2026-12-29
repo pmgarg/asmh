@@ -1156,19 +1156,20 @@ class Explorer:
             self._restart_check(wrote_by)
 
 
-def replay(manifest: Mapping, act: Callable[[dict], dict], names: Iterable[str] | None = None) -> dict:
+def replay(manifest: Mapping, act: Callable[[dict], dict], names: Iterable[str] | None = None, timing: Callable | None = None) -> dict:
     """Only the lifecycle and the listed journeys and checks: the replay of replaced obligations (VER-04). No judge: what a person has to
     judge is UNVERIFIABLE here."""
     from asmh.verify.product_runtime import run_lifecycle
     ph = run_lifecycle(act, manifest)
     if ph.get("START") != "PASS":
         return {"phases": ph, "journeys": [], "checks": []}
-    return {"phases": ph, "journeys": run_journeys(act, manifest, names=names), "checks": OR.run_checks(act, manifest, names=names)}
+    return {"phases": ph, "journeys": run_journeys(act, manifest, names=names), "checks": OR.run_checks(act, manifest, names=names, timing=timing)}
 
 
-def validate(manifest: Mapping, act: Callable[[dict], dict], judge=None, lifecycle=None, names: Iterable[str] | None = None) -> dict:
+def validate(manifest: Mapping, act: Callable[[dict], dict], judge=None, lifecycle=None, names: Iterable[str] | None = None,
+             timing: Callable | None = None) -> dict:
     """One validation session over act(): lifecycle, journeys, checks and exploration, sharing ONE expected-state model. ``names``: the words of the
-    approved criteria (OR.words_of)."""
+    approved criteria (OR.words_of); ``timing``: what judges a PERFORMANCE check (OR.run_checks)."""
     from asmh.verify.product_runtime import run_lifecycle
     ph = (lifecycle or run_lifecycle)(act, manifest)
     obs = {"phases": ph, "journeys": [], "exploration": None}
@@ -1185,7 +1186,7 @@ def validate(manifest: Mapping, act: Callable[[dict], dict], judge=None, lifecyc
         writes = check_writes(manifest, model.ops) if model is not None else set()
         before = model.snapshot(act) if writes else {}
         sent: list[tuple[dict, Any]] = []
-        obs["checks"] = OR.run_checks(watched(act, manifest, model, sent) if writes else act, manifest, judge, names)
+        obs["checks"] = OR.run_checks(watched(act, manifest, model, sent) if writes else act, manifest, judge, names, timing)
         if writes:
             model.adopt(before, model.snapshot(act), writes)
             model.hear(manifest, sent, act)

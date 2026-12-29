@@ -62,11 +62,13 @@ def verify_merge_tree(host, service: VerifierService, *, project_id: str, versio
                       clock: Callable[[], str] | None = None, requirement_versions: Mapping[str, int] | None = None,
                       suite: Mapping[str, str] | None = None,
                       obligation_criteria: Mapping[str, Iterable[str]] | None = None,
-                      mutation_scope_of: Callable[[str, str, Any], Mapping | None] | None = None) -> IntegrationVerification:
+                      mutation_scope_of: Callable[[str, str, Any], Mapping | None] | None = None,
+                      approved_inputs: str | None = None) -> IntegrationVerification:
     """CR-0030: with ``engine``, ``publisher`` (the verification controller's EvidencePublisher of the project), ``clock``,
     ``requirement_versions`` and ``suite`` (the task's verification job inputs) the run is a recorded attempt with
     signed, per-test evidence (module docstring). ``mutation_scope_of(task, commit, repo)`` (owner decision 8 of 2026-12-24):
-    what level 3 mutates in the merge tree of an existing repository; it never narrows the test suite."""
+    what level 3 mutates in the merge tree of an existing repository; it never narrows the test suite. ``approved_inputs`` (P2-IR03): the digest of what is
+    approved as the job was made; the attempt keeps it, so that a measurement counts only under the same."""
     head = host.head(target_branch)
     if head is None:
         raise ValueError(f"target branch {target_branch!r} does not exist on the host")
@@ -81,7 +83,7 @@ def verify_merge_tree(host, service: VerifierService, *, project_id: str, versio
         return IntegrationVerification(rec, None)
     prospective = host.commit_tree(mt.tree, [head, candidate], f"prospective merge of {candidate[:12]} into "
                                    f"{target_branch} at {head[:12]} (integration verification)\n")
-    full = VerificationPlan(**{**plan.__dict__, "task_kind": "IMPLEMENTATION", "start_commit": head,
+    full = VerificationPlan(**{**plan.__dict__, "task_kind": "IMPLEMENTATION", "start_commit": head, "merge_request": merge_request,
                                "mutation_scope": None if mutation_scope_of is None else
                                mutation_scope_of(task_id, prospective, host.repo)})
     attest = None not in (engine, publisher, clock, requirement_versions, suite)
@@ -89,7 +91,7 @@ def verify_merge_tree(host, service: VerifierService, *, project_id: str, versio
     if attest:
         from asmh.verify.attempts import start_attempt
         aid = start_attempt(engine, project_id, subject={"kind": "merge_request", "id": merge_request},
-                            run_id=verifying_run, candidate=prospective, clock=clock)
+                            run_id=verifying_run, candidate=prospective, clock=clock, approved_inputs=approved_inputs)
     try:
         run = service.verify(repo=host.repo, commit=prospective, plan=full, builder=builder,
                              candidate_run=candidate_run, verifying_run=verifying_run,

@@ -14,6 +14,7 @@ from asmh.policy.api import PolicyBundleRegistry, PolicyEngine, run_permission_d
 from asmh.schemas import k5
 from tests.dev.policy_fixtures import PRJ, RUN, TSK, copy_base, set_meta, sign
 from tests.dev.test_approvals import H, World
+from tests.dev.timely import needs_timely_decisions
 
 LEASE = "lse_01J00000000000000000000000"
 CTX = {"role": "builder", "task_kind": "IMPLEMENTATION",
@@ -41,15 +42,20 @@ def valid(d):
     return d
 
 
-@pytest.fixture
-def world(base_registry):
+def fresh(registry):
     store = InMemoryStateStore()
-    eng = PolicyEngine(base_registry, store)
+    eng = PolicyEngine(registry, store)
     return store, eng, run_permission_decider(eng, context_of=lambda run: CTX)
 
 
-def test_registered_tool_is_allowed_and_logged_before_the_answer(world):
-    store, _eng, dec = world
+@pytest.fixture
+def world(base_registry):
+    return fresh(base_registry)
+
+
+@needs_timely_decisions
+def test_registered_tool_is_allowed_and_logged_before_the_answer(base_registry):
+    store, _eng, dec = fresh(base_registry)
     d = valid(dec.decide(run_view(), request()))
     assert d["decision"] == "ALLOW" and d["params_digest"] == request()["params_digest"]
     (log,) = logged(store)
@@ -60,15 +66,17 @@ def test_registered_tool_is_allowed_and_logged_before_the_answer(world):
                     "task_kind": "IMPLEMENTATION"}
 
 
-def test_unregistered_tool_is_denied_and_shell_networking_is_constrained(world):
-    _s, _e, dec = world
+@needs_timely_decisions
+def test_unregistered_tool_is_denied_and_shell_networking_is_constrained(base_registry):
+    _s, _e, dec = fresh(base_registry)
     assert valid(dec.decide(run_view(), request("launch_rocket", {})))["decision"] == "DENY"
     m = valid(dec.decide(run_view(), request("shell", {"command": "python -m pytest -q", "network": "host"})))
     assert m["decision"] == "MODIFY" and m["modified_action"]["params"]["network"] == "none"
 
 
-def test_rejection_limit_is_reported(world):
-    _s, _e, dec = world
+@needs_timely_decisions
+def test_rejection_limit_is_reported(base_registry):
+    _s, _e, dec = fresh(base_registry)
     reasons = [dec.decide(run_view(), request("launch_rocket", {"n": i}))["reasons"] for i in range(3)]
     assert "rejection_limit_reached" not in reasons[1] and "rejection_limit_reached" in reasons[2]
 
@@ -129,18 +137,23 @@ def ask_bundle(policy_keys, tmp_path_factory):
 
 
 @pytest.fixture
-def ask_world(policy_trust, ask_bundle):
+def ask_rules(policy_trust, ask_bundle):
     reg = PolicyBundleRegistry(policy_trust)
     reg.load(ask_bundle)
-    store = InMemoryStateStore()
-    w = World(store, registry=reg)
-    eng = PolicyEngine(reg, store, clock=w.clock)
-    yield w, run_permission_decider(eng, context_of=lambda r: CTX, approvals=w.svc)
+    yield reg
     reg.close()
 
 
-def test_ask_requests_once_then_a_grant_allows(ask_world):
-    w, dec = ask_world
+def fresh_ask(reg):
+    store = InMemoryStateStore()
+    w = World(store, registry=reg)
+    eng = PolicyEngine(reg, store, clock=w.clock)
+    return w, run_permission_decider(eng, context_of=lambda r: CTX, approvals=w.svc)
+
+
+@needs_timely_decisions
+def test_ask_requests_once_then_a_grant_allows(ask_rules):
+    w, dec = fresh_ask(ask_rules)
     d1 = valid(dec.decide(run_view(), request("shell", {"command": "make"})))
     d2 = valid(dec.decide(run_view(), request("shell", {"command": "make"})))
     assert d1["decision"] == d2["decision"] == "ASK"
@@ -153,8 +166,9 @@ def test_ask_requests_once_then_a_grant_allows(ask_world):
     assert d3["decision"] == "ALLOW" and "ask_approval_granted" in d3["reasons"] and "ask" not in d3
 
 
-def test_ask_denied_or_expired_answers_deny(ask_world):
-    w, dec = ask_world
+@needs_timely_decisions
+def test_ask_denied_or_expired_answers_deny(ask_rules):
+    w, dec = fresh_ask(ask_rules)
     dec.decide(run_view(), request("shell", {"command": "rm"}))
     with w.store.read() as u:
         (apr,) = u.projections.list("approval")
@@ -163,10 +177,7 @@ def test_ask_denied_or_expired_answers_deny(ask_world):
     assert d["decision"] == "DENY" and "ask_approval_denied_or_expired" in d["reasons"]
 
 
-def test_without_an_approval_service_ask_is_returned_as_is(policy_trust, ask_bundle):
-    reg = PolicyBundleRegistry(policy_trust)
-    reg.load(ask_bundle)
-    d = run_permission_decider(PolicyEngine(reg, InMemoryStateStore()), context_of=lambda r: CTX).decide(
-        run_view(), request("shell", {"command": "make"}))
-    assert valid(d)["decision"] == "ASK"
-    reg.close()
+@needs_timely_decisions
+def test_without_an_approval_service_ask_is_returned_as_is(ask_rules):
+    _s, _e, dec = fresh(ask_rules)
+    assert valid(dec.decide(run_view(), request("shell", {"command": "make"})))["decision"] == "ASK"

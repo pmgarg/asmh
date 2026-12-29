@@ -874,6 +874,26 @@ def _probe_http_timing():
     return [n for n, kw in cases.items() if outcome(**kw) == "PASS"]
 
 
+def _probe_product_answers():
+    """CR-0105: a web product's time limit is met only by enough whole answers within it, under a current calibration of the product sandbox."""
+    from asmh.verify.product_timing import ProductAnswers
+    env = {"body_digest": "d", "body": {"worst_ms": 3.0, "min_limit_ms": 12.0}}
+
+    def outcome(n=20, current=(env, ""), limit=100, last=None):
+        cal = ProductAnswers(None, "prj", None, None, None)
+        cal.current = lambda w: current
+        rows = [{"observation": {"code": 200, "body": {}}, "latency_ms": 5.0} for _ in range(n)]
+        for k, v in (last or {}).items():
+            rows[-1] = {**rows[-1], "latency_ms": v} if k == "ms" else {**rows[-1], "observation": {**rows[-1]["observation"], k: v}}
+        return cal.judge_requests(limit, rows)[0]
+    assert outcome() == "PASS"
+    cases = {"no calibration": {"current": (None, "none")}, "nothing seen": {"n": 0}, "few": {"n": 19}, "limit too small": {"limit": 11},
+             "slow": {"last": {"ms": 104.0}}, "in the noise": {"last": {"ms": 101.0}}, "no time": {"last": {"ms": None}},
+             "NaN": {"last": {"ms": float("nan")}}, "not whole": {"last": {"truncated": True}}, "server error": {"last": {"code": 503}},
+             "refused": {"last": {"code": 404}}, "never answered": {"last": {"code": None}}}
+    return [n for n, kw in cases.items() if outcome(**kw) == "PASS"]
+
+
 def _probe_cxx_profile_check():
     """Owner decision 7: a mandatory C++ check passes only when the build, the own suite and every protected test ran under the check,
     nothing was reported, every compiled unit and installed file shows it, and the recorded preprocessor output of every compilation
@@ -975,6 +995,7 @@ PROBES = {
     "verify.cxx_profile:run_check": _probe_cxx_profile_check,
     "verify.performance_calibration:PerformanceCalibrations.judge": _probe_performance_calibration,
     "verify.http_timing:HttpTimingCalibrations.judge_answers": _probe_http_timing,
+    "verify.product_timing:ProductAnswers.judge_requests": _probe_product_answers,
     "verify.behaviour:judge": _probe_behaviour_judge,
     "verify.testhost_tests:judge": _probe_testhost_judge,
     "verify.native_verify:NativeSession.own_tests": _probe_native_own_tests,

@@ -104,7 +104,7 @@ def evidence_attempt_problems(record: Mapping[str, Any], attempt: Mapping[str, A
 
 
 def start_attempt(engine: Any, project_id: str, *, subject: Mapping[str, str], run_id: str | None, candidate: str,
-                  clock: Callable[[], str]) -> str:
+                  clock: Callable[[], str], approved_inputs: str | None = None) -> str:
     # CR-0030: a merge request's integration verification of the exact merge tree is an attempt too (its per-test
     # identities and signed evidence are the verified integration baseline's history, asmh.verify.regression)
     if set(subject) != {"kind", "id"} or subject["kind"] not in SUBJECT_KINDS:
@@ -113,7 +113,8 @@ def start_attempt(engine: Any, project_id: str, *, subject: Mapping[str, str], r
         raise ValidationError(f"a verification attempt needs the candidate's full source commit, not {candidate!r}")
     aid = new_id("art")
     engine.put_record(RECORD, aid, {"status": "STARTED", "subject": dict(subject), "run_id": run_id,
-                                    "candidate": candidate, "started_at": clock()},
+                                    "candidate": candidate, "started_at": clock(),
+                                    **({} if approved_inputs is None else {"approved_inputs": approved_inputs})},
                       project_id=project_id, actor=dict(CONTROLLER), idempotency_key=f"attempt:{aid}:started")
     return aid
 

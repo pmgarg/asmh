@@ -56,9 +56,9 @@ def accepted(*versions, **kw):
     return signed("constraint", c["id"], content, {"artifact_digests": [record_digest({"constraint": c})]}, project=c["project_id"], **kw)
 
 
-def checked(c, tree, commit, verdict="APPROVE", *, project=PRJ, edit=None):
+def checked(c, tree, commit, target, verdict="APPROVE", *, project=PRJ, edit=None):
     rid = new_id("art")
-    about = {"constraint": f"{c['id']}@{c['version']}", "statement": c["statement"], "tree": tree, "commit": commit, "project_id": project, **(edit or {})}
+    about = {"constraint": f"{c['id']}@{c['version']}", "statement": c["statement"], "tree": tree, "commit": commit, "target": target, "project_id": project, **(edit or {})}
     return signed("constraint_check", rid, {f"record:constraint_check_request/{rid}": about}, {"artifact_digests": [record_digest(about)]}, role="reviewer",
                   verdict=verdict, project=project)
 
@@ -76,23 +76,24 @@ def asked(zone, tmp_path):  # noqa: F811
     repo, target = TVS.make_repo(tmp_path / "r", TVS.GOOD)
     made = {}
 
-    def candidate(extra):
-        key = json.dumps(extra, sort_keys=True)
+    def candidate(extra, message="a store"):
+        key = json.dumps([extra, message], sort_keys=True)
         if key not in made:
             TVS.git(repo, "checkout", "-q", "-b", f"c{len(made)}", target)
             for name, text in extra.items():
                 (repo / name).parent.mkdir(parents=True, exist_ok=True)
                 (repo / name).write_text(text)
             TVS.git(repo, "add", "-A")
-            TVS.git(repo, "-c", "user.name=b", "-c", "user.email=b@x", "commit", "-q", "-m", "a store")
+            TVS.git(repo, "-c", "user.name=b", "-c", "user.email=b@x", "commit", "-q", "-m", message)
             commit = TVS.git(repo, "rev-parse", "HEAD")
             made[key] = commit, TVS.git(repo, "merge-tree", "--write-tree", target, commit).splitlines()[0]
         return made[key]
 
-    def ask(constraints, *, extra=None, shown=None, checks=(), commands=(), tasks=TASKS, **lies):
-        shown_tasks["now"] = tasks
-        commit, tree = candidate(extra or {"calc/store.py": "import json\n"})
-        checks = [f(tree, commit) for f in checks]
+    def ask(constraints, *, extra=None, message="a store", onto=None, shown=None, checks=(), commands=(), tasks=TASKS, **lies):
+        """``onto``: another target revision than the one that the candidate began from."""
+        shown_tasks["now"], target = tasks, onto or ask.target
+        commit, tree = candidate(extra or {"calc/store.py": "import json\n"}, message)
+        checks = [f(tree, commit, target) for f in checks]
         root = tmp_path / f"t{new_id('art')}"
         root.mkdir()
         TVS.git(repo, "--work-tree", str(root), "checkout", "-q", tree, "--", ".")
@@ -102,7 +103,7 @@ def asked(zone, tmp_path):  # noqa: F811
         recorded = {c["packet"]["content"][next(iter(c["packet"]["content"]))]["constraint"]: {
             "verdict": "PASS" if c["signed"]["body"]["verdict"] == "APPROVE" else "FAIL", "ref": f"check by {OWNER}"} for c in checks}
         mine = sorted(constraints, key=lambda c: (c["id"], c["version"]))
-        said = RQ.constraint_statement(RQ.constraint_evaluation(mine, evidence, recorded), mine, commit=commit, tree=tree) if mine else {}
+        said = RQ.constraint_statement(RQ.constraint_evaluation(mine, evidence, recorded), mine, task=TASK, commit=commit, tree=tree, target=target) if mine else {}
         eid = publisher.publish_constraints(**{
             "repo": repo, "commit": commit, "target": target, "tree": tree, "task": TASK, "accepted": [accepted(c) for c in constraints] if shown is None else shown,
             "checks": checks, "evaluated": [f"{c['id']}@{c['version']}" for c in mine], "calls": calls,
@@ -210,22 +211,23 @@ def test_a_constraint_of_this_task_or_of_nothing_that_exists_must_be_evaluated(a
 
 def test_a_persons_check_counts_with_their_signature_for_this_tree(zone, asked):  # noqa: F811
     c = constraint("Names of public functions are plain English.", check_kind="MANUAL", checker=None)
-    with pytest.raises(PolicyDenied, match="undecided here"):
-        asked([c])
-    for edit, why in (({"tree": "0" * 40}, "another tree, commit or text"), ({"commit": "0" * 40}, "another tree, commit or text"),
-                      ({"statement": "Names are short."}, "another tree, commit or text"), ({"constraint": f"{new_id('con')}@1"}, "no person decides")):
+    nobody = asked([c])                                                       # nobody checked it: signed as undecided, which is no pass
+    assert nobody["result"]["outcome"] == "UNVERIFIABLE" and signatures(zone) == 1
+    for edit, why in (({"tree": "0" * 40}, "another tree, commit, target or text"), ({"commit": "0" * 40}, "another tree, commit, target or text"),
+                      ({"target": "0" * 40}, "another tree, commit, target or text"),
+                      ({"statement": "Names are short."}, "another tree, commit, target or text"), ({"constraint": f"{new_id('con')}@1"}, "no person decides")):
         with pytest.raises(PolicyDenied, match=why):
-            asked([c], checks=[lambda tree, commit, edit=edit: checked(c, tree, commit, edit=edit)], said={}, evaluated=[f"{c['id']}@1"])
-    assert signatures(zone) == 0
-    assert asked([c], checks=[lambda tree, commit: checked(c, tree, commit)])["result"]["outcome"] == "PASS"
-    no = asked([c], extra={"calc/x.py": "def blorb():\n    pass\n"}, checks=[lambda tree, commit: checked(c, tree, commit, "DENY")])
+            asked([c], checks=[lambda *of, edit=edit: checked(c, *of, edit=edit)], said={}, evaluated=[f"{c['id']}@1"])
+    assert signatures(zone) == 1
+    assert asked([c], checks=[lambda *of: checked(c, *of)])["result"]["outcome"] == "PASS"
+    no = asked([c], extra={"calc/x.py": "def blorb():\n    pass\n"}, checks=[lambda *of: checked(c, *of, "DENY")])
     assert no["result"]["outcome"] == "FAIL"
 
 
 def test_a_persons_check_never_replaces_a_rule(asked):
     c = constraint()
     with pytest.raises(PolicyDenied, match="no person decides"):
-        asked([c], checks=[lambda tree, commit: checked(c, tree, commit)])
+        asked([c], checks=[lambda *of: checked(c, *of)])
 
 
 def test_the_tool_calls_are_named_as_the_control_planes_word(zone, asked):  # noqa: F811
@@ -268,7 +270,7 @@ def ships(asked):
         calls = {"runs": ["run_a"], "commands": [], "network": []}
         evidence = RQ.checked_evidence(asked.repo, target=asked.target, tree=own, commit=commit, files=files, on=tree, **calls)
         mine = sorted(constraints, key=lambda c: c["id"])
-        said = RQ.constraint_statement(RQ.constraint_evaluation(mine, evidence, {}), mine, commit=commit, tree=tree, shipped=None if plain else shipped)
+        said = RQ.constraint_statement(RQ.constraint_evaluation(mine, evidence, {}), mine, task=TASK, commit=commit, tree=tree, target=asked.target, shipped=None if plain else shipped)
         eid = asked.publisher.publish_constraints(**{
             "repo": asked.repo, "commit": commit, "target": asked.target, "tree": tree, "shipped": shipped, "task": TASK, "accepted": [accepted(c) for c in constraints],
             "checks": checks, "evaluated": [f"{c['id']}@1" for c in mine], "calls": calls, "said": {k: said[k] for k in ("outcome", "suite", "details")},
@@ -325,11 +327,39 @@ def test_the_evidence_of_a_merge_is_worded_as_before(zone, asked):  # noqa: F811
     got = asked([c])
     (line,), (signed_line,) = lines(zone, "CONSTRAINTS"), [e for e in lines(zone, "EVIDENCE")]
     commit, tree = asked.candidate({"calc/store.py": "import json\n"})
-    result = RQ.constraint_statement({"strict_all_mandatory": "PASS", "constraint_set_digest": line["set"], "results": [
-        {"constraint": {"id": c["id"], "version": 1}, "verdict": "PASS", "evidence": ["X"]}]}, [c], commit=commit, tree=tree)
-    assert result == {"scope": "CONSTRAINTS", "commit": commit, "tree": tree, "outcome": "PASS", "suite": {"suite_id": "asmh-constraints", "digest": line["set"]},
+    result = RQ.constraint_statement({"strict_all_mandatory": "PASS", "constraint_set_digest": "sha256:" + "1" * 64, "results": [
+        {"constraint": {"id": c["id"], "version": 1}, "verdict": "PASS", "evidence": ["X"]}]}, [c], task=TASK, commit=commit, tree=tree, target=asked.target)
+    assert result == {"scope": "CONSTRAINTS", "commit": commit, "tree": tree, "outcome": "PASS", "suite": {"suite_id": "asmh-constraints", "digest": record_digest(
+                          {"constraints": "sha256:" + "1" * 64, "task": TASK, "target": asked.target})},
                       "details": json.dumps([{"constraint": {"id": c["id"], "version": 1}, "verdict": "PASS", "evidence": ["X"]}], sort_keys=True)}
+    assert got["test_suite"]["digest"] == line["set"]
     assert got["test_suite"]["suite_id"] == "asmh-constraints" and "ships" not in json.dumps(got) and "shipped" not in line
     assert got["result"]["details"].startswith(f"1 accepted constraints on the merge into {asked.target}; not of task {TASK} as the control plane cut the build: none; "
                                                f"tool calls as the control plane's log has them (0 commands of 1 runs, {line['calls']}): [")
     assert signed_line["key"] == f"CONSTRAINTS#{tree}"
+def test_the_same_tree_of_another_commit_is_another_evaluation(zone, asked):  # noqa: F811
+    """P2-IR01: a rule reads the commit's message, so two commits with one tree had opposite results under one identifier."""
+    c = constraint("A commit names its ticket.", evidence_type="COMMIT_MESSAGE", checker={"name": "commit_message", "params": {"pattern": "^T-[0-9]+"}})
+    extra = {"calc/store.py": "import json\n"}
+    good, bad = asked([c], message="T-1 a store"), asked([c], message="a store")
+    assert asked.candidate(extra, "T-1 a store")[1] == asked.candidate(extra, "a store")[1]
+    assert (good["result"]["outcome"], bad["result"]["outcome"]) == ("PASS", "FAIL")
+    assert good["subject"]["artifact_digests"] == bad["subject"]["artifact_digests"] and good["subject"]["source_commit"] != bad["subject"]["source_commit"]
+
+
+def test_the_same_tree_of_another_target_is_another_evaluation(zone, asked):  # noqa: F811
+    """P2-IR01: a target that holds a part of the change already has the same merge, and less is changed."""
+    c = constraint("The store is no part of the change.", evidence_type="DIFF", checker={"name": "path_filter", "params": {"deny": ["calc/store.py"]}})
+    extra = {"calc/store.py": "import json\n", "calc/more.py": "import json\n"}
+    TVS.git(asked.repo, "checkout", "-q", "--detach", asked.target)
+    (asked.repo / "calc" / "store.py").write_text(extra["calc/store.py"])
+    TVS.git(asked.repo, "add", "-A")
+    TVS.git(asked.repo, "-c", "user.name=b", "-c", "user.email=b@x", "commit", "-q", "-m", "somebody else's store")
+    later = TVS.git(asked.repo, "rev-parse", "HEAD")
+    first, second = asked([c], extra=extra), asked([c], extra=extra, onto=later)
+    assert first["subject"] == second["subject"] and (first["result"]["outcome"], second["result"]["outcome"]) == ("FAIL", "PASS")
+    assert first["test_suite"]["digest"] != second["test_suite"]["digest"] and later in second["result"]["details"]
+    said = {"outcome": "PASS", "suite": first["test_suite"], "details": "[]"}
+    with pytest.raises(PolicyDenied, match="this service finds FAIL"):
+        asked([c], extra=extra, said=said)
+    assert [e["target"] for e in lines(zone, "CONSTRAINTS")] == [asked.target, later]

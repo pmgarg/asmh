@@ -55,7 +55,7 @@ def test_measured_targets_pass_the_design_the_verifier_and_the_merge_and_unmeasu
     (q,) = f.rows("quality_evaluation")
     assert ev["result"]["outcome"] == "UNVERIFIABLE" == q["verdict"]
     assert q["digest"] in ev["result"]["details"] and q["digest"] == record_digest(
-        {k: q[k] for k in ("project_id", "merge_request", "attempt", "commit", "tree", "suite", "verdict", "targets")})
+        {k: q[k] for k in ("project_id", "merge_request", "attempt", "commit", "tree", "suite", "rules", "verdict", "targets")})
     rows = {r["target"]: r for r in q["targets"]}
     assert sorted(rows) == sorted(f.nfrs + f.late_nfrs)
     assert all(r["check"]["kind"] and r["check"]["ref"] and r["set_at"] for r in rows.values())
@@ -83,6 +83,39 @@ def test_measured_targets_pass_the_design_the_verifier_and_the_merge_and_unmeasu
     bare = merge_checks(f.p.cp.engine, evidence_store_of=lambda pid: None, evidence_status=None, current_versions_of=None,
                         policy_allows=None, policy_version=None)
     assert {r.code for r in bare.quality_targets(f.task, q["tree"])} == {"QUALITY_NOT_MEASURED"}
+
+
+@needs_grader
+def test_a_verification_under_other_approvals_is_made_again_a_bounded_number_of_times(flow, monkeypatch):  # noqa: F811
+    """P2-IR03: numbers measured before the approvals changed do not let the tree merge. It is verified again; what never settles goes to the owner."""
+    f = flow(nfrs=[("performance efficiency", "p95 add latency <= 5000 ms")])
+    assert f.verify()[0]["action"] == "T12"
+    gates = f.p.cp.phase2.gates
+    f.worker("integration")
+    f.worker("phase2")
+    (first,) = f.rows("quality_evaluation")
+    mr = f.request()
+    assert first["verdict"] == "PASS" and gates.outdated(f.p.prj, mr.id) is None and not gates.unmet(f.p.prj, first["tree"], f.task, mr.id)
+    with monkeypatch.context() as mp:                                                # each kind of input has its own reason
+        mp.setattr(gates, "_in_force", lambda _project: lambda _obligation: [("another", "test")])
+        assert "with other protected tests of" in gates.outdated(f.p.prj, mr.id)
+    with monkeypatch.context() as mp:
+        mp.setattr(gates.composed[f.p.prj]["environment"], "current_digest", lambda: "sha256:" + "0" * 64, raising=False)
+        assert "in another environment" in gates.outdated(f.p.prj, mr.id)
+    now = ["sha256:" + "1" * 64]
+    monkeypatch.setattr(gates, "approved_inputs", lambda _view, _project: now[0])
+    assert "before the approved design or requirements changed" in gates.outdated(f.p.prj, mr.id)
+    assert "QUALITY_NOT_MEASURED" in {r.code for r in gates.unmet(f.p.prj, first["tree"], f.task, mr.id)}
+    (again,) = f.worker("integration")
+    assert f.request().integration.attempt_id != mr.integration.attempt_id and f.request().intent is None, again
+    f.worker("phase2")
+    assert len(f.rows("quality_evaluation")) == 2 and not gates.unmet(f.p.prj, first["tree"], f.task, mr.id)
+    now[0] = "sha256:" + "2" * 64
+    f.worker("integration")
+    third = f.request().integration.attempt_id
+    now[0] = "sha256:" + "3" * 64
+    (stop,) = f.worker("integration")
+    assert stop["action"] == "WAITING" and "verified 3 times on this target revision" in stop["reason"] and f.request().integration.attempt_id == third, stop
 
 
 @needs_grader
@@ -127,7 +160,7 @@ def test_where_only_the_service_signs_a_merge_waits_for_its_evaluation(flow):  #
         """What asmh/verify/controller_gates.py answers for ITEMS of this gate, signed with this trial's key."""
         asked.append((gate, tree, other))
         with f.p.store.read() as u:
-            suites = f.p.cp.phase2.gates.suites(ReadView(u), f.p.prj)
+            suites = f.p.cp.phase2.gates.suites(ReadView(u), f.p.prj, f.p.listing("record:merge_request")[0].entity_id)
         name = {"ARCHITECTURE": "asmh-architecture-checks", "QUALITY": "asmh-quality-targets"}[gate]
         items = {"ARCHITECTURE": ("ARC-1", "ARC-3"), "QUALITY": ("QLT-1",)}[gate]
         ids = [signs.store.append_evidence(signs.producer.produce(signs.tree_record(

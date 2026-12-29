@@ -262,12 +262,17 @@ def _quality(p, task_id, tree, work):
     host, gates = init_bare(work / "host.git"), p.cp.phase2.gates
     shutil.copytree(tree, work / "tree")
     git(work / "tree", "init", "-q", "-b", "main")
+    git(work / "tree", "commit", "-qm", "empty", "--allow-empty")
+    target = git(work / "tree", "rev-parse", "HEAD")
     git(work / "tree", "add", "-A")
     git(work / "tree", "commit", "-qm", "increment")
     git(work / "tree", "push", "-q", str(host.repo), "main:main")
     commit = host.head("main")
-    mr = SimpleNamespace(id=new_id("art"), task=task_id, requested_commit=commit, integration=SimpleNamespace(attempt_id=None, record={"tree": host.tree_of(commit)}))
-    gates.attach(p.prj, host=host)
+    mr = SimpleNamespace(id=new_id("art"), task=task_id, requested_commit=commit,
+                         integration=SimpleNamespace(attempt_id=None, record={"tree": host.tree_of(commit), "target_revision": target}))
+    p.eng.put_record("merge_request", mr.id, {"project_id": p.prj, "task": task_id, "requested_commit": commit, "integration": {"attempt_id": None, "record": mr.integration.record}},
+                     project_id=p.prj, actor=IF.SVC, idempotency_key=f"mr:{mr.id}")
+    gates.attach(p.prj, host=host, environment=SimpleNamespace(current_digest=lambda: None))          # no run measured anything, in no environment
     gates.check(p.prj, mr, p.cp.phase2.files(host, host.tree_of(commit)), work / "tree")
     with p.store.read() as u:
         rows = [r for r in ReadView(u).projections(f"record:{EVALUATION}") if r.data.get("project_id") == p.prj and r.data["merge_request"] == mr.id]

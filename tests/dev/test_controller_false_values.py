@@ -106,6 +106,8 @@ TABLE: dict[str, dict[str, object]] = {
          **dict.fromkeys(("task_kind", "risk_class", "max_mutants", "min_mutation_score"),
                          "SHOWN: they choose further levels; the details list those that ran, and a K5 record is of level 2 only"),
          "mutation_scope": "SHOWN: as max_mutants (level 3)", "native": "SHOWN: as build_command, and the toolchain stands in the environment digest",
+         "merge_request": "SHOWN: told before any result is known and kept with the run; a gate counts a run for the request it was ordered for alone, and only "
+                          "when the run's commit merges that candidate into that target (tests/dev/test_controller_gates.py)",
          "target_obligations": "SHOWN: it only adds tests to the run; a quality target counts what ran for it",
          **dict.fromkeys(("build_command", "pythonpath", "timeout_s", "service_port", "service_port_setting"),
                          "SHOWN: how the candidate is built and started: the plan's digest stands in the record; a wrong one makes its tests fail"),
@@ -131,7 +133,8 @@ TABLE: dict[str, dict[str, object]] = {
         "repository": ("none-such", "commit|repository|git"), "commit": ("0" * 40, "commit|git"), "record": ({"project_id": new_id("prj"), "manifest": {}}, "this session's project"),
         "signed": "OWNER: as for publish_journey", **dict.fromkeys(("packaged", "replay"), "SHOWN: such a run never counts for evidence (counts false in the ledger)"),
         "browser": "SHOWN: another environment digest than the one the evidence names", "judged": "SHOWN: nobody is asked, so the check stays undecided",
-        "phase2": "SHOWN: another environment digest than the one the evidence names, test_a_product_session_is_bound_to_what_it_explores",
+        "phase2": "SHOWN: another environment digest than the one the evidence names, test_a_product_session_is_bound_to_what_it_explores; its time "
+                  "calibrations count only under the service's own register, test_a_product_sessions_time_check_counts_by_the_services_own_records",
         "release": ({"digest": "sha256:" + "0" * 64, "file": b"x", "provenance": {}}, "installs"),      # each part of it: test_controller_release.py
         "installs": "SHOWN: without it a product that needs an admitted dependency does not start; the files are those the candidate's commit lists by sha256"},
     "commit": {"repository": ("none-such", "commit|repository|git"), "commit": ("0" * 40, "commit|git")},
@@ -153,7 +156,7 @@ TABLE: dict[str, dict[str, object]] = {
     "review_packet": {"packet": ({"project_id": PRJ, "suite_digest": "sha256:0"}, "another project or suite")}, "owner_questions": {"asked": TOLD, "keep": TOLD},
     "review_bodies": {"handles": (["t_000000000000"], "is of no protected test")},
     # phase 2 (asmh.verify.controller_phase2, tests/dev/test_controller_phase2.py): each runs in the service and has its own line in the ledger
-    "native_identity": {}, "abi_identity": {}, "repository_toolchain": {"kind": "ANSWER: which toolchain it names; nothing runs"},
+    "native_identity": {}, "abi_identity": {}, "session_digests": {}, "repository_toolchain": {"kind": "ANSWER: which toolchain it names; nothing runs"},
     "profile_checks": {
         "repository": NO_REPOSITORY, "commit": NO_COMMIT, "plan": (TVS.plan(project_id=new_id("prj")), "of another project"), "deployed": ({"phase": 0}, "names the phase"),
         "accepted": "SHOWN: with which accepted commit the candidate is compared is the control plane's word; the ledger's line PROFILE names the commit"},

@@ -42,6 +42,7 @@ from asmh.verify.phase2_product import native_runner, session_verdict
 from asmh.verify.manifest import RequirementsView, RuntimeManifestRegistry, require_active
 from asmh.verify.product_runtime import BROWSER_IMAGE, ProductSandbox, ServiceSpec, compare_sessions, file_digest, sandbox_isolated
 from asmh.verify.product_store import ProductEvidenceStore
+from asmh.verify.product_timing import undecided
 from asmh.verify.service import CONTROLLER, ExecutorUnavailable, FrozenCandidate
 
 SESSION_RECORD = "product_validation_session"
@@ -137,7 +138,8 @@ def run_product(snapshot: FrozenCandidate, manifest: Mapping, packaged: bool, re
     if release is not None and native_runner(manifest) is not None:
         raise ValidationError("a release of a native product cannot be validated yet: its runtime builds the product itself")
     extend = None if phase2 is None or replay else phase2.extend
-    if phase2 is not None and (native := native_runner(manifest, judge=judge, extend=extend, engine=engine, names=names)) is not None:
+    timing = (lambda *_: undecided()) if phase2 is None else phase2.timing        # CR-0022: time counts only with a calibration
+    if phase2 is not None and (native := native_runner(manifest, judge=judge, extend=extend, engine=engine, names=names, timing=timing)) is not None:
         obs, v, *rest = native(snapshot, manifest, packaged)
         return obs, v if extend is None else session_verdict(obs, v), *rest
     kw: dict[str, Any] = {k: v for k, v in (("image", image), ("dependencies", dependencies), ("engine", engine)) if v is not None}
@@ -145,11 +147,11 @@ def run_product(snapshot: FrozenCandidate, manifest: Mapping, packaged: bool, re
     kw.update({} if release is None else {"prebuilt": release.artifact})
     with sandbox(snapshot, manifest, services, packaged=packaged, browser_image=browser_image, **kw) as sb:
         if replay:
-            obs, sep = J.replay(manifest, sb.act, names), sb.separation()
+            obs, sep = J.replay(manifest, sb.act, names, timing(snapshot, manifest)), sb.separation()
             if sandbox_isolated(sep, sb.session):
                 obs = {**obs, "journeys": [], "checks": []}           # ran elsewhere than it should: nothing was replayed
             return obs, {}, sep, sb.artifact, list(sb.log)
-        obs = J.validate(manifest, sb.act, judge, names=names)
+        obs = J.validate(manifest, sb.act, judge, names=names, timing=timing(snapshot, manifest))
         if extend is not None:
             extend(obs, sb.act, manifest)
         v = J.derive_product_verdict(obs, manifest)
@@ -258,7 +260,7 @@ class ProductValidationService:
     def _run(self, snapshot: FrozenCandidate, ma: Any, packaged: bool, replay: Mapping | None = None):
         """``replay``: run these obligations in place of those of the registered manifest ``ma``."""
         manifest = ma.manifest if replay is None else replay
-        plan = None if self.phase2 is None else {} if replay is not None else self._plan(manifest)
+        plan = None if self.phase2 is None else self.phase2.timing_plan(self.project_id, manifest) if replay is not None else self._plan(manifest)
         if self.runner is not None:
             if not plan:
                 return self.runner(snapshot, manifest, packaged)
@@ -282,7 +284,7 @@ class ProductValidationService:
         void = self._void(manifest)
         try:
             return {**self.phase2.plan(self.project_id, [t.record["regression_test"] for t in self.tickets.values() if t.status == "OPEN"
-                                                         and t.record["regression_test"] not in void]), "design": self._design}
+                                                         and t.record["regression_test"] not in void]), "design": self._design, **self.phase2.timing_plan(self.project_id, manifest)}
         except ValidationError as e:
             return {"refused": str(e)[:500]}
 

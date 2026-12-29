@@ -347,6 +347,10 @@ class RemoteProduct:
         env = self._environment(False)
         return {**env["sandbox"], "isolation": env["isolation"]}
 
+    def session_digests(self) -> dict[str, str]:
+        """asmh.verify.product_timing.session_digests of the service's own sandboxes."""
+        return self.service.ask("session_digests")
+
     def image_id(self, tag: str) -> str:
         env = self._environment(tag == BROWSER_IMAGE)
         return {env["image"] or RUNNER_IMAGE: env["image_id"], env["browser_image"]: env["browser_image_id"]}[tag]

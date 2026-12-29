@@ -129,8 +129,10 @@ def rule_specs(adrs: Iterable[Mapping[str, Any]], recorded: Callable[[str, Any],
     return specs, problems
 
 
-def architecture_suite(adrs: Iterable[Mapping[str, Any]], specs: Mapping[str, Any]) -> str:
-    return record_digest({"adrs": [[a["id"], a["version"], a.get("checks") or []] for a in adrs], "specs": specs})
+def architecture_suite(adrs: Iterable[Mapping[str, Any]], specs: Mapping[str, Any], design: Mapping[str, Any] | None) -> str:
+    """The accepted decisions, their rules and the content of the approved design (P2-IR02): a contract rule compares the tree with the design's
+    interfaces, so evidence that was made under another design is not reused."""
+    return record_digest({"design": record_digest(design or {}), "adrs": [[a["id"], a["version"], a.get("checks") or []] for a in adrs], "specs": specs})
 
 
 def sandbox_commands(executor: Any, root: Path) -> Callable[[Any, Mapping[str, Any]], dict[str, Any]] | None:
@@ -182,12 +184,22 @@ def quality_targets(requirements: Mapping[str, Mapping[str, Any]]) -> list[dict[
              "value": n.get("target"), "unit": n.get("unit"), "check": {"kind": "METRIC", "ref": str(n.get("metric") or "")}} for n, d in found]
 
 
-def quality_suite(targets: Sequence[Mapping[str, Any]], compilation: Mapping[str, Any], criteria: Mapping[str, set[str]]) -> str:
-    """``criteria``: {target: its criteria}."""
-    mine = set().union(*criteria.values()) if criteria else set()
-    return record_digest({"targets": list(targets), "obligations": [
-        [o["id"], o.get("tier"), sorted(o.get("criteria") or ()), sorted(o.get("interfaces") or ())]
-        for o in compilation.get("test_obligations") or () if set(o.get("criteria") or ()) & mine] if targets else []})
+def quality_rules(targets: Sequence[Mapping[str, Any]], approved: str, phase: int) -> str:
+    """What the targets are and what decides which tests measure them. ``approved``: asmh.verify.trace_facts.approved_inputs."""
+    return record_digest({"targets": list(targets), "approved": approved, "phase": phase})
+
+
+def quality_suite(rules: str, *, merge_request: str, commit: str, target: str, attempt: str) -> str:
+    """The rules (:func:`quality_rules`) for one merge request (P2-IR03): what a run measured belongs to the request whose verification it was, so a
+    result is never reused for another request, commit or target revision, nor after a newer verification. ``attempt``: the verifying run; "" when no
+    target is measured in a run."""
+    return record_digest({"rules": rules, "merge_request": merge_request, "commit": commit, "target": target, "attempt": attempt})
+
+
+def of_these_inputs(runs: Iterable[Mapping[str, Any]], *, target: str, commit: str, environment: str, approved: str) -> list[dict[str, Any]]:
+    """Those of a merge request's runs that verified the merge of ``commit`` into ``target`` in this environment and under these approvals. ``runs``: each
+    with {parents, environment, approved}; what a run does not say is not taken for granted."""
+    return [dict(r) for r in runs if (list(r.get("parents") or ()), r.get("environment"), r.get("approved")) == ([target, commit], environment, approved)]
 
 
 def target_scope(compilation: Mapping[str, Any], own: set[str], texts: Mapping[str, Any], phase: int) -> dict[str, Any]:
@@ -222,11 +234,13 @@ def tree_sizes(entries: Iterable[Sequence[str]]) -> dict[str, int]:
 
 
 def measure_targets(targets: Sequence[Mapping[str, Any]], requirements: Mapping[str, Mapping[str, Any]], scopes: Mapping[str, Mapping[str, Any]],
-                    measured: tuple[Mapping[str, int], Mapping[str, str]], tree: str, runs: Sequence[Mapping[str, Any]]) -> dict[str, dict]:
+                    measured: tuple[Mapping[str, int], Mapping[str, str]], tree: str, runs: Sequence[Mapping[str, Any]],
+                    in_force: Callable[[str], Iterable[tuple[str, str]]]) -> dict[str, dict]:
     """{target id: {value, by, ref, why}} the controller measured, or {why, ref?} when it could not. ``measured``: :func:`tree_measures`. ``runs``: the
     controller's verifications of exactly this tree, oldest first, each {attempt, outcome, tests}. A target of a run needs, in the LATEST one,
     for every criterion an obligation the controller observes and for every such obligation a PASS with the observation; what is
-    missing is named, and ``ref`` names only what ran. Every run that observed all of it counts: the worst value stands."""
+    missing is named, and ``ref`` names only what ran. Every run that observed all of it counts: the worst value stands. ``in_force``: (handle, body
+    digest) of the protected tests that decide an obligation now; a run of other ones is no run of it."""
     (metrics, why), out = measured, {}
     for t in targets:
         how = measures(requirements[t["id"]])
@@ -237,16 +251,23 @@ def measure_targets(targets: Sequence[Mapping[str, Any]], requirements: Mapping[
             out[t["id"]] = {"why": why.get(str(t["metric"]).strip().lower(), "the tree has nothing this metric counts")} if value is None else {
                 "value": value, "by": VERIFIER_ID, "ref": f"tree {tree}"}
         else:
-            out[t["id"]] = _of_runs(t, scopes[t["id"]], runs)
+            out[t["id"]] = _of_runs(t, scopes[t["id"]], runs, in_force)
     return out
 
 
-def _of_runs(t: Mapping[str, Any], scope: Mapping[str, Any], runs: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+def other_tests(run: Mapping[str, Any], obligations: Iterable[str], in_force: Callable[[str], Iterable[tuple[str, str]]]) -> list[str]:
+    """The obligations for which ``run`` ran other protected tests than those in force."""
+    return [o for o in obligations if (rows := run["tests"].get(o)) and {(x.get("handle"), x.get("test_digest")) for x in rows} != set(map(tuple, in_force(o)))]
+
+
+def _of_runs(t: Mapping[str, Any], scope: Mapping[str, Any], runs: Sequence[Mapping[str, Any]],
+             in_force: Callable[[str], Iterable[tuple[str, str]]]) -> dict[str, Any]:
     if not runs or runs[-1]["outcome"] not in ("PASS", "UNVERIFIABLE"):
-        return {"why": "the verifier has no completed run of this tree" if not runs else f"the last run of this tree ended {runs[-1]['outcome']}"}
+        return {"why": "the verifier has no completed run of this tree for this merge request, in this environment and under what is approved now" if not runs else f"the last run of this tree ended {runs[-1]['outcome']}"}
 
     def read(run: Mapping[str, Any]) -> tuple[list[str], list[str], float | None, str]:
         missing = [f"criterion {c} has no obligation the verifier observes" for c in scope["bare"]]
+        missing += [f"obligation {o} ran other protected tests than those in force" for o in other_tests(run, scope["obligations"], in_force)]
         ran, seen = [], []
         for o in scope["obligations"]:
             rows = run["tests"].get(o) or ()
@@ -337,5 +358,5 @@ def adversarial(levels: Mapping[str, Any], risky: Sequence[str]) -> tuple[str, s
 
 
 __all__ = ["adversarial", "ARCH_SUITE", "QUALITY_SUITE", "TRACE_SUITE", "architecture_items", "architecture_results", "architecture_suite", "check_result", "compile_adr_checks",
-           "measure_targets", "observed_interfaces", "quality_result", "quality_suite", "quality_targets", "rule_specs", "sandbox_commands", "stated_errors", "static_metrics", "target_scope", "tree_counts",
-           "tree_digest", "tree_measures", "tree_sizes"]
+           "measure_targets", "observed_interfaces", "of_these_inputs", "other_tests", "quality_result", "quality_rules", "quality_suite", "quality_targets", "rule_specs", "sandbox_commands",
+           "stated_errors", "static_metrics", "target_scope", "tree_counts", "tree_digest", "tree_measures", "tree_sizes"]

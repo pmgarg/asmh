@@ -17,6 +17,8 @@ from typing import Any, Mapping
 
 from asmh.core.api import AsmhError, PreconditionFailed, ReadView, thaw
 from asmh.release.api import MANIFEST, PRODUCTION, STAGING, Composition
+from asmh.sched.integration.controller import MergeRequest
+from asmh.sched.phase2_constraints import Change
 
 SETTLED = ("CONFIRMED", "RECONCILED", "ABORTED")
 IN_STAGING = ("DEPLOYING_STAGING", "STAGING_VERIFYING")
@@ -147,8 +149,13 @@ class ReleaseTree:
     def _constraints(self, view: Any, tasks: list[str], rows: list[dict[str, Any]]) -> list[str]:
         if self.cp.phase2 is None:
             return ["no constraint control is composed"]
-        return [f"constraints of {t} on the tree that ships: {why}" for t in tasks
-                if (why := self.cp.phase2.constraints.decided(t, rows[-1]["tree"], self._shipped(view, t, rows)[1])) is not None]
+        out = []
+        for t in tasks:
+            mine, shipped = self._shipped(view, t, rows)
+            mr = MergeRequest.from_record(mine["merge_request"], 0, thaw(view.projection("record:merge_request", mine["merge_request"]).data))
+            if (why := self.cp.phase2.constraints.decided(Change.of(mr, rows[-1]["tree"], shipped))) is not None:
+                out.append(f"constraints of {t} on the tree that ships: {why}")
+        return out
 
     # ------------------------------------------------------------------------------------------------- the decision
     def problems(self, view: Any, release_id: str, stage: str, *, tree_only: bool = False) -> list[str]:

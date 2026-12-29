@@ -15,7 +15,7 @@ controller's merge decision (at authorisation and again at the I01 claim) reads 
 * ``undeclared_dependencies``: the port ``undeclared_dependencies_of(task_id, candidate)`` (C19.5 dependency admission);
   without it, every dependency manifest the candidate changed against its merge base with the target counts as never
   admitted (fail closed; nothing changed = nothing undeclared); ``outside_code_of`` (from phase 2) adds the forms that are no manifest;
-* ``constraint_graph``: the port ``constraint_graph_of(task_id, tree)``; without it, a task whose requirements carry
+* ``constraint_graph``: the port ``constraint_graph_of(task_id, tree, commit, target)``; without it, a task whose requirements carry
   prohibitions gets "UNEVALUATED" (refused) and a task with none has no constraint graph (None). Phase 1 composes
   ``ProductValidation.prohibition_review`` (CR-0017: the human judged source review of this merge tree);
 * ``product_validation``: the port ``product_validation_of(project_id)`` (D's ProductValidationService.merge_check);
@@ -104,7 +104,7 @@ def merge_checks(engine: Any, *, evidence_store_of: Callable[[str], Any], eviden
                  policy_version: Callable[[], str], protected_store_of: Callable[[str], Any] | None = None,
                  product_validation_of: Callable[[str], Callable[[str, str], tuple] | None] | None = None,
                  undeclared_dependencies_of: Callable[[str, str], list] | None = None,
-                 constraint_graph_of: Callable[[str, str], str | None] | None = None,
+                 constraint_graph_of: Callable[[str, str, str, str], str | None] | None = None,
                  host_of: Callable[[str], Any] | None = None, target_branch: str = "main",
                  dependency_check_of: Callable[[str], Callable[..., list] | None] | None = None,
                  dependency_subject: Mapping | None = None,
@@ -237,9 +237,9 @@ def merge_checks(engine: Any, *, evidence_store_of: Callable[[str], Any], eviden
             return [thaw(p.data) for r in d.get("requirement_refs") or []
                     if (p := v.projection("requirement", r["id"])) is not None]
 
-    def constraint_graph(task_id: str, tree: str) -> str | None:
+    def constraint_graph(task_id: str, tree: str, commit: str, target: str) -> str | None:
         if constraint_graph_of is not None:
-            return constraint_graph_of(task_id, tree)
+            return constraint_graph_of(task_id, tree, commit, target)
         if any(r.get("prohibitions") for r in requirements(task_id)):
             return "UNEVALUATED (the task's requirements carry prohibitions and no constraint-graph evaluator is composed)"
         return None
@@ -305,8 +305,11 @@ class IntegrationWorker:
                  product: ProductValidation | None = None, candidate_source_of: Callable[[str], Any] | None = None,
                  waits: Any = None, publisher: Any = None,
                  mutation_scope_of: Callable[[str, str, Any], Mapping | None] | None = None,
-                 repository_host_of: Callable[[str], Any] | None = None):
+                 repository_host_of: Callable[[str], Any] | None = None,
+                 outdated_of: Callable[[str, str], str | None] | None = None):
         self.repository_host_of = repository_host_of      # S3.1.1: project -> RepositoryHostAdapter or None (the one merge_checks gets)
+        # P2-IR03 (phase 2): why what the request's verification measured counts no more (another environment, design, requirement or protected test)
+        self.outdated_of = outdated_of
         self.mutation_scope_of = mutation_scope_of        # owner decision 8 of 2026-12-24 (RepositoryUnderstanding.mutation_scope)
         self.controller_of, self.verifier, self.job_of, self.clock = controller_of, verifier, job_of, clock
         self.product, self.candidate_source_of = product, candidate_source_of
@@ -329,7 +332,7 @@ class IntegrationWorker:
             return {}
         return {"engine": ctl.engine, "publisher": self.publisher, "clock": self.clock,
                 "requirement_versions": job["requirement_versions"], "suite": job["suite"],
-                "obligation_criteria": job.get("obligation_criteria")}
+                "obligation_criteria": job.get("obligation_criteria"), "approved_inputs": job.get("approved_inputs")}
 
     @staticmethod
     def _intent_state(engine: Any, intent_id: str) -> str | None:
@@ -594,6 +597,11 @@ class IntegrationWorker:
             mr.status, mr.refusal = "REFUSED", [why]
             ctl._put(mr, "refused")
             return self._refused(ctl, project_id, mr_id, mr, [why])
+        if self.outdated_of is not None and cur is not None and cur.record["target_revision"] == head and cur.outcome == "PASS" \
+                and (old := self.outdated_of(project_id, mr_id)):
+            if self._j03_runs(ctl, mr_id, head) >= MAX_J03_RUNS:         # nothing against the candidate: a counted wait, then the owner is asked
+                return {"action": "WAITING", "reason": f"QLT-1: the merge tree was verified {MAX_J03_RUNS} times on this target revision, and {old}"}
+            rerun = True
         if cur is None or cur.record["target_revision"] != head or rerun:
             try:
                 job = self.job_of(mr.task)

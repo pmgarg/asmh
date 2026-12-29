@@ -44,16 +44,17 @@ from asmh.sched.design_stage import ADR, ADR_ACCEPTANCE, MAX_REWORK, acceptance_
 from asmh.sched.integration.githost import GitHost
 from asmh.sched.phase2_constraints import VERIFIER, derived, outside, tree_entries
 from asmh.sched.project import open_planning_task
-from asmh.verify.api import MEASURED, Reason, attempt_tests, criteria_texts, expected_obligations, measured_by, measures, tree_subject
+from asmh.verify.api import CONTROLLER, MEASURED, Reason, attempt_tests, criteria_texts, expected_obligations, measured_by, measures, tree_subject
 from asmh.verify.api import gate_checks as G
+from asmh.verify.api import trace_facts as T
 
 ARCH_SUITE, QUALITY_SUITE, TRACE_SUITE = G.ARCH_SUITE, G.QUALITY_SUITE, G.TRACE_SUITE
 NOTHING_MEASURES, static_metrics, tree_counts, tree_digest = G.NOTHING_MEASURES, G.static_metrics, G.tree_counts, G.tree_digest
+ATTEMPT = "verification_attempt"
 RULE_SPEC, EVALUATION, BROKEN = "architecture_rule_spec", "quality_evaluation", "architecture_evaluation"
 ENDED = ("SUCCEEDED", "CANCELLED", "INVALIDATED", "FAILED_TERMINAL")
 RULE_REASON = "ARCHITECTURE_RULE"                          # why a repair of what the target branch already broke is planned (CR-0078)
 _EXIT = re.compile(r" -> exit -?\d+$")                       # a command that failed before and after is one violation
-STATEMENT = "gate_statement"                                # constraints undecided on this plane, where the verification controller's service alone signs: unsigned
 MERGE_REQUEST = "merge_request"                             # the gates' subject, and what a waiver of one of their items is for
 _LINE = re.compile(r"\bline \d+")
 GATES = ("REQUIREMENTS", "ARCHITECTURE", "QUALITY")
@@ -148,20 +149,71 @@ class GateControl:
                         "unit": n.get("unit"), "check": {"kind": "METRIC", "ref": str(n.get("metric") or "")}})
         return out
 
-    def suites(self, view: Any, project_id: str) -> dict[str, str]:
+    def suites(self, view: Any, project_id: str, mr_id: str | None) -> dict[str, str]:
+        """The suite of each gate for a merge request; without one there is no suite of the quality targets, as they are measured for a request."""
         adrs, specs, _ = self.rules(view, project_id)
-        targets = self.targets(view, project_id)
-        return {ARCH_SUITE: G.architecture_suite(adrs, specs),
-                QUALITY_SUITE: G.quality_suite(targets, self._design(view, project_id), {t["id"]: self._criteria(view, t["id"]) for t in targets}),
-                TRACE_SUITE: self.cp.phase2.trace.baseline_digest(view, project_id)}
+        out = {ARCH_SUITE: G.architecture_suite(adrs, specs, self._design(view, project_id)), TRACE_SUITE: self.cp.phase2.trace.baseline_digest(view, project_id)}
+        mr = view.projection("record:merge_request", mr_id) if mr_id else None
+        if mr is not None and mr.data.get("integration"):
+            out[QUALITY_SUITE] = G.quality_suite(
+                self.quality_rules(view, project_id), merge_request=mr_id, commit=mr.data["requested_commit"],
+                target=mr.data["integration"]["record"]["target_revision"], attempt=self._verifying(view, project_id, mr))
+        return out
+
+    def approved_inputs(self, view: Any, project_id: str) -> str:
+        """What is approved now, as the verification controller's service computes it too (asmh.verify.trace_facts.approved_inputs)."""
+        return T.approved_inputs({p.entity_id: thaw(p.data) for p in view.projections("requirement") if p.data.get("project_id") == project_id
+                                  and p.state == "APPROVED" and not p.data.get("stale")}, self._design(view, project_id))
+
+    def quality_rules(self, view: Any, project_id: str) -> str:
+        return G.quality_rules(self.targets(view, project_id), self.approved_inputs(view, project_id), self.cp.deployed_phase)
+
+    def _in_runs(self, view: Any, project_id: str) -> dict[str, dict[str, Any]]:
+        """{target that is measured in a run: its scope}."""
+        return {t["id"]: self._scope(view, project_id, t["id"]) for t in self.targets(view, project_id)
+                if measures(thaw(view.projection("requirement", t["id"]).data)) not in (None, "TREE")}
+
+    @staticmethod
+    def _attempt(view: Any, mr: Any) -> Mapping[str, Any] | None:
+        """The verification attempt of the request's tested tree."""
+        aid = (mr.data.get("integration") or {}).get("attempt_id")
+        p = view.projection(f"record:{ATTEMPT}", aid) if aid else None
+        return None if p is None else thaw(p.data)
+
+    def _verifying(self, view: Any, project_id: str, mr: Any) -> str:
+        """The run that verified the request's tree, where a target is measured in one; else ""."""
+        return str((self._attempt(view, mr) or {}).get("run_id") or "") if self._in_runs(view, project_id) else ""
+
+    def _in_force(self, project_id: str) -> Callable[[str], list[tuple[str, str]]]:
+        store = self.cp.protected_store_of(project_id)
+        return lambda o: [(t["handle"], t["body_digest"]) for t in store.usable_tests(CONTROLLER, o, purpose="the tests that measure a quality target")]
+
+    def outdated(self, project_id: str, mr_id: str) -> str | None:
+        """Why the request's verification measures its targets no more, though its tree is the same: it ran in another environment, before the design or a
+        requirement changed, or with protected tests that were replaced since (P2-IR03). The integration worker verifies the tree again then."""
+        ports = self.composed.get(project_id) or {}
+        with self.cp.store.read() as u:
+            view = ReadView(u)
+            mr = view.projection("record:merge_request", mr_id)
+            a = None if mr is None else self._attempt(view, mr)
+            scopes, now = self._in_runs(view, project_id), self.approved_inputs(view, project_id)
+        if a is None or not scopes or a.get("status") != "EXECUTED" or ports.get("publisher") is None:
+            return None
+        obligations, why = sorted({o for s in scopes.values() for o in s["obligations"]}), []
+        if record_digest(a.get("executor") or {}) != ports["environment"].current_digest():
+            why.append("in another environment than the one in force")
+        if a.get("approved_inputs") != now:
+            why.append("before the approved design or requirements changed")
+        if other := G.other_tests({"tests": a.get("tests") or {}}, obligations, self._in_force(project_id)):
+            why.append(f"with other protected tests of {other[:5]} than those in force")
+        return f"the last one ran {' and '.join(why)}" if why else None
 
     # ------------------------------------------------------------------------------------------- evidence
     def publish(self, project_id: str, *, scope: str, commit: str, tree: str, outcome: str, suite: Mapping[str, str],
                 details: str, gate_item: Mapping[str, str] | None = None, extra: Mapping[str, Any] | None = None
                 ) -> str | None:
-        """Sign and store one controller record; the same facts already held (and not revoked) are not signed again. With the verification
-        controller's service nothing on this plane signs: what the service cannot decide (constraints that are undecided) is kept as this plane's
-        own unsigned statement, so that it is made once. It is no gate evidence, and None is returned."""
+        """Sign and store one controller record; the same facts already held (and not revoked) are not signed again. None: nothing on this plane
+        signs, as with the verification controller's service, or no verification environment is pinned yet."""
         ports = self.composed.get(project_id) or {}
         pub = ports.get("publisher")
         if pub is None or not (env := ports["environment"].current_digest()):
@@ -169,14 +221,9 @@ class GateControl:
         if (held := self.recorded(project_id, scope=scope, commit=commit, tree=tree, outcome=outcome, suite=suite, details=details,
                                   gate_item=gate_item)) is not None:
             return held
-        logs = bytes_digest(details.encode())
         if not self.signs(project_id):
-            body = {"scope": scope, "subject": tree_subject(commit, tree, gate_item), "result": {"outcome": outcome, "logs_digest": logs}, "test_suite": dict(suite),
-                    "environment_digest": env, "policy_bundle": dict(pub.bundle_in_force()), "signed": False}
-            rid = derived("art", STATEMENT, project_id, record_digest(body))
-            self.cp.engine.put_record(STATEMENT, rid, {"id": rid, "project_id": project_id, **body, "details": details[:2000]}, project_id=project_id,
-                                      actor=VERIFIER, idempotency_key=f"gate-statement:{rid}", expected_version=0)
             return None
+        logs = bytes_digest(details.encode())
         return pub.store.append_evidence(pub.producer.produce(pub.tree_record(
             scope=scope, commit=commit, tree=tree, outcome=outcome, suite=suite, environment_digest=env, details=details, logs_digest=logs, gate_item=gate_item,
             extra=extra)))
@@ -223,30 +270,15 @@ class GateControl:
         revoked = pub.store.revoked_ids()
         return [r for r in pub.store.by_subject({"scope": scope, "subject": subject}) if r["id"] not in revoked]
 
-    def _rows(self, project_id: str, pub: Any, scope: str, subject: Mapping[str, Any]) -> list[Mapping[str, Any]]:
-        """The records in `scope` about `subject` that count here: signed evidence that was not revoked; of undecided constraints, where the
-        verification controller's service signs, this plane's own statements."""
-        if scope != "CONSTRAINTS" or self.signs(project_id):
-            return self._signed(pub, scope, subject)
-        with self.cp.store.read() as u:
-            return [d for p in u.projections.list(f"record:{STATEMENT}") if (d := thaw(p.data))["project_id"] == project_id and d["scope"] == scope]
-
     def recorded(self, project_id: str, *, scope: str, commit: str, tree: str, outcome: str, suite: Mapping[str, str], details: str,
                  gate_item: Mapping[str, str] | None = None) -> str | None:
-        """The id of the record that says exactly this under the environment and policy bundle in force, unless it was revoked."""
-        return self._found(project_id, self._rows, scope, commit, tree, outcome, suite, details, gate_item)
-
-    def evidence_of(self, project_id: str, *, scope: str, commit: str, tree: str, outcome: str, suite: Mapping[str, str], details: str) -> str | None:
-        """:meth:`recorded`, of signed evidence alone, whoever signed it: this plane's own signer or the verification controller's service."""
-        return self._found(project_id, lambda _p, pub, s, subject: self._signed(pub, s, subject), scope, commit, tree, outcome, suite, details, None)
-
-    def _found(self, project_id: str, rows: Callable[..., list], scope: str, commit: str, tree: str, outcome: str, suite: Mapping[str, str], details: str,
-               gate_item: Mapping[str, str] | None) -> str | None:
+        """The id of the signed record that says exactly this under the environment and policy bundle in force, unless it was revoked, whoever signed it: this
+        plane's own signer or the verification controller's service."""
         ports = self.composed.get(project_id) or {}
         if (pub := ports.get("publisher")) is None:
             return None
         subject, logs, env = tree_subject(commit, tree, gate_item), bytes_digest(details.encode()), ports["environment"].current_digest()
-        for r in rows(project_id, pub, scope, subject):
+        for r in self._signed(pub, scope, subject):
             if (r["subject"] == subject and r["result"]["outcome"] == outcome
                     and r["result"]["logs_digest"] == logs and r["test_suite"]["digest"] == suite["digest"]
                     and r["environment_digest"] == env and r["policy_bundle"] == pub.bundle_in_force()):
@@ -260,7 +292,7 @@ class GateControl:
         with self.cp.store.read() as u:
             view = ReadView(u)
             adrs, specs, problems = self.rules(view, project_id)
-            targets, suites, shown = self.targets(view, project_id), self.suites(view, project_id), self.shown_rules(view, project_id)
+            targets, suites, shown = self.targets(view, project_id), self.suites(view, project_id, mr.id), self.shown_rules(view, project_id)
         have, sign = {i["item"] for i in self.held(project_id, commit, tree, suites)}, self.gate_signer(project_id)
         ask = None if sign is None else partial(self.ask_service, project_id, sign, commit=commit, tree=tree, other=target, task=mr.task)
         found: dict[str, str] = {}
@@ -281,15 +313,20 @@ class GateControl:
                 self._record_broken(project_id, mr, suites[ARCH_SUITE], checks, results)
         if "QLT-1" not in have or not self._judged(project_id, mr, suites[QUALITY_SUITE]):
             targets, host = self.dated(targets, mr.task), self.composed[project_id]["host"]
+            with self.cp.store.read() as u:
+                view = ReadView(u)
+                rules, approved = self.quality_rules(view, project_id), self.approved_inputs(view, project_id)
+                attempt = self._verifying(view, project_id, view.projection("record:merge_request", mr.id))
             if ask is not None:
-                got = ask("QUALITY", about={"target": target, "dated": {t["id"]: {k: t[k] for k in ("set_at", "late") if k in t} for t in targets}})
+                got = ask("QUALITY", about={"target": target, "merge_request": mr.id, "attempt": attempt, "dated": {t["id"]: {k: t[k] for k in ("set_at", "late") if k in t} for t in targets}})
                 if got is not None:
-                    self._listing(project_id, mr, commit, tree, suites[QUALITY_SUITE], got["value"]["verdict"], got["value"]["rows"])
+                    self._listing(project_id, mr, commit, tree, suites[QUALITY_SUITE], rules, got["value"]["verdict"], got["value"]["rows"])
                     found |= got["outcomes"]
             else:
-                runs = self.cp.phase2.trace.runs_of(project_id, {"tree": tree, "merge_request": mr.id}, host)
+                runs = G.of_these_inputs(self.cp.phase2.trace.runs_of(project_id, {"tree": tree, "merge_request": mr.id}, host), target=target, commit=commit,
+                                         environment=self.composed[project_id]["environment"].current_digest(), approved=approved)
                 verdict, rows, text = G.quality_result(targets, self.measure(project_id, targets, files, tree, host, runs))
-                listing = self._listing(project_id, mr, commit, tree, suites[QUALITY_SUITE], verdict, rows)
+                listing = self._listing(project_id, mr, commit, tree, suites[QUALITY_SUITE], rules, verdict, rows)
                 self.publish(project_id, scope="GATE_ITEM", gate_item={"gate": "QUALITY", "item": "QLT-1"}, commit=commit,
                              tree=tree, outcome=verdict, suite={"suite_id": QUALITY_SUITE, "digest": suites[QUALITY_SUITE]},
                              details=f"{len(rows)} targets in {EVALUATION} {listing}: {text}")
@@ -383,7 +420,7 @@ class GateControl:
             adrs, specs, _ = self.rules(view, project_id)
             if not G.compile_adr_checks(adrs, specs)[0]:
                 return []
-            r, suite = mr.data["integration"]["record"], self.suites(view, project_id)[ARCH_SUITE]
+            r, suite = mr.data["integration"]["record"], self.suites(view, project_id, None)[ARCH_SUITE]
             p = view.projection(f"record:{BROKEN}", derived("art", BROKEN, project_id, mr.data["requested_commit"], r["tree"],
                                                             str(r.get("target_revision")), suite))
         if p is None:
@@ -442,7 +479,7 @@ class GateControl:
             view = ReadView(u)
             reqs = {t["id"]: thaw(view.projection("requirement", t["id"]).data) for t in targets}
             scopes = {t: self._scope(view, project_id, t) for t, d in reqs.items() if measures(d) not in (None, "TREE")}
-        return G.measure_targets(targets, reqs, scopes, G.tree_measures(files, tree_entries(host.repo, tree), outside(host.repo, tree, files)), tree, runs)
+        return G.measure_targets(targets, reqs, scopes, G.tree_measures(files, tree_entries(host.repo, tree), outside(host.repo, tree, files)), tree, runs, self._in_force(project_id))
 
     def with_targets(self, project_id: str, task_id: str, job: Mapping[str, Any] | None) -> Mapping[str, Any] | None:
         """The merge-tree verification job of a task, with the obligations of every target whose criteria are all in the product once
@@ -452,6 +489,7 @@ class GateControl:
             return job
         with self.cp.store.read() as u:
             view = ReadView(u)
+            job = {**job, "approved_inputs": self.approved_inputs(view, project_id)}
             have, extra = self._delivered(view, project_id, task_id), {}
             comp = self._design(view, project_id)
             by_id = {o["id"]: o for o in comp.get("test_obligations") or []}
@@ -497,9 +535,9 @@ class GateControl:
         if rec.get("outcome") != "PASS" or not rec.get("tree"):
             return None
         pid = p.data["project_id"]
-        suites = self.suites(view, pid)
+        arch, rules = self.suites(view, pid, None)[ARCH_SUITE], self.quality_rules(view, pid)
         return {"requirement_versions": [{"id": t["id"], "version": t["version"]} for t in self.targets(view, pid)],
-                "artifact_digests": [tree_digest(rec["tree"]), suites[ARCH_SUITE], suites[QUALITY_SUITE], record_digest(
+                "artifact_digests": [tree_digest(rec["tree"]), arch, rules, record_digest(
                     {"merge_request": mr_id, "project_id": pid, "task": p.data["task"], "commit": p.data["requested_commit"], "tree": rec["tree"]})]}
 
     def unmet(self, project_id: str, tree: str, task_id: str | None = None, merge_request: str | None = None) -> list[Reason]:
@@ -518,7 +556,7 @@ class GateControl:
             for t in self.targets(view, project_id):
                 if how := measures(thaw(view.projection("requirement", t["id"]).data)):
                     mine[t["id"]] = how
-            suite = self.suites(view, project_id)[QUALITY_SUITE] if mine else None
+            rules = self.quality_rules(view, project_id) if mine else None
             lacking = self._unsigned(view, project_id, tree, merge_request)
             covered = {c for o in comp.get("test_obligations") or [] for c in o.get("criteria") or ()}
             mine = {t: how for t, how in mine.items() if self._criteria(view, t) & covered}
@@ -528,7 +566,7 @@ class GateControl:
             latest = (merge_request, ((own.data.get("integration") or {}) if own is not None else {}).get("attempt_id"))
             rows: dict[str, dict] = {}
             for p in view.projections(f"record:{EVALUATION}"):
-                if (p.data.get("project_id"), p.data["tree"], p.data["suite"]) == (project_id, tree, suite):
+                if (p.data.get("project_id"), p.data["tree"], p.data.get("rules")) == (project_id, tree, rules):
                     mine_too = merge_request is None or (p.data["merge_request"], p.data.get("attempt")) == latest
                     for r in thaw(p.data)["targets"]:                  # several evaluations of one tree: a miss is never outvoted
                         if not mine_too and r["verdict"] != "FAIL":
@@ -558,7 +596,7 @@ class GateControl:
         if self.gate_signer(project_id) is None:
             return []
         mr = view.projection("record:merge_request", merge_request) if merge_request else None
-        have = set() if mr is None else {i["item"] for i in self.held(project_id, mr.data["requested_commit"], tree, self.suites(view, project_id))}
+        have = set() if mr is None else {i["item"] for i in self.held(project_id, mr.data["requested_commit"], tree, self.suites(view, project_id, merge_request))}
         return [i for i in ITEMS if i not in have]
 
     def _judged(self, project_id: str, mr: Any, suite: str) -> bool:
@@ -570,10 +608,10 @@ class GateControl:
                 "merge_request"), p.data.get("tree"), p.data.get("suite")) == (project_id, mr.id, mr.integration.record["tree"], suite)}
         return mr.integration.attempt_id in seen
 
-    def _listing(self, project_id: str, mr: Any, commit: str, tree: str, suite: str, verdict: str, rows: list) -> str:
+    def _listing(self, project_id: str, mr: Any, commit: str, tree: str, suite: str, rules: str, verdict: str, rows: list) -> str:
         """The evaluation as a record (every target, whole); returns "<record id> <digest>"."""
         body = {"project_id": project_id, "merge_request": mr.id, "attempt": mr.integration.attempt_id, "commit": commit, "tree": tree,
-                "suite": suite, "verdict": verdict, "targets": rows}
+                "suite": suite, "rules": rules, "verdict": verdict, "targets": rows}
         dg = record_digest(body)
         rid = derived("art", EVALUATION, project_id, dg)
         with self.cp.store.read() as u:
@@ -592,7 +630,7 @@ class GateControl:
         out = []
         env, bundle = ports["environment"].current_digest(), pub.bundle_in_force()
         for item, gate in ITEMS.items():
-            for r in self._rows(project_id, pub, "GATE_ITEM", {"gate_item": {"gate": gate, "item": item}}):
+            for r in self._signed(pub, "GATE_ITEM", {"gate_item": {"gate": gate, "item": item}}):
                 if (r["subject"]["source_commit"] == commit
                         and r["subject"]["artifact_digests"] == [tree_digest(tree)] and r["environment_digest"] == env
                         and r["policy_bundle"] == bundle
@@ -618,7 +656,7 @@ class GateControl:
             if p is None or p.data.get("project_id") != project_id or not p.data.get("integration"):
                 raise ValidationError(f"{mr_id} is not a merge request of the project with a tested tree")
             risk = view.projection("project", project_id).data.get("risk_class") or "HIGH"
-            tree, commit, suites = p.data["integration"]["record"]["tree"], p.data["requested_commit"], self.suites(view, project_id)
+            tree, commit, suites = p.data["integration"]["record"]["tree"], p.data["requested_commit"], self.suites(view, project_id, mr_id)
         ports = self.composed[project_id]
         cur = CurrentVersions(source_commit=commit, artifact_digests=frozenset({tree_digest(tree)}), suites=suites,
                               environment_digest=ports["environment"].current_digest(),

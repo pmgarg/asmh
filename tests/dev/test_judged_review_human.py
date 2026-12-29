@@ -156,7 +156,7 @@ def test_product_validation_binds_the_port_to_its_project_and_snapshot(monkeypat
         def separation(self):
             return {}
 
-    def validate(manifest, act_, judge, names=None):
+    def validate(manifest, act_, judge, names=None, timing=None):
         seen["judge"] = judge
         return {}
 

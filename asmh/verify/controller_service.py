@@ -89,8 +89,9 @@ from asmh.verify.product_vm import PlaneEngine
 from asmh.verify.protected_persist import access_entries, persistent_protected_store
 from asmh.verify.protected_store import CONTROLLER, EVAL_OPERATOR
 from asmh.verify.service import ExecutorUnavailable, VerificationRun, VerificationStopped, VerifierService
-from asmh.verify.source_records import evidence_row, merge_parents
+from asmh.verify.source_records import evidence_row
 from asmh.verify.signed_evidence import PRODUCT_SUITE_ID, VERIFIER_ID, EvidencePublisher
+from asmh.verify.trace_facts import approved_inputs
 
 CLIENT = "asmh-control-plane"
 WORK = frozenset({"EVIDENCE", source.SOURCE, "STORE", "PRODUCT", "QA", science.CALIBRATION, "REPLAY"})      # lines of the ledger that no repeated question makes again
@@ -431,6 +432,7 @@ class ControllerSession:
             raise PolicyDenied(f"the plan's start command {list(plan.service_command)!r:.300} is refused: {why}")
         verifier = VerifierService(self.service.executor, self.store, self._sub("verify"), semantic_review=_AskedReview(self, job),
                                    identity_of=partial(self.verification_identity, phase2.phase_of(deployed), plan.native), **phase2.verifier(self, job, deployed))
+        approved, parents = self._inputs(), None if repository is None else _parents(repo, commit)
         suite, before = self.store.suite_digest(), self.store.suite_parts(CONTROLLER, purpose="the mandatory tests of a run")
         run = verifier.verify(repo=repo, commit=commit, plan=plan, builder=builder, candidate_run=candidate_run, verifying_run=verifying_run,
                               impact_report=impact_report, test_components=test_components, stop=job.stop.is_set,
@@ -447,8 +449,9 @@ class ControllerSession:
                 q = self.store.record_of(CONTROLLER, r.check, purpose="the requirement of an executed test")["requirement"]
                 versions[q["id"]] = self.store.current_requirement_version(q["id"], q["version"])
         tree = None if repository is None else constraints.git(repo, "rev-parse", f"{commit}^{{tree}}").stdout.decode().strip()
-        self.service.details.append(self.project, {"run": number, "candidate": commit, "plan": json.loads(wire.encode(plan)), "tree": tree,
-                                                   "parents": None if repository is None else merge_parents(repo, commit)[1], "task": plan.task_id,
+        self.service.details.append(self.project, {"run": number, "candidate": commit, "plan": json.loads(wire.encode(plan)), "tree": tree, "task": plan.task_id,
+                                                   "merge_request": plan.merge_request, "parents": parents, "approved": approved, "verifying_run": verifying_run,
+                                                   "environment": record_digest(dict(run.executor)),
                                                    "outcome": run.outcome, "observed": attempt_tests(run), "coverage": attempt_coverage(run) or {},
                                                    "regression": attempt_regression(run), "levels": level_selection(run), "whole": plan.task_kind == approvals.SYSTEM, "results": [
             {"level": r.level, "check": r.check, "outcome": r.outcome, "detail": r.detail} for r in run.results if r.detail and r.level in (2, 3)]})
@@ -464,6 +467,14 @@ class ControllerSession:
                                   "usable": {h for tests in after.values() for h, t in tests.items() if t["state"] == "USABLE"} &
                                   {h for tests in before.values() for h, t in tests.items() if t["state"] == "USABLE"}}
         return {"number": number, "run": shown}
+
+    def _inputs(self) -> str | None:
+        """What is approved as a run begins (P2-IR03); None: nothing, and no measurement of the run counts."""
+        try:
+            what = approvals.approved(self, design=True)
+        except PolicyDenied:
+            return None
+        return approved_inputs(what.requirements, what.design)
 
     def _with_approved(self, plan: Any, tasks: Mapping[str, Mapping[str, Any]] | None) -> Any:
         """The plan with the approved design's settings and criteria in place of the caller's, and with the checks for security (level 3) wherever the
@@ -619,6 +630,12 @@ def _review_of(handle: str, approval: Mapping[str, Any], *, purpose: str = "", s
 def is_test(r: Any) -> bool:
     """A protected test ran for this result. One named "<obligation>#<criterion>" says that the obligation has none for the criterion."""
     return r.level == 2 and bool(r.obligation_id) and "#" not in r.check
+
+
+def _parents(repo: Path, commit: str) -> list[str]:
+    """The parents that the commit itself names; they need not be in the repository."""
+    text = constraints.git(repo, "cat-file", "commit", commit).stdout.decode("utf-8", "replace").partition("\n\n")[0]
+    return [line[7:] for line in text.split("\n") if line.startswith("parent ")]
 
 
 def executed_tests(run: VerificationRun, before: Mapping[str, Mapping[str, Mapping]], after: Mapping[str, Mapping[str, Mapping]],

@@ -129,7 +129,8 @@ MACHINE_ON_A_PLANE: dict[str, str] = {
 
 
 # phase 2, on every plane: what a person's key signed counts from the day they signed it
-SIGNED_ON_A_PLANE = {f"asmh.verify.{m}.now" for m in ("performance_calibration:PerformanceCalibrations", "http_timing:HttpTimingCalibrations")}
+SIGNED_ON_A_PLANE = {f"asmh.verify.{m}.now" for m in ("performance_calibration:PerformanceCalibrations", "http_timing:HttpTimingCalibrations",
+                                                      "product_timing:ProductCalls", "product_timing:ProductAnswers")}
 
 
 def test_every_use_of_the_time_of_day_names_its_clock():

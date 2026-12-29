@@ -46,7 +46,7 @@ from tests.dev.test_cp26_pol08_suspension import ALLOWED
 from tests.dev.test_cp28_profile_fail_closed import NEGATIVE_CASES, _use_profile
 from tests.dev.test_cp29_reply_cache_admission import (_admission_refused, _body, _decided, _invalidate, _send)
 from tests.dev.test_cp27_run_admission import Run
-from tests.dev.timely import TooLate, needs_timely_decisions
+from tests.dev.timely import LATE_REASONS, TooLate, late_on_purpose, needs_timely_decisions
 
 REQUEST_REFUSED = "REQUEST_REFUSED"
 ADMISSION_REVOCATIONS = ["profile-altered-with-metadata", "owner-key-revoked", "stop-admission"]
@@ -118,6 +118,8 @@ def _first_delivery_lost(w, b2, monkeypatch, *, tries=3):
         assert len(logged) == 1
         if logged[0].payload["decision"] == "ALLOW":
             break
+    if LATE_REASONS & set(logged[0].payload["reasons"]):
+        raise TooLate(f"{tries} first deliveries, each denied for time")
     assert logged[0].payload["decision"] == "ALLOW", logged[0].payload
     with w.p.store.read() as u:
         assert u.idempotency.get(f"b2:{w.run}:permission", key) is None     # no reply cache: lost before its commit
@@ -216,7 +218,8 @@ def test_r1a_lost_reply_stalled_worker_timeout_fallback_answers_no_allow(tmp_pat
     monkeypatch.setattr(w.p.cp, "_run_admission_problem", stalled)
     n0 = len(_decided(w.p.store, w.run))
     try:
-        r = _send(w, b2, key, ALLOWED, body)
+        with late_on_purpose():
+            r = _send(w, b2, key, ALLOWED, body)
     finally:
         gate.set()
         b2._pool.shutdown(wait=True)          # the stalled worker finishes (its late answer goes nowhere)
@@ -228,7 +231,8 @@ def test_r1a_lost_reply_stalled_worker_timeout_fallback_answers_no_allow(tmp_pat
     assert len(_decided(w.p.store, w.run)) == n0 and len(_decided(w.p.store, w.run, did)) == 1  # exactly once
     with w.p.store.read() as u:
         assert u.idempotency.get(f"b2:{w.run}:permission", key) is None   # nothing cached for the refused answer
-    assert _send(w, w.b2, key, ALLOWED, body).status == 409             # the shim's next re-send: still no decision
+    with late_on_purpose():
+        assert _send(w, w.b2, key, ALLOWED, body).status == 409         # the shim's next re-send: still no decision
 
 
 # =================================== (2) two deliveries, no reply cache, decision worker FAILS (endpoint_error fallback)
@@ -394,7 +398,6 @@ def test_r1a_decider_answer_check_rechecks_current_admission(tmp_path, base_regi
     assert why == pol.replay_refusal(view, body, request_key=_rk(w, key), answered=r.body, grace_s=5.0)
 
 
-@needs_timely_decisions
 def test_r1a_a_stalled_final_check_answers_nothing(tmp_path, base_registry, monkeypatch):
     """The final check is bounded by the server's budget: an admission port that hangs during the final check does not
     hang the request into a late answer; no non-DENY is answered (503 / 409: the shim fails closed)."""

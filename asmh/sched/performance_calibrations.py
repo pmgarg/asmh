@@ -2,7 +2,7 @@
 S2.7.5).
 
 The QA person measures the baseline on the benchmark machine and signs the record with ``tools/calibrate_performance.py measure`` and
-``sign``; the operator places the signed file in ``<dir>/<project>/performance/``, beside the owner's signed files
+``sign`` (for the check of a whole product with ``--product-session``, CR-0105); the operator places the signed file in ``<dir>/<project>/performance/``, beside the owner's signed files
 (``ControlPlane.requirement_review_dir``). The ``performance_calibrations`` maintenance job hands each file to the project's
 :class:`~asmh.verify.performance_calibration.PerformanceCalibrations` once (a record of ``tools/calibrate_http_timing.py``, told by its
 format, to their ``http``: each register accepts its own format, signature namespace and keys only): a registered file is moved aside as ingested, a refused one
@@ -49,7 +49,7 @@ class PerformanceCalibrationFiles:
                 doc = self._read(raw)
                 body = doc.get("body")
                 http = isinstance(body, dict) and body.get("format") == HTTP_TIMING_FORMAT
-                digest = (port.http if http else port).register(doc)
+                digest = port.taker(body, http).register(doc)
             except Unavailable:
                 raise
             except (AsmhError, ValueError, TypeError, RecursionError) as e:      # what a file can hold; never a host fault

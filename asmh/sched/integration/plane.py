@@ -34,7 +34,7 @@ from asmh.verify.api import (CONTROLLER, NATIVE_PHASE, Deployed, EnvironmentChan
                              RemoteVerifier, SystemVerification, VerifierEnvironment, VerifierService, build_jobs, cxx_profile, discovery_toolchains,
                              product_qualification, recorders, system_evidence, system_jobs, test_plan, verification_config, verification_versions)
 from asmh.verify.api import HttpTimingCalibrations, executor_digest
-from asmh.verify.api import PRODUCT_SESSION_IMAGES, PlaneEngine, live_tasks
+from asmh.verify.api import PRODUCT_SESSION_IMAGES, PlaneEngine, live_tasks, plane_timings, session_digests
 
 PLANE_FORMAT = "asmh-verification-plane/1"
 
@@ -222,6 +222,8 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any = None, workdi
         if service is None:
             native = NativeToolchain(place_archive=place, runs_on=runs_on, skip_trust=skip_trust, protected_tests=traced, calibrations=calibrations)
         calibrations.http = HttpTimingCalibrations(cp.engine, project_id, qa_signers, lambda: executor_digest(executor), qualified_of=qualified)
+        calibrations.product = plane_timings(cp.engine, project_id, qa_signers, qualified_of=qualified, digests_of=lambda: (      # CR-0105
+            session_digests(runs_on) if service is None else RemoteProduct(service).session_digests()))
         cp.calibration_ports[project_id] = calibrations
     timing = None if calibrations is None else calibrations.port
     if deployed >= 2:                    # S2.7.5: the driver's recorder is part of the configuration evidence binds
@@ -367,7 +369,7 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any = None, workdi
                                            product_suite_was=pv.product_suite_was)
     versions = plane.versions
     phase2 = getattr(cp, "phase2", None)                  # None with phase 1: every port below is phase 1's
-    graph_of = pv.prohibition_review
+    graph_of = lambda task, tree, _commit, _target: pv.prohibition_review(task, tree)        # noqa: E731 - it reads the source of the tree alone
     if phase2 is not None:
         from asmh.security.api import candidate_outside_code
         from asmh.sched.phase2_constraints import merge_port
@@ -404,6 +406,7 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any = None, workdi
                                      repository_host_of=host_of,
                                      publisher=publisher,      # CR-0030: merge-tree attempts with per-test evidence
                                      mutation_scope_of=plane.repository.mutation_scope if plane.repository else None,
+                                     outdated_of=None if phase2 is None else phase2.gates.outdated,
                                      **({"candidate_source_of": candidate_source_of} if candidate_source_of else {}))
     _register_currency(cp, plane)
     return plane

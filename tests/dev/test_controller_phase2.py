@@ -18,6 +18,7 @@ import pytest
 
 from asmh.core.api import AsmhError, Conflict, Outage, PolicyDenied, Unavailable, ValidationError, new_id
 from asmh.verify import controller_phase2 as C2
+from asmh.verify import oracles as OR
 from asmh.verify.api import (CONTROLLER, DockerExecutor, ExecutorCommandRunner, Deployed, RemoteAbi, RemoteCommandRunner, RemoteToolchain, RemoteVerifier,
                              discovery_toolchains)
 from asmh.verify.controller_phase2_client import handed_over
@@ -111,6 +112,9 @@ def test_the_cpp_profiles_checks_run_in_the_service(zone, library):  # noqa: F81
 
 
 # ------------------------------------------------------------------------------------------------ calibrations that come with a job
+ANSWERS = [{"at_once": [2.0] * 20, "delayed": [53.0] * 20}] * 3                                     # the harness adds up to 3 ms
+
+
 @pytest.fixture
 def timed(zone, tmp_path):  # noqa: F811
     """timed(rows) -> what judges a call in the service, over its own register of one development key; .sign makes a signed record."""
@@ -138,7 +142,16 @@ def timed(zone, tmp_path):  # noqa: F811
         cal = C2._calibrations(session, C2._HandedPerformance, list(rows), use, lambda: TPC.IMAGE)
         cal.machine_of, cal.now = (lambda: TPC.MACHINE), (lambda: TPC.T0 + timedelta(hours=1))
         return TPC.judge(cal, ms, candidate=candidate)
-    return SimpleNamespace(judged=judged, sign=sign, register=zone.controller.qa_signers)
+
+    def answers(key="qa-quinn", runs_in=TPC.PC.PRODUCT_SESSION, worst_ms=None):
+        """A calibration of the answers of a web product in its session."""
+        from asmh.verify import http_timing as HT
+        from asmh.verify import product_timing as PT
+        path, pub = keys[key]
+        body = HT.calibration_body(machine={"name": "bench-1", **TPC.MACHINE}, executor="sha256:" + "a" * 64, runs=ANSWERS, now=TPC.T0, qa_identity="qa-quinn",
+                                   key_id=parse_public_key(pub)[1], use="DEVELOPMENT", harness=PT.harness_digest(), workload=PT.WORKLOAD, runs_in=runs_in)
+        return HT.sign_calibration(body if worst_ms is None else {**body, "worst_ms": worst_ms}, path)
+    return SimpleNamespace(judged=judged, sign=sign, answers=answers, register=zone.controller.qa_signers)
 
 
 def test_a_handed_calibration_counts_only_under_the_services_own_register(zone, timed):  # noqa: F811
@@ -306,6 +319,47 @@ def test_a_product_session_is_bound_to_what_it_explores(zone, product, monkeypat
     signed["for_versions"] = {"requirements_digest": "sha256:" + "0" * 64}
     run(product.alone, claimed)
     assert seen[-1][0].plan["no_defects"] == {} and "for other requirements" in seen[-1][0].plan["not_counted"]["RT-1"]
+
+
+def test_a_product_sessions_time_check_counts_by_the_services_own_records(zone, product, timed, monkeypatch):  # noqa: F811
+    """CR-0105: which calibrations are in force and what they judge is found by the service; the plan brings signed records and a claim that counts for nothing."""
+    from asmh.verify import controller_product as P
+    from asmh.verify import product_timing as PT
+    from asmh.verify.product_validation import digest
+    from tests.dev import test_p2_product_timing as TPT
+    digests = {"calls": "sha256:" + "a" * 64, "answers": "sha256:" + "a" * 64}
+    monkeypatch.setattr(C2, "session_digests", lambda session: digests)
+    monkeypatch.setattr(P, "signed_use", lambda *_a: None)                                          # the manifest's signature is not the matter here
+    first = C2._calibrations
+
+    def here(*a):
+        cal = first(*a)
+        cal.machine_of, cal.now = (lambda: TPC.MACHINE), (lambda: TPC.T0 + timedelta(hours=1))
+        return cal
+    monkeypatch.setattr(C2, "_calibrations", here)
+    seen = []
+    monkeypatch.setattr(P, "run_product", lambda *a, phase2, **kw: seen.append(phase2) or (_ for _ in ()).throw(ValidationError("enough seen")))
+    record = {**product.record, "manifest": {**product.record["manifest"], "checks": [{**TPT.WEB, "criteria": [TVS.C1]}]}}
+    manifest, session = record["manifest"], SimpleNamespace(service=zone.controller, project=PRJ, id="s1")
+
+    def ran(plan, ms=5.0):
+        with pytest.raises(ValidationError, match="enough seen"):
+            product.remote.run(product.repo, product.merge, record, None, packaged=False, replay=False, judge=None, browser=False, phase2=plan, dependencies=None)
+        phase2 = seen.pop()
+        act = lambda a: {"code": 200, "body": {}, "latency_ms": ms}                                 # noqa: E731
+        (check,) = OR.run_checks(act, manifest, timing=phase2.timing(SimpleNamespace(digest="sha256:c"), manifest))
+        return phase2.plan["timings"], check["verdict"]
+    good = timed.answers()
+    plan = lambda *rows, use=None: {**PLAN, "timing": {"calibrations": [], "http_calibrations": list(rows), "use": use},                                  # noqa: E731
+                                    "timings": {"fast": "sha256:" + "f" * 64}}                      # what the control plane claims to be in force
+    assert ran(plan(good)) == ({"fast": good["body_digest"]}, "PASS") and ran(plan(good), ms=900.0)[1] == "FAIL"
+    for false in (plan(), plan(timed.answers(key="somebody")), plan(good, use="QUALIFIED"), plan(timed.answers(runs_in=None)), plan(timed.answers(worst_ms=0.1)),
+                  {k: v for k, v in plan(good).items() if k != "timing"}):
+        assert ran(false) == ({"fast": None}, "UNVERIFIABLE"), false
+    digests["answers"] = "sha256:" + "b" * 64                                                       # measured in another sandbox than the service's own
+    assert ran(plan(good)) == ({"fast": None}, "UNVERIFIABLE")
+    assert C2.product_timings(session, PLAN) is None and PT.none_in_force(manifest) == {"fast": None}
+    assert digest(plan(good)) != digest(plan())
 
 
 def test_an_answer_that_fails_ends_the_job(zone, product):  # noqa: F811

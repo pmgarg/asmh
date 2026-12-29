@@ -498,6 +498,8 @@ class RuntimeManifestRegistry:
     engine: object | None = None               # TransitionEngine: persists versions as record:runtime_manifest
     # the entries the owner's reviewer register holds of an identity now; without it no owner is shown to be another person (CR-0091)
     owner_entries: Callable[[str], list[Mapping]] = lambda _id: []
+    # why the PERFORMANCE checks of a manifest cannot be judged (asmh.verify.product_timing, from phase 2); None: that oracle is refused (CR-0022)
+    timing: Callable[[Mapping], list[str]] | None = None
     _versions: list[RegisteredManifest] = field(default_factory=list)
     _attested: dict[str, dict] = field(default_factory=dict)
     _authors: dict[str, set[str]] = field(default_factory=dict)      # obligation digest -> everybody who attested it as their own
@@ -611,12 +613,14 @@ class RuntimeManifestRegistry:
         used = set(orc) | {((x.get("oracle") or {}).get("type")) for x in m.get("checks") or [] if isinstance(x, dict)} | {
             ((s.get("oracle") or {}).get("type")) for j in m.get("journeys") or [] if isinstance(j, dict)
             for s in j.get("steps") or [] if isinstance(s, dict)}
-        for o in sorted(t for t in used if t in UNCALIBRATED_ORACLES):
-            E.append(f"FR-VR-36 (CR-0022 inventory): the {o} oracle is refused in phase 1: {UNCALIBRATED_ORACLES[o]}; "
+        for o in sorted(t for t in used if t in UNCALIBRATED_ORACLES and (t != "PERFORMANCE" or self.timing is None)):
+            E.append(f"FR-VR-36 (CR-0022 inventory): the {o} oracle is refused{' in phase 1' if self.timing is None else ''}: {UNCALIBRATED_ORACLES[o]}; "
                      "state the criterion without a time or latency bound, or leave it to human review")
         if not isinstance(m["journeys"], list) or not isinstance(m["checks"], list) or not isinstance(m["dependencies"], list) \
                 or not isinstance(m["interfaces"], dict):
             return E + ["FR-VR-36: journeys, checks and dependencies are lists and interfaces an object"], None
+        if "PERFORMANCE" in used and self.timing is not None:
+            E += self.timing(m)
         for d in m["dependencies"]:
             if not isinstance(d, dict) or not d.get("name"):
                 E.append(f"FR-VR-36: dependency {d!r} needs a name")

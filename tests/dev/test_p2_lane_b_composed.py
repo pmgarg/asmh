@@ -264,6 +264,11 @@ class Flow:
     def request(self):
         return self.plane.integration.requests[self.mr]
 
+    def change(self, **over):
+        """The request's candidate commit, target revision and merge tree, as a constraint evaluation is about them."""
+        from asmh.sched.phase2_constraints import Change
+        return Change.of(self.request())._replace(**over)
+
     def merge(self):
         for _ in range(4):
             self.worker("phase2")
@@ -332,15 +337,32 @@ def test_constraints_gates_trace_and_package_from_request_to_integrated_tree(flo
     assert {"action": "CONSTRAINTS", "merge_request": f.mr, "result": "FAIL"} in acts, acts      # K5 strict: not PASS
     assert outcomes(f, "ARC-1") == ["PASS"]                                         # server may import calc
     assert outcomes(f, "ARC-3") == ["UNVERIFIABLE"] == outcomes(f, "QLT-1")          # no fitness rule, no target: no pass
-    assert p2.constraints.graph_of(f.task, tree).startswith("UNVERIFIABLE")
-    assert p2.constraints.graph_of(f.task, "0" * 40).startswith("UNCHECKED")         # another tree
+    assert p2.constraints.graph_of(f.change()).startswith("UNVERIFIABLE")
+    assert p2.constraints.graph_of(f.change(tree="0" * 40)).startswith("UNCHECKED")         # another tree
     with pytest.raises(ValidationError):
         p2.constraints.applicable(new_id("prj"), f.task)                            # a foreign project
     # ---- the manual check of exactly this tree is the QA human's
     (chk,) = f.reviews("constraint_check")
     p.grant(chk.entity_id, IF.REVIEWER)
     assert {"action": "CONSTRAINTS", "merge_request": f.mr, "result": "PASS"} in f.worker("phase2")
-    assert p2.constraints.graph_of(f.task, tree) is None
+    assert p2.constraints.graph_of(f.change()) is None
+    rows, ruled = p2.constraints.applicable(p.prj, f.task), p2.constraints.register
+    for other in ("commit", "target"):                                              # P2-IR01: the same tree is not the same change
+        of = f.change(**{other: "0" * 40})
+        assert p2.constraints.graph_of(of).startswith("UNCHECKED") and p2.constraints.for_merge(of).startswith("UNCHECKED")
+        assert p2.constraints._evaluation_id(p.prj, of, rows) != p2.constraints._evaluation_id(p.prj, f.change(), rows)
+        for c in rows:                                                              # nor its rule's result or a person's check of it
+            key = f"{c['id']}@{c['version']}"
+            assert ruled.check_for(p.prj, key, f.change().checked)["verdict"] == "PASS" and ruled.check_for(p.prj, key, of.checked) is None
+    with pytest.MonkeyPatch.context() as mp:                                        # nor is it evaluated once the task ran again
+        mp.setattr(p2.constraints, "_runs", lambda _task, was=p2.constraints._runs(f.task): [*was, "run_later"])
+        assert p2.constraints.graph_of(f.change()).startswith("UNCHECKED")
+    mr = f.request()
+    with pytest.MonkeyPatch.context() as mp, p.store.read() as u:                   # P2-IR02: evidence of a rule is of the design it was made under
+        view, commit, tree = ReadView(u), mr.requested_commit, mr.integration.record["tree"]
+        assert {i["item"] for i in p2.gates.held(p.prj, commit, tree, p2.gates.suites(view, p.prj, mr.id))} >= {"ARC-1", "ARC-3"}
+        mp.setattr(p2.gates, "_design", lambda *_a, was=p2.gates._design(view, p.prj): {**was, "interfaces": was["interfaces"][:0]})
+        assert not {i["item"] for i in p2.gates.held(p.prj, commit, tree, p2.gates.suites(view, p.prj, mr.id))} & {"ARC-1", "ARC-3"}
     con = [r["result"]["outcome"] for r in f.evidence.store(p.prj).all_evidence() if r["scope"] == "CONSTRAINTS"]
     assert con == ["UNVERIFIABLE", "PASS"]
     f.p.cp.clock.advance(hours=1)
@@ -450,7 +472,7 @@ def test_a_violated_constraint_a_layering_break_and_a_missing_implementation_nev
     assert f.verify()[0]["action"] == "T12"
     f.worker("integration")
     f.worker("phase2")
-    assert f.p.cp.phase2.constraints.graph_of(f.task, f.request().integration.record["tree"]) == "FAIL"
+    assert f.p.cp.phase2.constraints.graph_of(f.change()) == "FAIL"
     assert outcomes(f, "ARC-1") == ["FAIL"]
     f.worker("integration")
     assert f.request().status == "REFUSED" and f.request().intent is None, (f.request().status, f.request().refusal)
@@ -510,6 +532,35 @@ def test_with_the_verification_service_an_acceptance_without_a_signature_waits_w
 
 
 @needs_grader
+def test_an_undecided_evaluation_is_signed_as_undecided_once_and_lets_nothing_merge(flow, monkeypatch):
+    """The reviewer's remark on DEC28B-03: the package said that UNVERIFIABLE is signed and the service refused it. It is signed there too, as what it is
+    (tests/dev/test_controller_constraints.py), and the plane goes on asking the person whose check is missing."""
+    f = flow(constraints=[MANUAL])
+    f.maintain()
+    for a in f.reviews("constraint"):
+        f.p.grant(a.entity_id, OWNER)
+    f.maintain()
+    control, gates, asked = f.p.cp.phase2.constraints, f.p.cp.phase2.gates, []
+
+    def service(*, commit, tree, said, **_what):
+        asked.append(said["outcome"])
+        gates.publish(f.p.prj, scope="CONSTRAINTS", commit=commit, tree=tree, **said)
+    monkeypatch.setattr(control, "service", lambda _project: service)
+    monkeypatch.setattr(control, "_signature", lambda *_a: {})
+    assert f.verify()[0]["action"] == "T12"
+    f.worker("integration")
+    for _ in range(3):
+        assert not [a for a in f.worker("phase2") if a["action"] == "ERROR"]
+        (a,) = f.worker("integration")
+        assert a["action"] == "WAITING" and "UNVERIFIABLE" in str(a) and f.request().intent is None, a
+    assert asked == ["UNVERIFIABLE"] and [r["result"]["outcome"] for r in f.evidence.store(f.p.prj).all_evidence() if r["scope"] == "CONSTRAINTS"] == asked
+    (chk,) = f.reviews("constraint_check")
+    f.p.grant(chk.entity_id, IF.REVIEWER)
+    f.worker("phase2")
+    assert asked == ["UNVERIFIABLE", "PASS"] and control.for_merge(f.change()) is None
+
+
+@needs_grader
 @pytest.mark.parametrize("broken", [False, True])
 def test_an_evaluation_whose_signing_was_interrupted_is_signed_before_the_merge_decision(flow, monkeypatch, broken):
     """DEC28-13 (FR-VR-11): the plane stops after the evaluation is stored and before its evidence is signed. Neither the merge nor the
@@ -534,18 +585,18 @@ def test_an_evaluation_whose_signing_was_interrupted_is_signed_before_the_merge_
     monkeypatch.setattr(gates, "publish", stops)
     tree = f.request().integration.record["tree"]
     assert [a["action"] for a in f.worker("phase2") if a.get("merge_request") == f.mr] == ["ERROR"] and len(lost) == 1
-    assert control.graph_of(f.task, tree) == ("FAIL" if broken else None) and signed() == []          # decided, and nobody signed it
+    assert control.graph_of(f.change()) == ("FAIL" if broken else None) and signed() == []          # decided, and nobody signed it
     (a,) = f.worker("integration")
     assert a["action"] == "WAITING" and "UNSIGNED" in str(a) and f.request().intent is None, a
     monkeypatch.setattr(gates, "publish", real)
     f.worker("phase2")
     f.worker("phase2")
     want = "FAIL" if broken else "PASS"
-    assert signed() == [want] and control.for_merge(f.task, tree) == ("FAIL" if broken else None)
+    assert signed() == [want] and control.for_merge(f.change()) == ("FAIL" if broken else None)
     (rec,) = [r for r in f.evidence.store(f.p.prj).all_evidence() if r["scope"] == "CONSTRAINTS"]
     assert rec["subject"]["source_commit"] == f.request().requested_commit
     assert f.p.cp.phase2.constraints.register.check_for(f.p.prj, next(iter(
-        f"{c['id']}@{c['version']}" for c in control.applicable(f.p.prj, f.task))), tree)["verdict"] == want
+        f"{c['id']}@{c['version']}" for c in control.applicable(f.p.prj, f.task))), f.change().checked)["verdict"] == want
     if broken:
         f.worker("integration")
         assert f.request().status == "REFUSED"

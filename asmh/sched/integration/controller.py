@@ -57,7 +57,8 @@ class MergeChecks:
     evidence: Callable[[str], list]                       # -> [{"id", "outcome", "current", "candidate", ...}]
     trajectory_open: Callable[[str], list]                # -> open MANDATORY trajectory violations
     undeclared_dependencies: Callable[[str], list]        # -> imports never admitted
-    constraint_graph: Callable[[str, str], str | None]    # (task, tree) -> "PASS" | other | None (no constraints)
+    # (task, tree, candidate commit, target revision) -> "PASS" | other | None (no constraints)
+    constraint_graph: Callable[[str, str, str, str], str | None]
     product_validation: Callable[[str, str], tuple]       # (task, tree) -> (ok: bool, reason, session ref | None)
     policy_allows: Callable[[str, str], bool]             # (kind, target branch)
     policy_version: Callable[[], str]
@@ -446,7 +447,7 @@ class IntegrationController:
             E += [Reason("NO_DEPENDENCY_CONTROLLER", f"C19.5/FR-RL-01: {p} declares dependencies but no dependency "
                                                      "controller is composed (fail closed)")
                   for p in self._declarations(tree)]
-        cg = c.constraint_graph(mr.task, tree) if tree else None
+        cg = c.constraint_graph(mr.task, tree, mr.requested_commit, mr.integration.record["target_revision"]) if tree else None
         if cg is not None and cg != "PASS":
             E.append(Reason("CONSTRAINT_GRAPH_FAIL" if cg == "FAIL" else "CONSTRAINT_GRAPH_NOT_PASS" if not str(cg).startswith("UNREADABLE")
                             else "CONSTRAINT_TREE_UNREADABLE",

@@ -165,7 +165,7 @@ def test_merge_checks_read_the_verified_task_from_committed_state(b):
     assert ev and all(e["current"] and e["outcome"] == "PASS" and e["candidate"] == b.sha for e in ev), ev
     assert {e["obligation_id"] for e in ev} == {"TO-ADD"}
     assert c.trajectory_open(b.task) == [] and c.undeclared_dependencies(b.task) == []
-    assert c.constraint_graph(b.task, "t" * 40) is None
+    assert c.constraint_graph(b.task, "t" * 40, "c" * 40, "b" * 40) is None
     assert c.product_validation(b.task, "t" * 40) == (True, "", {"session": "s"})
 
     # a protected suite changed since the run: the same evidence is no longer current, obligations fail

@@ -51,7 +51,7 @@ class Phase2:
         self.trajectory = TrajectoryControl(cp)
         self.statements = Statements(cp)
         self.gates = GateControl(cp)
-        self.constraints.held = lambda project_id, **statement: self.gates.evidence_of(project_id, **statement) is not None
+        self.constraints.held = lambda project_id, **statement: self.gates.recorded(project_id, **statement) is not None
         self.constraints.service = self.gates.constraint_signer
         self.trace = TraceControl(cp)
         self.package = PackageControl(cp)

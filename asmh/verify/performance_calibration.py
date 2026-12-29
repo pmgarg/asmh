@@ -41,6 +41,7 @@ FORMAT = "asmh-performance-calibration/1"
 NAMESPACE = "asmh-performance-calibration"
 RECORD, MEASUREMENT = "performance_calibration", "performance_measurement"
 MIN_RUNS, MIN_SAMPLES, MAX_SAMPLES = 3, 20, 200          # MIN_SAMPLES: the PERFORMANCE oracle's own default
+PRODUCT_SESSION = "PRODUCT_SESSION"                      # ``runs_in`` of a record made in the sandbox of whole-product sessions (asmh.verify.product_timing)
 MAX_VALID_DAYS = 90                                      # as a judge calibration (asmh.verify.judges)
 _KEYS = frozenset({"format", "machine", "image_id", "harness", "workload", "baseline_commit", "runs", "sample_count", "median_ms",
                    "spread_ms", "bound", "calibrated_at", "valid_until", "qa", "use"})
@@ -100,7 +101,7 @@ def machine_now() -> datetime:
 
 def calibration_body(*, machine: Mapping, image_id: str, workload: str, baseline_commit: str, runs: Sequence[Sequence[float]],
                      ratio: float, now: datetime, qa_identity: str, key_id: str, use: str, valid_days: int = MAX_VALID_DAYS,
-                     obligation: str | None = None) -> dict:
+                     obligation: str | None = None, runs_in: str | None = None) -> dict:
     """The record to sign. Refused when the samples cannot carry the bound."""
     median, spread = statistics_of(runs)
     body = {"format": FORMAT, "machine": dict(machine), "image_id": image_id, "harness": harness_digest(), "workload": workload,
@@ -108,7 +109,7 @@ def calibration_body(*, machine: Mapping, image_id: str, workload: str, baseline
             "median_ms": median, "spread_ms": spread, "bound": {"ratio_to_baseline": ratio, "max_ms": round(median * ratio, 6)},
             "calibrated_at": now.strftime(_TIME), "valid_until": (now + timedelta(days=valid_days)).strftime(_TIME),
             "qa": {"identity": qa_identity, "kind": "human", "role": "QA", "key_id": key_id}, "use": use,
-            **({"obligation": obligation} if obligation is not None else {})}
+            **({"obligation": obligation} if obligation is not None else {}), **({"runs_in": runs_in} if runs_in is not None else {})}
     probs = body_problems(body)
     if probs:
         raise ValidationError("calibration refused: " + "; ".join(probs))
@@ -130,7 +131,7 @@ def validity_problems(b: Mapping) -> list[str]:
 
 def body_problems(b: Any) -> list[str]:
     """Whether the record is complete and its derived values follow from its own samples (empty: yes)."""
-    if not isinstance(b, Mapping) or b.get("format") != FORMAT or set(b) - {"obligation"} != _KEYS:
+    if not isinstance(b, Mapping) or b.get("format") != FORMAT or set(b) - {"obligation", "runs_in"} != _KEYS:
         return [f"not a {FORMAT} record with exactly the keys {sorted(_KEYS)}"]
     runs, bound = b["runs"], b["bound"]
     if why := machine_problem(b["machine"]):
@@ -161,10 +162,10 @@ def sign_calibration(body: Mapping, private_key: Path) -> dict:
 
 
 def envelope_problems(env: Any, register: Any, *, problems: Callable[[Any], list[str]] | None = None, namespace: str = NAMESPACE,
-                      require_use: str | None = None) -> list[str]:
+                      require_use: str | None = None, runs_in: str | None = None) -> list[str]:
     """Problems of a signed record (empty: an ACTIVE human QA key signed exactly this complete record). ``problems`` and ``namespace``:
     of another kind of calibration (asmh.verify.http_timing). ``require_use``: the use a qualified check needs (owner point 8:
-    a development key never yields what a qualified trial accepts)."""
+    a development key never yields what a qualified trial accepts). ``runs_in``: which sandbox the record has to be of."""
     from asmh.verify.qa_signers import signature_valid
     if register is None:
         return ["no QA signer register composed (fail closed)"]
@@ -174,6 +175,8 @@ def envelope_problems(env: Any, register: Any, *, problems: Callable[[Any], list
     if probs:
         return probs
     body = thaw(dict(env["body"]))
+    if body.get("runs_in") != runs_in:
+        return [f"it was made in {body.get('runs_in') or 'the sandbox of the protected tests'}, not in {runs_in or 'the sandbox of the protected tests'}"]
     qa = body["qa"] if isinstance(body["qa"], Mapping) else {}
     entry = register.active(qa.get("identity"), qa.get("key_id"))
     if entry is None or qa.get("kind") != "human" or qa.get("role") != "QA" or body["use"] != entry["use"]:
@@ -216,14 +219,22 @@ class PerformanceCalibrations:
     qualified_of: Callable[[], bool] = lambda: False       # whether the project is a registered evaluation project
     http: Any = None                    # the project's asmh.verify.http_timing.HttpTimingCalibrations
     held: Any = None                    # the committed records as :meth:`read` found them, or the Conflict it met
+    product: Any = None                 # the project's asmh.verify.product_timing.ProductTimings: the same records for whole-product sessions
     record: ClassVar[str] = RECORD
+    runs_in: ClassVar[str | None] = None            # a record counts only for sessions of the sandbox it was made in, and says which
 
     @property
     def port(self) -> TimingPort:
         return TimingPort(self)
 
+    def taker(self, body: Any, http: bool) -> "PerformanceCalibrations":
+        """The register a record belongs to by what it says of itself: of which measurement it is and in which sandbox it was made."""
+        if isinstance(body, Mapping) and body.get("runs_in") == PRODUCT_SESSION and self.product is not None:
+            return self.product.answers if http else self.product.calls
+        return self.http if http else self
+
     def _envelope_problems(self, env: Any) -> list[str]:
-        return envelope_problems(env, self.register_of(), require_use=self._use())
+        return envelope_problems(env, self.register_of(), require_use=self._use(), runs_in=self.runs_in)
 
     def required_use(self) -> str | None:
         return self._use()
@@ -238,8 +249,12 @@ class PerformanceCalibrations:
         return {"calibrations": signed(self), "http_calibrations": signed(self.http), "use": self.required_use()}
 
     def envelopes(self) -> list[dict]:
-        """Every signed record of the project, oldest first."""
+        """Every signed record of the project, oldest first, whichever sandbox it was made in."""
         return [r["envelope"] for r in self._rows()]
+
+    def _own(self) -> list[dict]:
+        """The records of this sandbox."""
+        return [r for r in self._rows() if r["envelope"]["body"].get("runs_in") == self.runs_in]
 
     def _use(self) -> str | None:
         """The use a signer must have: what the register's own port requires (the production one: QUALIFIED), and QUALIFIED for a
@@ -257,7 +272,8 @@ class PerformanceCalibrations:
         except Conflict as e:
             held = e
         qualified = self.qualified_of()
-        return replace(self, held=held, qualified_of=lambda: qualified, http=None if self.http is None else self.http.read())
+        return replace(self, held=held, qualified_of=lambda: qualified, http=None if self.http is None else self.http.read(),
+                       product=None if self.product is None else self.product.read())
 
     def _rows(self) -> list[dict]:
         if isinstance(self.held, Conflict):
@@ -277,7 +293,7 @@ class PerformanceCalibrations:
         if probs:
             raise ValidationError("calibration refused: " + "; ".join(probs))
         body, digest = env["body"], env["body_digest"]
-        for r in self._rows():
+        for r in self._own():
             have = r["envelope"]["body"]
             if r["envelope"]["body_digest"] == digest:
                 return digest
@@ -310,7 +326,7 @@ class PerformanceCalibrations:
     def current(self, workload: str) -> tuple[dict | None, str]:
         """(the newest calibration's envelope, "") when it is authentic and current, else (None, why)."""
         try:
-            rows = [r["envelope"] for r in self._rows() if r["envelope"]["body"]["workload"] == workload]
+            rows = [r["envelope"] for r in self._own() if r["envelope"]["body"]["workload"] == workload]
         except Conflict as e:
             return None, f"a calibration record was altered: {e}"
         if not rows:
@@ -326,7 +342,7 @@ class PerformanceCalibrations:
         """(the current calibration a QA person signed for exactly this obligation and its criteria texts, "") or (None, why)."""
         digest = obligation_digest(obligation, criteria_texts)
         try:
-            rows = [r["envelope"]["body"] for r in self._rows()]
+            rows = [r["envelope"]["body"] for r in self._own()]
         except Conflict as e:
             return None, f"a calibration record was altered: {e}"
         named = [b for b in rows if b.get("obligation") == digest]
@@ -380,6 +396,8 @@ class PerformanceCalibrations:
         """Measure ``action`` on the installed candidate as often as one calibration run did and compare its median with the bound."""
         workload = workload_digest(library, action)
         env, why = self.current(workload)
+        if self.runs_in is not None:                         # the same call in another sandbox is another measurement
+            workload = record_digest({"workload": workload, "runs_in": self.runs_in})
         if env is None:
             return "UNVERIFIABLE", "NOT_RUN", f"performance is not calibrated (CR-0022): {why}"
         body = env["body"]
@@ -402,6 +420,6 @@ class PerformanceCalibrations:
         return ("PASS", None, facts) if got <= limit else ("FAIL", "TEST_FAILED", facts)
 
 
-__all__ = ["FORMAT", "MEASUREMENT", "NAMESPACE", "PerformanceCalibrations", "RECORD", "TimingPort", "body_problems", "calibration_body", "machine_now",
+__all__ = ["FORMAT", "MEASUREMENT", "NAMESPACE", "PRODUCT_SESSION", "PerformanceCalibrations", "RECORD", "TimingPort", "body_problems", "calibration_body", "machine_now",
            "envelope_problems", "harness_digest", "machine_identity", "machine_problem", "obligation_digest", "sign_calibration", "statistics_of",
            "validity_problems", "workload_digest"]
