@@ -9,6 +9,7 @@ import pytest
 from asmh.verify import cli_runtime, journeys, testhost_runtime
 from asmh.verify.oracles import run_checks
 from asmh.verify.phase2_product import native_adapter
+from asmh.verify.product_timing import undecided
 from asmh.verify.product_validation import run_product
 
 INTERFACES = {"commands": {"total": {"args": ["file"]}}, "library": {"functions": {"total": {}}}}
@@ -27,11 +28,11 @@ def test_a_native_product_is_judged_by_the_approved_names(monkeypatch, manifest,
     sb = SimpleNamespace(act=lambda a: answer, artifact={}, log=[], separation=lambda: {})
     monkeypatch.setattr(module, sandbox, lambda *a, **kw: nullcontext(sb))
 
-    def session(m, act, judge=None, lifecycle=None, names=None):
-        seen.extend(run_checks(act, m, judge, names))
+    def session(m, act, judge=None, lifecycle=None, names=None, timing=None):
+        seen.extend(run_checks(act, m, judge, names, timing))
         return {"phases": {}, "journeys": [], "checks": seen}
     monkeypatch.setattr(journeys, "validate", session)
     assert native_adapter(manifest)
     run_product(None, manifest, True, False, services={}, image=None, browser_image=None,
-                phase2=SimpleNamespace(extend=lambda obs, act, m: None), names=names)
+                phase2=SimpleNamespace(extend=lambda obs, act, m: None, timing=lambda candidate, m: undecided()), names=names)
     assert [r["verdict"] for r in seen] == [verdict], seen

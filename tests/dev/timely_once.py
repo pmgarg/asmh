@@ -1,8 +1,8 @@
-"""Every test that tests/dev/timely.py may repeat, tried once (DEC28C-02; .github/workflows/timely-once.yml).
+"""Every test that tests/dev/timely.py may repeat, tried once (DEC28C-02). The approved workflow timely-once on the governance line carries its own copy.
 
 * As a pytest plugin (`-p tests.dev.timely_once`) it switches the repetition off, keeps only the tests that go through the helper, and lists every refusal
   for time that the engine wrote.
-* `test_control`, copied to a file that pytest reads, passes at its second try without the plugin and fails with it: so the switch works.
+* `test_control`, copied to a file `test_control.py` that pytest reads, passes at its second try without the plugin and fails with it: so the switch works.
 * `python3 -B tests/dev/timely_once.py REPORT` compares a run's JUnit report with the source: every decorated test is there, and every case passed."""
 from __future__ import annotations
 
@@ -65,7 +65,7 @@ def _control(tmp_path):
 if __name__ == "__main__":
     print("\n".join(bad := problems(Path(sys.argv[1]))) or "every case passed at its first try")
     sys.exit(bool(bad))
-if Path(__file__).name == "test_control.py":                  # the copy that the workflow makes; here it is no test
+if Path(__file__).name == "test_control.py":                  # that copy; here it is no test
     from tests.dev.timely import needs_timely_decisions
     _control.__name__ = "test_control"
     test_control = needs_timely_decisions(_control)

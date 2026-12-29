@@ -10,11 +10,15 @@ record stays as it is, with its runs 52330073971, 52350498337 and 52360081850.
 | Time checks on a whole product; a wrong library is refused on the control plane | 2c9c0f91 | CR-0105, approved by the owner on 28 December |
 | A test of a decision in time is repeated only for its own denied call | f9e67172 | DEC28C-02: "correct the retry helper in the next development version" |
 | P2-IR01, P2-IR02, P2-IR03, signed UNVERIFIABLE evaluations, the installer's units | 30f503a0 | the reviewer's answer of 29 December and the setup faults of 28 December |
-| Every test that may be repeated, tried once on GitHub's machine | 955388d1 (run 52454971469) | the reviewer's recommendation, section 5 |
+| Every test that may be repeated can be tried once (`tests/dev/timely_once.py`) | 955388d1 | the reviewer's recommendation, section 5 |
 
-The workflow of that run, `.github/workflows/timely-once.yml`, stood only in 955388d1 and is taken out again in the next commit. The builder had added it without
-the owner's approval, and `.github/` is a protected folder: `baseline-integrity` named it as a fourth file beside the three of dependency policy v5. Commit
-955388d1 and the final commit differ in that file and in this record, nothing else. `tests/dev/timely_once.py` stays; it runs on any computer.
+Run 52454971469 is **no acceptance evidence**: the builder had pushed its workflow file with 955388d1 without the owner's approval (`.github/` is a protected
+folder; `baseline-integrity` named it). 49f3fc83 took the file out again. The incident record goes to the governance line, and the run that counts is made with the
+approved workflow there. `tests/dev/timely_once.py` stays; it runs on any computer.
+
+The full CI of 49f3fc83 (52455691640, 52455698103) failed in three tests whose stand-ins of a product did not know what the product now asks for:
+`test_dec28_native_names.py` and `test_judged_review_human.py` (the time checks of CR-0105) and `test_p2_design_eval.py` (P2-IR03: a target is measured for a stored
+merge request with its target revision, in a named environment). The stand-ins are corrected; no product file changed after 955388d1.
 
 ## The reviewer's findings of 29 December
 

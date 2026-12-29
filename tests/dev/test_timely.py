@@ -166,7 +166,7 @@ def test_no_comment_and_no_text_of_a_test_decides_what_is_repeated():
 
 
 def test_the_report_of_a_run_without_repetition_misses_no_test(tmp_path):
-    """tests/dev/timely_once.py, as the workflow timely-once calls it: a test that failed, was skipped or did not run at all is named."""
+    """tests/dev/timely_once.py: a test that failed, was skipped or did not run at all is named."""
     from tests.dev import timely_once
     (tmp_path / "test_a.py").write_text("@needs_timely_decisions\ndef test_one():\n    pass\n\n\n@needs_timely_decisions\ndef test_two(x):\n    pass\n\n\ndef test_other():\n    pass\n")
 
