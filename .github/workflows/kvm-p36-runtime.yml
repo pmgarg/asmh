@@ -1,0 +1,62 @@
+# Phases 3 to 6 on the owner's free KVM runner, no model spend: the qualification of the agents' runtime, every agent run in a Firecracker microVM
+# (tests/dev/kvm_qualify_runtime.py; a scripted agent answers behind the budgeted gateway). A paid run of phases 3 to 6 refuses to start without its
+# report. It runs only when the request file below changes on the shared branch of phases 3 to 6, so an ordinary push never takes the machine, and on
+# dispatch once this file is on main. No secret is given to it.
+name: kvm-p36-runtime
+on:
+  push:
+    branches: ["claude/project-thread-6zlozj"]
+    paths: ["tests/dev/data/kvm_p36_request.txt"]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:                                # $0 checks: one at a time per ref
+  group: kvm-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+env:
+  UV_FROZEN: "1"
+jobs:
+  runtime:
+    if: github.repository == 'pmgarg/asmh'
+    # never on the asmh-paid runner (see kvm-eval-trial.yml)
+    runs-on: [self-hosted, linux, kvm, asmh-free]
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      # as in the other free jobs (CP23-05): this job proves that it cannot open the PAID runner's state or credentials
+      - name: Free runner cannot reach the paid runner's state (separation canary; no content read)
+        env:
+          ASMH_PAID_STATE_PATHS: ${{ vars.ASMH_PAID_STATE_PATHS }}
+        run: |
+          test -f tools/runner_separation_canary.py || { echo "refused: the separation canary is not on this commit (fail closed)"; exit 3; }
+          python3 -I -B tools/runner_separation_canary.py
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+      - run: uv sync --frozen
+      - name: KVM evidence provenance (the checkout's commit, tree and run, taken before any test runs)
+        run: |
+          mkdir -p "$RUNNER_TEMP/kvm-results"
+          uv run --frozen python -I -B tools/requirement_execution.py provenance --out "$RUNNER_TEMP/kvm-results/provenance.json"
+      - name: Host prerequisites
+        run: ls -l /dev/kvm && test -r /dev/kvm && test -w /dev/kvm && docker version --format '{{.Server.Version}}'
+      - name: Pinned Firecracker and guest kernel (SHA-256 checked)
+        run: uv run --frozen python tools/bench_env.py fetch "$HOME/.cache/asmh-bench"
+      - name: Runner and Pi images
+        run: |
+          bash tools/build_runner_image.sh
+          bash tools/build_pi_image.sh
+      - name: The agents' runtime of this commit, qualified in microVMs (no model spend)
+        env:
+          ASMH_REQUIRE_GRADER: "1"
+        run: |
+          export ASMH_BENCH_ARTEFACTS="$HOME/.cache/asmh-bench" ASMH_RUNTIME_QUALIFICATION="$RUNNER_TEMP/kvm-results/runtime-qualification.json"
+          uv run --frozen python -m pytest -q -s -p no:cacheprovider --basetemp=/tmp/kq --junitxml="$RUNNER_TEMP/kvm-results/runtime-qualification.xml" \
+            tests/dev/kvm_qualify_runtime.py
+          test -s "$ASMH_RUNTIME_QUALIFICATION"
+          sha256sum "$ASMH_RUNTIME_QUALIFICATION"
+      - name: KVM evidence artifact
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: kvm-results-kvm-p36-runtime
+          path: ${{ runner.temp }}/kvm-results
+          if-no-files-found: error
