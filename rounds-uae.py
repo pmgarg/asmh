@@ -77,6 +77,7 @@ while True:
     got = tool("collect", *where, "--out", bundle, "--wait-minutes", 1) if STATE.is_dir() else None
     if got is None or got.returncode:
         text = "the run has not begun yet" if got is None else got.stdout.strip().splitlines()[-1]
+        text = "Nothing to sign now. The run goes on by itself." if "needs no signature now" in text else text
         if text != told:
             say(text)
             told = text
@@ -110,7 +111,7 @@ while True:
         if given.returncode:
             say("NOT TAKEN by the verification service. Send me the lines above.")
     done = tool("deliver", "--bundle", bundle, "--answers", back, *where, "--register", register)
-    say(done.stdout.strip())
+    say("\n".join(line for line in done.stdout.strip().splitlines() if not line.startswith("YOUR TURN")))       # that step was done above
     if done.returncode:
         say("NOT ALL DELIVERED. Send me the lines above; the same question comes again by itself.")
     if manifests:
