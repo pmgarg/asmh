@@ -369,7 +369,7 @@ c._rehearsal_of(m[1], made[1][1], (m[0], made[0][1]), {})
 def test_the_data_of_a_rehearsal_does_not_outlive_it_also_after_a_kill(tmp_path, monkeypatch):
     """CR-0137: "Temporary rehearsal data shall have bounded retention and verified cleanup, including following interruption or process termination." """
     with subprocess.Popen([sys.executable, "-c", KILLED, str(tmp_path)], stdout=subprocess.PIPE, text=True) as p:
-        assert p.stdout.readline().strip() == "3"
+        assert p.stdout.readline().strip() == str(rehearsal_data.ROUNDS)
         assert len(left_of_rehearsals(p.pid)) == 3                     # its folder, its door and the product
         cleanup.killed_ones()                                                  # while it lives nobody takes them from it
         assert len(left_of_rehearsals(p.pid)) == 3
