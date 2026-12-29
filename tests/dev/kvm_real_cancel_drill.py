@@ -68,13 +68,22 @@ if "ASMH_DRILL_STATE" not in os.environ:
 
     def test_the_first_job_is_cancelled_and_the_second_one_judges_it(monkeypatch, say):
         at = root()
-        if (at / "began.json").exists() and not (at / "st" / IDENTITY_FILE).exists():       # its trial was refused before it began (run 52462369724)
-            say(f"the drill of job {json.loads((at / 'began.json').read_text())['job']} never began its trial: there is nothing to judge; it begins anew")
+        if (at / "began.json").exists() and not ((at / "st" / IDENTITY_FILE).exists() and (at / "holding").exists()):
+            job = json.loads((at / "began.json").read_text())["job"]           # its trial never came to its container (runs 52462369724, 52466218341)
+            say(f"the drill of job {job} held no container: there is nothing to judge; it begins anew. The end of its private log:\n{log_of(job)}")
             assert remove_tree(at), at
         if (at / "began.json").exists():
             _judge(at, monkeypatch, say)
         else:
             _begin(at, monkeypatch, say)
+
+    def log_of(job: str, chars: int = 6000) -> str:
+        """The end of the drill's own private log, which holds no secret: a scripted trial on a made-up request."""
+        from tests.dev.acceptance_run import private_dir
+        try:
+            return (private_dir() / "runs" / f"run-{job}-1" / "log.txt").read_text(encoding="utf-8", errors="replace")[-chars:]
+        except OSError as e:
+            return f"not there ({type(e).__name__})"
 
     def _begin(at: Path, monkeypatch, say) -> None:
         from asmh.evals.reviewers import INDEPENDENT_VERIFIER, REGISTER_FORMAT, _provision_ssh
@@ -93,6 +102,8 @@ if "ASMH_DRILL_STATE" not in os.environ:
             say(OPENING)
         threading.Thread(target=watch, daemon=True).start()
         done = run_private(Path(__file__).resolve(), "cp21_trial_drive_drill.py")
+        say(f"the end of the drill's private log:\n{log_of(os.environ.get('GITHUB_RUN_ID') or 'local')}")
+        assert remove_tree(at), at                             # nothing to judge: the next job begins anew
         raise AssertionError(f"nobody cancelled this job while it held its container; the trial ended by itself: {done['exit']}")
 
     def _bootstrap(at: Path) -> None:
