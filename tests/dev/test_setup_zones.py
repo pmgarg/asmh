@@ -475,7 +475,27 @@ def test_one_reservation_is_revoked_by_its_name(here, capsys):
 def test_the_controller_waits_for_both_volumes():
     text = S.unit("controller", document())
     assert "RequiresMountsFor=/srv/asmh/data/asmh-verification-controller /srv/asmh/custody/asmh-verification-controller\n" in text
-    assert text.count("ReadWritePaths=") == 1 and "ReadWritePaths=/srv/asmh/data/asmh-verification-controller\n" in text
+    # it writes beside its key, the head of its record of deletions, and never the key; under a real systemd: tests/dev/test_setup_zones_systemd.py
+    assert [x for x in text.splitlines() if x.startswith("Read")] == [
+        "ReadWritePaths=/srv/asmh/data/asmh-verification-controller /srv/asmh/custody/asmh-verification-controller",
+        "ReadOnlyPaths=/srv/asmh/custody/asmh-verification-controller/seal.key"]
+    for other in ("signer", "broker"):
+        assert "custody/asmh-verification-controller" not in S.unit(other, document())
+
+
+def test_a_service_of_the_github_runner_is_named_by_its_own_file_only(tmp_path, monkeypatch):
+    user, note = SimpleNamespace(pw_dir=str(tmp_path)), tmp_path / "actions-runner/.service"
+    monkeypatch.setattr(S, "UNITS", tmp_path / "units")
+    assert S.runner_unit(user) is None
+    note.parent.mkdir()
+    (tmp_path / "units").mkdir()
+    for wrong in ("", "ssh.service", "../../x", "actions.runner.a b.service", "actions.runner.absent.service"):
+        note.write_text(wrong)
+        with pytest.raises(S.Refused, match="no service of a GitHub runner"):
+            S.runner_unit(user)
+    (tmp_path / "units/actions.runner.o-r.pc.service").write_text("")
+    note.write_text("actions.runner.o-r.pc.service\n")
+    assert S.runner_unit(user) == "actions.runner.o-r.pc.service"
 
 
 def test_a_checkout_that_moved_on_is_not_started(tmp_path, monkeypatch):
@@ -540,7 +560,7 @@ def test_a_dry_run_shows_every_step_and_changes_nothing():
     assert r.returncode == 0, r.stderr
     for part in ("useradd --system", "--require-hashes", "chmod 1771", "-m 0700 -o asmh-signer", "User=asmh-broker", "NoNewPrivileges=yes", "daemon-reload",
                  "--home-dir /srv/asmh/data/asmh-verification-controller", "--add-subuids", "enable-linger asmh-verification-controller",
-                 "ExecStart=/usr/bin/dockerd-rootless.sh --data-root /srv/asmh/data/", "write /etc/asmh/qa-signers.json",
+                 "ExecStart=/usr/bin/dockerd-rootless.sh --data-root /srv/asmh/data/", "write /etc/asmh/qa-signers.json", "enable --now asmh-no-windows.service", "write /etc/systemd/system/user@.service.d/20-no-windows.conf",
                  "write /opt/asmh-zones/installed-commit"):
         assert part in r.stdout, part
     assert all(line.startswith(("[dry-run]", "    ")) for line in r.stdout.splitlines()), r.stdout

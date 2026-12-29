@@ -365,7 +365,7 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any = None, workdi
                                            product_suite_was=pv.product_suite_was)
     versions = plane.versions
     phase2 = getattr(cp, "phase2", None)                  # None with phase 1: every port below is phase 1's
-    graph_of = pv.prohibition_review
+    graph_of = lambda task, tree, _commit, _target: pv.prohibition_review(task, tree)        # noqa: E731 - it reads the source of the tree alone
     if phase2 is not None:
         from asmh.security.api import candidate_outside_code
         from asmh.sched.phase2_constraints import merge_port
@@ -395,6 +395,7 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any = None, workdi
                                      waits=getattr(cp, "waits", None),               # checkpoint 23 B7
                                      publisher=publisher,      # CR-0030: merge-tree attempts with per-test evidence
                                      mutation_scope_of=plane.repository.mutation_scope if plane.repository else None,
+                                     outdated_of=None if phase2 is None else phase2.gates.outdated,
                                      **({"candidate_source_of": candidate_source_of} if candidate_source_of else {}))
     _register_currency(cp, plane)
     return plane

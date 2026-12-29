@@ -63,6 +63,12 @@ def trace_suite(requirements: Mapping[str, Mapping[str, Any]], design: str | Non
     return record_digest({"requirements": requirements, "design": design})
 
 
+def approved_inputs(requirements: Mapping[str, Mapping[str, Any]], compilation: Mapping[str, Any]) -> str:
+    """The digest of what is approved, as a verification's measurements and a gate's results depend on it: the requirements {id: content} in force and the
+    content of the design. A measurement that was made under another one is no measurement for this one (P2-IR02, P2-IR03)."""
+    return record_digest({"requirements": requirement_facts(requirements), "design": record_digest(compilation)})
+
+
 def tree_symbols(files: Mapping[str, str], unread: dict[str, str]) -> list[dict]:
     return trace_builder.python_symbols(files, "", unread) + language_symbols(files)
 
@@ -170,4 +176,4 @@ def trace_items(report: Mapping[str, Any], compilation: Mapping[str, Any], links
 
 
 __all__ = ["PROTECTED_PATHS", "behaviour_kinds", "changed_regions", "executed_links", "executed_symbols", "interface_facts", "interface_version", "observations", "requirement_facts",
-           "stated_behaviour", "trace_items", "trace_suite", "tree_symbols"]
+           "stated_behaviour", "trace_items", "trace_suite", "approved_inputs", "tree_symbols"]

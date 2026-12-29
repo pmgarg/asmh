@@ -234,6 +234,10 @@ T = {"id": "T", "metric": "max response time", "operator": "<=", "unit": "ms"}
 SCOPE = {"obligations": ["A", "B"], "bare": [], "criteria": {"c1", "c2"}}
 
 
+def NOW_TESTS(_obligation):
+    return {("h", "d")}
+
+
 @pytest.mark.parametrize("scope,runs,missing", [
     (SCOPE, [], "no completed run"),
     (SCOPE, [run(A=rows([10.0]))], "obligation B has no run"),
@@ -248,21 +252,21 @@ SCOPE = {"obligations": ["A", "B"], "bare": [], "criteria": {"c1", "c2"}}
     (SCOPE, [run(A=rows([10.0]), B=rows([10.0])), run("A2", "FAIL", A=rows([10.0]), B=rows([10.0]))], "ended FAIL"),
     (SCOPE, [run(A=rows([10.0]), B=rows([10.0])), run("A2", A=rows([10.0]))], "obligation B has no run")])
 def test_a_part_of_a_targets_obligations_is_no_measurement_and_names_what_is_missing(scope, runs, missing):
-    got = _of_runs(T, scope, runs)
+    got = _of_runs(T, scope, runs, NOW_TESTS)
     assert "value" not in got and "by" not in got and missing in got["why"], got
     assert "'B'" not in got.get("ref", "") or runs[-1]["tests"].get("B")
 
 
 def test_every_run_of_the_tree_counts_and_the_worst_stands():
     slow, fast, part = run("A1", A=rows([900.0]), B=rows([1.0])), run("A2", A=rows([5.0]), B=rows([6.0])), run("A0", A=rows([9000.0]))
-    got = _of_runs(T, SCOPE, [part, slow, fast])
+    got = _of_runs(T, SCOPE, [part, slow, fast], NOW_TESTS)
     assert got["value"] == 900.0 and "A1" in got["ref"] and "worst of 2 runs" in got["why"]
-    assert _of_runs(T, SCOPE, [fast])["value"] == 6.0
+    assert _of_runs(T, SCOPE, [fast], NOW_TESTS)["value"] == 6.0
     pace = {"id": "T", "metric": "throughput", "operator": ">=", "unit": "requests/s"}
 
     def load(n):
         return rows([1.0], load={"answered": 100, "span_ms": n, "max_ms": 1.0})
-    got = _of_runs(pace, SCOPE, [run("A1", A=load(1000.0), B=load(1000.0)), run("A2", A=load(10.0), B=load(10.0))])
+    got = _of_runs(pace, SCOPE, [run("A1", A=load(1000.0), B=load(1000.0)), run("A2", A=load(10.0), B=load(10.0))], NOW_TESTS)
     assert got["value"] == 100.0 and "A1" in got["ref"]
 
 
@@ -408,3 +412,11 @@ _asmh_write()
     assert sized["ms"] >= 400 and sized["whole"] is True
 
 
+@pytest.mark.parametrize("now", [{("h", "another body")}, {("another", "d")}, {("h", "d"), ("added", "d")}, set()])
+def test_a_run_of_tests_that_were_replaced_is_no_measurement(now):
+    """P2-IR03: the numbers of a test that no longer decides the obligation, or without one that was added, are of other inputs."""
+    whole = run(A=rows([10.0]), B=rows([10.0]))
+    got = _of_runs(T, SCOPE, [whole], lambda o: now if o == "B" else {("h", "d")})
+    assert "value" not in got and "obligation B ran other protected tests than those in force" in got["why"], got
+    slow = run("A0", A=rows([900.0]), B=[{**rows([900.0])[0], "test_digest": "old"}])                    # nor does it make the worst of all runs
+    assert _of_runs(T, SCOPE, [slow, whole], NOW_TESTS)["value"] == 10.0

@@ -140,7 +140,8 @@ class TraceControl:
         """Every whole verification the controller recorded of exactly this tree for this merge request, oldest first, whatever its
         outcome (read from the event log each time: a later run is never hidden by an earlier read)."""
         want = {"kind": "merge_request", "id": str(base.get("merge_request"))}
-        return [{"attempt": a["id"], "outcome": a["data"].get("outcome"), "coverage": a["data"].get("coverage") or {},
+        return [{"attempt": a["id"], "run": a["data"].get("run_id"), "parents": host.parents_of(a["data"]["candidate"]), "approved": a["data"].get("approved_inputs"),
+                 "environment": record_digest(a["data"].get("executor") or {}), "outcome": a["data"].get("outcome"), "coverage": a["data"].get("coverage") or {},
                  "tests": a["data"].get("tests") or {}} for a in attempts_of(self.cp.engine, pid)
                 if a["status"] == "EXECUTED" and not a["problems"] and a["data"].get("subject") == want
                 and self._git(host, "rev-parse", a["data"]["candidate"] + "^{tree}").strip() == base["tree"]]
@@ -497,7 +498,8 @@ class TraceControl:
             mapping = self._mappings(view, pid)
             stated = self._stated(view, pid, base, task, symbols)
         evidence = [e for _, e in sorted({record_digest(e): e for e in evidence}.items())]
-        about = {"integrated": base["commit"], "design": thaw(rec.data), "mapping": mapping, "evidence": evidence, "stated": stated}
+        about = {"integrated": base["commit"], "design": thaw(rec.data), "mapping": mapping, "evidence": evidence, "stated": stated,
+                 "merge_request": str(base["merge_request"])}
         asked = record_digest({"task": task, **about, "evidence": [record_digest(e) for e in evidence]})
         if prior is not None and prior.data.get("asked") == asked and self._unsigned(pid, prior.data, facts) is None:
             return []

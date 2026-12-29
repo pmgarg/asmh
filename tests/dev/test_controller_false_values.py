@@ -105,6 +105,8 @@ TABLE: dict[str, dict[str, object]] = {
          **dict.fromkeys(("task_kind", "risk_class", "max_mutants", "min_mutation_score"),
                          "SHOWN: they choose further levels; the details list those that ran, and a K5 record is of level 2 only"),
          "mutation_scope": "SHOWN: as max_mutants (level 3)", "native": "SHOWN: as build_command, and the toolchain stands in the environment digest",
+         "merge_request": "SHOWN: told before any result is known and kept with the run; a gate counts a run for the request it was ordered for alone, and only "
+                          "when the run's commit merges that candidate into that target (tests/dev/test_controller_gates.py)",
          "target_obligations": "SHOWN: it only adds tests to the run; a quality target counts what ran for it",
          **dict.fromkeys(("build_command", "pythonpath", "timeout_s", "service_port", "service_port_setting"),
                          "SHOWN: how the candidate is built and started: the plan's digest stands in the record; a wrong one makes its tests fail"),

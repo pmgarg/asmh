@@ -93,7 +93,7 @@ class Facts:
             obligations=lambda t: SimpleNamespace(outcome="PASS" if self.evidence.get(t) and all(
                 e["outcome"] == "PASS" and e["current"] for e in self.evidence[t]) else "FAIL", reasons=["evidence"]),
             evidence=lambda t: self.evidence.get(t, []), trajectory_open=lambda t: list(self.open_v),
-            undeclared_dependencies=lambda t: list(self.undeclared), constraint_graph=lambda t, tree: None,
+            undeclared_dependencies=lambda t: list(self.undeclared), constraint_graph=lambda t, tree, commit, target: None,
             product_validation=lambda t, tree: self.pv, policy_allows=lambda k, b: not self.deny,
             policy_version=lambda: self.version)
 

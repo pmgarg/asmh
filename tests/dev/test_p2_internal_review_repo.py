@@ -19,7 +19,7 @@ from asmh.sched import phase2_repo
 from asmh.sched.integration.githost import TRAILER, GitHost
 from asmh.sched.integration.plane import VerificationPlane
 from asmh.sched.phase2 import Phase2
-from asmh.sched.phase2_constraints import ConstraintControl, derived, tree_texts
+from asmh.sched.phase2_constraints import Change, ConstraintControl, derived, tree_texts
 from asmh.sched.phase2_trace import SYMBOLS, TraceControl
 from asmh.thread.trace_builder import python_symbols
 from asmh.verify import behaviour as B
@@ -725,13 +725,14 @@ def test_the_products_attributes_do_not_make_a_change_smaller(tmp_path, bare):
                                               ("no verifier test outcome", "UNVERIFIABLE", "")])
 def test_what_the_tool_calls_do_not_show_goes_back_to_the_builder(monkeypatch, why, start, way_on):
     """FR-04-3: nobody but the builder can show it, and nobody was asked."""
+    CHANGE = Change("t", "x", "c", "b")
     cons = [{"id": "CON-1", "version": 1, "priority": "MANDATORY"}]
-    ev = {"strict_all_mandatory": "FAIL", "results": [{"constraint": {"id": "CON-1", "version": 1}, "verdict": "UNVERIFIABLE", "evidence": [why]}]}
-    rows = {"t": {"project_id": "P"}, "e": {"project_id": "P", "task": "t", "tree": "x", "evaluation": ev, "digest": record_digest(ev), "set_digest": ConstraintControl._set_digest(cons)}}
+    ev = {"strict_all_mandatory": "FAIL", "candidate": {"source_commit": "c"}, "results": [{"constraint": {"id": "CON-1", "version": 1}, "verdict": "UNVERIFIABLE", "evidence": [why]}]}
+    rows = {"t": {"project_id": "P"}, "e": {"project_id": "P", "change": CHANGE._asdict(), "evaluation": ev, "digest": record_digest(ev), "set_digest": ConstraintControl._set_digest(cons)}}
     u = SimpleNamespace(projections=SimpleNamespace(get=lambda _k, i: SimpleNamespace(data=rows[i])))
     c = object.__new__(ConstraintControl)
     c.cp = SimpleNamespace(store=SimpleNamespace(read=lambda: nullcontext(u)))
     monkeypatch.setattr(ConstraintControl, "applicable", lambda *_a: cons)
     monkeypatch.setattr(ConstraintControl, "_evaluation_id", lambda *_a: "e")
-    got = c.graph_of("t", "x")
+    got = c.graph_of(CHANGE)
     assert got.startswith(start) and way_on in got

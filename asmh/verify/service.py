@@ -848,6 +848,9 @@ class VerificationPlan:
     # CR-0088: the commit the change under verification began with (build_jobs.start_commit; the merge check: the target branch's
     # head); None: the commit before the candidate
     start_commit: str | None = None
+    # P2-IR03: the merge request whose merge this run verifies, named before anything is known of its result (asmh.verify.integration); None: another run.
+    # What a run measured counts for this request only
+    merge_request: str | None = None
 
 
 # ------------------------------------------------------------------ levels 3 to 5 decide PASS (checkpoint 19, S1.9.6)

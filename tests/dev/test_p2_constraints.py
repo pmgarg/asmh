@@ -319,15 +319,18 @@ def test_register_lifecycle(reg):
         reg.accept(PRJ, f"{c['id']}@1", actor=QA, at=AT)
     reg.accept(PRJ, f"{c['id']}@1", actor=HUMAN, at=AT)
     assert [x["id"] for x in reg.applicable(PRJ, task)] == [c["id"]]
-    tree = "b" * 40
-    assert reg.gate(PRJ, task, tree)
+    of = {"tree": "b" * 40, "commit": "c" * 40, "target": "a" * 40}
+    assert reg.gate(PRJ, task, of)
     with pytest.raises(PolicyDenied):                                          # automated results: controller only
-        reg.record_check(PRJ, f"{c['id']}@1", tree, {"verdict": "PASS"}, actor=QA)
-    reg.record_check(PRJ, f"{c['id']}@1", tree, {"verdict": "PASS"}, actor=VC)
-    assert reg.gate(PRJ, task, tree) == []
+        reg.record_check(PRJ, f"{c['id']}@1", of, {"verdict": "PASS"}, actor=QA)
+    reg.record_check(PRJ, f"{c['id']}@1", of, {"verdict": "PASS"}, actor=VC)
+    assert reg.gate(PRJ, task, of) == []
     with pytest.raises(Conflict):                                              # never replaced
-        reg.record_check(PRJ, f"{c['id']}@1", tree, {"verdict": "FAIL"}, actor=VC)
-    assert reg.gate(PRJ, task, "d" * 40)                                       # bound to the exact tree
+        reg.record_check(PRJ, f"{c['id']}@1", of, {"verdict": "FAIL"}, actor=VC)
+    for other in of:                                                           # bound to the exact tree, commit and target revision (P2-IR01)
+        assert reg.gate(PRJ, task, {**of, other: "d" * 40}) and reg.check_for(PRJ, f"{c['id']}@1", {**of, other: "d" * 40}) is None
+        with pytest.raises(ValidationError):
+            reg.check_for(PRJ, f"{c['id']}@1", {k: v for k, v in of.items() if k != other})
 
 
 def test_register_refuses_conflicting_acceptance(reg):
@@ -344,10 +347,11 @@ def test_manual_constraint_needs_qa_human(reg):
     m = con(kind="MANUAL", ev="RUNTIME")
     reg.propose(m, actor=AGENT)
     reg.accept(PRJ, f"{m['id']}@1", actor=HUMAN, at=AT)
+    of = {"tree": "b" * 40, "commit": "c" * 40, "target": "a" * 40}
     with pytest.raises(PolicyDenied):
-        reg.record_check(PRJ, f"{m['id']}@1", "c" * 40, {"verdict": "PASS"}, actor=VC)
-    reg.record_check(PRJ, f"{m['id']}@1", "c" * 40, {"verdict": "PASS"}, actor=QA)
-    assert reg.gate(PRJ, None, "c" * 40) == []
+        reg.record_check(PRJ, f"{m['id']}@1", of, {"verdict": "PASS"}, actor=VC)
+    reg.record_check(PRJ, f"{m['id']}@1", of, {"verdict": "PASS"}, actor=QA)
+    assert reg.gate(PRJ, None, of) == []
 
 
 @pytest.mark.parametrize("ended", ["CANCELLED", "INVALIDATED", "FAILED_TERMINAL"])

@@ -31,6 +31,7 @@ SIZE = "req_01J00000000000000000000009"
 N1 = f"{SIZE}.AC1"
 WANT = {"TO-ADD": [TVS.C1], "TO-MUL": [TVS.C2], "TO-SIZE": [N1]}
 TASK = TVS.plan().task_id
+MR = "mr_01J00000000000000000000001"
 TASKS = {TASK: {"kind": "IMPLEMENTATION", "acceptance_criteria_refs": [TVS.C1, TVS.C2, N1], "depends_on": []}}
 LONG = TVS.GOOD + "".join(f"\n\nN{n} = {n}\n" for n in range(30))
 
@@ -73,10 +74,12 @@ def gate(zone, tmp_path):  # noqa: F811
     git = lambda *a: TVS.git(repo, "-c", "user.name=b", "-c", "user.email=b@x", *a)  # noqa: E731
     w.repo, w.git = repo, git
 
-    def candidate(calc=TVS.GOOD):
+    def candidate(calc=TVS.GOOD, message="add and multiply", **files):
         git("checkout", "-q", "--detach", w.target)
-        (repo / "calc" / "__init__.py").write_text(calc)
-        git("commit", "-q", "-am", "add and multiply")
+        for name, text in {"calc/__init__.py": calc, **files}.items():
+            (repo / name).write_text(text)
+        git("add", "-A")
+        git("commit", "-q", "-m", message)
         commit = git("rev-parse", "HEAD")
         tree = git("merge-tree", "--write-tree", w.target, commit).splitlines()[0]
         return SimpleNamespace(commit=commit, tree=tree, integrated=git("commit-tree", tree, "-p", w.target, "-p", commit, "-m", "merge"))
@@ -85,9 +88,18 @@ def gate(zone, tmp_path):  # noqa: F811
         run = verifier.verify(repo=repo, commit=c.commit, plan=TVS.plan(project_id=PRJ, criteria=(TVS.C1, TVS.C2, N1)), builder=TVS.BUILDER, candidate_run=RUN,
                               verifying_run="run_v")
         assert run.outcome == "PASS", run.results
+        merge(c)
         ids = w.publisher.publish(run, requirement_versions={TVS.REQ: 1, SIZE: 1}, attempt_id=new_id("art"),
                                   suite={"suite_id": "asmh-protected", "digest": store.suite_digest()})
         return [w.kept.envelope(i) for i in ids.values()]
+
+    def merge(c, *, mr=MR, target=None):
+        """The verification of the merge of a candidate for a merge request, as asmh/verify/integration.py orders it; its run."""
+        target, run = target or w.target, new_id("run")
+        prospective = git("commit-tree", c.tree, "-p", target, "-p", c.commit, "-m", "prospective")
+        verifier.verify(repo=repo, commit=prospective, plan=TVS.plan(project_id=PRJ, criteria=(TVS.C1, TVS.C2, N1), merge_request=mr, start_commit=target),
+                        builder=TVS.BUILDER, candidate_run=RUN, verifying_run=run)
+        return run
 
     def ask(name, c, about, *, other=None, **lies):
         return w.publisher.publish_gate(**{"gate": name, "repo": repo, "commit": c.commit, "other": other or w.target, "tree": c.tree, "task": TASK, "about": about,
@@ -97,15 +109,16 @@ def gate(zone, tmp_path):  # noqa: F811
     def architecture(c, *decisions, rules=None, ended=None, **lies):
         return ask("ARCHITECTURE", c, {"target": w.target, "decisions": list(decisions), "rules": rules or {}, "ended": ended or {}}, **lies)
 
-    def quality(c, **lies):
-        return ask("QUALITY", c, {"target": w.target, "dated": {SIZE: {"set_at": NOW}}}, **lies)
+    def quality(c, *, mr=MR, attempt="", target=None, **lies):
+        target = target or w.target
+        return ask("QUALITY", c, {"target": target, "merge_request": mr, "attempt": attempt, "dated": {SIZE: {"set_at": NOW}}}, other=target, **lies)
 
     def trace(c, evidence, *, confirmed=True, **about):
         design = {"project_id": PRJ, "origin": "COMPILER", "content": w.compilation()}
-        got = {"integrated": c.integrated, "design": design, "mapping": [mapping(design)] if confirmed else [], "evidence": evidence, "stated": [],
+        got = {"integrated": c.integrated, "design": design, "mapping": [mapping(design)] if confirmed else [], "evidence": evidence, "stated": [], "merge_request": MR,
                "report": {"artifact_id": new_id("art"), "version": 1, "design": new_id("art")}, **about}
         return ask("TRACE", c, got, other=c.integrated)
-    w.architecture, w.quality, w.trace = architecture, quality, trace
+    w.architecture, w.quality, w.trace, w.merge = architecture, quality, trace, merge
     return w
 
 
@@ -142,7 +155,7 @@ def test_a_tree_that_breaks_a_rule_or_misses_a_target_is_signed_as_a_fail(zone, 
     got = gate.quality(long)
     ((row,), r) = got["value"]["rows"], _records(gate, got)["QLT-1"]
     assert _said(got) == {"QLT-1": "FAIL"} == {"QLT-1": r["result"]["outcome"]} and row["verdict"] == "FAIL" and record_digest(got["value"]["rows"]) in r["result"]["details"]
-    late = gate.ask("QUALITY", gate.candidate(), {"target": gate.target, "dated": {SIZE: {"set_at": NOW, "late": "set after coding began"}}})
+    late = gate.ask("QUALITY", gate.candidate(), {"target": gate.target, "merge_request": MR, "attempt": "", "dated": {SIZE: {"set_at": NOW, "late": "set after coding began"}}})
     assert _said(late) == {"QLT-1": "FAIL"}                                        # FR-AC-03
     for name, c in (("ARCHITECTURE", bad), ("QUALITY", long)):
         assert [e["candidate"] for e in lines(zone, "GATE") if e["gate"] == name][0] == c.commit
@@ -179,7 +192,7 @@ def test_what_was_found_of_one_tree_says_nothing_of_another(gate):
         with pytest.raises(PolicyDenied, match="is the tree .* here, not"):
             ask(c, tree=other.tree)
         with pytest.raises(PolicyDenied, match="holds the candidate .* already"):
-            gate.ask("QUALITY", c, {"target": c.commit, "dated": {SIZE: {"set_at": NOW}}})
+            gate.ask("QUALITY", c, {"target": c.commit, "merge_request": MR, "attempt": "", "dated": {SIZE: {"set_at": NOW}}})
     evidence = gate.verify(c)
     with pytest.raises(PolicyDenied, match="not in the commits that were handed over"):
         gate.trace(SimpleNamespace(commit=c.commit, tree=other.tree, integrated=c.integrated), evidence)
@@ -264,3 +277,110 @@ def test_the_service_knows_which_targets_it_measures_itself(target, how):
     r = SA.requirement(SIZE, (1,), kind="NON_FUNCTIONAL", title="T", statement="It holds.", quality_characteristic="performance efficiency", target=target)
     (text,) = Approved(requirements={SIZE: r}, decision="").texts.values()
     assert text["requirement"].get("measured") == how
+
+
+# ------------------------------------------------------------------------------------------------ what a result rests on (P2-IR02, P2-IR03)
+def test_architecture_evidence_is_of_the_approved_design(zone, gate):  # noqa: F811
+    """P2-IR02: the rule compares the product's interface with the design, so another approved design turns PASS into FAIL: never under the same digest."""
+    here = {"openapi": "3.0.0", "info": {"title": "calc", "version": "1"}, "paths": {"/add": {"get": {"responses": {"200": {"description": "ok"}}}}}}
+    c, rule = gate.candidate(**{"openapi.json": json.dumps(here)}), decision({"kind": "CONTRACT_TEST", "ref": "json:" + json.dumps({"openapi": "openapi.json"})})
+
+    def approve(path, day):
+        (calc,) = compilation()["interfaces"]
+        SA.show(zone.service, *gate.requirements, day=day, obligations=WANT, interfaces=[{**calc, "kind": "API_OPERATION", "signature": {"operation": "add", "method": "GET", "path": path}}])
+        got = gate.architecture(c, rule)
+        return _said(got)["ARC-1"], _records(gate, got)["ARC-1"]
+    (was, first), (now, second) = approve("/add", 1), approve("/sum", 2)
+    assert (was, now) == ("PASS", "FAIL"), (first["result"], second["result"])
+    assert first["subject"] == second["subject"] and first["test_suite"]["digest"] != second["test_suite"]["digest"]
+
+
+@pytest.fixture
+def timed(zone, gate, monkeypatch):  # noqa: F811
+    """The gate's project with a response time as its target, whose test the service observes: `ms` is what it saw of a run."""
+    from asmh.verify import controller_service, gate_checks
+    w = SimpleNamespace(ms=1.0, seen=controller_service.attempt_tests, fast=SA.requirement(
+        SIZE, (1,), kind="NON_FUNCTIONAL", title="Fast", statement="Each answer is fast.", quality_characteristic="performance efficiency",
+        target="p95 response time <= 5 ms", version=2))
+    monkeypatch.setattr(gate_checks, "obligation_route", lambda *_a, **_kw: (None, ""))
+    monkeypatch.setattr(controller_service, "attempt_tests",
+                        lambda run: {o: [{**r, "behaviour": {"latency_ms": [w.ms]}} for r in rows] for o, rows in w.seen(run).items()})
+    w.approve = lambda day, first=gate.requirements[0]: SA.show(zone.service, first, w.fast, day=day, obligations=WANT, interfaces=compilation()["interfaces"])
+    w.approve(1)
+    w.admit = lambda body: zone.service.store().admit(CONTROLLER, {**TVS.ptest(N1, body, "TO-SIZE"), "requirement": {"id": SIZE, "version": 2}, "project_id": PRJ}, body)
+    w.admit(TVS.PROT1.replace(b"_neg", b"_timed"))
+
+    def of(c, attempt, **kw):
+        got = gate.quality(c, attempt=attempt, **kw)
+        return _said(got)["QLT-1"], got["value"]["rows"][0]["why"], _records(gate, got)["QLT-1"]
+    w.of = of
+    return w
+
+
+def test_a_measurement_is_of_the_merge_request_and_run_it_is_asked_for(zone, gate, timed):  # noqa: F811
+    c, other = gate.candidate(), "mr_01J00000000000000000000002"
+    fast = gate.merge(c, mr=other)
+    assert timed.of(c, fast, mr=other)[0] == "PASS"
+    signed_now = len(lines(zone, "EVIDENCE"))
+    with pytest.raises(PolicyDenied, match="was the run none here"):               # the numbers of another request, offered for this one
+        gate.quality(c, attempt=fast)
+    assert len(lines(zone, "EVIDENCE")) == signed_now
+    verdict, why, _ = timed.of(c, "")                                              # nor when nothing is said of where they come from
+    assert verdict == "UNVERIFIABLE" and "no completed run of this tree for this merge request" in why
+    timed.ms = 900.0
+    slow = gate.merge(c)
+    for lie in ("", fast, new_id("run")):                                          # this request's own run was slow: it can not be passed over
+        with pytest.raises(PolicyDenied, match=f"was the run {slow} here"):
+            gate.quality(c, attempt=lie)
+    verdict, _why, first = timed.of(c, slow)
+    assert verdict == "FAIL" and MR in first["result"]["details"] and slow not in str(timed.of(c, fast, mr=other)[2])
+    timed.ms = 1.0
+    again = gate.merge(c)
+    verdict, _why, second = timed.of(c, again)                                     # a later fast run does not make the slow one of this request undone
+    assert verdict == "FAIL" and first["test_suite"]["digest"] != second["test_suite"]["digest"]
+
+
+def test_a_measurement_is_of_the_exact_commit_and_target(gate, timed):
+    c, same = gate.candidate(), gate.candidate(message="the same tree under another commit")
+    assert c.tree == same.tree and c.commit != same.commit
+    run = gate.merge(same)
+    later = gate.git("commit-tree", f"{gate.target}^{{tree}}", "-p", gate.target, "-m", "the target moved on")
+    for of, kw in ((c, {}), (same, {"target": later})):
+        with pytest.raises(PolicyDenied, match="was the run none here"):
+            gate.quality(of, attempt=run, **kw)
+        assert timed.of(of, "", **kw)[0] == "UNVERIFIABLE"
+    assert timed.of(same, run)[0] == "PASS"
+    moved = gate.merge(same, target=later)
+    assert timed.of(same, moved, target=later)[0] == "PASS"
+
+
+def test_a_measurement_made_before_the_approvals_changed_does_not_count(gate, timed):
+    c = gate.candidate()
+    run = gate.merge(c)
+    before = timed.of(c, run)
+    timed.approve(2, {**SA.requirement(TVS.REQ, version=2)})                        # another requirement of the design changed, the target itself did not
+    verdict, why, after = timed.of(c, run)
+    assert (before[0], verdict) == ("PASS", "UNVERIFIABLE") and "under what is approved now" in why
+    assert before[2]["test_suite"]["digest"] != after["test_suite"]["digest"] and "not counted ['" in after["result"]["details"]
+
+
+def test_a_measurement_of_another_environment_does_not_count(zone, gate, timed, monkeypatch):  # noqa: F811
+    c = gate.candidate()
+    run = gate.merge(c)
+    details = zone.controller.details
+    read = details.read
+    monkeypatch.setattr(details, "read", lambda project: [{**e, "environment": "sha256:" + "0" * 64} for e in read(project)])     # as before an upgrade
+    verdict, why, _ = timed.of(c, run)
+    assert verdict == "UNVERIFIABLE" and "in this environment" in why
+    monkeypatch.setattr(details, "read", read)
+    assert timed.of(c, run)[0] == "PASS"
+
+
+def test_a_measurement_of_tests_that_no_longer_decide_does_not_count(zone, gate, timed):  # noqa: F811
+    c = gate.candidate()
+    run = gate.merge(c)
+    assert timed.of(c, run)[0] == "PASS"
+    timed.admit(TVS.PROT1.replace(b"_neg", b"_added"))
+    verdict, why, _ = timed.of(c, run)
+    assert verdict == "UNVERIFIABLE" and "ran other protected tests than those in force" in why
+    assert timed.of(c, gate.merge(c))[0] == "PASS"
