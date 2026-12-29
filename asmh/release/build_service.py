@@ -7,7 +7,7 @@
 The control plane says WHAT is released: project, commit, registered runtime manifest. Everything the signed records claim is established
 here: the commit is the head of the release branch in the host repository this service reads itself (under its own user it cannot read that repository:
 the commit is handed over, its id says what is in it, and the signed words of the owner and of the verification controller must show that it is the
-authorised baseline or the newest settled merge, asmh.release.source_proof); the dependencies are the bytes whose
+authorised baseline or the newest settled merge at the moment of the signature, asmh.release.source_proof); the dependencies are the bytes whose
 sha256 that commit lists; the build runs in a container without network, credentials or a way to this process; the digests are taken from the
 bytes that were written. No call signs a record or a digest that the caller sends.
 
@@ -41,13 +41,14 @@ from asmh.release.source_proof import SourceProof
 from asmh.thread.api import register_file
 from asmh.release.statements import BUILD_IDENTITY, INVOCATION, PROVENANCE, SBOM, VULNERABILITIES, BuildRecords, statement
 from asmh.security.api import CallServer, Credential, RemoteSigner, ServiceSession, SessionDesk, SignerCa, code_facts, deployment, own_state, place_wheels
-from asmh.security.api import IN_TOTO_PAYLOAD_TYPE, TRUST_FILE, LiveKeyRegister, register_now, verified_trust_policy
+from asmh.security.api import IN_TOTO_PAYLOAD_TYPE, TRUST_FILE, LiveKeyRegister, register_now, verified_trust_policy, withdrawn
 from asmh.verify.api import ProductSandbox, declared_closures, freeze
 
 CLIENT = "asmh-control-plane"
 SOURCE = Path(__file__).resolve().parents[2]
 WORKFLOW = "asmh/release/workflows/product-build-v1.json"
 BUILDS_AT_ONCE = 2
+UNSIGNED_AT_ONCE = 4                         # builds that wait for the answer about the newest merge; the oldest goes
 START_WAIT_S = 60.0
 KINDS = {"provenance": PROVENANCE, "sbom": SBOM, "vulnerabilities": VULNERABILITIES}
 
@@ -82,6 +83,15 @@ def _tree(repository: Path, commit: str) -> str:
     return r.stdout.strip()
 
 
+def _history(repository: Path, commit: str) -> frozenset[str]:
+    """The commit and all that it stands on."""
+    r = subprocess.run(["git", "-C", str(repository), "rev-list", commit], capture_output=True, text=True, timeout=600,
+                       env={"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "HOME": "/nonexistent"})
+    if r.returncode:
+        raise ValidationError(f"the history of {commit} cannot be read")
+    return frozenset(r.stdout.split())
+
+
 def _unpacked_commits(pack: str, commit: str, branch: str, to: Path) -> str:
     """A pack that was handed over, as a bare repository with git's own settings in which `branch` is `commit`."""
     env = {"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "HOME": "/nonexistent"}
@@ -107,19 +117,21 @@ def _name(purl: str) -> tuple[str, str]:
 
 
 class Builder:
-    """What the service does, for the projects of its configuration. `source` (SourceProof): asked before anything is built from a commit that was handed over."""
+    """What the service does, for the projects of its configuration. `source` (SourceProof): asked before anything is built from a commit that was handed over, and
+    again before it is signed."""
 
     def __init__(self, config: Mapping[str, Any], signer: Any, *, engine: Any = None, source: Any = None):
         self.config, self.signer, self.engine, self.source = config, signer, engine, source
         self.state = Path(config["state"])
         (self.state / "sboms").mkdir(parents=True, exist_ok=True)
         self._slots = threading.BoundedSemaphore(BUILDS_AT_ONCE)
+        self._unsigned: dict[str, tuple[str, dict[str, Any], frozenset[str]]] = {}      # {number of the question: (project, what was built, its history)}
         self.workflow, self.workflow_digest = workflow()
         if self.workflow["scanners"] != {n: scanners.PINS["linux-amd64"][n].version for n in (scanners.SYFT, scanners.TRIVY)}:
             raise ValidationError("the workflow names other scanners than this checkout pins")
 
     def call(self, name: str, body: bytes) -> bytes:
-        ask = {"build": self.build, "rescan": self.rescan}.get(name)
+        ask = {"build": self.build, "sign": self.sign, "rescan": self.rescan}.get(name)
         if ask is None:
             raise ValidationError(f"no call {name!r}")
         try:
@@ -143,7 +155,8 @@ class Builder:
         """`wheels`: admission id -> the wheels as a tar, base64. `pack`: the commit and all it stands on (git's pack, base64), where and only where
         the configuration names no repository of the project; `proof` with it: what shows that it is merged (asmh.release.source_proof). `copied`: the
         licensed code in the source that the control plane knows of (asmh.release.merge_licences), for the NOTICE; what the release itself shows is
-        found here. Returns the release file and its three signed records."""
+        found here. Returns the release file and its three signed records; where the commit was handed over, {"question"}: nothing is signed before `sign` brings
+        the verification controller's answer to it."""
         entry = self._project(project_id)
         if ("repository" in entry) is (pack is not None):
             raise ValidationError("this build service reads the repository itself" if pack is not None else "this build service cannot read the repository: the commit is handed over")
@@ -152,8 +165,37 @@ class Builder:
                 entry = {**entry, "repository": _unpacked_commits(pack, commit, entry["branch"], Path(work) / "commits")}
                 if self.source is None:
                     raise PolicyDenied("this build service cannot see whether a commit that is handed over was merged, so it builds none of them")
-                self.source.shown(project_id, repository=entry["source"], branch=entry["branch"], commit=commit, tree=_tree(Path(entry["repository"]), commit), proof=proof)
-            return self._build(project_id, entry, commit, dict(runtime_manifest), wheels, Path(work), [licensing.Copy.of(c) for c in copied])
+                about = {"project_id": project_id, "repository": entry["source"], "branch": entry["branch"], "commit": commit, "tree": _tree(Path(entry["repository"]), commit),
+                         "proof": proof}
+                question = self.source.asks(**about)
+            built = self._build(project_id, entry, commit, dict(runtime_manifest), wheels, Path(work), [licensing.Copy.of(c) for c in copied])
+            if pack is None:
+                return self._released(project_id, built)
+            history = _history(Path(entry["repository"]), commit)
+            if question is None:
+                self.source.shown(None, None, contains=history.__contains__, about=about)
+                return self._released(project_id, built)
+            self.source.renewed(question["operation"])
+            self._unsigned = dict([*self._unsigned.items(), (question["operation"], (project_id, built, history))][-UNSIGNED_AT_ONCE:])
+            return {"question": question}
+
+    def sign(self, *, project_id: str, operation: str, latest: Mapping[str, Any]) -> dict[str, Any]:
+        """The verification controller's answer to the question of a build. What was built is signed only when it is the newest source now, or never."""
+        whose, built, history = self._unsigned.pop(operation, (None, {}, frozenset()))
+        if whose != project_id or self.source is None:
+            raise PolicyDenied("no build of the project waits for this answer: the release is built again")
+        self.source.shown(operation, latest, contains=history.__contains__)
+        return self._released(project_id, built)
+
+    def _released(self, project_id: str, built: Mapping[str, Any]) -> dict[str, Any]:
+        """The three signatures, and the SBOM that later reports are made over."""
+        name, digest, statements = built["name"], built["digest"], built["statements"]
+        records = {kind: self._signed(project_id, name, digest, KINDS[kind], statements[kind]) for kind in KINDS}
+        kept = self.state / "sboms" / f"{digest.removeprefix('sha256:')}.json"
+        part = kept.with_name(f".{built['invocation_id']}")
+        part.write_bytes(canonical_json({"project_id": project_id, "name": name, "sbom": statements["sbom"]}))
+        os.replace(part, kept)
+        return {**{k: v for k, v in built.items() if k != "statements"}, "records": records}
 
     def _build(self, project_id: str, entry: Mapping[str, Any], commit: str, runtime: dict[str, Any], wheels: Mapping[str, str],
                work: Path, copied: Sequence[licensing.Copy]) -> dict[str, Any]:
@@ -180,10 +222,6 @@ class Builder:
         digest = bundle.pack(tree, file)
         name = f"{project_id}-{commit[:12]}.tar"
         sbom = self._sbom(tree, work, name, digest, packages, invocation)
-        kept = self.state / "sboms" / f"{digest.removeprefix('sha256:')}.json"
-        part = kept.with_name(f".{invocation}")
-        part.write_bytes(canonical_json({"project_id": project_id, "name": name, "sbom": sbom}))
-        os.replace(part, kept)
         provenance = {
             "buildDefinition": {
                 "buildType": self.workflow["build_type"],
@@ -195,11 +233,8 @@ class Builder:
                     *({"uri": f"pkg:pypi/{n}@{v}", "digest": {"sha256": h.removeprefix("sha256:")}} for n, v, h in packages)]},
             "runDetails": {"builder": {"id": self.config["builder_id"], "version": {"asmh": _code()}},
                            "metadata": {"invocationId": invocation, "startedOn": started, "finishedOn": _now()}}}
-        records = {"provenance": self._signed(project_id, name, digest, PROVENANCE, provenance),
-                   "sbom": self._signed(project_id, name, digest, SBOM, sbom),
-                   "vulnerabilities": self._report(project_id, name, digest, sbom)}
         return {"invocation_id": invocation, "source_commit": commit, "source_tree": source.tree, "source_digest": source.digest, "name": name, "digest": digest,
-                "file": base64.b64encode(file.read_bytes()).decode(), "records": records, "dependencies": {n: v for n, v, _h in packages}}
+                "file": base64.b64encode(file.read_bytes()).decode(), "statements": {"provenance": provenance, "sbom": sbom, "vulnerabilities": self._report(sbom)}, "dependencies": {n: v for n, v, _h in packages}}
 
     @staticmethod
     def _place(wheels: str, listed: Sequence[tuple[str, str, str]], work: Path, target: Path) -> None:
@@ -263,17 +298,17 @@ class Builder:
             to.mkdir()
             shutil.copyfile(artifact, to / artifact.name)
 
-    def _report(self, project_id: str, name: str, digest: str, sbom: Mapping[str, Any]) -> dict[str, Any]:
+    def _report(self, sbom: Mapping[str, Any]) -> dict[str, Any]:
         with workdirs.held("scan") as work:
             file = Path(work) / "sbom.cdx.json"
             file.write_bytes(canonical_json(dict(sbom)))
             db, started = scanners.database(Path(self.config["database"])), _now()
             findings, version = scanners.findings(file, db)
-        return self._signed(project_id, name, digest, VULNERABILITIES, {
+        return {
             "invocation": {"builder.id": self.config["builder_id"], "event_id": "scan_" + uuid.uuid4().hex},
             "scanner": {"uri": f"pkg:github/aquasecurity/trivy@{version}", "version": version,
                         "db": {"uri": scanners.DATABASE[0], "version": db.updated_at, "digest": db.digest}, "result": {"findings": findings}},
-            "metadata": {"scanStartedOn": started, "scanFinishedOn": _now()}})
+            "metadata": {"scanStartedOn": started, "scanFinishedOn": _now()}}
 
     def rescan(self, *, project_id: str, digest: str) -> dict[str, Any]:
         """A new report for a release file this service built, over the SBOM it kept of it."""
@@ -282,7 +317,7 @@ class Builder:
         doc = documents.read(file, "the SBOM this service kept", refuse=Unavailable) if file is not None and file.exists() else {}
         if doc.get("project_id") != project_id:
             raise ValidationError(f"this service built no {digest} for {project_id}")
-        return {"vulnerabilities": self._report(project_id, doc["name"], digest, doc["sbom"])}
+        return {"vulnerabilities": self._signed(project_id, doc["name"], digest, VULNERABILITIES, self._report(doc["sbom"]))}
 
 
 def is_digest(x: Any) -> bool:
@@ -361,7 +396,8 @@ def source_proof(doc: Callable[[], Mapping[str, Any]], state: Path) -> SourcePro
     from asmh.evals.api import ReviewerRegister, ReviewerTrust
     policy = verified_trust_policy(documents.read(TRUST_FILE, "the trust policy"))
     records = BuildRecords(policy, LiveKeyRegister(register_file(Path(doc()["signer"]["register"]))), require_project_keys=True)
-    return SourceProof(state, owner=lambda: ReviewerTrust(ReviewerRegister(register_now(doc(), "controller"))), policy=policy, records=records)
+    return SourceProof(state, owner=lambda: ReviewerTrust(ReviewerRegister(register_now(doc(), "controller"))), policy=policy, records=records,
+                       revoked=lambda: withdrawn(doc())["evidence"])
 
 
 class BuilderDesk:

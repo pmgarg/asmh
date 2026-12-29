@@ -271,6 +271,11 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
     "asmh/sched/release_path.py::_ask_staging": (
         "NON_AUTHORITY", "phase 4 (C15): an answered question about exactly these files and this evidence is not asked again; whether the grant "
         "authorises the deploy is approval_current's and the deployment verifier's decision"),
+    "asmh/sched/release_permits.py::open": (
+        "NON_AUTHORITY", "CR-0137 (proposed): lists the approvals of a release that the owner may sign or has signed; what a yes allows is approval_current's decision "
+        "and the deployer's, which reads the person's signature itself"),
+    "asmh/sched/release_permits.py::withdraw": (
+        "NON_AUTHORITY", "CR-0137 (proposed): takes the owner's yes back, or denies the request that still waits"),
     "asmh/req/recovery_consultation.py::unanswered": (
         "AUTHORITY", "checkpoint 30 CR-0042 (owner decision 7): T16's replan of a REQUIREMENT_MISUNDERSTANDING waits "
         "for the owner's GRANT of the task's recovery-consultation ASK; GRANTED counts only for an ASK of that task "

@@ -22,9 +22,11 @@ from asmh.core.api import PolicyDenied, ValidationError, new_id, record_digest
 from asmh.evals.reviewers import ssh_sign
 from asmh.release.api import LATER, ReleaseJudge, ServiceJudge, security_inputs, signed_body
 from asmh.release.code_scan import Scan
+from asmh.release.deploy_permit import STANDING
 from asmh.security import zones
 from asmh.verify.api import RemotePublisher
 from asmh.verify.controller_gates import GATES
+from asmh.verify.controller_orders import REVOCATION
 from asmh.verify.controller_phase2 import recorders
 from asmh.verify.env_currency import DEFAULT_LOCKFILE, environment_identity, verification_config
 from tests.dev import protected_composition as PC
@@ -128,6 +130,42 @@ def test_the_service_computes_and_signs_the_items_of_an_honest_release(built, zo
     assert "mutation threshold: SEC-2 is PASS: level 3 mutation testing is NOT applicable" in got["QLT-2"]["result"]["details"]
     signed = [e for e in zone.controller.entries(PRJ) if e["kind"] == "EVIDENCE"]
     assert {e["evidence"] for e in signed} == {r["id"] for r in got.values()}
+
+
+@W.needs_build
+def test_the_service_says_which_of_its_records_stand_for_one_question_of_the_deployer(built, zone):
+    """CR-0137 (PROPOSED). A true older record in the place of a newer one, or a revocation that the control plane left out, is seen in this answer; what other commits,
+    trees or files got is not in it, and an answer is given once. What the deployer does with it: test_deploy_service.py."""
+    m, names = built.handed["manifest"], ["SUP-1", "SUP-2", "smoke"]
+    about = {"environment": "STAGING", "commit": m["source_commit"], "tree": m["source_tree"], "file": m["artifacts"][0]["digest"], "names": names, "policy_bundle": Z.BUNDLE}
+    numbers = (f"dpl_{n:032x}" for n in range(100))
+
+    def ask(**over):
+        what = {**about, "operation": next(numbers), **over}
+        r = zone.kept.verifier.verify_evidence(zone.service.release_standing(**what)).record
+        said = json.loads(r["result"]["details"])
+        assert {k: said[k] for k in ("operation", "environment", "file")} == {k: what[k] for k in ("operation", "environment", "file")}
+        assert r["test_suite"]["suite_id"] == STANDING and r["subject"]["source_commit"] == what["commit"] and r["verifier"]["identity"] == "asmh-verification-controller"
+        return said["newest"]
+    assert ask() == {}                                           # nothing was signed about it yet
+    first = zone.items(built.handed)
+    assert ask() == {i: r["id"] for i, r in first.items()} and set(first) == {"SUP-1", "SUP-2"}
+    assert ask(names=["SUP-1"]) == {"SUP-1": first["SUP-1"]["id"]}
+    assert ask(commit="9" * 40) == ask(tree="9" * 40) == ask(file="sha256:" + "0" * 64) == {}
+    again = zone.items(change(built, lambda h: h.update(reports={})))                 # the same release is looked at again
+    assert again["SUP-2"]["result"]["outcome"] == "FAIL" and ask() == {**{i: r["id"] for i, r in first.items()}, **{i: r["id"] for i, r in again.items()}}
+    newest = ask()
+    zone.controller.ledger(PRJ, {"kind": REVOCATION, "evidence": newest["SUP-2"]})
+    assert ask()["SUP-2"] != newest["SUP-2"]
+    used = "dpl_" + "f" * 32
+    ask(operation=used)
+    with pytest.raises(PolicyDenied, match="answered already"):
+        ask(operation=used)
+    for wrong in ({"operation": "dpl_1"}, {"operation": "bld_" + "0" * 32}, {"environment": "TEST"}, {"names": []}, {"names": "SUP-1"}, {"names": ["SUP-1\n"]}, {"commit": "HEAD"}, {"file": None}):
+        with pytest.raises(ValidationError):
+            ask(**wrong)
+    with pytest.raises(PolicyDenied, match="nothing is said"):
+        ask(policy_bundle={**Z.BUNDLE, "digest": "sha256:" + "0" * 64})
 
 
 def security(built, **adversarial):

@@ -19,6 +19,7 @@ asks over it (asmh/verify/controller_client.py):
   files and this service's own runs (asmh/verify/controller_science.py).
 * **constraint_evidence**: the accepted constraints of a merge tree, evaluated and signed here (asmh/verify/controller_constraints.py).
 * **source_provenance**, **latest_source**: the signed statement of a settled merge, and which one was signed last (asmh/verify/controller_source.py; CR-0131, proposed)
+* **release_standing**: which of its records about a release file are the newest that nobody revoked, for one deployment (asmh/verify/controller_standing.py; CR-0137, proposed)
 * **gate_evidence**: the architecture, quality and trace items of a tree, evaluated and signed here (asmh/verify/controller_gates.py).
 * **publish**: evidence only for such a number, once, against the store's own suite and requirement versions. No call signs a record or
   a result that the caller sends.
@@ -76,6 +77,7 @@ from asmh.verify import controller_release_staging as staging
 from asmh.verify import controller_reviews as reviews
 from asmh.verify import controller_science as science
 from asmh.verify import controller_source as source
+from asmh.verify import controller_standing as standing
 from asmh.verify import wire
 from asmh.verify.attempts import attempt_regression, attempt_tests, level_selection
 from asmh.verify.build_jobs import stated_contracts
@@ -87,6 +89,7 @@ from asmh.verify.product_vm import PlaneEngine
 from asmh.verify.protected_persist import access_entries, persistent_protected_store
 from asmh.verify.protected_store import CONTROLLER, EVAL_OPERATOR
 from asmh.verify.service import ExecutorUnavailable, VerificationRun, VerificationStopped, VerifierService
+from asmh.verify.source_records import evidence_row, merge_parents
 from asmh.verify.signed_evidence import PRODUCT_SUITE_ID, VERIFIER_ID, EvidencePublisher
 
 CLIENT = "asmh-control-plane"
@@ -100,7 +103,7 @@ STORE = PURE | {"admit", "record_review", "analyse_test", "dispute", "usable_tes
 # answers at once, name -> fn(session, job, **arguments) for long work that may ask the control plane (`job.ask`) and must heed `job.stop`
 CALLS: dict[str, Callable[..., Any]] = {"product_environment": product.environment, "commit": product.commit, "publish_journey": product.publish_journey,
                                     "acceptance": acceptance.suite, "qa_answer": acceptance.answer, **BODY_CALLS, **retention.CALLS, **approvals.CALLS,
-                                    **orders.CALLS, **records.CALLS, **phase2.CALLS, **science.CALLS, **staging.CALLS, **source.CALLS}
+                                    **orders.CALLS, **records.CALLS, **phase2.CALLS, **science.CALLS, **staging.CALLS, **standing.CALLS, **source.CALLS}
 JOBS: dict[str, Callable[..., Any]] = {"product": product.run, **phase2.JOBS, **constraints.JOBS, **gates.JOBS, **science.JOBS, **source.JOBS}
 JOBS_AT_ONCE, POLL_S, ANSWER_S = 4, 1.0, 600.0
 KEPT_RUNS = 512
@@ -444,7 +447,8 @@ class ControllerSession:
                 q = self.store.record_of(CONTROLLER, r.check, purpose="the requirement of an executed test")["requirement"]
                 versions[q["id"]] = self.store.current_requirement_version(q["id"], q["version"])
         tree = None if repository is None else constraints.git(repo, "rev-parse", f"{commit}^{{tree}}").stdout.decode().strip()
-        self.service.details.append(self.project, {"run": number, "candidate": commit, "plan": json.loads(wire.encode(plan)), "tree": tree, "task": plan.task_id,
+        self.service.details.append(self.project, {"run": number, "candidate": commit, "plan": json.loads(wire.encode(plan)), "tree": tree,
+                                                   "parents": None if repository is None else merge_parents(repo, commit)[1], "task": plan.task_id,
                                                    "outcome": run.outcome, "observed": attempt_tests(run), "coverage": attempt_coverage(run) or {},
                                                    "regression": attempt_regression(run), "levels": level_selection(run), "whole": plan.task_kind == approvals.SYSTEM, "results": [
             {"level": r.level, "check": r.check, "outcome": r.outcome, "detail": r.detail} for r in run.results if r.detail and r.level in (2, 3)]})
@@ -563,8 +567,8 @@ class ControllerSession:
     def signed_evidence(self, *, run: str, attempt: str, key: str, candidate: str, envelope: Mapping[str, Any], bundle: Mapping[str, str],
                         created_at: str) -> None:
         self.service.ledger(self.project, {"kind": "EVIDENCE", "session": self.id, "run": run, "attempt": attempt, "key": key, "candidate": candidate,
-                                           "bundle": dict(bundle), "created_at": created_at, "evidence": _evidence_id(envelope),
-                                           "envelope": record_digest(envelope)})
+                                           "bundle": dict(bundle), "created_at": created_at, "evidence": _evidence_of(envelope)["id"],
+                                           "envelope": record_digest(envelope), "says": evidence_row(_evidence_of(envelope))})
 
     def _suite_problems(self, suite: Mapping[str, str], at_run: str, versions: Mapping[str, int], ran: Sequence[str]) -> list[str]:
         out = []
@@ -648,9 +652,9 @@ def _named(doc: Any) -> dict[str, Any]:
     return dict(doc)
 
 
-def _evidence_id(envelope: Mapping[str, Any]) -> str:
+def _evidence_of(envelope: Mapping[str, Any]) -> dict[str, Any]:
     import base64
-    return json.loads(base64.b64decode(envelope["payload"]))["predicate"]["id"]
+    return json.loads(base64.b64decode(envelope["payload"]))["predicate"]
 
 
 # The interpreters a command may start, and what may stand between one and the candidate's own file: (switches alone, switches with a value).

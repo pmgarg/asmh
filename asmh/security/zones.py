@@ -109,6 +109,18 @@ def revocations(doc: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
     return said
 
 
+WITHDRAWN = ("approvals", "evidence")
+
+
+def withdrawn(doc: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+    """What the owner took back on this computer (`tools/setup_zones.py withdraw`; CR-0137, proposed): {"approvals": {id: when and why}, "evidence": {...}}. The
+    control plane cannot write it, so it cannot hold a withdrawal back either."""
+    said = doc.get("withdrawn", {k: {} for k in WITHDRAWN})
+    if not isinstance(said, dict) or set(said) != set(WITHDRAWN) or not all(isinstance(v, dict) for v in said.values()):
+        raise ValidationError("OWNER: the withdrawals in the deployment file cannot be read, so no approval and no evidence counts (tools/setup_zones.md, \"Withdraw\")")
+    return said
+
+
 def register_now(doc: Mapping[str, Any], service: str, whose: str = "owners") -> list[dict[str, Any]]:
     """The reviewer register as `service` counts it: the entries of the owner's last setup, a key that was revoked here since then as revoked."""
     gone = revocations(doc)["keys"]

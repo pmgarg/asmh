@@ -41,10 +41,10 @@ from asmh.security.source_track import (INTEGRATION_CONTROLLER, ProtectedBranchG
                                         SourceProvenanceLog, guarded_update)
 
 __all__ += ["INTEGRATION_CONTROLLER", "ProtectedBranchGuard", "SourceProvenanceLog", "guarded_update"]
-from asmh.security.source_statements import (SETTLED, latest_statement, merge_chain, merge_statement, same_repository,  # noqa: F401,E402
+from asmh.security.source_statements import (OPERATION, SETTLED, latest_statement, merge_chain, merge_statement, same_repository, source_evidence,  # noqa: F401,E402
                                              source_statement, source_statements_required)
 
-__all__ += ["SETTLED", "latest_statement", "merge_chain", "merge_statement", "same_repository", "source_statement", "source_statements_required"]
+__all__ += ["OPERATION", "SETTLED", "latest_statement", "merge_chain", "merge_statement", "same_repository", "source_evidence", "source_statement", "source_statements_required"]
 from asmh.security.harness_release import deploy_harness, verify_harness_build  # noqa: F401,E402
 
 __all__ += ["deploy_harness", "verify_harness_build"]
@@ -191,10 +191,10 @@ from asmh.security.signer_deploy import TRUST_FILE, kept_records, keys_after_a_l
 from asmh.security.zone_calls import CallClient, CallServer  # noqa: F401,E402
 from asmh.security.zone_calls import raised as call_raised, refusal as call_refusal  # noqa: F401,E402
 from asmh.security.zones import (DEPLOYMENT, Credential, ServiceSession, SessionDesk, code_facts, deployment, refuse_foreign_code_as_root, refuse_watched_terminal,  # noqa: F401,E402
-                                 RESTORING, lost_limits, own_state, register_now, revocations)
+                                 RESTORING, lost_limits, own_state, register_now, revocations, withdrawn)
 
 __all__ += ["PROJECT_ID", "SignerCa", "CallClient", "CallServer", "call_raised", "call_refusal", "DEPLOYMENT", "Credential", "refuse_foreign_code_as_root", "refuse_watched_terminal",
-            "ServiceSession", "SessionDesk", "session_keys", "code_facts", "deployment", "lost_limits", "own_state", "register_now", "revocations",
+            "ServiceSession", "SessionDesk", "session_keys", "code_facts", "deployment", "lost_limits", "own_state", "register_now", "revocations", "withdrawn",
             "RESTORING", "TRUST_FILE", "kept_books", "kept_records", "keys_after_a_loss", "new_keys_sign", "spent_by_hand"]
 __all__ += ["RemoteWrappingKeys", "WrappingKeys", "copy_database", "key_file_facts", "key_fingerprint", "keys_of_files",
             "wrapping_service", "wrapping_summary", "open_recovery_copy", "seal_recovery_copy", "signers_copy"]

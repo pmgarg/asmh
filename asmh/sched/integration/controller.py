@@ -477,7 +477,8 @@ class IntegrationController:
         ctx = {"task": mr.task, "commit": mr.requested_commit, "evidence": [e["id"] for e in ev],
                "evidence_digest": record_digest([thaw(e) for e in ev]), "target_branch": mr.target_branch,
                "target_revision": head, "policy_version": c.policy_version(), "tree": tree,
-               "integration": {"digest": mr.integration.digest} if ok else None, "product_validation": pv_ref,
+               "integration": {"digest": mr.integration.digest, **({"attempt_id": mr.integration.attempt_id, "commit": mr.integration.commit}
+                                                                       if mr.integration.attempt_id and mr.integration.commit else {})} if ok else None, "product_validation": pv_ref,
                "isolation": (c.isolation(mr.task) if c.isolation else None) or "UNDECLARED",
                "unreconciled_intents": unrec, "merge_request": mr_id}
         return E, ctx

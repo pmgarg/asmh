@@ -68,6 +68,10 @@ class VerificationService:
         """Whether the owner configured this service a way to the staging environment of the project (CR-0137, proposed)."""
         return self.ask("staging_way") is True
 
+    def release_standing(self, **what: Any) -> dict[str, Any]:
+        """Its signed answer to one question of the deployer: which of its records about a release file are the newest that stand (controller_standing)."""
+        return self.ask("release_standing", **what)
+
     def holdings(self) -> dict[str, Any]:
         """What the service keeps of the project: the items, the scopes whose key is there, which of them are undated, and the days that
         the deployment file names for them (controller_retention.holdings); no content."""
@@ -298,15 +302,17 @@ class RemotePublisher(EvidencePublisher):
             "tasks": self.tasks_of and self.tasks_of(self.project_id), "policy_bundle": self.bundle_in_force(), "created_at": self.clock(), **asked})
         return {"evidence": [self.store.append_evidence(e) for e in got["evidence"]], "outcomes": got["outcomes"], "value": got["value"]}
 
-    def sign_merge(self, repo: Path | str, claim: Mapping[str, Any]) -> dict[str, Any]:
-        """The service's signed source provenance of one settled merge (asmh/verify/controller_source.py; CR-0131, proposed)."""
+    def sign_merge(self, repo: Path | str, claim: Mapping[str, Any], accepted: Any = ()) -> dict[str, Any]:
+        """The service's signed source provenance of one settled merge (asmh/verify/controller_source.py; CR-0131, proposed).
+        ``accepted``: {packet, signed} of the owner's acceptance of every constraint."""
         self.service.before("source_provenance")
         return self.service.job("source_provenance", {"repository": packed(self.service, repo, claim["new"], claim["candidate"]), "claim": dict(claim),
-                                                      "evidence": [self.store.envelope(i) for i in sorted(set(claim["gate_evidence"]))]})
+                                                      "evidence": [self.store.envelope(i) for i in sorted(set(claim["gate_evidence"]))],
+                                                      "tasks": self.tasks_of and self.tasks_of(self.project_id), "accepted": list(accepted)})
 
-    def latest_merge(self, branch: str, repository: str) -> dict[str, Any]:
-        """Its signed answer which merge it signed last."""
-        return self.service.ask("latest_source", branch=branch, repository=repository)
+    def latest_merge(self, branch: str, repository: str, operation: str) -> dict[str, Any]:
+        """Its signed answer which merge it signed last, for one operation of the asker (asmh.security latest_statement)."""
+        return self.service.ask("latest_source", branch=branch, repository=repository, operation=operation)
 
     def publish_journey(self, *, requirement: Mapping[str, Any], candidate: str, candidate_digest: str, suite: Mapping[str, str], environment_digest: str,
                         obligation_id: str, logs_digest: str, details: str, attempt_id: str, manifest: Any = None, merged: str | None = None) -> str:

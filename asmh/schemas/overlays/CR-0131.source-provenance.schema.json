@@ -26,16 +26,28 @@
         "verified": {
           "description": "What the verification controller established itself, from its own copy of the commits and its own signed records.",
           "type": "object", "additionalProperties": false,
-          "required": ["commit", "tree", "parents", "old", "candidate", "evidence", "tree_runs"],
+          "required": ["commit", "tree", "parents", "old", "candidate", "evidence", "integration", "mandatory"],
           "properties": {
             "commit": {"$ref": "#/$defs/sha"}, "tree": {"$ref": "#/$defs/sha"}, "old": {"$ref": "#/$defs/sha"}, "candidate": {"$ref": "#/$defs/sha"},
             "parents": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"$ref": "#/$defs/sha"}},
             "evidence": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/row"}},
-            "tree_runs": {
+            "integration": {
+              "description": "The one integration attempt that verified this merge: its commit is the prospective merge of exactly old and candidate.",
+              "type": "object", "additionalProperties": false, "required": ["attempt", "run", "commit", "task", "outcome"],
+              "properties": {
+                "attempt": {"$ref": "#/$defs/text"}, "run": {"$ref": "#/$defs/text"}, "commit": {"$ref": "#/$defs/sha"}, "task": {"$ref": "#/$defs/text"},
+                "outcome": {"enum": ["PASS", "UNVERIFIABLE"]}
+              }
+            },
+            "mandatory": {
+              "description": "All evidence that is mandatory for this merge by what was approved, on the candidate and on the merge, under policy.bundle.",
               "type": "array", "minItems": 1,
               "items": {
-                "type": "object", "additionalProperties": false, "required": ["run", "outcome"],
-                "properties": {"run": {"$ref": "#/$defs/text"}, "outcome": {"$ref": "#/$defs/text"}}
+                "type": "object", "additionalProperties": false, "required": ["shows", "on", "id", "digest", "outcome"],
+                "properties": {
+                  "shows": {"$ref": "#/$defs/text"}, "on": {"enum": ["CANDIDATE", "MERGE"]}, "id": {"$ref": "#/$defs/text"}, "digest": {"$ref": "#/$defs/digest"},
+                  "outcome": {"enum": ["PASS", "UNVERIFIABLE"]}
+                }
               }
             }
           }
@@ -83,13 +95,14 @@
     },
     "latest": {
       "type": "object", "additionalProperties": false,
-      "required": ["format", "kind", "project_id", "branch", "repository", "latest", "signed_at"],
+      "required": ["format", "kind", "project_id", "branch", "repository", "operation", "latest", "signed_at"],
       "properties": {
         "format": {"const": "asmh-source-provenance/1"},
         "kind": {"const": "LATEST"},
         "project_id": {"$ref": "#/$defs/text"},
         "branch": {"$ref": "#/$defs/text"},
         "repository": {"$ref": "#/$defs/text"},
+        "operation": {"description": "Made at random by the asker for one use of this answer.", "type": "string", "pattern": "^[a-z]{3}_[0-9a-f]{32}$"},
         "signed_at": {"$ref": "#/$defs/second"},
         "latest": {
           "oneOf": [

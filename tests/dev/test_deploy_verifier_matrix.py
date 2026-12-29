@@ -226,7 +226,11 @@ SOURCES = {
     "another entry of the log": (said(1, "observed", "log_record", "digest", to=GONE), "does not agree with its entry"),
     "a link to other words": (said(1, "follows", "digest", to=GONE), "is not the one that the next statement follows"),
     "an intent that is open again": (put(("intent_state",), "OUTCOME_UNKNOWN"), "is not settled"),
+    "another integration attempt": (said(1, "verified", "integration", "attempt", to="art_2"), "does not agree with its entry"),
+    "another verified commit": (said(1, "verified", "integration", "commit", to=D.C1), "does not agree with its entry"),
+    "another task": (said(1, "verified", "integration", "task", to="tsk_2"), "does not agree with its entry"),
     "revoked evidence of a merge": (lambda c: c.revoked.append(D.MERGED["id"]), "was revoked"),
+    "revoked evidence of the integration attempt": (lambda c: c.revoked.append(D.ON_MERGE["id"]), "was revoked"),
 }
 
 

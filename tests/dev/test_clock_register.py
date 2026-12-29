@@ -73,7 +73,7 @@ CLOCKS: dict[str, dict[str, int]] = {
         # the date of a package registry's answer, and whether a file is still being copied
         "asmh/security/dep_controller.py:PypiRegistry.__init__": 1, "asmh/evals/review_files.py:settling": 1,
         # S4.1.1: when the build, the SBOM and the scan of a release ran, on the machine that ran them
-        "asmh/release/build_service.py:_now": 1, "asmh/release/source_proof.py:_now": 1, "asmh/release/deploy_service.py:DeployDesk.__init__": 1,
+        "asmh/release/build_service.py:_now": 1, "asmh/release/source_proof.py:_now": 1, "asmh/release/deploy_service.py:DeployDesk.__init__": 1, "asmh/release/deploy_permit.py:Permits.__init__": 1,
         # the probes of a sandbox hold a real run's endpoints to real time
         "tools/role_sandbox.py:ProbeProxy.__init__": 1, "tools/role_sandbox.py:ProbeProxy._alt_tokens": 2, "tools/role_sandbox.py:RunApiProbe.__init__": 1,
         "tools/repository_host_check.py:Check.__init__": 1, "tools/repository_host_check.py:connect": 2,
@@ -109,7 +109,7 @@ CLOCKS: dict[str, dict[str, int]] = {
         "asmh/security/reservation_registry.py:settle": 1, "asmh/security/signer_deploy.py:SignerSessions._key_call": 1,
         "asmh/thread/evidence.py:revocation_record": 1, "asmh/verify/qa_signers.py:register_entry": 1,
         "asmh/verify/qa_signers.py:_main": 1, "tools/classifier_accuracy.py:_now": 1, "tools/pf01_reference.py:run": 3, "tools/reviewer_cli.py:_now": 1,
-        "tools/role_sandbox.py:boot_once": 1, "tools/setup_zones.py:revoke": 1, "tools/setup_zones.py:register": 1,
+        "tools/role_sandbox.py:boot_once": 1, "tools/setup_zones.py:revoke": 1, "tools/setup_zones.py:withdraw": 1, "tools/setup_zones.py:register": 1,
     },
     REPORTED: {"tools/run_contract_validator.py:main": 2},          # a protected tool: changed by a governance request only
     SPAN: {

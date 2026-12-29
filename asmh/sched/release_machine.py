@@ -18,7 +18,7 @@ from dataclasses import replace
 from typing import Any, Callable, Mapping
 
 from asmh.core.api import Conflict, EffectContext, GuardContext, PreconditionFailed, create_intent, record_digest, thaw
-from asmh.release.api import CONTROLLER, PRODUCTION, STAGING, confirmed_intent, end_refusal, intent_params, manifest_digest
+from asmh.release.api import CONTROLLER, PRODUCTION, STAGING, Unsigned, confirmed_intent, end_refusal, intent_params, manifest_digest
 from asmh.sched.release_tree import (IN_PRODUCTION, ReleaseTree, manifest_of, order_problem, releases, serving_release, serving_steps)
 
 STAGE_OF = {"DEPLOY_STAGING": STAGING, "DEPLOY_CANARY": PRODUCTION, "DEPLOY_FULL": PRODUCTION}
@@ -46,6 +46,7 @@ class ReleaseMachine:
         self.verifier: Any = None
         self.level5: Callable[[Any, str], list[str]] | None = None      # the staging evidence of a release, set by its path
         self.deciding: Callable[[Any, str, Any], list[str]] | None = None    # of the evidence of its gates: what they rest on, set by its path
+        self.unsigned: Callable[[Any, str, str], str | None] | None = None    # why an approval lacks the person's signature that the deployer asks for (CR-0137), set by its path
 
     # --------------------------------------------------------------------------------------------------- guards
     def guards(self) -> dict[str, Callable[[GuardContext], Any]]:
@@ -81,7 +82,9 @@ class ReleaseMachine:
 
     def _approved(self, ctx: GuardContext, rel: Any, kind: str) -> tuple[bool, str]:
         got = self.cp._approval_ok(replace(ctx, machine="release", entity=rel), kind)
-        return (got, "") if isinstance(got, bool) else (got[0] is True, str(got[1]))
+        ok, why = (got, "") if isinstance(got, bool) else (got[0] is True, str(got[1]))
+        unsigned = self.unsigned(ctx.view, rel.entity_id, kind) if ok and self.unsigned is not None else None
+        return (ok, why) if unsigned is None else (False, unsigned)
 
     def _staging(self, ctx: GuardContext, rel: Any) -> tuple[bool, str]:
         """K6 allows this very deploy to staging, or a person granted STAGING_DEPLOY for these artifacts and this evidence."""
@@ -305,6 +308,9 @@ class ReleaseMachine:
             rel = replace(rel, data={**thaw(rel.data), "rollback_to": to, "rollback_remains": remains})
         else:
             target = target_of(STAGE_OF[kind], rel.data.get("project_id"))
+            asked = "STAGING_DEPLOY" if STAGE_OF[kind] == STAGING else "RELEASE"
+            if self.unsigned is not None and (why := self.unsigned(ctx.view, rel.entity_id, asked)):
+                raise Unsigned(why)                                        # the release waits here: an order that the deployer refuses would end it
         create_intent(ctx, kind, target, self.params(ctx.view, rel, kind), origin=f"release:{ctx.entity_id}")
 
     def recorders(self) -> dict[str, Callable[..., Mapping[str, Any]]]:

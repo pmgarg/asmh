@@ -4,15 +4,17 @@
 answers the calls of `CALLS` to the control plane's user and to nobody else. `DeployDoor` is the control plane's side: a DeployTarget for the release path,
 the health watch and the end of the project.
 
-    python -m asmh.release.deploy_service --config FILE        {"project_id", "root", "socket", "plane_uid", "register", "image"?}
+    python -m asmh.release.deploy_service --config FILE        {"project_id", "root", "socket", "plane_uid", "register", "deployment", "image"?}
 
 What the deployer checks itself: a file is taken only with the build service's signature over exactly this file, made with this project's key
 (`DeployDesk.handed_over`), and that is no permission to deploy it: it runs only on the release intent that is executed now, with the signed evidence of the
-verification service that this environment needs (asmh.release.deploy_order). No call says what a check of a release came to, starts a container of the caller's choice, or gives out what customers stored.
+verification service that this environment needs (asmh.release.deploy_order), with a person's signature over exactly this deployment, and while neither that approval nor
+that evidence was withdrawn or replaced (asmh.release.deploy_permit). No call says what a check of a release came to, starts a container of the caller's choice, or gives out what customers stored.
 
 Trusted, and who can write it: who calls and who answers is the kernel's word about the other end of the socket, against the uid in the configuration of either
-side (root writes both). The public keys of the build service and the verification service are the signer's published register (the signer writes it). That a person
-approved a release is the control plane's word: whoever takes it over can deploy a release that passed all its checks, but no other."""
+side (root writes both). The public keys of the build service and the verification service are the signer's published register (the signer writes it). Whose
+approval counts, and what was withdrawn, is root's file of the zones. The control plane's word permits no deployment; whoever takes it over can still start the
+automatic way back to a release that served here whole."""
 from __future__ import annotations
 
 import argparse
@@ -29,23 +31,28 @@ from typing import Any, Callable, Mapping, Sequence
 from asmh.core.api import NotFound, PolicyDenied, Unavailable, ValidationError, bounded, bytes_digest, documents
 from asmh.release import bundle, deploy_order
 from asmh.release import staging_access as SA
+from asmh.release.deploy_permit import Permits
+from asmh.policy.api import envelope_digest
 from asmh.release.statements import PROVENANCE, BuildRecords, subject_digests
 from asmh.release.targets import CANARY_PERCENT, FULL_STAGES, ContainerTarget, DeployFailed, Revision, replace_file
-from asmh.security.api import TRUST_FILE, LiveKeyRegister, verified_trust_policy
+from asmh.security.api import TRUST_FILE, LiveKeyRegister, deployment, verified_trust_policy
 from asmh.thread.api import register_file
 
 PIECE = 2 << 20                                # of a release file, in one call: a line of the desk has at most 4 MiB
 SHARES = {"DEPLOY_STAGING": (100,), "DEPLOY_CANARY": (CANARY_PERCENT,), "DEPLOY_FULL": FULL_STAGES}
+PERMITS = "permits.json"                       # in that folder: {environment: {digest of a signed approval: USED or SPENT}}
 INBOX = "inbox"                                # under the target's folder, so that the end of the project ends it too
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}\Z")
 
 
 # ------------------------------------------------------------------------------------------------ beside the target
 class DeployDesk(SA.StagingDesk):
-    """`records`: BuildRecords over the signer's published keys; `plane_uid`: the only user that is answered."""
+    """`records`: BuildRecords over the signer's published keys; `plane_uid`: the only user that is answered; `deployment()`: root's file of the zones as it is now."""
 
-    def __init__(self, target: ContainerTarget, path: str | os.PathLike, *, plane_uid: int, records: BuildRecords, clock: Callable[[], float] = time.time):
+    def __init__(self, target: ContainerTarget, path: str | os.PathLike, *, plane_uid: int, records: BuildRecords,
+                 deployment: Callable[[], Mapping[str, Any]], clock: Callable[[], float] = time.time):
         self.records, self.clock, self._taking = records, clock, threading.Lock()
+        self.permits = Permits(target.project_id, deployment, records, clock=lambda: self.clock())
         self.inbox = target.root / INBOX
         target.file = self._file
         super().__init__(target, path, controller_uid=plane_uid)
@@ -120,10 +127,42 @@ class DeployDesk(SA.StagingDesk):
                                    state=self.target._state(environment), records=self.records, now=self.clock())
         if why is not None:
             raise PolicyDenied(f"the deployer refuses {release_id} for {environment}: {why}")
+        kept = self._permits()
+        if intent["kind"] == "ROLLBACK":
+            self.taken_back(environment)
+        else:
+            why = self.permits.refusal(order, environment=environment, key=key, spent=[a for a, was in kept.get(environment, {}).items() if was == "SPENT"])
+            if why is not None:
+                raise PolicyDenied(f"the deployer refuses {release_id} for {environment}: {why}")
+            replace_file(self.inbox / PERMITS, {**kept, environment: {**kept.get(environment, {}), envelope_digest(order["approval"]["signed"]): "USED"}})
         try:
             return {"done": self.target.apply(environment, Revision(key, release_id, (digest,), percent))}
         except DeployFailed as e:
             return {"failed": e.detail}
+
+    def _permits(self) -> dict[str, dict[str, str]]:
+        file = self.inbox / PERMITS
+        return documents.read(file, "the approvals that were used here", refuse=Unavailable) if file.exists() else {}
+
+    def taken_back(self, environment: str) -> None:
+        """What ran here was taken back: an approval under which it ran permits nothing any more, though its hours are not over."""
+        kept = self._permits()
+        if kept.get(environment):
+            replace_file(self.inbox / PERMITS, {**kept, environment: dict.fromkeys(kept[environment], "SPENT")})
+
+    def clear(self, environment: str, key: str) -> dict[str, Any]:
+        self.taken_back(environment)
+        return self.target.clear(environment, key)
+
+    def keep(self, environment: str, key: str, release_id: str, digest: str) -> dict[str, Any]:
+        said = self.target.keep(environment, key, release_id, digest)
+        if said["kept"]:
+            self.taken_back(environment)
+        return said
+
+    def fail(self, environment: str, key: str, reason: str) -> None:
+        self.taken_back(environment)
+        self.target.fail(environment, key, reason)
 
     def running(self, environment: str) -> list[dict[str, Any]]:
         return [{"key": r.key, "release_id": r.release_id, "digests": list(r.digests), "percent": r.percent} for r in self.target.running(environment)]
@@ -141,10 +180,10 @@ CALLS: dict[str, tuple[dict[str, type], Callable[..., Any]]] = {
     "piece": ({"digest": str, "at": int, "data": str}, DeployDesk.piece),
     "handed_over": ({"digest": str, "provenance": dict}, DeployDesk.handed_over),
     "apply": ({"environment": str, "key": str, "release_id": str, "digest": str, "percent": int, "order": dict}, DeployDesk.apply),
-    "clear": ({"environment": str, "key": str}, lambda d, environment, key: d.target.clear(environment, key)),
-    "keep": ({"environment": str, "key": str, "release_id": str, "digest": str},
-             lambda d, environment, key, release_id, digest: d.target.keep(environment, key, release_id, digest)),
-    "fail": ({"environment": str, "key": str, "reason": str}, lambda d, environment, key, reason: d.target.fail(environment, key, reason)),
+    "asks": ({"environment": str, "key": str}, lambda d, environment, key: d.permits.asks(environment, key)),
+    "clear": ({"environment": str, "key": str}, DeployDesk.clear),
+    "keep": ({"environment": str, "key": str, "release_id": str, "digest": str}, DeployDesk.keep),
+    "fail": ({"environment": str, "key": str, "reason": str}, DeployDesk.fail),
     "outcome": ({"environment": str, "key": str}, lambda d, environment, key: d.target.outcome(environment, key)),
     "running": ({"environment": str}, DeployDesk.running),
     "ask": ({"environment": str, "release_id": str, "requests": list},
@@ -168,10 +207,11 @@ def _no_digest() -> None:
 # ------------------------------------------------------------------------------------------------ the control plane's side
 class DeployDoor:
     """`entry`: {"socket", "uid"} of the project in the deployment file. `file(digest)` and `provenance(digest)`: the bytes of a release file and the build
-    service's signed statement about it, from the plane's stores; `order(environment, revision)`: what orders this deployment (deploy_order.order_of)."""
+    service's signed statement about it, from the plane's stores; `order(environment, revision, operation)`: what orders this deployment (deploy_order.order_of), with the
+    verification service's answer to the deployer's question `operation`."""
 
     def __init__(self, project_id: str, entry: Mapping[str, Any], *, file: Callable[[str], bytes], provenance: Callable[[str], Mapping[str, Any]],
-                 order: Callable[[str, Revision], Mapping[str, Any]]):
+                 order: Callable[[str, Revision, str], Mapping[str, Any]]):
         self.project_id, self.file, self.provenance, self.order = project_id, file, provenance, order
         self._way = SA.StagingDoor(entry)
 
@@ -192,8 +232,8 @@ class DeployDoor:
         if len(revision.digests) != 1:
             raise ValidationError("a revision runs exactly one release file")
         self._brought(revision.digests[0])
-        said = self._ask("apply", environment=environment, key=revision.key, release_id=revision.release_id, digest=revision.digests[0],
-                         percent=revision.percent, order=dict(self.order(environment, revision)))
+        said = self._ask("apply", environment=environment, key=revision.key, release_id=revision.release_id, digest=revision.digests[0], percent=revision.percent,
+                         order=dict(self.order(environment, revision, self._ask("asks", environment=environment, key=revision.key))))
         if isinstance(said, dict) and isinstance(said.get("failed"), str):
             raise DeployFailed(said["failed"])
         if not isinstance(said, dict) or not isinstance(said.get("done"), dict):
@@ -255,7 +295,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     target = ContainerTarget(Path(said["root"]), said["project_id"], file=lambda d: b"", **({"image": said["image"]} if said.get("image") else {}))
     records = BuildRecords(verified_trust_policy(documents.read(TRUST_FILE, "the trust policy")), LiveKeyRegister(register_file(Path(said["register"]))),
                            require_project_keys=True)
-    desk = DeployDesk(target, said["socket"], plane_uid=said["plane_uid"], records=records)
+    desk = DeployDesk(target, said["socket"], plane_uid=said["plane_uid"], records=records, deployment=lambda: deployment(said["deployment"]))
     stop = threading.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: stop.set())

@@ -21,6 +21,9 @@ Read tools/setup_zones.md first. The OWNER runs this with sudo on the paid compu
   sudo python3 /opt/asmh-zones/src/tools/setup_zones.py revoke (--key-id KEY | --reservation RESERVATION) --reason TEXT [--dry-run]
       ends what you approved, at once and for good: the broker sends no further call. KEY: a key of yours or of a verifier; nothing is sent for
       anybody until the updated reviewer register is installed (tools/setup_zones.md, "Revoke"). Needs no new commit and no restart.
+  sudo python3 /opt/asmh-zones/src/tools/setup_zones.py withdraw (--approval ID | --evidence ID) --reason TEXT [--dry-run]
+      CR-0137 and CR-0130, both PROPOSED: takes back your approval of a deployment, or a record of evidence, on this computer, at once and for good. The deployer and
+      the build service look here before each deployment and each signature, and the control plane cannot hold it back. Needs no commit and no restart.
   sudo python3 /opt/asmh-zones/src/tools/setup_zones.py register [--dry-run]
       CR-0170, PROPOSED: fetches the reviewer register from the protected governance branch, installs its public keys and notes the time. The
       verification controller counts the signature of a labeller, of an expert and of an owner about a labeller for 24 hours after that, and not at all
@@ -466,7 +469,7 @@ def staging_way(project: str, doc: dict, do: Steps) -> dict:
 def deployments(project: str, doc: dict, do: Steps) -> dict:
     """What deploys one project, for the control plane's user alone. It checks the build service's signature with the keys that the signer publishes."""
     return _of_the_deployer("deploy", project, "deployments of {project} (CR-0137)", "asmh.release.deploy_service",
-                            {"plane_uid": doc["runner_uid"], "register": doc["signer"]["register"]}, doc, do)
+                            {"plane_uid": doc["runner_uid"], "register": doc["signer"]["register"], "deployment": str(ETC / "zones.json")}, doc, do)
 
 
 def _of_the_deployer(kind: str, project: str, what: str, module: str, more: dict, doc: dict, do: Steps) -> dict:
@@ -600,11 +603,13 @@ def keep_the_owners_words(doc: dict) -> None:
     try:
         was = json.loads(path.read_text(encoding="utf-8"))
         days, revoked = was.get("controller", {}).get("retention_days"), was.get("revocations")
-        staging, accounts = was.get("controller", {}).get("staging"), {n: was[n] for n in ACCOUNTS if n in was}
+        withdrawn, staging, accounts = was.get("withdrawn"), was.get("controller", {}).get("staging"), {n: was[n] for n in ACCOUNTS if n in was}
     except (OSError, ValueError, AttributeError) as e:
         raise Refused(f"{path} cannot be read ({type(e).__name__}), so the retention periods and the revocations in it are not known: repair it") from None
     if revoked is not None:
         doc["revocations"] = revoked
+    if withdrawn is not None:
+        doc["withdrawn"] = withdrawn
     if days is not None:
         doc["controller"]["retention_days"] = days
     if staging is not None:
@@ -646,6 +651,25 @@ def revoke(a: argparse.Namespace, do: Steps) -> None:
               "(tools/setup_zones.md, \"Revoke\"). Until then the broker sends no call for anybody.")
     if a.reservation and a.reservation not in _reservations(Path(doc["broker"]["state"])):
         print(f"NOTE: the broker's books do not know {a.reservation}: no trial has used it here. Look whether it is spelled right.")
+
+
+WITHDRAWN = {"approvals": re.compile(r"apr_[0-9A-HJKMNP-TV-Z]{26}\Z"), "evidence": re.compile(r"evd_[0-9A-HJKMNP-TV-Z]{26}\Z")}
+
+
+def withdraw(a: argparse.Namespace, do: Steps) -> None:
+    """CR-0137: the owner's word on this computer, in root's file (asmh.security.zones.withdrawn). It only takes away; nothing here takes it back."""
+    what, name = ("approvals", a.approval) if a.approval is not None else ("evidence", a.evidence)
+    if not WITHDRAWN[what].match(name):
+        raise Refused(f"{name!r} is no id of {'an approval (apr_...)' if a.approval is not None else 'a record of evidence (evd_...)'}, so nothing was withdrawn")
+    path = ETC / "zones.json"
+    if do.dry:
+        print(f"[dry-run] write into {path} that {name} is withdrawn: {a.reason}")
+        return
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    said = doc.setdefault("withdrawn", {k: {} for k in WITHDRAWN})
+    said[what].setdefault(name, {"at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "reason": a.reason})
+    do.write(path, json.dumps(doc, indent=1) + "\n")
+    print(f"WITHDRAWN {name}: from now on nothing is deployed on it. What runs already goes on running: the control plane takes it back, or you stop it.")
 
 
 def register(do: Steps) -> None:
@@ -918,7 +942,7 @@ def store_file(path: Path, content: bytes, owner: pwd.struct_passwd) -> None:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("install", "key", "wrapping-keys", "release-accounts", "start", "stop", "revoke", "register", "check"):
+    for name in ("install", "key", "wrapping-keys", "release-accounts", "start", "stop", "revoke", "withdraw", "register", "check"):
         p = sub.add_parser(name)
         p.add_argument("--dry-run", action="store_true")
         if name == "wrapping-keys":
@@ -931,6 +955,11 @@ def main(argv: list[str] | None = None) -> int:
             what = p.add_mutually_exclusive_group(required=True)
             what.add_argument("--key-id", help="the key as `install` shows it")
             what.add_argument("--reservation", help="the base reservation of one trial")
+            p.add_argument("--reason", required=True)
+        if name == "withdraw":
+            what = p.add_mutually_exclusive_group(required=True)
+            what.add_argument("--approval", help="the approval of a deployment, as the file you signed names it")
+            what.add_argument("--evidence", help="one record of evidence")
             p.add_argument("--reason", required=True)
         if name == "install":
             p.add_argument("--runner", required=True, help="the user the GitHub runner works as")
@@ -953,6 +982,8 @@ def main(argv: list[str] | None = None) -> int:
             make_wrapping_keys(a, do)
         elif a.cmd == "revoke":
             revoke(a, do)
+        elif a.cmd == "withdraw":
+            withdraw(a, do)
         elif a.cmd == "register":
             register(do)
         elif a.cmd == "release-accounts":

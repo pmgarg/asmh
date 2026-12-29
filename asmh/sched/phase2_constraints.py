@@ -330,10 +330,7 @@ class ConstraintControl:
         shipped = data.get("shipped")
         rid = self._evaluation_id(project_id, mr.task, tree, cons, shipped)
         try:
-            with self.cp.store.read() as u:
-                kept = signed_approvals(ReadView(u), project_id)
-            accepted = [self._signature(kept, SUBJECT, c["id"], self._constraint_binds(c), f"the owner's acceptance of constraint {c['id']}@{c['version']}")
-                        for c in (r["constraint"] for r in self.register.accepted(project_id))]
+            accepted, kept = self.signed_acceptances(project_id)
             checks = []
             for c in cons:
                 key = f"{c['id']}@{c['version']}"
@@ -349,6 +346,13 @@ class ConstraintControl:
             self.refused.pop(rid, None)
         except (PolicyDenied, ValidationError) as e:
             self.refused[rid] = e.detail[:1500]
+
+    def signed_acceptances(self, project_id: str) -> tuple[list[dict[str, Any]], list[dict]]:
+        """({packet, signed} of the owner's acceptance of every constraint in force, the kept signatures)."""
+        with self.cp.store.read() as u:
+            kept = signed_approvals(ReadView(u), project_id)
+        return [self._signature(kept, SUBJECT, c["id"], self._constraint_binds(c), f"the owner's acceptance of constraint {c['id']}@{c['version']}")
+                for c in (r["constraint"] for r in self.register.accepted(project_id))], kept
 
     @staticmethod
     def _signature(kept: list[dict], kind: str, sid: str, binds: Mapping[str, Any] | None, what: str) -> dict[str, Any]:

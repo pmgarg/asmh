@@ -12,7 +12,7 @@ import tarfile
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
-from asmh.core.api import NotFound, ValidationError, bytes_digest, canonical_json, workdirs
+from asmh.core.api import NotFound, Unavailable, ValidationError, bytes_digest, canonical_json, workdirs
 from asmh.release.model import BuildResult, BuiltArtifact, Composition
 from asmh.release.statements import BUILD_IDENTITY, PROVENANCE, SBOM, VULNERABILITIES, BuildRecords, subject_digests
 from asmh.security.api import CallClient, ServiceSession
@@ -28,13 +28,14 @@ BUILD_S = 900
 class BuildService:
     """`call(name, body) -> body`: the session with the service (asmh.security CallClient). `install`: DependencyController.install, which
     establishes each admission again and gives its wheels. `repository`: the project's host repository, only to read which admissions the
-    commit lists; the service reads the commit itself. `packed`: the service runs under a user of its own (CR-0130, proposed) and cannot read that
+    commit lists; the service reads the commit itself. `newest(question)`: the verification controller's signed answer to the service's question before it signs. `packed`: the service runs under a user of its own (CR-0130, proposed) and cannot read that
     repository, so the commit is handed over as git's own pack; its id says what is in it, and `proof()` gives the signed
     words of others that it is the project's source (asmh.release.source_proof; the release path sets it)."""
 
     def __init__(self, call: Callable[[str, bytes], bytes], *, store: Any, records: BuildRecords, repository: Path, install: Any = None, packed: bool = False):
         self._call, self.store, self.records, self.repository, self.install, self.packed = call, store, records, Path(repository), install, packed
         self.proof: Callable[[], Mapping[str, Any]] | None = None
+        self.newest: Callable[[Mapping[str, Any]], Mapping[str, Any]] | None = None
 
     def _ask(self, name: str, **args: Any) -> dict[str, Any]:
         return json.loads(self._call(name, json.dumps(args).encode()))
@@ -48,6 +49,10 @@ class BuildService:
         pack = {"pack": base64.b64encode(commit_pack(self.repository, composition.source_commit, None)).decode(),
                 "proof": self.proof and dict(self.proof())} if self.packed else {}
         got = self._ask("build", project_id=project, commit=composition.source_commit, runtime_manifest=dict(runtime_manifest), wheels=wheels, copied=list(copied), **pack)
+        if set(got) == {"question"}:                             # built, and not signed yet
+            if self.newest is None:
+                raise Unavailable("nobody can bring the build service the verification controller's answer about the newest merge")
+            got = self._ask("sign", project_id=project, operation=got["question"]["operation"], latest=dict(self.newest(got["question"])))
         file = base64.b64decode(got["file"], validate=True)
         digest = bytes_digest(file)
         if (digest, got["source_commit"], got["source_tree"]) != (got["digest"], composition.source_commit, composition.source_tree):
