@@ -23,6 +23,7 @@ from pathlib import Path
 import pytest
 
 from asmh.core.workdirs import remove_tree
+from asmh.evals.trial_resume import IDENTITY_FILE
 
 BASE, SPENT, HOLD_S = "cancel-drill", 0.25, 900
 OPENING = "CANCEL THIS JOB NOW: a container of the trial's verification runs"
@@ -67,6 +68,9 @@ if "ASMH_DRILL_STATE" not in os.environ:
 
     def test_the_first_job_is_cancelled_and_the_second_one_judges_it(monkeypatch, say):
         at = root()
+        if (at / "began.json").exists() and not (at / "st" / IDENTITY_FILE).exists():       # its trial was refused before it began (run 52462369724)
+            say(f"the drill of job {json.loads((at / 'began.json').read_text())['job']} never began its trial: there is nothing to judge; it begins anew")
+            assert remove_tree(at), at
         if (at / "began.json").exists():
             _judge(at, monkeypatch, say)
         else:

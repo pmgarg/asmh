@@ -154,6 +154,19 @@ def test_a_private_run_shows_the_public_log_only_the_summary(tmp_path, owner, ok
     assert folder.stat().st_mode & 0o077 == 0 and all(f.stat().st_mode & 0o077 == 0 for f in folder.glob("*.*"))
 
 
+def test_the_private_process_gets_no_bytecode_cache_of_its_launcher(tmp_path, owner, monkeypatch):
+    """The paid step's launcher moves its bytecode into a private cache and says so in its environment (isolate_bytecode). Handed on, the
+    trial's own identity check refused it: the first private run on the paid computer ended there (run 52462369724)."""
+    from asmh.evals import execution_identity as EI
+    monkeypatch.setenv("PYTHONPYCACHEPREFIX", str(tmp_path / "cache-of-the-launcher"))
+    seen = tmp_path / "seen.json"
+    body = f"\n    open({str(seen)!r}, 'w').write(json.dumps({{k: os.environ[k] for k in {list(EI.LOADER_ENV)!r} if k in os.environ}}))\n"
+    monkeypatch.setattr(sys.modules[__name__], "BODY", BODY.replace("def test_body():\n", "def test_body():" + body.replace("{", "{{").replace("}", "}}")))
+    r, _summary = launch(tmp_path, owner)
+    assert r.returncode == 0, r.stdout[-1500:] + r.stderr[-1500:]
+    assert set(json.loads(seen.read_text())) <= {"PYTHONPATH"}, "PYTHONPATH is this test's own"
+
+
 def test_a_rehearsal_publishes_its_whole_report(tmp_path, owner):
     _r, summary = launch(tmp_path, owner, publish=True)
     assert summary["full_report"]["request"] == SECRET
