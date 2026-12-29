@@ -143,7 +143,8 @@ def run(identity_keys: Mapping, *, config: str | os.PathLike | None = None, chec
     from tests.dev import test_at_data_protection_composed as C
     from tests.dev import test_at_production_root as R
     from tests.dev.test_evidence import TRUST
-    doc, problems = D.data_protection_config_problems(config or os.environ.get(D.DATA_PROTECTION_ENV), checkout=checkout)
+    # "away": the drill has keys of its own, and the owner's belong to the signer's user, which this process is not (run 52465542949)
+    doc, problems = D.data_protection_config_problems(config or os.environ.get(D.DATA_PROTECTION_ENV), checkout=checkout, key_files="away")
     check = status or encryption_status
     if not problems:
         problems = unencrypted_paths({k: doc[k] for k in D.PATH_KEYS}, status=check)

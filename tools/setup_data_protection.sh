@@ -278,6 +278,7 @@ open_volume() {                             # open_volume NAME FILE MOUNTPOINT
     say "$name: mounted at $mnt"
   else
     run mount -o nodev,nosuid "/dev/mapper/$name" "$mnt"
+    MOUNTED=1
   fi
   local g
   g="$(id -gn "$RUN_USER" 2>/dev/null || echo "$RUN_USER")"
@@ -286,6 +287,15 @@ open_volume() {                             # open_volume NAME FILE MOUNTPOINT
   # cannot move theirs away; others may pass through, not list it; every directory in it is open to its owner alone
   run chown "root:$g" "$mnt"
   run chmod 1771 "$mnt"
+}
+
+docker_sees_them() {                        # a Docker without root rights that was started before a volume was mounted never sees it (29 December 2026:
+  [ "${MOUNTED:-0}" = 1 ] || return 0       # every agent start was refused), and it starts with the machine: so it is started again
+  if [ "$DRY_RUN" = 1 ]; then run systemctl --user -M "$RUN_USER@" restart docker.service; return 0; fi
+  systemctl --user -M "$RUN_USER@" is-active --quiet docker.service 2>/dev/null || return 0
+  systemctl --user -M "$RUN_USER@" restart docker.service \
+    || die "the volumes are open, but the Docker of $RUN_USER was not started again and cannot see them: systemctl --user -M $RUN_USER@ restart docker.service"
+  say "the Docker of $RUN_USER was started again and sees the volumes"
 }
 
 own_passphrase() {                          # who can open the data must not be able to open its keys (owner choice A, condition 1)
@@ -460,8 +470,8 @@ if not problems:
     from asmh.evals.key_recovery import DEMONSTRATION_FILE, ATTESTATION_FILE
     for name in (DEMONSTRATION_FILE, ATTESTATION_FILE):
         if not os.path.isfile(os.path.join(os.path.dirname(cfg), name)):
-            print(f"NEXT no {name} beside the config: a paid or qualified trial is refused until the recovery copy of the keys is "
-                  "made, tried and signed (tools/restore.md)")
+            print(f"NEXT no {name} beside the config: no run waits for it, but what a loss of this disk takes cannot be brought back "
+                  "until the recovery copy of the keys is made, tried and signed (tools/restore.md)")
 print("VERIFY " + ("PASS" if not problems else f"FAIL ({len(problems)} problem(s))"))
 sys.exit(0 if not problems else 1)
 PY
@@ -516,7 +526,7 @@ Next (as described in tools/setup_data_protection.md):
        TMPDIR=$(DATA_MNT)/tmp
   2. As $RUN_USER:  $REPO_ROOT/tools/setup_data_protection.sh verify --config $CONFIG
   3. The signer's service and the two keys, which it alone has: tools/setup_zones.md, sections 2 to 4
-  4. Make the recovery copy of the keys, try it and sign it: tools/restore.md, "Before a paid run"
+  4. If you want one: the recovery copy of the keys, tried and signed (tools/restore.md, "Before a paid run")
   5. After every reboot of the runner (WSL2 included), in root's own terminal:  /opt/asmh-zones/src/tools/setup_data_protection.sh open --user $RUN_USER
 EOF
 }
@@ -537,6 +547,7 @@ main() {
       create_volume "$CUSTODY_NAME" "$CONTAINERS/$CUSTODY_NAME.luks" "$CUSTODY_SIZE"
       open_volume "$DATA_NAME" "$CONTAINERS/$DATA_NAME.luks" "$(DATA_MNT)"
       open_volume "$CUSTODY_NAME" "$CONTAINERS/$CUSTODY_NAME.luks" "$(CUSTODY_MNT)"
+      docker_sees_them
       own_passphrase
       make_dirs
       write_config
@@ -547,7 +558,8 @@ main() {
         [ "$DRY_RUN" = 1 ] || [ -e "$CONTAINERS/$v.luks" ] || die "no container $CONTAINERS/$v.luks: run setup first"
       done
       open_volume "$DATA_NAME" "$CONTAINERS/$DATA_NAME.luks" "$(DATA_MNT)"
-      open_volume "$CUSTODY_NAME" "$CONTAINERS/$CUSTODY_NAME.luks" "$(CUSTODY_MNT)" ;;
+      open_volume "$CUSTODY_NAME" "$CONTAINERS/$CUSTODY_NAME.luks" "$(CUSTODY_MNT)"
+      docker_sees_them ;;
     selftest)
       need_tty; need_root; need_user; need_tools; check_dm_crypt
       selftest ;;

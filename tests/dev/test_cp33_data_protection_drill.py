@@ -43,6 +43,14 @@ def test_the_drill_proves_the_acceptance_tests_on_the_owners_paths_and_leaves_no
     assert not any(c.decode() in json.dumps(out) for c in X.CANARIES)
 
 
+def test_the_owners_keys_may_belong_to_another_user_and_are_not_looked_at(dep, identity_keys):
+    """The two keys are the signer's (owner choice A), so on the paid computer the drill refused itself (run 52465542949)."""
+    from asmh.evals import deployment as D
+    for k in (D.KEY_FILE, D.MASTER_KEY_FILE):
+        X.Path(dep.doc[k]).unlink()
+    assert X.run(identity_keys, config=dep.config, checkout=ROOT, status=dep.status)["AT-NFR-PR-07"]["verdict"] == "PASS"
+
+
 def test_nothing_is_written_where_a_volume_is_not_encrypted_or_no_deployment_exists(dep, identity_keys, tmp_path):
     before = _files(dep)
     with pytest.raises(PolicyDenied, match="nothing was written.*storage encryption not verified"):

@@ -60,6 +60,13 @@ def same_launcher(module: str, *args: str) -> list[str]:
     return [f"pycache_prefix={fresh}" if a.startswith("pycache_prefix=") else a for a in head] + ["-m", module, *args]
 
 
+def launchers_environment() -> dict[str, str]:
+    """This process's environment for a process that :func:`same_launcher` starts. Without this process's own private bytecode cache
+    (execution_identity.isolate_bytecode): the new one makes one of its own, and its identity check refuses an inherited one, as it must
+    (run 52462369724: the first private run on the paid computer ended there)."""
+    return {k: v for k, v in os.environ.items() if k != "PYTHONPYCACHEPREFIX"}
+
+
 def operations_project() -> str:
     """The project of the lifecycle manager's records, from the owner's data-protection file."""
     from asmh.evals import deployment as D
@@ -553,7 +560,7 @@ def evidence_problems(report: Mapping) -> list[str]:
 def demonstrate_boundaries() -> dict:
     """USD 0, before a protected trial opens: the acceptance tests of the signer zone, the secret broker and the egress proxy on this
     host and checkout, in a process that knows nothing of the trial. A test that is skipped shows nothing, so it counts as a failure."""
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("ASMH_", "GITHUB_", "RUNNER_", "PYTEST_"))}
+    env = {k: v for k, v in launchers_environment().items() if not k.startswith(("ASMH_", "GITHUB_", "RUNNER_", "PYTEST_"))}
     with workdirs.held("boundaries") as d:
         xml = d / "junit.xml"
         done = subprocess.run(same_launcher("pytest", "-q", "-p", "no:cacheprovider", f"--basetemp={d}/t", f"--junitxml={xml}",

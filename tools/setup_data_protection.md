@@ -70,7 +70,8 @@ Check, as the runner user (no root; uses the repo's own loader and the kernel's 
 `tools/setup_zones.md` makes. `selftest` takes the same option, and runs that Python as the runner's user.
 
 `VERIFY PASS` is required; the lines with `NEXT` say what is still to do, first of all the two keys. After every reboot or `wsl --shutdown` the volumes are locked again:
-in root's own terminal `/opt/asmh-zones/src/tools/setup_data_protection.sh open --user RUNNER` (asks both passphrases). `close` unmounts and locks them.
+in root's own terminal `/opt/asmh-zones/src/tools/setup_data_protection.sh open --user RUNNER` (asks both passphrases; it starts the runner's own Docker again, which cannot see a volume that was
+mounted after it). `close` unmounts and locks them.
 
 Running `setup` again is safe: existing containers, file systems, mounts, keys and the operations project are
 kept; an existing file that is not a LUKS container stops the script, and so does a `data-protection.json` that cannot be read (correct it

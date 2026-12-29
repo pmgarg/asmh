@@ -424,6 +424,7 @@ def steps(v4, zone, gate, monkeypatch):  # noqa: F811
     old = gate.target = git("rev-parse", "HEAD")
     tree = git("merge-tree", "--write-tree", old, c.commit).splitlines()[0]
     prospective, new = (git("commit-tree", tree, "-p", old, "-p", c.commit, "-m", m) for m in ("prospective", "merge"))
+    c.tree = tree                                                 # what the merge into the branch as it is now would be
     shown = gate.verify(c)
     w = SimpleNamespace(repo=gate.repo, git=git, old=old, new=new, tree=tree, prospective=prospective, candidate=c.commit, shown=shown, verdict="PASS",
                         ids=[_id(e) for e in shown], held=packed(zone.service, gate.repo, new, c.commit), publisher=gate.publisher, tasks=gate.tasks)
@@ -433,7 +434,7 @@ def steps(v4, zone, gate, monkeypatch):  # noqa: F811
 
     def attempt(commit=prospective):
         """A whole verification of the commit by the service, with its signed evidence: {attempt_id, commit}."""
-        first = _id(gate.verify(SimpleNamespace(commit=commit))[0])
+        first = _id(gate.verify(SimpleNamespace(commit=commit, tree=tree))[0])
         return {"attempt_id": next(e["attempt"] for e in zone.controller.entries(PRJ) if e.get("evidence") == first), "commit": commit}
 
     def judge(**lies):

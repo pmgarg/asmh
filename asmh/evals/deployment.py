@@ -20,7 +20,7 @@ plane with it, and refuses while the register has no ACTIVE entry of the require
 
 Owner-provided pieces (never created here): the dm-crypt volume(s) holding every path of the data-protection file;
 the KMS custodian key file and the KMS wrapping key file (each 32 random bytes, mode 0600, outside the checkout, on another
-encrypted volume than the data), their recovery copy, its demonstrated use and the attestation of it (asmh.evals.key_recovery); the
+encrypted volume than the data); a recovery copy of them, tried and signed, if the owner wants one (asmh.evals.key_recovery, CR-0106); the
 custodian target directory on a volume separate from the data, backups and drills; the QA signer register entry (the
 QA person's OpenSSH Ed25519 public key, use QUALIFIED, added by the owner through the key ceremony).
 
@@ -94,11 +94,12 @@ class DataProtectionStatus:
     problems: list[str] = field(default_factory=list)
     config: str | None = None
     operations_project: str | None = None
+    recovery: str = "not looked at: data protection is not composed"         # CR-0106: said, and no condition of a run
 
     def as_report(self) -> dict[str, Any]:
         return {"qualified": self.qualified, "composed": self.composed, "problems": list(self.problems),
                 "config": self.config, "operations_project": self.operations_project,
-                "holds": self.composed and not self.problems}
+                "recovery": self.recovery, "holds": self.composed and not self.problems}
 
 
 def data_protection_config_problems(config_path: str | os.PathLike | None, *,
@@ -333,9 +334,10 @@ def compose_data_protection(cp: Any, config_path: str | os.PathLike | None, *, s
         from asmh.evals import key_recovery
         key_recovery.older_backups_destroyed(config_path, doc, cp.data_protection.kms, trust_of=recovery_trust_of or owner_trust_of,
                                              now=(owner_clock or cp.clock.dt)(), service=cp.data_protection.expiry.service)
+        status.recovery = key_recovery.recovery_said(config_path, doc, trust_of=recovery_trust_of or owner_trust_of, now=(owner_clock or cp.clock.dt)(),
+                                                     keys=keys)
         problems = [*cp.data_protection_problems(),
-                    *key_recovery.problems(config_path, doc, trust_of=recovery_trust_of or owner_trust_of, now=(owner_clock or cp.clock.dt)(),
-                                           encryption_status=encryption_status, keys=keys, **dict(recovery_checks or {}))]
+                    *key_recovery.problems(doc, encryption_status=encryption_status, keys=keys, **dict(recovery_checks or {}))]
     status.problems = list(problems)
     if problems:
         if qualified:
