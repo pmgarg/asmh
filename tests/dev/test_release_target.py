@@ -73,6 +73,29 @@ def test_a_canary_gets_its_share_then_everything_and_a_rollback_brings_the_old_r
 
 
 @W.needs_grader
+def test_keeping_what_runs_starts_nothing(target, files):
+    """CR-0112 point 5: only when exactly this release runs here from exactly this file is the other one taken away; else nothing changes."""
+    def there():
+        return {r["container"]: target._ok("inspect", "-f", "{{.Id}} {{.State.StartedAt}}", r["container"]) for r in target._state("PRODUCTION")["active"]}
+    target.apply("PRODUCTION", rev(files, "1", "int_1"))
+    target.apply("PRODUCTION", rev(files, "2", "int_canary", 5))
+    before = there()
+    for release_id, file in (("rel_1", files["2"][0]), ("rel_9", files["1"][0]), ("rel_3", files["3"][0])):
+        assert target.keep("PRODUCTION", "int_back", release_id, file) == {"kept": False}
+    assert target.keep("STAGING", "int_back", "rel_1", files["1"][0]) == {"kept": False} and target.running("STAGING") == ()
+    serving = next(r["container"] for r in target._state("PRODUCTION")["active"] if r["release_id"] == "rel_1")
+    target._docker("stop", "-t", "0", serving)
+    assert target.keep("PRODUCTION", "int_back", "rel_1", files["1"][0]) == {"kept": False} and not target._inspect(serving)["Running"]
+    assert there() == before and target.outcome("PRODUCTION", "int_back") is None          # neither the containers nor when they were started
+    target._docker("start", serving)
+    for _ in range(2):                                           # the second time it is done already
+        assert target.keep("PRODUCTION", "int_back", "rel_1", files["1"][0])["kept"] is True
+    assert {c: seen.split()[0] for c, seen in there().items()} == {serving: before[serving].split()[0]} and [(r.key, r.percent) for r in target.running("PRODUCTION")] == [("int_back", 100)]
+    target.fail("PRODUCTION", "int_spent", "x")
+    assert target.keep("PRODUCTION", "int_spent", "rel_1", files["1"][0])["kept"] is False
+
+
+@W.needs_grader
 def test_a_release_that_does_not_start_gets_no_traffic_and_its_key_is_spent(target, files):
     """AT-FR-RL-06. The release that serves goes on; the failure is the target's own record, which the reconciler reads."""
     target.apply("PRODUCTION", rev(files, "1", "int_1"))

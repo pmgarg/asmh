@@ -142,6 +142,8 @@ CALLS: dict[str, tuple[dict[str, type], Callable[..., Any]]] = {
     "handed_over": ({"digest": str, "provenance": dict}, DeployDesk.handed_over),
     "apply": ({"environment": str, "key": str, "release_id": str, "digest": str, "percent": int, "order": dict}, DeployDesk.apply),
     "clear": ({"environment": str, "key": str}, lambda d, environment, key: d.target.clear(environment, key)),
+    "keep": ({"environment": str, "key": str, "release_id": str, "digest": str},
+             lambda d, environment, key, release_id, digest: d.target.keep(environment, key, release_id, digest)),
     "fail": ({"environment": str, "key": str, "reason": str}, lambda d, environment, key, reason: d.target.fail(environment, key, reason)),
     "outcome": ({"environment": str, "key": str}, lambda d, environment, key: d.target.outcome(environment, key)),
     "running": ({"environment": str}, DeployDesk.running),
@@ -190,13 +192,16 @@ class DeployDoor:
         if len(revision.digests) != 1:
             raise ValidationError("a revision runs exactly one release file")
         self._brought(revision.digests[0])
-        said = self._ask("apply", environment=environment, key=revision.key, release_id=revision.release_id, digest=revision.digests[0], percent=revision.percent,
-                         order=dict(self.order(environment, revision)))
+        said = self._ask("apply", environment=environment, key=revision.key, release_id=revision.release_id, digest=revision.digests[0],
+                         percent=revision.percent, order=dict(self.order(environment, revision)))
         if isinstance(said, dict) and isinstance(said.get("failed"), str):
             raise DeployFailed(said["failed"])
         if not isinstance(said, dict) or not isinstance(said.get("done"), dict):
             raise Unavailable("the deployer does not say what became of the deployment")
         return said["done"]
+
+    def keep(self, environment: str, key: str, release_id: str, digest: str) -> dict[str, Any]:
+        return self._ask("keep", environment=environment, key=key, release_id=release_id, digest=digest)
 
     def clear(self, environment: str, key: str) -> dict[str, Any]:
         return self._ask("clear", environment=environment, key=key)

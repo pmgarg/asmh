@@ -147,7 +147,7 @@ def test_a_release_that_fails_its_staging_checks_or_its_canary_health_goes_back(
     assert run.go(one) == "DEPLOYED"
     bad = run.merged("broken")
     assert run.go(bad) == "ROLLED_BACK" and production(run) == [(one, 100)]
-    assert [r.release_id for r in run.target.running("STAGING")] == [one]                 # staging holds what serves again
+    assert run.target.running("STAGING") == ()                   # nothing is deployed there in its place (CR-0112 point 5)
     assert run.intents(bad) == [("DEPLOY_STAGING", "CONFIRMED"), ("ROLLBACK", "CONFIRMED")]
     three = run.merged("3")
     until(run, three, "CANARY")
@@ -215,6 +215,40 @@ def test_each_deployment_records_what_permits_it_and_a_rollback_to_a_refused_rel
     run.tree_problems = ["a flagged package"]
     assert run.go(two) == "FAILED" and production(run) == [(two, 100)]
     assert permissions(run, two)["ROLLBACK"][:2] == ("ABORTED", None)
+
+
+@W.needs_build
+@pytest.mark.parametrize("found", ["nothing", "a flagged package"])
+@pytest.mark.parametrize("where", ["in process", "through the deployer"])
+def test_a_canary_goes_back_and_the_release_that_no_longer_runs_starts_only_by_the_release_decision(request, found, where):
+    """AT-FR-RL-06, AT-FR-OP-01, CR-0112 point 5. First the honest case: what runs goes on running in the same container, though a finding is known about it.
+    Then its container is gone when the next canary fails: it is deployed again only when it passes the release decision; else the incident escalates."""
+    run = request.getfixturevalue("run" if where == "in process" else "deployed")
+
+    def containers():
+        return {r["release_id"]: run.target._ok("inspect", "-f", "{{.Id}} {{.State.StartedAt}}", r["container"]) for r in run.target._state("PRODUCTION")["active"]}
+    one, two = run.merged("1"), None
+    assert run.go(one) == "DEPLOYED"
+    kept, two = containers(), run.merged("2")
+    until(run, two, "CANARY")
+    run.work()
+    run.tree_problems = ["a flagged package"]
+    assert run.go(two) == "ROLLED_BACK" and containers() == kept and permissions(run, two)["ROLLBACK"][1]["may_start"] is False
+    run.tree_problems = []
+    three = run.merged("3")
+    until(run, three, "CANARY")
+    run.work()
+    gone = next(r["container"] for r in run.target._state("PRODUCTION")["active"] if r["release_id"] == one)
+    run.target._docker("rm", "-f", gone)
+    bad = next(r["container"] for r in run.target._state("PRODUCTION")["active"] if r["release_id"] == three)
+    run.target._docker("stop", "-t", "0", bad)
+    run.tree_problems = [] if found == "nothing" else [found]
+    end = run.go(three)
+    if found == "nothing":
+        assert end == "ROLLED_BACK" and production(run) == [(one, 100)] and permissions(run, three)["ROLLBACK"][1]["may_start"] is True
+        return
+    assert end == "FAILED" and permissions(run, three)["ROLLBACK"][0] == "MISMATCH" and not run.target._inspect(gone)
+    assert permissions(run, three)["ROLLBACK"][1]["may_start"] is False and {r.release_id for r in run.target.running("PRODUCTION") if r.digests} == set()
 
 
 @W.needs_build

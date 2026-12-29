@@ -42,7 +42,7 @@ def order(m: Mapping[str, Any], environment: str, revision: Any, producer: Evide
     params = {**intent_params(m), "authorisation": 1, **({"restores": revision.release_id} if kind == "ROLLBACK" else {})}
     held = {} if kind == "ROLLBACK" else proofs(m, environment, previous) if records is None else records
     return {"intent": {"kind": kind, "target": f"{environment.lower()}/{m['project_id']}", "params": params, "project_id": m["project_id"], "idempotency_key": revision.key,
-                       "executed_at": time.time() if at is None else at, "state": "EXECUTING"},
+                       "executed_at": time.time() if at is None else at, "state": "EXECUTING", **({"permission": {"may_start": True}} if kind == "ROLLBACK" else {})},
             "manifest": dict(m), "evidence": [producer.produce(r) for r in held.values()]}
 
 

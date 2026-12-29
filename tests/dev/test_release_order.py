@@ -31,7 +31,7 @@ class View:
         if r is None:
             return None
         if kind == f"record:{MANIFEST}":
-            return SimpleNamespace(entity_id=rid, data={"project_id": P, "sequence": r.get("n")})
+            return SimpleNamespace(entity_id=rid, data={"project_id": P, "sequence": r.get("n"), "artifacts": [{"name": "x.tar", "digest": f"file of {rid}"}]})
         assert kind == "release"
         return SimpleNamespace(entity_id=rid, state=r["state"], data={"project_id": r.get("project", P), **r.get("data", {})})
 
@@ -164,8 +164,8 @@ def test_nobody_restores_without_operations():
 
 
 # ---- CR-0112 point 5: the target is judged again when the executor claims the rollback
-def claimed(m, view, rid, restores):
-    intent = SimpleNamespace(data={"kind": "ROLLBACK", "origin": f"release:{rid}", "params": {"restores": restores}})
+def claimed(m, view, rid, restores, target="production/x", **params):
+    intent = SimpleNamespace(data={"kind": "ROLLBACK", "origin": f"release:{rid}", "target": target, "params": {"restores": restores, **params}})
     ctx = GuardContext(**{**dict.fromkeys(GuardContext.__dataclass_fields__), "view": view, "entity": intent})
     assert m.claim(ctx) == m.covered(ctx)                        # the policy's question and the authorisation say the same
     return m.claim(ctx)
@@ -184,8 +184,22 @@ def test_a_rollback_whose_target_does_not_pass_any_more_restores_nothing(failed,
     assert ok is False and "escalated" in why
 
 
-@pytest.mark.parametrize("restores, ok", [("C", True), ("B", False), (None, False)])
-def test_a_release_that_never_served_everybody_is_only_taken_away(restores, ok):
-    """What serves goes on serving, whatever is found about it meanwhile: a bad canary never stays because of that."""
+@pytest.mark.parametrize("target, restores, remains, ok", [
+    ("production/x", "C", "file of C", True), ("production/x", "C", "file of B", False), ("production/x", "C", None, False), ("production/x", "B", "file of B", False),
+    ("production/x", None, None, False), ("staging/x", None, None, True), ("staging/x", "C", "file of C", False)])
+def test_a_release_that_never_served_everybody_is_only_taken_away(target, restores, remains, ok):
+    """What serves goes on serving, whatever is found about it meanwhile: a bad canary never stays because of that. The intent names its exact file. On
+    staging nothing is kept."""
     v = View(**THREE, D=rel("ROLLING_BACK", 4))
-    assert claimed(machine(broken={"C"}), v, "D", restores)[0] is ok
+    assert claimed(machine(broken={"C"}), v, "D", restores, target, **({} if remains is None else {"remains": remains}))[0] is ok
+
+
+def test_a_release_that_serves_is_not_taken_back_by_naming_one_that_should_be_running():
+    assert claimed(machine(), View(**THREE), "C", "B", remains="file of B")[0] is False
+
+
+@pytest.mark.parametrize("failed, broken, may", [((), (), True), ({"C"}, (), False), ((), {"C"}, False)], ids=["sound", "failed in production", "refused today"])
+def test_only_a_release_that_passes_the_release_decision_may_be_started_again(failed, broken, may):
+    """AT-FR-OP-01, CR-0112 point 5: "Any operation that starts, restarts or redeploys a rollback target must satisfy the current release decision"."""
+    assert machine(failed, broken)._may_start(View(**THREE), {"restores": "C", "remains": "file of C"}) is may
+    assert machine()._may_start(View(**THREE), {"restores": None}) is False

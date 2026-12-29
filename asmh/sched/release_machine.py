@@ -172,7 +172,7 @@ class ReleaseMachine:
             raise PreconditionFailed(f"release {rel.entity_id} has no manifest")
         d = thaw(rel.data)
         return {**intent_params(man), "authorisation": int(d.get("authorisation") or 0),
-                **({"restores": d.get("rollback_to")} if kind == "ROLLBACK" else {})}
+                **({"restores": d.get("rollback_to"), **({"remains": d["rollback_remains"]} if d.get("rollback_remains") else {})} if kind == "ROLLBACK" else {})}
 
     def params_digest(self, view: Any, release_id: str, kind: str) -> str | None:
         rel = view.projection("release", release_id)
@@ -229,15 +229,30 @@ class ReleaseMachine:
         return _all(out + ([said] if said else []))
 
     def _rollback_current(self, view: Any, rel: Any, intent: Mapping[str, Any]) -> tuple[bool, str]:
-        """CR-0112 point 5: the automatic rollback, and nothing wider. A release that never served everybody is only taken away: what serves goes
-        on serving. A release that serves is replaced by an earlier one, and that one must pass the release decision at this moment too. A
-        refusal aborts the intent, and the release fails with an incident of the highest severity (L15)."""
-        to = (intent.get("params") or {}).get("restores")
+        """CR-0112 point 5: the automatic rollback, and nothing wider. A release that never served everybody is only taken away: the intent names what
+        has to be running beside it already (`remains`, its exact file). Whether the target may start that release when it is not running is written with
+        the permission (`_may_start`). A release that serves is replaced by an earlier one, and that one must pass the release decision at this moment
+        too. A refusal aborts the intent, and the release fails with an incident of the highest severity (L15)."""
+        to, remains = ((intent.get("params") or {}).get(k) for k in ("restores", "remains"))
         serving = serving_release(view, str(rel.data.get("project_id")))
         if serving != rel.entity_id:
-            return to == serving, f"the rollback names {to}, and {serving} serves"
+            stays = None if str(intent.get("target")).partition("/")[0] == STAGING.lower() else serving
+            return (to, remains) == (stays, self._file_of(view, stays)), f"the rollback names {to} with the file {remains}, and {stays} stays"
+        if remains is not None:
+            return False, "a release that serves is replaced, and this rollback names one that is running already: nothing is restored, the incident is escalated"
         now = self.rollback_target(view, rel.entity_id)
         return to is not None and to == now, f"{to} does not pass the release decision any more: nothing is restored, the incident is escalated"
+
+    def _may_start(self, view: Any, params: Mapping[str, Any]) -> bool:
+        """Whether the release that a rollback names passes the release decision now (FR-OP-01): only then may it be started, restarted or deployed again."""
+        to = params.get("restores")
+        return to is not None and self._sound(view, to)
+
+    @staticmethod
+    def _file_of(view: Any, release_id: str | None) -> str | None:
+        """The digest of the one file of this release."""
+        files = [a["digest"] for a in (manifest_of(view, release_id) or {}).get("artifacts") or ()] if release_id else []
+        return files[0] if len(files) == 1 else None
 
     def permission(self, view: Any, _cmd: Any, cur: Any, _data: Any) -> dict[str, Any]:
         """CR-0112 point 4, in the write of I01 itself, so before the executor calls anybody: what permits exactly these parameters. A policy ASK
@@ -253,7 +268,8 @@ class ReleaseMachine:
         out = {"params_digest": d["params_digest"], "policy_bundle_digest": active[0].ref()["digest"]}
         rid = str(d.get("origin") or "").partition("release:")[2]
         if kind == "ROLLBACK":
-            return {"permission": {**out, "ground": "AUTOMATIC_ROLLBACK" if rid else "PROJECT_END", "restores": d["params"].get("restores")}}
+            return {"permission": {**out, "ground": "AUTOMATIC_ROLLBACK" if rid else "PROJECT_END", "restores": d["params"].get("restores"),
+                                   "may_start": bool(rid) and self._may_start(view, d["params"])}}
         rel = view.projection("release", rid) if rid else None
         if rel is None:
             raise PreconditionFailed(f"{kind} was not asked for by a release")
@@ -282,9 +298,11 @@ class ReleaseMachine:
             if busy := sorted(i.entity_id for i in ctx.view.projections("side_effect_intent") if i.data.get("target") == target
                               and i.state in ("EXECUTING", "UNKNOWN")):
                 raise Conflict(f"{busy} may still change {target}: reconcile it, then roll back")
-            to = self.restore_target(ctx.view, rel)
-            ctx.patch(rollback_to=to)
-            rel = replace(rel, data={**thaw(rel.data), "rollback_to": to})
+            # CR-0112 point 5: on staging nothing is kept; in production what serves stays, and the intent says which file has to be running already
+            to = None if target == target_of(STAGING, rel.data.get("project_id")) else self.restore_target(ctx.view, rel)
+            remains = self._file_of(ctx.view, to) if serving_release(ctx.view, str(rel.data.get("project_id"))) != rel.entity_id else None
+            ctx.patch(rollback_to=to, rollback_remains=remains)
+            rel = replace(rel, data={**thaw(rel.data), "rollback_to": to, "rollback_remains": remains})
         else:
             target = target_of(STAGE_OF[kind], rel.data.get("project_id"))
         create_intent(ctx, kind, target, self.params(ctx.view, rel, kind), origin=f"release:{ctx.entity_id}")
@@ -315,8 +333,13 @@ class ReleaseMachine:
             if rid == release_id:
                 break
             before = [r for r in before if r != rid] + ([rid] if rid else [])
-        return next((r for r in reversed(before) if view.projection("release", r).state == "DEPLOYED"
-                     and not self.cp.operations.had_health_incident(view, r) and not self.tree.problems(view, r, PRODUCTION, tree_only=True)), None)
+        return next((r for r in reversed(before) if self._sound(view, r)), None)
+
+    def _sound(self, view: Any, release_id: str) -> bool:
+        """It is deployed, never failed in production and passes the release decision today."""
+        rel = view.projection("release", release_id)
+        return (rel is not None and rel.state == "DEPLOYED" and self.cp.operations is not None and not self.cp.operations.had_health_incident(view, release_id)
+                and not self.tree.problems(view, release_id, PRODUCTION, tree_only=True))
 
     def restore_target(self, view: Any, rel: Any) -> str | None:
         """Before it was deployed to everybody, the release that serves goes on serving (none: nothing does)."""

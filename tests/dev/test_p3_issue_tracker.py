@@ -279,6 +279,37 @@ def test_the_harness_mark_in_somebody_elses_comment_is_not_its_own(t):
     assert t.t.observe(d)[0] == "DIFFERENT"
 
 
+@pytest.mark.parametrize("when", ["before the comment", "before the look"])
+def test_a_repository_that_took_over_the_name_gets_no_comment_and_settles_none(t, monkeypatch, when):
+    """CR-0120 points 3 and 5: the host's own number for the repository is asked before every comment and by the reconciler."""
+    t.gh.issue(7, "a", "b")
+    t.t.work()
+    if when == "before the comment":
+        t.gh.number += 1
+    else:
+        t.gh.lose.append(("POST", "/comments$"))
+        real = t.t.observe
+        monkeypatch.setattr(t.t, "observe", lambda i: setattr(t.gh, "number", 2002) or real(i))
+    t.d.drain()
+    ((state, d),) = t.intents()                              # not made, not absent: I09 asks the owner (this light plane has nobody to ask, so it stays open)
+    assert len(t.said()) == (when == "before the look") and state == "UNKNOWN" and d["receipts"][-1]["observed"] == "INDETERMINATE"
+    with pytest.raises(PolicyDenied, match="not number 1001"):
+        t.t.perform(t.intents()[0][1], idempotency_key="k")
+
+
+def test_the_tracker_has_one_recorded_repository_and_it_is_the_one_of_the_code(t):
+    t.gh.issue(7, "a", "b")
+    _n = t.t.import_issue("7")
+    with pytest.raises(PolicyDenied, match="are those of"):
+        t.make(project_key="acme/other").import_issue("7")
+    with pytest.raises(PolicyDenied, match="no repository is recorded"):
+        IssueTrackerAdapter(t.t.config, t.client, engine=t.eng, project_id=new_id("prj"))._known()
+    t.eng.put_record("repository_host", t.pid, {"host": "github", "name": REPO, "number": 7, "release_branch": "main"}, project_id=t.pid,
+                     actor={"id": "c", "kind": "service"}, idempotency_key="b")
+    with pytest.raises(PolicyDenied, match="the project's code is in repository number 7"):
+        t.t._known()
+
+
 def test_a_comment_the_tracker_never_takes_is_tried_three_times_and_then_told(t, monkeypatch):
     t.gh.issue(7, "a", "b")
     monkeypatch.setattr(t.t, "perform", lambda *_a, **_k: (_ for _ in ()).throw(Conflict("locked")))

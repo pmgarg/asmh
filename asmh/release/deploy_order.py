@@ -60,6 +60,8 @@ def refusal(order: Mapping[str, Any], *, project_id: str, environment: str, key:
     if not now - INTENT_S <= at <= now + AHEAD_S:
         return f"the release intent was given out for execution at {_text(at)}, not within the last hour"
     if kind == "ROLLBACK":
+        if (i.get("permission") or {}).get("may_start") is not True:                     # CR-0112 point 5
+            return "the release intent only takes a release away, it starts none: the release it names was not found to pass the release decision"
         if i["target"].partition("/")[0].upper() != environment or percent != 100:
             return "the release intent takes back another environment"
         served = any(k.get("state") == "DONE" and k.get("percent") == 100 and (k.get("release_id"), k.get("digest")) == (release_id, digest) for k in state["keys"].values())
@@ -116,7 +118,7 @@ def order_of(intent: Mapping[str, Any], state: str, manifest: Mapping[str, Any],
                 continue
             if (name := name_of(r)) in due and (name not in last or (last[name]["created_at"], last[name]["id"]) < (r["created_at"], r["id"])):
                 last[str(name)] = r
-    return {"intent": {**{k: intent.get(k) for k in ("kind", "target", "params", "project_id", "idempotency_key", "executed_at")}, "state": state},
+    return {"intent": {**{k: intent.get(k) for k in ("kind", "target", "params", "project_id", "idempotency_key", "executed_at", "permission")}, "state": state},
             "manifest": dict(manifest), "evidence": [store.envelope(r["id"]) for r in last.values()]}
 
 

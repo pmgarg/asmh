@@ -6,7 +6,7 @@ from __future__ import annotations
 import pytest
 
 from asmh.api.integrations import OPEN_STATES, WRITE_ORIGIN, HostConfig, RepositoryHostAdapter, pull_request_id
-from asmh.core.api import Command, Outage, PolicyDenied, ReadView, Unavailable, new_id, record_digest, submit_intent, thaw
+from asmh.core.api import Command, Outage, PolicyDenied, ReadView, Unavailable, new_id, record_digest, resolve_mismatch, submit_intent, thaw
 from asmh.sched.code_host import INTEGRATION, host_write_refusal
 from asmh.sched.scheduler import intent_task
 from tests.dev.fake_github import BOT, REPO
@@ -156,7 +156,118 @@ def test_a_repository_that_took_over_the_name_gets_nothing(h, operation):  # noq
     h.gh.number += 1
     h.d.drain()
     assert len(writes_on(h.gh)) == before and h.gh.head(f"asmh/{h.task}") == branch and h.gh.head("main") == h.main
-    assert (h.state() if operation == "merge" else h.writes()[-1][1]) == "UNKNOWN"
+    assert (h.state() if operation == "merge" else h.writes()[-1][1]) == "MISMATCH"         # the owner decides: what stands there now is no evidence
+
+
+@pytest.mark.parametrize("operation", [*OPERATIONS, "merge"])
+def test_a_write_whose_answer_was_lost_is_never_settled_from_another_repository(h, monkeypatch, operation):  # noqa: F811
+    """CR-0120 points 3 and 5: the identity is asked again by the reconciler. What the other repository shows is exactly what was written."""
+    if operation == "merge":
+        c, n = h.ready()
+        h.merge(c)
+        h.gh.lose.append(("PUT", "/merge$"))
+    else:
+        c, _kw = upto(h, operation)
+        lose_the_answer(h, monkeypatch)
+    real = h.adapter.observe
+    monkeypatch.setattr(h.adapter, "observe", lambda i: setattr(h.gh, "number", 2002) or real(i))
+    main = h.repo.host.head("main")
+    h.d.drain()
+    assert (h.state() if operation == "merge" else h.writes()[-1][1]) == "MISMATCH" and h.repo.host.head("main") == main
+    with pytest.raises(PolicyDenied, match="number 2002, not number 1001"):
+        real(thaw(intents(h)[-1].data) if operation != "merge" else merge_intent(h))
+
+
+def merge_intent(h):  # noqa: F811
+    with h.store.read() as u:
+        return thaw(u.projections.get("side_effect_intent", h.intent).data)
+
+
+# ------------------------------------------------------------------------------------------ the text of a pull request
+@pytest.mark.parametrize("when", ["before the write", "after a lost answer", "before the harness needed it"])
+@pytest.mark.parametrize("field", ["title", "body"])
+def test_a_text_that_somebody_changed_is_different_never_absent_and_never_overwritten(h, monkeypatch, when, field):  # noqa: F811
+    """CR-0120 point 5: the intended digest is PRESENT, the previous one ABSENT, any other DIFFERENT; then nothing is written again and the owner decides."""
+    if when == "before the harness needed it":
+        c = h.candidate()
+        h.gh.pulls[h.deliver(c)["number"]][field] = "a person's words"
+        with pytest.raises(Unavailable, match="pull_request.update"):
+            h.ask(c, evidence_ids=["evd_9"])
+    else:
+        c, _kw = upto(h, "pull_request.update")
+    (n,) = h.gh.pulls
+    if when == "before the write":
+        h.gh.pulls[n][field] = "a person's words"
+    if when == "after a lost answer":
+        lose_the_answer(h, monkeypatch)
+        real = h.adapter.observe
+        monkeypatch.setattr(h.adapter, "observe", lambda i: h.gh.pulls[n].update({field: "a person's words"}) or real(i))
+    before = sum(m == "PATCH" for m, _p in writes_on(h.gh))
+    h.d.drain()
+    made = before + (when == "after a lost answer")
+    for _ in range(4):
+        h.now += 61
+        h.rec.reconcile_pending()
+        h.d.drain()
+        with pytest.raises(Unavailable, match="the owner resolves it"):
+            h.ask(c, evidence_ids=["evd_9"])
+    assert h.writes()[-1] == ("pull_request.update", "MISMATCH") and h.gh.pulls[n][field] == "a person's words"
+    assert sum(m == "PATCH" for m, _p in writes_on(h.gh)) == made and [o for o, _s in h.writes()].count("pull_request.update") == 1
+
+
+@pytest.mark.parametrize("observed", ["PRESENT", "ABSENT"])
+def test_the_owner_ends_it_and_the_persons_text_still_stands(h, observed):  # noqa: F811
+    """PRESENT: the owner leaves the person's text, and the delivery goes on. ABSENT: the harness tries again, and only over its own text."""
+    c, kw = upto(h, "pull_request.update")
+    (n,) = h.gh.pulls
+    own = h.gh.pulls[n]["body"]
+    h.gh.pulls[n]["body"] = "a person's words"
+    h.d.drain()
+    h.engine.guards["mismatch_resolution_recorded"] = lambda ctx: True             # STAND-IN: this light plane has no register of owners
+    resolve_mismatch(h.engine, intents(h)[-1].entity_id, observed=observed, observation_ref="the page", by={"kind": "human", "id": "olivia"})
+    if observed == "PRESENT":
+        assert h.deliver(c, **kw)["evidence"] == ["evd_9"] and h.gh.pulls[n]["body"] == "a person's words"
+        return
+    with pytest.raises(Unavailable):
+        h.deliver(c, **kw)
+    assert h.writes()[-1] == ("pull_request.update", "MISMATCH") and h.gh.pulls[n]["body"] == "a person's words"
+    h.gh.pulls[n]["body"] = own                                                    # the owner puts the harness's text back
+    resolve_mismatch(h.engine, intents(h)[-1].entity_id, observed=observed, observation_ref="the page", by={"kind": "human", "id": "olivia"})
+    assert h.deliver(c, **kw)["evidence"] == ["evd_9"] and "evd_9" in h.gh.pulls[n]["body"]
+
+
+def test_an_update_binds_the_text_it_replaces_and_the_text_it_writes(h):  # noqa: F811
+    c, _kw = upto(h, "pull_request.update")
+    opened, update = (thaw(i.data)["params"] for i in intents(h)[-2:])
+    assert update["previous_text"] == opened["text"] != update["text"]
+    h.d.drain()
+    h.deliver(c, evidence_ids=["evd_9"])
+    h.deliver(c, evidence_ids=["evd_10"])
+    assert thaw(intents(h)[-1].data)["params"]["previous_text"] == update["text"]
+
+
+def test_a_text_the_harness_has_no_newer_one_for_stays_as_a_person_left_it(h):  # noqa: F811
+    c = h.candidate()
+    h_step(h, c), h_step(h, c)
+    (n,) = h.gh.pulls
+    h.gh.pulls[n]["body"] += "\nA note of a reviewer."
+    assert h.ask(c)["number"] == n and "A note of a reviewer." in h.gh.pulls[n]["body"] and h.writes()[-1][0] == "pull_request.open"
+
+
+def h_step(h, c):  # noqa: F811
+    with pytest.raises(Unavailable):
+        h.ask(c)
+    h.d.drain()
+
+
+def test_a_new_candidate_before_the_opened_number_was_recorded_still_updates_the_same_pull_request(h):  # noqa: F811
+    """The number is recorded before the update is asked for, and not taken from the request."""
+    c = h.candidate()
+    h_step(h, c), h_step(h, c)
+    assert h.record().get("number") is None
+    (n,) = h.gh.pulls
+    c2 = h.candidate({**A, "x.txt": "x\n"}, branch="again")
+    assert h.deliver(c2)["number"] == n and c2 in h.gh.pulls[n]["body"] and h.writes()[-1] == ("pull_request.update", "CONFIRMED")
 
 
 def test_the_projects_repository_is_recorded_once_and_no_other_is_taken(h):  # noqa: F811
@@ -290,6 +401,12 @@ CASES = {
     "another target branch": ("is not the task's own branch or the release branch", lambda d: d.direct(operation="pull_request.open", base="develop",
                                                                                                        record={"commit": d.commit})),
     "a pull request before its branch": ("was not pushed", lambda d: d.direct(operation="pull_request.open")),
+    "a number that the task's record does not hold": ("the task's record holds no number", lambda d: d.direct(operation="pull_request.update", number=5,
+                                                                                                            record={"commit": d.commit})),
+    "a text that the harness did not write last": ("not the one that the harness wrote last", lambda d: d.direct(
+        operation="pull_request.update", number=4, record={"commit": d.commit, "number": 4}, previous_text="sha256:" + "1" * 64)),
+    "an update without the text it replaces": ("not the one that the harness wrote last", lambda d: d.direct(
+        operation="pull_request.update", number=4, record={"commit": d.commit, "number": 4})),
     "the number of another pull request": ("the task's is 4", lambda d: d.direct(operation="pull_request.update", number=5,
                                                                                  record={"commit": d.commit, "number": 4})),
 }

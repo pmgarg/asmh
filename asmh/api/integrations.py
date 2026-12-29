@@ -272,11 +272,7 @@ class RepositoryHostAdapter:
     # ------------------------------------------------------------------ which repository it is
     def _said(self) -> dict[str, Any]:
         """The configured repository as the host names it now."""
-        got = self.client.get(f"/repos/{self.config.repository}")
-        b = got.body if got.status == 200 and isinstance(got.body, Mapping) else {}
-        if type(b.get("id")) is not int or not isinstance(b.get("full_name"), str):
-            raise Unavailable(f"the host does not say which repository {self.config.repository} is: {got.message}")
-        return {"host": self.config.host, "name": b["full_name"], "number": b["id"], "release_branch": self.config.release_branch}
+        return {"host": self.config.host, **host_identity(self.client, self.config.repository), "release_branch": self.config.release_branch}
 
     def bind(self) -> None:
         """The repository of the project, recorded once with the host's own number for it. A later configuration that names another repository or
@@ -319,15 +315,15 @@ class RepositoryHostAdapter:
         return None
 
     def _known(self) -> None:
-        """Asked before every write: the name still leads to the recorded repository. A name can be given to another one."""
+        """Asked before every write and before every look that settles one: the name still leads to the recorded repository. A name can be given to
+        another one, and what stands there says nothing about this project's writes."""
         with self.engine.store.read() as u:
             why = self.repository_refusal(ReadView(u))
             rec = u.projections.get(f"record:{REPOSITORY_HOST}", self.project_id)
         if why:
             raise PolicyDenied(why)
-        said = self._said()
-        if said["number"] != rec.data["number"] or not _same(said["name"], self.config.repository):
-            raise PolicyDenied(f"{self.config.repository} on the host is now {said['name']}, number {said['number']}, not number {rec.data['number']}")
+        if why := moved(self.client, self.config.repository, rec.data["number"]):
+            raise PolicyDenied(why)
 
     # ------------------------------------------------------------------ one write, one intent (CR-0120)
     def _writes(self, task_id: str) -> list[tuple[str, str, dict[str, Any]]]:
@@ -392,8 +388,13 @@ class RepositoryHostAdapter:
             return f"it goes to {b.get('base')}, the project's release branch is {self.config.release_branch}"
         if b["operation"] != PUSH and rec.data.get("commit") != b.get("commit"):
             return "the commit it names was not pushed"
-        if b["operation"] == UPDATE and (rec.data.get("number") or b.get("number")) != b.get("number"):
-            return f"it names pull request {b.get('number')}, the task's is {rec.data.get('number')}"
+        if b["operation"] == UPDATE:
+            if type(rec.data.get("number")) is not int:
+                return f"it names pull request {b.get('number')}, and the task's record holds no number"
+            if rec.data["number"] != b.get("number"):
+                return f"it names pull request {b.get('number')}, the task's is {rec.data['number']}"
+            if b.get("previous_text") is None or b["previous_text"] != self._last_text(view, str(b["task"])):
+                return "the text it replaces is not the one that the harness wrote last"
         return None
 
     def _write_binding(self, intent: Mapping[str, Any]) -> dict[str, Any]:
@@ -405,7 +406,6 @@ class RepositoryHostAdapter:
 
     def _make(self, b: Mapping[str, Any]) -> dict[str, Any]:
         """The write itself, by the executor. What is there already is not written again."""
-        self._known()
         repo, branch = self.config.repository, b["branch"]
         if b["operation"] == PUSH:
             with self._lock:
@@ -440,7 +440,8 @@ class RepositoryHostAdapter:
         return said
 
     def _look(self, b: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
-        """What the host shows of one write: PRESENT, ABSENT (as before it), or DIFFERENT (somebody else's work)."""
+        """What the host shows of one write: PRESENT, ABSENT (as before it), or DIFFERENT (somebody else's work). Asked of the recorded repository only."""
+        self._known()
         if b["operation"] == PUSH:
             there = self._remote_head(b["branch"])
             return "PRESENT" if there == b["commit"] else "ABSENT" if (there or "") == b["expected"] else "DIFFERENT", {"head": there}
@@ -455,13 +456,30 @@ class RepositoryHostAdapter:
         return self._compare(b, dict(max(rows, key=lambda p: int(p["number"])))) if rows else ("ABSENT", {"previous": b["previous"]})
 
     def _compare(self, b: Mapping[str, Any], pr: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
-        """One pull request of the host against what the intent binds: whose it is, its branch, its target branch and, for an update, its text. A
-        text that somebody changed after the opening does not undo the opening."""
+        """One pull request of the host against what the intent binds: whose it is, its branch, its target branch and, for an update, its text: the
+        intended one is PRESENT, the one it replaces is ABSENT, any other is somebody else's and DIFFERENT. A text that somebody changed after the
+        opening does not undo the opening."""
         said = {"pull_request": int(pr.get("number") or 0), "by": _login(pr.get("user"))[:100], "base": str((pr.get("base") or {}).get("ref"))[:100],
-                "text": record_digest({"title": pr.get("title") or "", "body": (pr.get("body") or "").replace("\r\n", "\n")})}
+                "text": self._text_digest(pr)}
         if not self._own(pr, b["branch"]) or said["base"] != b["base"] or b["operation"] == UPDATE and said["pull_request"] != b["number"]:
             return "DIFFERENT", said
-        return ("ABSENT" if b["operation"] == UPDATE and said["text"] != b["text"] else "PRESENT"), said
+        if b["operation"] != UPDATE or said["text"] == b["text"]:
+            return "PRESENT", said
+        return ("ABSENT" if said["text"] == b["previous_text"] else "DIFFERENT"), said
+
+    @staticmethod
+    def _text_digest(pr: Mapping[str, Any]) -> str:
+        return record_digest({"title": pr.get("title") or "", "body": (pr.get("body") or "").replace("\r\n", "\n")})
+
+    def _last_text(self, view: Any, task_id: str) -> str | None:
+        """The digest of the text that the harness's last settled write put on the task's pull request: the only text it may replace. An update that the
+        owner resolved as not made does not count."""
+        origin = WRITE_ORIGIN + pull_request_id(self.project_id, task_id)
+        rows = [thaw(p.data) for p in view.projections("side_effect_intent") if p.data.get("origin") == origin and p.data.get("kind") == TICKET_INTENT
+                and p.data.get("project_id") == self.project_id
+                and (p.state == "CONFIRMED" or p.state == "RECONCILED" and (p.data.get("resolution") or {}).get("observed") == "PRESENT")]
+        mine = [d["params"] for d in rows if d["params"]["operation"] in (OPEN, UPDATE)]
+        return max(mine, key=lambda b: b["sequence"])["text"] if mine else None
 
     def push_task_branch(self, task_id: str, commit: str, *, candidate: str | None = None) -> str:
         """The task's branch on the host is at exactly ``commit``, which stands for ``candidate`` (none named: itself), and recorded so. When it is
@@ -553,8 +571,14 @@ class RepositoryHostAdapter:
             self._write(task_id, OPEN, target, previous=previous, **bound)
         if (there.get("base") or {}).get("ref") != base:
             raise Conflict(f"pull request {there['number']} of task {task_id} goes to {str((there.get('base') or {}).get('ref'))[:80]!r}, not to {base!r}")
-        if there.get("state") == "open" and ((there.get("body") or "").replace("\r\n", "\n") != body or there.get("title") != title):
-            self._write(task_id, UPDATE, target, number=int(there["number"]), **bound)
+        if rec.get("number") != int(there["number"]):          # the harness's own (`_find`): an update is made only for a number that is recorded
+            rec, version = self._put(task_id, {**rec, "number": int(there["number"])}, version, f"found:{int(there['number'])}")
+        with self.engine.store.read() as u:
+            last = self._last_text(ReadView(u), task_id)
+        if there.get("state") == "open" and self._text_digest(there) != bound["text"] and last != bound["text"]:
+            # it replaces the harness's own last text. Where somebody changed that, nothing is overwritten and the owner decides; a change of a text
+            # that the harness has no newer one for simply stays
+            self._write(task_id, UPDATE, target, number=int(there["number"]), previous_text=last, **bound)
         new = {**rec, "number": int(there["number"]), "url": f"https://github.com/{repo}/pull/{int(there['number'])}", "repository": repo,
                "opened_for": rec["candidate"], "target_branch": base, "requirements": reqs, "evidence": evs, "issue": issue, "text": bound["text"],
                "writing": None}
@@ -791,6 +815,7 @@ class RepositoryHostAdapter:
         if intent.get("kind") == TICKET_INTENT:
             return self._look(self._write_binding(intent))
         b = self._binding(intent)
+        self._known()
         seen, detail = self._reconcile(b, intent["idempotency_key"])
         if seen != "ABSENT":
             return seen, detail
@@ -887,6 +912,23 @@ def shown_text(text: str) -> tuple[str, int]:
     return out.strip(), a + b
 
 
+def host_identity(client: RestClient, repository: str) -> dict[str, Any]:
+    """The name and the number that the host itself has for this repository now. The number never changes and is never given to another one."""
+    got = client.get(f"/repos/{repository}")
+    b = got.body if got.status == 200 and isinstance(got.body, Mapping) else {}
+    if type(b.get("id")) is not int or not isinstance(b.get("full_name"), str):
+        raise Unavailable(f"the host does not say which repository {repository} is: {got.message}")
+    return {"name": b["full_name"], "number": b["id"]}
+
+
+def moved(client: RestClient, repository: str, number: int) -> str | None:
+    """Why the name does not lead to the repository of this number any more, or None."""
+    said = host_identity(client, repository)
+    if said["number"] != number or not _same(said["name"], repository):
+        return f"{repository} on the host is now {said['name']}, number {said['number']}, not number {number}"
+    return None
+
+
 class IssueTrackerAdapter:
     """S3.1.2. The executor's TICKET target, plus issue intake, for one project and one repository's issues."""
 
@@ -894,6 +936,42 @@ class IssueTrackerAdapter:
 
     def __init__(self, config: TrackerConfig, credentials: RestClient, *, engine: Any, project_id: str) -> None:
         self.config, self.client, self.engine, self.project_id = config, credentials, engine, project_id
+
+    # ------------------------------------------------------------------ which repository it is (CR-0120 points 3 and 5)
+    def _identity(self) -> tuple[Any, int | None]:
+        """The record of the tracker's repository, and the number the project's code host has for the same repository."""
+        with self.engine.store.read() as u:
+            mine = u.projections.get(f"record:{REPOSITORY_HOST}", stable_id(REPOSITORY_HOST, self.project_id, "issues"))
+            code = u.projections.get(f"record:{REPOSITORY_HOST}", self.project_id)
+        return mine, code.data["number"] if code is not None and _same(str(code.data["name"]), self.config.project_key) else None
+
+    def bind(self) -> None:
+        """The repository whose issues these are, recorded once with the host's own number for it, before anything is taken from it."""
+        mine, code = self._identity()
+        if mine is None:
+            said = host_identity(self.client, self.config.project_key)
+            if not _same(said["name"], self.config.project_key):
+                raise PolicyDenied(f"{self.config.project_key} is now called {said['name']}: the configuration names another repository")
+            self.engine.put_record(REPOSITORY_HOST, stable_id(REPOSITORY_HOST, self.project_id, "issues"), {"host": self.config.tracker, **said, "issues": True},
+                                   project_id=self.project_id, actor=dict(ISSUE_TRACKER), idempotency_key="bound", expected_version=0)
+            mine, code = self._identity()
+        if why := self._identity_refusal(mine, code):
+            raise PolicyDenied(why)
+
+    def _identity_refusal(self, mine: Any, code: int | None) -> str | None:
+        if mine is None:
+            return f"no repository is recorded for the issues of project {self.project_id}"
+        if not _same(str(mine.data["name"]), self.config.project_key):
+            return f"the issues of project {self.project_id} are those of {mine.data['name']}, not of {self.config.project_key}"
+        if code not in (None, mine.data["number"]):
+            return f"the project's code is in repository number {code}, its issues are recorded for number {mine.data['number']}"
+        return None
+
+    def _known(self) -> None:
+        """Asked before every comment and before every look for one: the name still leads to the recorded repository."""
+        mine, code = self._identity()
+        if why := self._identity_refusal(mine, code) or moved(self.client, self.config.project_key, mine.data["number"]):
+            raise PolicyDenied(why)
 
     # ------------------------------------------------------------------ issue -> request
     @staticmethod
@@ -930,6 +1008,7 @@ class IssueTrackerAdapter:
         """The issue as a SUBMITTED PROJECT_REQUEST: {request, created, number, status}. The same text gives the same request; an issue that was
         edited gives a new one, and the earlier one, while nobody accepted it, is SUPERSEDED."""
         n = self._number(issue_key)
+        self.bind()
         it = self._issue(n)
         if it.get("pull_request"):
             raise ValidationError(f"number {n} is a pull request, not an issue")
@@ -1073,6 +1152,7 @@ class IssueTrackerAdapter:
 
     def perform(self, intent: Mapping[str, Any], *, idempotency_key: str) -> Mapping[str, Any]:
         n, text = self._comment(intent, idempotency_key)
+        self._known()
         got = self.client.request("POST", f"/repos/{self.config.project_key}/issues/{n}/comments", {"body": text})
         if got.status != 201 or not isinstance(got.body, Mapping):
             raise Conflict(f"the tracker did not take the comment on issue {n}: {got.message}")
@@ -1080,6 +1160,7 @@ class IssueTrackerAdapter:
 
     def observe(self, intent: Mapping[str, Any]) -> tuple[str, Mapping[str, Any]]:
         n, text = self._comment(intent, intent["idempotency_key"])
+        self._known()
         rows = self.client.listing(f"/repos/{self.config.project_key}/issues/{n}/comments")
         # only the harness's own comment is its own: anybody can write the same mark
         mine = [c for c in rows if _same(_login(c.get("user")), self.config.harness_login)

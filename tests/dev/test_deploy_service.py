@@ -205,7 +205,7 @@ def test_the_way_back_leads_only_to_what_served_there_whole(ordered):
         ordered.try_(percent=100, kind="ROLLBACK")
     ordered.state["keys"]["int_1"]["percent"] = 100
     assert ordered.try_(percent=100, kind="ROLLBACK")
-    for change in (lambda o, _s: o["intent"].update(target="staging/x"), lambda o, _s: o["intent"]["params"].update(restores="rel_0"), lambda o, _s: o["intent"].update(state="ABORTED")):
+    for change in (lambda o, _s: o["intent"].pop("permission"), lambda o, _s: o["intent"]["permission"].update(may_start=False), lambda o, _s: o["intent"].update(target="staging/x"), lambda o, _s: o["intent"]["params"].update(restores="rel_0"), lambda o, _s: o["intent"].update(state="ABORTED")):
         with pytest.raises(PolicyDenied):
             ordered.try_(percent=100, kind="ROLLBACK", change=change)
     assert len(ordered.told) == 1

@@ -59,6 +59,7 @@ class DeployTarget(Protocol):
 
     def apply(self, environment: str, revision: Revision) -> Mapping[str, Any]: ...
     def clear(self, environment: str, key: str) -> Mapping[str, Any]: ...          # nothing serves here any more
+    def keep(self, environment: str, key: str, release_id: str, digest: str) -> Mapping[str, Any]: ...    # only this one, which runs already; nothing is started
     def fail(self, environment: str, key: str, reason: str) -> None: ...            # its traffic goes back; the key is spent
     def outcome(self, environment: str, key: str) -> Mapping[str, Any] | None: ...
     def running(self, environment: str) -> tuple[Revision, ...]: ...
@@ -134,6 +135,20 @@ class ContainerTarget:
                 state["keys"][key] = {"state": "DONE", "release_id": None}
                 self._save(environment, state)
             return {"revision": key, "release_id": None}
+
+    def keep(self, environment: str, key: str, release_id: str, digest: str) -> dict[str, Any]:
+        """Takes away everything but this release, which must be running here now from exactly this file (CR-0112 point 5). It starts, restarts and deploys
+        nothing: when the release is not running, nothing changes, and `kept` says so."""
+        with self._held(environment) as state:
+            if state["keys"].get(key, {}).get("state") not in ("DONE", "FAILED"):
+                there = next((r for r in self.running(environment) if (r.release_id, r.digests) == (release_id, (digest,))), None) if state["active"] else None
+                entry = None if there is None else next(r for r in state["active"] if r["key"] == there.key)
+                if entry is None:
+                    return {"kept": False}
+                self._change_over(environment, state, [{**entry, "key": key, "percent": 100}])
+                state["keys"][key] = {"state": "DONE", "release_id": release_id, "digest": digest, "percent": 100}
+                self._save(environment, state)
+            return {"kept": state["keys"][key]["state"] == "DONE", "revision": key, "release_id": release_id, "percent": 100, "digest": digest}
 
     def fail(self, environment: str, key: str, reason: str) -> None:
         with self._held(environment) as state:
@@ -665,6 +680,14 @@ class ReleaseAdapter:
         params, environment, key = intent["params"], self._environment(intent), intent["idempotency_key"]
         if self.kind == "ROLLBACK" and "removes" in params:
             return dict(self.target.retire(environment, key, params["ends"], params["removes"]))
+        if self.kind == "ROLLBACK" and params.get("remains") is not None:                # CR-0112 point 5: first only taken away, nothing is started
+            done = dict(self.target.keep(environment, key, params["restores"], params["remains"]))
+            if done["kept"]:
+                return done
+        if self.kind == "ROLLBACK" and params["restores"] is not None and (intent.get("permission") or {}).get("may_start") is not True:
+            why = f"{params['restores']} does not run in {environment} from its file, and it does not pass the release decision: it is not started"
+            self.target.fail(environment, key, why)
+            raise DeployFailed(why)
         if self.kind == "ROLLBACK":
             return dict(self.target.clear(environment, key) if params["restores"] is None else
                         self.target.apply(environment, self._revision(key, params["restores"], 100)))
