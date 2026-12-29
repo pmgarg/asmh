@@ -236,8 +236,8 @@ def paid(agent_side: dict) -> bool:
 
 def require_protected_runner(keys=None) -> None:
     """USD 0, before a paid trial opens (a refusal here uses no reservation): the owner's data-protection file is usable, every
-    path it names and the trial states' lie on encrypted volumes, the wrapping keys are in a custody of their own and their
-    recovery is demonstrated and attested by the owner (SEC-09), and no plaintext working copy of an ended process is left in
+    path it names and the trial states' lie on encrypted volumes, the wrapping keys are in a custody of their own that this
+    process cannot read (SEC-09; a recovery of them is the owner's choice, CR-0106), and no plaintext working copy of an ended process is left in
     the temporary root (deleted first: this job holds the paid runner alone). The composed plane is checked again, in full,
     before the first call (`_data_protection`). ``keys``: the port to the key service (asmh.security.api RemoteWrappingKeys); without it
     a paid trial is refused, because this process would read the wrapping keys itself (owner choice A)."""
@@ -253,7 +253,7 @@ def require_protected_runner(keys=None) -> None:
         problems += [f"{len(left)} plaintext working copies stay in the temporary root ({left[0]}, ...)"] if left else []
         problems += unencrypted_paths({**{k: doc[k] for k in D.PATH_KEYS}, "temporary root": tempfile.gettempdir(),
                                        "trial states": run_state("reservation:any").parent})
-        problems += key_recovery.problems(os.environ[D.DATA_PROTECTION_ENV], doc, trust_of=partial(owner_trust, patient=True), now=real_time(), keys=keys)
+        problems += key_recovery.problems(doc, keys=keys)
     problems += filter(None, [clock_problem()])                          # V-ZB-03: what a paid run writes is dated by this clock
     if problems:
         raise PolicyDenied("a paid generation needs data protection that holds; nothing was opened or spent: " + "; ".join(problems),
