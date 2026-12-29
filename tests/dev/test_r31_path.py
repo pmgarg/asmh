@@ -113,11 +113,11 @@ class Story:
         """A second worker composes the next release at the same time as the plane, and its build takes longer: it ends when the returned function
         is called. What it says: why the release is refused, and the release's id."""
         composed, pipeline = self.tree.compose(self.w.pid), self.w.path.pipeline
-        built = pipeline.build.build(composed, pipeline.runtime_manifest(composed)[1])
+        built = pipeline.build.build(composed, pipeline.runtime_manifest(composed)[1], pipeline.copied(composed.source_tree)["found"])
 
         def arrives() -> tuple[str, str | None]:
             known, real = {r.entity_id for r in self.path.all("release")}, pipeline.build
-            pipeline.build = SimpleNamespace(build=lambda _c, _r: built)
+            pipeline.build = SimpleNamespace(build=lambda *_a: built)
             try:
                 pipeline.create(composed, name="the slower one")
                 why = "nobody refused it"
