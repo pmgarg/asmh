@@ -715,7 +715,8 @@ def test_a_whole_trial_with_rules_targets_and_constraints_ends_done(tmp_path, se
     w = _whole_trial(tmp_path, services, base_registry, monkeypatch)
     assert made and w.answered.count("constraint") == 2 and "constraint_check" in w.answered
     said = [r["result"] for r in w.evidence if r["scope"] == "CONSTRAINTS"]
-    assert said and {r["outcome"] for r in said} == {"PASS"} and all(r["details"].startswith("2 accepted constraints on the merge into ") for r in said)
+    # undecided until the person made their check, and signed as that; then a PASS
+    assert said[-1]["outcome"] == "PASS" and {r["outcome"] for r in said} == {"UNVERIFIABLE", "PASS"} and all(r["details"].startswith("2 accepted constraints on the merge into ") for r in said)
     got = _of_gates(w)
     assert {got[i][-1] for i in ("ARC-1", "QLT-1", "TRACE_VALIDATION", "REQ-2")} == {"PASS"}, got
 

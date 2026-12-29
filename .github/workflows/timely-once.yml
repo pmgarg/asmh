@@ -1,0 +1,47 @@
+# DEC28C-02 (independent review of 29 December 2026, section 5): every test that tests/dev/timely.py may repeat is run once, with the repetition switched
+# off: the first try is the only one, and every failure is final, whatever its reason. It replaces no CI or microVM evidence and no tool counts it; the
+# reviewer reads it beside them. It runs on GitHub's own machine: no self-hosted runner, no secret, no model, USD 0. Every run and every attempt stays
+# listed, also a failed one; none is repeated until one passes.
+name: timely-once
+on:
+  push:
+    branches: [claude/project-thread-rpsmvi]
+    paths: [.github/workflows/timely-once.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  UV_FROZEN: "1"
+jobs:
+  timely-once:
+    if: github.repository == 'pmgarg/asmh'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { persist-credentials: false }
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+      - run: uv sync --frozen
+      - name: Pinned policy tools (OPA, cosign; SHA-256 checked)
+        run: uv run --frozen python tools/fetch_policy_tools.py
+      - name: "Control: with the helper as it is this test passes at its second try; with the switch its first try is final"
+        run: |
+          export PYTHONPATH="$PWD"
+          mkdir "$RUNNER_TEMP/once" && cp tests/dev/timely_once.py "$RUNNER_TEMP/once/test_control.py"
+          run() { uv run --frozen python -m pytest -q -p no:cacheprovider --rootdir="$RUNNER_TEMP/once" "$@" "$RUNNER_TEMP/once/test_control.py" 2>&1 | tee "$RUNNER_TEMP/control.txt" || true; }
+          run; grep -q '^1 passed' "$RUNNER_TEMP/control.txt"
+          run -p tests.dev.timely_once; grep -q '^1 failed' "$RUNNER_TEMP/control.txt"; grep -q 'ONCE ONLY limit=1 tries=1 ' "$RUNNER_TEMP/control.txt"
+      - name: Each case tried once
+        run: |
+          export PYTHONPATH="$PWD"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA" && test -z "$(git status --porcelain)"
+          mapfile -t files < <(git grep -l needs_timely_decisions -- 'tests/dev/test_*.py' ':!tests/dev/test_timely.py')
+          uv run --frozen python -m pytest -v -p no:cacheprovider -p tests.dev.timely_once --junitxml="$RUNNER_TEMP/timely-once.xml" "${files[@]}"
+      - name: Every test that names the helper is there and passed, and the checkout is still the commit
+        if: always()
+        run: |
+          python3 -B tests/dev/timely_once.py "$RUNNER_TEMP/timely-once.xml"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA" && test -z "$(git status --porcelain)"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with: { name: timely-once, path: "${{ runner.temp }}/timely-once.xml" }

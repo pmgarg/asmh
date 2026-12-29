@@ -68,8 +68,9 @@ def main(repository: str, report: str) -> int:
         return 3
     seen, began = {}, f"@{int(time.time())}"
     base = Path("/opt/asmh-zones")
-    door_open = None
+    door_open, opt = None, base.parent.stat().st_mode & 0o7777
     try:
+        base.parent.chmod(0o755)                                             # GitHub's machines leave /opt open to everybody, which install refuses
         base.mkdir()
         shutil.copytree(repository, base / "src", symlinks=True)
         run("chown", "-R", "root:root", base)
@@ -139,6 +140,7 @@ def main(repository: str, report: str) -> int:
         Path(report).write_text(json.dumps(seen, indent=1))
         return 0
     finally:
+        base.parent.chmod(opt)
         names = ["asmh-signer", "asmh-broker", "asmh-verification-controller"]
         for s in [*names, RUNNER_UNIT, "asmh-no-windows.service"]:
             run("systemctl", "disable", "--now", s, check=False)

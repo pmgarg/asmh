@@ -163,3 +163,19 @@ def test_no_comment_and_no_text_of_a_test_decides_what_is_repeated():
     """The helper reads no source: DEC28C-02 was a rule that looked for words beside a failed statement."""
     text = Path(timely.__file__).read_text()
     assert not re.search(r"\bast\b|traceback|read_text|co_filename|NEGATIVE", text)
+
+
+def test_the_report_of_a_run_without_repetition_misses_no_test(tmp_path):
+    """tests/dev/timely_once.py, as the workflow timely-once calls it: a test that failed, was skipped or did not run at all is named."""
+    from tests.dev import timely_once
+    (tmp_path / "test_a.py").write_text("@needs_timely_decisions\ndef test_one():\n    pass\n\n\n@needs_timely_decisions\ndef test_two(x):\n    pass\n\n\ndef test_other():\n    pass\n")
+
+    def said(*cases):
+        (tmp_path / "r.xml").write_text("<testsuites><testsuite>" + "".join(f'<testcase classname="tests.dev.test_a" name="{n}">{x}</testcase>' for n, x in cases) + "</testsuite></testsuites>")
+        return timely_once.problems(tmp_path / "r.xml", tmp_path)
+    good = [("test_one", ""), ("test_two[a]", ""), ("test_two[b]", "")]
+    assert said(*good) == []
+    assert said(*good[:1]) == ["did not run: tests.dev.test_a::test_two"]
+    assert said(*good[:2], ("test_two[b]", "<failure/>")) == ["not passed: test_two[b]"] and said(("test_one", "<skipped/>"), *good[1:]) == ["not passed: test_one"]
+    assert said(*good, ("test_other", "")) == ["not under the helper: tests.dev.test_a::test_other"]
+    assert len(timely_once.decorated(timely_once.Path(timely_once.__file__).parent)) > 30
