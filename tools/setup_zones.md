@@ -342,15 +342,15 @@ the deployer. And whoever took the harness over could start the automatic way ba
      one was revoked.
 
   A revocation is never taken back, and no later install forgets it, not even one with an older register.
-* **Before people's signed labels or an expert's decision are used** (CR-0170, proposed), and again when that is more than 24 hours ago or after an `install`:
+* **"The register of keys cannot be read"** (CR-0170, proposed): there is nothing to run beforehand. Each time that a person's signed labels, your statement
+  about a labeller or an expert's decision is used, the verification controller asks what the governance branch on GitHub says at that moment. It has no way to
+  the network itself: `asmh-register.socket` starts a small program for each question, which reads this one file. A key that you mark REVOKED there, or a role
+  that you take away, ends what rests on it with the next use. While GitHub cannot be reached, nothing is decided on such a signature and the signed files
+  wait. `check` prints a NOTE then; the trials of phases 1 and 2 do not need it. To look yourself:
 
   ```bash
-  cd /
-  sudo python3 /opt/asmh-zones/src/tools/setup_zones.py register
+  systemctl status asmh-register.socket --no-pager; journalctl -t python3 -u 'asmh-register@*' -n 20 --no-pager
   ```
-
-  It fetches the register of the governance branch. The verification controller cannot know otherwise whether a key was revoked or a role was taken away
-  meanwhile, and then decides nothing on such a signature; the signed files wait. Check the names it shows.
 * **What each trial spent:** `sudo cat /srv/asmh/custody/asmh-broker/spend.json`; every call without its text: `calls.jsonl` beside it.
 * **"The key register is gone", "names signatures, but ... holds no key", "the signature log cannot be counted" or "line N of the signature log cannot be read":** the signer stops
   rather than start again with new keys or forget what was signed. Do not delete anything in `/srv/asmh/custody/asmh-signer`. With a backup all its

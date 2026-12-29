@@ -24,10 +24,6 @@ Read tools/setup_zones.md first. The OWNER runs this with sudo on the paid compu
   sudo python3 /opt/asmh-zones/src/tools/setup_zones.py withdraw (--approval ID | --evidence ID) --reason TEXT [--dry-run]
       CR-0137 and CR-0130, both PROPOSED: takes back your approval of a deployment, or a record of evidence, on this computer, at once and for good. The deployer and
       the build service look here before each deployment and each signature, and the control plane cannot hold it back. Needs no commit and no restart.
-  sudo python3 /opt/asmh-zones/src/tools/setup_zones.py register [--dry-run]
-      CR-0170, PROPOSED: fetches the reviewer register from the protected governance branch, installs its public keys and notes the time. The
-      verification controller counts the signature of a labeller, of an expert and of an owner about a labeller for 24 hours after that, and not at all
-      before the first time or after an `install`. Works while a trial runs; needs no new commit and no restart.
   sudo python3 /opt/asmh-zones/src/tools/setup_zones.py release-accounts --project PROJECT --source URL [--branch main] [--dry-run]
       CR-0130 and CR-0137, both PROPOSED: give it after you approved them. Users asmh-builder (makes and signs releases) and asmh-deployer (holds the
       containers of staging and production), each with a directory and a Docker without root rights of its own, and their programs: the build service, and
@@ -127,6 +123,43 @@ OnUnitActiveSec=6h
 
 [Install]
 WantedBy=timers.target
+"""
+# CR-0170 point 6, PROPOSED: whose key counts now. The controller speaks with this host only, so a program of root's unit reads the protected governance branch
+# for it, once for each question; systemd holds the socket, which the controller's user alone may open (asmh/security/register_source.py)
+REGISTER_UNIT, REGISTER_SOCKET = "asmh-register", RUN / "asmh-register.sock"
+REGISTER_LISTENS = """[Unit]
+Description=ASMH way of the verification controller to the register of keys (CR-0170)
+
+[Socket]
+ListenStream={socket}
+SocketUser={user}
+SocketMode=0600
+Accept=yes
+MaxConnections=16
+"""
+REGISTER_ANSWERS = """[Unit]
+Description=ASMH register of keys as the protected governance branch has it now (CR-0170)
+CollectMode=inactive-or-failed
+
+[Service]
+DynamicUser=yes
+ExecStart={python} -I -B -m asmh.security.register_source --url {url} --ref {ref}
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+RuntimeMaxSec=140
+LimitCORE=0
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+UMask=0077
+InaccessiblePaths=-/srv/asmh
 """
 # The controller's Docker: a unit of the controller's own user manager, because only there the kernel's control groups are the user's to
 # hand on, and without them a container's limits do not hold. The file is root's. Its socket lies in /run/user/UID, open to that user alone.
@@ -264,7 +297,7 @@ def document(runner_uid: int, custody: Path, data: Path, *, total_usd: float, ma
                            "artefacts": str(c / "vm") if microvm else None, "rootfs": str(c / "vm/rootfs.ext4") if microvm else None,
                            "qa_signers": str(ETC / "qa-signers.json"), "seal_key_file": str(custody / CONTROLLER / "seal.key"),
                            "owners": owners, "reviewers": reviewers, "commit": commit,
-                           "reviewers_as_of": None},                 # `register` says when: an install takes the clone as it finds it
+                           "register_socket": str(REGISTER_SOCKET)},
             "broker": {"user": SERVICES["broker"], "state": str(b), "socket": str(RUN / "asmh-broker/sessions.sock"),
                        "key_file": str(b / "provider-key"), "upstream_host": "api.anthropic.com", "max_run_usd": max_run_usd,
                        "total_usd": total_usd, "prices": prices(), "owners": owners, "commit": commit}}
@@ -585,6 +618,7 @@ def install(a: argparse.Namespace, do: Steps) -> None:
         do.run("systemctl", "stop", f"{CONTROLLER}.service")         # its Docker starts anew and its images change
     for service, user in SERVICES.items():
         do.write(UNITS / f"{user}.service", unit(service, doc))
+    register_units(doc, do)
     do.run("install", "-d", "-m", "0755", USER_UNITS)
     do.write(USER_UNITS / ENGINE, ENGINE_UNIT.format(user=CONTROLLER, state=doc["controller"]["state"]))
     do.run("systemctl", "daemon-reload")
@@ -592,6 +626,15 @@ def install(a: argparse.Namespace, do: Steps) -> None:
     start_engine(doc, do)
     build_images(doc, do)
     do.write(STAMP, ("COMMIT" if do.dry else head()) + "\n")
+
+
+def register_units(doc: dict, do: Steps) -> None:
+    """The address is that of root's own clone; the branch is the one that `governed` reads."""
+    url = child(["git", "-C", SOURCE, "remote", "get-url", "origin"], capture_output=True, text=True).stdout.strip()
+    if not SOURCE_URI.match(url):
+        raise Refused(f"root's clone comes from {url!r}, which is no https address: the register of keys could not be read from there")
+    do.write(UNITS / f"{REGISTER_UNIT}.socket", REGISTER_LISTENS.format(socket=REGISTER_SOCKET, user=CONTROLLER))
+    do.write(UNITS / f"{REGISTER_UNIT}@.service", REGISTER_ANSWERS.format(python=doc["python"], url=url, ref="refs/heads/" + GOVERNANCE_REF.removeprefix("refs/remotes/origin/")))
 
 
 def keep_the_owners_words(doc: dict) -> None:
@@ -670,24 +713,6 @@ def withdraw(a: argparse.Namespace, do: Steps) -> None:
     said[what].setdefault(name, {"at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "reason": a.reason})
     do.write(path, json.dumps(doc, indent=1) + "\n")
     print(f"WITHDRAWN {name}: from now on nothing is deployed on it. What runs already goes on running: the control plane takes it back, or you stop it.")
-
-
-def register(do: Steps) -> None:
-    """The time is taken before the fetch, so nothing newer than the copy is claimed; without a fetch that worked nothing is written."""
-    at, path = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), ETC / "zones.json"
-    do.run("git", "-C", SOURCE, "fetch", "--quiet", "origin", f"+refs/heads/{GOVERNANCE_REF.removeprefix('refs/remotes/origin/')}:{GOVERNANCE_REF}")
-    if do.dry:
-        print(f"[dry-run] write into {path} the keys of {GOVERNANCE_REF}:{REGISTER} and the time")
-        return
-    doc = json.loads(path.read_text(encoding="utf-8"))
-    doc["broker"]["owners"] = doc["controller"]["owners"] = owners()
-    doc["controller"] |= {"reviewers": reviewers(), "reviewers_as_of": at}
-    do.write(path, json.dumps(doc, indent=1) + "\n")
-    for e in doc["controller"]["reviewers"]:
-        print(f"{e['role']}: {e['identity']} {e['key_id']} {e['status']}")
-    for key in still_in_use(doc):
-        print(f"THE KEY {key} IS REVOKED HERE, and the register of the governance branch still names it as in use")
-    print(f"The verification controller counts these keys and roles as current until 24 hours after {at}.")
 
 
 def _reservations(state: Path) -> set[str]:
@@ -893,6 +918,9 @@ def check(do: Steps) -> int:
     problems += account_problems(doc)
     for p in problems:
         print(f"PROBLEM {p}")
+    if child([*as_controller(state), doc["python"], "-I", "-B", "-m", "asmh.security.register_source", "--ask", REGISTER_SOCKET]).returncode != 0:
+        print("NOTE: the register of keys cannot be read from the governance branch now. Until it can, no label, no statement of yours about a labeller and no "
+              "expert's decision counts (CR-0170); the trials of phases 1 and 2 do not need it.")
     ask = ["runuser", "-u", runner.pw_name, "--", "env", "-i", "-C", "/", "PATH=/usr/sbin:/usr/bin:/sbin:/bin", f"HOME={runner.pw_dir}",
            doc["python"], "-I", "-B"]
     codes = [child([*ask, *what]).returncode for what in (["-c", LOOK], ["-m", "asmh.security.zones"])]
@@ -942,7 +970,7 @@ def store_file(path: Path, content: bytes, owner: pwd.struct_passwd) -> None:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("install", "key", "wrapping-keys", "release-accounts", "start", "stop", "revoke", "withdraw", "register", "check"):
+    for name in ("install", "key", "wrapping-keys", "release-accounts", "start", "stop", "revoke", "withdraw", "check"):
         p = sub.add_parser(name)
         p.add_argument("--dry-run", action="store_true")
         if name == "wrapping-keys":
@@ -984,8 +1012,6 @@ def main(argv: list[str] | None = None) -> int:
             revoke(a, do)
         elif a.cmd == "withdraw":
             withdraw(a, do)
-        elif a.cmd == "register":
-            register(do)
         elif a.cmd == "release-accounts":
             release_accounts(a, do)
         elif a.cmd == "check":
@@ -995,11 +1021,12 @@ def main(argv: list[str] | None = None) -> int:
                 start_engine(installed(), do)
             else:
                 start_engine({"controller": {"state": f"/srv/asmh/data/{CONTROLLER}"}}, do)
-            do.run("systemctl", "restart", *(f"{u}.service" for u in SERVICES.values()))
+            do.run("systemctl", "restart", f"{REGISTER_UNIT}.socket", *(f"{u}.service" for u in SERVICES.values()))
             accounts(do, start=True)
         else:
             accounts(do, start=False)
-            do.run("systemctl", "stop", *(f"{u}.service" for u in reversed(SERVICES.values())))
+            do.run("systemctl", "stop", *(f"{u}.service" for u in reversed(SERVICES.values())),
+                   *([f"{REGISTER_UNIT}.socket"] if (UNITS / f"{REGISTER_UNIT}.socket").exists() else []))       # an install from before CR-0170 has none
             do.run("systemctl", "stop", f"user@{controller_uid()}.service")      # its Docker, which keeps the data volume busy
     except (Refused, subprocess.CalledProcessError, OSError) as e:
         print(f"setup_zones: REFUSED: {e}", file=sys.stderr)

@@ -1,10 +1,10 @@
 """CR-0170 (proposed), the conditions of its second version: the owner attests that a labeller neither wrote nor chose the examples; an expert's yes to a
 reproduction is also the GRANTED REVIEW of LLD A10 and gives no other right; and the verification controller decides nothing on a signature while it
-cannot establish that the keys and roles are current. (AT-FR-VR-18, AT-FR-VR-20)
+cannot establish which keys and roles are in force at that moment. (AT-FR-VR-18, AT-FR-VR-20)
 
-Trusts: the owner's register and the plane's directory as they are now, and root's copy of the register with the time of its fetch. Probes: no statement,
+Trusts: the register on the governance branch and the plane's directory as they are now (the branch is a stand-in here, zone_services.Branch). Probes: no statement,
 one of a labeller, about other examples or naming the labeller as an author; the signed file without the approval, the approval without the file, another
-stored record; no time, an old one, one ahead."""
+stored record; no answer of the branch, an empty one, a kept copy whose commit, age or clock does not hold."""
 from __future__ import annotations
 
 import json
@@ -218,45 +218,102 @@ def test_at_fr_vr_20_the_expert_gets_no_general_approval_authority(paper_served)
 
 
 # ------------------------------------------------------------------------------------------------ whether keys and roles are current
-OLD = [(lambda now: None, "are current, so"), (lambda now: "yesterday", "are current"), (lambda now: now - 24 * 3600 - 60, "it was fetched"), (lambda now: now + 600, "it was fetched")]
+def _down(z):
+    z.branch.up = False
 
 
-def _as_of(z, said):
+def _no_way(z):
     from tests.dev import zone_services as Z
-    at = said(z.controller.clock())
-    z.fetched(at) if isinstance(at, float) else Z.installed(z.path, reviewers_as_of=at)
+    Z.installed(z.path, register_socket=None)
 
 
-@pytest.mark.parametrize("said, says", OLD)
-def test_at_fr_vr_18_the_service_measures_no_judge_when_it_cannot_tell_what_is_current(desk, said, says):  # noqa: F811
-    """AT-FR-VR-18: without the time of the register's last fetch, or a day after it, no labeller's or owner's signature counts."""
-    _as_of(desk, said)
-    with pytest.raises(ExecutorUnavailable, match=f"cannot establish that the keys and roles.*{says}"):
-        desk.calibrate()
-    assert desk.asked == [] and desk.signed() == 0
-    desk.fetched(desk.controller.clock() - 23 * 3600)
+OUT = [(_down, "the branch cannot be reached"), (lambda z: z.branch.close(), "Refused"), (_no_way, "names no way"), (lambda z: setattr(z.branch, "entries", []), "names nobody"),
+       (lambda z: setattr(z.branch, "commit", lambda text: "latest"), "names no commit")]
+
+
+@pytest.mark.parametrize("ends, says", OUT)
+def test_at_fr_vr_18_the_service_measures_no_judge_when_it_cannot_establish_what_is_in_force(desk, ends, says):  # noqa: F811
+    """AT-FR-VR-18, CR-0170 point 6: no labeller's or owner's signature counts then, although the service read the same register a moment ago."""
     assert desk.calibrate()["report"]["status"] == "CALIBRATED"
+    asked, signed = len(desk.asked), desk.signed()
+    ends(desk)
+    with pytest.raises(ExecutorUnavailable, match=f"cannot establish which keys and roles.*{says}"):
+        desk.calibrate()
+    assert (len(desk.asked), desk.signed()) == (asked, signed)
 
 
-@pytest.mark.parametrize("said, says", OLD)
-def test_at_fr_vr_20_the_service_takes_no_decision_when_it_cannot_tell_what_is_current(lab, said, says):  # noqa: F811
+@pytest.mark.parametrize("ends, says", OUT)
+def test_at_fr_vr_20_the_service_takes_no_decision_when_it_cannot_establish_what_is_in_force(lab, ends, says):  # noqa: F811
     """AT-FR-VR-20: the same for an expert; the replay stays open."""
     x = lab()
     env = x.decision(x.replay())
-    _as_of(x.z, said)
-    with pytest.raises(Unavailable, match=f"cannot establish that the keys and roles.*{says}"):
+    ends(x.z)
+    with pytest.raises(Unavailable, match=f"cannot establish which keys and roles.*{says}"):
         x.decide(env)
     assert x.z.signed() == 0 and x.replay()["data"]["status"] == "AWAITING_EXPERT"
-    x.z.fetched()
-    assert x.decide(env)["data"]["record"]["verdict"] == "REPRODUCED"
 
 
-def test_at_fr_vr_20_the_signed_decision_waits_for_the_register(paper_served):  # noqa: F811
-    """AT-FR-VR-20: on the plane it is an outage and no refusal: after the owner's command the same file is taken."""
+def test_at_fr_vr_18_a_copy_of_the_register_ends_with_the_next_commit_and_after_a_day(desk):  # noqa: F811
+    """AT-FR-VR-18: the copy is kept while the head of the branch is the same, asked for each time, and for 24 hours at most; a role that is taken away or a key that
+    is revoked ends it at once, and so does the owner's revocation on this computer."""
+    now, b = [desk.controller.clock()], desk.branch
+    desk.controller.clock = lambda: now[0]
+    names = lambda: {(e["identity"], e["role"]) for e in desk.controller.reviewers_now() if e["status"] == "ACTIVE"}  # noqa: E731
+    all_, head = names(), b.commit(json.dumps({"entries": b.entries}))
+    assert len(all_) == 5 and names() == all_ and b.known == ["", head]                       # the copy was kept, and the branch was asked all the same
+    now[0] += 24 * 3600 - 1
+    assert names() == all_ and b.known[-1] == head
+    now[0] += 2
+    assert names() == all_ and b.known[-1] == ""                                              # read anew, though it is the same
+    now[0] -= 60
+    assert names() == all_ and b.known[-1] == ""                                              # a clock that went back: nobody knows how old the copy is
+    entries = b.entries
+    desk.people(e for e in entries if (e["identity"], e["role"]) != ("olivia", "LABELLER"))
+    assert names() == all_ - {("olivia", "LABELLER")}
+    desk.people({**e, "status": "REVOKED"} if e["identity"] == "quinn" else e for e in entries)
+    assert names() == all_ - {("quinn", "LABELLER")}
+    desk.people(entries)
+    from tests.dev import zone_services as Z
+    erin = next(e["key_id"] for e in entries if e["identity"] == "erin")
+    Z.installed(desk.path, revocations={"keys": {erin: {}}})
+    assert names() == all_ - {("erin", "EXPERT")}
+    b.up = False
+    with pytest.raises(Unavailable, match="cannot establish"):
+        names()
+    b.up = True
+    assert names() == all_ - {("erin", "EXPERT")} and b.known[-1] == ""                       # nothing was left of the copy that nobody confirmed
+
+
+def test_at_fr_vr_18_a_key_revoked_while_the_judge_is_measured_ends_the_measurement(desk):  # noqa: F811
+    """AT-FR-VR-18: the register is read once more before the report is signed."""
+    entries = desk.branch.entries
+
+    def judge(c):
+        desk.people({**e, "status": "REVOKED"} if e["identity"] == "quinn" else e for e in entries)
+        return truth(c)
+    with pytest.raises(PolicyDenied, match="is revoked"):
+        desk.calibrate(judge)
+    assert desk.asked and desk.signed() == 0
+    desk.people(entries)
+    assert desk.calibrate()["report"]["status"] == "CALIBRATED"
+
+
+def test_at_fr_vr_20_the_signed_decision_waits_and_ends_with_the_key(paper_served):  # noqa: F811
+    """AT-FR-VR-20: on the plane an outage is no refusal: the same file is taken once the branch can be read. Later the reproduction rests on it only while the branch
+    says so, whatever the plane's own copy of the register says."""
     x = paper_served()
     to_the_expert(x)
-    _as_of(x.z, lambda now: None)
-    assert "waits" in (line := x.give()) and "setup_zones.py register" in line, line
+    x.z.branch.up = False
+    assert "waits" in (line := x.give()) and "cannot establish which keys and roles" in line, line
     assert approvals(x) == [] and x.reproduction() is None
-    x.z.fetched()
+    x.z.branch.up = True
     assert "applied" in x.ops.step(x.prj)[0] and x.reproduction()["problems"] == []
+    entries = x.z.branch.entries
+    x.z.people({**e, "status": "REVOKED"} if e["identity"] == "erin" else e for e in entries)
+    assert "no signed decision" in x.reproduction()["problems"][0]
+    x.z.people({**e, "role": "LABELLER"} if e["identity"] == "erin" else e for e in entries)
+    assert "no signed decision" in x.reproduction()["problems"][0]
+    x.z.people(entries)
+    assert x.reproduction()["problems"] == []
+    x.z.branch.up = False
+    assert x.reproduction()["problems"], "nobody can say whether the key is still good"

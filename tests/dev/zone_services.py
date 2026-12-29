@@ -2,14 +2,18 @@
 nothing here shows the separation of users (tests/dev/test_zones_users.py does)."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import pwd
-from datetime import datetime, timezone
+import socket
+import threading
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
-from asmh.security import zones
+from asmh.core.api import Unavailable
+from asmh.security import register_source, zones
 from asmh.security.broker_zone import BrokerService
 from asmh.security.signer_deploy import SignerSessions, deployed_keys
 from asmh.verify.controller_service import ControllerService
@@ -58,10 +62,49 @@ def deployment(root: Path, **broker: Any) -> Path:
         "signer": {"user": me, "state": str(root / "s"), "socket": str(root / "s.sock"), "register": str(root / "register.json")},
         "controller": {"user": me, "state": str(root / "c"), "socket": str(root / "c.sock"), "artefacts": None, "rootfs": None,
                        "qa_signers": None, "seal_key_file": str(seal), "owners": owners(), "reviewers": owners(), "commit": COMMIT,
-                       "reviewers_as_of": datetime.now(timezone.utc).isoformat()},
+                       "register_socket": str(root / "r.sock")},
         "broker": {"user": me, "state": str(root / "b"), "socket": str(root / "b.sock"), "key_file": str(key),
                    "upstream_host": "api.anthropic.com", "max_run_usd": 5.0, "total_usd": 8.0, "prices": {MODEL: PRICE}, "owners": owners(), "commit": COMMIT, **broker}}))
     return path
+
+
+class Branch:
+    """STAND-IN for the protected governance branch and for systemd's socket: it answers with asmh/security/register_source.py's own `answer`, from `entries` in
+    memory. The real program against a real git repository: tests/dev/test_register_source.py."""
+
+    def __init__(self, path: Path, entries: list[dict]):
+        self.entries, self.up, self.known, self._times = entries, True, [], 0
+        self._s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self._s.bind(str(json.loads(path.read_text())["controller"]["register_socket"]))
+        self._s.listen()
+        self._t = threading.Thread(target=self._serve, daemon=True)
+        self._t.start()
+
+    def commit(self, text: str) -> str:
+        return hashlib.sha1(text.encode()).hexdigest()
+
+    def _find(self, known: str) -> dict:
+        self.known.append(known)
+        if not self.up:
+            raise Unavailable("the branch cannot be reached")
+        text = json.dumps({"entries": self.entries})
+        return {"commit": self.commit(text), "register": None if known == self.commit(text) else text}
+
+    def _serve(self) -> None:
+        while True:
+            try:
+                c, _ = self._s.accept()
+            except OSError:
+                return
+            with c, c.makefile("rw") as f, suppress(OSError):
+                f.write(register_source.answer(f.readline(), self._find))
+                f.flush()
+
+    def close(self) -> None:
+        with suppress(OSError):
+            self._s.shutdown(socket.SHUT_RDWR)
+        self._s.close()
+        self._t.join(5)
 
 
 def with_key_files(path: Path, doc: dict) -> Path:

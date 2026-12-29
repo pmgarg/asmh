@@ -2,7 +2,7 @@
 report of a judge (S4.3.1, FR-VR-18, LLD C13.9) and the clean replay of a paper's results (S5.2.4, FR-VR-20, LLD C13.11). The rules are the ones the
 control plane uses (asmh/verify/calibration.py, judges.py, scientific/), run here over what the service has itself.
 
-* :func:`calibrate` (job): the labels come from the two people's signed files, each verified here against root's copy of the owner's register: whose
+* :func:`calibrate` (job): the labels come from the two people's signed files, each verified here against the owner's register: whose
   key, for which project, which examples and which answers. The service draws the order, asks for the judge's answer to one example at a time and
   counts. An example is asked of one judge configuration once: the ledger says what was asked before, whatever the control plane still knows.
 * :func:`scientific_replay` (job): the service freezes the commit, draws the seeds, cleans the package and runs it in its own sandboxes. Seeds and
@@ -15,9 +15,10 @@ report names (`judge_asked_through`: this service has no connection to a provide
 were begun here before (`begun_before`: an aborted run leaves no report), and for a replay that a person approved the frozen contract and what the
 requirement review said of its units (`from_control_plane`).
 
-Whose signature counts is read from root's copy of the register alone: the role of the key is the role of its holder (a labeller, an expert, an owner who
-attests that a labeller is independent). A copy shows what is current only while it is young, so without the time of its last fetch, or a day after it,
-nothing is decided here (:func:`_current`). That the holder has the role in the plane's directory too is the plane's question."""
+Whose signature counts is read from the register of the protected governance branch, as it is at that moment (:func:`people_now`, CR-0170 point 6), before a
+signed file is accepted, once more before a report over it is signed, and each time that the plane rests on it later (:func:`decisions_stand`). The role of the
+key is the role of its holder (a labeller, an expert, an owner who attests that a labeller is independent). That the holder has the role in the plane's
+directory too is the plane's question."""
 from __future__ import annotations
 
 import threading
@@ -32,7 +33,7 @@ from asmh.policy.api import CALIBRATION_LABELS, LABELLER_INDEPENDENCE, REPLAY_DE
 from asmh.schemas import k5
 from asmh.verify import scientific
 from asmh.verify.calibration import independence_problem, load_examples, register_labels, rounds, run_calibration, sheet_answers
-from asmh.verify.controller_reviews import scope_problems, trust
+from asmh.verify.controller_reviews import scope_problems
 from asmh.verify.judges import CALIBRATED_JUDGE_FROM_PHASE, JudgeRegistry, family_key, judge_identity
 from asmh.verify.qa_signers import persons_problem
 from asmh.verify.scientific.phase import PHASE
@@ -43,7 +44,6 @@ from asmh.verify.typed_records import sign_typed_record
 CALIBRATION, ASKED = "CALIBRATION", "CALIBRATION_BEGUN"                      # kinds of ledger lines
 REPORT_SCHEMA, REPLAY_SCHEMA = "artifacts/judge-calibration-report.schema.json", "artifacts/scientific-replay-record.schema.json"
 MAX_RUN_S = 3600
-REGISTER_S = 24 * 3600                                                     # how long root's copy of the register shows which keys and roles are current
 _ONE = threading.Lock()                                                    # a line of the ledger is held against the ones before it
 
 
@@ -60,23 +60,16 @@ def _phase(session: Any, since: int) -> int:
     return phase
 
 
-def _current(service: Any) -> None:
-    """CR-0170 point 6: whether a key was revoked or a role taken away since is known only from a register that was fetched lately. An outage and no
-    refusal for good: the plane keeps the signed file, and asks again after the owner's command."""
-    try:
-        age = service.clock() - datetime.fromisoformat(str(service.register_as_of).replace("Z", "+00:00")).timestamp()
-    except (TypeError, ValueError):
-        age = -1.0
-    if not 0 <= age <= REGISTER_S:
-        raise Unavailable("OWNER: this service cannot establish that the keys and roles in its copy of the register are current"
-                          f"{' (it was fetched ' + str(service.register_as_of) + ')' if service.register_as_of else ''}, so it decides nothing on a signature: "
-                          "sudo python3 /opt/asmh-zones/src/tools/setup_zones.py register")
+def people_now(service: Any) -> Any:
+    """CR-0170 point 6: whose key counts now, and in which role. Raises Unavailable when it cannot be established: an outage and no refusal for good, for
+    the plane keeps the signed file and asks again."""
+    from asmh.evals.api import ReviewerRegister, ReviewerTrust
+    return ReviewerTrust(ReviewerRegister(service.reviewers_now()))
 
 
-def _signed(session: Any, envelope: Any, capability: str, operation: str) -> tuple[dict[str, str], dict[str, Any]]:
+def _signed(session: Any, people: Any, envelope: Any, capability: str, operation: str) -> tuple[dict[str, str], dict[str, Any]]:
     """(target, grant) of a person's signed operation about this project. It is about one digest, so it does not end with the hours in which the
     control plane may take it from its inbox; a key that counts no more ends it, and a date that is still to come is none."""
-    _current(session.service)
     if not isinstance(envelope, Mapping):
         raise ValidationError("a person's decision is their signed file")
     claims = operation_claims(envelope)
@@ -85,7 +78,7 @@ def _signed(session: Any, envelope: Any, capability: str, operation: str) -> tup
         target = dict(claims["target"])
     except (KeyError, TypeError, ValueError):
         raise PolicyDenied("the signed file names no target or no time") from None
-    grant = owner_operation_authorizer(trust(session.service), clock=lambda: begins)(
+    grant = owner_operation_authorizer(people, clock=lambda: begins)(
         envelope, {"capability": capability, "operation": operation, "project": session.project, "target": target})
     if grant["granted_at"] > session.service.clock():
         raise PolicyDenied("the file is dated ahead of this service's clock")
@@ -101,9 +94,9 @@ def _labels(session: Any, family: str, examples: Mapping[str, Any], files: Seque
         raise ValidationError(f"the examples are of {name}, not of {family}")
     if not isinstance(files, (list, tuple)) or not files:
         raise ValidationError("a calibration names the files that the labellers signed")
-    digest, given = record_digest(dict(examples)), []
+    digest, given, people = record_digest(dict(examples)), [], people_now(session.service)
     for f in files:
-        target, grant = _signed(session, f, CALIBRATION_LABELS, "answer")
+        target, grant = _signed(session, people, f, CALIBRATION_LABELS, "answer")
         if (target.get("examples"), target.get("family")) != (digest, family):
             raise PolicyDenied(f"{grant['decided_by']} signed answers about other examples")
         given.append((grant["granted_at"], grant["authorization"], grant["decided_by"], sheet_answers(family, target["answers"])))
@@ -114,14 +107,14 @@ def _labels(session: Any, family: str, examples: Mapping[str, Any], files: Seque
     two = sorted(stands["answers"])
     if len(two) != 2:
         raise PolicyDenied(f"only {two[0]} answered: two people label the examples")
-    entries = trust(session.service).register.entries
+    entries = people.register.entries
     if why := persons_problem(two[0], [e for e in entries if e["identity"] == two[0]], two[1], [e for e in entries if e["identity"] == two[1]]):
         raise PolicyDenied(f"two different people label the examples: {why}")
     if not isinstance(attestations, (list, tuple)):
         raise ValidationError("a calibration names the files in which the owner attests that the labellers are independent")
     attested = {}
     for f in attestations:
-        target, grant = _signed(session, f, LABELLER_INDEPENDENCE, "attest")
+        target, grant = _signed(session, people, f, LABELLER_INDEPENDENCE, "attest")
         if (target.get("examples"), target.get("family")) != (digest, family):
             raise PolicyDenied("the owner attested the independence of a labeller from other examples")
         if why := independence_problem(target, entries):
@@ -174,6 +167,7 @@ def calibrate(session: Any, job: Any, *, family: str, examples: Mapping[str, Any
     def seal(report: Mapping[str, Any], bindings: Mapping[str, Any]) -> dict[str, Any]:
         if report["status"] not in ("CALIBRATED", "NOT_CALIBRATED"):
             raise ValidationError("the run is not valid: " + "; ".join(report.get("invalid_reasons") or ()))
+        _labels(session, family, examples, files, attestations)                # the run takes long: a key or a role may have ended meanwhile
         with _ONE:                                                             # of two runs at the same moment the first one counts
             refuse_used()
             envelope = sign_typed_record(session.signing, REPORT_SCHEMA, report, {**bindings, **about})
@@ -317,7 +311,7 @@ def replay_decision(session: Any, *, envelope: Mapping[str, Any], policy_bundle:
     """{replay_id, data} after the expert's signed decision. The same file again gets the same answer."""
     _in_scope(session, policy_bundle)
     phase = _phase(session, PHASE)
-    target, grant = _signed(session, envelope, REPLAY_DECISION, "decide")
+    target, grant = _signed(session, people_now(session.service), envelope, REPLAY_DECISION, "decide")
     said, kept = decision_of(target), _Replays(session, authorization=grant["authorization"])
     last = kept.last(said["replay_id"])
     if last is None:
@@ -330,7 +324,25 @@ def replay_decision(session: Any, *, envelope: Mapping[str, Any], policy_bundle:
     return {"replay_id": said["replay_id"], "data": data}
 
 
-CALLS: dict[str, Callable[..., Any]] = {"replay_decision": replay_decision}
+def decisions_stand(session: Any, *, files: Sequence[Mapping[str, Any]]) -> list[str | None]:
+    """For each {capability, operation, envelope}: who signed it, if their key counts now in the role that the operation needs; None: it does not. The plane asks
+    before it rests on a calibration or a reproduction again, and nothing is kept from one question to the next."""
+    if not isinstance(files, (list, tuple)) or not all(isinstance(f, Mapping) and set(f) == {"capability", "operation", "envelope"} for f in files):
+        raise ValidationError("the signed files come as {capability, operation, envelope}")
+    if any((f["capability"], f["operation"]) not in SIGNED_HERE for f in files):
+        raise ValidationError(f"only these are looked at here: {', '.join(c for c, _ in SIGNED_HERE)}")
+    people = people_now(session.service)
+
+    def who(f: Mapping[str, Any]) -> str | None:
+        try:
+            return _signed(session, people, f["envelope"], f["capability"], f["operation"])[1]["decided_by"]
+        except (PolicyDenied, ValidationError):
+            return None
+    return [who(f) for f in files]
+
+
+SIGNED_HERE = ((CALIBRATION_LABELS, "answer"), (LABELLER_INDEPENDENCE, "attest"), (REPLAY_DECISION, "decide"))
+CALLS: dict[str, Callable[..., Any]] = {"replay_decision": replay_decision, "decisions_stand": decisions_stand}
 JOBS: dict[str, Callable[..., Any]] = {"calibrate": calibrate, "paper_runtime": paper_runtime, "scientific_replay": scientific_replay}
 
-__all__ = ["CALLS", "JOBS", "calibrate", "paper_runtime", "replay_decision", "scientific_replay"]
+__all__ = ["CALLS", "JOBS", "calibrate", "decisions_stand", "paper_runtime", "replay_decision", "scientific_replay"]

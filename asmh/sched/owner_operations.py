@@ -682,7 +682,8 @@ class OwnerOperations:
 
     def _standing(self, project_id: str, capability: str, rows: Iterable[Any]) -> list[tuple[Any, str]]:
         """(record, person) of those signed operations in `rows`, oldest first, that count now: each file is verified again as of the time it was signed, by the
-        register and the roles as they are now, so a key that was revoked since counts for nothing that it signed."""
+        register and the roles as they are now, so a key that was revoked since counts for nothing that it signed. The verification controller's own process says
+        the same of each, from the governance branch at this moment (CR-0170 point 6); while it cannot, that is an outage, and nothing rests on the file."""
         from asmh.policy.api import operation_claims, owner_operation_authorizer
         out, trust = [], self.trust_of()
         if trust is None:
@@ -696,7 +697,12 @@ class OwnerOperations:
                 out.append((p, self._signer(capability)(project_id, grant)["id"]))
             except PolicyDenied:
                 continue
-        return out
+        service = self.cp.service_of(project_id) if out else None
+        if service is None:
+            return out                                           # this plane is its own verification controller; it read its register just now
+        now = service.ask("decisions_stand", files=[{"capability": capability, "operation": _claims(env)["operation"], "envelope": env}
+                                                   for env in (thaw(p.data["envelope"]) for p, _ in out)])
+        return [(p, who) for (p, who), said in zip(out, now, strict=True) if said == who]
 
     def _recorded(self) -> list[Any]:
         with self.cp.store.read() as u:

@@ -174,32 +174,26 @@ def test_the_controller_gets_the_reviewers_of_the_governance_branch_and_the_comm
     assert (entry["reviewers"], entry["commit"]) == (got, "c" * 40)
 
 
-def test_at_fr_vr_18_the_time_of_the_register_is_that_of_a_fetch_that_worked(tmp_path, monkeypatch):
-    """CR-0170 point 6: `register` fetches first, notes a time before the fetch, and writes nothing when the fetch fails; an install knows no time."""
-    from asmh.security import zones
-    path, did = tmp_path / "zones.json", []
-    monkeypatch.setattr(S, "ETC", tmp_path)
-    path.write_text(json.dumps({**document(), "revocations": {"keys": {"k-labeller": {}}, "reservations": {}}}))
-    entries = [{"identity": r.lower(), "key_id": f"k-{r.lower()}", "status": "ACTIVE", "role": r} for r in ("OWNER_APPROVER", "LABELLER", "EXPERT", "SUITE_AUTHOR")]
-    monkeypatch.setattr(S, "governed", lambda file, source=None: did.append("read") or json.dumps({"entries": entries}))
-    before = path.read_bytes()
-
-    def fails(argv, **kw):
-        raise S.subprocess.CalledProcessError(1, argv)
-    monkeypatch.setattr(S, "child", fails)
-    with pytest.raises(S.subprocess.CalledProcessError):
-        S.register(S.Steps(dry=False))
-    assert path.read_bytes() == before and did == [] and json.loads(before)["controller"]["reviewers_as_of"] is None
-    monkeypatch.setattr(S, "child", lambda argv, **kw: did.append(("fetch", argv[-1])))
-    began = S.datetime.now(S.timezone.utc).replace(microsecond=0)
-    S.register(S.Steps(dry=False))
-    doc = json.loads(path.read_text())
-    assert did[0] == ("fetch", f"+refs/heads/governance/phase1-controls:{S.GOVERNANCE_REF}") and did[1] == "read"
-    assert [e["role"] for e in doc["controller"]["reviewers"]] == ["OWNER_APPROVER", "LABELLER", "EXPERT"] and doc["broker"]["owners"] == doc["controller"]["owners"] == entries[:1]
-    assert began <= S.datetime.fromisoformat(doc["controller"]["reviewers_as_of"].replace("Z", "+00:00")) <= S.datetime.now(S.timezone.utc)
-    assert [e["status"] for e in zones.register_now(doc, "controller", "reviewers")] == ["ACTIVE", "REVOKED", "ACTIVE"]           # what was revoked here stays so
-    S.keep_the_owners_words(fresh := document())
-    assert fresh["controller"]["reviewers_as_of"] is None                                                              # an install may bring an older register
+def test_at_fr_vr_18_the_controller_reaches_the_register_through_a_unit_of_root_alone(monkeypatch):
+    """CR-0170 point 6: the socket opens for the controller's user only, the program behind it knows the address of root's clone and the one branch, and the
+    controller itself still has no way to the network."""
+    said = lambda url: lambda argv, **kw: SimpleNamespace(stdout=url + "\n", returncode=0)  # noqa: E731
+    wrote = {}
+    do = SimpleNamespace(write=lambda path, text, *a, **kw: wrote.update({path.name: text}))
+    monkeypatch.setattr(S, "child", said("https://github.com/pmgarg/asmh"))
+    doc = document()
+    S.register_units(doc, do)
+    listens, answers = wrote["asmh-register.socket"], wrote["asmh-register@.service"]
+    assert doc["controller"]["register_socket"] == "/run/asmh-register.sock" and "ListenStream=/run/asmh-register.sock\n" in listens
+    assert f"SocketUser={S.CONTROLLER}\nSocketMode=0600\nAccept=yes\n" in listens
+    assert f"ExecStart={doc['python']} -I -B -m asmh.security.register_source --url https://github.com/pmgarg/asmh --ref refs/heads/governance/phase1-controls\n" in answers
+    assert "DynamicUser=yes\n" in answers and "StandardInput=socket\nStandardOutput=socket\n" in answers and "\nCapabilityBoundingSet=\n" in answers and "%" not in answers
+    for url in ("", "git@github.com:pmgarg/asmh", "file:///srv/x", "https://github.com/a b"):
+        wrote.clear()
+        monkeypatch.setattr(S, "child", said(url))
+        with pytest.raises(S.Refused, match="no https address"):
+            S.register_units(doc, do)
+        assert wrote == {}
 
 
 def _the_signers(custody):

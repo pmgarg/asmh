@@ -180,7 +180,7 @@ def test_no_record_of_a_customer_comes_into_the_service_or_its_evidence(staged, 
         gone(self)
     monkeypatch.setattr(ContainerTarget, "remove", heard)
     assert staged.ask("tells")["rollback_rehearsal"] == "FAIL"
-    assert "cannot read the sales of [7, 7, 7]" in " ".join(words) and "4242" not in " ".join(words) + json.dumps(list(staged.records.values())) and staged.sales() == 4
+    assert "cannot read the sales of [7, 7, 7, 7, 7]" in " ".join(words) and "4242" not in " ".join(words) + json.dumps(list(staged.records.values())) and staged.sales() == 4
     (a,) = staged.target.ask("PRODUCTION", "rel_first", [{"path": "/count"}])["answers"]
     assert a["code"] == 200 and set(a) == {"code", "ms"}
 

@@ -178,7 +178,7 @@ def test_another_licence_profile_or_an_approved_policy_is_another_question(built
 
 def looked(built, *, file=None, adversarial={"outcome": "PASS", "said": "mutation score 0.9 reaches the threshold 0.7"}, attack=lambda *a, **k: Scan(tools={"zap": "none"}), **manifest):
     judge = another_judge(built, attack=attack)
-    return results(judge.security(manifest={**built.handed["manifest"], **manifest}, file=built.handed["file"] if file is None else file, adversarial=adversarial, inputs="x"))
+    return results(judge.security(manifest={**built.handed["manifest"], **manifest}, file=built.handed["file"] if file is None else file, adversarial={"signed_in": [], **adversarial}, inputs="x"))
 
 
 @W.needs_build
@@ -193,6 +193,9 @@ def test_the_security_and_quality_items_say_what_the_scans_found(built):
     assert looked(built, attack=lambda *a, **k: Scan(findings=["attack: XSS at /"], open=["x"]))["SEC-1"][0] == "FAIL"
     got = looked(built, attack=lambda *a, **k: Scan(open=["nobody answered GET /"]))
     assert (got["SEC-1"][0], got["QLT-2"][0]) == ("UNVERIFIABLE", "PASS") and "nobody answered" in got["SEC-1"][1]
+
+    got = looked(built, adversarial={"outcome": "PASS", "said": "", "signed_in": ["interface IF-LOGIN of the design (\"login\")"]})             # CR-0132 point 3
+    assert (got["SEC-1"][0], got["QLT-2"][0]) == ("UNVERIFIABLE", "PASS") and "NOT attacked, for it needs a sign-in" in got["SEC-1"][1] and "IF-LOGIN" in got["SEC-1"][1]
 
     def away(*a, **k):
         raise Unavailable("the container engine is away")

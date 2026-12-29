@@ -183,6 +183,7 @@ TABLE: dict[str, dict[str, object]] = {
         "datasets": ([{"name": "d", "digest": "sha256:" + "0" * 64, "substituted": False, "there": True}], "did not hand over"),
         "policy_bundle": ({"version": "1.0.0", "digest": "sha256:" + "0" * 64}, "policy bundle")},
     "replay_decision": {"envelope": ({}, "not an owner operation file"), "policy_bundle": ({"version": "1.0.0", "digest": "sha256:" + "0" * 64}, "policy bundle")},
+    "decisions_stand": {"files": ([{}], "signed files come as")},      # what is false inside one of them: test_controller_science.py, ..._a_signed_file_stands_only_while
     "gate_evidence": {                                              # and tests/dev/test_controller_gates.py, by gate what `about` names
         "gate": ("RELEASE", "evaluates no gate"), "repository": NO_REPOSITORY, "commit": ("0" * 40, "was not handed over"), "tree": ("0" * 40, "is the tree .* here, not"),
         "task": (new_id("tsk"), "none of the build tasks"), "tasks": (None, "none of the build tasks"), "about": ({"outcome": "PASS"}, "asked about with exactly"),
@@ -209,7 +210,7 @@ TABLE: dict[str, dict[str, object]] = {
         "policy_bundle": ({"version": "1.0.0", "digest": "sha256:" + "0" * 64}, "no evidence for these constraints"), "created_at": "SHOWN: as for publish",
         "shipped": ("0" * 40, "was not handed over")},
 }
-SCIENCE = ("calibrate", "paper_runtime", "scientific_replay", "replay_decision")
+SCIENCE = ("calibrate", "paper_runtime", "scientific_replay", "replay_decision", "decisions_stand")
 READS = sorted(CS.STORE - {"admit", "analyse_test", "record_review", "dispute", "record_qualification_evidence"})
 
 

@@ -168,9 +168,12 @@ def test_the_service_says_which_of_its_records_stand_for_one_question_of_the_dep
         ask(policy_bundle={**Z.BUNDLE, "digest": "sha256:" + "0" * 64})
 
 
+NO_MODEL = {"models": [], "missing": ""}
+
+
 def security(built, **adversarial):
     """What the control plane hands over for SEC-1 and QLT-2, with its own answer for SEC-2."""
-    return {**{k: built.handed[k] for k in ("manifest", "file", "inputs")}, "adversarial": {"outcome": "PASS", "said": "of the control plane", "risky": [], "of": {}, **adversarial}}
+    return {**{k: built.handed[k] for k in ("manifest", "file", "inputs")}, "adversarial": {"outcome": "PASS", "said": "of the control plane", "risky": [], "of": {}, "signed_in": [], "threat": NO_MODEL, **adversarial}}
 
 
 COUNTS = {"check": "mutation", "outcome": "PASS", "threshold": 0.7, "killed": 9, "survived": 1, "unverifiable": 0, "mutants": 10}
@@ -196,6 +199,48 @@ def test_qlt_2_refers_to_the_services_own_answer_for_sec_2(built, zone, monkeypa
     assert qlt()[0] == "PASS" and qlt(risky=["tsk_1"])[0] == "UNVERIFIABLE"
     zone.whole("FAIL")
     assert qlt()[0] == "FAIL"
+
+
+WITH_USERS = {"statement": "A manager signs in and sees the sums."}
+
+
+def _people(kind):
+    from tests.dev.test_threat_model import model
+    return {"models": [model(identities=[{"id": i, "kind": kind} for i in ("employee", "manager")], abuse_cases=[
+        {**a, "mitigation": "the input is checked"} for a in model()["abuse_cases"]])], "missing": ""}
+
+
+@W.needs_build
+@pytest.mark.parametrize("over, kw, about, says", [
+    ({}, {}, {}, None), ({}, {}, {"threat": _people("ANONYMOUS")}, None),
+    (WITH_USERS, {}, {}, 'requirement {REQ} ("signs in")'),
+    ({}, {"operation": "login"}, {}, 'interface IF-CALC of the design ("login")'),
+    ({}, {}, {"threat": _people("END_USER")}, "employee (END_USER) at api of the threat model"),
+    ({}, {}, {"threat": {"models": [], "missing": "no threat model"}}, "no threat model says who uses the product")])
+def test_sec_1_takes_the_authenticated_interfaces_from_what_was_approved(built, zone, monkeypatch, over, kw, about, says):
+    """AT-FR-RL-03, CR-0132 point 3: the attack on the running product is over and saw no sign-in, which shows nothing: the signed requirements, the design or the
+    threat model name one, or cannot say. Whatever the control plane found itself is not asked. Without any the honest release passes."""
+    monkeypatch.setattr(ReleaseJudge.__init__, "__kwdefaults__", {**ReleaseJudge.__init__.__kwdefaults__, "attack": lambda *a, **k: Scan(tools={"zap": "stand-in"})})
+    zone.whole()
+    SA.show(zone.service, SA.requirement(REQ, version=2, **over), day=1, obligations={"TO-ADD": [f"{REQ}.AC1"], "TO-MUL": [f"{REQ}.AC2"]}, **kw)
+    r = zone.items(security(built, **about), "security")["SEC-1"]["result"]
+    assert r["outcome"] == ("PASS" if says is None else "UNVERIFIABLE"), r["details"]
+    assert says is None or says.format(REQ=REQ) in r["details"] and "NOT attacked" in r["details"]
+    assert "that no threat model exists" in r["details"] or about
+
+
+@W.needs_build
+def test_sec_1_is_open_for_a_requirement_that_no_person_answered(built, zone, monkeypatch):
+    """CR-0132 point 3, CR-0084: silence in the signed review does not say that there is no sign-in; nor does a threat model that cannot be read."""
+    monkeypatch.setattr(ReleaseJudge.__init__, "__kwdefaults__", {**ReleaseJudge.__init__.__kwdefaults__, "attack": lambda *a, **k: Scan(tools={"zap": "stand-in"})})
+    monkeypatch.setattr(SA, "security_no", lambda _shown: {})
+    zone.whole()
+    SA.show(zone.service, SA.requirement(REQ, version=2), day=1, obligations={"TO-ADD": [f"{REQ}.AC1"], "TO-MUL": [f"{REQ}.AC2"]})
+    r = zone.items(security(built), "security")["SEC-1"]["result"]
+    assert r["outcome"] == "UNVERIFIABLE" and f"nobody answered in the signed review whether requirement {REQ}" in r["details"]
+    for bad in ({"models": []}, {"models": [{"identities": []}], "missing": ""}):
+        with pytest.raises(ValidationError, match="threat model"):
+            zone.items(security(built, threat=bad), "security")
 
 
 def tampered(h):
@@ -262,7 +307,7 @@ def test_a_row_is_asked_with_what_it_names_and_nothing_else(built, zone):
     m = h["manifest"]
     good = {"manifest": m, "file": h["file"], "trust": h["trust_record"], "envelopes": h["envelopes"], "reports": h["reports"], "admitted": [list(x) for x in h["admitted"]],
             "copied": h["copied"], "profile": "COMMERCIAL_SAAS"}
-    look = {"manifest": m, "file": h["file"], "risky": [], "asked": record_digest([])}
+    look = {"manifest": m, "file": h["file"], "risky": [], "threat": NO_MODEL, "asked": record_digest([])}
     assert (set(good), set(look)) == (set(GATES["RELEASE_SUPPLY"].about), set(GATES["RELEASE_SECURITY"].about))
 
     def ask(gate="RELEASE_SUPPLY", about=good, **over):

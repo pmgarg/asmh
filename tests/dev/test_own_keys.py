@@ -71,14 +71,14 @@ def test_at_fr_vr_18_a_signed_answer_counts_for_one_sheet_one_project_and_one_pu
 
 def test_no_other_reader_of_signatures_takes_the_two_roles():
     """AT-FR-VR-18, AT-FR-VR-20: approvals, protocols, releases, reviews, held-out suites and evidence each name the roles whose signature they take. In the
-    whole product only the register and the table of signed operations name these two; "EXPERT" is also the name of a way to score a rubric's leaf."""
+    whole product only the register, the program that reads its entries from the governance branch (it checks no signature) and the table of signed operations name these two; "EXPERT" is also the name of a way to score a rubric's leaf."""
     root, named = Path(asmh.__file__).parent, {}
     for f in sorted(root.rglob("*.py")):
         for n in ast.walk(ast.parse(f.read_text(encoding="utf-8"))):
             word = n.value if isinstance(n, ast.Constant) else n.id if isinstance(n, ast.Name) else n.attr if isinstance(n, ast.Attribute) else None
             if word in OWN:
                 named.setdefault(word, set()).add(str(f.relative_to(root)))
-    register = {"evals/reviewers.py", "policy/waiver_authority.py"}
+    register = {"evals/reviewers.py", "policy/waiver_authority.py", "security/register_source.py"}
     assert named["LABELLER"] == register
     assert named["EXPERT"] - {"schemas/models/artifacts/scientific_replay_record_schema.py"} == register | {
         "sched/owner_operations.py", "verify/scientific/replay.py", "verify/scientific/rubric.py"}, named["EXPERT"]
