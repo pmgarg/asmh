@@ -524,6 +524,11 @@ class PathWorld:
         subprocess.run(["docker", "stop", "-t", "1", name], capture_output=True, check=True)
         return str(name)
 
+    @staticmethod
+    def started_again(name: str) -> None:
+        """A person starts the stopped container again. The harness itself starts no release again that failed in production (CR-0112 point 5)."""
+        subprocess.run(["docker", "start", name], capture_output=True, check=True)
+
     def newest(self) -> Any:
         from asmh.core.api import ReadView
         with self.p.store.read() as u:

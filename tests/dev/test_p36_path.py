@@ -152,9 +152,15 @@ class Path36:
 
     # ------------------------------------------------------------------------------------------------ a bad release
     def a_bad_release_goes_back_by_itself(self) -> Any:
-        """It passes every check in staging; only customers notice. Nobody is asked before it is taken back."""
+        """It passes every check in staging; only customers notice. Nobody is asked before it is taken back. The release that stays is running by then,
+        because a person started it again: had it stayed down, nothing would be started and the incident would escalate (CR-0112 point 5; that case is in
+        test_release_pipeline.py)."""
         self.w.agents.script = {**self.w.agents.script, "REPAIR": bad_repair}
-        self.w.break_production()                                    # the reason for the next change
+        before = len(self.incidents())
+        stopped = self.w.break_production()                          # the reason for the next change
+        self.w.until(lambda: len(self.incidents()) > before, turns=5)
+        assert len(self.incidents()) == before + 1
+        self.w.started_again(stopped)
         customers = Customers(self.w.door())
         try:
             self.reach("ROLLED_BACK", lambda: r if (r := self.w.newest()).entity_id not in (self.first, self.second) else None, turns=60)

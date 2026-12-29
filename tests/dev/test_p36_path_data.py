@@ -7,7 +7,6 @@ the person who starts the stopped container of production again. A world takes 5
 from __future__ import annotations
 
 import sqlite3
-import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -50,7 +49,7 @@ class Shop:
         name = w.break_production()
         w.until(lambda: len(self.steps.incidents()) > before, turns=5)
         assert len(self.steps.incidents()) == before + 1
-        subprocess.run(["docker", "start", name], capture_output=True, check=True)
+        w.started_again(name)
 
     def second(self) -> Any:
         return r if (r := self.w.newest()).entity_id != self.first else None

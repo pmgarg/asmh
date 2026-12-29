@@ -79,7 +79,7 @@ class Story:
         w.agents.script = {**w.agents.script, "REPAIR": offer}
         saw["first incident"] = self.incident(first)
         saw["what the first contains"] = self.read(lambda v: tree.problems(v, first, PRODUCTION, tree_only=True))
-        w.break_production()                                                   # RB-a: the only release before it is one that failed
+        stopped = w.break_production()                                         # RB-a: the only release before it is one that failed
         saw["restore"] = self.read(lambda v: self.machine.rollback_target(v, second))
         served: set[str] = set()
 
@@ -91,6 +91,7 @@ class Story:
         saw["third"] = third = str(w.newest().entity_id)
         saw["served after the second fault"], saw["second incident"] = served, self.incident(second)
 
+        w.started_again(stopped)                                               # by a person: the harness never starts it again (CR-0112 point 5)
         saw["canary"] = (self.state(third), self.active())                    # CAN-a: what it breaks is agreed only now
         saw["about"] = self.agreed()
         w.until(lambda: self.state(third) in ENDED, turns=10)
@@ -112,11 +113,11 @@ class Story:
         """A second worker composes the next release at the same time as the plane, and its build takes longer: it ends when the returned function
         is called. What it says: why the release is refused, and the release's id."""
         composed, pipeline = self.tree.compose(self.w.pid), self.w.path.pipeline
-        built = pipeline.build.build(composed, pipeline.runtime_manifest(composed)[1])
+        built = pipeline.build.build(composed, pipeline.runtime_manifest(composed)[1], pipeline.copied(composed.source_tree)["found"])
 
         def arrives() -> tuple[str, str | None]:
             known, real = {r.entity_id for r in self.path.all("release")}, pipeline.build
-            pipeline.build = SimpleNamespace(build=lambda _c, _r: built)
+            pipeline.build = SimpleNamespace(build=lambda *_a: built)
             try:
                 pipeline.create(composed, name="the slower one")
                 why = "nobody refused it"
