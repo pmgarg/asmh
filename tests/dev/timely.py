@@ -2,81 +2,107 @@
 
 A host that is slower than that window gets the engine's own fail-closed outcome instead: nothing is answered, or a DENY for the deadline.
 That is as safe, and test_cp29_durable_late_settlement and test_cp28_decision_settlement test it, but it is not the path these tests are
-about. `needs_timely_decisions` sees it from what the engine itself writes and sets the test up again on fresh state.
+about. `needs_timely_decisions` watches the calls that the test itself makes. When the engine recorded that it denied exactly that call for
+time, the try ends there, before the test looks at the answer, and the test is set up again on fresh state.
 
-A try in which the engine wrote no such record is final, passed or failed: no failure on a host that was fast enough is repeated. A test
-that fails and is too late every time fails with its own error. A failed assertion marked NEGATIVE (something that must never happen), or
-that nothing was executed, is final too, however late the try was: no repetition may hide a wrong answer."""
+Nothing else is ever repeated (DEC28C-02): a failed assertion and every other exception are final at the first try, whatever was late
+elsewhere in it. A call that a test makes late itself stands under `late_on_purpose` and ends no try. A test that is too late every time
+fails."""
 from __future__ import annotations
 
-import ast
 import functools
 import threading
-from pathlib import Path
+from concurrent.futures import Future, ThreadPoolExecutor, wait
+from contextlib import contextmanager
 
 import pytest
 
+from asmh.adapters.endpoints import RunEndpoints
 from asmh.policy.engine import PolicyEngine
 
 TRIES = 5
 LATE_REASONS = {"decision_deadline", "endpoint_timeout"}        # the two platform DENYs for time, as logged
-FINAL = (": NEGATIVE ", "not _executed(")                       # a failure of such a statement is never repeated
+_PURPOSE = threading.local()
 
 
-class TooLate(Exception):
-    """A test's own finding that the host passed a window (one the engine writes no such record for)."""
+class TooLate(BaseException):
+    """The host passed the window of the call the test just made. No Exception: neither the product nor `pytest.raises` takes it for its own."""
+
+
+@contextmanager
+def late_on_purpose():
+    """The test's own calls in this block may be late: what comes back is the test's to judge."""
+    was, _PURPOSE.on = getattr(_PURPOSE, "on", False), True
+    try:
+        yield
+    finally:
+        _PURPOSE.on = was
 
 
 class _Watch:
-    """The platform DENYs for time that this process' engines write from now on. The endpoint answers when its window ends, while the late
-    decision's own thread still runs, so `late` lets every decision under way finish first."""
+    """What this process' engines deny for time from now on, by decision and by request. An endpoint answers when its window ends, while the
+    late decision's own thread still runs: an answer without a decision waits for it, and so does the end of a try, whose patches that thread
+    still uses."""
 
     def __init__(self, patches):
         self.denies: list[str] = []
-        self.idle, self.running = threading.Condition(), 0
-        write, decide = PolicyEngine._write, PolicyEngine.decide
+        self.requests: set[str] = set()
+        self.writers: list[int] = []                             # the thread that wrote each of `denies`
+        self.test = threading.get_ident()
+        self.under_way: list[Future] = []                        # what the endpoints gave their decision threads
+        submit = ThreadPoolExecutor.submit
+        write, decide, handle = PolicyEngine._write, PolicyEngine.decide, RunEndpoints.handle
 
-        def watched_write(engine, *a, **kw):
-            got = write(engine, *a, **kw)
+        def watched_write(engine, draft, out, payload, request_key, *a, **kw):
+            got = write(engine, draft, out, payload, request_key, *a, **kw)
             for logged in (getattr(got[0], "payload", None) or {}, got[2]):     # the event in the log and the record just written
                 if LATE_REASONS & set(logged.get("reasons") or ()):
                     self.denies.append(str(logged.get("decision_id")))
+                    self.writers.append(threading.get_ident())
+                    if request_key is not None:
+                        self.requests.add(request_key)
             return got
 
         def watched_decide(engine, *a, **kw):
-            with self.idle:
-                self.running += 1
+            before = len(self.denies)
             try:
-                return decide(engine, *a, **kw)
-            finally:
-                with self.idle:
-                    self.running -= 1
-                    self.idle.notify_all()
+                answer, failed = decide(engine, *a, **kw), None
+            except Exception as e:  # noqa: BLE001 - raised again below, as what it is
+                answer, failed = None, e
+            own = threading.get_ident() in self.writers[before:]                # the engine's record of this very call, written inside it
+            self.end_if_late(answer, kw.get("request_key"), failed, own)
+            if failed is not None:
+                raise failed
+            return answer
+
+        def watched_handle(endpoints, endpoint, run_id, **kw):
+            answer = handle(endpoints, endpoint, run_id, **kw)
+            if endpoint == "permission":
+                self.end_if_late(answer.body, f"b2:{run_id}:permission:{kw.get('idempotency_key')}")
+            return answer
+
+        def watched_submit(pool, *a, **kw):
+            made = submit(pool, *a, **kw)
+            if pool._thread_name_prefix == "asmh-pdp":
+                self.under_way.append(made)
+            return made
+        patches.setattr(ThreadPoolExecutor, "submit", watched_submit)
         patches.setattr(PolicyEngine, "_write", watched_write)
         patches.setattr(PolicyEngine, "decide", watched_decide)
+        patches.setattr(RunEndpoints, "handle", watched_handle)
 
-    def late(self) -> bool:
-        with self.idle:
-            self.idle.wait_for(lambda: not self.running, timeout=10)
-        return bool(self.denies)
+    def settled(self):
+        wait(self.under_way, timeout=10)
 
-
-def _refutes(e, file) -> bool:
-    """A statement of the test's own file that failed is one of `FINAL`. Unreadable: it counts as one."""
-    tb, at = e.__traceback__, set()
-    while tb is not None:
-        if tb.tb_frame.f_code.co_filename == file:
-            at.add(tb.tb_lineno)
-        tb = tb.tb_next
-    try:
-        text = Path(file).read_text(encoding="utf-8")
-        tree = ast.parse(text)
-    except (OSError, ValueError, SyntaxError):
-        return True
-    lines = text.splitlines()
-    spans = [(n.lineno, n.body[0].lineno - 1 if getattr(n, "body", None) else n.end_lineno)       # of a block, its header alone
-             for n in ast.walk(tree) if isinstance(n, ast.stmt)]
-    return any(any(m in line for m in FINAL) for a, b in spans if any(a <= k <= b for k in at) for line in lines[a - 1:b])
+    def end_if_late(self, answer, request_key, failed=None, own=False):
+        """Ends the try when the call just answered in the test's own thread is one that the engine recorded as denied for time."""
+        if threading.get_ident() != self.test or getattr(_PURPOSE, "on", False):
+            return
+        given = answer.get("decision_id") if hasattr(answer, "get") and answer.get("decision") else None
+        if given is None:
+            self.settled()
+        if str(given) in self.denies if given is not None else own or request_key in self.requests:
+            raise TooLate(f"the engine denied this call for time: {given or request_key}") from failed
 
 
 def needs_timely_decisions(test):
@@ -94,7 +120,9 @@ def needs_timely_decisions(test):
                     own["monkeypatch"] = patches
                 try:
                     return test(**own)
-                except (Exception, pytest.fail.Exception) as e:  # noqa: BLE001 - judged below, never swallowed
-                    if n == TRIES or _refutes(e, test.__code__.co_filename) or not (isinstance(e, TooLate) or watch.late()):
+                except TooLate:
+                    if n == TRIES:
                         raise
+                finally:
+                    watch.settled()
     return run

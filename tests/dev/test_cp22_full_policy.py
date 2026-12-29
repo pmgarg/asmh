@@ -17,7 +17,8 @@ from tests.dev.test_approvals import H, World
 from tests.dev.test_dep_controller import ORG, Registry, publish
 from tests.dev.test_dependency_admission import DOC
 from tests.dev.test_integration_flow import DIRECTORY, Clock, Platform
-from tests.dev.test_run_permissions import CTX, ask_bundle, ask_world, request, run_view  # noqa: F401
+from tests.dev.test_run_permissions import CTX, ask_bundle, ask_rules, fresh_ask, request, run_view  # noqa: F401
+from tests.dev.timely import needs_timely_decisions
 from tests.dev.k5_fixtures import admit_synthetic, k5_project
 
 SEC = {"id": "sam-sec", "kind": "human"}
@@ -194,10 +195,11 @@ def test_maintenance_restales_an_approval_whose_bound_subject_changed():
 
 
 # ------------------------------------------------------------------------------------------ Fpolicy-03 (P2)
-def test_human_denied_ask_counts_toward_the_rejection_limit(ask_world):
+@needs_timely_decisions
+def test_human_denied_ask_counts_toward_the_rejection_limit(ask_rules):  # noqa: F811
     """Fpolicy-03 (a). Pre-fix: ten retries all answered DENY 'ask_approval_denied_or_expired', none was logged as a
     DENY, run_denials stayed 0 and the run never reached rejection_limit_reached."""
-    w, dec = ask_world
+    w, dec = fresh_ask(ask_rules)
     dec.decide(run_view(), request("shell", {"command": "make deploy"}))
     with w.store.read() as u:
         (apr,) = u.projections.list("approval")
