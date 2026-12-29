@@ -26,7 +26,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping, Protocol, Sequence
 
-from asmh.core.api import AsmhError, ReadView, Unavailable, ValidationError, documents, workdirs
+from asmh.core.api import AsmhError, PolicyDenied, ReadView, Unavailable, ValidationError, documents, workdirs
 from asmh.release import bundle, router
 from asmh.release import stored_data
 from asmh.release.model import ENVIRONMENTS, PRODUCTION, STAGING, STAGE_OF_INTENT, manifest_record
@@ -61,6 +61,7 @@ class DeployTarget(Protocol):
     def clear(self, environment: str, key: str) -> Mapping[str, Any]: ...          # nothing serves here any more
     def keep(self, environment: str, key: str, release_id: str, digest: str) -> Mapping[str, Any]: ...    # only this one, which runs already; nothing is started
     def fail(self, environment: str, key: str, reason: str) -> None: ...            # its traffic goes back; the key is spent
+    def take_away(self, environment: str, key: str, stays: str, reason: str) -> None: ...    # every release but this one is out; nothing is started, the key is spent
     def outcome(self, environment: str, key: str) -> Mapping[str, Any] | None: ...
     def running(self, environment: str) -> tuple[Revision, ...]: ...
     def ask(self, environment: str, release_id: str, requests: Sequence[Mapping[str, Any]]) -> Mapping[str, Any]: ...
@@ -156,6 +157,21 @@ class ContainerTarget:
             if stay and len(stay) != len(state["active"]):
                 stay[0] = {**stay[0], "percent": 100 - sum(r["percent"] for r in stay[1:])}
                 self._change_over(environment, state, stay)
+            state["keys"].setdefault(key, {}).update(state="FAILED", reason=reason[:600])
+            self._save(environment, state)
+
+    def take_away(self, environment: str, key: str, stays: str, reason: str) -> None:
+        """A rollback whose earlier release `stays` may not or cannot come back: every other release leaves the traffic and is ended, and nothing is started.
+        What the environment has of `stays` is left as it is found, for a person. The key is spent only when the door and the engine confirm it."""
+        with self._held(environment) as state:
+            gone = [r for r in state["active"] if r["release_id"] != stays]
+            if gone:
+                left = [r for r in state["active"] if r["release_id"] == stays][:1]
+                self._change_over(environment, state, [{**r, "percent": 100} for r in left])
+            if state["active"] or gone:
+                shown = {r["key"] for r in self.traffic(environment)["revisions"] or ()} - {r["key"] for r in state["active"]}
+                if shown or any(self._inspect(r["container"]) for r in gone):
+                    raise Unavailable(f"the failed release was not confirmed to be out of {environment}")
             state["keys"].setdefault(key, {}).update(state="FAILED", reason=reason[:600])
             self._save(environment, state)
 
@@ -684,13 +700,21 @@ class ReleaseAdapter:
             done = dict(self.target.keep(environment, key, params["restores"], params["remains"]))
             if done["kept"]:
                 return done
-        if self.kind == "ROLLBACK" and params["restores"] is not None and (intent.get("permission") or {}).get("may_start") is not True:
-            why = f"{params['restores']} does not run in {environment} from its file, and it does not pass the release decision: it is not started"
-            self.target.fail(environment, key, why)
-            raise DeployFailed(why)
+        if self.kind == "ROLLBACK" and params["restores"] is not None:
+            try:
+                if (intent.get("permission") or {}).get("may_start") is not True:
+                    raise DeployFailed(f"{params['restores']} does not run in {environment} from its file, and it does not pass the release decision: it is not started")
+                return dict(self.target.apply(environment, self._revision(key, params["restores"], 100)))
+            except (DeployFailed, PolicyDenied) as e:
+                if params.get("remains") is None:                # the failed release serves everybody: only a release that can replace it ends that
+                    if isinstance(e, PolicyDenied):
+                        raise
+                    self.target.fail(environment, key, e.detail)
+                else:
+                    self.target.take_away(environment, key, params["restores"], e.detail)
+                raise DeployFailed(e.detail) from None
         if self.kind == "ROLLBACK":
-            return dict(self.target.clear(environment, key) if params["restores"] is None else
-                        self.target.apply(environment, self._revision(key, params["restores"], 100)))
+            return dict(self.target.clear(environment, key))
         with self.engine.store.read() as u:
             why = self.verifier.claim_refusal(ReadView(u), {**intent, "kind": self.kind})
         if why is not None:
@@ -716,7 +740,8 @@ class ReleaseAdapter:
         now = self.target.running(environment)
         detail = {"running": [vars(r) | {"digests": list(r.digests)} for r in now], "outcome": dict(done)}
         if done.get("state") == "FAILED":
-            return "DIFFERENT", detail
+            back = self.kind == "ROLLBACK" and params.get("remains") is not None         # not over while the failed release is still there (CR-0112)
+            return ("ABSENT" if back and any(r.release_id != params["restores"] for r in now) else "DIFFERENT"), detail
         if self.kind == "ROLLBACK" and "removes" in params:      # the end of the project: done is when nothing serves and nothing it names is there
             there = sorted(set(params["removes"]) & set(self.target.left(environment)))
             return ("ABSENT" if now or there else "PRESENT"), {**detail, "left": there}

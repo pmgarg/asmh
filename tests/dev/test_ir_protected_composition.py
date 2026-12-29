@@ -625,10 +625,12 @@ def _a_person_signs(monkeypatch, F, folder, answered):  # noqa: N803
         port = ports.setdefault("it", AR.RunnerApprovalReviewer(self.p, SimpleNamespace(decide=lambda _a: None), folder, owner_register(), log=lambda _line: None))
         assert port.decide(a) is None
         packet, (entry, cred, _path) = json.loads((folder / a["id"] / AR.PACKET_FILE).read_text()), SA.owner_key()
+        self.p.cp.directory.principals.setdefault(cred.identity, {"kind": "human", "roles": ["owner", "reviewer"]})      # as ApprovalReviewPort does, whichever question comes first
         body = AR.decision_body(packet, "APPROVE", identity=cred.identity, role=entry["role"], key_id=cred.key_id)
         (folder / a["id"] / AR.DECISION_FILE).write_text(json.dumps(AR.sign_decision(body, cred, lambda _shown: AR.confirmation_phrase(body))))
         answered.append(a["subject"]["type"])
-        return port.decide(a)
+        port.decide(a)
+        assert not port.refused, port.refused
     monkeypatch.setattr(F._Phase2Reviewer, "decide", decide)
 
 

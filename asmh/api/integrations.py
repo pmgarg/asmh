@@ -315,8 +315,8 @@ class RepositoryHostAdapter:
         return None
 
     def _known(self) -> None:
-        """Asked before every write and before every look that settles one: the name still leads to the recorded repository. A name can be given to
-        another one, and what stands there says nothing about this project's writes."""
+        """Asked before every write and with every look or answer that settles one: the name still leads to the recorded repository. A name can be given
+        to another one, and what stands there says nothing about this project's writes."""
         with self.engine.store.read() as u:
             why = self.repository_refusal(ReadView(u))
             rec = u.projections.get(f"record:{REPOSITORY_HOST}", self.project_id)
@@ -434,14 +434,21 @@ class RepositoryHostAdapter:
             got = self.client.request("PATCH", f"/repos/{repo}/pulls/{int(b['number'])}", {"title": title, "body": body})
             if got.status != 200 or not isinstance(got.body, Mapping):
                 raise Unavailable(f"the host did not change pull request {b['number']}: {got.message}")
+        self._known()                                          # the answer counts only when the name still leads to the recorded repository
         seen, said = self._compare(b, dict(got.body))
         if seen != "PRESENT":
             raise Conflict(f"the host's answer is not what was written: {said}")
         return said
 
     def _look(self, b: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
-        """What the host shows of one write: PRESENT, ABSENT (as before it), or DIFFERENT (somebody else's work). Asked of the recorded repository only."""
+        """What the host shows of one write: PRESENT, ABSENT (as before it), or DIFFERENT (somebody else's work). Asked of the recorded repository only, which
+        is asked before the look and after it."""
         self._known()
+        seen = self._shows(b)
+        self._known()
+        return seen
+
+    def _shows(self, b: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
         if b["operation"] == PUSH:
             there = self._remote_head(b["branch"])
             return "PRESENT" if there == b["commit"] else "ABSENT" if (there or "") == b["expected"] else "DIFFERENT", {"head": there}
@@ -494,6 +501,7 @@ class RepositoryHostAdapter:
         if why := self.unsettled(task_id):
             raise Unavailable(why)
         there = self._remote_head(branch)
+        self._known()
         rec, version = self._record(task_id)
         if there != commit:
             ours = {rec.get("commit"), None} | {b["commit"] for _i, s, b in self._writes(task_id) if b["operation"] == PUSH and s != "ABORTED"}
@@ -560,6 +568,7 @@ class RepositoryHostAdapter:
         bound["text"] = record_digest({"title": title, "body": body})
         target = self.write_target({"operation": OPEN})
         there, previous = self._find(task_id, rec), 0
+        self._known()
         if there is not None and there.get("state") != "open" and rec.get("opened_for") != rec["candidate"] \
                 and (there.get("head") or {}).get("sha") != rec["commit"]:
             there, previous = None, int(there["number"])   # it was about an earlier candidate: this one gets a pull request of its own
@@ -831,6 +840,7 @@ class RepositoryHostAdapter:
         provenance record is written once, the branch moves only from the authorised revision."""
         branch, rev = b["target_branch"], b["target_revision"]
         head = self._fetch(branch)
+        self._known()                                          # after the look: what it brought is this repository's, or nothing is confirmed and nothing moves here
         if head is None:
             return "DIFFERENT", {"head": None}
         if not self.mirror.is_ancestor(rev, head):
@@ -867,6 +877,7 @@ class RepositoryHostAdapter:
         if here is not None:
             return here
         there = self._fetch(branch)
+        self._known()
         if there is None:
             raise Conflict(f"{self.config.repository} has no branch {branch}")
         self._git("update-ref", f"refs/heads/{branch}", there, "0" * 40)
@@ -888,6 +899,7 @@ class RepositoryHostAdapter:
         if there is None or here is None or not self.mirror.is_ancestor(here, there):
             return {"action": "REWRITTEN", "reason": f"{branch} on the host ({str(there)[:12]}) does not continue the harness's ({str(here)[:12]}): "
                                                      "somebody rewrote or removed it; the owner decides"}
+        self._known()                                          # nobody's commits but this repository's are taken in
         self.mirror.update_branch(branch, there, here)
         return {"action": "OUTSIDE_COMMITS", "from": here, "head": there}
 
@@ -1157,12 +1169,14 @@ class IssueTrackerAdapter:
         got = self.client.request("POST", f"/repos/{self.config.project_key}/issues/{n}/comments", {"body": text})
         if got.status != 201 or not isinstance(got.body, Mapping):
             raise Conflict(f"the tracker did not take the comment on issue {n}: {got.message}")
+        self._known()                                          # as with the code host: an answer of another repository confirms nothing
         return {"issue": n, "comment": got.body.get("id"), "external_id": idempotency_key}
 
     def observe(self, intent: Mapping[str, Any]) -> tuple[str, Mapping[str, Any]]:
         n, text = self._comment(intent, intent["idempotency_key"])
         self._known()
         rows = self.client.listing(f"/repos/{self.config.project_key}/issues/{n}/comments")
+        self._known()
         # only the harness's own comment is its own: anybody can write the same mark
         mine = [c for c in rows if _same(_login(c.get("user")), self.config.harness_login)
                 and f"{MARK}: {intent['idempotency_key']} " in str(c.get("body") or "")]

@@ -178,6 +178,66 @@ def test_a_write_whose_answer_was_lost_is_never_settled_from_another_repository(
         real(thaw(intents(h)[-1].data) if operation != "merge" else merge_intent(h))
 
 
+@pytest.mark.parametrize("operation", [*OPERATIONS, "merge"])
+def test_a_repository_that_takes_over_the_name_right_after_a_write_confirms_nothing(h, monkeypatch, operation):  # noqa: F811
+    """CR-0120 points 3 and 5: the write was made and answered, and the name leads elsewhere before it is confirmed. The answer and the other
+    repository's identical content count for nothing: no confirmation, no step of the harness's own copy."""
+    def taken(out):
+        h.gh.number = 2002
+        return out
+    if operation == "merge":
+        c, _n = h.ready()
+        h.merge(c)
+    else:
+        upto(h, operation)
+    if operation == "push":
+        real = h.adapter._git
+        monkeypatch.setattr(h.adapter, "_git", lambda *a, **kw: taken(real(*a, **kw)) if a[0] == "push" else real(*a, **kw))
+    else:
+        answer = h.gh.answer
+        monkeypatch.setattr(h.gh, "answer", lambda m, *a: answer(m, *a) if m == "GET" else taken(answer(m, *a)))
+    main, before = h.repo.host.head("main"), h.record()
+    h.d.drain()
+    assert h.gh.number == 2002 and (h.state() if operation == "merge" else h.writes()[-1][1]) == "MISMATCH"
+    assert h.repo.host.head("main") == main and h.record() == before
+    if operation == "merge":
+        assert h.gh.head("main") != main                                           # the merge itself is there: the owner decides what it means
+
+
+@pytest.mark.parametrize("operation", OPERATIONS)
+def test_a_name_that_is_taken_over_during_the_look_settles_nothing(h, monkeypatch, operation):  # noqa: F811
+    """CR-0120 point 3: the reconciler asks for the identity after what it saw, too."""
+    upto(h, operation)
+    lose_the_answer(h, monkeypatch)
+    real, git, answer = h.adapter.observe, h.adapter._git, h.gh.answer
+
+    def look(i):
+        monkeypatch.setattr(h.adapter, "_git", lambda *a, **kw: (git(*a, **kw), setattr(h.gh, "number", 2002))[0])
+        monkeypatch.setattr(h.gh, "answer", lambda m, path, *a: (answer(m, path, *a), "/pulls" in path and setattr(h.gh, "number", 2002))[0])
+        return real(i)
+    monkeypatch.setattr(h.adapter, "observe", look)
+    h.d.drain()
+    assert h.gh.number == 2002 and h.writes()[-1][1] == "MISMATCH"
+
+
+@pytest.mark.parametrize("last", ["ls-remote", "fetch"])
+def test_what_is_fetched_moves_nothing_here_when_the_name_leads_elsewhere(h, monkeypatch, last):  # noqa: F811
+    """The same rule where no write is open: commits of another repository are never taken for changes that people made in this one."""
+    here = h.repo.host.head("main")
+    h.gh.git("update-ref", "refs/heads/main", h.gh.git("commit-tree", f"{here}^{{tree}}", "-p", here, "-m", "elsewhere"))
+    real = h.adapter._git
+
+    def git(*a, **kw):
+        out = real(*a, **kw)
+        if a[0] == last:
+            h.gh.number = 2002
+        return out
+    monkeypatch.setattr(h.adapter, "_git", git)
+    with pytest.raises(PolicyDenied, match="number 2002, not number 1001"):
+        h.adapter.refresh()
+    assert h.repo.host.head("main") == here
+
+
 def merge_intent(h):  # noqa: F811
     with h.store.read() as u:
         return thaw(u.projections.get("side_effect_intent", h.intent).data)

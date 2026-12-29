@@ -164,6 +164,10 @@ class DeployDesk(SA.StagingDesk):
         self.taken_back(environment)
         self.target.fail(environment, key, reason)
 
+    def take_away(self, environment: str, key: str, stays: str, reason: str) -> None:
+        self.taken_back(environment)
+        self.target.take_away(environment, key, stays, reason)
+
     def running(self, environment: str) -> list[dict[str, Any]]:
         return [{"key": r.key, "release_id": r.release_id, "digests": list(r.digests), "percent": r.percent} for r in self.target.running(environment)]
 
@@ -184,6 +188,7 @@ CALLS: dict[str, tuple[dict[str, type], Callable[..., Any]]] = {
     "clear": ({"environment": str, "key": str}, DeployDesk.clear),
     "keep": ({"environment": str, "key": str, "release_id": str, "digest": str}, DeployDesk.keep),
     "fail": ({"environment": str, "key": str, "reason": str}, DeployDesk.fail),
+    "take_away": ({"environment": str, "key": str, "stays": str, "reason": str}, DeployDesk.take_away),
     "outcome": ({"environment": str, "key": str}, lambda d, environment, key: d.target.outcome(environment, key)),
     "running": ({"environment": str}, DeployDesk.running),
     "ask": ({"environment": str, "release_id": str, "requests": list},
@@ -248,6 +253,9 @@ class DeployDoor:
 
     def fail(self, environment: str, key: str, reason: str) -> None:
         self._ask("fail", environment=environment, key=key, reason=reason)
+
+    def take_away(self, environment: str, key: str, stays: str, reason: str) -> None:
+        self._ask("take_away", environment=environment, key=key, stays=stays, reason=reason)
 
     def outcome(self, environment: str, key: str) -> dict[str, Any] | None:
         return self._ask("outcome", environment=environment, key=key)

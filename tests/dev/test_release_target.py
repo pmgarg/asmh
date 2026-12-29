@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -10,7 +11,7 @@ from collections import Counter
 
 import pytest
 
-from asmh.core.api import ValidationError
+from asmh.core.api import Unavailable, ValidationError
 from asmh.release import bundle, router
 from asmh.release.targets import ContainerTarget, DeployFailed, Revision
 from tests.dev import release_world as W
@@ -93,6 +94,39 @@ def test_keeping_what_runs_starts_nothing(target, files):
     assert {c: seen.split()[0] for c, seen in there().items()} == {serving: before[serving].split()[0]} and [(r.key, r.percent) for r in target.running("PRODUCTION")] == [("int_back", 100)]
     target.fail("PRODUCTION", "int_spent", "x")
     assert target.keep("PRODUCTION", "int_spent", "rel_1", files["1"][0])["kept"] is False
+
+
+@W.needs_grader
+@pytest.mark.parametrize("earlier", ["stopped", "gone", "never there"])
+def test_a_failed_release_leaves_the_traffic_when_no_earlier_one_may_come_back(target, files, monkeypatch, earlier):
+    """CR-0112 point 5: it runs until then; its removal is confirmed by the door and the engine before the key is spent; nothing is started."""
+    if earlier != "never there":
+        target.apply("PRODUCTION", rev(files, "1", "int_1"))
+    target.apply("PRODUCTION", rev(files, "2", "int_canary", 5))
+    before = {r["release_id"]: r["container"] for r in target._state("PRODUCTION")["active"]}
+    if earlier != "never there":
+        target._docker("stop", "-t", "0", before["rel_1"])
+    if earlier == "gone":
+        target._docker("rm", "-f", before["rel_1"])
+    assert target._inspect(before["rel_2"])["Running"]
+    real = target.traffic
+    monkeypatch.setattr(target, "traffic", lambda e: {"revisions": [{"key": "int_canary", "percent": 100}]})
+    with pytest.raises(Unavailable, match="not confirmed"):
+        target.take_away("PRODUCTION", "int_back", "rel_1", "x")
+    assert target.outcome("PRODUCTION", "int_back") is None
+    monkeypatch.setattr(target, "traffic", real)
+    for _ in range(2):
+        target.take_away("PRODUCTION", "int_back", "rel_1", "it does not pass the release decision")
+    assert target.outcome("PRODUCTION", "int_back") == {"state": "FAILED", "reason": "it does not pass the release decision"}
+    assert not target._inspect(before["rel_2"]) and target._inspect(before.get("rel_1", "x")).get("Running", False) is False
+    assert [(r["key"], r["percent"]) for r in real("PRODUCTION")["revisions"] or ()] == ([] if earlier == "never there" else [("int_1", 100)])
+    assert get(target, "PRODUCTION")[0] >= 500
+    if earlier == "stopped":                                     # a person decides that it may run, and it serves again
+        target._docker("start", before["rel_1"])
+        until = time.monotonic() + 20
+        while get(target, "PRODUCTION") != (200, "1"):
+            assert time.monotonic() < until
+            time.sleep(0.2)
 
 
 @W.needs_grader

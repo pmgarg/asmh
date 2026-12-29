@@ -14,6 +14,7 @@ from asmh.core.api import PolicyDenied, PreconditionFailed, ReadView, bytes_dige
 from asmh.release.facts import ReleaseFacts
 from asmh.release.api import Revision
 from asmh.release.model import manifest_record
+from asmh.release.targets import DeployFailed
 from asmh.release.statements import BUILD_IDENTITY, VULNERABILITIES, statement
 from asmh.security.api import IN_TOTO_PAYLOAD_TYPE
 from asmh.sched import release_machine as M
@@ -243,11 +244,12 @@ def test_each_deployment_records_what_permits_it_and_a_rollback_to_a_refused_rel
 
 
 @W.needs_build
-@pytest.mark.parametrize("found", ["nothing", "a flagged package"])
+@pytest.mark.parametrize("found", ["nothing", "a flagged package", "it does not start"])
 @pytest.mark.parametrize("where", ["in process", "through the deployer"])
 def test_a_canary_goes_back_and_the_release_that_no_longer_runs_starts_only_by_the_release_decision(request, found, where):
     """AT-FR-RL-06, AT-FR-OP-01, CR-0112 point 5. First the honest case: what runs goes on running in the same container, though a finding is known about it.
-    Then its container is gone when the next canary fails: it is deployed again only when it passes the release decision; else the incident escalates."""
+    Then its container is gone when the next canary fails: it is deployed again only when it passes the release decision. When it may not or cannot come back,
+    the failed canary, which runs all the time, leaves the customers' traffic, nothing is started and the incident escalates."""
     run = request.getfixturevalue("run" if where == "in process" else "deployed")
 
     def containers():
@@ -266,14 +268,30 @@ def test_a_canary_goes_back_and_the_release_that_no_longer_runs_starts_only_by_t
     gone = next(r["container"] for r in run.target._state("PRODUCTION")["active"] if r["release_id"] == one)
     run.target._docker("rm", "-f", gone)
     bad = next(r["container"] for r in run.target._state("PRODUCTION")["active"] if r["release_id"] == three)
-    run.target._docker("stop", "-t", "0", bad)
-    run.tree_problems = [] if found == "nothing" else [found]
+    if found == "nothing":
+        run.target._docker("stop", "-t", "0", bad)
+    elif found == "it does not start":                           # refused by what is found about the canary's own tree; the earlier release itself is sound
+        real = run.target._ready
+
+        def dead(environment, entry):
+            if entry["release_id"] == one:
+                raise DeployFailed("the product does not answer /ready")
+            return real(environment, entry)
+        request.getfixturevalue("monkeypatch").setattr(run.target, "_ready", dead)
+        run.target._docker("stop", "-t", "0", bad)
+        until(run, three, "ROLLING_BACK")
+        run.target._docker("start", bad)
+    else:
+        run.tree_problems = [found]
+        assert run.target._inspect(bad)["Running"] and {r.release_id: r.percent for r in run.target.running("PRODUCTION")}[three] == 5
     end = run.go(three)
     if found == "nothing":
         assert end == "ROLLED_BACK" and production(run) == [(one, 100)] and permissions(run, three)["ROLLBACK"][1]["may_start"] is True
         return
     assert end == "FAILED" and permissions(run, three)["ROLLBACK"][0] == "MISMATCH" and not run.target._inspect(gone)
-    assert permissions(run, three)["ROLLBACK"][1]["may_start"] is False and {r.release_id for r in run.target.running("PRODUCTION") if r.digests} == set()
+    assert permissions(run, three)["ROLLBACK"][1]["may_start"] is (found != "a flagged package")
+    assert not run.target._inspect(bad) and [(r.release_id, r.digests) for r in run.target.running("PRODUCTION")] == [(one, ())]
+    assert [r["percent"] for r in run.target.traffic("PRODUCTION")["revisions"]] == [100]        # the door sends nobody to the failed one any more
 
 
 @W.needs_build
