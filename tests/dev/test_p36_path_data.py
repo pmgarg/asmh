@@ -105,8 +105,8 @@ def rows(store: bytes, at: Path) -> dict[int, dict[str, Any]]:
 
 
 def test_a_release_that_changes_how_data_is_stored_goes_live_with_every_record(shop, tmp_path):
-    """AT-FR-RL-07, the honest case: rehearsed on a copy of production's data, backed up and restored, reconciled, and live with every record that
-    a customer stored before it and while it came."""
+    """AT-FR-RL-07, the honest case: rehearsed on data that the harness made up (CR-0137: nothing is read from production), backed up and restored,
+    reconciled, and live with every record that a customer stored before it and while it came."""
     before = dict(shop.client.told)
     shop.w.stated("id", "a", "b", "note", "total")
     shop.next_change(store=S.KEEPS_ALL)
@@ -119,7 +119,7 @@ def test_a_release_that_changes_how_data_is_stored_goes_live_with_every_record(s
     assert shop.serving() == [(new, 100)]
     checks = shop.checks(new)
     assert {c: r["outcome"] for c, r in checks.items()} == dict.fromkeys((*LEVEL5_CHECKS, *DATA_CHECKS), "PASS"), checks
-    assert "a copy of the stored data of production" in checks["migration"]["details"]
+    assert "records of test data, stored by " + shop.first in checks["migration"]["details"], checks["migration"]
     assert '"kept"' in checks["reconciliation"]["details"] and '"missing":0' in checks["reconciliation"]["details"].replace(" ", "")
     gates = {g["gate"]: g["state"] for g in shop.second().data["gates"]}
     assert gates["DATA"] == "PASS" and set(gates.values()) <= {"PASS", "NOT_APPLICABLE"}, gates
@@ -134,9 +134,9 @@ def test_a_release_that_changes_how_data_is_stored_goes_live_with_every_record(s
     assert before.items() <= old.items()
 
 
-@pytest.mark.parametrize("migration, said", [("LOSES", "2 rows missing"), ("CUTS", "0 rows missing")])
+@pytest.mark.parametrize("migration, said", [("LOSES", "1 rows missing"), ("CUTS", "0 rows missing")])
 def test_a_migration_that_loses_or_changes_records_never_reaches_production(shop, tmp_path, migration, said):
-    """AT-FR-RL-07, the negative case: the rehearsal on the copy finds it, no approval is asked and the first release serves with all its data."""
+    """AT-FR-RL-07, the negative case: the rehearsal finds it on data that the harness made up, no approval is asked and the first release serves with all its data."""
     shop.w.stated("id", "a", "b", "note", "total")
     shop.next_change(store=getattr(S, migration))
     untouched = shop.stored()

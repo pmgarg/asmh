@@ -14,7 +14,8 @@ from asmh.core.api import RUNTIME_PHASE, PolicyDenied, Unavailable, phase_profil
 from asmh.release import stored_data
 from asmh.release.operations import Operation, operations, sitemap, sitemap_path
 
-ROUNDS = 3                                     # each operation that writes is asked for this often
+ROUNDS = 5                                     # each operation that writes is asked for this often
+LONG = 300                                     # characters of a text that is long, unlike an example
 
 
 def admitted(signed: Any, trust: Any, *, project_id: str) -> str:
@@ -41,8 +42,12 @@ def fill(target: Any, environment: str, release_id: str, runtime: Mapping[str, A
 
 
 def _varied(o: Operation, n: int) -> dict[str, Any]:
-    """The first time as the journey has it; then each text a little different, because a product may refuse the same record twice."""
-    body = {k: f"{v} {n}" if n and isinstance(v, str) else v for k, v in (o.body or {}).items()}
+    """The first time as the journey has it; then each text a little different, because a product may refuse the same record twice; then the first one
+    again and one with long texts, because customers store both, and a migration that drops equal records or cuts a text shows it only there. What the
+    product refuses is not stored, and that is its right."""
+    def text(v: str) -> str:
+        return {0: v, 3: v, 4: (f"{v} " * LONG)[:LONG]}.get(n, f"{v} {n}")
+    body = {k: text(v) if isinstance(v, str) else v for k, v in (o.body or {}).items()}
     return {**o.request, **({"body": body} if o.body is not None else {})}
 
 

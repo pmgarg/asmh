@@ -96,8 +96,8 @@ def test_a_data_change_needs_migration_backup_and_reconciliation(staged):
     good = release("2", stores=True, migrate='ALTER TABLE sale ADD COLUMN note TEXT')
     got = controller.run(*good, previous=first, stated=stated())
     assert outcomes(got) == dict.fromkeys((*LEVEL5_CHECKS, *DATA_CHECKS), "PASS")
-    assert said(got, "reconciliation")["measured"]["tables"]["sale"]["rows_before"] == 3
-    assert "3 records of test data, stored by rel_1; test data for this test" in said(got, "migration")["said"] and "4242" not in json.dumps(got)
+    assert said(got, "reconciliation")["measured"]["tables"]["sale"]["rows_before"] == rehearsal_data.ROUNDS
+    assert f"{rehearsal_data.ROUNDS} records of test data, stored by rel_1; test data for this test" in said(got, "migration")["said"] and "4242" not in json.dumps(got)
     bad = release("3", stores=True, migrate='DELETE FROM sale WHERE id = 2')
     got = outcomes(controller.run(*bad, previous=first, stated=stated()))
     assert (got["reconciliation"], got["rollback_rehearsal"], got["migration"]) == ("FAIL", "FAIL", "PASS")
@@ -165,6 +165,15 @@ def test_a_manifest_without_a_store_is_never_said_to_be_a_product_that_keeps_not
     assert "nothing in /tmp/product/data/shop.db yet" in checks._reconciled(None, None, store)[0]
     with pytest.raises(ValidationError, match="nothing was stored, so no backup was looked at"):
         checks._restored(place, "rel_1", store, lambda: 0)
+
+
+def test_the_made_up_data_holds_an_equal_record_and_a_long_text():
+    """AT-FR-RL-07 (CR-0137): a migration that drops equal records or cuts texts is seen only on data that has both. A number stays as the example has it."""
+    from asmh.release.operations import Operation
+    o = Operation("keep", "create", "POST", "/sums", {"a": 2, "note": "rent"})
+    sent = [rehearsal_data._varied(o, n)["body"] for n in range(rehearsal_data.ROUNDS)]
+    assert sent[0] == {"a": 2, "note": "rent"} and sent.count(sent[0]) == 2 and {b["a"] for b in sent} == {2}
+    assert len({b["note"] for b in sent}) == len(sent) - 1 and max(len(b["note"]) for b in sent) == rehearsal_data.LONG
 
 
 @W.needs_grader
