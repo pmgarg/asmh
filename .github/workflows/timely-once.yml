@@ -1,6 +1,7 @@
-# DEC28C-02 (independent review, 28 December 2026): supplemental evidence for the frozen candidate 59b25214, which stays unchanged.
+# DEC28C-02 (independent reviews of 28 and 29 December 2026): supplemental evidence for phase 2's candidate 49f3fc83, which stays unchanged.
+# The same steps ran for phase 1's 59b25214 (run 52363736711); only the commit and the two numbers of tests are different here.
 # The helper tests/dev/timely.py may repeat a test when the engine wrote a refusal for time. This run takes every test that uses the helper
-# (31 functions, 64 cases) and switches the repetition off from outside the checkout: the first try is the only one, and every failure is
+# (38 functions, 71 cases) and switches the repetition off from outside the checkout: the first try is the only one, and every failure is
 # final, whatever its reason. It replaces no CI or microVM evidence and no tool counts it; the reviewer reads it beside the test reviews.
 # It runs when this file reaches governance/phase1-controls, on GitHub's own machine: no self-hosted runner, no secret, no model, USD 0.
 # Every run and every attempt stays listed, also a failed one; none is repeated until one passes.
@@ -13,7 +14,7 @@ permissions:
   contents: read
 env:
   UV_FROZEN: "1"
-  CANDIDATE: 59b25214c0e2e0e57ac8d1f709496a68c3ca447c
+  CANDIDATE: 49f3fc83648e5fc1c9200cac3d1888a1199170e6
 jobs:
   timely-once:
     if: github.repository == 'pmgarg/asmh'
@@ -21,7 +22,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with: { ref: "59b25214c0e2e0e57ac8d1f709496a68c3ca447c", persist-credentials: false }
+        with: { ref: "49f3fc83648e5fc1c9200cac3d1888a1199170e6", persist-credentials: false }
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
       - run: uv sync --frozen
       - name: Pinned policy tools (OPA, cosign; SHA-256 checked)
@@ -64,7 +65,7 @@ jobs:
           bad = [c.get("name") for c in cases if any(c.find(t) is not None for t in ("failure", "error", "skipped"))]
           functions = {(c.get("classname"), c.get("name").split("[")[0]) for c in cases}
           print(f"functions {len(functions)}, cases {len(cases)}, not passed {bad}")
-          sys.exit(0 if (len(functions), len(cases), bad) == (31, 64, []) else 1)
+          sys.exit(0 if (len(functions), len(cases), bad) == (38, 71, []) else 1)
           PY
           sha256sum once_only.py test_control.py check.py
       - name: "Control: with the helper as it is this test passes at its second try; with the switch its first try is final"
@@ -73,7 +74,7 @@ jobs:
           run() { uv run --frozen python -m pytest -q -p no:cacheprovider --rootdir="$RUNNER_TEMP/once" "$@" "$RUNNER_TEMP/once/test_control.py" 2>&1 | tee "$RUNNER_TEMP/control.txt" || true; }
           run; grep -q '^1 passed' "$RUNNER_TEMP/control.txt"
           run -p once_only; grep -q '^1 failed' "$RUNNER_TEMP/control.txt"; grep -q 'ONCE ONLY limit=1 tries=1 ' "$RUNNER_TEMP/control.txt"
-      - name: The 31 tests, each case tried once
+      - name: The 38 tests, each case tried once
         run: |
           export PYTHONPATH="$PWD:$RUNNER_TEMP/once"
           test "$(git rev-parse HEAD)" = "$CANDIDATE" && test -z "$(git status --porcelain)"
