@@ -9,6 +9,7 @@ read after the trial's processes are gone; nothing the trial says about itself. 
 command of the trial's own processes named them: other work on the same machine is neither blamed nor an excuse."""
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
