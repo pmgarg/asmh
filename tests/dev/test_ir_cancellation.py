@@ -143,8 +143,22 @@ def test_a_cancelled_job_ends_its_trial_in_order_and_leaves_nothing_running(runn
     print(f"cancelled job (private={private}): ended in {took:.1f} s")
 
 
+def data_protection_file(at: Path) -> Path:
+    """A deployment's file as the paid runner has one; its volumes are plain folders, which a free run reports and goes on."""
+    from asmh.evals import deployment as D
+    from tests.dev.key_recovery_fixture import new_key
+    roots = [k for k in D.PATH_KEYS if k != "temp_dir"]
+    for k in (*roots, "tmp"):
+        (at / k).mkdir(mode=0o700, parents=True)
+    doc = {"format": D.DATA_PROTECTION_FORMAT, D.OPERATIONS_PROJECT: "prj_01MB0000000000000000000001", "temp_dir": str(at / "tmp"),
+           **{k: str(at / k) for k in roots}, **{k: str(new_key(at / f"{k}.key")) for k in (D.KEY_FILE, D.MASTER_KEY_FILE)}}
+    (at / "dp.json").write_text(json.dumps(doc))
+    return at / "dp.json"
+
+
 @needs_grader
-def test_the_drill_can_be_dispatched_as_the_workflow_starts_it(runner, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("encrypted", [False, True])
+def test_the_drill_can_be_dispatched_as_the_workflow_starts_it(runner, monkeypatch, encrypted):  # noqa: F811
     """Decision 30 is closed by a real cancelled job: the workflow sets nothing of the drill's own, and the job after the cancelled one
     says what it left behind. Here without ASMH_LEDGER_RUN: with it the trial wants the runner's trusted launcher and a clean checkout."""
     from tests.dev import kvm_real_cancel_drill as C
@@ -152,7 +166,9 @@ def test_the_drill_can_be_dispatched_as_the_workflow_starts_it(runner, monkeypat
     script.write_text(step_script(), encoding="utf-8")
     env = {k: v for k, v in os.environ.items() if not k.startswith(("ASMH_DRILL", "ASMH_LEDGER", "ASMH_DEV_KEY"))}
     env.update(PYTHONPATH=str(ROOT), GITHUB_RUN_ID="77", RUN_TEST="tests/dev/kvm_real_cancel_drill.py", RUNNER_TEMP=str(runner),
-               **{MARK: f"{os.getpid()}-dispatched"})
+               **{MARK: f"{os.getpid()}-dispatched-{encrypted}"})
+    if encrypted:                    # as on the paid computer: only the log anchor's entry reaches the archive (run 52465109031)
+        env["ASMH_DATA_PROTECTION_CONFIG"] = str(data_protection_file(runner / "dp"))
 
     def job(cancel: bool) -> tuple[int, str, Family]:
         out = runner / f"job-{cancel}.log"

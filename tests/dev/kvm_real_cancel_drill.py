@@ -85,6 +85,7 @@ if "ASMH_DRILL_STATE" not in os.environ:
         (at / "began.json").write_text(json.dumps({"job": os.environ.get("GITHUB_RUN_ID"), "before": running_or_kept(at)}))
         for k, v in settings(at, BASE, cancel=True).items():
             monkeypatch.setenv(k, v)
+        _bootstrap(at)
 
         def watch():
             while not (at / "holding").exists():
@@ -93,6 +94,15 @@ if "ASMH_DRILL_STATE" not in os.environ:
         threading.Thread(target=watch, daemon=True).start()
         done = run_private(Path(__file__).resolve(), "cp21_trial_drive_drill.py")
         raise AssertionError(f"nobody cancelled this job while it held its container; the trial ended by itself: {done['exit']}")
+
+    def _bootstrap(at: Path) -> None:
+        """The drill's own archive begins as a runner's does, signed by an owner of the drill's own. A trial under the runner's data
+        protection writes only the entry of its log anchor there, which never starts an archive (run 52465109031 had none for that reason)."""
+        from asmh.evals import run_archive as RA
+        from tests.dev.test_cp23_archive_roots import owner_authority_for
+        with pytest.MonkeyPatch.context() as own:                  # its register is not the trial's
+            owner = owner_authority_for(at, own)
+            RA.first_bootstrap(at / "archive", authorization=owner.sign(RA.owner_op_request("first_bootstrap", at / "archive")), trust=owner.trust)
 
     def _judge(at: Path, monkeypatch, say) -> None:
         from asmh.evals import trial_resume as TR
