@@ -84,9 +84,42 @@ KEY_BYTES = 32
 RESERVATION = re.compile(r"^[A-Za-z0-9][A-Za-z0-9:._-]{0,127}$")      # asmh/security/broker_zone.py
 KEY = re.compile(r"^[!-~]{20,300}$")
 
+# WSL registers its handler for Windows programs at every start for the whole virtual machine, whatever /etc/wsl.conf says. This unit switches the kernel's
+# binfmt_misc off as a whole, also for what is registered later, before anything of a user runs. The services, every user manager (which holds the runner's
+# and the controller's Docker) and the GitHub runner need it: if the closing fails, none of them starts (the reviewer's condition of 2026-12-28).
+DOOR, CLOSE = "asmh-no-windows.service", Path("/usr/local/sbin/asmh-no-windows")
+CLOSE_TEXT = """#!/bin/sh
+set -eu
+T=$(mktemp -d /run/asmh-no-windows.XXXXXX)
+mount -t binfmt_misc none "$T"        # the kernel's own switch; WSL lays a stand-in over the usual one
+trap 'umount "$T" && rmdir "$T"' EXIT
+echo 0 > "$T/status"                  # nothing runs this way any more, also nothing that is registered later
+for f in "$T"/WSLInterop*; do [ ! -e "$f" ] || echo -1 > "$f"; done
+# looked at while it is still mounted
+[ "$(cat "$T/status")" = disabled ] || { echo "the switch is still on" >&2; exit 1; }
+for f in "$T"/WSLInterop*; do [ ! -e "$f" ] || { echo "$f is still registered" >&2; exit 1; }; done
+echo "closed: switch off, no WSLInterop entry"
+"""
+DOOR_UNIT = f"""[Unit]
+Description=ASMH: no way from Linux to Windows programs
+DefaultDependencies=no
+After=local-fs.target systemd-binfmt.service
+Before=sysinit.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart={CLOSE}
+
+[Install]
+WantedBy=sysinit.target
+"""
+BEHIND = f"Requires={DOOR}\nAfter={DOOR}"
+
 UNIT = """[Unit]
 Description=ASMH {service} (HLD section 8, {user})
 RequiresMountsFor={mounts}
+{behind}
 
 [Service]
 User={user}
@@ -96,7 +129,7 @@ RuntimeDirectory={user}
 RuntimeDirectoryMode=0755
 StateDirectory={user}
 StateDirectoryMode=0755
-ReadWritePaths={state}
+ReadWritePaths={writes}
 Restart=on-failure
 RestartSec=5
 LimitCORE=0
@@ -189,9 +222,48 @@ def document(runner_uid: int, custody: Path, data: Path, *, total_usd: float, ma
 def unit(service: str, doc: dict) -> str:
     state = doc[service]["state"]
     extra = EXTRA[service].format(state=state, devices=DEVICES[doc["controller"]["artefacts"] is not None].format(state=state))
-    mounts = f"{state} {Path(doc[service]['seal_key_file']).parent}" if service == "controller" else state
-    return UNIT.format(service=service, user=SERVICES[service], state=state, mounts=mounts, python=doc["python"], tools=BASE / "bin",
+    mounts = state
+    if service == "controller":                       # beside its key on the custody volume it keeps the head of its record of deletions; the key stays read-only
+        seal = Path(doc[service]["seal_key_file"])
+        mounts, extra = f"{state} {seal.parent}", f"ReadOnlyPaths={seal}\n{extra}"
+    return UNIT.format(service=service, user=SERVICES[service], state=state, mounts=mounts, writes=mounts, behind=BEHIND, python=doc["python"], tools=BASE / "bin",
                        module=MODULES[service].format(src=SOURCE), extra=extra)
+
+
+def runner_unit(runner: pwd.struct_passwd) -> str | None:
+    """The service that starts the GitHub runner of this user, as its own installer noted it (actions-runner/svc.sh)."""
+    try:
+        name = (Path(runner.pw_dir) / "actions-runner/.service").read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    if not re.fullmatch(r"actions\.runner\.[A-Za-z0-9._@-]+\.service", name) or not (UNITS / name).is_file():
+        raise Refused(f"{runner.pw_dir}/actions-runner/.service names {name[:100]!r}, which is no service of a GitHub runner here")
+    return name
+
+
+def close_the_way(runner: str, do: Steps) -> None:
+    """:data:`DOOR`, now and at every start, and what may not start without it."""
+    do.write(CLOSE, CLOSE_TEXT)
+    do.run("chmod", "0755", CLOSE)
+    do.write(UNITS / DOOR, DOOR_UNIT)
+    unit_of = None if do.dry else runner_unit(pwd.getpwnam(runner))
+    for name in ("user@.service", *([unit_of] if unit_of else [])):
+        do.run("install", "-d", "-m", "0755", UNITS / f"{name}.d")
+        do.write(UNITS / f"{name}.d/20-no-windows.conf", f"[Unit]\n{BEHIND}\n")
+    if unit_of is None:
+        print(f"{'[dry-run] ' if do.dry else ''}no GitHub runner is installed as a service for {runner}: after it is, run install again", flush=True)
+    do.run("systemctl", "daemon-reload")
+    do.run("systemctl", "enable", "--now", DOOR)
+
+
+def way_problems(runner: pwd.struct_passwd) -> list[str]:
+    """What would start although the way to Windows programs is not closed."""
+    out = [] if child(["systemctl", "is-active", "--quiet", DOOR]).returncode == 0 else [f"{DOOR} did not close the way from Linux to Windows programs"]
+    for name in filter(None, (*(f"{u}.service" for u in SERVICES.values()), f"user@{runner.pw_uid}.service", f"user@{controller_uid()}.service", runner_unit(runner))):
+        said = child(["systemctl", "show", "-p", "Requires", "-p", "After", name], capture_output=True, text=True).stdout
+        if sum(DOOR in line.partition("=")[2].split() for line in said.splitlines()) != 2:
+            out.append(f"{name} starts without {DOOR}: run install again")
+    return out
 
 
 def free_ids(text: str) -> int:
@@ -367,7 +439,7 @@ def install(a: argparse.Namespace, do: Steps) -> None:
         do.write(UNITS / f"{user}.service", unit(service, doc))
     do.run("install", "-d", "-m", "0755", USER_UNITS)
     do.write(USER_UNITS / ENGINE, ENGINE_UNIT.format(user=CONTROLLER, state=doc["controller"]["state"]))
-    do.run("systemctl", "daemon-reload")
+    close_the_way(a.runner, do)
     do.run("loginctl", "enable-linger", CONTROLLER)
     start_engine(doc, do)
     build_images(doc, do)
@@ -594,6 +666,7 @@ def check(do: Steps) -> int:
     state, runner = doc["controller"]["state"], pwd.getpwuid(doc["runner_uid"])
     problems = [f"{u}.service does not run" for u in SERVICES.values()
                 if child(["systemctl", "is-active", "--quiet", f"{u}.service"]).returncode != 0]
+    problems += way_problems(runner)
     said = child([*as_controller(state), "docker", "info", "--format", ENGINE_ASKED], capture_output=True, text=True)
     problems += engine_problems(said.stdout, state) if said.returncode == 0 else \
         [f"the controller's Docker does not answer: {said.stderr.strip()[-300:]}"]
