@@ -9,6 +9,9 @@ so nothing between the two writes can be lost: the next round adopts what is mis
   task SUCCEEDED, every obligation of that candidate has current signed PASS evidence, one of it is about the named criterion, and the
   candidate itself declares the named versions. A successful run proves nothing else: whether other words are true, no test of it decided.
 * HUMAN_APPROVAL (or ACCEPTED_ADR, naming the ADR), by an owner's signed operation KNOWLEDGE / promote that names the digest of the text it read.
+  It leaves the entry no younger than its sources. A new period for what rests on an expired, revoked or replaced source needs ``checked`` in the
+  same signed operation: a criterion with signed evidence that is younger than the entry and than the end of its sources, or an accepted ADR,
+  each with the versions that apply (``revalidated``). That this check is about the observation is the owner's signed word.
 
 An entry that says the same as an earlier one keeps the earlier one's date, and is verified by no run once that one was taken back (lifecycle.py);
 ``open_items`` then asks the owner. Freshness never wins over retention: ``keep_days`` is the project's retention period of memory.
@@ -20,13 +23,14 @@ integration worker's reading of the signed store, never the agent's word); the o
 verified the signature before it calls ``decide``. The text of an entry stays untrusted input for whoever reads it."""
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import timedelta
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from asmh.core.api import AsmhError, Conflict, PolicyDenied, PreconditionFailed, Unavailable, ValidationError, record_digest, thaw
 from asmh.knowledge.catalogue import CatalogueSnapshot, _norm, citation_problems, plan_citations, snapshot
 from asmh.knowledge.lifecycle import (CONTROL_PLANE, RECORD, EntryKind, EntryStatus, KnowledgeEntry, KnowledgeLifecycle, PromotionBasis,
-                                      digest_of, fresh, read_entries, servable, taken_back)
+                                      digest_of, ended_sources, fresh, parse_time, read_entries, servable, taken_back)
 
 MEMORY = "memory_entry"
 CITATIONS = "stack_citation"
@@ -101,7 +105,7 @@ def context_entries(view: Any, project_id: str, *, now: str, query: str = "", ma
 
 
 class KnowledgeService:
-    """``evidence_of(task_id)``: rows {id, outcome, current, candidate, criterion} of the task's evidence, as the integration worker reads them.
+    """``evidence_of(task_id)``: rows {id, outcome, current, candidate, criterion, at} of the task's evidence, as the integration worker reads them.
     ``versions_of(project_id, commit)``: {package: version} that the commit declares for the product.
     ``revoked(project_id)``: the ids of revoked evidence. ``adr_accepted(project_id, adr_id)``: None, or why the ADR is not accepted now.
     A missing port refuses what needs it."""
@@ -142,7 +146,7 @@ class KnowledgeService:
         if not rows or any(r.get("candidate") != job["candidate"] or r.get("outcome") != "PASS" or r.get("current") is not True for r in rows):
             raise PreconditionFailed(f"task {task.entity_id} has no complete current PASS evidence for its candidate")
         return {"run": run_id, "task": task.entity_id, "candidate": job["candidate"], "evidence": sorted(str(r["id"]) for r in rows),
-                "criteria": sorted({str(r["criterion"]) for r in rows if r.get("criterion")})}
+                "criteria": sorted({str(r["criterion"]) for r in rows if r.get("criterion")}), "times": {str(r["id"]): r.get("at") for r in rows}}
 
     def proof(self, e: KnowledgeEntry) -> dict[str, Any]:
         """The evidence of the entry's own run that shows what the entry says; raises PreconditionFailed when there is none."""
@@ -152,19 +156,62 @@ class KnowledgeService:
         run = self.verified_run(e.project_id, e.origin_run)
         if criterion not in run["criteria"]:
             raise PreconditionFailed(f"no evidence of run {e.origin_run} is about {criterion}")
-        if e.bound_versions:
-            if self.versions_of is None:
-                raise Unavailable("the versions of a commit cannot be read: no entry about versions is verified by a run")
-            used = {_norm(n): v for n, v in self.versions_of(e.project_id, run["candidate"]).items()}
-            for b in e.bound_versions:
-                name, _, version = b.rpartition("@")
-                if used.get(_norm(name)) != version:
-                    raise PreconditionFailed(f"the verified commit does not use {b}")
-        return {**run, "criteria": [criterion]}
+        self._commit_uses(e.project_id, run["candidate"], e.bound_versions)
+        return {**{k: v for k, v in run.items() if k != "times"}, "criteria": [criterion]}
+
+    def _commit_uses(self, project_id: str, commit: str, versions: Sequence[str]) -> None:
+        if versions and self.versions_of is None:
+            raise Unavailable("the versions of a commit cannot be read: no entry about versions is verified by a run")
+        used = {_norm(n): v for n, v in self.versions_of(project_id, commit).items()} if versions else {}
+        for b in versions:
+            name, _, version = b.rpartition("@")
+            if used.get(_norm(name)) != version:
+                raise PreconditionFailed(f"the verified commit does not use {b}")
+
+    def revalidated(self, e: KnowledgeEntry, checked: Mapping[str, Any]) -> dict[str, Any]:
+        """What the owner checked the observation against now, proved: {run, criterion, versions} (current evidence) or {adr, versions} (independently
+        approved current provenance). Returns it, for a run with the ids of the evidence; raises when it is not current, not independent of what ended,
+        or not for the versions that apply."""
+        keys = set(checked) if isinstance(checked, Mapping) else set()
+        versions = checked.get("versions") if keys else None
+        if keys not in ({"run", "criterion", "versions"}, {"adr", "versions"}) or not isinstance(versions, (list, tuple)) \
+                or any(not isinstance(v, str) or not all(v.rpartition("@")[::2]) for v in versions) or not all(isinstance(checked[k], str) for k in keys - {"versions"}):
+            raise ValidationError("a check is {run, criterion, versions} or {adr, versions}, the versions as name@version")
+        about = {(_norm(n), v) for n, _, v in (b.rpartition("@") for b in versions)}
+        if missing := [b for b in e.bound_versions if (_norm(b.rpartition("@")[0]), b.rpartition("@")[2]) not in about]:
+            raise PreconditionFailed(f"the check does not say that it was made with {missing[0]}, to which the entry is bound")
+        ended = ended_sources(e, self.entries.entries(e.project_id))
+        if "adr" in keys:
+            if self.adr_accepted is None:
+                raise Unavailable("no register of decisions is composed")
+            if why := self.adr_accepted(e.project_id, checked["adr"]):
+                raise PreconditionFailed(why)
+            if any(checked["adr"] in ((o.evidence_ref or {}).get("adr"), ((o.evidence_ref or {}).get("checked") or {}).get("adr")) for o, _at in ended):
+                raise PreconditionFailed(f"{checked['adr']} is what the ended entry itself was approved on: no independent provenance")
+            now = self._view(lambda u: chosen_versions(u, e.project_id))
+            if wrong := sorted(f"{n}@{v}" for n, v in about if now.get(n) != v):
+                raise PreconditionFailed(f"the project does not use {wrong[0]} now")
+            return {"adr": checked["adr"], "versions": list(versions)}
+        criterion = checked["criterion"]
+        if criterion_of(e) not in (None, criterion):
+            raise PreconditionFailed(f"the entry is about another criterion than {criterion}")
+        run = self.verified_run(e.project_id, checked["run"])
+        if criterion not in run["criteria"]:
+            raise PreconditionFailed(f"no evidence of run {checked['run']} is about {criterion}")
+        since = max([parse_time(str(e.history[0]["at"])), *(at for _o, at in ended)])
+        if any(not isinstance(at, str) or parse_time(at) < since for at in run["times"].values()):
+            raise PreconditionFailed(f"the evidence of run {checked['run']} is older than the entry, or than the end of what it rests on: it checked nothing now")
+        self._commit_uses(e.project_id, run["candidate"], versions)
+        left = self._view(lambda u: chosen_versions(u, e.project_id))
+        if wrong := sorted(f"{n}@{v}" for n, v in about if left.get(n, v) != v):
+            raise PreconditionFailed(f"the project does not use {wrong[0]} now")
+        return {"run": checked["run"], "criterion": criterion, "versions": list(versions), "candidate": run["candidate"], "evidence": run["evidence"]}
 
     def _evidence_problem(self, basis: str, ref: Mapping[str, Any], e: KnowledgeEntry) -> str | None:
         """KnowledgeLifecycle's check, made again at the write: no caller's word is enough."""
         try:
+            if ref.get("checked") and self.revalidated(e, {k: v for k, v in ref["checked"].items() if k not in ("candidate", "evidence")}) != ref["checked"]:
+                return "the check is another one"
             if basis == PromotionBasis.VERIFIED_RUN.value:
                 return None if self.proof(e) == dict(ref) else "the run's evidence is another one"
             if basis == PromotionBasis.ACCEPTED_ADR.value:
@@ -219,7 +266,8 @@ class KnowledgeService:
     # ------------------------------------------------------------------ the owner
     def open_items(self, project_id: str) -> dict[str, Any]:
         """For the owner's signing round (questions.json): what only a person can verify, newest first, with what to sign and with every known
-        source: those the author named (``named``) and those its run could have read. The owner may answer ``rests_on``: the sources that count."""
+        source: those the author named (``named``) and those its run could have read. The owner may answer ``rests_on``: the sources that count.
+        ``until`` is what a signature alone gives with all of them, null when it gives nothing; ``until_if_checked`` with a present check."""
         now, keep = self.clock(), self.entries.keep_days(project_id)
         entries = self.entries.entries(project_id)
         rows = []
@@ -231,21 +279,26 @@ class KnowledgeService:
         rows.sort(key=lambda e: (str(e.history[0].get("at")), e.entry_id), reverse=True)
         known = {e.entry_id: e for e in entries}
 
+        def alone(e: KnowledgeEntry) -> str | None:
+            e = replace(e, rests_on=tuple(dict.fromkeys((*e.derived_from, *e.shown))))
+            got = self.entries.as_old_as_its_sources(e, entries)
+            return got.fresh_until if fresh(got, now, keep) and not taken_back(e, entries) else None
+
         def sources(e: KnowledgeEntry) -> list[dict[str, Any]]:
             return [{"entry": i, "named": i in e.derived_from, "text": known[i].text, "state": known[i].status.value
                      if known[i].status is not EntryStatus.VERIFIED or known[i] in servable(entries, now=now, keep_days=keep) else "STALE"}
                     for i in dict.fromkeys((*e.derived_from, *e.shown)) if i in known]
         return {"entries": [{"entry": e.entry_id, "digest": entry_digest(e), "kind": e.kind.value, "text": e.text, "run": e.origin_run,
                              **({"bound_versions": list(e.bound_versions)} if e.bound_versions else {}), **({"sources": sources(e)} if e.derived_from or e.shown else {}),
-                             "until": self.entries.anew(e).fresh_until, **({"copy_of_an_entry_from": e.since} if e.since != e.history[0].get("at") else {}),
+                             "until": alone(e), "until_if_checked": self.entries.anew(e).fresh_until, **({"copy_of_an_entry_from": e.since} if e.since != e.history[0].get("at") else {}),
                              **({"replaces": e.supersedes} if e.supersedes else {})} for e in rows[:MAX_OPEN]],
                 "more": max(0, len(rows) - MAX_OPEN)}
 
     def decide(self, project_id: str, operation: str, target: Mapping[str, Any], signed: Mapping[str, Any]) -> KnowledgeEntry:
-        """The owner's operation KNOWLEDGE / promote {entry, digest, reason, adr?, rests_on?} or / retire {entry, digest, reason}. ``signed`` comes from the
+        """The owner's operation KNOWLEDGE / promote {entry, digest, reason, adr?, rests_on?, checked?} or / retire {entry, digest, reason}. ``signed`` comes from the
         channel that verified the owner's file: {decided_by, authorization}. Applying the same file twice changes nothing."""
-        if operation not in OPERATIONS or set(target) - {"entry", "digest", "reason", "adr", "rests_on"} or not {"entry", "digest", "reason"} <= set(target) \
-                or (operation == "retire" and {"adr", "rests_on"} & set(target)) or not isinstance(target.get("rests_on", []), (list, tuple)):
+        if operation not in OPERATIONS or set(target) - {"entry", "digest", "reason", "adr", "rests_on", "checked"} or not {"entry", "digest", "reason"} <= set(target) \
+                or (operation == "retire" and {"adr", "rests_on", "checked"} & set(target)) or not isinstance(target.get("rests_on", []), (list, tuple)):
             raise ValidationError(f"{CAPABILITY} / {operation}: the target is {{entry, digest, reason}}")
         if not signed.get("decided_by") or not signed.get("authorization"):
             raise PolicyDenied("a knowledge decision needs the owner's verified file")
@@ -261,6 +314,12 @@ class KnowledgeService:
         if e.status is EntryStatus.VERIFIED and (e.evidence_ref or {}).get("authorization") == ref["authorization"]:
             return e
         about = [str(i) for i in target["rests_on"]] if "rests_on" in target else None
+        if "checked" in target:
+            if not str(target["reason"]).strip():
+                raise ValidationError("the reason says what the check shows about the observation")
+            source = replace(e, rests_on=tuple(about) if about is not None else tuple(dict.fromkeys((*e.derived_from, *e.shown))))
+            ref["checked"] = self.revalidated(source, target["checked"])
+            ref |= {k: v for k, v in ref["checked"].items() if k == "evidence"}           # the round retires the entry when this evidence is revoked
         if "adr" in target:
             return self.entries.promote(who, e.entry_id, PromotionBasis.ACCEPTED_ADR, {**ref, "adr": str(target["adr"])}, rests_on=about)
         return self.entries.promote(who, e.entry_id, PromotionBasis.HUMAN_APPROVAL, ref, rests_on=about)

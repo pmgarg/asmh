@@ -191,8 +191,8 @@ def merge_checks(engine: Any, *, evidence_store_of: Callable[[str], Any], eviden
                 else:
                     st = evidence_status(rec, cur, revoked)
                     row.update(outcome=rec["result"]["outcome"], candidate=rec["subject"]["source_commit"],
-                               criterion=(rec["subject"].get("requirement") or {}).get("criterion_id"),       # what it shows (CR-0122)
-                               current=st == "CURRENT", status=st)
+                               criterion=(rec["subject"].get("requirement") or {}).get("criterion_id"),       # what it shows, and since when (CR-0122)
+                               at=rec["created_at"], current=st == "CURRENT", status=st)
             out.append(row)
         return out
 

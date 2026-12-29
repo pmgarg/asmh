@@ -16,12 +16,13 @@ FR-KN-01). This module adds the C20.1 lifecycle on top of it:
 * The text stays in one place, the `memory_entry`; the knowledge entry holds its digest. So the deletion of the memory at the end of its
   retention period ends the entry too, and no later write of the entry (a promotion) keeps the text longer.
 * A copy is not a new observation. An entry that says what an earlier entry of the project said (`same_text`) keeps the earlier one's
-  date, and once the earlier one was retired or replaced no run verifies the copy and it is not served. Only a person's decision about
-  the copy itself starts a new period.
+  date, and once the earlier one was retired or replaced no run verifies the copy and it is not served. A new period needs a person's decision
+  about the copy itself that names what the observation was checked against now (``checked``: current evidence, or an approved decision that is in
+  force, with the versions). A signature alone renews nothing: without it the entry keeps the period of its sources, or is refused.
 * An entry keeps its sources: those its author names (`derived_from`), and as possible ones those in use when the author's run began (`shown`),
   because the agent may have read them. An entry verified by a run rests on the named ones and is no younger than they are. One that a person
   verified rests on all of them, unless the person says on which (`rests_on`). Once a source is retired or replaced, what rests on it is not
-  served, through any number of steps, until a person verifies it after that. LIMIT: whether a text is another one in other words is judged by
+  served, through any number of steps, until a person verifies it after that, with such a check. LIMIT: whether a text is another one in other words is judged by
   nobody here; the harness knows which entries the author could have read, and asks the person.
 
 Records: `record:knowledge_entry` through the core TransitionEngine (`put_record`, hash-chained, versioned, optimistic concurrency), under the
@@ -148,8 +149,8 @@ def in_use(e: KnowledgeEntry, since: str, until: str) -> bool:
         and not any(h.get("status") in ("RETIRED", "SUPERSEDED") and parse_time(h["at"]) < start for h in e.history)
 
 
-def taken_back(e: KnowledgeEntry, entries: Iterable[KnowledgeEntry]) -> bool:
-    """What `e` says, or what it rests on, was retired or replaced as another entry, and no person verified `e` after that."""
+def ended_sources(e: KnowledgeEntry, entries: Iterable[KnowledgeEntry]) -> list[tuple[KnowledgeEntry, datetime]]:
+    """The entries that said what `e` says, or that it rests on through any number of steps, and that were retired or replaced; each with its end."""
     entries = list(entries)
     known = {o.entry_id: o for o in entries}
 
@@ -160,7 +161,7 @@ def taken_back(e: KnowledgeEntry, entries: Iterable[KnowledgeEntry]) -> bool:
         """`o` and what said the same before it. A later copy that names bad sources takes nothing away from the entry it copies."""
         return [o] + [known[i] for i in says_the_same(o) - {o.entry_id} if parse_time(known[i].history[0]["at"]) < parse_time(o.history[0]["at"])]
     if not e.history:
-        return False
+        return []
     mine = says_the_same(e)
     seen, todo = set(mine), with_earlier(e)
     while todo:                                        # the sources, their copies, and the sources of those
@@ -169,9 +170,13 @@ def taken_back(e: KnowledgeEntry, entries: Iterable[KnowledgeEntry]) -> bool:
             if i in known and i not in seen:
                 todo += [x for x in with_earlier(known[i]) if x.entry_id not in seen]
                 seen |= says_the_same(known[i])
-    ends = [parse_time(h["at"]) for i in seen - {e.entry_id} if i in known for h in known[i].history
+    return [(known[i], parse_time(h["at"])) for i in seen - {e.entry_id} if i in known for h in known[i].history
             if h.get("status") in ("RETIRED", "SUPERSEDED") and h.get("superseded_by") not in mine]
-    looked = _by_a_person(e)
+
+
+def taken_back(e: KnowledgeEntry, entries: Iterable[KnowledgeEntry]) -> bool:
+    """What `e` says, or what it rests on, was retired or replaced as another entry, and no person verified `e` after that."""
+    ends, looked = [at for _o, at in ended_sources(e, entries)], _by_a_person(e)
     return bool(ends) and (looked is None or looked < max(ends))
 
 
@@ -276,7 +281,9 @@ class KnowledgeLifecycle:
 
     def promote(self, actor: Mapping[str, Any], entry_id: str, basis: PromotionBasis | str,
                 evidence_ref: Mapping[str, Any], *, rests_on: Sequence[str] | None = None) -> KnowledgeEntry:
-        """`rests_on`: a person's word on which of the possible sources the entry rests; None: on all of them. What the author named stays."""
+        """`rests_on`: a person's word on which of the possible sources the entry rests; None: on all of them. What the author named stays, and
+        what an earlier decision named. A person's decision starts a new period only with `evidence_ref["checked"]`, which the evidence check
+        proved; without it the entry is no younger than its sources, and nothing that rests on an ended one is verified (CR-0122 point 6)."""
         _not_agent(actor, "promote")
         try:
             basis = PromotionBasis(basis)
@@ -286,34 +293,48 @@ class KnowledgeLifecycle:
             raise ValidationError("promotion needs an evidence reference")
         e = self.get(entry_id)
         by_run = basis is PromotionBasis.VERIFIED_RUN
-        again = e.status is EntryStatus.VERIFIED and not by_run and taken_back(e, self.entries(e.project_id))
+        entries = self.entries(e.project_id)
+        again = e.status is EntryStatus.VERIFIED and not by_run and taken_back(e, entries)
         if e.status is not EntryStatus.PROPOSED and not again:
             raise PreconditionFailed(f"entry {entry_id} is {e.status.value}; only PROPOSED entries are promoted")
         known = (*e.derived_from, *(i for i in e.shown if i not in e.derived_from))
-        if rests_on is not None and (by_run or not set(e.derived_from) <= set(rests_on) <= set(known)):
+        if rests_on is not None and (by_run or not {*e.derived_from, *e.rests_on} <= set(rests_on) <= set(known)):
             raise ValidationError(f"a person names the sources among {list(known)}, and those its author named stay")
+        before = e
+        e = replace(e, rests_on=e.derived_from if by_run else tuple(known if rests_on is None else dict.fromkeys(rests_on)))
         if self.evidence_check is None:
             raise Unavailable("no evidence check is configured: promotion fails closed")
         reason = self.evidence_check(basis.value, dict(evidence_ref), e)
         if reason is not None:
             raise PreconditionFailed(f"promotion evidence refused: {reason}")
         now = self.clock()
-        if not by_run:                                               # a person looked at it again: its own day counts, not the earlier entry's
+        if not by_run and evidence_ref.get("checked"):              # checked against what holds now: its own day counts, not the earlier entry's
             e = self.anew(e)
-        elif taken_back(e, self.entries(e.project_id)):
-            raise PreconditionFailed(f"entry {entry_id} says, or rests on, what was retired or replaced before; only a person verifies it again")
+        elif taken_back(e, entries):
+            raise PreconditionFailed(f"entry {entry_id} says, or rests on, what was retired or replaced before; only a person verifies it again, "
+                                     "and names what it was checked against now")
+        elif not by_run:
+            e = self.as_old_as_its_sources(e, entries)
         if e.text is None or not fresh(e, now, self.keep_days(e.project_id)):
-            raise PreconditionFailed(f"entry {entry_id} went stale before it was verified; propose it again")
-        e = replace(e, rests_on=e.derived_from if by_run else tuple(known if rests_on is None else dict.fromkeys(rests_on)))
+            raise PreconditionFailed(f"entry {entry_id} went stale before it was verified, or its source did; an approval alone renews nothing")
         promoted = _with(e, status=EntryStatus.VERIFIED, evidence_ref=dict(evidence_ref),
-                         event={"at": now, "status": "VERIFIED", "by": dict(actor), "basis": basis.value})
+                         event={"at": now, "status": "VERIFIED", "by": dict(actor), "basis": basis.value,
+                                # where it came from stays recorded when it is renewed
+                                **({"renewed": {"since": before.since, "evidence_ref": before.evidence_ref, "rests_on": list(before.rests_on)}}
+                                   if not by_run and evidence_ref.get("checked") else {})})
         # one transaction: an old entry that stayed VERIFIED would be served again once its replacement is retired
         return self._put(promoted, expected_version=e.version, key=f"promote:{e.version}", then=self._supersede(e, now))
 
     def anew(self, e: KnowledgeEntry) -> KnowledgeEntry:
-        """The entry with the period that a person's decision gives it: from the day it was proposed itself."""
-        at = str(e.history[0]["at"])
-        return replace(e, since=at, fresh_until=format_time(parse_time(at) + self.freshness))
+        """The entry with the period that a person's decision with a present check gives it: from the day it was proposed itself."""
+        return self._from(e, str(e.history[0]["at"]))
+
+    def as_old_as_its_sources(self, e: KnowledgeEntry, entries: Iterable[KnowledgeEntry]) -> KnowledgeEntry:
+        """The entry with the period that an approval alone leaves it: of the oldest entry it rests on, or copies."""
+        return self._from(e, min([e.since, *(o.since for o in entries if o.entry_id in e.rests_on)], key=parse_time))
+
+    def _from(self, e: KnowledgeEntry, since: str) -> KnowledgeEntry:
+        return replace(e, since=since, fresh_until=format_time(parse_time(since) + self.freshness))
 
     def _supersede(self, e: KnowledgeEntry, now: str) -> Callable[[Any], None] | None:
         """The end of the entry that `e` replaces, as the effect of the write that verifies `e`. None: there is nothing to end."""
