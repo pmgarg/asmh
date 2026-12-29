@@ -79,7 +79,7 @@ class Story:
         w.agents.script = {**w.agents.script, "REPAIR": offer}
         saw["first incident"] = self.incident(first)
         saw["what the first contains"] = self.read(lambda v: tree.problems(v, first, PRODUCTION, tree_only=True))
-        w.break_production()                                                   # RB-a: the only release before it is one that failed
+        stopped = w.break_production()                                         # RB-a: the only release before it is one that failed
         saw["restore"] = self.read(lambda v: self.machine.rollback_target(v, second))
         served: set[str] = set()
 
@@ -91,6 +91,7 @@ class Story:
         saw["third"] = third = str(w.newest().entity_id)
         saw["served after the second fault"], saw["second incident"] = served, self.incident(second)
 
+        w.started_again(stopped)                                               # by a person: the harness never starts it again (CR-0112 point 5)
         saw["canary"] = (self.state(third), self.active())                    # CAN-a: what it breaks is agreed only now
         saw["about"] = self.agreed()
         w.until(lambda: self.state(third) in ENDED, turns=10)
