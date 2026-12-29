@@ -30,9 +30,9 @@ The required check `baseline-integrity` named the file. The builder read that at
 
 ## Other runs on 955388d1
 
-The CI runs 52454979131 and 52455027312 were cancelled by the next push. The microVM run 52455029571 uses the approved workflow `kvm-phase2.yml`,
-which `955388d1` did not change. The two commits differ only in the file taken out and in the candidate's record; `tools/requirement_execution.py`
-(`kvm_candidate_equivalent`) finds that such a difference leaves a microVM run valid.
+The CI runs 52454979131 and 52455027312 were cancelled by the next push. The CI of `49f3fc83` then found three outdated test
+stand-ins; phase 2's candidate is therefore `c3c4fc25`, and the approved workflow names that commit. The microVM run 52455029571
+uses the approved workflow `kvm-phase2.yml`, which `955388d1` did not change; it is an early check only, as the microVM runs are made again on `c3c4fc25`.
 
 ## The rule from now on
 

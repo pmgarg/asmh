@@ -1,4 +1,4 @@
-# DEC28C-02 (independent reviews of 28 and 29 December 2026): supplemental evidence for phase 2's candidate 49f3fc83, which stays unchanged.
+# DEC28C-02 (independent reviews of 28 and 29 December 2026): supplemental evidence for phase 2's candidate c3c4fc25, which stays unchanged.
 # The same steps ran for phase 1's 59b25214 (run 52363736711); only the commit and the two numbers of tests are different here.
 # The helper tests/dev/timely.py may repeat a test when the engine wrote a refusal for time. This run takes every test that uses the helper
 # (38 functions, 71 cases) and switches the repetition off from outside the checkout: the first try is the only one, and every failure is
@@ -14,7 +14,7 @@ permissions:
   contents: read
 env:
   UV_FROZEN: "1"
-  CANDIDATE: 49f3fc83648e5fc1c9200cac3d1888a1199170e6
+  CANDIDATE: c3c4fc25890792c0a800388ebd4b2c321dc36b52
 jobs:
   timely-once:
     if: github.repository == 'pmgarg/asmh'
@@ -22,7 +22,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with: { ref: "49f3fc83648e5fc1c9200cac3d1888a1199170e6", persist-credentials: false }
+        with: { ref: "c3c4fc25890792c0a800388ebd4b2c321dc36b52", persist-credentials: false }
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
       - run: uv sync --frozen
       - name: Pinned policy tools (OPA, cosign; SHA-256 checked)
