@@ -192,7 +192,7 @@ class ReleaseGateEvidence:
     (DependencyController.current of each admission that the commit lists). `copied(source tree)`: asmh.release.merge_licences MergeLicences.copied.
      `current(view, release id)`: the versions in force.
     `adversarial(manifest)`: what stands for SEC-2 of the release now, {"outcome", "said", "risky": merged tasks of high risk, "of": what it rests on}, with
-    "signed_in" (security, above) and "threat", the threat models it was read from;
+    "signed_in" (security, above) and "threat", the threat models it was read from, and "review", the signed security review that no sign-in is needed, or {};
     None while the whole product was not verified at the commit: SEC-1 and QLT-2 wait for that, because QLT-2 refers to it."""
 
     def __init__(self, engine: Any, *, judge: Any, envelope: Callable[[str], Mapping[str, Any]], file: Callable[[str], bytes], evidence: Callable[[str], Any],
@@ -287,8 +287,8 @@ class ServiceJudge:
 
     def security(self, *, manifest: Mapping[str, Any], file: bytes, adversarial: Mapping[str, Any], inputs: str) -> list[dict[str, Any]]:
         """The service finds SEC-2 itself, and what the approved requirements and design say of a sign-in; it is told of the merged tasks of high risk and
-        of the threat models, which can only take a PASS away, and never of an outcome."""
-        return self._ask("RELEASE_SECURITY", manifest, file=file, risky=list(adversarial["risky"]), threat=adversarial["threat"],
+        of the threat models, which can only take a PASS away, and never of an outcome. `review`: a person's signed security review, which it checks itself."""
+        return self._ask("RELEASE_SECURITY", manifest, file=file, risky=list(adversarial["risky"]), threat=adversarial["threat"], review=adversarial["review"],
                          asked=record_digest({"outcome": adversarial["outcome"], "of": adversarial["of"]}))
 
     def staging(self, **_: Any) -> list[dict[str, Any]]:

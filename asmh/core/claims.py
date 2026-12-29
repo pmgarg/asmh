@@ -276,6 +276,8 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
         "and the deployer's, which reads the person's signature itself"),
     "asmh/sched/release_permits.py::withdraw": (
         "NON_AUTHORITY", "CR-0137 (proposed): takes the owner's yes back, or denies the request that still waits"),
+    "asmh/sched/sign_in_reviews.py::sign_in_answer": (
+        "NON_AUTHORITY", "CR-0132 (proposed): asks a person, and passes on what they signed; with the verification service that service decides on the signature"),
     "asmh/req/recovery_consultation.py::unanswered": (
         "AUTHORITY", "checkpoint 30 CR-0042 (owner decision 7): T16's replan of a REQUIREMENT_MISUNDERSTANDING waits "
         "for the owner's GRANT of the task's recovery-consultation ASK; GRANTED counts only for an ASK of that task "

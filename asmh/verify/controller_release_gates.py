@@ -30,11 +30,12 @@ from typing import Any, Mapping
 from asmh.core.api import PolicyDenied, ValidationError, bytes_digest, documents, record_digest, thaw
 from asmh.security.api import DEPENDENCY_POLICY_KEY, TRUST_FILE, verified_policy, verified_trust_policy
 from asmh.verify.gate_checks import adversarial, observed_interfaces
+from asmh.verify.sign_in_review import reviewed
 from asmh.verify.signed_in import signed_in_interfaces
 
 TRUST = "RELEASE_TRUST"
 SUPPLY = {"manifest": Mapping, "file": bytes, "trust": Mapping, "envelopes": Mapping, "reports": Mapping, "admitted": (list, tuple), "copied": Mapping, "profile": str}
-SECURITY = {"manifest": Mapping, "file": bytes, "risky": (list, tuple), "threat": Mapping, "asked": str}
+SECURITY = {"manifest": Mapping, "file": bytes, "risky": (list, tuple), "threat": Mapping, "review": Mapping, "asked": str}
 PRODUCT = {"manifest": Mapping, "asked": Mapping, "evidence": (list, tuple), "review": Mapping, "defects": (list, tuple), "risky": (list, tuple),
            "operations": Mapping}
 MERGED = {"REQ-2": ("REQUIREMENTS", "TRACE"), "ARC-1": ("ARCHITECTURE", "ARCHITECTURE"), "ARC-2": ("ARCHITECTURE", "TRACE"),
@@ -147,8 +148,12 @@ def security(session: Any, job: Any, a: Any) -> Any:
         why = LATER + why                                       # QLT-2 is asked for again: a run of the whole product may answer it
     models, missing = _threat(a.about["threat"])
     needs = signed_in_interfaces(a.what.requirements, {r: {**x, "by": "PERSON"} for r, x in a.what.security.items()}, a.what.design, models, missing_model=missing)
+    who = ""
+    if not needs:                                               # that no source names a sign-in is no answer: a person's signed review is (CR-0132)
+        why_open, who = reviewed(session, a, models)
+        needs = [why_open] if why_open else []
     got = _judge(session, a).security(manifest=m, file=a.about["file"], adversarial={"outcome": outcome, "said": why, "signed_in": needs}, inputs="")
-    return _found(got, security_inputs(m, risky, asked), f"file {m['artifacts'][0]['digest']}, by the control plane: {len(risky)} merged tasks of high risk, and "
+    return _found(got, security_inputs(m, risky, asked), f"file {m['artifacts'][0]['digest']}{f', no sign-in is needed by the signed security review of {who}' if who else ''}, by the control plane: {len(risky)} merged tasks of high risk, and "
                   f"{f'{len(models)} threat models' if models else missing or 'that no threat model exists'}")
 
 
