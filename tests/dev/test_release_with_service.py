@@ -159,7 +159,8 @@ def _every_merge_is_signed(w, services, commit):  # noqa: F811
         kept = [p.data["envelope"] for p in u.projections.list("record:source_statement")]
     chain = merge_chain(kept, w.records, project_id=PRJ, branch="main", repository=W.SOURCE_URI, commit=commit, baseline=trust["source_baseline"])
     assert sorted(r["verified"]["commit"] for r in chain) == sorted(merged) and [e["record"] for e in services.controller.entries(PRJ) if e["kind"] == "SOURCE"] == chain
-    newest = latest_statement(w.path.gates._ports(PRJ)["publisher"].latest_merge("main", chain[-1]["observed"]["repository"]), w.records, project_id=PRJ,
+    newest = latest_statement(w.path.gates._ports(PRJ)["publisher"].latest_merge("main", chain[-1]["observed"]["repository"], "bld_" + "2" * 32), w.records,
+                              project_id=PRJ, operation="bld_" + "2" * 32,
                               branch="main", repository=W.SOURCE_URI, now=datetime.now(timezone.utc))
     assert newest["commit"] == commit
 

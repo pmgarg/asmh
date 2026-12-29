@@ -22,7 +22,7 @@ from asmh.release.api import (CONTROLLER, DatasetBook, DeployDoor, DeploymentVer
 from asmh.release.api import merge_licences
 from asmh.arch.api import manual_design_reviewed
 from asmh.sched.design_stage import compilation_of, current_design_record
-from asmh.sched.integration.source_signing import SourceSigning, statements
+from asmh.sched.integration.source_signing import SourceSigning, own_records, statements
 from asmh.sched.release_gates import ReleaseGates
 from asmh.sched.release_tree import manifest_of, order_problem, releases, sequence_of, serving_release
 from asmh.verify.api import CONTROLLER as VERIFIER, SourceSigner, evidence_tests, product_guards, release_run
@@ -111,7 +111,7 @@ class ReleasePath:
         self.sources = SourceSigning(cp.engine, project_id, sign=self._sign_merge, records=records, policy=trust)               # CR-0131, proposed
         self._signs_itself = None if producer is None else SourceSigner(
             project_id, producer.signer, store=store, policy=trust, now=clock, before=self.sources.signed,
-            runs=lambda tree, mr: cp.phase2.trace.runs_of(project_id, {"tree": tree, "merge_request": mr}, gates._ports(project_id)["host"]))
+            held=lambda claim, facts, repo: own_records(cp, project_id, claim, facts, repo, publisher=gates._ports(project_id)["publisher"]))
         self.adapters = release_adapters(cp.engine, target, self.verifier, self.watch)
         self.pipeline = ReleasePipeline(
             cp.engine, build=build, runtime_manifest=lambda c: runtime(c.project_id), verifier=self.verifier, watch=self.watch,
@@ -132,7 +132,9 @@ class ReleasePath:
 
     def _sign_merge(self, claim: Mapping[str, Any]) -> Mapping[str, Any]:
         ports = self.gates._ports(self.project_id)
-        return (ports["publisher"].sign_merge if self._signs_itself is None else self._signs_itself.merge)(ports["host"].repo, claim)
+        if self._signs_itself is not None:
+            return self._signs_itself.merge(ports["host"].repo, claim)
+        return ports["publisher"].sign_merge(ports["host"].repo, claim, self.cp.phase2.constraints.signed_acceptances(self.project_id)[0])
 
     def source_proof(self) -> dict[str, Any]:
         """For the build service under its own user (CR-0130): the owner's trust record and the signed statements of the merges, as they are stored, and the verification

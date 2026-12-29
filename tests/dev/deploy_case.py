@@ -87,6 +87,8 @@ def evidence(n: int, *, gate: str | None = None, level5: str | None = None, dige
 
 
 MERGED = evidence(90, gate="FUNCTIONALITY")              # what the merges rested on
+GONE_COMMIT = "9" * 40                                    # the prospective merge that was verified; no branch holds it
+ON_MERGE = evidence(91, gate="FUNCTIONALITY")            # its evidence
 
 
 class Case:
@@ -160,14 +162,15 @@ class Case:
         log = SourceProvenanceLog(self.engine, controller_id=self.merger["id"])
         for old, new, tree in self.merges:
             log.record(project_id=P, repo=self.repositories.get(new, "shop"), branch=BRANCH, old=old, new=new, tree=tree, parents=[old, HEAD] if old else [],
-                       merge_request="mr", intent_id="int", gate_evidence=[MERGED["id"]], actor=self.merger, at=iso(NOW), candidate=HEAD, policy_version="1")
+                       merge_request="mr", intent_id="int", gate_evidence=[MERGED["id"]], actor=self.merger, at=iso(NOW), candidate=HEAD, policy_version="1", task="tsk_1",
+                       integration={"digest": POL, "attempt_id": "art_1", "commit": GONE_COMMIT})
         if source_statements_required(self.s.policy):
             self._statements(put)
         if self.rescan is not None:
             put("release_vulnerability_report", RID, {"reports": {FILE: self._keep("vuln", VULNERABILITIES, self.rescan)}}, project_id=P,
                 actor=MERGER, idempotency_key="r")
         self.evidence = EvidenceStore(self.at / f"{id(self)}.sqlite", self.s.records, project_id=P)
-        for r in [MERGED, *self.gate_evidence.values(), *self.level5.values()]:
+        for r in [MERGED, ON_MERGE, *self.gate_evidence.values(), *self.level5.values()]:
             self.evidence.append_evidence(self.evidence_signer.produce(r))
         for i in self.revoked:
             self.evidence.append_revocation(self.s.producer().revoke(i, "TAMPERING", {"id": CONTROLLER_ID, "kind": "service"}))
@@ -191,7 +194,8 @@ class Case:
             rec = self.source_change(n, {
                 "format": "asmh-source-provenance/1", "kind": "MERGE", "project_id": P, "branch": BRANCH, "sequence": n + 1, "signed_at": iso(NOW),
                 "verified": {"commit": new, "tree": tree, "parents": d["parents"], "old": old or "", "candidate": HEAD, "evidence": [{"id": MERGED["id"], "digest": record_digest(MERGED)}],
-                             "tree_runs": [{"run": "run", "outcome": "PASS"}]},
+                             "integration": {"attempt": "art_1", "run": "run", "commit": GONE_COMMIT, "task": "tsk_1", "outcome": "PASS"},
+                             "mandatory": [{"shows": "TO-1#AC1", "on": "MERGE", "id": ON_MERGE["id"], "digest": record_digest(ON_MERGE), "outcome": "PASS"}]},
                 "observed": {"by": INTEGRATION_CONTROLLER, "repository": d["repo"], "moved": {"from": old or "", "to": new}, "merge_request": "mr",
                              "intent": {"id": "int", "state": "CONFIRMED"}, "at": d["at"], "log_record": {"id": rid, "digest": record_digest(d)}},
                 "follows": before, "policy": {"bundle": {"version": "1", "digest": POL}, "trust_policy": d["trust_policy"]}})
