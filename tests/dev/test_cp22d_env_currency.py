@@ -222,6 +222,8 @@ def test_executor_unavailable_fails_closed_at_each_decision_without_crashing(w):
     # the integration worker: the request's decision waits this round; the worker returns (no exception)
 
     class Ctl:
+        engine = None                                                    # a controller without a store: nothing to recover or to ask
+
         def project_requests(self):
             mr = SimpleNamespace(task=w.impl, status="AWAITING_VERIFICATION")
             return {"mr_1": mr}
