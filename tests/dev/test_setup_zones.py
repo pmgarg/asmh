@@ -17,6 +17,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from asmh.core.api import ValidationError
 from asmh.security import zones
 from asmh.security.gateway import Price, price_table_digest
 from tests.dev.as_root import needs_root
@@ -498,6 +499,28 @@ def test_one_reservation_is_revoked_by_its_name(here, capsys):
     assert zones.open_revocations(here.doc()) == []
     with pytest.raises(SystemExit):
         S.main(["revoke", "--reason", "neither a key nor a reservation"])
+
+
+def test_an_approval_or_a_record_is_withdrawn_in_roots_file(here, capsys):
+    """CR-0137 and CR-0130 (proposed): what the deployer and the build service read before each deployment and each signature. A later install keeps it. The deployer's side:
+    tests/dev/test_deploy_service.py."""
+    was, apr, evd = here.path.read_bytes(), "apr_01J00000000000000000000001", "evd_01J00000000000000000000001"
+    assert zones.withdrawn(here.doc()) == {"approvals": {}, "evidence": {}}
+    assert S.main(["withdraw", "--approval", apr, "--reason", "x", "--dry-run"]) == 0 and here.path.read_bytes() == was
+    for wrong in (["--approval", evd], ["--evidence", apr], ["--approval", apr + " "], ["--approval", ""]):
+        assert S.main(["withdraw", *wrong, "--reason", "x"]) == 1 and here.path.read_bytes() == was
+    assert "nothing was withdrawn" in capsys.readouterr().err
+    assert S.main(["withdraw", "--approval", apr, "--reason", "the wrong release"]) == S.main(["withdraw", "--evidence", evd, "--reason", "y"]) == 0
+    said = zones.withdrawn(doc := here.doc())
+    assert said["approvals"][apr]["reason"] == "the wrong release" and set(said["evidence"]) == {evd} and f"WITHDRAWN {apr}" in capsys.readouterr().out
+    assert {k: v for k, v in doc.items() if k != "withdrawn"} == json.loads(was)
+    S.keep_the_owners_words(fresh := document())
+    assert zones.withdrawn(fresh) == said
+    for bad in ("x", {}, {"approvals": {}}, {"approvals": [], "evidence": {}}):
+        with pytest.raises(ValidationError, match="no approval and no evidence counts"):
+            zones.withdrawn({**doc, "withdrawn": bad})
+    with pytest.raises(SystemExit):
+        S.main(["withdraw", "--reason", "neither"])
 
 
 def test_the_controller_waits_for_both_volumes():

@@ -353,6 +353,8 @@ def test_the_signed_answer_is_for_one_operation_and_at_most_an_hour(w):
     said = w.signer.latest("main", "shop", op(2))
     got = latest_statement(said, w.keys.records, now=w.now + timedelta(minutes=59), **{**ask, "operation": op(2)})
     assert got == {"commit": last["new"], "sequence": 2, "digest": record_digest(w.chain()[-1])}
+    whole = latest_statement(w.signer.latest("main", SHOP, op(3)), w.keys.records, now=w.now, **{**ask, "operation": op(3)})
+    assert whole == got                                                                         # by the owner's address: never "none was merged" for another spelling
     for now in (w.now + timedelta(minutes=61), w.now - timedelta(minutes=6)):
         with pytest.raises(PolicyDenied, match="ask again"):
             latest_statement(said, w.keys.records, now=now, **{**ask, "operation": op(2)})

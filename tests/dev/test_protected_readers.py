@@ -923,7 +923,8 @@ def _(tmp, mp):
     b = Builder.__new__(Builder)
     b.state = tmp
     mp.setattr(Builder, "_project", lambda self, p: None)
-    mp.setattr(Builder, "_report", lambda self, p, name, digest, sbom: sbom)
+    mp.setattr(Builder, "_report", lambda self, sbom: sbom)
+    mp.setattr(Builder, "_signed", lambda self, p, name, digest, kind, said: said)
     f = put(tmp / "sboms" / ("c" * 64 + ".json"), {"project_id": "p", "name": "n", "sbom": {}})
     return f, lambda: b.rescan(project_id="p", digest="sha256:" + "c" * 64)
 
@@ -956,6 +957,8 @@ ELSEWHERE = {
     "release/build_service:source_proof": "the trust policy: the shared reader, and verified_trust_policy holds it against its approved digest",
     "release/source_proof:SourceProof._kept": "the shared reader; test_a_state_that_cannot_be_read_builds_nothing (test_source_proof.py): empty, a list, senseless",
     "release/deploy_service:DeployDesk.apply": "the shared reader: from which commit a release file was built; without it nothing is deployed (test_deploy_service.py)",
+    "release/deploy_service:DeployDesk._permits": "the shared reader: which approvals were used here; what cannot be read permits nothing "
+                                                  "(test_deploy_service.py, test_a_list_of_used_approvals_that_cannot_be_read_deploys_nothing)",
     "release/deploy_service:main": "the configuration of the deployer's program; the shared reader names the file, and without it the program does not start",
     "release/staging_access:main": "the configuration of the way to staging; the shared reader names the file, and without it the program does not start",
     "ops/disposal:WorkFolders.delete": "test_a_damaged_note_of_a_deletion_stops_the_end_and_names_the_file (test_ops_retirement.py)",

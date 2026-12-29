@@ -1,17 +1,22 @@
 """What orders a deployment, for tests of the deployer (asmh/release/deploy_order.py): a release intent as the control plane keeps it, and evidence that the
 verification service's key really signs. STAND-IN, named because it counts for no acceptance: what that evidence says was not found out by the service here;
-that it signs these records of a release only after its checks is shown in test_release_with_service.py."""
+that it signs these records of a release only after its checks is shown in test_release_with_service.py. The person's approval is a real signature of a
+synthetic owner key (`owners`: what root's file says of it), and `answer` is made as asmh/verify/controller_standing.py makes it."""
 from __future__ import annotations
 
+import base64
+import json
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import new_id
+from asmh.core.api import canonical_json, new_id
+from asmh.release.deploy_permit import STANDING, approves
 from asmh.release import deploy_order as O
 from asmh.release.model import intent_params, tree_digest
 from asmh.thread.api import EvidenceProducer
 from tests.dev.deploy_case import evidence
+from tests.dev.owner_signing import owner_key, signed_operation
 
 KIND = {("STAGING", 100): "DEPLOY_STAGING", ("PRODUCTION", 5): "DEPLOY_CANARY", ("PRODUCTION", 25): "DEPLOY_FULL", ("PRODUCTION", 100): "DEPLOY_FULL"}
 
@@ -43,13 +48,53 @@ def order(m: Mapping[str, Any], environment: str, revision: Any, producer: Evide
     held = {} if kind == "ROLLBACK" else proofs(m, environment, previous) if records is None else records
     return {"intent": {"kind": kind, "target": f"{environment.lower()}/{m['project_id']}", "params": params, "project_id": m["project_id"], "idempotency_key": revision.key,
                        "executed_at": time.time() if at is None else at, "state": "EXECUTING", **({"permission": {"may_start": True}} if kind == "ROLLBACK" else {})},
-            "manifest": dict(m), "evidence": [producer.produce(r) for r in held.values()]}
+            "manifest": dict(m), "evidence": [producer.produce(r) for r in held.values()], "approval": None, "standing": None}
 
 
-def orders(made: Mapping[str, Mapping[str, Any]], producer: EvidenceProducer, target: Callable[[], Any]) -> Callable[[str, Any], dict]:
+def owners(*entries: dict) -> dict[str, Any]:
+    """Root's file of the zones, as far as the deployer reads it."""
+    return {"controller": {"owners": list(entries) or [owner_key()[0]]}, "withdrawn": {"approvals": {}, "evidence": {}}}
+
+
+def records_of(o: Mapping[str, Any]) -> dict[str, dict]:
+    return {O.name_of(r): r for e in o["evidence"] for r in (json.loads(base64.b64decode(e["payload"])).get("predicate"),) if r}
+
+
+def person(o: Mapping[str, Any], environment: str, *, at: float | None = None, hours: float = 1, key: tuple | None = None, approval: str = "apr_01J00000000000000000000001",
+           operation: str = "approve", ids: Any = None, **over: str) -> dict[str, Any]:
+    """The yes that a person signs for this order, and what it binds."""
+    held = records_of(o).values()
+    binds = {"requirement_versions": [], "artifact_digests": [o["manifest"]["artifacts"][0]["digest"]], "evidence_ids": sorted(r["id"] for r in held) if ids is None else ids}
+    policy = next(iter(r["policy_bundle"]["digest"] for r in held), "sha256:" + "7" * 64)
+    from_ = datetime.fromtimestamp(time.time() if at is None else at, timezone.utc) - timedelta(minutes=1)
+    target = {**approves(environment, o["manifest"], o["intent"]["params"], approval_id=approval, binds=binds, policy=policy), "reason": "for a test", **over}
+    signed = signed_operation({"capability": "RELEASE_APPROVAL", "operation": operation, "projects": [o["manifest"]["project_id"]], "decision_ref": "test", "nonce": new_id("evt"),
+                               "target": target, "granted_at": stamp(from_.timestamp()), "expires_at": stamp((from_ + timedelta(hours=hours)).timestamp())}, key=key)
+    return {"signed": signed, "binds": binds}
+
+
+def answer(o: Mapping[str, Any], environment: str, operation: str, producer: EvidenceProducer, *, newest: Mapping[str, str] | None = None, **over: Any) -> dict[str, Any]:
+    """The verification service's word which records of this file stand, under the deployer's number."""
+    m, held = o["manifest"], records_of(o)
+    said = {"operation": operation, "environment": environment, "file": m["artifacts"][0]["digest"], "newest": {n: r["id"] for n, r in held.items()} if newest is None else dict(newest)}
+    r = evidence(99, digests=["sha256:" + "e" * 64], project_id=m["project_id"], created_at=stamp())
+    r["id"], r["subject"] = new_id("evd"), {**r["subject"], "source_commit": m["source_commit"], "gate_item": {"gate": "OPERATIONS", "item": "STANDING"}}
+    r["test_suite"]["suite_id"] = STANDING
+    r["result"]["details"] = canonical_json(said).decode()
+    return producer.produce({**r, **over})
+
+
+def permitted(o: dict[str, Any], environment: str, operation: str, producer: EvidenceProducer, **how: Any) -> dict[str, Any]:
+    """The order with a person's yes and the answer to the deployer's question; a way back has neither."""
+    if o["intent"]["kind"] == "ROLLBACK":
+        return o
+    return {**o, "approval": person(o, environment, **how), "standing": answer(o, environment, operation, producer)}
+
+
+def orders(made: Mapping[str, Mapping[str, Any]], producer: EvidenceProducer, target: Callable[[], Any]) -> Callable[[str, Any, str], dict]:
     """What a control plane hands over with each deployment, when all of it is in order. `made`: {release file: its manifest}; `target()`: what serves is asked of it."""
-    def of(environment: str, revision: Any) -> dict[str, Any]:
+    def of(environment: str, revision: Any, operation: str) -> dict[str, Any]:
         m = {**made[revision.digests[0]], "release_id": revision.release_id}
         serves = [d for r in target().running(environment) for d in r.digests if d != revision.digests[0]] if environment == "PRODUCTION" else []
-        return order(m, environment, revision, producer, previous=serves[0] if serves else None)
+        return permitted(order(m, environment, revision, producer, previous=serves[0] if serves else None), environment, operation, producer)
     return of

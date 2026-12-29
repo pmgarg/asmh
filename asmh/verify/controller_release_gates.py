@@ -131,7 +131,7 @@ def supply(session: Any, job: Any, a: Any) -> Any:
     got = _judge(session, a, b["profile"]).supply_chain(manifest=m, trust_record=b["trust"], trust_version=_newest(session, b["trust"]), envelopes=b["envelopes"],
                                                         reports=b["reports"], file=b["file"], admitted=admitted, copied=b["copied"], inputs="")
     known = "no answer" if "open" in b["copied"] else f"{b['copied'].get('compared')} works, {str(b['copied'].get('works'))[:19]}"
-    return _found(got, inputs, f"by the control plane: {len(admitted)} packages admitted now, the comparison of the source with all that was fetched ({known}), the licence profile {b['profile'][:60]}, and that no newer report or trust record exists")
+    return _found(got, inputs, f"file {m['artifacts'][0]['digest']}, by the control plane: {len(admitted)} packages admitted now, the comparison of the source with all that was fetched ({known}), the licence profile {b['profile'][:60]}, and that no newer report or trust record exists")
 
 
 def security(session: Any, job: Any, a: Any) -> Any:
@@ -144,7 +144,7 @@ def security(session: Any, job: Any, a: Any) -> Any:
     if outcome == OPEN:
         why = LATER + why                                       # QLT-2 is asked for again: a run of the whole product may answer it
     got = _judge(session, a).security(manifest=m, file=a.about["file"], adversarial={"outcome": outcome, "said": why}, inputs="")
-    return _found(got, security_inputs(m, risky, asked), f"by the control plane: {len(risky)} merged tasks of high risk")
+    return _found(got, security_inputs(m, risky, asked), f"file {m['artifacts'][0]['digest']}, by the control plane: {len(risky)} merged tasks of high risk")
 
 
 # ------------------------------------------------------------------------------------------------------ what the service saw of the product
@@ -168,7 +168,7 @@ def product(session: Any, job: Any, a: Any) -> Any:
     subject = {"source_commit": a.commit, "artifact_digests": sorted([digest, record_digest({"git_tree": a.tree})])}
     return Found({"suite_id": "release-product", "digest": record_digest(dict(asked))},
                  {i: {"scope": "GATE_ITEM", "gate_item": {"gate": ITEMS[i], "item": i}, "outcome": found[i][0], "details": found[i][1]} for i in sorted(asked)},
-                 f"by the control plane: {len(a.about['defects'])} open defects, {len(a.about['risky'])} merged tasks of high risk, and what it asked by",
+                 f"file {digest}, by the control plane: {len(a.about['defects'])} open defects, {len(a.about['risky'])} merged tasks of high risk, and what it asked by",
                  {"items": {i: found[i][1] for i in sorted(asked)}},
                  {i: {"subject": {**subject, "gate_item": {"gate": ITEMS[i], "item": i}}, "test_suite": {"tier": 2, "suite_id": "release-gate:" + i, "digest": asked[i]}}
                   for i in asked})

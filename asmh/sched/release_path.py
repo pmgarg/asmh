@@ -18,12 +18,14 @@ from typing import Any, Callable, Mapping, Sequence
 from asmh.core.api import AsmhError, Command, Conflict, OutcomeUnknown, PolicyDenied, PreconditionFailed, ReadView, ValidationError, record_digest, thaw
 from asmh.release.api import (CONTROLLER, DatasetBook, DeployDoor, DeploymentVerifier, DrillCopy, HealthRule, HealthWatch, ReleaseFacts, ReleaseGateEvidence, ReleaseJudge, ServiceJudge,
                               ReleasePipeline, ServiceStaging, StagingChecks, StagingController, deciding, deployed_to_staging, gate_suites, level5_records, level5_suites, release_adapters,
-                              release_guards, staging_environment, order_of, rehearsal_admitted, UNSIGNED, Unsigned)
+                              release_guards, staging_environment, needed, order_of, rehearsal_admitted, UNSIGNED, Unsigned)
 from asmh.release.api import merge_licences
 from asmh.arch.api import manual_design_reviewed
+from asmh.policy.api import SOURCE_HISTORY
 from asmh.sched.design_stage import compilation_of, current_design_record
 from asmh.sched.integration.source_signing import SourceSigning, own_records, statements
 from asmh.sched.release_gates import ReleaseGates
+from asmh.sched.release_permits import ReleasePermits
 from asmh.sched.release_tree import manifest_of, order_problem, releases, sequence_of, serving_release
 from asmh.verify.api import CONTROLLER as VERIFIER, SourceSigner, evidence_tests, product_guards, release_run
 
@@ -76,8 +78,9 @@ class ReleasePath:
         if isinstance(target, Mapping):
             if cp.verification_service is None:
                 raise PreconditionFailed("under the deployer's own user nobody but the verification service sees staging, and this plane has none")
-            target = DeployDoor(project_id, target, file=build.file, provenance=lambda digest: self._provenance(digest), order=lambda e, r: self._order(e, r))
+            target = DeployDoor(project_id, target, file=build.file, provenance=lambda digest: self._provenance(digest), order=lambda e, r, operation: self._order(e, r, operation))
         self.cp, self.project_id, self.target, self.runtime = cp, project_id, target, runtime
+        self.permits, self.signed_only = ReleasePermits(cp, project_id), isinstance(target, DeployDoor)      # there a yes counts with the person's signature alone (CR-0137)
         self.why: str | None = None
         self._licences: Any = None
         self._failed: dict[str, tuple[tuple[str, ...], int]] = {}               # {release: (its failed gates before staging, for how many turns)}
@@ -126,7 +129,8 @@ class ReleasePath:
             **product_guards(lambda pid: cp.products[pid].service(pid), self._product_inputs)}, verifier=self.verifier)
         machine.level5, machine.deciding = self._level5, self._deciding
         if getattr(build, "packed", False):
-            build.proof = self.source_proof
+            build.proof, build.newest = self.source_proof, self._newest_merge
+        machine.unsigned = self.permits.missing if self.signed_only else None
         self.store, self.producer, self.file, self.envelope = store, producer, build.file, envelope
         self.copy = lambda: DrillCopy(project_id, manifest=self._manifest_of, file=build.file, design=self._approved_design)
 
@@ -137,18 +141,24 @@ class ReleasePath:
         return ports["publisher"].sign_merge(ports["host"].repo, claim, self.cp.phase2.constraints.signed_acceptances(self.project_id)[0])
 
     def source_proof(self) -> dict[str, Any]:
-        """For the build service under its own user (CR-0130): the owner's trust record and the signed statements of the merges, as they are stored, and the verification
-        service's fresh answer about the newest one. It checks all of them itself."""
+        """For the build service under its own user (CR-0130): the owner's trust record, the signed statements of the merges and the owner's newest word on the
+        service's history, as they are stored. It checks all of them itself, and asks for the newest merge before it signs (`_newest_merge`)."""
         with self.cp.store.read() as u:
             view = ReadView(u)
             row = view.projection("record:project_trust", self.project_id)
             merges = statements(view, self.project_id)
+            begun = [(str(d.get("at")), p.entity_id, d["envelope"]) for p in view.projections("record:owner_operation") for d in (thaw(p.data),)
+                     if (d.get("project_id"), d.get("capability"), d.get("operation")) == (self.project_id, SOURCE_HISTORY, "begin")]
         if row is None:
             raise PolicyDenied(f"OWNER: {self.project_id} has no signed trust record, so nothing says which source its releases are built from")
-        newest = max(self.sources.signed(), key=lambda r: r["sequence"], default=None) if merges else None
-        ask = getattr(self.gates._ports(self.project_id)["publisher"], "latest_merge", None)
-        latest = None if newest is None or ask is None else ask(newest["branch"], newest["observed"]["repository"])
-        return {"trust": thaw(row.data), "merges": merges, "latest": latest}
+        return {"trust": thaw(row.data), "merges": merges, "history": max(begun, key=lambda b: b[:2])[2] if begun else None}
+
+    def _newest_merge(self, question: Mapping[str, str]) -> Mapping[str, Any]:
+        """The verification controller's signed answer to the build service's question, made for this one signature."""
+        ask = getattr(self.gates._ports(self.project_id)["publisher"], "latest_merge", None) if self._signs_itself is None else self._signs_itself.latest
+        if ask is None:
+            raise PolicyDenied("this plane has no verification controller that answers which merge is the newest")
+        return ask(question["branch"], question["repository"], question["operation"])
 
     @staticmethod
     def _looks() -> dict[str, Any]:
@@ -267,14 +277,23 @@ class ReleasePath:
                         return json.loads(self.envelope(a["provenance_ref"]))
         raise ValidationError(f"no release of the project has the file {digest}")
 
-    def _order(self, environment: str, revision: Any) -> dict[str, Any]:
-        """What the deployer asks for beside the file: the release intent that is executed now and the verification service's evidence (CR-0137)."""
+    def _order(self, environment: str, revision: Any, operation: str) -> dict[str, Any]:
+        """What the deployer asks for beside the file: the release intent that is executed now, the verification service's evidence and its answer under
+        `operation` which of it stands, and the person's signed approval (CR-0137)."""
         with self.cp.store.read() as u:
             view = ReadView(u)
             intent = view.projection("side_effect_intent", revision.key)
             if intent is None:
                 raise PolicyDenied(f"no release intent {revision.key} orders this deployment")
-            return order_of(thaw(intent.data), intent.state, thaw(self.gates._manifest(view, revision.release_id)), environment, self.store)
+            m = thaw(self.gates._manifest(view, revision.release_id))
+            order = order_of(thaw(intent.data), intent.state, m, environment, self.store)
+            if intent.data["kind"] == "ROLLBACK":
+                return order
+            order["approval"] = self.permits.of(view, revision.release_id, "STAGING_DEPLOY" if environment == "STAGING" else "RELEASE")
+        order["standing"] = self.cp.verification_service.release_standing(
+            operation=operation, environment=environment, commit=m["source_commit"], tree=m["source_tree"], file=m["artifacts"][0]["digest"], names=list(needed(environment, m)),
+            policy_bundle=dict(self.gates._ports(self.project_id)["publisher"].bundle_in_force()))
+        return order
 
     def _statement(self) -> dict[str, Any]:
         """The owner's signed data statement of the project, when it holds now (CR-0029); refused otherwise."""

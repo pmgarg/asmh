@@ -73,6 +73,13 @@ project's releases, from which repository and by which workflow, or its next ver
 signature}`` as asmh.release.trust keeps it: the statement carries the owner's signature itself, because every deployment verifies it
 again, long after this file has expired. It is the signer's own, and it waits while the project has no release path.
 
+RELEASE_APPROVAL / ``approve``, target ``{approval, release, environment, file, intent, binds, policy, reason}`` (CR-0137, proposed; FR-RL-06): the owner's yes to exactly
+one deployment. It grants the request that waits, and the deployer verifies the signature itself. ``withdraw``, target ``{approval, reason}``. ``questions.json`` lists what
+waits (``releases``; asmh.sched.release_permits).
+
+SOURCE_HISTORY / ``begin``, target ``{history, trust, reason}`` (CR-0130, proposed): the build service has no history of the project, because it never built for it or
+because the history was lost; the owner says under which trust record it begins. The build service names the number, and verifies the signature itself.
+
 NVERSION / ``approve``, target ``{candidates, reason}`` (FR-TG-11, LLD C03.8): the critical parts of this project may be built in up to so
 many versions (2 to 5), at as many times the cost. ``withdraw``, target ``{reason}``. `nversion_approved` reads it, and verifies the
 signature again each time.
@@ -176,6 +183,9 @@ class OwnerOperations:
             ("RESEARCH_ROUTE", "automated"): lambda pid, target, grant: self._route(pid, target, grant, withdraw=True),
             ("DATASET", "declare"): self._declare_dataset,
             ("PROJECT_TRUST", "record"): self._record_trust,
+            ("RELEASE_APPROVAL", "approve"): lambda pid, target, grant: self._permits(pid).approve(target, self._owner(pid, grant)),
+            ("RELEASE_APPROVAL", "withdraw"): lambda pid, target, grant: self._permits(pid).withdraw(target, self._owner(pid, grant)),
+            ("SOURCE_HISTORY", "begin"): self._begin_history,
             ("NVERSION", "approve"): self._approve_versions,
             ("NVERSION", "withdraw"): self._withdraw_versions,
             ("PROJECT_END", "ask"): self._ask_end,
@@ -310,6 +320,8 @@ class OwnerOperations:
                 "risks": self.cp.risk_register(project_id).needs(), "changes": pending_owner_changes(port, project_id) if port is not None else [],
                 "labels": self._label_needs(project_id), "replays": self._replay_needs(project_id, d)}
         late = getattr(self.cp, "late", None)
+        released = (getattr(self.cp, "release_paths", None) or {}).get(project_id)
+        asks["releases"] = released.permits.needs() if getattr(released, "signed_only", False) else []
         asks = {k: v for k, v in {**asks, **(late.questions(project_id) if late is not None else {})}.items() if v}
         doc = {"project": project_id, "questions": rows, **asks}
         f, text = d / QUESTIONS_FILE, json.dumps(doc, indent=1, sort_keys=True) + "\n"
@@ -417,6 +429,17 @@ class OwnerOperations:
 
     def _accept_test(self, project_id: str, target: dict, grant: dict) -> dict:
         return self.cp.test_reviews.apply(project_id, target, self._owner(project_id, grant))
+
+    def _permits(self, project_id: str) -> Any:
+        path = self.cp.release_paths.get(project_id)
+        if path is None:
+            raise Unavailable("the project has no release path yet")
+        return path.permits
+
+    @staticmethod
+    def _begin_history(_project_id: str, target: dict, _grant: dict) -> dict:
+        _exactly(target, "history", "trust", "reason")
+        return {"history": target["history"]}                   # nothing changes here: the build service reads the signature
 
     def _retire_test(self, project_id: str, target: dict, grant: dict) -> dict:
         return self.cp.test_reviews.retire(project_id, target)

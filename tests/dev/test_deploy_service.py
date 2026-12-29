@@ -13,6 +13,7 @@ import json
 import os
 import socket
 import tempfile
+from functools import lru_cache
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -25,17 +26,20 @@ from asmh.release.statements import BUILD_IDENTITY, PROVENANCE, SBOM, BuildRecor
 from asmh.security.api import SignerKeyRegister
 from asmh.thread.api import EvidenceRejected
 from tests.dev.deploy_case import C2, OTHER, P, POLICY, T2, Signers
-from tests.dev.deploy_orders import order, orders, proofs, stamp
+from tests.dev.deploy_orders import answer, order, orders, owners, permitted, person, proofs, records_of, stamp
+from tests.dev.owner_signing import owner_key
 from tests.dev.release_world import needs_build
 from tests.dev.test_controller_release_data import built  # noqa: F401 (fixture)
 from tests.dev.test_controller_service import PRJ
 
 
 def _door(root, project, records, *, file, provenance, order=lambda *_a: {}, uid=None, plane_uid=None):
+    root_file = owners()
     target = ContainerTarget(root / "target", project, file=lambda d: b"")
-    desk = DeployDesk(target, Path(tempfile.mkdtemp(prefix="dd-")) / "s", plane_uid=os.geteuid() if plane_uid is None else plane_uid, records=records)
+    desk = DeployDesk(target, Path(tempfile.mkdtemp(prefix="dd-")) / "s", plane_uid=os.geteuid() if plane_uid is None else plane_uid, records=records,
+                      deployment=lambda: root_file)
     entry = {"socket": str(desk.path), "uid": os.geteuid() if uid is None else uid}
-    return SimpleNamespace(desk=desk, target=target, door=DeployDoor(project, entry, file=file, provenance=provenance, order=order))
+    return SimpleNamespace(desk=desk, target=target, root_file=root_file, door=DeployDoor(project, entry, file=file, provenance=provenance, order=order))
 
 
 # ------------------------------------------------------------------------------------------------ what is taken, without a container
@@ -145,10 +149,20 @@ CASES = {   # what is changed -> why it is refused
     "a check of another file": (lambda o, s: s(o, "smoke", subject={"source_commit": C2, "artifact_digests": ["sha256:" + "1" * 64]}), "something else than this release file"),
     "a check of another commit": (lambda o, s: s(o, "smoke", subject={"source_commit": "9" * 40, "artifact_digests": [FILE]}), "something else than this release file"),
     "a check that another project's key signed": (lambda o, s: s(o, "smoke", by=OTHER), "something else than this release file"),
-    "a check with other words under the signature": (lambda o, _s: o["evidence"][0].update(payload=base64.b64encode(b"{}").decode()), "does not verify"),
+    "a check with other words under the signature": (lambda o, _s: o["evidence"].append({**o["evidence"].pop(0), "payload": base64.b64encode(b"{}").decode()}), "does not verify"),
     "a rehearsal over another release than serves": (lambda o, s: s(o, "rollback_rehearsal", previous="sha256:" + "2" * 64), "production is served by"),
     "a rehearsal over nothing": (lambda o, s: s(o, "rollback_rehearsal", previous=None), "production is served by")}
 NOW, SERVES = 1.8e9, "sha256:" + "3" * 64
+
+
+@lru_cache(maxsize=None)
+def _held(environment, previous):
+    return proofs(MAN, environment, previous, created_at=stamp(NOW))
+
+
+def held(environment, previous=None):
+    """The evidence of one release, the same in every case: a signature takes half a second."""
+    return dict(_held(environment, previous))
 
 
 @pytest.fixture
@@ -163,14 +177,19 @@ def ordered(handed, signers):
 
     def signed_again(o, name, by=P, previous=SERVES, **over):
         """The same evidence, but with this record in the place of the one of that name."""
-        held = {**proofs(MAN, "PRODUCTION", previous, created_at=stamp(NOW)), }
-        held[name] = {**held[name], **over}
-        o["evidence"] = [signers.producer(by if n == name else P).produce(r if by == P or n != name else {**r, "project_id": OTHER}) for n, r in held.items()]
+        rows = held("PRODUCTION", previous)
+        rows[name] = {**rows[name], **over}
+        o["evidence"] = [signers.producer(by if n == name else P).produce(r if by == P or n != name else {**r, "project_id": OTHER}) for n, r in rows.items()]
 
-    def try_(environment="PRODUCTION", percent=5, change=lambda o, _s: None, release_id="rel_x", digest=FILE, **how):
+    def try_(environment="PRODUCTION", percent=5, change=lambda o, _s: None, release_id="rel_x", digest=FILE, permit=None, late=lambda o, op: None, **how):
+        """`change`: of the order, before the person signs; `permit(order, environment, operation)`: what is handed over for them; `late`: of all of it."""
         rev = Revision("int_x", release_id, (digest,), percent)
-        o = order(MAN, environment, rev, signers.producer(), records=how.pop("records", proofs(MAN, environment, SERVES, created_at=stamp(NOW))), at=NOW, **how)
+        o = order(MAN, environment, rev, signers.producer(), records=how.pop("records", held(environment, SERVES)), at=NOW, **how)
         change(o, signed_again)
+        if permit is not False and o.get("evidence") is not None:
+            op = it.door._ask("asks", environment=environment, key=rev.key)
+            o = (permit or (lambda o, e, op: permitted(o, e, op, signers.producer(), at=NOW)))(o, environment, op)
+            late(o, op)
         return it.door._ask("apply", environment=environment, key=rev.key, release_id=release_id, digest=digest, percent=percent, order=o)
     yield SimpleNamespace(try_=try_, told=told, state=state, it=it)
 
@@ -180,7 +199,7 @@ def test_a_release_that_is_ordered_and_proven_is_deployed(ordered):
     for environment, percent in (("STAGING", 100), ("PRODUCTION", 5), ("PRODUCTION", 25), ("PRODUCTION", 100)):
         assert ordered.try_(environment, percent) == {"done": {"revision": "int_x"}}
     ordered.state["active"] = []                                 # nothing serves: the first release, or the one before was taken away
-    assert ordered.try_(records=proofs(MAN, "PRODUCTION", None, created_at=stamp(NOW)))
+    assert ordered.try_(records=held("PRODUCTION", None))
     assert ordered.told == [("STAGING", "rel_x", 100), ("PRODUCTION", "rel_x", 5), ("PRODUCTION", "rel_x", 25), ("PRODUCTION", "rel_x", 100), ("PRODUCTION", "rel_x", 5)]
 
 
@@ -194,9 +213,109 @@ def test_a_build_signature_alone_is_no_permission_to_deploy(ordered, name):
     assert ordered.told == []
 
 
+def _binds(o, _op):                                             # what the approval binds is changed after the signature
+    o["approval"]["binds"]["evidence_ids"].append("evd_01J00000000000000000000009")
+
+
+def _all_but(o, name):
+    return {n: r["id"] for n, r in records_of(o).items() if n != name}
+
+
+APR = "apr_01J00000000000000000000001"
+PERMITS = {   # what the control plane hands over, and what root's file says -> why the deployer refuses
+    "only the word that the intent is EXECUTING": (dict(permit=False), "no person's signed approval"),
+    "an approval that nobody signed": (dict(late=lambda o, _op: o["approval"].update(signed={"body": o["approval"]["signed"]["body"], "signature": ""})), "does not count"),
+    "an approval of a key that root's register does not know": (dict(key="stranger"), "is not registered"),
+    "an approval for another environment": (dict(environment="STAGING"), "another deployment: environment"),
+    "an approval of another release": (dict(release="rel_y"), "another deployment: release"),
+    "an approval of another file": (dict(file="sha256:" + "0" * 64), "another deployment: file"),
+    "an approval of other parameters": (dict(intent="sha256:" + "0" * 64), "another deployment: intent"),
+    "an approval of another project": (dict(project=OTHER), "covers|cover|project"),
+    "an approval that is over": (dict(at=-7200), "not in force"),
+    "an approval for longer than a day": (dict(hours=48), "longer than"),
+    "a withdrawal in the place of an approval": (dict(operation="withdraw"), "authorized 'withdraw'"),
+    "evidence that the person did not see": (dict(ids=[]), "approved other evidence"),
+    "other bindings than were signed": (dict(late=_binds), "another deployment: binds"),
+    "an approval under another policy": (dict(policy="sha256:" + "0" * 64), "another policy bundle"),
+    "no word of the verification service": (dict(late=lambda o, _op: o.update(standing=None)), "was not handed over or does not verify"),
+    "its word on an earlier question": (dict(asked="dpl_" + "0" * 32), "given for something else"),
+    "its word on another environment": (dict(answered="STAGING"), "given for something else"),
+    "its word that a newer record exists": (dict(newest=lambda o: {**_all_but(o, "smoke"), "smoke": "evd_01J00000000000000000000009"}), "not the newest that stands"),
+    "its word that a record was revoked": (dict(newest=lambda o: _all_but(o, "SUP-2")), "not the newest that stands"),
+    "an approval withdrawn on this computer": (dict(gone=("approvals", lambda o: APR)), "was withdrawn"),
+    "evidence withdrawn on this computer": (dict(gone=("evidence", lambda o: records_of(o)["SUP-1"]["id"])), "the evidence evd_.* was withdrawn"),
+    "the person's key revoked on this computer": (dict(gone=("keys", lambda o: owner_key()[0]["key_id"])), "REVOKED|revoked|ACTIVE"),
+    "a file of root that cannot be read": (dict(gone=("broken", lambda o: "x")), "withdrawals in the deployment file cannot be read")}
+
+
+@pytest.mark.parametrize("name", PERMITS)
+def test_at_fr_rl_06_the_deployer_itself_checks_the_persons_approval_and_that_nothing_was_taken_back(ordered, signers, name):
+    """CR-0137, the reviewer's P1: "the deployer shall independently authenticate the current policy-authorised release intent, including any required human approval ...
+    A control-plane assertion that an intent is EXECUTING shall not constitute deployment authorisation." In every case the control plane's own words are all in order."""
+    how, why = PERMITS[name]
+    how, root = dict(how), ordered.it.root_file
+    late, gone, project, signed_for = how.pop("late", None), how.pop("gone", None), how.pop("project", None), how.pop("environment", None)
+    asked, answered, newest = how.pop("asked", None), how.pop("answered", None), how.pop("newest", None)
+    if how.get("key"):
+        how["key"] = owner_key("mallory")
+    how["at"] = NOW + how.get("at", 0)
+
+    def permit(o, environment, op):
+        about = o if project is None else {**o, "manifest": {**o["manifest"], "project_id": project}}
+        if gone is not None:
+            what, of = gone
+            if what == "keys":
+                root["revocations"] = {"keys": {of(o): {"at": stamp(NOW), "reason": "x"}}, "reservations": {}}
+            else:
+                root["withdrawn"][what] = {of(o): {"at": stamp(NOW), "reason": "x"}}
+        return {**o, "approval": person(about, signed_for or environment, **how),
+                "standing": answer(o, answered or environment, asked or op, signers.producer(), newest=None if newest is None else newest(o))}
+    with pytest.raises((PolicyDenied, ValidationError), match=why):
+        ordered.try_(permit=False if how.pop("permit", True) is False else permit, late=late or (lambda o, op: None))
+    assert ordered.told == []
+
+
+def test_at_fr_rl_06_an_approval_serves_no_second_time_after_what_it_allowed_was_taken_back(ordered, signers):
+    """Replay: the person's 24 hours are not over, but the release was taken back. A step further of the same deployment needs no second signature."""
+    given = []
+
+    def once(o, environment, op):
+        given.append(given[0] if given else person(o, environment, at=NOW))
+        ids = given[0]["binds"]["evidence_ids"]
+        return {**o, "approval": given[0], "standing": answer(o, environment, op, signers.producer())} if sorted(r["id"] for r in records_of(o).values()) == ids else pytest.fail("other evidence")
+    mine = held("PRODUCTION", SERVES)
+    for percent in (5, 25):
+        assert ordered.try_(percent=percent, permit=once, records=mine)
+    ordered.it.target.fail = lambda *a: None
+    ordered.it.door.fail("PRODUCTION", "int_x", "taken back")
+    with pytest.raises(PolicyDenied, match="taken back"):
+        ordered.try_(permit=once, records=mine)
+    assert ordered.try_(records=mine) and len(ordered.told) == 3                # a new signature is a new yes
+
+
+def test_a_question_of_the_deployer_is_good_for_one_deployment(ordered, signers):
+    """The number under which the verification service answered is used up with the deployment, also when it was refused."""
+    first = []
+    keep = lambda o, op: first.append(o["standing"])  # noqa: E731
+    mine = held("PRODUCTION", SERVES)
+    assert ordered.try_(late=keep, records=mine)
+    with pytest.raises(PolicyDenied, match="given for something else"):
+        ordered.try_(late=lambda o, op: o.update(standing=first[0]), records=mine)
+
+
+def test_a_list_of_used_approvals_that_cannot_be_read_deploys_nothing(ordered):
+    file = ordered.it.desk.inbox / D.PERMITS
+    assert ordered.try_() and json.loads(file.read_text())["PRODUCTION"]
+    for text in ("", "[]", "{"):
+        file.write_text(text)
+        with pytest.raises(Unavailable):
+            ordered.try_()
+    assert len(ordered.told) == 1
+
+
 def test_what_is_enough_for_staging_is_not_enough_for_production(ordered):
     with pytest.raises(PolicyDenied, match="signed APV-3 of this file is missing"):
-        ordered.try_(records=proofs(MAN, "STAGING", created_at=stamp(NOW)))
+        ordered.try_(records=held("STAGING"))
 
 
 def test_the_way_back_leads_only_to_what_served_there_whole(ordered):

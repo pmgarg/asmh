@@ -63,12 +63,18 @@ def zone(tmp_path_factory):
         d = json.loads(register.read_text())
         return d["keys"] if isinstance(d, dict) else d
     records, store = BuildRecords(W.TRUST, LiveKeyRegister(keys), require_project_keys=True), W.ArtifactStore(at / "artifacts")
-    versions = itertools.count(1)
+    versions, state = itertools.count(1), root / "w" / "sources.json"
+    number = "hst_" + "5" * 32                                    # as the service makes it before the first release (test_source_proof.py); here known beforehand
+    state.write_text(json.dumps({"projects": {}, "open": {f"{W.PROJECT} main {W.SOURCE_URI}": number}}))
+
+    def begun(commit):
+        said = source_words.baseline(commit, next(versions))
+        return {**said, "history": source_words.begin(number, said["trust"]["record"])}
 
     def service(commit=None, **kw):
         """`commit`: the owner signs it as the source baseline, each one under the next version of the trust record."""
         got = zoned_build(W.PROJECT, deployment=lambda: zones.deployment(path), store=store, records=records, repository=product.host, install=product.install, **kw)
-        got.proof = None if commit is None else lambda said=source_words.baseline(commit, next(versions)): said
+        got.proof = None if commit is None else lambda said=begun(commit): said
         return got
     yield SimpleNamespace(root=root, path=path, doc=lambda: zones.deployment(path), signer=signer, desk=desk, product=product, records=records, store=store,
                           service=service)
@@ -171,7 +177,9 @@ def test_a_session_builds_for_its_own_project_and_while_it_is_open(zone):
     with pytest.raises(ValidationError, match="names no project"):
         client("rescan", b"[]")
     with pytest.raises(ValidationError, match="no call"):
-        ask(W.PROJECT, "sign")
+        ask(W.PROJECT, "deploy")
+    with pytest.raises(PolicyDenied, match="no build of the project waits"):
+        client("sign", json.dumps({"project_id": W.PROJECT, "operation": "bld_" + "0" * 32, "latest": {}}).encode())
     mine.close()
     with pytest.raises((PolicyDenied, Unavailable)):
         ask(W.PROJECT)
@@ -186,18 +194,19 @@ def test_a_session_builds_for_its_own_project_and_while_it_is_open(zone):
         zone.desk.desk.uids = was
 
 
+def signatures(zone):
+    s = ServiceSession("signer", {"build": W.PROJECT}, doc=zone.doc())
+    try:
+        return sum(n for by in s.status()["signed"].values() for n in by.values())
+    finally:
+        s.close()
+
+
 def test_a_commit_that_is_only_named_is_not_built_and_nothing_is_signed(zone):
     """FR-RL-02, NFR-SE-09: the control plane's word that a commit is the head of the release branch gives no release. How a merge is shown: test_source_proof.py."""
     accepted = zone.product.commit("accepted")
     unmerged = zone.product.commit("unmerged")
-
-    def signed():
-        s = ServiceSession("signer", {"build": W.PROJECT}, doc=zone.doc())
-        try:
-            return sum(n for by in s.status()["signed"].values() for n in by.values())
-        finally:
-            s.close()
-    before = signed()
+    before = signatures(zone)
     stranger = source_words.baseline(unmerged, 99, key=owner_key("stranger"))
     for proof, why in ((None, "was only named"), ({}, "was only named"), (source_words.baseline(accepted, 99), "not the baseline that the owner authorised"),
                        (stranger, "register|signer|key"), (source_words.baseline(unmerged, 99, source_repository=W.SOURCE_URI + "-fork"), "another repository"),
@@ -212,7 +221,57 @@ def test_a_commit_that_is_only_named_is_not_built_and_nothing_is_signed(zone):
             zone.service(unmerged).build(zone.product.composition(unmerged), W.MANIFEST)
         finally:
             zone.desk.builder.source = held
-    assert signed() == before
+    assert signatures(zone) == before
+
+
+class Asked:
+    """STAND-IN of the comparison (its rules: test_source_proof.py), for what the service does around it: nothing is signed before the answer."""
+
+    def __init__(self, refuses=None):
+        self.refuses, self.seen, self.stands_on = refuses, [], None
+
+    def asks(self, **about):
+        self.seen.append("asked")
+        return {"operation": "bld_" + "1" * 32, "repository": about["repository"], "branch": about["branch"]}
+
+    def renewed(self, operation):
+        self.seen.append("built")
+
+    def shown(self, operation, latest, *, contains, about=None):
+        self.seen.append((operation, dict(latest)))
+        self.stands_on = contains
+        if self.refuses:
+            raise PolicyDenied(self.refuses)
+
+
+@W.needs_build
+def test_nothing_is_signed_before_the_answer_about_the_newest_merge(zone, monkeypatch):
+    """CR-0130: "Source authorisation shall be checked against the current authorised baseline or latest settled verified merge at the time of signing." """
+    commit, before = zone.product.commit("asked"), signatures(zone)
+    answers, counted = [], []
+
+    def newest(question):                                        # the verification controller's answer is made after the build, for this build
+        counted.append(signatures(zone))
+        answers.append(question)
+        return {"answer": question["operation"]}
+    for source in (Asked("a merge settled meanwhile"), Asked()):
+        monkeypatch.setattr(zone.desk.builder, "source", source)
+        service = zone.service(commit)
+        with pytest.raises(Unavailable, match="nobody can bring"):
+            service.build(zone.product.composition(commit), W.MANIFEST)
+        service.newest = newest
+        if source.refuses:
+            with pytest.raises(PolicyDenied, match="settled meanwhile"):
+                service.build(zone.product.composition(commit), W.MANIFEST)
+            assert signatures(zone) == before
+            with pytest.raises(PolicyDenied, match="no build of the project waits"):         # what was refused once is not asked again
+                service._ask("sign", project_id=W.PROJECT, operation="bld_" + "1" * 32, latest={})
+        else:
+            assert service.build(zone.product.composition(commit), W.MANIFEST).source_commit == commit
+        assert source.seen[-3:] == ["asked", "built", ("bld_" + "1" * 32, {"answer": "bld_" + "1" * 32})]
+    assert counted == [before] * 2 and signatures(zone) == before + 3
+    assert answers[0] == {"operation": "bld_" + "1" * 32, "repository": W.SOURCE_URI, "branch": "main"}
+    assert source.stands_on(commit) and source.stands_on(W.git(zone.product.work, "rev-parse", f"{commit}^")) and not source.stands_on("9" * 40)
 
 
 def test_what_is_built_is_the_commit_that_was_named(zone, tmp_path):

@@ -2,7 +2,8 @@
 and the release machine of the control plane (asmh.sched.release_machine) with its guards, intents and rollback target. STAND-INS, named here
 because they count for no acceptance: the release decision about the merged tree (`tree_problems`), the seven gates about the source, OPS-3 and APV-3
 (`_gates`: signed evidence, no gate rule; SUPPLY_CHAIN, DATA and OPERATIONS are evaluated by the real gate service on real evidence), the people who approve (`approve`), operations (`Operations`), the attack
-on the running product unless a test asks for it (`attacked`), what the plane fetched for the project (`known`: the one package, and no copy of it) and the product validation session (`validated`)."""
+on the running product unless a test asks for it (`attacked`), behind the deployer's service the verification service's answer which evidence stands (`_standing`; the person's
+signature there is real), what the plane fetched for the project (`known`: the one package, and no copy of it) and the product validation session (`validated`)."""
 from __future__ import annotations
 
 import json
@@ -20,6 +21,7 @@ from asmh.core.outbox import OutboxDispatcher
 from asmh.core.transitions import ReadView
 from asmh.evals.reviewers import ReviewerRegister, ReviewerTrust, ssh_register_entry, ssh_sign
 from asmh.gates.api import ApplicabilityContext, GateInputs, GateService, StoreEvidence, binds_digest, core_catalogue
+from asmh.release import deploy_order
 from asmh.release import deploy_verifier as V
 from asmh.release.build_service import workflow
 from asmh.release.code_scan import Scan
@@ -36,10 +38,13 @@ from asmh.release.deploy_service import DeployDesk
 from asmh.sched.release_gates import ReleaseGates
 from asmh.sched.release_machine import ReleaseMachine
 from asmh.sched.release_path import ReleasePath
+from asmh.sched.release_permits import ReleasePermits
 from asmh.sched.release_tree import serving_release
 from asmh.security.api import INTEGRATION_CONTROLLER, SourceProvenanceLog
 from asmh.thread.api import CurrentVersions, EvidenceProducer, EvidenceStore, evidence_status
+from tests.dev import deploy_orders
 from tests.dev import release_world as W
+from tests.dev.owner_signing import signed_operation
 
 K2 = k2()
 MERGER = {"id": INTEGRATION_CONTROLLER, "kind": "service"}
@@ -84,14 +89,16 @@ class Run:
         self.validated: list[str] = []
         self.known = {"compared": 1, "works": record_digest({"greeting 1.0.0": "MIT"}), "found": []}
         self.now = lambda: datetime.now(timezone.utc)
+        self.signs, self.withheld = deployer is not None, set()     # `withheld`: the kinds of approval that are given in the control plane only, without a signature
         self.evidence = EvidenceStore(at / "evidence.sqlite", zones.records, project_id=W.PROJECT)
         self.producer = EvidenceProducer(zones.signer.client(VERIFIER))
         self.target = ContainerTarget(at / "target", W.PROJECT, file=zones.service.file)
         self.way: Any = self.target
         if deployer is not None:
-            self.desk = DeployDesk(self.target, deployer / "s", plane_uid=os.geteuid(), records=zones.records)
+            self.root_file = deploy_orders.owners()
+            self.desk = DeployDesk(self.target, deployer / "s", plane_uid=os.geteuid(), records=zones.records, deployment=lambda: self.root_file)
             self.way = DeployDoor(W.PROJECT, {"socket": str(deployer / "s"), "uid": os.geteuid()}, file=zones.service.file,
-                                  provenance=lambda digest: ReleasePath._provenance(self._plane(), digest), order=lambda e, r: ReleasePath._order(self._plane(), e, r))
+                                  provenance=lambda digest: ReleasePath._provenance(self._plane(), digest), order=lambda e, r, operation: ReleasePath._order(self._plane(), e, r, operation))
         self.gate_evidence: dict[tuple[str, str], str] = {}
         owner = ReviewerTrust(ReviewerRegister([entry]))
         self.store = InMemoryStateStore()
@@ -104,6 +111,9 @@ class Run:
             policy_engine=SimpleNamespace(registry=SimpleNamespace(active=lambda: (SimpleNamespace(ref=lambda: BUNDLE), None))), operations=self.operations, _integration={},
             _project_decision_part=lambda view, project_id: None, directory=None)
         self.machine = ReleaseMachine(cp)
+        cp.release_machine, cp.owner_operations = self.machine, SimpleNamespace(trust_of=lambda: ReviewerTrust(ReviewerRegister(self.root_file["controller"]["owners"])), now=self.now)
+        self.permits = ReleasePermits(cp, W.PROJECT)
+        self.machine.unsigned = self.permits.missing if self.signs else None
         self.machine.tree = SimpleNamespace(problems=lambda view, rid, stage, tree_only=False: list(self.tree_problems))
         mine = release_guards(verifier=self.verifier, evidence_of=lambda pid: self.evidence, current_of=self.current, rule=RULE, clock=lambda: self.now())
         said = {n: (lambda ctx: rid_in(self.validated, ctx)) for n in ("product_validation_pass", "product_evidence_current")}
@@ -179,7 +189,18 @@ class Run:
                  "binds": {"requirement_versions": [{"id": REQUIREMENT, "version": 1}], "artifact_digests": [m["artifacts"][0]["digest"], manifest_digest(view, rid)], "evidence_ids": ids}}
             a.update(changes)
             a["binds_digest"] = binds_digest(a["binds"])
-            u.projections.put(projection("approval", new_id("apr"), "GRANTED", 1, a), expected_version=0)
+            given = projection("approval", new_id("apr"), "GRANTED", 1, a)
+            u.projections.put(given, expected_version=0)
+            if self.signs and kind not in self.withheld:
+                self.person_signs(u, given)
+
+    def person_signs(self, u: Any, given: Any, **over: str) -> None:
+        """The owner signs what the control plane shows (ReleasePermits.target), and the operation is in the log as the inbox writes it."""
+        target, now = {**self.permits.target(ReadView(u), given), "reason": "for a test", **over}, self.now()
+        signed = signed_operation({"capability": "RELEASE_APPROVAL", "operation": "approve", "projects": [W.PROJECT], "decision_ref": "test", "nonce": new_id("evt"), "target": target,
+                                   "granted_at": stamp(now - timedelta(minutes=1)), "expires_at": stamp(now + timedelta(hours=1))})
+        u.projections.put(projection("record:owner_operation", new_id("evt"), "ACTIVE", 1, {
+            "project_id": W.PROJECT, "capability": "RELEASE_APPROVAL", "operation": "approve", "target": target, "envelope": signed, "at": stamp(now)}), expected_version=0)
 
     def work(self) -> None:
         self.outbox.drain()
@@ -246,8 +267,18 @@ class Run:
 
     def _plane(self) -> Any:
         """What the release path of a control plane has at hand when it writes the order of a deployment."""
-        return SimpleNamespace(cp=SimpleNamespace(store=self.store), project_id=W.PROJECT, gates=SimpleNamespace(_manifest=ReleaseGates._manifest), store=self.evidence,
-                               envelope=self.zones.store.get)
+        ports = {"publisher": SimpleNamespace(bundle_in_force=lambda: BUNDLE)}
+        return SimpleNamespace(cp=SimpleNamespace(store=self.store, verification_service=SimpleNamespace(release_standing=self._standing)), project_id=W.PROJECT, permits=self.permits,
+                               gates=SimpleNamespace(_manifest=ReleaseGates._manifest, _ports=lambda _pid: ports), store=self.evidence, envelope=self.zones.store.get)
+
+    def _standing(self, *, operation, environment, commit, tree, file, names, policy_bundle):
+        """STAND-IN of the verification service (asmh/verify/controller_standing.py): the newest record of each name in the store, signed with its key."""
+        found: dict[str, dict] = {}
+        for r in sorted((r for r in self.evidence.all_evidence() if r["id"] not in self.evidence.revoked_ids() and file in r["subject"]["artifact_digests"]), key=lambda r: (r["created_at"], r["id"])):
+            if (name := deploy_order.name_of(r)) in names:
+                found[str(name)] = r["id"]
+        o = {"manifest": {"project_id": W.PROJECT, "source_commit": commit, "artifacts": [{"digest": file}]}, "evidence": []}
+        return deploy_orders.answer(o, environment, operation, self.producer, newest=found, policy_bundle=dict(policy_bundle))
 
     def _stand_in(self, m, gate, item):
         return self.evidence.append_evidence(self.producer.produce({

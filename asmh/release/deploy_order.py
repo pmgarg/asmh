@@ -9,8 +9,8 @@ The deployer does nothing on a release file alone. With each `apply` the control
 * for the way back, a file that has served that environment whole before. It needs no new evidence, because it must work when nothing else does.
 
 Trusted, and who can write it: the evidence is the verification service's, by the signer's published keys. What serves, and what served, is the deployer's own
-state. The intent is the control plane's word: that a person approved the release, and that no evidence was revoked since, the deployer cannot see. Whoever
-takes over the control plane can therefore deploy a release that passed all its checks within EVIDENCE_S, and no other."""
+state. The intent is the control plane's word, and EXECUTING authorises nothing: that a person approved exactly this, and that neither the approval nor the evidence was
+taken back or replaced since, is for asmh.release.deploy_permit to establish, from the person's signature, root's file and the verification service's fresh answer."""
 from __future__ import annotations
 
 import re
@@ -23,7 +23,7 @@ from asmh.release.model import PRODUCTION, STAGE_OF_INTENT, STAGING, intent_para
 
 INTENT_S, EVIDENCE_S, AHEAD_S = 3600, 7 * 86400, 300
 ITEMS = {"SUP-1": "SUPPLY_CHAIN", "SUP-2": "SUPPLY_CHAIN", "APV-3": "OPERATIONS"}
-KEYS = {"intent", "manifest", "evidence"}
+KEYS = {"intent", "manifest", "evidence", "approval", "standing"}
 OVER = re.compile(r'(?<!\\)"previous_file":(null|"sha256:[0-9a-f]{64}")')         # canonical JSON: before it stands no text that a product wrote
 
 
@@ -47,7 +47,7 @@ def refusal(order: Mapping[str, Any], *, project_id: str, environment: str, key:
             source: Mapping[str, str], state: Mapping[str, Any], records: Any, now: float) -> str | None:
     """Why this deployment is not ordered, or None. `source`: {"gitCommit", "gitTree"} in the build's signed provenance; `state`: the environment's own."""
     if set(order) != KEYS or not isinstance(order["intent"], Mapping) or not isinstance(order["manifest"], Mapping) or not isinstance(order["evidence"], (list, tuple)):
-        return "the release intent, the manifest and the signed evidence must be handed over"
+        return "the release intent, the manifest, the signed evidence, the person's approval and the answer about the newest evidence must be handed over"
     i, m = order["intent"], order["manifest"]
     try:
         kind, params, at = i["kind"], i["params"], float(i["executed_at"])
@@ -108,7 +108,8 @@ def _unproven(envelopes: Iterable[Any], m: Mapping[str, Any], environment: str, 
 
 
 def order_of(intent: Mapping[str, Any], state: str, manifest: Mapping[str, Any], environment: str, store: Any) -> dict[str, Any]:
-    """The control plane's side: the order of one deployment, with the newest record of each kind that is due and not revoked, whatever its outcome."""
+    """The control plane's side: the order of one deployment, with the newest record of each kind that is due and not revoked, whatever its outcome. `approval` and
+    `standing` are for the caller to add; a way back has neither."""
     last: dict[str, Mapping[str, Any]] = {}
     if intent["kind"] != "ROLLBACK":
         revoked, due = store.revoked_ids(), needed(environment, manifest)
@@ -119,7 +120,7 @@ def order_of(intent: Mapping[str, Any], state: str, manifest: Mapping[str, Any],
             if (name := name_of(r)) in due and (name not in last or (last[name]["created_at"], last[name]["id"]) < (r["created_at"], r["id"])):
                 last[str(name)] = r
     return {"intent": {**{k: intent.get(k) for k in ("kind", "target", "params", "project_id", "idempotency_key", "executed_at", "permission")}, "state": state},
-            "manifest": dict(manifest), "evidence": [store.envelope(r["id"]) for r in last.values()]}
+            "manifest": dict(manifest), "evidence": [store.envelope(r["id"]) for r in last.values()], "approval": None, "standing": None}
 
 
 def _time(text: str) -> float:

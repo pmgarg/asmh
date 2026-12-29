@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from asmh.core.api import PolicyDenied, ValidationError, canonical_json, record_digest, thaw
-from asmh.security.api import IN_TOTO_PAYLOAD_TYPE, INTEGRATION_CONTROLLER, OPERATION, SETTLED, source_evidence, source_statement, source_statements_required
+from asmh.security.api import IN_TOTO_PAYLOAD_TYPE, INTEGRATION_CONTROLLER, OPERATION, SETTLED, same_repository, source_evidence, source_statement, source_statements_required
 from asmh.verify.controller_constraints import git, merged_tree
 from asmh.verify.obligations import cli_only_criteria
 
@@ -218,7 +218,8 @@ def latest_record(project: str, branch: str, repository: str, operation: str, be
     authority of all of them: then nothing is stated."""
     if not isinstance(operation, str) or not OPERATION.match(operation):
         raise ValidationError("the newest merge is asked for by one operation of the asker: three letters, an underscore and 32 hexadecimal digits")
-    mine, gone = [r for r in before if (r["branch"], r["observed"]["repository"]) == (branch, repository)], set(revoked)
+    # by the owner's address of the repository too: another spelling of the same one is not answered with "none was merged" (CR-0130, asmh.release.source_proof)
+    mine, gone = [r for r in before if r["branch"] == branch and same_repository(r["observed"]["repository"], repository)], set(revoked)
     for r in reversed(mine):
         if bad := sorted(gone & source_evidence(r)):
             raise PolicyDenied(f"the merge {r['verified']['commit'][:12]} rests on evidence that was revoked: {bad[:5]}. No source of {branch} is stated as the newest one")

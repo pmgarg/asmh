@@ -194,6 +194,10 @@ TABLE: dict[str, dict[str, object]] = {
         "tasks": ({}, "none of the build tasks"), "accepted": ([{"packet": {}, "signed": {}}], "comes as the packet")},
     "latest_source": {**dict.fromkeys(("branch", "repository"), "SHOWN: the signed answer names the branch and the repository it is about"),
                       "operation": ("bld_1", "one operation of the asker")},
+    "release_standing": {                                           # CR-0137, proposed; and tests/dev/test_controller_release_gates.py
+        "operation": ("bld_" + "0" * 32, "asked for by the number"), "environment": ("TEST", "asked for by the number"), "commit": ("HEAD", "asked for by the number"),
+        "tree": ("", "asked for by the number"), "file": ("sha256:0", "asked for by the number"), "names": ([], "asked for by the number"),
+        "policy_bundle": ({"version": "1.0.0", "digest": "sha256:" + "0" * 64}, "nothing is said about the evidence")},
     "constraint_evidence": {                                        # and tests/dev/test_controller_constraints.py
         "repository": NO_REPOSITORY, "commit": ("0" * 40, "was not handed over"), "target": ("0" * 40, "was not handed over"), "tree": ("0" * 40, "is the tree .* here, not"),
         "task": (new_id("tsk"), "none of the build tasks"), "accepted": ([], "were accepted and are not shown"),
@@ -271,6 +275,15 @@ def test_a_false_value_for_the_provenance_of_a_merge_is_refused(v4, zone, merged
         with pytest.raises(AsmhError, match=why):
             zone.service.ask("latest_source", **{**asked, arg: false})
     assert zone.service.ask("latest_source", **asked)["signatures"]
+
+
+def test_a_false_value_for_the_standing_of_a_release_is_refused(zone):  # noqa: F811
+    good = {"operation": "dpl_" + "0" * 32, "environment": "STAGING", "commit": "1" * 40, "tree": "2" * 40, "file": "sha256:" + "3" * 64, "names": ["SUP-1"], "policy_bundle": Z.BUNDLE}
+    before = _state(zone)
+    for arg, false, why in _false("release_standing"):
+        with pytest.raises(AsmhError, match=why):
+            zone.service.ask("release_standing", **{**good, arg: false})
+    assert _state(zone) == before and zone.service.ask("release_standing", **good)["signatures"]
 
 
 def _state(zone):  # noqa: F811
@@ -366,7 +379,7 @@ def test_a_false_value_for_any_other_call_is_refused(zone):  # noqa: F811
     admit(zone.service.store())
     left = {c for c in TABLE if _false(c) and not c.startswith("store.")} - {"verify", "verify.plan", "vacuity", "publish", "product", "publish_journey", "commit",
                                                                                  "profile_checks", "repository_commands", "library_change", *SCIENCE,
-                                                                                 "constraint_evidence", "gate_evidence", "source_provenance", "latest_source"}
+                                                                                 "constraint_evidence", "gate_evidence", "source_provenance", "latest_source", "release_standing"}
     assert left == {*good, "candidate"}
     with pytest.raises(AsmhError, match=TABLE["candidate"]["pack"][1]):
         zone.service.candidate(TABLE["candidate"]["pack"][0])

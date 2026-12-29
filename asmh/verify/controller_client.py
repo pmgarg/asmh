@@ -68,6 +68,10 @@ class VerificationService:
         """Whether the owner configured this service a way to the staging environment of the project (CR-0137, proposed)."""
         return self.ask("staging_way") is True
 
+    def release_standing(self, **what: Any) -> dict[str, Any]:
+        """Its signed answer to one question of the deployer: which of its records about a release file are the newest that stand (controller_standing)."""
+        return self.ask("release_standing", **what)
+
     def holdings(self) -> dict[str, Any]:
         """What the service keeps of the project: the items, the scopes whose key is there, which of them are undated, and the days that
         the deployment file names for them (controller_retention.holdings); no content."""

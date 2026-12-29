@@ -19,6 +19,7 @@ asks over it (asmh/verify/controller_client.py):
   files and this service's own runs (asmh/verify/controller_science.py).
 * **constraint_evidence**: the accepted constraints of a merge tree, evaluated and signed here (asmh/verify/controller_constraints.py).
 * **source_provenance**, **latest_source**: the signed statement of a settled merge, and which one was signed last (asmh/verify/controller_source.py; CR-0131, proposed)
+* **release_standing**: which of its records about a release file are the newest that nobody revoked, for one deployment (asmh/verify/controller_standing.py; CR-0137, proposed)
 * **gate_evidence**: the architecture, quality and trace items of a tree, evaluated and signed here (asmh/verify/controller_gates.py).
 * **publish**: evidence only for such a number, once, against the store's own suite and requirement versions. No call signs a record or
   a result that the caller sends.
@@ -76,6 +77,7 @@ from asmh.verify import controller_release_staging as staging
 from asmh.verify import controller_reviews as reviews
 from asmh.verify import controller_science as science
 from asmh.verify import controller_source as source
+from asmh.verify import controller_standing as standing
 from asmh.verify import wire
 from asmh.verify.attempts import attempt_regression, attempt_tests, level_selection
 from asmh.verify.build_jobs import stated_contracts
@@ -101,7 +103,7 @@ STORE = PURE | {"admit", "record_review", "analyse_test", "dispute", "usable_tes
 # answers at once, name -> fn(session, job, **arguments) for long work that may ask the control plane (`job.ask`) and must heed `job.stop`
 CALLS: dict[str, Callable[..., Any]] = {"product_environment": product.environment, "commit": product.commit, "publish_journey": product.publish_journey,
                                     "acceptance": acceptance.suite, "qa_answer": acceptance.answer, **BODY_CALLS, **retention.CALLS, **approvals.CALLS,
-                                    **orders.CALLS, **records.CALLS, **phase2.CALLS, **science.CALLS, **staging.CALLS, **source.CALLS}
+                                    **orders.CALLS, **records.CALLS, **phase2.CALLS, **science.CALLS, **staging.CALLS, **standing.CALLS, **source.CALLS}
 JOBS: dict[str, Callable[..., Any]] = {"product": product.run, **phase2.JOBS, **constraints.JOBS, **gates.JOBS, **science.JOBS, **source.JOBS}
 JOBS_AT_ONCE, POLL_S, ANSWER_S = 4, 1.0, 600.0
 KEPT_RUNS = 512

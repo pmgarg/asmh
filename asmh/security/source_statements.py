@@ -99,10 +99,10 @@ def source_evidence(rec: Mapping[str, Any]) -> set[str]:
 
 
 def same_repository(name: str, source: str) -> bool:
-    """Whether the name under which merges are recorded ("owner/name", or the last part alone) is that of the owner's `source_repository`."""
+    """Whether the name under which merges are recorded ("owner/name", or the last part alone, or the whole address) is that of the owner's `source_repository`."""
     parts = [x for x in urlsplit(str(source)).path.removesuffix(".git").split("/") if x]
     mine = [x for x in str(name).split("/") if x]
-    return bool(mine) and [x.casefold() for x in parts[-len(mine):]] == [x.casefold() for x in mine]
+    return bool(mine) and (name == source or [x.casefold() for x in parts[-len(mine):]] == [x.casefold() for x in mine])
 
 
 def merge_chain(envelopes: Iterable[Mapping[str, Any]], records: Any, *, project_id: str, branch: str, repository: str, commit: str, baseline: str | None,

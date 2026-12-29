@@ -124,6 +124,31 @@ def test_the_deployer_accepts_what_the_release_machine_orders_and_no_more(deploy
 
 
 @W.needs_build
+def test_a_release_whose_approval_nobody_signed_waits_and_the_deployer_refuses_it(deployed):
+    """CR-0137, AT-FR-RL-06. A yes that was only given in the control plane does not go on, and the wait names what is missing. A control plane that goes on all the same
+    is refused by the deployer."""
+    run = deployed
+    run.withheld.add("RELEASE")
+    rid = run.merged("1")
+    until(run, rid, "PRODUCTION_APPROVED")
+    assert run.pipeline.run(rid) == "PRODUCTION_APPROVED" and "no person's signature approves this RELEASE" in run.pipeline.waiting(rid)
+    assert production(run) == [] and "DEPLOY_CANARY" not in dict(run.intents(rid))
+    refused, asked = [], run.way.apply
+
+    def told(environment, revision):
+        try:
+            return asked(environment, revision)
+        except PolicyDenied as e:
+            refused.append(str(e))
+            raise
+    run.way.apply = told
+    run.machine.unsigned = None                                   # a control plane that was taken over
+    until(run, rid, "CANARY")
+    run.work()
+    assert refused and all("no person's signed approval" in r for r in refused) and production(run) == []
+
+
+@W.needs_build
 def test_nothing_reaches_production_without_staging_evidence_and_a_release_approval(run, monkeypatch):
     """AT-FR-RL-06. Every step waits and says for what; the approval of another manifest does not help."""
     rid = run.merged("1")
@@ -273,7 +298,7 @@ def until(run, rid, state):
         now = run.pipeline.step(rid)
         if now == state:
             return
-        if now == "PRE_STAGING_CHECKS":
+        if now == "PRE_STAGING_CHECKS" and "approval" in (run.pipeline.waiting(rid) or ""):        # over the evidence that is there then: a person signs exactly that
             run.approve("STAGING_DEPLOY", rid)
         if now == "READY_FOR_PRODUCTION_APPROVAL":
             run.approve("RELEASE", rid)

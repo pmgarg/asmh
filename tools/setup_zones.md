@@ -230,8 +230,29 @@ It makes two users. Each has a folder that only it can read, and a Docker withou
 
 A later `install` keeps all of it, and `start` and `stop` take it along. `check` says when one of them does not run.
 
-What it does not do: the harness still says that you approved a release. Whoever took the harness over could deploy, without your yes, a release that passed all
-its checks within the last seven days, and no other.
+Your yes counts there only with your signature. Before the first release, and before each deployment to staging and to production, you sign a file with
+`reviewer_cli.py owner-operation` and put it into the `inbox` of the project's folder for your operations. The whole command stands in the message that the release waits with,
+and for an approval in `questions.json` of that folder too:
+
+* `SOURCE_HISTORY`, `begin`: the build service has no record of what it built for the project, because it never built for it or because the record was lost. The refusal
+  names the number to sign. It signs no release before that. After a loss, look first which release was the last one, and what the release branch holds now. When you
+  put the folder of `asmh-builder` back from a backup, leave the file `sources.json` out: an older record is worse than none.
+* `RELEASE_APPROVAL`, `approve`: exactly one release, one environment, one file and one set of checks. The deployer reads your signature itself. It is good for at
+  most 24 hours; when the release is taken back, or anything in it changes, you are asked for a new one.
+
+**Withdraw** an approval or a record of evidence. On this computer, at once, without a restart, and for good:
+
+```bash
+cd /
+sudo python3 /opt/asmh-zones/src/tools/setup_zones.py withdraw --approval apr_... --reason "TEXT"
+sudo python3 /opt/asmh-zones/src/tools/setup_zones.py withdraw --evidence evd_... --reason "TEXT"
+```
+
+It must say `WITHDRAWN`. From then on nothing is deployed on it, and no release is signed over a merge that rests on that evidence. What runs already goes on
+running until it is taken back.
+
+What it does not do: whether you may approve this release at all (who wrote or reviewed a change may not) is checked by the harness when it takes your signature, not by
+the deployer. And whoever took the harness over could start the automatic way back to a release that served there before.
 
 ## Later
 

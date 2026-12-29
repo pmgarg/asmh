@@ -11,18 +11,21 @@ from __future__ import annotations
 
 import json
 import os
-from datetime import datetime, timezone
+import shlex
+from datetime import datetime, timedelta, timezone
+from itertools import pairwise
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from asmh.core.api import PolicyDenied, ReadView
+from asmh.core.api import PolicyDenied, ReadView, new_id
 from asmh.ops.resilience import INTAKE, RECOVERY, RESTORE
 from asmh.release.api import DATA_CHECKS, LEVEL5_CHECKS, DeployDesk, DeployDoor, StagingDesk, rehearsal_admitted
 from asmh.release.statements import BUILD_IDENTITY, BuildRecords
 from asmh.sched.release_path import GATE_WAIT, NO_STAGING_WAIT, compose
 from asmh.sched.release_tree import manifest_of
+from asmh.security import zones
 from asmh.security.api import LiveKeyRegister, latest_statement, merge_chain
 from asmh.security.signer_deploy import LocalZone
 from asmh.verify import controller_reviews as reviews
@@ -86,11 +89,29 @@ class ServiceWorld(PathWorld):
     def releases(self):
         """As a deployment composes it whose root file names the deployer: the release path gets the way to it in the place of the target."""
         def composed(cp, pid, *, target, **parts):
-            self.deployer = DeployDesk(target, self.running.path.parent / "dd.sock", plane_uid=os.geteuid(), records=self.records, clock=self.clock.ts)        # the plane of this world is ahead of the wall clock
+            self.deployer = DeployDesk(target, self.running.path.parent / "dd.sock", plane_uid=os.geteuid(), records=self.records, clock=self.clock.ts,
+                                       deployment=lambda: zones.deployment(self.running.path))        # the plane of this world is ahead of the wall clock
             return compose(cp, pid, target={"socket": str(self.deployer.path), "uid": os.geteuid()}, **parts)
         with pytest.MonkeyPatch.context() as m:
             m.setattr(path_world, "compose", composed)
             return super().releases()
+
+    def people(self):
+        """The owner signs each deployment with the command that questions.json shows (CR-0137); the other questions are answered as in every path test."""
+        ops, done = self.p.cp.owner_operations, []
+        for asked in self.path.permits.needs():
+            words = shlex.split(asked["sign"])
+            target, now = dict(w.split("=", 1) for flag, w in pairwise(words) if flag == "--target"), datetime.now(timezone.utc)
+            inbox = ops.dir / PRJ
+            inbox.mkdir(parents=True, exist_ok=True)
+            (inbox / f"{asked['approval']}.json").write_text(json.dumps(SA.signed_operation({
+                "capability": "RELEASE_APPROVAL", "operation": "approve", "projects": [PRJ], "decision_ref": "CR-0137", "nonce": new_id("evt"), "target": {**target, "reason": "I looked at it"},
+                "granted_at": now.isoformat(), "expires_at": (now + timedelta(hours=20)).isoformat()})))      # the plane of this world is ahead of the wall clock
+            (line,) = ops.step(PRJ)
+            assert "applied" in line, line
+            done.append(f"signed for {asked['environment']}")
+        self.yeses = [*getattr(self, "yeses", []), *done]
+        return [*done, *super().people()]
 
     def close(self):
         if hasattr(self, "deployer"):
@@ -159,9 +180,9 @@ def _every_merge_is_signed(w, services, commit):  # noqa: F811
         kept = [p.data["envelope"] for p in u.projections.list("record:source_statement")]
     chain = merge_chain(kept, w.records, project_id=PRJ, branch="main", repository=W.SOURCE_URI, commit=commit, baseline=trust["source_baseline"])
     assert sorted(r["verified"]["commit"] for r in chain) == sorted(merged) and [e["record"] for e in services.controller.entries(PRJ) if e["kind"] == "SOURCE"] == chain
-    newest = latest_statement(w.path.gates._ports(PRJ)["publisher"].latest_merge("main", chain[-1]["observed"]["repository"], "bld_" + "2" * 32), w.records,
-                              project_id=PRJ, operation="bld_" + "2" * 32,
-                              branch="main", repository=W.SOURCE_URI, now=datetime.now(timezone.utc))
+    asked = "tst_" + "0" * 32
+    newest = latest_statement(w.path.gates._ports(PRJ)["publisher"].latest_merge("main", chain[-1]["observed"]["repository"], asked), w.records, project_id=PRJ,
+                              branch="main", repository=W.SOURCE_URI, operation=asked, now=datetime.now(timezone.utc))
     assert newest["commit"] == commit
 
 
@@ -217,6 +238,7 @@ def test_a_release_goes_to_production_on_nothing_but_what_the_service_signed(wor
         outcomes = {i: items[i][-1]["result"] for i in due if i in items}
         assert {i: r["outcome"] for i, r in outcomes.items()} == dict.fromkeys(due, "PASS"), (outcomes, state(), said[-1], refused)
         assert isinstance(w.path.target, DeployDoor) and state() == "DEPLOYED" and not waits(), said[-1]
+        assert set(w.yeses) == {"signed for STAGING", "signed for PRODUCTION"}                                          # and the deployer read both signatures itself
         _every_merge_is_signed(w, services, rel.data["source_commit"])
         assert [(r.release_id, r.percent) for r in w.target.running("PRODUCTION")] == [(rel.entity_id, 100)]
         assert not list((w.target.root / "staging" / "backups").glob("of-production*"))                                 # the copy is gone after the checks
