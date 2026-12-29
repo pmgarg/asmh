@@ -59,7 +59,7 @@ class Path36:
     def reach(self, state: str, release: Callable[[], Any], turns: int = 40) -> None:
         said = self.w.until(lambda: (r := release()) is not None and r.state in (state, "ROLLED_BACK", "FAILED", "REFUSED"), turns=turns)
         r = release()
-        assert r is not None and r.state == state, (None if r is None else r.state, said[-2:], self.w.record.errors[-3:])
+        assert r is not None and r.state == state, (None if r is None else [(s, p.get("reason")) for s, p in self.way(r.entity_id)], said[-2:], self.w.record.errors[-3:])
 
     # ------------------------------------------------------------------------------------------------ phase 3: from the issue to the merged product
     def issue_becomes_the_accepted_request(self) -> Any:

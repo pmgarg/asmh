@@ -218,14 +218,15 @@ class Client:
         return {r["id"]: r for r in said["items"]}
 
     def goes_on(self, *, large: bool = False) -> "Client":
-        """Keeps one sum after another until `gone`; `large`: asks for a sum over the million after each, which FAILS_LARGE answers with 500."""
+        """Keeps one sum after another until `gone`; `large`: asks often for a sum over the million after each, which FAILS_LARGE answers with 500. Often,
+        because the health rule judges a canary's real requests from the twentieth on, and only one of twenty reaches it."""
         def run() -> None:
             n = 0
             while not self._stop.wait(0.05):
                 n += 1
                 try:
                     self.keep(n, 1, f"while the release changes {n}")
-                    if large:
+                    for _ in range(20 if large else 0):
                         self._ask("GET", f"/add?a={2 * LARGE}&b=3")
                 except (OSError, ValueError, http.client.HTTPException):
                     self.codes.append(0)

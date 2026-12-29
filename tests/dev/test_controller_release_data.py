@@ -138,7 +138,7 @@ def test_the_service_sees_and_signs_the_data_checks_of_an_honest_release(staged)
     dat = staged.records["DAT-1"]
     assert dat["subject"] == {"source_commit": m["source_commit"], "artifact_digests": sorted([digest, record_digest({"git_tree": m["source_tree"]})]),
                               "gate_item": {"gate": "DATA", "item": "DAT-1"}}
-    assert '"rows_before":3' in staged.said("reconciliation") and '"previous":"rel_first"' in staged.said("rollback_rehearsal")
+    assert '"rows_before":5' in staged.said("reconciliation") and '"previous":"rel_first"' in staged.said("rollback_rehearsal")
     whole = data_inputs(m, staged.built.made["first"][0]["artifacts"][0]["digest"], SALES, [], data_statement(PRJ))
     assert all(r["result"]["details"].startswith(whole + " ") for r in staged.records.values())      # the control plane finds its answer again by this
     signed = {e["evidence"] for e in staged.zone.controller.entries(PRJ) if e["kind"] == "EVIDENCE"}

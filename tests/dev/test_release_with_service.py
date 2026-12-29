@@ -198,7 +198,7 @@ def test_a_release_goes_to_production_on_nothing_but_what_the_service_signed(wor
             raise
     monkeypatch.setattr(DeployDoor, "apply", told)
     w.product(monkeypatch)
-    assert w.record.outcome == "DONE", (w.record.blockers, w.record.errors[-5:])
+    assert w.record.outcome == "DONE", (w.record.pending_human, w.record.blockers, w.record.errors[-5:])
     w.releases()
     w.declared()
 
