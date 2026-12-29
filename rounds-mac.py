@@ -1,0 +1,66 @@
+"""The signing rounds of a protected run, on the Mac: waits for NAME-sign-N.json in Downloads, lets you decide and sign, writes NAME-answers-N.json.
+usage: python3 rounds-mac.py NAME (free or e07)"""
+import hashlib, json, os, re, subprocess, sys, time
+from pathlib import Path
+
+H, NAME = Path.home(), sys.argv[1]
+SUITES = {"free": "9e8ad8a480fd5bbb5d08f1f8350401cd36606ed5fe336b7e626eee6ef3c49bb7", "e07": "ea0a9569c9a560133109fffc2e9196d7e112ad6e939505e99e4b6d38e01df98b"}
+WANTED = os.environ.get("R_SUITE_SHA256") or SUITES[NAME]
+DOWN = Path(os.environ.get("R_DOWNLOADS", H / "Downloads"))
+TOOL = Path(os.environ.get("R_OWNER", H / "asmh-sign-p2"))
+CRED = Path(os.environ.get("R_CREDENTIAL", H / ".asmh-owner/owner-approver.cred"))
+QA = os.environ.get("R_QA_ID", "SHA256:moXGFwRkY/Ql4qTm5tmj6Y/iAKybtVDY1m7XSBgcuIk")
+MORE = os.environ.get("R_SIGN_ARGS", "").split()
+
+
+def suite():
+    """The reviewer's ZIP, found by its name and its fingerprint. No other ZIP is opened."""
+    name = ("REHEARSAL" if NAME == "free" else "E07-PRIVATE") + "*.zip"
+    for folder in (DOWN, H / "asmh-private", H / "Desktop", H / "Documents", H):
+        for p in sorted([*folder.glob(name), *folder.glob("*/" + name)]) if folder.is_dir() else ():
+            try:
+                if p.stat().st_size < 50_000_000 and hashlib.sha256(p.read_bytes()).hexdigest() == WANTED:
+                    return p
+            except OSError:
+                continue
+    return None
+
+
+def qa_key():
+    for folder in (H / ".asmh-owner", H / "asmh-keys", H / ".ssh", H, *H.glob(".asmh*"), *H.glob("asmh*")):
+        for pub in sorted(folder.glob("*.pub")) if folder.is_dir() else ():
+            said = subprocess.run(["ssh-keygen", "-lf", str(pub)], capture_output=True, text=True).stdout
+            if QA in said and pub.with_suffix("").is_file():
+                return pub.with_suffix("")
+    return None
+
+
+SUITE = suite()
+key = Path(os.environ["R_QA_KEY"]) if "R_QA_KEY" in os.environ else qa_key()
+wrong = [t for ok, t in ((CRED.is_file(), f"your approval key {CRED} is not there"), (key, "your QA key was not found: tell me, I ask you for its place"),
+                         (SUITE, "the ZIP " + ("REHEARSAL.zip" if NAME == "free" else "E07-PRIVATE.zip") + " was not found: put it into Downloads")) if not ok]
+help_ = subprocess.run([sys.executable, "tools/owner_round.py", "sign", "--help"], cwd=TOOL, capture_output=True, text=True)
+wrong += [f"the tool does not start: {help_.stderr[-1500:]}"] if help_.returncode else []
+if wrong:
+    sys.exit("NOT READY: " + "; ".join(wrong))
+print(f"MAC READY. Leave this window open. It waits for {NAME}-sign-1.json in Downloads.", flush=True)
+done = set()
+while True:
+    new = sorted((int(m[1]), p) for p in DOWN.glob(f"{NAME}-sign-*.json") if (m := re.fullmatch(NAME + r"-sign-(\d+)\.json", p.name)) and (p.name, p.stat().st_mtime) not in done)
+    if not new:
+        time.sleep(2)
+        continue
+    n, bundle = new[0]
+    try:
+        json.loads(bundle.read_text())
+    except ValueError:                                        # still being copied
+        time.sleep(2)
+        continue
+    out = DOWN / f"{NAME}-answers-{n}.json"
+    print(f"\n######## ROUND {n} ########", flush=True)
+    code = subprocess.run([sys.executable, "tools/owner_round.py", "sign", "--bundle", str(bundle), "--credential-file", str(CRED), "--out", str(out),
+                           "--qa-key", str(key), "--suite", str(SUITE), *MORE], cwd=TOOL).returncode
+    if code and input("Something is not signed. Press Enter to do this round again (what is signed stays signed), or type SEND to send it as it is: ").strip().upper() != "SEND":
+        continue
+    done.add((bundle.name, bundle.stat().st_mtime))
+    print(f">>> TeamViewer: copy {NAME}-answers-{n}.json from Downloads to asmh-exchange on the UAE computer.", flush=True)
