@@ -196,7 +196,7 @@ __all__ += ["HumanJudgedReview", "judged_review_binds"]
 from asmh.verify.failure_route import (DELIVERY_RECORD, DefectDelivery, delivered_reports, failed_obligations,  # noqa: E402
                                        route_failed_verification)
 from asmh.verify.approved_records import Presenter  # noqa: E402
-from asmh.verify.build_jobs import live_tasks, task_expected  # noqa: E402
+from asmh.verify.build_jobs import live_tasks, sign_in_facts, task_expected  # noqa: E402
 from asmh.verify.controller_service import PURE as PROTECTED_LOOK_UPS  # noqa: E402
 from asmh.verify.owner_test_review import OwnerTestReviews, signature_of as test_signature_of  # noqa: E402
 from asmh.verify.test_jobs import accepted_test, suite_status  # noqa: E402

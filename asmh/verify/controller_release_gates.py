@@ -14,7 +14,8 @@ What it takes from the control plane, and the signed text says so: which package
 the source is the same as something that was fetched for the project (what the release file itself shows of it is found here), under which licence profile the project runs, which
 statement and which report are the newest (their age is measured here), and what the manifest says beside commit, tree and file. An owner's trust record that
 is older than one shown before is refused: the ledger keeps the newest. For RELEASE_PRODUCT and RELEASE_SECURITY it takes which defects are open and which merged tasks are of
-high risk (both can only take a PASS away), and by which digest the control plane finds each answer again (`asked`).
+high risk (both can only take a PASS away), for RELEASE_SECURITY the project's threat models or why there is none (CR-0132 point 3), and by which
+digest the control plane finds each answer again (`asked`).
 
 Level 5, and APV-3, OPS-1, OPS-2, OPS-3 and DAT-1 that rest on staging, are not here: the service has no way to the staging environment (CR-0137, proposed)."""
 from __future__ import annotations
@@ -29,10 +30,11 @@ from typing import Any, Mapping
 from asmh.core.api import PolicyDenied, ValidationError, bytes_digest, documents, record_digest, thaw
 from asmh.security.api import DEPENDENCY_POLICY_KEY, TRUST_FILE, verified_policy, verified_trust_policy
 from asmh.verify.gate_checks import adversarial, observed_interfaces
+from asmh.verify.signed_in import signed_in_interfaces
 
 TRUST = "RELEASE_TRUST"
 SUPPLY = {"manifest": Mapping, "file": bytes, "trust": Mapping, "envelopes": Mapping, "reports": Mapping, "admitted": (list, tuple), "copied": Mapping, "profile": str}
-SECURITY = {"manifest": Mapping, "file": bytes, "risky": (list, tuple), "asked": str}
+SECURITY = {"manifest": Mapping, "file": bytes, "risky": (list, tuple), "threat": Mapping, "asked": str}
 PRODUCT = {"manifest": Mapping, "asked": Mapping, "evidence": (list, tuple), "review": Mapping, "defects": (list, tuple), "risky": (list, tuple),
            "operations": Mapping}
 MERGED = {"REQ-2": ("REQUIREMENTS", "TRACE"), "ARC-1": ("ARCHITECTURE", "ARCHITECTURE"), "ARC-2": ("ARCHITECTURE", "TRACE"),
@@ -143,8 +145,21 @@ def security(session: Any, job: Any, a: Any) -> Any:
     outcome, why = _adversarial(session, a)
     if outcome == OPEN:
         why = LATER + why                                       # QLT-2 is asked for again: a run of the whole product may answer it
-    got = _judge(session, a).security(manifest=m, file=a.about["file"], adversarial={"outcome": outcome, "said": why}, inputs="")
-    return _found(got, security_inputs(m, risky, asked), f"by the control plane: {len(risky)} merged tasks of high risk")
+    models, missing = _threat(a.about["threat"])
+    needs = signed_in_interfaces(a.what.requirements, {r: {**x, "by": "PERSON"} for r, x in a.what.security.items()}, a.what.design, models, missing_model=missing)
+    got = _judge(session, a).security(manifest=m, file=a.about["file"], adversarial={"outcome": outcome, "said": why, "signed_in": needs}, inputs="")
+    return _found(got, security_inputs(m, risky, asked), f"by the control plane: {len(risky)} merged tasks of high risk, and "
+                  f"{f'{len(models)} threat models' if models else missing or 'that no threat model exists'}")
+
+
+def _threat(said: Mapping[str, Any]) -> tuple[list[dict[str, Any]], str]:
+    """The threat models of the control plane, and why one is missing. No person's signature on one reaches this service, so its word is taken and named."""
+    from asmh.verify.threat_model import threat_model_problems
+    if set(said) != {"models", "missing"} or not isinstance(said["models"], (list, tuple)) or not isinstance(said["missing"], str):
+        raise ValidationError("the threat models come as {models, missing}")
+    if bad := [p for m in said["models"] for p in threat_model_problems(m)]:
+        raise ValidationError(f"a threat model cannot be read: {'; '.join(bad)[:600]}")
+    return [thaw(m) for m in said["models"]], said["missing"][:200]
 
 
 # ------------------------------------------------------------------------------------------------------ what the service saw of the product
