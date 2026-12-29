@@ -23,7 +23,7 @@ from pathlib import Path
 import pytest
 
 from asmh.core.workdirs import remove_tree
-from asmh.evals.trial_resume import IDENTITY_FILE
+from asmh.evals.trial_resume import IDENTITY_FILE, KEY_ENV
 
 BASE, SPENT, HOLD_S = "cancel-drill", 0.25, 900
 OPENING = "CANCEL THIS JOB NOW: a container of the trial's verification runs"
@@ -35,7 +35,8 @@ def root() -> Path:
 
 
 def settings(at: Path, run: str, *, cancel: bool) -> dict[str, str]:
-    return {"ASMH_DRILL_STATE": str(at / "st"), "ASMH_DEV_KEY_ROOT": str(at / "st/keys"), "XDG_CONFIG_HOME": str(at / "config"),
+    # its own trial-state key too: the log anchor's witness lies beside it, and one left behind rightly refuses the next drill's new store
+    return {"ASMH_DRILL_STATE": str(at / "st"), KEY_ENV: str(at / "trial-key/key"), "ASMH_DEV_KEY_ROOT": str(at / "st/keys"), "XDG_CONFIG_HOME": str(at / "config"),
             "ASMH_RUN_ARCHIVE": str(at / "archive"), "ASMH_DRILL_ARCHIVE_WITNESS": str(at / "archive-witness.json"),
             "ASMH_RUN_ARCHIVE_WITNESS": str(at / "archive-witness.json"), "ASMH_DRILL_LEDGER_RUN": run, "ASMH_DRILL_BUDGET_USD": "5.0",
             "ASMH_DRILL_FAULT": "cancel" if cancel else "none", "ASMH_DRILL_SPEND_USD": str(SPENT) if cancel else "0",

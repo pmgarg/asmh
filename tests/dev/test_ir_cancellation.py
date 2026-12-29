@@ -202,6 +202,7 @@ def test_the_drill_can_be_dispatched_as_the_workflow_starts_it(runner, monkeypat
         code, text, _ = job(cancel=False)
         assert code == 0 and "resumed; PASS" in text and '"cancelled_job": "77"' in text, text[-3000:]
         assert not at.exists(), "the next drill begins anew"
+        assert not [p for p in (runner / "home").rglob("*") if C.BASE in p.name], "and no witness of this one refuses it"
     finally:
         remove_tree(at)
 
