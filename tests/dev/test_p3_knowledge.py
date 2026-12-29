@@ -5,6 +5,8 @@ STAND-IN: the context builder is asmh.context.api.TaskContext with its call to a
 asmh.knowledge.api.context_entries, which is the change asked of the owner of asmh/context (one import and ``now=``)."""
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 import asmh.thread.api as thread_api
@@ -69,6 +71,18 @@ class P:
         self.p.controller_record(a.impl, verification_job={"by": VERIFIER["id"], "run_id": run or a.run, "candidate": candidate})
         if outcome == "PASS":
             self.p.fire("task", a.impl, "T12", VERIFIER)
+
+    def checks_again(self, outcome="PASS", candidate=C1):
+        """The verification controller looks at the product once more; the signed evidence carries the time of the plane."""
+        real, now = self.evidence.producer, self.p.clock.iso()
+        self.evidence.producer = SimpleNamespace(produce=lambda rec: real.produce({**rec, "created_at": now}))
+        try:
+            verify(self.p, self.a.impl, outcome, candidate=candidate)
+        finally:
+            self.evidence.producer = real
+        self.p.controller_record(self.a.impl, verification_job={"by": VERIFIER["id"], "run_id": self.a.run, "candidate": candidate})
+
+    def check(self, *versions): return {"run": self.a.run, "criterion": self.criterion, "versions": list(versions)}
 
     @property
     def criterion(self):
@@ -341,8 +355,14 @@ def test_a_copy_keeps_the_date_of_what_it_copies_and_a_person_can_look_again(s):
     assert s.entry(again).status is K.EntryStatus.PROPOSED and again not in s.served()
     (row,) = [r for r in s.k.open_items(s.prj)["entries"] if r["entry"] == again]
     assert row["copy_of_an_entry_from"] == first.since
-    s.k.decide(s.prj, "promote", {"entry": again, "digest": row["digest"], "reason": "still true"}, SIGNED)
-    assert again in s.served() and s.entry(again).fresh_until == row["until"] > first.fresh_until
+    assert row["until"] is None and row["until_if_checked"] > first.fresh_until
+    with pytest.raises(PreconditionFailed, match="an approval alone renews nothing"):
+        s.approve(again)
+    s.p.clock.advance(seconds=1)
+    s.checks_again()
+    s.approve(again, checked=s.check())
+    assert again in s.served() and s.entry(again).fresh_until == row["until_if_checked"]
+    assert thaw(s.entry(again).history[-1])["renewed"]["since"] == first.since             # where it came from stays recorded
     s.p.clock.advance(days=181)
     assert s.served() == []
 
@@ -371,7 +391,10 @@ def test_a_copy_does_not_bring_back_what_was_taken_back(s, how):
         s.k.entries.promote({"id": "asmh-cp", "kind": "service"}, after, "VERIFIED_RUN", s.k.proof(s.entry(after)))
     row = next(r for r in s.k.open_items(s.prj)["entries"] if r["entry"] == after)
     s.p.clock.advance(seconds=1)
-    s.k.decide(s.prj, "promote", {"entry": after, "digest": row["digest"], "reason": "we went back to it"}, SIGNED)
+    with pytest.raises(PreconditionFailed, match="names what it was checked against now"):
+        s.approve(after)
+    s.checks_again()
+    s.k.decide(s.prj, "promote", {"entry": after, "digest": row["digest"], "reason": "we went back to it", "checked": s.check()}, SIGNED)
     assert f"project-memory/{after}" in s.shown() and f"project-memory/{before}" not in s.shown()
 
 
@@ -483,7 +506,14 @@ def test_what_rests_on_an_entry_ends_with_it(s, how, named):
     rows = {r["entry"]: r for r in s.k.open_items(s.prj)["entries"]}
     assert set(rows) == {one, two, late} and rows[late]["sources"][0]["entry"] == two and rows[late]["sources"][0]["state"] == "STALE"
     s.p.clock.advance(seconds=1)
-    s.approve(one, "c")                                                      # a person looks at it again, after the end of its source
+    with pytest.raises(PreconditionFailed, match="names what it was checked against now"):
+        s.approve(one, "c")
+    if not named:
+        with pytest.raises(ValidationError, match="those its author named stay"):         # what the owner signed before it rests on cannot be dropped now
+            s.approve(one, "c", rests_on=[])
+    s.k.revoked = lambda pid: set()
+    s.checks_again()
+    s.approve(one, "c", checked=s.check())                                   # looked at again and checked, after the end of its source
     assert one in s.served() and two not in s.served()
 
 
@@ -499,6 +529,131 @@ def test_the_owner_cannot_drop_a_source_that_the_author_named(s):
     with pytest.raises(ValidationError):
         s.k.decide(s.prj, "retire", {"entry": eid, "digest": K.entry_digest(s.entry(eid)), "reason": "x", "rests_on": [old]}, SIGNED)
     assert s.approve(eid, rests_on=[old]).rests_on == (old,)
+
+
+# ------------------------------------------------------------------------------------------ CR-0122: a signature alone renews nothing
+@pytest.fixture
+def ended(s):
+    """A note whose source was retired, and the owner who would like to keep it. The plane's clock is past the end."""
+    s.old = _plant(s, s.proven("fastapi@0.115.2"), entry_kind="COMPATIBILITY", bound_versions=["fastapi@0.115.2"])
+    s.finish()
+    s.round()
+    s.note = _plant(s, "fastapi answers here", entry_kind="COMPATIBILITY", bound_versions=["fastapi@0.115.2"], derived_from=[s.old])
+    s.round()
+    s.p.clock.advance(days=100)
+    s.k.decide(s.prj, "retire", {"entry": s.old, "digest": K.entry_digest(s.entry(s.old)), "reason": "wrong"}, SIGNED)
+    s.p.clock.advance(seconds=1)
+    return s
+
+
+def test_an_approval_alone_leaves_an_entry_as_old_as_the_sources_it_rests_on(s):
+    old = _plant(s, s.proven())
+    s.finish()
+    s.round()
+    s.p.clock.advance(days=100)
+    one, two = _plant(s, "the service adds"), _plant(s, "amounts are stored in cents")     # neither names a source; both could have read one
+    s.round()
+    row = next(r for r in s.k.open_items(s.prj)["entries"] if r["entry"] == one)
+    assert s.approve(one).fresh_until == s.entry(old).fresh_until == row["until"] < row["until_if_checked"]
+    assert s.approve(two, rests_on=[]).fresh_until > row["until"]                          # a new observation, as the owner signed
+    late = _plant(s, "adding works")
+    s.p.clock.advance(days=81)
+    s.round()
+    assert s.served() == [two]
+    with pytest.raises(PreconditionFailed, match="renews nothing"):
+        s.approve(late)
+    with pytest.raises(PreconditionFailed, match="older than the entry"):
+        s.approve(late, checked=s.check())
+    s.checks_again()
+    assert s.approve(late, checked=s.check()).status is K.EntryStatus.VERIFIED and set(s.served()) == {two, late}
+
+
+BOUND = "fastapi@0.115.2"
+
+
+@pytest.mark.parametrize("bad, why", [
+    ("old evidence", "older than the entry"), ("failed", "no complete current PASS"), ("revoked", "no complete current PASS"), ("another criterion", "is about"),
+    ("another run", "is not a run"), ("version the commit lacks", "does not use"), ("version the project left", "does not use"), ("bound version unnamed", "to which the entry is bound"),
+    ("adr not accepted", "not accepted"), ("adr of the ended source", "no independent provenance"), ("adr version not in use", "does not use"), ("a word", "a check is"), ("no versions", "a check is"), ("a version without a number", "a check is"),
+    ("both", "a check is"), ("no reason", "what the check shows")])
+def test_a_check_that_shows_nothing_current_renews_nothing(ended, bad, why):
+    s, checked, reason = ended, ended.check(BOUND), "checked"
+    if bad != "old evidence":
+        s.checks_again("FAIL" if bad == "failed" else "PASS")
+    s.k.adr_accepted = lambda pid, adr: None if adr == "adr_1" else f"{adr} is not accepted in its present text"
+    if bad == "revoked":
+        real = s.k.evidence_of
+        s.k.evidence_of = lambda t: [{**r, "current": False} for r in real(t)]
+    elif bad == "another criterion":
+        checked["criterion"] = "req_X.AC1"
+    elif bad == "another run":
+        checked["run"] = new_id("run")
+    elif bad == "version the commit lacks":
+        checked["versions"].append("httpx@1.0")
+    elif bad == "version the project left":
+        _dep(s, "fastapi", "0.116.0")
+    elif bad == "bound version unnamed":
+        checked["versions"] = []
+    elif bad == "adr not accepted":
+        checked = {"adr": "adr_2", "versions": [BOUND]}
+    elif bad == "adr version not in use":
+        checked = {"adr": "adr_1", "versions": [BOUND]}
+    elif bad == "adr of the ended source":
+        _dep(s, "fastapi", "0.115.2")
+        other = _plant(s, "we chose fastapi", entry_kind="DECISION")
+        s.round()
+        s.approve(other, adr="adr_1", rests_on=[])
+        s.note = _plant(s, "fastapi was chosen", derived_from=[other])
+        s.round()
+        s.k.decide(s.prj, "retire", {"entry": other, "digest": K.entry_digest(s.entry(other)), "reason": "wrong"}, SIGNED)
+        checked = {"adr": "adr_1", "versions": [BOUND]}
+    elif bad == "a word":
+        checked = "I looked"
+    elif bad == "no versions":
+        del checked["versions"]
+    elif bad == "a version without a number":
+        checked["versions"].append("fastapi")
+    elif bad == "both":
+        checked["adr"] = "adr_1"
+    elif bad == "no reason":
+        reason = " "
+    with pytest.raises((PreconditionFailed, ValidationError), match=why):
+        s.approve(s.note, checked=checked, reason=reason)
+    assert s.note not in s.served() and s.entry(s.note).status is K.EntryStatus.PROPOSED
+
+
+@pytest.mark.parametrize("by", ["evidence", "adr"])
+def test_a_present_check_starts_a_new_period_and_the_origin_stays_recorded(ended, by):
+    s, before = ended, ended.entry(ended.note)
+    s.k.adr_accepted = lambda pid, adr: None
+    _dep(s, "fastapi", "0.115.2")
+    s.checks_again()
+    e = s.approve(s.note, checked=s.check(BOUND) if by == "evidence" else {"adr": "adr_1", "versions": [BOUND]})
+    assert s.served() == [s.note] and e.derived_from == e.rests_on == (s.old,) and e.evidence_ref["checked"]["versions"] == [BOUND]
+    renewed = thaw(e.history[-1])["renewed"]
+    assert renewed["since"] == before.since and s.entry(s.old).status is K.EntryStatus.RETIRED
+    if by == "evidence":                                                                   # what it was checked against carries it from now on
+        s.k.revoked = lambda pid: set(e.evidence_ref["evidence"])
+        assert (s.note, "RETIRED") in s.round() and s.served() == []
+
+
+def test_a_sentence_about_one_criterion_is_not_renewed_by_the_evidence_of_another(ended):
+    s = ended
+    other = _plant(s, K.proven_sentence("req_X.AC1"), derived_from=[s.old])
+    s.round()
+    s.checks_again()
+    with pytest.raises(PreconditionFailed, match="about another criterion"):
+        s.approve(other, checked=s.check())
+
+
+def test_a_check_is_proven_again_at_the_write(ended):
+    s = ended
+    s.checks_again()
+    ref = {**SIGNED, "digest": K.entry_digest(s.entry(s.note)), "checked": {**s.check(BOUND), "candidate": C2, "evidence": ["evd_x"]}}
+    with pytest.raises(PreconditionFailed, match="the check is another one"):
+        s.k.entries.promote({"id": "olivia", "kind": "human"}, s.note, "HUMAN_APPROVAL", ref)
+    with pytest.raises(ValidationError):
+        s.k.decide(s.prj, "retire", {"entry": s.note, "digest": ref["digest"], "reason": "x", "checked": s.check(BOUND)}, SIGNED)
 
 
 def test_a_later_copy_with_bad_sources_takes_nothing_away_from_the_entry_it_copies(s):
