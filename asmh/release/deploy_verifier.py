@@ -435,9 +435,9 @@ def signed_source_refusal(view: Any, m: Mapping[str, Any], trust: Mapping[str, A
         p = view.projection("record:source_provenance", o["log_record"]["id"])
         d = {} if p is None else thaw(p.data)
         said = (v["old"], v["commit"], v["tree"], v["parents"], v["candidate"], [e["id"] for e in v["evidence"]], rec["branch"], o["repository"], o["merge_request"], o["intent"]["id"],
-                o["at"], rec["policy"]["trust_policy"], rec["project_id"])
+                o["at"], rec["policy"]["trust_policy"], rec["project_id"], v["integration"]["task"], v["integration"]["attempt"], v["integration"]["commit"])
         logged = (d.get("old"), d.get("new"), d.get("tree"), d.get("parents"), d.get("candidate"), d.get("gate_evidence"), d.get("branch"), d.get("repo"), d.get("merge_request"),
-                  d.get("intent_id"), d.get("at"), d.get("trust_policy"), d.get("project_id"))
+                  d.get("intent_id"), d.get("at"), d.get("trust_policy"), d.get("project_id"), d.get("task"), (d.get("integration") or {}).get("attempt_id"), (d.get("integration") or {}).get("commit"))
         if said != logged or record_digest(d) != o["log_record"]["digest"]:
             return f"the signed source provenance of {v['commit']} does not agree with its entry in the event log"
         if getattr(view.projection("side_effect_intent", o["intent"]["id"]), "state", None) not in SETTLED:

@@ -41,9 +41,10 @@ class SourceProvenanceLog:
 
     def record(self, *, project_id: str, repo: str, branch: str, old: str | None, new: str, tree: str,
                parents: Iterable[str], merge_request: str, intent_id: str, gate_evidence: Iterable[str],
-               actor: Mapping[str, str], at: str, candidate: str | None = None, policy_version: Any = None) -> dict[str, Any]:
+               actor: Mapping[str, str], at: str, candidate: str | None = None, policy_version: Any = None,
+               task: str | None = None, integration: Mapping[str, Any] | None = None) -> dict[str, Any]:
         """``candidate``: the verified commit that was merged (the host may have brought it up to date with the branch); ``policy_version``: of the
-        policy bundle that authorised the merge."""
+        policy bundle that authorised the merge; ``task``, ``integration``: whose merge it is, and the integration attempt that it was authorised on."""
         if dict(actor) != {"id": self.controller_id, "kind": "service"}:
             raise PolicyDenied("source provenance is written only by the integration controller")
         ps = [_sha(p, "parent") for p in parents]
@@ -52,7 +53,8 @@ class SourceProvenanceLog:
                "tree": _sha(tree, "tree"), "parents": ps, "merge_request": merge_request, "intent_id": intent_id,
                "gate_evidence": sorted(gate_evidence), "controller": self.controller_id, "at": at,
                "source_level": ["L1", "L2"], "trust_policy": active_trust_policy()["digest"],
-               **({} if candidate is None else {"candidate": _sha(candidate, "candidate"), "policy_version": policy_version})}
+               **({} if candidate is None else {"candidate": _sha(candidate, "candidate"), "policy_version": policy_version,
+                                               "task": task, "integration": thaw(dict(integration or {}))})}
         if old is not None and old not in ps:
             raise ValidationError("a merge onto a protected branch has the previous head as a parent")
         if not rec["gate_evidence"]:

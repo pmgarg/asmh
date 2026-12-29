@@ -93,6 +93,14 @@ def _newest(shown: Any) -> dict[str, Any]:
         raise ValidationError(f"an accepted constraint comes as the packet and the owner's signed decision ({type(e).__name__}: {e})"[:300]) from None
 
 
+def applying(in_force: Mapping[str, Mapping[str, Any]], versions: Mapping[str, int], task: str, tasks: Mapping[str, Mapping[str, Any]], named: Sequence[str] = ()) -> set[str]:
+    """The constraints ``in_force`` that apply to the build task, with the members of every composite among them and among those ``named``."""
+    from asmh.req import api as RQ
+    mine = RQ.constraint_names({"id": task, "criteria": list(tasks[task].get("acceptance_criteria_refs") or ())})
+    must = {k for k, c in in_force.items() if RQ.constraint_covers(c, mine, current=lambda i: versions.get(i.split(".", 1)[0]), dead=lambda t: t not in tasks)}
+    return must | {f"{m['id']}@{m['version']}" for k in {*must, *named} for m in ((in_force.get(k) or {}).get("relation") or {}).get("members") or ()} & set(in_force)
+
+
 def _checks(session: Any, shown: Sequence[Mapping[str, Any]], constraints: Mapping[str, Mapping], commit: str, tree: str) -> dict[str, dict[str, str]]:
     """What persons decided about this tree: {id@version: {verdict, ref}}, as the control plane records it."""
     out = {}
@@ -158,9 +166,7 @@ def constraint_evidence(session: Any, job: Any, *, repository: str, commit: str,
     in_force, versions = accepted_constraints(session, accepted), approved(session).versions
     if not isinstance(tasks, Mapping) or task not in tasks:
         raise PolicyDenied(f"task {str(task)[:80]} is none of the build tasks that were shown")
-    mine = RQ.constraint_names({"id": task, "criteria": list(tasks[task].get("acceptance_criteria_refs") or ())})
-    must = {k for k, c in in_force.items() if RQ.constraint_covers(c, mine, current=lambda i: versions.get(i.split(".", 1)[0]), dead=lambda t: t not in tasks)}
-    must |= {f"{m['id']}@{m['version']}" for k in {*must, *evaluated} for m in ((in_force.get(k) or {}).get("relation") or {}).get("members") or ()} & set(in_force)
+    must = applying(in_force, versions, task, tasks, evaluated)
     if unknown := sorted(set(evaluated) - set(in_force)):
         raise PolicyDenied(f"{unknown[:5]} are no constraints that the owner's signature accepted")
     if left := sorted(must - set(evaluated)):
@@ -206,4 +212,4 @@ def constraint_evidence(session: Any, job: Any, *, repository: str, commit: str,
 
 
 JOBS: dict[str, Callable[..., Any]] = {"constraint_evidence": constraint_evidence}
-__all__ = ["JOBS", "accepted_constraints", "constraint_evidence"]
+__all__ = ["JOBS", "accepted_constraints", "applying", "constraint_evidence"]

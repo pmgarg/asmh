@@ -258,7 +258,8 @@ class MergeAdapter:
             src.log.record(project_id=src.project_id, repo=src.repo, branch=branch, old=rev, new=mc, tree=tree,
                            parents=[rev, cand], merge_request=b["merge_request"], intent_id=idempotency_key,
                            gate_evidence=b["evidence"], actor={"id": INTEGRATION_CONTROLLER, "kind": "service"},
-                           at=src.clock(), candidate=cand, policy_version=b.get("policy_version"))
+                           at=src.clock(), candidate=cand, policy_version=b.get("policy_version"), task=b.get("task"),
+                           integration=b.get("integration"))
         guarded_update(src.guard, self.host.update_branch, repo=src.repo, branch=branch, new=mc, expected_old=rev)
         return {"merge_commit": mc, "tree": self.host.tree_of(mc), "head": mc}
 

@@ -6,21 +6,58 @@ Asked in the order of the merges, one after the other, and only about entries th
 is, an unsigned one, and the chain then begins at a baseline that the owner signs anew."""
 from __future__ import annotations
 
+from dataclasses import replace
+from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import AsmhError, ReadView, record_digest, thaw
+from asmh.core.api import AsmhError, PolicyDenied, ReadView, record_digest, thaw
 from asmh.security.api import SETTLED, merge_statement, source_statements_required
 
 from asmh.sched.phase2_constraints import derived
+from asmh.verify.api import Held, attempts_of, evidence_row, expected_of, live_tasks, merge_needs, merge_parents
 
 RECORD, LOG = "source_statement", "record:source_provenance"
 CONTROLLER = {"id": "asmh-verification-controller", "kind": "service"}
-FIELDS = ("branch", "old", "new", "candidate", "tree", "parents", "merge_request", "intent_id", "gate_evidence", "policy_version", "trust_policy", "at")
+FIELDS = ("branch", "old", "new", "candidate", "tree", "parents", "merge_request", "intent_id", "gate_evidence", "policy_version", "trust_policy", "at", "task",
+          "integration")
 
 
 def statements(view: Any, project_id: str) -> list[dict[str, Any]]:
     """The envelopes that are kept for the project."""
     return [thaw(p.data)["envelope"] for p in view.projections(f"record:{RECORD}") if p.data.get("project_id") == project_id]
+
+
+def own_records(cp: Any, project_id: str, claim: Mapping[str, Any], facts: Mapping[str, Any], repo: Path, *, publisher: Any) -> Held:
+    """What a plane that signs itself holds about a merge: the same that the verification controller's service reads from its ledger
+    (asmh/verify/controller_source.py), here from the event log and the evidence store."""
+    task, design = claim["task"], cp._compilation(project_id) or {}
+    with cp.store.read() as u:
+        tasks = live_tasks(ReadView(u), project_id)
+    if task not in tasks:
+        raise PolicyDenied(f"task {str(task)[:80]} is none of the build tasks in force")
+    if (said := cp.phase2.constraints.decided(task, facts["tree"])) not in (None, "PASS"):
+        raise PolicyDenied(f"the accepted constraints on the tree {facts['tree'][:12]} are {said}")
+    constraints = {f"{c['id']}@{c['version']}" for c in cp.phase2.constraints.applicable(project_id, task)}
+    criteria = tasks[task]["acceptance_criteria_refs"]
+    by_id = {o["id"]: o for o in design.get("test_obligations") or ()}
+    must = merge_needs(design, {}, criteria, constraints, phase=cp.deployed_phase)
+    alone = {c for _o, c in must.journeys}
+    must = replace(must, obligations={e["id"]: tuple(c for c in by_id[e["id"]].get("criteria") or () if c not in alone)
+                                      for e in expected_of(tasks, design, task, phase=cp.deployed_phase)})
+    attempts = [a for a in attempts_of(cp.engine, project_id) if a["status"] == "EXECUTED" and not a["problems"]]
+    published = {i: a["id"] for a in attempts for i in (a["data"].get("evidence_ids") or {}).values()}
+    mine = [a for a in attempts if a["data"].get("subject") == {"kind": "merge_request", "id": claim["merge_request"]}]
+    at = next((n for n, a in enumerate(mine) if a["id"] == claim["integration"].get("attempt_id")), None)
+    attempt, later = None, []
+    if at is not None:
+        d = mine[at]["data"]
+        tree, parents = merge_parents(repo, d["candidate"])
+        attempt = {"id": mine[at]["id"], "run": d["run_id"], "commit": d["candidate"], "tree": tree, "parents": parents, "task": task, "outcome": d["outcome"]}
+        later = [a["data"]["outcome"] for a in mine[at + 1:] if merge_parents(repo, a["data"]["candidate"])[1] == parents]
+    current, _why, ref = cp.products[project_id].merge_check(project_id)(task, facts["tree"])
+    session = cp.products[project_id].current_merge_session(project_id, facts["tree"]) if current and ref else None
+    return Held(must, attempt, later, [{**evidence_row(r), "attempt": published.get(r["id"]), "covers": sorted(constraints)} for r in publisher.store.all_evidence()],
+                None if session is None else {"id": session.id, "record": session.record["evidence_digest"], "outcome": session.verdict, "bundle": None}, publisher.bundle_in_force()["digest"])
 
 
 class SourceSigning:
@@ -70,4 +107,4 @@ class SourceSigning:
         return out
 
 
-__all__ = ["RECORD", "SourceSigning", "statements"]
+__all__ = ["RECORD", "SourceSigning", "own_records", "statements"]

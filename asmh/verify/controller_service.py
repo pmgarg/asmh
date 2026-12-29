@@ -87,6 +87,7 @@ from asmh.verify.product_vm import PlaneEngine
 from asmh.verify.protected_persist import access_entries, persistent_protected_store
 from asmh.verify.protected_store import CONTROLLER, EVAL_OPERATOR
 from asmh.verify.service import ExecutorUnavailable, VerificationRun, VerificationStopped, VerifierService
+from asmh.verify.source_records import evidence_row, merge_parents
 from asmh.verify.signed_evidence import PRODUCT_SUITE_ID, VERIFIER_ID, EvidencePublisher
 
 CLIENT = "asmh-control-plane"
@@ -444,7 +445,8 @@ class ControllerSession:
                 q = self.store.record_of(CONTROLLER, r.check, purpose="the requirement of an executed test")["requirement"]
                 versions[q["id"]] = self.store.current_requirement_version(q["id"], q["version"])
         tree = None if repository is None else constraints.git(repo, "rev-parse", f"{commit}^{{tree}}").stdout.decode().strip()
-        self.service.details.append(self.project, {"run": number, "candidate": commit, "plan": json.loads(wire.encode(plan)), "tree": tree, "task": plan.task_id,
+        self.service.details.append(self.project, {"run": number, "candidate": commit, "plan": json.loads(wire.encode(plan)), "tree": tree,
+                                                   "parents": None if repository is None else merge_parents(repo, commit)[1], "task": plan.task_id,
                                                    "outcome": run.outcome, "observed": attempt_tests(run), "coverage": attempt_coverage(run) or {},
                                                    "regression": attempt_regression(run), "levels": level_selection(run), "whole": plan.task_kind == approvals.SYSTEM, "results": [
             {"level": r.level, "check": r.check, "outcome": r.outcome, "detail": r.detail} for r in run.results if r.detail and r.level in (2, 3)]})
@@ -563,8 +565,8 @@ class ControllerSession:
     def signed_evidence(self, *, run: str, attempt: str, key: str, candidate: str, envelope: Mapping[str, Any], bundle: Mapping[str, str],
                         created_at: str) -> None:
         self.service.ledger(self.project, {"kind": "EVIDENCE", "session": self.id, "run": run, "attempt": attempt, "key": key, "candidate": candidate,
-                                           "bundle": dict(bundle), "created_at": created_at, "evidence": _evidence_id(envelope),
-                                           "envelope": record_digest(envelope)})
+                                           "bundle": dict(bundle), "created_at": created_at, "evidence": _evidence_of(envelope)["id"],
+                                           "envelope": record_digest(envelope), "says": evidence_row(_evidence_of(envelope))})
 
     def _suite_problems(self, suite: Mapping[str, str], at_run: str, versions: Mapping[str, int], ran: Sequence[str]) -> list[str]:
         out = []
@@ -648,9 +650,9 @@ def _named(doc: Any) -> dict[str, Any]:
     return dict(doc)
 
 
-def _evidence_id(envelope: Mapping[str, Any]) -> str:
+def _evidence_of(envelope: Mapping[str, Any]) -> dict[str, Any]:
     import base64
-    return json.loads(base64.b64decode(envelope["payload"]))["predicate"]["id"]
+    return json.loads(base64.b64decode(envelope["payload"]))["predicate"]
 
 
 # The interpreters a command may start, and what may stand between one and the candidate's own file: (switches alone, switches with a value).
