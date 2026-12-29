@@ -46,6 +46,12 @@ def wait_for(path):
             time.sleep(3)
 
 
+def reviews(run):
+    """The folder of the source reviews: a continued run keeps the one of its first part."""
+    first = stop.read_text() if stop.is_file() else run
+    return next((d for d in (REVIEWS / f"run-{first}", REVIEWS / f"run-{run}") if d.is_dir()), REVIEWS / f"run-{run}")
+
+
 def git(*args): return subprocess.run(["git", "-C", OWNER, *args], check=True, capture_output=True, text=True).stdout
 
 
@@ -73,7 +79,7 @@ while True:
         continue
     n = 1 + max([0, *(int(p.stem.rpartition("-")[2]) for p in KEEP.glob("sign-*.json"))])
     bundle, to_mac, back = KEEP / f"sign-{n}.json", X / f"{NAME}-sign-{n}.json", X / f"{NAME}-answers-{n}.json"
-    where = ("--state", STATE, "--reviews", REVIEWS / f"run-{run}", "--runner", "DESKTOP-OTPPC3L")
+    where = ("--state", STATE, "--reviews", reviews(run), "--runner", "DESKTOP-OTPPC3L")
     got = tool("collect", *where, "--out", bundle, "--wait-minutes", 1) if STATE.is_dir() else None
     if got is None or got.returncode:
         text = "the run has not begun yet" if got is None else got.stdout.strip().splitlines()[-1]
@@ -95,7 +101,7 @@ while True:
         say("The second part has begun.")
         continue
     to_mac.write_bytes(bundle.read_bytes())
-    say(f"ROUND {n}\n{got.stdout.strip()}\n>>> TeamViewer: copy {NAME}-sign-{n}.json from asmh-exchange to the Mac's Downloads. Then put {NAME}-answers-{n}.json into asmh-exchange.")
+    say(f"ROUND {n}\n{got.stdout.strip()}\n>>> TeamViewer: copy {NAME}-sign-{n}.json from this computer's Downloads to the Mac's. {NAME}-answers-{n}.json comes back the same way.")
     wait_for(back)
     answers = json.loads(back.read_text())
     manifests = [v for k, v in answers["answers"].items() if k.startswith("qa-manifest/")]

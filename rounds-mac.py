@@ -56,11 +56,14 @@ while True:
     except ValueError:                                        # still being copied
         time.sleep(2)
         continue
-    out = DOWN / f"{NAME}-answers-{n}.json"
+    out, part = DOWN / f"{NAME}-answers-{n}.json", DOWN / ".unfinished" / f"{NAME}-answers-{n}.json"      # it comes to Downloads only when the round is over
+    part.parent.mkdir(exist_ok=True)
     print(f"\n######## ROUND {n} ########", flush=True)
-    code = subprocess.run([sys.executable, "tools/owner_round.py", "sign", "--bundle", str(bundle), "--credential-file", str(CRED), "--out", str(out),
+    code = subprocess.run([sys.executable, "tools/owner_round.py", "sign", "--bundle", str(bundle), "--credential-file", str(CRED), "--out", str(part),
                            "--qa-key", str(key), "--suite", str(SUITE), *MORE], cwd=TOOL).returncode
     if code and input("Something is not signed. Press Enter to do this round again (what is signed stays signed), or type SEND to send it as it is: ").strip().upper() != "SEND":
         continue
+    if part.is_file():
+        os.replace(part, out)
     done.add((bundle.name, bundle.stat().st_mtime))
-    print(f">>> TeamViewer: copy {NAME}-answers-{n}.json from Downloads to asmh-exchange on the UAE computer.", flush=True)
+    print(f">>> TeamViewer: copy {NAME}-answers-{n}.json from Downloads to the Downloads of the UAE computer.", flush=True)
