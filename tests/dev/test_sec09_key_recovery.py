@@ -90,18 +90,24 @@ def _attest(dep, **kw):
     return sign(dep.config, ops, target, **{"at": LATER + timedelta(hours=1), **kw})
 
 
-def _problems(dep, trust_of=None, now=LATER + timedelta(days=6), **kw):
+def _problems(dep, trust_of=None, now=LATER + timedelta(days=6), max_age_s=KR.away_backup.MAX_AGE_S, key_readable=NOT_HERE["key_readable"], **kw):
+    """What refuses a run, and what is only said of the recovery (CR-0106)."""
     from tests.dev.test_approvals import owner_trust
-    kw = {"keys": key_service(dep.doc, dep.status), "key_readable": NOT_HERE["key_readable"], **kw}
-    return KR.problems(dep.config, dep.doc, trust_of=trust_of or owner_trust, now=now, encryption_status=dep.status, **kw)
+    keys = kw.get("keys", key_service(dep.doc, dep.status))
+    return [*KR.problems(dep.doc, encryption_status=dep.status, keys=keys, key_readable=key_readable),
+            *KR.recovery_problems(dep.config, dep.doc, trust_of=trust_of or owner_trust, now=now, keys=keys, max_age_s=max_age_s)]
 
 
-def test_a_deployment_is_protected_only_after_a_tried_and_attested_recovery(dep, lifecycle_signer):  # noqa: F811
-    with pytest.raises(PolicyDenied, match="no demonstrated recovery of the keys"):
-        _plane(dep, lifecycle_signer)
-    _cp, st = _plane(dep, lifecycle_signer, qualified=False)                    # a trial without spend runs, and says it
-    assert st.composed and not st.as_report()["holds"] and "no demonstrated recovery" in " ".join(st.problems)
-    _cp.store.close()
+def test_a_run_needs_no_recovery_and_its_report_says_whether_one_was_tried(dep, lifecycle_signer):  # noqa: F811
+    """CR-0106, clauses 1 and 2."""
+    from tests.dev.test_approvals import owner_trust
+
+    def said():
+        cp, st = _plane(dep, lifecycle_signer)                                                         # qualified: refused if it were a condition
+        cp.store.close()
+        assert st.composed and st.problems == [] and st.as_report()["holds"]
+        return st.as_report()["recovery"]
+    assert said() == "no recovery was tried: what a loss of this computer or its disk takes cannot be brought back"
     _copy(dep)
     raw = dep.copy.read_bytes()
     assert oct(dep.copy.stat().st_mode & 0o777) == "0o600"
@@ -109,12 +115,13 @@ def test_a_deployment_is_protected_only_after_a_tried_and_attested_recovery(dep,
         assert key not in raw and key.hex().encode() not in raw
     demo = _demo(dep)
     assert demo["events"] >= 3 and list((dep.enc / "drills").glob("key-recovery-*")) == []            # nothing restored is left
-    with pytest.raises(PolicyDenied, match="no attestation of the key recovery"):
-        _plane(dep, lifecycle_signer)
+    tried = f"a recovery was tried at {datetime.fromtimestamp(demo['at'], timezone.utc):%Y-%m-%d %H:%M} UTC"
+    assert said().startswith(f"{tried}, but it does not count for the state now: ") and "no attestation of the key recovery" in said()
     _attest(dep)
-    cp, st = _plane(dep, lifecycle_signer)
-    assert st.as_report()["holds"] and _problems(dep) == []
-    cp.store.close()
+    assert _problems(dep) == [] and KR.recovery_said(dep.config, dep.doc, trust_of=owner_trust, now=LATER + timedelta(days=6),
+                                                     keys=key_service(dep.doc, dep.status)) == f"{tried}, and the owner signed it"
+    late = KR.recovery_said(dep.config, dep.doc, trust_of=owner_trust, now=LATER + timedelta(days=60), keys=key_service(dep.doc, dep.status))
+    assert late.startswith(f"{tried}, but it does not count") and "make a new one" in late
 
 
 def test_an_outage_of_the_register_is_not_the_owners_fault_and_has_time_to_pass(dep, monkeypatch):
@@ -136,18 +143,12 @@ def test_an_outage_of_the_register_is_not_the_owners_fault_and_has_time_to_pass(
         raise OP.OwnerPolicyRefused("not reached")
     monkeypatch.setattr(OP, "protected_register", register)
     seen = {}
-    monkeypatch.setattr(KR, "problems", lambda *a, trust_of, **kw: seen.setdefault("before", trust_of) and [])
-    monkeypatch.setattr(D, "data_protection_config_problems", lambda *a, **kw: ({k: "/x" for k in D.PATH_KEYS}, []))
-    monkeypatch.setenv(D.DATA_PROTECTION_ENV, "/x")
-    monkeypatch.setattr("asmh.core.api.workdirs.sweep", lambda *_: [])
-    with pytest.raises(PolicyDenied):                                           # the volumes of this machine
-        K.require_protected_runner()
     monkeypatch.setattr(D, "compose_data_protection", lambda *a, **kw: seen.update(kw) or SimpleNamespace(as_report=lambda: {"holds": True}))
     K._data_protection({}, SimpleNamespace(cp=None), None)
-    for trust in (seen["before"], seen["recovery_trust_of"], seen["owner_trust_of"]):
+    for trust in (seen["recovery_trust_of"], seen["owner_trust_of"]):
         with pytest.raises(Unavailable):
             trust()
-    assert asked == [True, True, False]                                         # the last one is asked inside a turn too
+    assert asked == [True, False]                                         # the last one is asked inside a turn too
 
 
 def test_the_demonstration_uses_the_keys_of_the_copy_and_not_the_files(dep, monkeypatch):
@@ -327,22 +328,22 @@ def test_a_paid_trial_is_refused_before_anything_is_opened(dep, monkeypatch):
     import functools
     from asmh.security import api as security
     from tests.dev import kvm_real_model_trial as T
-    from tests.dev.test_approvals import owner_trust
     monkeypatch.setenv(D.DATA_PROTECTION_ENV, str(dep.config))
     monkeypatch.setenv("TMPDIR", str(dep.enc / "tmp"))
     monkeypatch.setattr(T.tempfile, "gettempdir", lambda: str(dep.enc / "tmp"))
     monkeypatch.setattr(T, "run_state", lambda _r: dep.enc / "state" / "x")
-    monkeypatch.setattr(T, "owner_trust", lambda **_kw: owner_trust())
-    monkeypatch.setattr(T, "real_time", lambda: LATER + timedelta(days=1))
     monkeypatch.setattr(security, "encryption_status", dep.status)
     monkeypatch.setattr(security, "unencrypted_paths", functools.partial(security.unencrypted_paths, status=dep.status))
     monkeypatch.setattr(KR, "problems", functools.partial(KR.problems, key_readable=NOT_HERE["key_readable"]))
     monkeypatch.setattr(security, "clock_problem", lambda: None)
     keys = key_service(dep.doc, dep.status)
-    with pytest.raises(PolicyDenied, match="nothing was opened or spent.*no demonstrated recovery of the keys"):
+    T.require_protected_runner(keys)                                                         # CR-0106: without any recovery
+    with pytest.raises(PolicyDenied, match="nothing was opened or spent.*storage encryption not verified"):
+        T.require_protected_runner(key_service(dep.doc, lambda p: {**dep.status(p), "encrypted": False, "reason": "no dm-crypt"}))
+    monkeypatch.setattr(KR, "problems", functools.partial(KR.problems, key_readable=lambda _p: True))
+    with pytest.raises(PolicyDenied, match="nothing was opened or spent.*the runner can read or replace"):
         T.require_protected_runner(keys)
-    _copy(dep), _demo(dep), _attest(dep)
-    T.require_protected_runner(keys)
+    monkeypatch.setattr(KR, "problems", functools.partial(KR.problems, key_readable=NOT_HERE["key_readable"]))
     with pytest.raises(PolicyDenied, match="nothing was opened or spent.*the runner reads the wrapping keys itself"):
         T.require_protected_runner()
     monkeypatch.setattr(security, "clock_problem", lambda: "the clock is not synchronised")                  # V-ZB-03

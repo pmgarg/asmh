@@ -124,6 +124,31 @@ def test_dry_run_prints_the_two_luks2_volumes_and_changes_nothing(tmp_path):
     assert not (tmp_path / "cfg").exists()
 
 
+def test_the_runners_docker_is_started_again_once_a_volume_was_mounted(tmp_path):
+    """29 December 2026, run 52460172586: Docker had started before the volumes were open, did not see them, and refused every agent start."""
+    for cmd in ("setup", "open"):
+        out = _sh(cmd, *_common(tmp_path, "--dry-run")).stdout
+        again = out.index(f"[dry-run] systemctl --user -M {_user()}@ restart docker.service")
+        assert out.rindex("[dry-run] mount -o nodev,nosuid") < again, out
+    part = SCRIPT.read_text()
+    part = part[part.index("docker_sees_them() {"):part.index("own_passphrase() {")]
+    stub = tmp_path / "systemctl"
+    stub.write_text('#!/bin/sh\necho "$*" >> "$SAID"\ncase "$*" in *is-active*) exit "$ACTIVE";; *) exit "$AGAIN";; esac\n')
+    stub.chmod(0o755)
+
+    def after(mounted, active, again):
+        said = tmp_path / "said"
+        said.write_text("")
+        r = subprocess.run(["bash", "-c", 'set -euo pipefail\nsay() { echo "$*"; }\ndie() { echo "$*" >&2; exit 1; }\n' + part + "\ndocker_sees_them"], capture_output=True,
+                           text=True, env={"PATH": f"{tmp_path}:/usr/bin:/bin", "SAID": str(said), "DRY_RUN": "0", "RUN_USER": "r", "MOUNTED": mounted,
+                                           "ACTIVE": active, "AGAIN": again})
+        return r.returncode, "restart docker.service" in said.read_text(), r.stderr
+    assert after("1", "0", "0") == (0, True, "")
+    assert after("0", "0", "0") == (0, False, "") and after("1", "3", "0") == (0, False, "")       # nothing was mounted; no Docker runs
+    code, _, why = after("1", "0", "1")
+    assert code == 1 and "cannot see them" in why
+
+
 def test_verify_fails_a_directory_that_is_not_on_dm_crypt(tmp_path):
     r = _sh("print-config", *_common(tmp_path, "--operations-project", new_id("prj")))
     doc = json.loads(r.stdout)

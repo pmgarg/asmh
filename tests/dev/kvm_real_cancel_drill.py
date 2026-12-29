@@ -23,6 +23,7 @@ from pathlib import Path
 import pytest
 
 from asmh.core.workdirs import remove_tree
+from asmh.evals.trial_resume import IDENTITY_FILE, KEY_ENV
 
 BASE, SPENT, HOLD_S = "cancel-drill", 0.25, 900
 OPENING = "CANCEL THIS JOB NOW: a container of the trial's verification runs"
@@ -34,7 +35,8 @@ def root() -> Path:
 
 
 def settings(at: Path, run: str, *, cancel: bool) -> dict[str, str]:
-    return {"ASMH_DRILL_STATE": str(at / "st"), "ASMH_DEV_KEY_ROOT": str(at / "st/keys"), "XDG_CONFIG_HOME": str(at / "config"),
+    # its own trial-state key too: the log anchor's witness lies beside it, and one left behind rightly refuses the next drill's new store
+    return {"ASMH_DRILL_STATE": str(at / "st"), KEY_ENV: str(at / "trial-key/key"), "ASMH_DEV_KEY_ROOT": str(at / "st/keys"), "XDG_CONFIG_HOME": str(at / "config"),
             "ASMH_RUN_ARCHIVE": str(at / "archive"), "ASMH_DRILL_ARCHIVE_WITNESS": str(at / "archive-witness.json"),
             "ASMH_RUN_ARCHIVE_WITNESS": str(at / "archive-witness.json"), "ASMH_DRILL_LEDGER_RUN": run, "ASMH_DRILL_BUDGET_USD": "5.0",
             "ASMH_DRILL_FAULT": "cancel" if cancel else "none", "ASMH_DRILL_SPEND_USD": str(SPENT) if cancel else "0",
@@ -67,10 +69,22 @@ if "ASMH_DRILL_STATE" not in os.environ:
 
     def test_the_first_job_is_cancelled_and_the_second_one_judges_it(monkeypatch, say):
         at = root()
+        if (at / "began.json").exists() and not ((at / "st" / IDENTITY_FILE).exists() and (at / "holding").exists()):
+            job = json.loads((at / "began.json").read_text())["job"]           # its trial never came to its container (runs 52462369724, 52466218341)
+            say(f"the drill of job {job} held no container: there is nothing to judge; it begins anew. The end of its private log:\n{log_of(job)}")
+            assert remove_tree(at), at
         if (at / "began.json").exists():
             _judge(at, monkeypatch, say)
         else:
             _begin(at, monkeypatch, say)
+
+    def log_of(job: str, chars: int = 6000) -> str:
+        """The end of the drill's own private log, which holds no secret: a scripted trial on a made-up request."""
+        from tests.dev.acceptance_run import private_dir
+        try:
+            return (private_dir() / "runs" / f"run-{job}-1" / "log.txt").read_text(encoding="utf-8", errors="replace")[-chars:]
+        except OSError as e:
+            return f"not there ({type(e).__name__})"
 
     def _begin(at: Path, monkeypatch, say) -> None:
         from asmh.evals.reviewers import INDEPENDENT_VERIFIER, REGISTER_FORMAT, _provision_ssh
@@ -81,6 +95,7 @@ if "ASMH_DRILL_STATE" not in os.environ:
         (at / "began.json").write_text(json.dumps({"job": os.environ.get("GITHUB_RUN_ID"), "before": running_or_kept(at)}))
         for k, v in settings(at, BASE, cancel=True).items():
             monkeypatch.setenv(k, v)
+        _bootstrap(at)
 
         def watch():
             while not (at / "holding").exists():
@@ -88,7 +103,19 @@ if "ASMH_DRILL_STATE" not in os.environ:
             say(OPENING)
         threading.Thread(target=watch, daemon=True).start()
         done = run_private(Path(__file__).resolve(), "cp21_trial_drive_drill.py")
+        say(f"the end of the drill's private log:\n{log_of(os.environ.get('GITHUB_RUN_ID') or 'local')}")
+        if not (at / "holding").exists():                      # else this job was cancelled, and the next one judges what it left
+            assert remove_tree(at), at
         raise AssertionError(f"nobody cancelled this job while it held its container; the trial ended by itself: {done['exit']}")
+
+    def _bootstrap(at: Path) -> None:
+        """The drill's own archive begins as a runner's does, signed by an owner of the drill's own. A trial under the runner's data
+        protection writes only the entry of its log anchor there, which never starts an archive (run 52465109031 had none for that reason)."""
+        from asmh.evals import run_archive as RA
+        from tests.dev.test_cp23_archive_roots import owner_authority_for
+        with pytest.MonkeyPatch.context() as own:                  # its register is not the trial's
+            owner = owner_authority_for(at, own)
+            RA.first_bootstrap(at / "archive", authorization=owner.sign(RA.owner_op_request("first_bootstrap", at / "archive")), trust=owner.trust)
 
     def _judge(at: Path, monkeypatch, say) -> None:
         from asmh.evals import trial_resume as TR

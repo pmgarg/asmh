@@ -11,6 +11,8 @@ from pathlib import Path
 
 import pytest
 
+from asmh.core.api import PolicyDenied
+from asmh.verify.api import QaSignerRegister
 from tests.dev import acceptance_run as A
 from tests.dev import protected_run_product as P
 
@@ -156,6 +158,44 @@ def test_a_private_run_shows_the_public_log_only_the_summary(tmp_path, owner, ok
     folder = owner[0] / "runs" / "run-77-1"
     assert SECRET in (folder / "log.txt").read_text() and SECRET in (folder / "report.json").read_text()
     assert folder.stat().st_mode & 0o077 == 0 and all(f.stat().st_mode & 0o077 == 0 for f in folder.glob("*.*"))
+
+
+def test_the_private_process_gets_no_bytecode_cache_of_its_launcher(tmp_path, owner, monkeypatch):
+    """The paid step's launcher moves its bytecode into a private cache and says so in its environment (isolate_bytecode). Handed on, the
+    trial's own identity check refused it: the first private run on the paid computer ended there (run 52462369724)."""
+    from asmh.evals import execution_identity as EI
+    monkeypatch.setenv("PYTHONPYCACHEPREFIX", str(tmp_path / "cache-of-the-launcher"))
+    seen = tmp_path / "seen.json"
+    body = f"\n    open({str(seen)!r}, 'w').write(json.dumps({{k: os.environ[k] for k in {list(EI.LOADER_ENV)!r} if k in os.environ}}))\n"
+    monkeypatch.setattr(sys.modules[__name__], "BODY", BODY.replace("def test_body():\n", "def test_body():" + body.replace("{", "{{").replace("}", "}}")))
+    r, _summary = launch(tmp_path, owner)
+    assert r.returncode == 0, r.stdout[-1500:] + r.stderr[-1500:]
+    assert set(json.loads(seen.read_text())) <= {"PYTHONPATH"}, "PYTHONPATH is this test's own"
+
+
+def test_no_process_that_a_protected_run_starts_inherits_its_bytecode_cache(tmp_path, monkeypatch):
+    """The same fault in the look at the boundaries, which would have stopped the protected free run next."""
+    from tests.dev import protected_composition as PC
+    monkeypatch.setenv("PYTHONPYCACHEPREFIX", str(tmp_path / "cache-of-the-launcher"))
+    seen = {}
+    monkeypatch.setattr(PC, "same_launcher", lambda *_a: [])
+    monkeypatch.setattr(PC.subprocess, "run", lambda *_a, env, **_kw: seen.update(env) or subprocess.CompletedProcess([], 1, b"", b""))
+    with pytest.raises(PolicyDenied):
+        PC.demonstrate_boundaries()
+    assert seen["PATH"] and "PYTHONPYCACHEPREFIX" not in seen
+
+
+def test_the_start_checks_ask_all_and_say_which_wait_for_the_owner():
+    from tests.dev import kvm_real_start_checks as S
+    from tests.dev.owner_protocol import OwnerProtocolRefused
+
+    def no(kind):
+        def f():
+            raise kind("because")
+        return f
+    lines = []
+    said = S.ask([("a", no(PolicyDenied)), ("b", no(OwnerProtocolRefused)), ("c", lambda: {"x": 1}), ("d", no(SystemExit)), ("e", lambda: None)], lines.append)
+    assert [s.split(":")[0] for s in said.values()] == ["REFUSED", "WAITS FOR THE OWNER", "ok", "REFUSED", "ok"] and len(lines) == 5
 
 
 def test_a_rehearsal_publishes_its_whole_report(tmp_path, owner):

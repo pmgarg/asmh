@@ -103,7 +103,7 @@ def compose(cp, config, **kw):
 
 
 # this process is root and its clock is any: it "cannot read" the key files, and the synthetic backup is never too old
-NOT_HERE = {"key_readable": lambda _path: False, "max_age_s": 1e12}
+NOT_HERE = {"key_readable": lambda _path: False}
 
 
 @pytest.fixture

@@ -13,8 +13,11 @@ the backup that you take away (next section).
 
 ## Before a paid run: the copy of the keys, and the backup away from the computer
 
+**This section is your choice; no run waits for it (CR-0106).** The report of each run says in one line whether a recovery was tried and when. Without it,
+what is on the computer (trials, evidence, signing keys) is lost with its disk.
+
 Two keys on the custody volume open everything: `kms-wrapping.key` (the project keys in the KMS file) and `kms-custodian.key` (the
-KMS copies). Both volumes are files on one disk. So a paid or qualified trial is refused until all of this holds:
+KMS copies). Both volumes are files on one disk. Only this brings them back after its loss:
 
 * the custody volume opens with a passphrase of its own (`setup` checks it), which you know and which is not stored on the computer;
 * the runner's user never had the two keys: they are made for the signer's user, whose service uses them for the runner
@@ -23,7 +26,8 @@ KMS copies). Both volumes are files on one disk. So a paid or qualified trial is
 * you have a backup away from the computer, not older than seven days;
 * you restored a trial from these two things alone, and signed that you did.
 
-Do this once, and the steps from 3 on again before a paid run when the backup is older than seven days. The commands need `sudo`, because the
+The second holds for every protected and paid run in any case. Do the rest once, and the steps from 3 on again when the backup is older than
+seven days. The commands need `sudo`, because the
 keys are the signer's. `$JOB` in this guide is the tool in root's own copy of the code (`tools/setup_zones.md`, section 2); set it once in the
 terminal:
 
@@ -61,7 +65,7 @@ whole path. As soon as the tool has read the two keys it goes on as the runner's
    --status key-recovery.json --target kept="USB stick, safe at home" --target backup_kept="USB drive, at the office"
    --target custody_passphrase=own --target older_backups=destroyed --ref REF --credential-file PATH --out key-recovery.signed.json`
    `older_backups=destroyed` says that every backup from before this one is destroyed, and every copy of it, wherever it was. The command of step 3
-   removed only what lay on that drive. When one may still exist, say `older_backups=kept`: the paid run is not stopped by that.
+   removed only what lay on that drive. When one may still exist, say `older_backups=kept`.
 7. Put `key-recovery.signed.json` beside the data-protection file on the runner.
 
 WSL: a drive letter of Windows is no place for step 2 to 4 unless you mount that drive (`sudo mkdir -p /mnt/usb && sudo mount -t drvfs E: /mnt/usb`).

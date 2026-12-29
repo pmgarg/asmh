@@ -1,7 +1,8 @@
 """Custody and recovery of the deployment's wrapping keys (SEC-09, owner decision 10 and choice A of 27 December 2026).
 
-These things hold on every deployment whose data protection is said to hold (`problems`), the protected phase 1 environment and a
-paid trial included. The numbers are the conditions under which the owner accepts two encrypted containers on one disk:
+The first two hold on every deployment whose data protection is said to hold (`problems`), the protected phase 1 environment and a paid
+trial included. The other three are the owner's choice and no condition of a run (CR-0106): the run's report says in one line whether they
+were done (`recovery_said`). The numbers are those under which the owner accepts two encrypted containers on one disk:
 
 1. both key files (the KMS wrapping key and the KMS custodian key) lie on an encrypted volume that is not the volume of the data,
    evidence, artifacts, logs, backups or drills (`custody_problems`), belong to another user than the runner, and the owner attests that
@@ -177,13 +178,24 @@ def recovery_problems(config: str | os.PathLike, doc: Mapping[str, Any], *, trus
     return []
 
 
-def problems(config: str | os.PathLike, doc: Mapping[str, Any], *, trust_of: Callable[[], Any] | None, now: datetime,
-             encryption_status: Callable[..., Any] | None = None, keys: Any = None, key_readable: Callable[[str], bool] = readable_here,
-             max_age_s: float = away_backup.MAX_AGE_S) -> list[str]:
-    """Every condition of the module doc. `keys`: the port to the service that holds the keys; None: this process reads the files."""
+def problems(doc: Mapping[str, Any], *, encryption_status: Callable[..., Any] | None = None, keys: Any = None,
+             key_readable: Callable[[str], bool] = readable_here) -> list[str]:
+    """Why no run may start: conditions 1 and 2 of the module doc. `keys`: the port to the service that holds the keys; None: this process
+    reads the files."""
     return [*custody_problems(doc, encryption_status=encryption_status, keys=keys),
-            *separation_problems(doc, keys, encryption_status=encryption_status, key_readable=key_readable),
-            *recovery_problems(config, doc, trust_of=trust_of, now=now, keys=keys, max_age_s=max_age_s)]
+            *separation_problems(doc, keys, encryption_status=encryption_status, key_readable=key_readable)]
+
+
+def recovery_said(config: str | os.PathLike, doc: Mapping[str, Any], *, trust_of: Callable[[], Any] | None, now: datetime, keys: Any = None,
+                  max_age_s: float = away_backup.MAX_AGE_S) -> str:
+    """CR-0106 clause 2: the one line of a run's report on conditions 3 to 5. It never says more than what was tried and signed."""
+    why = recovery_problems(config, doc, trust_of=trust_of, now=now, keys=keys, max_age_s=max_age_s)
+    try:
+        at = _demonstration(Path(config).expanduser().parent / DEMONSTRATION_FILE)["at"]
+        tried = f"a recovery was tried at {datetime.fromtimestamp(at, timezone.utc):%Y-%m-%d %H:%M} UTC"
+    except (OSError, OverflowError, ValueError, ValidationError):
+        return "no recovery was tried: what a loss of this computer or its disk takes cannot be brought back"
+    return f"{tried}, and the owner signed it" if not why else f"{tried}, but it does not count for the state now: {'; '.join(why)}"
 
 
 def older_backups_destroyed(config: str | os.PathLike, doc: Mapping[str, Any], kms: Any, *, trust_of: Callable[[], Any] | None, now: datetime,
