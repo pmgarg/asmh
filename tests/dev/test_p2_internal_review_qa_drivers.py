@@ -20,9 +20,9 @@ from tests.dev import test_cp33_independent_qa as T
 from tests.dev.test_cp33_acceptance_run import RUN, listed, owner, registered  # noqa: F401 (fixture)
 
 STAND_IN = {"kvm_real_model_trial": 7, "kvm_real_attended_trial": 7, "kvm_rm_research_slice": 4, "kvm_rm_slice2_t2": 4,
-            "kvm_rm_attended_research_slice": 4, "kvm_rm_attended_slice2_t2": 4}
+            "kvm_rm_attended_research_slice": 4, "kvm_rm_attended_slice2_t2": 4, "kvm_real_path_trial": 7}
 QA_PERSON = {"kvm_real_e07_trial", "kvm_real_e07_body", "kvm_real_e07_rehearsal", "kvm_real_protected_e05", "kvm_real_attended_e07_trial",
-             "kvm_real_attended_e07_body"}
+             "kvm_real_attended_e07_body", "kvm_real_paper_slice_trial", "kvm_real_paper_slice_body"}
 NO_PRODUCT = {"kvm_rm_design_eval"}                       # grades designs: no manifest, no product
 # the free cancellation drill: a scripted trial without a key (decision 30); the free start checks open no trial and ask no model
 NO_MODEL = {"kvm_real_cancel_drill", "kvm_real_start_checks", "kvm_real_phase2_start_checks", "kvm_real_e07_start_checks"}
@@ -42,9 +42,16 @@ def test_a_stand_in_driver_refuses_a_reservation_with_a_recorded_suite(name, mon
     monkeypatch.setenv("ASMH_MODEL_KEY_FILE", str(tmp_path / "no-key"))
     monkeypatch.setattr("asmh.evals.replay_gate.require_gate_pass", lambda **k: None)
     monkeypatch.setattr(K, "drive_trial", lambda *a, **k: pytest.fail("the trial opened"))
+    if name == "kvm_real_path_trial":                                # what this path needs of its own is asked before (test_p36_real_path.py)
+        for its_own in ("require_arguments", "setup_of", "AttendedHost", "compose", "tell"):
+            monkeypatch.setattr(m, its_own, lambda *a, **k: None)
+        monkeypatch.setattr(K, "run_state", lambda _run: tmp_path)
     (test,) = [v for k, v in vars(m).items() if k.startswith("test_")]
     args = [None] * (STAND_IN[name])
-    args[{"kvm_real_model_trial": 6, "kvm_real_attended_trial": 6}.get(name, 2)] = monkeypatch
+    args[{"kvm_real_model_trial": 6, "kvm_real_attended_trial": 6, "kvm_real_path_trial": 6}.get(name, 2)] = monkeypatch
+    if name == "kvm_real_path_trial":
+        args[4] = tmp_path
+        monkeypatch.setenv("ASMH_KVM_REPORT", str(tmp_path / "report.json"))
     monkeypatch.setattr(A, "protected_file", lambda path: listed(owner[1]))
     with pytest.raises(A.AcceptanceRefused, match="kvm_real_e07_trial"):
         test(*args)
