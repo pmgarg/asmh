@@ -185,7 +185,9 @@ def ask_about_words(svc: Any, project_id: str, refusal_id: str, body: Mapping[st
                               project_id=project_id, actor=ACTOR, idempotency_key=f"words-asked:{refusal_id}")
     raise ValidationError("no phase 1 verifier can check what these words say, as they are read: " + "; ".join(list(new.values())[:8])
                           + ". If the request asks for less than that, say only what the product answers or writes, in other words, and send the "
-                          "draft again. If the request really asks for it, send the same draft again unchanged: it is taken, and the owner is asked "
+                          "draft again. A time that the product only computes with is read as an amount in these forms: `the price per hour is 2.00`, "
+                          "`each started hour costs 2.00`, `the first 30 minutes are free`, `the price for 2 hours is 4.00`, `90 minutes = 2 hours`, "
+                          "or as the value of a field (`minutes=1441 answers HTTP 400`). If the request really asks for it, send the same draft again unchanged: it is taken, and the owner is asked "
                           "at the design. Never leave out what the request asks for (nothing was recorded).")
 
 

@@ -255,6 +255,7 @@ _PASSED_RE = re.compile(rf"(?<![\w-]){_PASSED}")
 _TIMING_CLASS_RE = re.compile(
     rf"(?<![\w-]){_PASSED}|"
     rf"(?<![\w-]){_NUMS1}(?:\s+of)?[\s-]*{_UNIT}(?![\w-])|"
+    r"(?<![\w-])each\s+(?:millisecond|second(?=\s*(?:$|[^\w\s]|(?:the|a|an|it|and|or|in|to|of|by|on|at)(?![\w-])))|minute)(?![\w-])|\w+ed\s+each\s+hour(?![\w-])|"
     rf"(?<![\w-]){_BOUND}\s+(?:{_NUMS}(?:\s+of)?[\s-]*)?(?:{_UNIT}|{_UNIT_DAY})(?![\w-])|"
     r"(?<![\w.-])\d+(?:\.\d+)?\s?(?:ns|µs|us|ms|s|h|hr|min)(?![\w-])|"
     r"(?<![\w-])in\s+(?:a|an|the)\s+(?:blink|flash|snap|heartbeat|jiffy|split\s+second|instant)(?![\w-])|"
@@ -589,7 +590,7 @@ _DURATION = rf"{_NUMS1}[\s-]*(?:{_UNIT}|ns|µs|us|ms|s|h|hr|min)(?![\w-])"
 _DURATION_RE = re.compile(rf"(?<![\w.-]){_DURATION}")
 _VALUE_BEFORE_RE = re.compile(
     r"(?:(?<![\w-])(?:(?:sum|total|result|answer|duration|length|value|difference|average|running\s+time|playing\s+time|field\s+\w+)\s+"
-    r"(?:is|was|=|equals?|shows?|reads?|of)|equals?|shows?|returns?|gives?|contains?|lists?|adds?|with|plus|minus|sum\s+of|total\s+of|into|"
+    r"(?:is|was|=|equals?|shows?|reads?|of)|equals?|shows?|returns?|contains?|lists?|adds?|with|plus|minus|sum\s+of|total\s+of|into|"
     r"convert\w*|"
     r"(?:films?|movies?|songs?|videos?|recordings?|courses?|lessons?|class|classes|events?|meetings?|trips?|tours?|flights?|matches|match|shifts?|"
     r"appointments?|talks?|episodes?|tracks?)(?:\s+[\w-]+){0,2}\s+(?:runs?|lasts?|is|has))|=|:)\s*(?:(?:exactly|a|an|the|total|value|of)\s+)*$")
@@ -648,12 +649,10 @@ _DATA_RULES: tuple[tuple[re.Pattern, str], ...] = (
     (re.compile(r"(?<![\w-])(?:fastest|slowest|fast|slow)\s+(?=(?:runner|swimmer|driver|rider|car|lap|player|train|track|lane|food|route|team|"
                 r"time\s+of\s+(?:each|every|the|a)\s+(?:runner|race|lap|player))s?(?![\w-]))"), "best "),
     # a price, a wage or a speed per unit of time
-    (re.compile(rf"(?<![\w-])((?:eur|usd|gbp|chf|euros?|dollars?|km|kilomet\w+|miles?|metres?|meters?|prices?|cost|fee|wage|salary|rent)"
+    (re.compile(rf"(?<![\w-])(?<!\d\s(?=prices))((?:eur|usd|gbp|chf|euros?|dollars?|km|kilomet\w+|miles?|metres?|meters?|prices?|cost|fee|wage|salary|rent)"
                 rf"(?:\s+(?:is|of)\s+[\d.,]+(?:\s+\w+)?)?\s+)per\s+(?:{_UNIT}|{_UNIT_DAY})(?![\w-])"), r"\1each"),
     (re.compile(rf"(?<![\w-])((?:percent|%)\s+|(?<!most )(?<!than )(?<!only )(?:one|a)\s+(?:row|line|entry|payment|instal+ment|column)\s+)per\s+{_UNIT_DAY}"
                 r"(?![\w-])"), r"\1each"),
-    # time that is sold: "the first 30 minutes are free", "parking for 95 minutes costs 4.00 EUR"
-    (re.compile(rf"(?<![\w.-]){_DURATION}(?=\s+(?:(?:is|are)\s+(?:free|charged|billed)|costs?\s+(?:[a-z]{{3}}\s+)?\d)(?![\w-]))"), "value"),
     (re.compile(r"(?<![\w-])(?:hourly|nightly)\s+(?=(?:rates?|wages?|prices?|fees?|costs?|forecasts?|pay)(?![\w-]))"), "own "),
     # a queue of people or things, and a place in it
     (re.compile(r"(?<![\w-])(?:(?:ticket|waiting|checkout|play|patient|customer|visitor|song|service\s+desk)\s+queues?|"
@@ -718,56 +717,41 @@ def _durations_as_data(text: str) -> str:
     return "".join(out) + text[last:]
 
 
-# time that is sold, booked or converted: an amount the product computes with, in a sentence that prices it, that names the thing it is
-# the length of, or that says what it equals. E07's first run: a price for time was read as a time limit of the service.
-_SPAN = (rf"(?<![\w.-])(?:(?:{_BOUND}|between|from|for\s+(?:each|the)|each|a|an)\s+)?(?:(?:the|a|an|each|every|any)\s+)?(?:(?:first|next|further|additional|extra|"
-         rf"free|started|begun|full|whole|single|half)\s+){{0,3}}(?:{_NUMS1}\s+)?(?:(?:started|begun|full|whole|further|free|extra)\s+)?(?:{_UNIT}|{_UNIT_DAY}|mins?|hr|h)(?![\w-])")
-_SPAN_RE = re.compile(_SPAN)
-_PRICED_RE = re.compile(
-    r"(?<![\w-])(?:pric(?:e|es|ed|ing)|costs?|fees?|charg(?:e|es|ed)|bill(?:s|ed)|rates?|rents?|tariffs?|surcharges?|discounts?|free|paid|pays?|"
-    r"eur|usd|gbp|chf|inr|aed|euros?|dollars?|(?:quotes?|quotation|totals?|amounts?|sums?)\s+(?:for|of|per|to\s+pay))(?![\w-])|(?<![\d.])\d+\.\d\d(?![\d.])|[€$£]")
-_LENGTH_OF_RE = re.compile(
-    r"(?<![\w-])(?:stays?|rentals?|hires?|leases?|loans?|parking|trips?|tours?|visits?|shifts?|lessons?|courses?|exams?|films?|movies?|songs?|flights?|"
-    r"holidays?|appointments?|meetings?|bookings?|durations?|lengths?)(?![\w-])")
-_AMOUNTS_RE = re.compile(             # "60 seconds are 1 minute", "95 minutes are rounded up to 2 hours", "a day has 24 hours"
-    rf"(?<![\w.-])(?:{_NUMS1}|an?|each|every)\s*(?:{_UNIT}|{_UNIT_DAY})\s*(?:=|is|are|equals?|makes?|has|have|(?:(?:is|are)\s+)?(?:rounded|round|counts?|counted|"
-    rf"converted)\s+(?:up\s+|down\s+)?(?:to|as|into))\s*(?:exactly\s+)?(?:the\s+next\s+)?(?:full\s+)?(?:{_NUMS1}\s*)?(?:{_UNIT}|{_UNIT_DAY})(?![\w-])")
-# words that make a time in the same sentence one that really passes, for the service or for its caller
-_HAPPENS_RE = re.compile(
-    r"(?<![\w-])(?:response\s+times?|respon(?:ds?|ded)|answer(?:s|ed)?\s+(?:in|within|after|every)|latenc\w+|delay\w*|takes?|took|elapsed?|passe[sd]|time[- ]?outs?|times?\s+out|"
-    r"wait\w*|sleep\w*|expir\w*|valid|cached?|ttl|deadlines?|arriv\w*|paus\w*|intervals?|re(?:fresh|new|calculat|comput|load|set|peat|tr)\w*|within|later|ago|before|since|"
-    r"until|till|while|when|once|over|old(?:er)?|new(?:er)?|times|again|now|ends?|ended|begins?|starts?|stops?|stopped|runs?|updat\w*|chang\w*|fetch\w*|"
-    r"writt?e?n?s?|sen[dt]s?|sync\w*|poll\w*|check\w*|delet\w*|remov\w*|releas\w*|clos\w*|lock\w*|cancel\w*|keeps?|kept|stor(?:e|es|ed)|load\w*|rises?|falls?|grows?|holds?|held|late|lag\w*|"
-    r"idle|inactiv\w*|quick\w*|fast\w*|slow\w*|window|sessions?|tokens?|requests|calls|hits|errors|messages|clients|jobs?|imports?|exports?|uploads?|downloads?|"
-    r"(?:the|a|an|each|every|per|one)\s+(?:request|call)(?!\s+(?:for|with|asks?|gives?|names?|carries|to))|response\s+(?:is|was)\s+(?:complete|there|ready|back|given))(?![\w-])|"
-    rf"(?<![\w-])(?:in|after(?!\s+the\s+(?:first|free)))\s+(?:the\s+|a\s+|an\s+)?(?:\w+\s+)?(?:{_NUMS1}\s*)?(?:{_UNIT}|{_UNIT_DAY})(?![\w-])")
-
-
-# "every hour" and "for 10 seconds" also tell when something happens and how long it lasts: an amount only beside what is priced or measured
-_COSTS_RE = re.compile(r"\s*(?:(?:of|after)\s+(?:[\w.]+\s+){1,5}?)?(?:is\s+|are\s+)?(?:costs?|charged|billed|priced|counts?|counted|free)(?![\w-])")
-_AMOUNT_BEFORE_RE = re.compile(
-    rf"(?:^|(?:{_PRICED_RE.pattern}|{_LENGTH_OF_RE.pattern}|\d|(?<![\w-])(?:is|are|added|asks?|due|nothing|value|percent|quotes?|totals?|sums?|amounts?))(?:\s+(?:of|is|are))?)\s*$")
-
-
-def _amount_here(before: str, span: str, after: str) -> bool:
-    if re.match(r"(?:for\s+)?(?:every|each)(?![\w-])", span) and not re.search(r"(?:for|of)\s+$", before):
-        return _COSTS_RE.match(after) is not None or (before.strip() != "" and _AMOUNT_BEFORE_RE.search(before) is not None)
-    if m := re.search(r"(?:^|\s)for\s+$", before):
-        return re.search(r"sec(?:ond)?s?$", span) is None and _AMOUNT_BEFORE_RE.search(before[:m.start()]) is not None
-    return True
+# an amount of time by its OWN form (E07's first run: a price for time was read as a time limit of the service): a price per unit of time, a time
+# that is free or costs something, an equation of two times. Nothing else about the sentence is judged, so a time limit beside a price stays one
+# ("the fee is computed in less than 2 seconds"); any other time stays a need, and its author is asked for one of these forms. A second or less is
+# an amount in an equation only.
+_LONG = r"(?:minutes?|mins|hours?|hrs|days?|nights?|weeks?|months?|years?)"
+_PART = r"(?:started|begun|full|whole|further|additional|extra|single)"
+_MONEY = r"(?:\d+(?:\.\d+)?|nothing)(?:\s+(?:eur|usd|gbp|chf|inr|aed|euros?|dollars?|cents?|percent))?"
+_PRICE = r"(?:prices?|costs?|fees?|charges?|tariffs?|rents?|wages?|surcharges?|discounts?)"
+_TIMES = rf"{_NUMS1}\s*(?:{_UNIT}|{_UNIT_DAY})(?:\s*(?:,|and|,\s*and|)\s+{_NUMS1}\s*(?:{_UNIT}|{_UNIT_DAY}))*"
+_LONGS = rf"{_NUMS1}\s+(?:{_PART}\s+)*{_LONG}(?:\s+(?:and\s+)?{_NUMS1}\s+{_LONG})?"
+_START = r"((?:^|[.;:,]\s+|(?<![\w-])(?:and|but|then|that)\s+)(?:(?:the|a|an)\s+)?(?:(?:stay|parking|rental|ticket|trip|booking|loan|visit)\s+(?:of|for)\s+)?)"
+_AMOUNT_RULES: tuple[tuple[re.Pattern, str], ...] = (
+    # "the price per hour", "the price is 2.00 per started hour", "costs 2.00 EUR per day", "18.00 EUR per day"
+    (re.compile(rf"(?<![\w-])(?<!\d\s)((?:{_PRICE}|billing)(?:\s+(?:is|are|of|at))?(?:\s+{_MONEY})?|\d+(?:\.\d+)?\s+(?:eur|usd|gbp|chf|inr|aed|euros?|dollars?|cents?))\s+"
+                rf"(?:per|for\s+(?:each|every))\s+(?:{_PART}\s+)*(?:{_NUMS1}\s+)?{_LONG}(?![\w-])"), r"\1 each"),
+    # "each started hour costs 2.00", "every further hour is charged in full"
+    (re.compile(rf"{_START}(?:each|every)\s+(?:{_PART}\s+)*{_LONG}(?=\s+(?:costs?\s+{_MONEY}|(?:is|are)\s+(?:free|(?:charged|billed)\s+(?:in\s+full|{_MONEY}|as|at)))"
+                r"\s*(?:$|[.,;]|and\s))"), r"\1value"),
+    # "the first 30 minutes are free", "2 hours cost 4.00", "a stay of 95 minutes costs 4.00"
+    (re.compile(rf"{_START}(?:(?:first|next|last|free|further)\s+)*(?:{_LONGS}|(?:{_PART}\s+)*{_LONG})(?:\s+of\s+(?:parking|a\s+stay))?"
+                rf"(?=\s+(?:costs?\s+{_MONEY}|(?:is|are)\s+free(?:\s+of\s+charge)?)\s*(?:$|[.,;]|and\s))"), r"\1value"),
+    # "the price for 2 hours is 4.00"
+    (re.compile(rf"(?<![\w-])({_PRICE}|quotes?|totals?)\s+(?:for|of)\s+(?:a\s+(?:stay|rental|booking|visit|trip)\s+of\s+)?(?:the\s+first\s+)?{_LONGS}"
+                rf"(?=\s+(?:is|are|=)\s+{_MONEY}\s*(?:$|[.,;]|and\s))"), r"\1 for value"),
+    # "60 seconds are 1 minute", "3661 seconds = 1 hour, 1 minute and 1 second", "95 minutes are rounded up to 2 hours"
+    (re.compile(rf"{_START}{_TIMES}\s*(?:=|(?:is|are|equals?|makes?)(?:\s+(?:exactly|the\s+same\s+as))?\s|(?:is|are|count|counts)\s+(?:(?:rounded|round)\s+(?:up\s+|down\s+)?to|"
+                rf"(?:counted|charged|billed|converted)\s+(?:as|to|into)|as)\s)\s*{_TIMES}(?=\s*(?:$|[.;]))"), r"\1value"),
+)
 
 
 def _amounts_of_time(text: str) -> str:
-    """`text` (lower-cased) with the times of a sentence replaced that prices, books or converts them, unless a word of the same sentence
-    says that time passes ("the price is updated every 10 minutes", "a booking expires after 1 hour")."""
-    out = []
-    for clause in re.split(r"([.;](?:\s|$))", text):
-        if _SPAN_RE.search(clause) and not _HAPPENS_RE.search(clause) and (_PRICED_RE.search(clause) or _LENGTH_OF_RE.search(clause) or _AMOUNTS_RE.search(clause)):
-            converts = _AMOUNTS_RE.search(clause) is not None
-            clause = _SPAN_RE.sub(lambda m, c=clause, sure=converts:
-                                  "value" if sure or _amount_here(c[:m.start()], m.group(0), c[m.end():]) else m.group(0), clause)
-        out.append(clause)
-    return "".join(out)
+    """`text` (lower-cased) with the times replaced that are an amount by their own form (see above)."""
+    for pattern, neutral in _AMOUNT_RULES:
+        text = pattern.sub(neutral, text)
+    return text
 
 
 def _as_data(text: str) -> str:
@@ -776,11 +760,12 @@ def _as_data(text: str) -> str:
         text = pattern.sub(neutral, text)
     if _WORK_RE.search(text):
         return text
+    text = _amounts_of_time(text)
     operated = _OPERATED_RE.search(text) is not None
     for pattern, neutral in _DATA_RULES:
         if not (operated and neutral in ("article", r"\1article")):
             text = pattern.sub(neutral, text)
-    return _durations_as_data(_amounts_of_time(text))
+    return _durations_as_data(text)
 
 
 def _statement(text: str, criterion: Mapping) -> str:
