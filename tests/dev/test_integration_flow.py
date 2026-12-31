@@ -3404,7 +3404,9 @@ class PiRuntime:
             if t.state == "LEASED" and run and t.entity_id not in self.plans \
                     and self.p.state("execution_run", run) == "REQUESTED":
                 self.plans[t.entity_id] = self.plan(t)
-        return self.trial.launch_all(pid)
+        out = self.trial.launch_all(pid)
+        validation_people(self.p, kinds=("DISCOVERY",))
+        return out
 
     def plan(self, t):
         kind = t.data.get("kind")
@@ -3418,6 +3420,8 @@ class PiRuntime:
             if k == "tool":
                 acts.append((k, target, body))
                 continue
+            if k == "discovery_report.submit":
+                body = with_plan(self.p, body)
             for n, blob in enumerate(files[0] if files else (), 1):     # a run output, named by digest in the body
                 name = f"output-{n}.{'md' if k == 'research_report.submit' else 'py'}"      # a report is prose
                 acts.append(("output", name, blob.decode() if isinstance(blob, bytes) else blob))
