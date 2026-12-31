@@ -415,3 +415,16 @@ def test_the_report_of_a_run_without_repetition_misses_no_test(tmp_path):
     assert said(*good[:2], ("test_two[b]", "<failure/>")) == ["not passed: test_two[b]"] and said(("test_one", "<skipped/>"), *good[1:]) == ["not passed: test_one"]
     assert said(*good, ("test_other", "")) == ["not under the helper: tests.dev.test_a::test_other"]
     assert len(timely_once.decorated(timely_once.Path(timely_once.__file__).parent)) > 30
+
+
+@pytest.mark.parametrize("once", [False, True])
+def test_the_control_of_a_run_without_repetition_needs_its_second_try(tmp_path, once):
+    """The switch is shown on a decision that the engine really denied for time: one that the helper repeats, and that the plugin leaves failed."""
+    import subprocess
+    import sys
+    root = Path(timely.__file__).resolve().parents[2]
+    (tmp_path / "test_control.py").write_text((root / "tests/dev/timely_once.py").read_text())
+    r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "tests.dev.conftest", *(["-p", "tests.dev.timely_once"] if once else []),
+                        f"--rootdir={tmp_path}", f"--basetemp={tmp_path}/t", str(tmp_path / "test_control.py")], cwd=root, capture_output=True, text=True, timeout=120)
+    assert ("1 failed" if once else "1 passed") in r.stdout.splitlines()[-1], r.stdout[-3000:] + r.stderr[-2000:]
+    assert not once or "ONCE ONLY limit=1 tries=1 tries_with_a_refusal_for_time=1" in r.stdout

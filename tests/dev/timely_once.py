@@ -2,13 +2,15 @@
 
 * As a pytest plugin (`-p tests.dev.timely_once`) it switches the repetition off, keeps only the tests that go through the helper, and lists every refusal
   for time that the engine wrote.
-* `test_control`, copied to a file `test_control.py` that pytest reads, passes at its second try without the plugin and fails with it: so the switch works.
+* `test_control`, copied to a file `test_control.py` that pytest reads with `-p tests.dev.conftest`, passes at its second try without the plugin and fails
+  with it: so the switch works.
 * `python3 -B tests/dev/timely_once.py REPORT` compares a run's JUnit report with the source: every decorated test is there, and every case passed."""
 from __future__ import annotations
 
 import ast
 import os
 import sys
+import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -55,11 +57,15 @@ def problems(report: Path, folder: Path = Path(__file__).parent) -> list[str]:
         f"did not run: {m}::{t}" for m, t in sorted(want - ran)] + [f"not under the helper: {m}::{t}" for m, t in sorted(ran - want)] + ([] if want else ["no test is under the helper"])
 
 
-def _control(tmp_path):
-    from tests.dev.timely import TooLate
+def _control(base_registry, monkeypatch):
+    """The engine itself misses the time limit of the first try's decision: the helper repeats nothing less."""
+    from asmh.policy.engine import PolicyEngine
+    from tests.dev.test_run_permissions import fresh, request, run_view
     SEEN.append(1)
     if len(SEEN) == 1:
-        raise TooLate("the first try")
+        real = PolicyEngine._evaluate_audited
+        monkeypatch.setattr(PolicyEngine, "_evaluate_audited", lambda engine, *a, **kw: (time.sleep(0.4), real(engine, *a, **kw))[1])
+    assert fresh(base_registry)[2].decide(run_view(), request())["decision"] == "ALLOW"
 
 
 if __name__ == "__main__":
