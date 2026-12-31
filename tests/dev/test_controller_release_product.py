@@ -31,6 +31,15 @@ BEFORE_STAGING = {i: d for i, d in ASKED.items() if i not in ("APV-3", "OPS-3")}
 CRITERIA = sorted((TVS.C1, TVS.C2, N1))
 
 
+def whole_run(zone):
+    """The newest run of the whole product; since phase 2's join the look at a candidate runs other trees too."""
+    return next(e for e in reversed(list(zone.controller.details.read(PRJ))) if e.get("whole") is True)
+
+
+def line_of(zone, run):
+    return [e for e in lines(zone, "RUN") if e["run"] == run["run"]]
+
+
 @pytest.fixture
 def release(zone, gate, tmp_path):  # noqa: F811
     """The merged commit, verified as a whole, its gates evaluated, a session of its file, and the review a person signed."""
@@ -85,7 +94,7 @@ WHOLE = {"FUN-1", "RGR-1", "SEC-2", "REQ-3", "FUN-3"}
 
 
 def later_run(release, zone):
-    zone.controller.ledger(PRJ, {**{k: v for k, v in lines(zone, "RUN")[-1].items() if k not in ("seq", "at", "prev", "digest")}, "outcome": "FAIL"})
+    zone.controller.ledger(PRJ, {**{k: v for k, v in line_of(zone, whole_run(zone))[0].items() if k not in ("seq", "at", "prev", "digest")}, "outcome": "FAIL"})
 
 
 @pytest.mark.parametrize("change, about, items, outcome", [
@@ -119,11 +128,11 @@ def test_sec_2_is_the_mutation_threshold_computed_again_from_the_services_own_ru
     assert release.ask()["SEC-2"] == "PASS" and "level 3 mutation testing is NOT applicable" in said(release)["SEC-2"]
     release.evidence = release.gate.verify(whole, whole=True, task_kind="SYSTEM", security_relevant=True, security_reason="a password")
     assert release.ask(risky=["tsk_1"])["SEC-2"] == "PASS" and "reaches the threshold 0.7" in said(release)["SEC-2"], said(release)
-    kept = list(zone.controller.details.read(PRJ))[-1]
+    kept = whole_run(zone)
     (counts,) = kept["levels"]["level3"]
     for n, (level3, outcome) in enumerate((([{**counts, "killed": 1, "survived": counts["mutants"] - 1}], "FAIL"), ([], "UNVERIFIABLE"), (None, "UNVERIFIABLE"))):
         zone.controller.details.append(PRJ, {**{k: v for k, v in kept.items() if k not in ("seq", "at", "prev", "digest")}, "run": f"vrun_{n}", "levels": {**kept["levels"], "level3": level3}})
-        zone.controller.ledger(PRJ, {**{k: v for k, v in lines(zone, "RUN")[-1].items() if k not in ("seq", "at", "prev", "digest")}, "run": f"vrun_{n}"})
+        zone.controller.ledger(PRJ, {**{k: v for k, v in line_of(zone, kept)[0].items() if k not in ("seq", "at", "prev", "digest")}, "run": f"vrun_{n}"})
         assert release.ask()["SEC-2"] == outcome, said(release)["SEC-2"]
 
 
