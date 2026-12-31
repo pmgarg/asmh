@@ -280,7 +280,8 @@ def ships(asked):
         calls = {"runs": ["run_a"], "commands": [], "network": []}
         evidence = RQ.checked_evidence(asked.repo, target=asked.target, tree=own, commit=commit, files=files, on=tree, **calls)
         mine = sorted(constraints, key=lambda c: c["id"])
-        said = RQ.constraint_statement(RQ.constraint_evaluation(mine, evidence, {}), mine, task=TASK, commit=commit, tree=tree, target=asked.target, shipped=None if plain else shipped)
+        said = RQ.constraint_statement(RQ.constraint_evaluation(mine, evidence, {}), mine, task=TASK, commit=commit, tree=tree, target=asked.target, calls=RQ.constraint_calls(**calls),
+                                       shipped=None if plain else shipped)
         eid = asked.publisher.publish_constraints(**{
             "repo": asked.repo, "commit": commit, "target": asked.target, "tree": tree, "shipped": shipped, "task": TASK, "accepted": [accepted(c) for c in constraints],
             "checks": checks, "evaluated": [f"{c['id']}@1" for c in mine], "calls": calls, "said": {k: said[k] for k in ("outcome", "suite", "details")},
@@ -338,15 +339,17 @@ def test_the_evidence_of_a_merge_is_worded_as_before(zone, asked):  # noqa: F811
     (line,), (signed_line,) = lines(zone, "CONSTRAINTS"), [e for e in lines(zone, "EVIDENCE")]
     commit, tree = asked.candidate({"calc/store.py": "import json\n"})
     result = RQ.constraint_statement({"strict_all_mandatory": "PASS", "constraint_set_digest": "sha256:" + "1" * 64, "results": [
-        {"constraint": {"id": c["id"], "version": 1}, "verdict": "PASS", "evidence": ["X"]}]}, [c], task=TASK, commit=commit, tree=tree, target=asked.target)
+        {"constraint": {"id": c["id"], "version": 1}, "verdict": "PASS", "evidence": ["X"]}]}, [c], task=TASK, commit=commit, tree=tree, target=asked.target, calls="sha256:" + "2" * 64)
     assert result == {"scope": "CONSTRAINTS", "commit": commit, "tree": tree, "outcome": "PASS", "suite": {"suite_id": "asmh-constraints", "digest": record_digest(
-                          {"constraints": "sha256:" + "1" * 64, "task": TASK, "target": asked.target})},
+                          {"constraints": "sha256:" + "1" * 64, "task": TASK, "target": asked.target, "calls": "sha256:" + "2" * 64})},
                       "details": json.dumps([{"constraint": {"id": c["id"], "version": 1}, "verdict": "PASS", "evidence": ["X"]}], sort_keys=True)}
     assert got["test_suite"]["digest"] == line["set"]
     assert got["test_suite"]["suite_id"] == "asmh-constraints" and "ships" not in json.dumps(got) and "shipped" not in line
     assert got["result"]["details"].startswith(f"1 accepted constraints on the merge into {asked.target}; not of task {TASK} as the control plane cut the build: none; "
                                                f"tool calls as the control plane's log has them (0 commands of 1 runs, {line['calls']}): [")
     assert signed_line["key"] == f"CONSTRAINTS#{tree}"
+
+
 def test_the_same_tree_of_another_commit_is_another_evaluation(zone, asked):  # noqa: F811
     """P2-IR01: a rule reads the commit's message, so two commits with one tree had opposite results under one identifier."""
     c = constraint("A commit names its ticket.", evidence_type="COMMIT_MESSAGE", checker={"name": "commit_message", "params": {"pattern": "^T-[0-9]+"}})
