@@ -14,6 +14,7 @@ import pytest
 from asmh.arch.api import design_record_digest
 from asmh.core.api import PolicyDenied, ValidationError, new_id, record_digest
 from asmh.verify.api import RemotePublisher
+from asmh.verify import gate_checks as G
 from asmh.verify.controller_approved import Approved
 from asmh.verify.controller_client import RemoteVerifier
 from asmh.verify.controller_gates import GATES
@@ -376,11 +377,71 @@ def test_a_measurement_of_another_environment_does_not_count(zone, gate, timed, 
     assert timed.of(c, run)[0] == "PASS"
 
 
+@pytest.fixture
+def seen_as(zone, monkeypatch):  # noqa: F811
+    """The service's records of its runs, with `changes[run]` in place of what they say of that run."""
+    changes, details = {}, zone.controller.details
+    read = details.read
+    monkeypatch.setattr(details, "read", lambda project: [{**e, **changes.get(e.get("verifying_run"), {})} for e in read(project)])
+    return changes
+
+
+OTHER = "sha256:" + "0" * 64
+
+
+@pytest.mark.parametrize("latest", [{"environment": OTHER}, {"approved": OTHER}, {"environment": None}, {"outcome": "FAIL"}, {"environment": OTHER, "outcome": "FAIL"}])
+def test_an_older_run_never_speaks_for_the_latest_one(gate, timed, seen_as, latest):
+    """P2-IR03, the external reviewer's case of 29 December 2026: at most 5 ms; 1 ms in the environment in force, then 900 ms in another one. The question
+    is about the latest run, which does not count: so nothing is shown, and the older run's 1 ms is no answer."""
+    c = gate.candidate()
+    first = gate.merge(c)
+    assert timed.of(c, first)[0] == "PASS"
+    timed.ms = 900.0
+    slow = gate.merge(c)
+    seen_as[slow] = latest
+    verdict, why, record = timed.of(c, slow)
+    assert verdict == "UNVERIFIABLE" == record["result"]["outcome"], why
+    with pytest.raises(PolicyDenied, match=f"was the run {slow} here"):            # nor can the older one be asked for
+        gate.quality(c, attempt=first)
+
+
+def test_which_of_several_runs_count(gate, timed, seen_as):
+    c = gate.candidate()
+    runs = {}
+    for name, ms in (("old", 900.0), ("two", 1.0), ("three", 2.0)):
+        timed.ms = ms
+        runs[name] = gate.merge(c)
+    assert timed.of(c, runs["three"])[0] == "FAIL"                                 # the worst of those that count
+    seen_as[runs["old"]] = {"environment": OTHER}
+    assert timed.of(c, runs["three"])[0] == "PASS"                                 # the slow one ran elsewhere, the latest ran here
+    seen_as[runs["two"]] = {"environment": OTHER}
+    assert timed.of(c, runs["three"])[0] == "PASS"
+    seen_as[runs["three"]] = {"environment": OTHER}
+    assert timed.of(c, runs["three"])[0] == "UNVERIFIABLE"                         # none is left
+    seen_as.pop(runs["old"])
+    verdict, why, _ = timed.of(c, runs["three"])                                   # not the slow one's FAIL either: it is not what was asked about
+    assert verdict == "UNVERIFIABLE" and "no completed run of this tree" in why
+
+
+def test_the_runs_of_a_request_count_by_the_last_of_all():
+    here = {"parents": ["t", "c"], "environment": "e", "approved": "a"}
+    runs = [{"run": "1", **here}, {"run": "2", **here, "environment": "x"}, {"run": "3", **here}]
+
+    def of(rows, latest, **over):
+        return [r["run"] for r in G.of_these_inputs(rows, latest=latest, **{"target": "t", "commit": "c", "environment": "e", "approved": "a", **over})]
+    assert of(runs, "3") == ["1", "3"] and of(runs[:1], "1") == ["1"]
+    assert of(runs[:2], "2") == of(runs[:2], "1") == of(runs, "1") == of(runs, "") == of([], "") == []
+    assert of(runs, "3", target="u") == of(runs, "3", commit="d") == of(runs, "3", environment="f") == of(runs, "3", approved="b") == []
+    assert of([dict(here)], "3") == []                                             # a run without a name is not the one that was asked about
+
+
 def test_a_measurement_of_tests_that_no_longer_decide_does_not_count(zone, gate, timed):  # noqa: F811
     c = gate.candidate()
     run = gate.merge(c)
-    assert timed.of(c, run)[0] == "PASS"
+    before = timed.of(c, run)
+    assert before[0] == "PASS"
     timed.admit(TVS.PROT1.replace(b"_neg", b"_added"))
-    verdict, why, _ = timed.of(c, run)
+    verdict, why, after = timed.of(c, run)
     assert verdict == "UNVERIFIABLE" and "ran other protected tests than those in force" in why
+    assert before[2]["test_suite"]["digest"] != after["test_suite"]["digest"]      # so the signed PASS is not of what decides now
     assert timed.of(c, gate.merge(c))[0] == "PASS"

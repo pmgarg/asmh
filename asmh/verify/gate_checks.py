@@ -188,17 +188,27 @@ def quality_rules(targets: Sequence[Mapping[str, Any]], approved: str, phase: in
     return record_digest({"targets": list(targets), "approved": approved, "phase": phase})
 
 
-def quality_suite(rules: str, *, merge_request: str, commit: str, target: str, attempt: str) -> str:
+def quality_suite(rules: str, *, merge_request: str, commit: str, target: str, attempt: str, tests: Mapping[str, Sequence[Sequence[str]]]) -> str:
     """The rules (:func:`quality_rules`) for one merge request (P2-IR03): what a run measured belongs to the request whose verification it was, so a
-    result is never reused for another request, commit or target revision, nor after a newer verification. ``attempt``: the verifying run; "" when no
-    target is measured in a run."""
-    return record_digest({"rules": rules, "merge_request": merge_request, "commit": commit, "target": target, "attempt": attempt})
+    result is never reused for another request, commit or target revision, nor after a newer verification or when another protected test decides.
+    ``attempt``: the verifying run; "" when no target is measured in a run. ``tests``: :func:`measuring_tests`."""
+    return record_digest({"rules": rules, "merge_request": merge_request, "commit": commit, "target": target, "attempt": attempt, "tests": tests})
 
 
-def of_these_inputs(runs: Iterable[Mapping[str, Any]], *, target: str, commit: str, environment: str, approved: str) -> list[dict[str, Any]]:
-    """Those of a merge request's runs that verified the merge of ``commit`` into ``target`` in this environment and under these approvals. ``runs``: each
-    with {parents, environment, approved}; what a run does not say is not taken for granted."""
-    return [dict(r) for r in runs if (list(r.get("parents") or ()), r.get("environment"), r.get("approved")) == ([target, commit], environment, approved)]
+def measuring_tests(design: Mapping[str, Any], criteria: Iterable[str], in_force: Callable[[str], Iterable[tuple[str, str]]]) -> dict[str, list[list[str]]]:
+    """{obligation: [handle, body digest] of its protected tests in force} of every obligation that serves one of ``criteria``: those of the targets that are
+    measured in a run."""
+    own = set(criteria)
+    return {o["id"]: sorted(map(list, in_force(o["id"]))) for o in design.get("test_obligations") or () if own & set(o.get("criteria") or ())}
+
+
+def of_these_inputs(runs: Iterable[Mapping[str, Any]], *, latest: str, target: str, commit: str, environment: str, approved: str) -> list[dict[str, Any]]:
+    """Those of a merge request's runs, oldest first, that verified the merge of ``commit`` into ``target`` in this environment and under these approvals.
+    ``runs``: each with {run, parents, environment, approved}; what a run does not say is not taken for granted. ``latest``: the run that the question is
+    about. None counts when that one is not the last of all, or is none of these itself: an older run never speaks in its place."""
+    rows = [dict(r) for r in runs]
+    mine = [r for r in rows if (list(r.get("parents") or ()), r.get("environment"), r.get("approved")) == ([target, commit], environment, approved)]
+    return mine if mine and rows[-1].get("run") == mine[-1].get("run") == latest else []
 
 
 def target_scope(compilation: Mapping[str, Any], own: set[str], texts: Mapping[str, Any], phase: int) -> dict[str, Any]:
@@ -293,5 +303,5 @@ def quality_result(targets: Sequence[Mapping[str, Any]], measured: Mapping[str, 
 
 
 __all__ = ["ARCH_SUITE", "QUALITY_SUITE", "TRACE_SUITE", "architecture_items", "architecture_results", "architecture_suite", "check_result", "compile_adr_checks",
-           "measure_targets", "of_these_inputs", "other_tests", "quality_result", "quality_rules", "quality_suite", "quality_targets", "rule_specs", "sandbox_commands", "static_metrics", "target_scope", "tree_counts",
+           "measure_targets", "measuring_tests", "of_these_inputs", "other_tests", "quality_result", "quality_rules", "quality_suite", "quality_targets", "rule_specs", "sandbox_commands", "static_metrics", "target_scope", "tree_counts",
            "tree_digest", "tree_measures"]
