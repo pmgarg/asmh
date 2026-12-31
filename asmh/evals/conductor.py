@@ -970,10 +970,16 @@ class Conductor:
             # FR-CP-04: live runs are checkpointed during RUNNING. Bookkeeping, not progress: a stuck run checkpointed
             # every interval must still be classified as stuck. A refusal carries its reason (real-model run 46 logged
             # "CHECKPOINT_REFUSED <run> interval" 200 times without saying the run's lease had expired)
-            before = self._seq()
-            self._turn(rec, "checkpoints", lambda: [" ".join(str(a.get(k)) for k in ("action", "run", "why", "reason")
-                                                             if a.get(k)) for a in self.cp.checkpoint_live_runs(pid)])
-            bookkeeping += self._seq() - before
+            # counted inside the turn, under the plane's lock: a run's result that waited for the lock and is committed right before or right
+            # after this turn is progress, not bookkeeping (CP25-05 once more: CI run 52888144159 ended STALLED so)
+            def checkpoints() -> list[str]:
+                nonlocal bookkeeping
+                before = self._seq()
+                try:
+                    return [" ".join(str(a.get(k)) for k in ("action", "run", "why", "reason") if a.get(k)) for a in self.cp.checkpoint_live_runs(pid)]
+                finally:
+                    bookkeeping += self._seq() - before
+            self._turn(rec, "checkpoints", checkpoints)
         if callable(getattr(self.cp, "anchor_due", None)):
             # checkpoint 23 F-core-01: the head is signed into the log anchor at every round (writes no event), so a
             # store-only writer can cut at most what the current round committed
