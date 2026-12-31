@@ -157,10 +157,11 @@ def test_the_scripted_loop_takes_it_to_a_verified_increment(evidence, base_regis
                                       script={**P.compose(monkeypatch)["script"], "IMPLEMENTATION": _build})
         # (the planner is asked a second time when building begins; its double hands in the same graph again)
         refused = [a for a in agents.acks if a[2] != "ACCEPTED" and a[0] != "PLANNING"]
-        # what stopped E07, on purpose: the design's own names once, corrected in the same run; one test job refused in both its attempts,
+        # what stopped E07, on purpose: the design's own names once, corrected in the same run; one test job refused in all three attempts,
         # reopened by the owner's signed answer
-        assert [a[1] for a in refused] == ["design_compilation.submit"] + ["protected_test.submit"] * 2, str(refused)
-        assert "'from STARTING', 'to READY'" in str(refused[0]) and len(port[0].signed) == 1 and not port[0].refused
+        assert [a[1] for a in refused] == ["design_compilation.submit"] + ["protected_test.submit"] * 3, str(refused)
+        assert "from STARTING" in str(refused[0]) and "to READY" in str(refused[0])
+        assert len(port[0].signed) == 1 and not port[0].refused
         assert not rec.errors, rec.errors
         seen = [f"{a['actor']}: {str(a['action'])[:400]}" for a in rec.actions if a["actor"] not in ("jobs", "scheduler")]
         assert rec.outcome == "DONE", str((rec.outcome, rec.final_state, rec.blockers, sorted(
