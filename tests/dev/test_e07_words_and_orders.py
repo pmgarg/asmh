@@ -10,7 +10,7 @@ from asmh.sched import design_stage as DS
 from asmh.verify.capabilities import obligation_route, requirement_needs
 from tests.dev.test_cp22_route_all_needs import AC, TEXTS, design, ob, text
 from tests.dev.test_design_stage import _no_request_in_these_fixtures  # noqa: F401
-from tests.dev.test_integration_flow import store, to_requirements  # noqa: F401
+from tests.dev.test_integration_flow import evidence, producer, signer, store, to_requirements, verifier  # noqa: F401
 from tests.dev.test_proposals import errors, live_run, pipeline, proposal, wd  # noqa: F401
 from tests.dev.test_req_proposals import p  # noqa: F401
 from tests.dev.test_verify_test_jobs import Plane, protected_store
@@ -324,3 +324,35 @@ def test_only_words_no_test_can_check_are_asked_about():
     one["acceptance_criteria"][0]["then"] = "a row is added to the Postgres database"
     (why,) = requirement_needs(one)[:1]
     assert why.code == "NEED_DEPENDENCY"
+
+
+# ------------------------------------------------------------------------------------------- the whole run, free of charge
+def test_a_whole_run_with_e07s_kind_of_words_ends_done_and_asks_the_owner_nothing(evidence, base_registry, tmp_path):  # noqa: F811
+    """31 Dec 2026: with such words in the requirements and the design every test job of the paid run was refused three times over, and eleven
+    questions waited for an owner nobody could reach. The scripted trial had no such words, so it showed nothing."""
+    from tests.dev import test_integration_flow as F
+    from tests.dev.test_cp23_fix2_review import _composed
+    words = ["the service reads its port from PORT", "an entry moves from OPEN to DONE", "30 minutes are free, 95 minutes cost 4.00"]
+
+    def drafts(p, t):  # noqa: F811
+        return [(k, ref, {**d, "statement": f"{d['statement']} An entry moves from OPEN to DONE; no database, cache or file is used."}
+                 if k == "requirement.draft" else d) for k, ref, d in F.TRIAL_SCRIPT["ELICITATION"](p, t)]
+
+    def designs(p, t):  # noqa: F811
+        ((kind, ref, body),) = F.TRIAL_SCRIPT["DESIGN"](p, t)
+        comp = body["compilation"]
+        for o in comp["test_obligations"]:
+            o["contract"] = {**o["contract"], "sequence": list(words)}
+        said = {**comp, "interfaces": [{**i, "signature": {**i["signature"], "values": ["PORT", "OPEN", "DONE"]}} for i in comp["interfaces"]]}
+        return [(kind, ref, {"compilation": comp}), (kind, ref, {"compilation": said})]
+    store_, (p_, rec, _op, agents) = _composed(evidence, base_registry, tmp_path, None, script={**F.TRIAL_SCRIPT, "ELICITATION": drafts, "DESIGN": designs},
+                                               rounds=90)
+    try:
+        sent = [(status, str(why)) for kind, what, status, why in agents.acks if what == "design_compilation.submit"]
+        assert [s for s, _ in sent] == ["REJECTED", "ACCEPTED"] and "from OPEN" in sent[0][1] and "`configuration`" in sent[0][1], sent
+        jobs = [t for t in p_.listing("task") if t.data.get("kind") == "VERIFICATION_JOB"]
+        assert jobs and {(t.state, t.data.get("attempt")) for t in jobs} == {("SUCCEEDED", 0)}, [(t.state, t.data.get("attempt")) for t in jobs]
+        assert not [a for a in p_.listing("approval") if a.data["kind"] == "ESCALATION"]
+        assert rec.outcome == "DONE", (rec.outcome, rec.blockers, rec.pending_human)
+    finally:
+        store_.close()
