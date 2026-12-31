@@ -2,18 +2,18 @@
  "body": {
   "closed_items": [],
   "decision": "APPROVED",
-  "decision_ref": "owner's go for E07, USD 10",
+  "decision_ref": "owner's go for E07, USD 10, final version",
   "format_body": "asmh-protocol-review/2",
   "protocol_digest": "sha256:ac9ceb3171c9c097cf6faeac76966eaa10e0c01dba610660f81d23b9e842c864",
   "protocol_version": 3,
-  "reviewed_at": "2026-12-31T11:09:53Z",
+  "reviewed_at": "2026-12-31T13:00:52Z",
   "reviewer": "prateek-owner",
   "scope": [
    {
     "budget_usd": 10.0,
     "candidate": {
-     "commit": "2a6588d8cb833b31465fd522fe088bdf83989238",
-     "tree": "4df1f1c56f9f1c872de2050bc40cc299e5a3f12a"
+     "commit": "2dc6be746d10ba1ab09b19e954dfbf69f3b369ef",
+     "tree": "99b10301336b8a1a2c80de1637e879625e3d4ae9"
     },
     "execution": {
      "model": "claude-sonnet-5-5",
@@ -29,7 +29,7 @@
   ]
  },
  "format": "asmh-protocol-review/2",
- "signature": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgRyjNO3Zd9MY269bAzdsUlFVU6s\nEF2AJiIXjgJLvad2kAAAALYXNtaC1yZXZpZXcAAAAAAAAABnNoYTUxMgAAAFMAAAALc3No\nLWVkMjU1MTkAAABAhq6DlSd2s8d6Bw5rwst4hg95PIgAeXcTkO4ZmWs0dLnbfiSB+Qetrj\nfVdHTwkDj6wUW/gl51f4bxw4XJ91iPAg==\n-----END SSH SIGNATURE-----\n",
+ "signature": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgRyjNO3Zd9MY269bAzdsUlFVU6s\nEF2AJiIXjgJLvad2kAAAALYXNtaC1yZXZpZXcAAAAAAAAABnNoYTUxMgAAAFMAAAALc3No\nLWVkMjU1MTkAAABAsbjiZ7vc6p7+OgR8xq1OIh+K86pTk3YkHPl6aoZly1J6H4yVXLT5aR\nf7FI1pusr6nWSPMtsxOcsT8JXp4WabCg==\n-----END SSH SIGNATURE-----\n",
  "signer": {
   "identity": "prateek-owner",
   "key_id": "ssh-ed25519:SHA256:UuNF4PWMXEUzQdbwZ0IYAWBsfs8TWoHclojZRku8bLc"
