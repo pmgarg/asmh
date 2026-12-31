@@ -149,9 +149,9 @@ def test_stakeholder_map_rules():
 
 PLAN = {"acceptance_roles": ["finance manager"],
         "accessibility": [{"standard": V.WEB_SAAS_ACCESSIBILITY, "journey_ids": ["J1", "J2"]}],
+        "usability": [{"criterion": "a new user does it without help", "journey_ids": ["J1", "J2"]}],
         "outcome_measures": [{"id": "O1", "metric_id": "M1", "owner": "finance manager", "baseline": "3 days",
                               "reading_window_days": 30}]}
-A11Y_PASS = {f"{V.WEB_SAAS_ACCESSIBILITY}:J1": "PASS", f"{V.WEB_SAAS_ACCESSIBILITY}:J2": "PASS"}
 INC = "sha256:" + "c" * 64
 
 
@@ -163,6 +163,7 @@ def plan():
     ({**PLAN, "acceptance_roles": []}, "no stakeholder role"),
     ({**PLAN, "acceptance_roles": ["cfo"]}, "not a stakeholder role"),
     ({**PLAN, "accessibility": [{"standard": V.WEB_SAAS_ACCESSIBILITY, "journey_ids": ["J1"]}]}, "J2 has no"),
+    ({**PLAN, "usability": [{"criterion": "a new user does it without help", "journey_ids": ["J1"]}]}, "J2 has no usability"),
     ({**PLAN, "outcome_measures": []}, "no business-outcome"),
     ({**PLAN, "outcome_measures": [{**PLAN["outcome_measures"][0], "metric_id": "M9"}]}, "unknown success metric"),
     ({**PLAN, "outcome_measures": [{**PLAN["outcome_measures"][0], "reading_window_days": 0}]}, "positive reading"),
@@ -175,7 +176,7 @@ def test_plan_declaration_rules(bad, expect):
 
 def test_obligations_cover_every_journey():
     obs = V.obligations(plan())
-    assert sorted(o["journey_id"] for o in obs) == ["J1", "J2"] and all(o["kind"] == "ACCESSIBILITY" for o in obs)
+    assert sorted((o["kind"], o["journey_id"]) for o in obs) == [(k, j) for k in ("ACCESSIBILITY", "USABILITY") for j in ("J1", "J2")]
 
 
 def accepted(p, **over):
@@ -184,8 +185,8 @@ def accepted(p, **over):
 
 def test_no_promotion_without_recorded_stakeholder_acceptance_of_this_increment():
     p = plan()
-    assert V.promotion_refusal(p, INC, [accepted(p)], A11Y_PASS, now=NOW) is None
-    assert "no recorded acceptance by prateek (finance manager)" in V.promotion_refusal(p, INC, [], A11Y_PASS, now=NOW)
+    assert V.acceptance_refusal(p, INC, [accepted(p)], now=NOW) is None
+    assert "no recorded acceptance by prateek (finance manager)" in V.acceptance_refusal(p, INC, [], now=NOW)
     for bad in (approval([SHA, p.report_digest], kind=V.ACCEPTANCE_APPROVAL_KIND),                # other increment
                 approval([INC, SHA], kind=V.ACCEPTANCE_APPROVAL_KIND),                            # other plan
                 approval([INC], kind=V.ACCEPTANCE_APPROVAL_KIND),
@@ -193,8 +194,8 @@ def test_no_promotion_without_recorded_stakeholder_acceptance_of_this_increment(
                 accepted(p, approver={"id": "prateek", "kind": "service"}), accepted(p, approver=AGENT),
                 accepted(p, state="STALE"), accepted(p, state="REQUESTED"), accepted(p, kind="SPEC"),
                 accepted(p, project=new_id("prj")), accepted(p, expires="2026-12-01T00:00:00.000Z")):
-        assert V.promotion_refusal(p, INC, [bad], A11Y_PASS, now=NOW), bad
-    assert V.promotion_refusal(p, "latest", [accepted(p)], A11Y_PASS, now=NOW)
+        assert V.acceptance_refusal(p, INC, [bad], now=NOW), bad
+    assert V.acceptance_refusal(p, "latest", [accepted(p)], now=NOW)
 
 
 @pytest.mark.parametrize("change", [lambda s: s[0].pop("contact_ref"), lambda s: s[0].update(contact_ref=""),
@@ -206,12 +207,20 @@ def test_an_acceptance_role_is_one_named_person(change):
         V.parse_plan(r, PLAN, profile=V.WEB_SAAS_PROFILE)
 
 
-def test_an_accessibility_failure_or_missing_result_blocks_promotion():
+def test_a_check_that_was_not_compiled_or_not_evaluated_blocks_promotion():
     p = plan()
-    ok = accepted(p)
-    failed = {**A11Y_PASS, f"{V.WEB_SAAS_ACCESSIBILITY}:J2": "FAIL"}
-    assert "is FAIL" in V.promotion_refusal(p, INC, [ok], failed, now=NOW)
-    assert "NOT_RUN" in V.promotion_refusal(p, INC, [ok], {f"{V.WEB_SAAS_ACCESSIBILITY}:J1": "PASS"}, now=NOW)
+    obs = V.obligations(p)
+    shown = {o["id"]: approval([INC, p.report_digest, record_digest(o)], kind=V.ACCEPTANCE_APPROVAL_KIND) for o in obs}
+
+    def refusal(approvals, compiled=tuple(shown), evaluates=lambda who: True):
+        return V.promotion_refusal(p, INC, approvals, compiled=compiled, evaluates=evaluates, now=NOW)
+    everything = [accepted(p), *shown.values()]
+    assert refusal(everything) is None
+    assert "no recorded acceptance" in refusal([*shown.values()])
+    for o in obs:
+        assert "was not compiled" in refusal(everything, compiled=[i for i in shown if i != o["id"]])
+        assert "no passing independent evaluation" in refusal([accepted(p), *(a for i, a in shown.items() if i != o["id"])])
+    assert "no passing independent evaluation" in refusal(everything, evaluates=lambda who: False)
 
 
 def test_each_outcome_measure_has_a_reading_or_an_open_item():
