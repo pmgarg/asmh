@@ -174,6 +174,8 @@ def test_the_service_says_which_of_its_records_stand_for_one_question_of_the_dep
     for commit, person in ((m["source_commit"], "sam"), ("8" * 40, "rita")):      # the security review of this very release (CR-0132), and of another one
         zone.controller.ledger(PRJ, {"kind": "SIGN_IN_REVIEW", "person": person, "candidate": commit, "question": "sha256:" + "0" * 64, "verdict": "APPROVE"})
     assert whole()["reviewers"] == ["olivia", "quinn", "sam"]
+    many = [f"evd_01J{n:023d}" for n in range(300)]              # a real approval of production binds about 70
+    assert whole(evidence=many)["evidence"] == dict.fromkeys(many, "UNKNOWN")
     used = "dpl_" + "f" * 32
     ask(operation=used)
     with pytest.raises(PolicyDenied, match="answered already"):

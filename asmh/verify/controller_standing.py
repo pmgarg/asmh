@@ -66,10 +66,12 @@ def release_standing(session: Any, *, operation: str, environment: str, commit: 
                                   "reviewers": sorted({one_person(e["person"]) for e in entries if e["kind"] in (PERSON, REVIEWED)
                                                        or (e["kind"], e.get("candidate")) == (ANSWERED, commit)})}).decode()
         publisher = EvidencePublisher(EvidenceProducer(session.signing), None, session.project, lambda: at, dict(policy_bundle), session.harness_version)
-        envelope = publisher.producer.produce(publisher.tree_record(
+        record = publisher.tree_record(
             scope="GATE_ITEM", gate_item={"gate": "OPERATIONS", "item": "STANDING"}, commit=commit, tree=tree, outcome="PASS",
             suite={"suite_id": SUITE, "digest": record_digest({"suite": SUITE, "evidence": sorted(evidence)})}, environment_digest=record_digest(session.verification_identity()),
-            details=details, logs_digest=bytes_digest(details.encode())))
+            details=details, logs_digest=bytes_digest(details.encode()))
+        record["result"]["details"] = details                    # whole: a word on 70 records is longer than what a check says of itself, and half of it would read as nothing
+        envelope = publisher.producer.produce(record)
         session.signed_evidence(run=operation, attempt=operation, key=key, candidate=commit, envelope=envelope, bundle=policy_bundle, created_at=at)
     return envelope
 
