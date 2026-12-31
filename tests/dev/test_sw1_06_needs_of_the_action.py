@@ -204,7 +204,7 @@ def test_another_effect_beside_or_instead_of_the_file_keeps_its_class(effect, cl
     ('The print queue is processed by a worker', 'NEED_DEPENDENCY'),
     ('The support queue is a Redis list', 'NEED_DEPENDENCY'),
     ('The client polls the job', 'NEED_CLARIFICATION'),
-    ('The service polls a server each minute', 'NEED_CLARIFICATION'),
+    ('The service polls a server each minute', 'NEED_TIMING'),
     ('The poll of the server runs every minute', 'NEED_TIMING'),
     ('The poll repeats until done', 'NEED_CLARIFICATION'),
     ('The value has 5 seconds to arrive', 'NEED_TIMING'),
