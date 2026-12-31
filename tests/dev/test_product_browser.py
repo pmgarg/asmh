@@ -152,10 +152,10 @@ def test_a_late_answer_of_the_session_driver_is_never_read_as_the_next_requests(
     g = _GuestProcess(on, name, "python", code)
     try:
         assert g.ask({"n": 1}, 20) == {"n": 1}
-        assert g.ask({"n": 2, "sleep": 3}, 1) is None
+        assert g.ask({"n": 2, "sleep": 3}, 1) is None and g.why == "the controller's driver gave no answer within 1 s"
         assert g.ask({"n": 3}, 20) == {"n": 3}
-        assert g.ask({"n": 4, "bad": True}, 20) is None and g.ask({"n": 5}, 20) == {"n": 5}
-        assert g.ask({"n": 6, "end": True}, 20) is None and g.ask({"n": 7}, 20) == {"n": 7}
+        assert g.ask({"n": 4, "bad": True}, 20) is None and g.why.endswith("not one whole JSON object") and g.ask({"n": 5}, 20) == {"n": 5}
+        assert g.ask({"n": 6, "end": True}, 20) is None and g.why.endswith("driver ended (exit status 0)") and g.ask({"n": 7}, 20) == {"n": 7}
     finally:
         g.close()
         on.docker("rm", "-f", name)

@@ -311,8 +311,18 @@ def test_every_attended_paid_run_waits_and_changes_nothing_else(monkeypatch):
         ((args, opts),) = used
         assert args == ("producer", "verifier", one, "image")
         assert {k: v for k, v in opts.items() if k in before} == before and opts["human_wait_s"] == 3600.0
-        assert opts["wall_limit_s"] == 7200.0 and opts["wall_limit_s"] / opts["poll_s"] < K.TRIAL_ROUNDS
+        assert _the_job_ends_first(opts)
         assert K.CONDUCTOR_OPTS is before
+
+
+def _the_job_ends_first(opts: dict) -> bool:
+    """Waiting alone never uses the trial's rounds up, and the workflow's own end, an orderly stop that a resume continues, comes before the final
+    wall limit: a slow run with its people present is never lost."""
+    import yaml
+    from tests.dev import kvm_real_model_trial as K
+    jobs = yaml.safe_load((K.ROOT / ".github/workflows/real-model-trial.yml").read_text())["jobs"]
+    longest = max(float(j["timeout-minutes"]) for j in jobs.values()) * 60
+    return K.limits_problem(opts) is None and opts["human_wait_s"] < longest < opts["wall_limit_s"]
 
 
 def test_the_attended_trial_changes_only_how_long_it_waits():
@@ -320,8 +330,4 @@ def test_the_attended_trial_changes_only_how_long_it_waits():
     from tests.dev import kvm_real_model_trial as K
     assert {k: v for k, v in A.CONDUCTOR_OPTS.items() if k in K.CONDUCTOR_OPTS} == K.CONDUCTOR_OPTS
     assert set(A.CONDUCTOR_OPTS) - set(K.CONDUCTOR_OPTS) == {"human_wait_s", "wall_limit_s", "poll_s"}
-    assert K.limits_problem(A.CONDUCTOR_OPTS) is None          # waiting alone never uses the trial's rounds up
-    import yaml
-    jobs = yaml.safe_load((K.ROOT / ".github/workflows/real-model-trial.yml").read_text())["jobs"]
-    longest = max(float(j["timeout-minutes"]) for j in jobs.values()) * 60
-    assert A.HUMAN_WAIT_S < longest < A.WALL_S                 # the job's orderly stop, which a resume continues, comes before the final limit
+    assert _the_job_ends_first(A.CONDUCTOR_OPTS)
