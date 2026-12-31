@@ -320,5 +320,8 @@ def test_the_attended_trial_changes_only_how_long_it_waits():
     from tests.dev import kvm_real_model_trial as K
     assert {k: v for k, v in A.CONDUCTOR_OPTS.items() if k in K.CONDUCTOR_OPTS} == K.CONDUCTOR_OPTS
     assert set(A.CONDUCTOR_OPTS) - set(K.CONDUCTOR_OPTS) == {"human_wait_s", "wall_limit_s", "poll_s"}
-    assert A.WALL_S / A.POLL_S < K.TRIAL_ROUNDS                # waiting alone never uses the trial's rounds up
-    assert K.DATA_ADMISSION_WAIT_S + A.WALL_S < 170 * 60                                 # the job's own limit is 180 minutes, its free steps included
+    assert K.limits_problem(A.CONDUCTOR_OPTS) is None          # waiting alone never uses the trial's rounds up
+    import yaml
+    jobs = yaml.safe_load((K.ROOT / ".github/workflows/real-model-trial.yml").read_text())["jobs"]
+    longest = max(float(j["timeout-minutes"]) for j in jobs.values()) * 60
+    assert A.HUMAN_WAIT_S < longest < A.WALL_S                 # the job's orderly stop, which a resume continues, comes before the final limit

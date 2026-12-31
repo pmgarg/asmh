@@ -21,7 +21,7 @@ HUMAN_WAIT_S = 7200.0                   # for all answers together, over every p
 # WALL_LIMIT is final and counts the waiting too. It lies beyond the 180 minutes of the workflow's job, whose end is an orderly stop that a
 # resume continues, so a slow run is never lost to it. The budget, the round limit and the 15-minute stop of idle agents are unchanged.
 WALL_S = 10800.0 + HUMAN_WAIT_S
-CONDUCTOR_OPTS = {**K.CONDUCTOR_OPTS, "human_wait_s": HUMAN_WAIT_S, "wall_limit_s": WALL_S, "poll_s": 10.0}
+CONDUCTOR_OPTS = {**K.CONDUCTOR_OPTS, "human_wait_s": HUMAN_WAIT_S, "wall_limit_s": WALL_S, "poll_s": 12.0}
 
 
 def test_one_protected_real_model_trial(producer, verifier, policy_trust, signed_base, tmp_path, pi_image,  # noqa: F811
