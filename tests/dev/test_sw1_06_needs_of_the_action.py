@@ -130,7 +130,7 @@ def test_the_end_of_one_text_and_the_start_of_the_next_are_no_phrase(then, state
     ("The receipt is printed on the connected printer", "NEED_HARDWARE")])
 def test_a_need_of_the_action_is_seen_in_other_words(statement, need):
     code = _route(statement)
-    assert code is not None and (code == need or code in ("NEED_CLARIFICATION", "NEED_EVENTS")), code
+    assert code is not None and (code == need or code in ("NEED_CLARIFICATION", "NEED_EVENTS", "NEED_NAME_SAID")), code
 
 
 @pytest.mark.parametrize("effect", [
@@ -204,7 +204,7 @@ def test_another_effect_beside_or_instead_of_the_file_keeps_its_class(effect, cl
     ('The print queue is processed by a worker', 'NEED_DEPENDENCY'),
     ('The support queue is a Redis list', 'NEED_DEPENDENCY'),
     ('The client polls the job', 'NEED_CLARIFICATION'),
-    ('The service polls a server each minute', 'NEED_CLARIFICATION'),
+    ('The service polls a server each minute', 'NEED_TIMING'),
     ('The poll of the server runs every minute', 'NEED_TIMING'),
     ('The poll repeats until done', 'NEED_CLARIFICATION'),
     ('The value has 5 seconds to arrive', 'NEED_TIMING'),

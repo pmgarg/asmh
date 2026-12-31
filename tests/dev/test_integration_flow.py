@@ -440,10 +440,10 @@ def quality_review(p, reviewer=OWNER):
     return apr
 
 
-def approved_requirement(p, elic, criterion=None):
+def approved_requirement(p, elic, criterion=None, *further):
     task = {**thaw(elic.data), "id": elic.entity_id}
     rid = p.req.draft(task, {"title": "Approve expense", "statement": "A manager can approve a pending expense.",
-                             "kind": "FUNCTIONAL", "priority": "MANDATORY", "acceptance_criteria": [criterion or crit()],
+                             "kind": "FUNCTIONAL", "priority": "MANDATORY", "acceptance_criteria": [criterion or crit(), *further],
                              "source_refs": [{"source_id": "request", "kind": "SECTION", "value": "S1"}],
                              "assumption_ids": []}, idempotency_key="d1")
     assert p.req.submit_spec(rid, review=p.req.current_review(rid), elicitation_report=None, idempotency_key="s1") == "PROPOSED"

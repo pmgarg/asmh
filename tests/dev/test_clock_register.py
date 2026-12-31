@@ -95,7 +95,7 @@ CLOCKS: dict[str, dict[str, int]] = {
         "asmh/core/data_admission.py:_ts": 1, "asmh/core/interfaces/ids.py:new_id": 1, "asmh/evals/arm_runner.py:_now": 1, "asmh/evals/decision_acks.py:_ts": 1,
         "asmh/evals/qa_review.py:_now": 1, "asmh/evals/review_files.py:_stamp": 1, "asmh/evals/reviewers.py:_now": 1, "asmh/evals/run_archive.py:_rekey_inventory": 1,
         "asmh/evals/run_archive.py:_now": 1, "asmh/evals/sealed.py:AccessLog.append": 1, "asmh/evals/sealed.py:SetRegistry._event": 1,
-        "asmh/evals/source_review.py:_now": 1, "asmh/evals/test_review_packet.py:_now": 1, "asmh/evals/trial_resume.py:finalize": 1,
+        "asmh/evals/approval_review.py:_now": 1, "asmh/evals/source_review.py:_now": 1, "asmh/evals/test_review_packet.py:_now": 1, "asmh/evals/trial_resume.py:finalize": 1,
         "asmh/req/signed_review.py:_now": 1, "asmh/security/agent_vm.py:_now": 1, "asmh/security/broker_zone.py:BrokerService._log": 1,
         "asmh/security/gateway.py:ModelGateway.handle": 7, "asmh/security/project_signer.py:_now": 1, "asmh/security/reservation_registry.py:claim": 1,
         "asmh/security/reservation_registry.py:settle": 1, "asmh/security/signer_deploy.py:SignerSessions._key_call": 1,

@@ -1177,6 +1177,7 @@ class ControlPlane:
             from asmh.sched.phase2 import Phase2
             self.phase2 = Phase2(self)
             self.requirements.constraint_intake = self.phase2.constraints.propose
+            self.requirements.timing_of = self.timing_of
             self.requirements.baseline_problem = self._baseline_index_problem
             self.requirements.criterion_check = status_only_problem      # one obligation per criterion (C10.6)
         # SW3-01, CORE2-01: a question that lapsed without an answer is asked again while the work waits for it
@@ -5304,6 +5305,7 @@ class ControlPlane:
                                  approvals=self.approvals,
                                  design_unsettled=self.design_compiler.unsettled if self.design_compiler else None,
                                  waits=self.waits,   # checkpoint 23 pass 3: a spent rework bound's ask is a bounded wait
+                                 timing_of=self.timing_of,
                                  owner_folder=self.requirement_review_dir)   # the owner's own, as for the requirement review
 
     def _approved_criteria(self, project_id: str) -> list[str]:

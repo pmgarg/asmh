@@ -22,10 +22,10 @@ EXAMPLE = Path(__file__).resolve().parents[2] / "asmh/schemas/examples/artifacts
 BUDGET = {"tokens": 1000, "cost_usd": 0.1, "wall_seconds": 600}
 
 
-def compilation(pid, rid, obligations):
+def compilation(pid, rid, obligations, version=1):
     c = json.loads(EXAMPLE.read_text())
     c["project_id"] = pid
-    c["requirement_versions"] = [{"id": rid, "version": 1}]
+    c["requirement_versions"] = [{"id": rid, "version": version}]
     tmpl = copy.deepcopy(c["test_obligations"][0])
     # CP23 (CP22-05) setup: the K5 example's obligation (an EVENT trigger on an unnamed UI_VIEW) has no verification
     # route, and task/system verification now re-route every expected obligation (as P07 and submit always did), so
@@ -41,10 +41,11 @@ def compilation(pid, rid, obligations):
 
 
 class Plane:
-    def __init__(self):
+    def __init__(self, *further):
+        """``further``: criteria of the approved requirement beside its first one."""
         self.p = IF.Platform(InMemoryStateStore())
         elic = IF.to_requirements(self.p)
-        self.rid, apr = IF.approved_requirement(self.p, elic)
+        self.rid, apr = IF.approved_requirement(self.p, elic, None, *further)
         self.p.grant(apr, IF.OWNER)
         self.p.fire("requirement", self.rid, "Q02")
         self.stores = {}

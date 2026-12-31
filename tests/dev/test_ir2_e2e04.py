@@ -17,7 +17,7 @@ from tests.dev.test_run32_criterion_evidence import records_for
 from tests.dev.test_test_review_rework import World
 from tests.dev.test_verify_build_jobs import b  # noqa: F401
 from tests.dev.test_verify_protected_store import BODY, admit, obligation, ptest
-from tests.dev.test_verify_test_jobs import compilation
+from tests.dev.test_verify_test_jobs import Plane, compilation
 from tests.dev.test_verify_service import needs_grader
 
 OB = "TO-APPROVE"
@@ -27,7 +27,8 @@ class Two(World):
     """One tier-2 obligation that covers AC1 and AC2 (and, with ``more``, further obligations)."""
 
     def __init__(self, more=(), compiled=False):
-        super().__init__()
+        super().__init__(Plane({"given": "a manager with a pending expense of 80 EUR", "when": "the manager rejects it",
+                                "then": "the expense status is REJECTED and an audit entry is recorded"}))   # both criteria are approved
         self.ac1, self.ac2 = f"{self.pl.rid}.AC1", f"{self.pl.rid}.AC2"
         obs = [(OB, 2, [self.ac1, self.ac2]), *((o, *(tier or [2]), [c.replace("RID", self.pl.rid) for c in cs]) for o, *tier, cs in more)]
         # the design alone (manual_design would also file the fixture's tests)

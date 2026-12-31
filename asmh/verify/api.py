@@ -227,11 +227,11 @@ from asmh.verify.capabilities import (BLACK_BOX_TEST, CAPABILITIES, HUMAN_REVIEW
                                       PRODUCT_JOURNEY, ROUTE_UNRESOLVED, UNRESOLVED, design_defect, design_routes,
                                       obligation_route, register, route_problem_for_test, route_reason_kind,
                                       unreachable_kind, unroutable, route_coverage, unrouted_obligations, NEED_CLASSES,
-                                      criterion_text_entry, unsaid_entries)
+                                      criterion_states, criterion_text_entry, requirement_needs, unsaid_entries)
 from asmh.verify.quality_route import (MEASURED, SIZES, latency, measured_by, measures, of_run, of_tree, open_route,  # noqa: E402
                                        route_open)  # noqa: E402
 
-__all__ += ["unsaid_entries", "ROUTE_UNRESOLVED", "design_defect", "route_reason_kind", "UNRESOLVED", "BLACK_BOX_TEST", "CAPABILITIES", "HUMAN_REVIEW", "IN_PROCESS_TEST", "PRODUCT_JOURNEY", "design_routes",
+__all__ += ["criterion_states", "requirement_needs", "unsaid_entries", "ROUTE_UNRESOLVED", "design_defect", "route_reason_kind", "UNRESOLVED", "BLACK_BOX_TEST", "CAPABILITIES", "HUMAN_REVIEW", "IN_PROCESS_TEST", "PRODUCT_JOURNEY", "design_routes",
             "obligation_route", "register", "route_problem_for_test", "unreachable_kind", "unroutable",
             "route_coverage", "unrouted_obligations", "NEED_CLASSES", "criterion_text_entry",
             "MEASURED", "SIZES", "latency", "measured_by", "measures", "of_run", "of_tree", "open_route", "route_open"]
