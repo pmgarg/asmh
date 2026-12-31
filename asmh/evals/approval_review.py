@@ -55,7 +55,7 @@ SHOWN = ("id", "kind", "project_id", "subject", "scope", "binds", "binds_digest"
          "expires_at", "required_acknowledgements")
 ELSEWHERE = {("REVIEW", "judged_review"), ("REVIEW", "requirement_review")}      # carried by their own signed channels
 # the verification controller's service sees the signature itself (asmh/verify/controller_constraints.py, controller_gates.py); an artifact: a design's
-SHOWN_ELSEWHERE = {"constraint": "constraint", "constraint_check": "constraint_check_request", "design_mapping": "design_compilation", "artifact": "design_compilation"}
+SHOWN_ELSEWHERE = {"constraint": "constraint", "constraint_check": "constraint_check_request", "sign_in_review": "sign_in_review_request", "design_mapping": "design_compilation", "artifact": "design_compilation"}
 CONTROLLER = {"id": "asmh-verification-controller", "kind": "service"}
 # question kind -> verdict -> the fields the person states with it
 STATEMENTS = {"REGRESSION_SCENARIO": {"ACCEPT": ("reason", "criterion", "obligation_id"), "REJECT": ("reason",), "SPEC_GAP": ("reason",),
@@ -85,6 +85,8 @@ EFFECTS = {("ESCALATION", "task"): "APPROVE lets the stopped task go on, as you:
            "APPROVE releases what waits for one more bounded round and DENY keeps it held",
            ("REVIEW", "design_mapping"): "APPROVE confirms that the interfaces of this design realise the criteria they name; DENY opens a "
            "design task that gets your reason, and what was built is revised with the design",
+           ("REVIEW", "sign_in_review"): "APPROVE says that no interface of this release needs a sign-in, a permission or any other proof of who is asking; DENY, also when "
+           "you cannot tell, keeps the release open until the product or its sources change",
            ("REGRESSION_SCENARIO", "regression_scenario"): "ACCEPT makes the check that found this defect a protected test of the criterion and "
            "obligation you name; REJECT asks for no test (say why); SPEC_GAP says that no requirement covers it; NOT_A_DEFECT says that the product is right (for a "
            "crash, a server error or lost data only the owner): the finding stays on record and stops no build of this design version",

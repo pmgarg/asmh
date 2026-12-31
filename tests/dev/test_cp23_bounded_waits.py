@@ -186,8 +186,8 @@ class FakeController:
         rec = {"target_revision": "h" * 40, "outcome": "PASS", "tree": "t" * 40}
         self.mr = SimpleNamespace(status="AWAITING_VERIFICATION", task="tsk_x", fetched="f", target_branch="main",
                                   requested_commit="c" * 40,
-                                  integration=SimpleNamespace(record=rec, outcome="PASS", run_outcome="PASS"))
-        self.checks = SimpleNamespace(task=lambda t: {"state": "SUCCEEDED"})
+                                  integration=SimpleNamespace(record=rec, commit="m" * 40, outcome="PASS", run_outcome="PASS"))
+        self.checks = SimpleNamespace(task=lambda t: {"state": "SUCCEEDED"}, evidence=lambda t: [], obligations=lambda t: [])
         self.host = SimpleNamespace(head=lambda b: "h" * 40)
 
     def project_requests(self):

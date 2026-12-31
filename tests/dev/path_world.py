@@ -481,6 +481,8 @@ class PathWorld:
             kind, subject = a["kind"], a.get("subject") or {}
             if kind == "REVIEW" and subject.get("type") == "judged_review":
                 IF.TrialSourceReviewer(self.p, self.operator).decide(a)
+            elif kind == "REVIEW" and subject.get("type") == "sign_in_review":       # no sign-in is needed (CR-0132): somebody else than the owner, who releases
+                self.p.cp.approvals.grant(a["id"], dict(IF.TrialSourceReviewer.REVIEWER), a["binds_digest"])
             elif kind in ("STAGING_DEPLOY", "RELEASE") or (kind == "ESCALATION" and any(q in str(a.get("scope")) for q in ANSWERED)):
                 self.p.cp.approvals.grant(a["id"], dict(OWNER), a["binds_digest"])
             else:

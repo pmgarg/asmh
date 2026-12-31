@@ -14,13 +14,16 @@ from asmh.core.api import AsmhError, Unavailable, workdirs
 from asmh.verify.api import sweep_engine
 
 FOLDERS = ("asmh-release-rehearsal-", "asmh-release-data-", "asmh-release-drill-")          # they can hold what a product stored
+_OWED: list[Any] = []                      # environments of ended checks of this very process, until the engine and the disk show nothing of them
 _ENV = {k: os.environ[k] for k in ("PATH", "HOME", "DOCKER_HOST") if k in os.environ}
 
 
 def killed_ones() -> list[str]:
-    """Removes what ended processes of this user left of rehearsals and drills: containers, volumes, networks and folders; their names. What cannot be removed
-    refuses the next rehearsal, because its data would stay unseen."""
+    """Removes what ended processes of this user left of rehearsals and drills, and what an ended check of this process still owes: containers, volumes, networks and
+    folders; their names. What cannot be removed refuses the next rehearsal, because its data would stay unseen."""
     root = Path(tempfile.gettempdir())
+    for place in tuple(_OWED):
+        ended(place)
     try:
         gone = sweep_engine(lambda *a: subprocess.run(["docker", *a], capture_output=True, env=_ENV, timeout=60), strict=True)
     except (OSError, subprocess.TimeoutExpired) as e:
@@ -35,6 +38,17 @@ def killed_ones() -> list[str]:
 
 class NotKept(Unavailable):
     """The rehearsal was over its time, or something of it is still there: nothing that it found counts."""
+
+
+def ended(place: Any) -> None:
+    """Removes the environment, and forgets it only when nothing of it is found any more: until then each later :func:`killed_ones` tries again."""
+    if place not in _OWED:
+        _OWED.append(place)
+    place.remove()
+    if left := place.here():
+        raise NotKept(f"the environment of the check was not removed whole: {', '.join(left[:5])}")
+    if place in _OWED:
+        _OWED.remove(place)
 
 
 @contextmanager
@@ -62,11 +76,9 @@ def gone_after(place: Any, limit_s: float) -> Iterator[None]:
         timer.cancel()
         if over.is_set():
             timer.join(300)
-        place.remove()
-        if left := place.here():
-            raise NotKept(f"the environment of the check was not removed whole: {', '.join(left[:5])}")
+        ended(place)
     if over.is_set():
         raise NotKept(f"it was not done within {limit_s:.0f} s, and its data was removed")
 
 
-__all__ = ["NotKept", "gone_after", "killed_ones"]
+__all__ = ["NotKept", "ended", "gone_after", "killed_ones"]

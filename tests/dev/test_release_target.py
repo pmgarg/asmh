@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import subprocess
 import time
 import urllib.error
 import urllib.parse
@@ -12,7 +13,7 @@ from collections import Counter
 import pytest
 
 from asmh.core.api import Unavailable, ValidationError
-from asmh.release import bundle, router
+from asmh.release import bundle, router, targets
 from asmh.release.targets import ContainerTarget, DeployFailed, Revision
 from tests.dev import release_world as W
 from tests.dev.release_files import release_file
@@ -111,6 +112,7 @@ def test_a_failed_release_leaves_the_traffic_when_no_earlier_one_may_come_back(t
     assert target._inspect(before["rel_2"])["Running"]
     real = target.traffic
     monkeypatch.setattr(target, "traffic", lambda e: {"revisions": [{"key": "int_canary", "percent": 100}]})
+    monkeypatch.setattr(targets, "CONFIRM_S", 0.3)
     with pytest.raises(Unavailable, match="not confirmed"):
         target.take_away("PRODUCTION", "int_back", "rel_1", "x")
     assert target.outcome("PRODUCTION", "int_back") is None
@@ -127,6 +129,104 @@ def test_a_failed_release_leaves_the_traffic_when_no_earlier_one_may_come_back(t
         while get(target, "PRODUCTION") != (200, "1"):
             assert time.monotonic() < until
             time.sleep(0.2)
+
+
+class Killed(BaseException):
+    """The process ends here: nothing after it runs, and nothing it held in memory is left."""
+
+
+def breaks(target, monkeypatch, at):
+    """Lets one step of the removal go wrong once. `died`: the process ends right after that step."""
+    step, _, how = at.partition(" ")
+    if step == "saved":                                          # written down, and nothing done yet
+        real = target._route
+        monkeypatch.setattr(target, "_route", lambda *a: (_ for _ in ()).throw(Killed))
+        return lambda: monkeypatch.setattr(target, "_route", real)
+    if step == "routed":
+        real = target._settle
+        monkeypatch.setattr(target, "_settle", lambda *a: (_ for _ in ()).throw(Killed))
+        return lambda: monkeypatch.setattr(target, "_settle", real)
+    if step == "door":                                           # the door goes on with the routes it had
+        real = target._route
+        monkeypatch.setattr(target, "_route", lambda *a: None)
+        return lambda: monkeypatch.setattr(target, "_route", real)
+    real = target._docker
+
+    def docker(*args, **kw):
+        if args[0] in ("stop", "rm") and any(str(a).startswith("asmh-") for a in args):
+            if how == "died":
+                raise Killed
+            return subprocess.CompletedProcess(args, 1, b"", b"the engine says no")
+        return real(*args, **kw)
+    monkeypatch.setattr(target, "_docker", docker)
+    return lambda: monkeypatch.setattr(target, "_docker", real)
+
+
+@W.needs_grader
+@pytest.mark.parametrize("at", ["saved died", "routed died", "door", "engine", "engine died"])
+@pytest.mark.parametrize("way", ["take_away", "take_away, nothing stays", "keep", "clear", "fail", "retire", "apply"])
+def test_what_must_go_is_not_forgotten_before_it_is_gone(target, files, monkeypatch, way, at):
+    """CR-0112 point 5, the reviewer's third round: the first attempt goes wrong at any step, or its process ends. The second one, of a new process, still knows
+    what has to go; until door and engine confirm it, nothing says that it is over and `running` shows the release."""
+    nothing_stays = way in ("take_away, nothing stays", "clear", "retire")
+    if not nothing_stays:
+        target.apply("PRODUCTION", rev(files, "1", "int_1"))
+    target.apply("PRODUCTION", rev(files, "2", "int_bad", 5))
+    held = {r["release_id"]: r["container"] for r in target._state("PRODUCTION")["active"]}
+    seen = {c: target._ok("inspect", "-f", "{{.State.StartedAt}}", c) for c in held.values()}
+    calls = {"keep": lambda t: t.keep("PRODUCTION", "int_x", "rel_1", files["1"][0]), "clear": lambda t: t.clear("PRODUCTION", "int_x"),
+             "fail": lambda t: t.fail("PRODUCTION", "int_bad", "unhealthy"), "retire": lambda t: t.retire("PRODUCTION", "int_x", ["int_bad"], []),
+             "apply": lambda t: t.apply("PRODUCTION", rev(files, "1", "int_x"))}
+    call = calls.get(way, lambda t: t.take_away("PRODUCTION", "int_x", "rel_1", "it may not start"))
+    monkeypatch.setattr(targets, "CONFIRM_S", 0.5)
+    mend = breaks(target, monkeypatch, at)
+    for _ in range(2):                                           # it goes wrong twice: the second time the list of what serves has no failed release any more
+        with pytest.raises((Unavailable, Killed)):
+            call(target)
+    assert "rel_2" in {r.release_id for r in target.running("PRODUCTION")}
+    said = target.outcome("PRODUCTION", "int_bad" if way == "fail" else "int_x") or {}
+    assert said.get("state") in (None, "BEGUN") or said.get("pending") is True, said
+    mend()
+    again = ContainerTarget(target.root, W.PROJECT, file=target.file)                      # another process: it has only what was written down
+    call(again)
+    assert not again._inspect(held["rel_2"]) and "rel_2" not in {r.release_id for r in again.running("PRODUCTION")}
+    routes = [(r["host"], r["percent"]) for r in again.traffic("PRODUCTION")["revisions"] or ()]
+    assert routes == ([] if nothing_stays else [(held["rel_1"], 100)]) and not again._state("PRODUCTION")["leaving"]
+    assert "pending" not in (again.outcome("PRODUCTION", "int_x") or {}) and again._revisions("PRODUCTION") == set(held.values()) - {held["rel_2"]}
+    if not nothing_stays:                                        # and the one that stays was never started again
+        assert again._ok("inspect", "-f", "{{.State.StartedAt}}", held["rel_1"]) == seen[held["rel_1"]] and get(again, "PRODUCTION") == (200, "1")
+    call(again)                                                  # asked for once more it changes nothing
+
+
+@W.needs_grader
+@pytest.mark.parametrize("at", ["engine", "engine died"])
+def test_a_release_that_did_not_start_is_ended_later_and_never_started_again(target, files, monkeypatch, at):
+    """CR-0112 point 5: the container of a release that failed to start stays behind once. Its key is spent all the same: the next attempt ends it and starts nothing."""
+    target.apply("PRODUCTION", rev(files, "1", "int_1"))
+    name, started = target._name("PRODUCTION", "int_dead"), []
+    real = target._start
+    monkeypatch.setattr(target, "_start", lambda *a: started.append(1) or (real(*a), setattr(target, "mend", breaks(target, monkeypatch, at)))[0])
+    with pytest.raises((Unavailable, Killed)):
+        target.apply("PRODUCTION", rev(files, "dead", "int_dead", 5))
+    assert target.outcome("PRODUCTION", "int_dead").keys() >= {"reason", "pending"} and target._inspect(name)
+    assert ("rel_dead", 0) in {(r.release_id, r.percent) for r in target.running("PRODUCTION")}
+    target.mend()
+    with pytest.raises(DeployFailed, match="failed here"):
+        target.apply("PRODUCTION", rev(files, "dead", "int_dead", 5))
+    assert started == [1] and not target._inspect(name) and "pending" not in target.outcome("PRODUCTION", "int_dead")
+    assert [(r.release_id, r.percent) for r in target.running("PRODUCTION")] == [("rel_1", 100)] and get(target, "PRODUCTION") == (200, "1")
+
+
+@W.needs_grader
+def test_a_container_that_nobody_wrote_down_is_ended_too(target, files):
+    """CR-0112 point 5: the list of what serves is empty and nothing is written down, but the door still names the release and the engine still runs it."""
+    target.apply("PRODUCTION", rev(files, "2", "int_bad"))
+    (there,) = target._state("PRODUCTION")["active"]
+    with target._held("PRODUCTION") as state:
+        target._save("PRODUCTION", {"active": [], "keys": state["keys"]})
+    assert get(target, "PRODUCTION") == (200, "2")
+    target.take_away("PRODUCTION", "int_back", "rel_1", "x")
+    assert not target._inspect(there["container"]) and get(target, "PRODUCTION")[0] == 503
 
 
 @W.needs_grader

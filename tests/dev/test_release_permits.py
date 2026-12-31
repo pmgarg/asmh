@@ -15,7 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from asmh.core.api import ReadView, new_id
+from asmh.core.api import ReadView, ValidationError, new_id
 from asmh.release.api import approves
 from asmh.sched import release_permits as RP
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B's synthetic-key fixtures)
@@ -30,6 +30,7 @@ OWNER = {"id": "olivia", "kind": "human"}
 
 class Asked:
     """A composed plane whose release `rel` waits for a yes, and the owner's inbox."""
+    made = {"authors": [new_id("run")], "reviewers": ["quinn"]}
 
     def __init__(self, f, root, monkeypatch):
         self.f, self.cp, self.box, self.rel = f, f.cp, Inbox(f, root), new_id("rel")
@@ -52,7 +53,7 @@ class Asked:
 
     def asks(self):
         return self.cp.approvals.request(project_id=self.f.prj, kind="RELEASE", scope={"action": "release.promote", "target": self.rel}, binds=self.binds,
-                                         subject=("release", self.rel), requested_by={"id": "asmh-release-controller", "kind": "service"})
+                                         subject=("release", self.rel), requested_by={"id": "asmh-release-controller", "kind": "service"}, **self.made)
 
     def question(self):
         """The command that the owner is shown, as its target."""
@@ -79,16 +80,26 @@ def asked(plane, tmp_path, monkeypatch):  # noqa: F811
 
 def test_the_owner_signs_what_is_shown_and_the_signature_goes_with_the_order(asked):
     (target,) = asked.question()
-    assert target == {**approves("PRODUCTION", asked.manifest, asked.params, approval_id=asked.approval, binds=asked.binds, policy=POLICY), "reason": "TEXT"}
+    assert target == {**approves("PRODUCTION", asked.manifest, asked.params, approval_id=asked.approval, binds=asked.binds, policy=POLICY, reviewers=["quinn"]), "reason": "TEXT"}
     assert asked.of() is None
     for what, bad in asked.box.refused_forms("RELEASE_APPROVAL", "approve", target):
         assert "refused" in asked.box.put(bad) and asked.state_of() == "REQUESTED", what
-    for part in (*approves("PRODUCTION", asked.manifest, asked.params, approval_id="", binds=asked.binds, policy=POLICY), "more"):
+    for part in (*approves("PRODUCTION", asked.manifest, asked.params, approval_id="", binds=asked.binds, policy=POLICY, reviewers=["quinn"]), "more"):
         assert "refused" in asked.box.give("RELEASE_APPROVAL", "approve", {**target, part: "x"}) and asked.state_of() == "REQUESTED", part
     signed = asked.box.sign("RELEASE_APPROVAL", "approve", target)
     assert "applied" in asked.box.put(signed) and asked.state_of() == "GRANTED"
     assert asked.of() == {"signed": signed, "binds": {**asked.of()["binds"], **asked.binds}} and asked.question() == []
     assert "single use" in asked.box.put(signed)
+
+
+def test_the_person_signs_who_may_not_approve(asked):
+    """FR-POL-06, CR-0137: who reviewed a change or asked for the approval stands in what is signed, so the deployer does not need the control plane's word for it."""
+    say = lambda **a: RP.kept_apart({"authors": [], "reviewers": [], "created_by": {"id": "asmh-release-controller", "kind": "service"}, **a})  # noqa: E731
+    assert say() == [] and say(authors=[new_id("run"), "carl"], reviewers=["quinn"], created_by={"id": "vera", "kind": "human"}) == ["carl", "quinn", "vera"]
+    sign = lambda who: approves("PRODUCTION", asked.manifest, asked.params, approval_id="a", binds=asked.binds, policy=POLICY, reviewers=who)["reviewers"]  # noqa: E731
+    assert sign([]) == "nobody" and sign(["Quinn ", "human:vera", "quinn"]) == "quinn;vera"
+    with pytest.raises(ValidationError, match="semicolon"):
+        sign(["quinn;olivia"])
 
 
 def test_a_yes_without_a_signature_goes_on_nowhere_and_is_signed_by_the_same_person(asked):

@@ -56,27 +56,40 @@ def owners(*entries: dict) -> dict[str, Any]:
     return {"controller": {"owners": list(entries) or [owner_key()[0]]}, "withdrawn": {"approvals": {}, "evidence": {}}}
 
 
+def source_checks(environment: str, m: Mapping[str, Any]) -> dict[str, str]:
+    """STAND-IN: {mandatory item: the id of its record} of what the service signed about the source. Only its answer names them; they are not handed over."""
+    names = [n for n in O.mandatory(environment, m) if n not in O.needed(environment, m)]
+    return {n: f"evd_01J0000000000000000000{i:04d}" for i, n in enumerate(names)}
+
+
 def records_of(o: Mapping[str, Any]) -> dict[str, dict]:
     return {O.name_of(r): r for e in o["evidence"] for r in (json.loads(base64.b64decode(e["payload"])).get("predicate"),) if r}
 
 
 def person(o: Mapping[str, Any], environment: str, *, at: float | None = None, hours: float = 1, key: tuple | None = None, approval: str = "apr_01J00000000000000000000001",
-           operation: str = "approve", ids: Any = None, **over: str) -> dict[str, Any]:
+           operation: str = "approve", ids: Any = None, reviewers: Any = ("quinn",), target_reviewers: str | None = None, **over: str) -> dict[str, Any]:
     """The yes that a person signs for this order, and what it binds."""
     held = records_of(o).values()
-    binds = {"requirement_versions": [], "artifact_digests": [o["manifest"]["artifacts"][0]["digest"]], "evidence_ids": sorted(r["id"] for r in held) if ids is None else ids}
+    binds = {"requirement_versions": [], "artifact_digests": [o["manifest"]["artifacts"][0]["digest"]], "evidence_ids": sorted([*(r["id"] for r in held), *source_checks(environment, o["manifest"]).values()]) if ids is None else ids}
     policy = next(iter(r["policy_bundle"]["digest"] for r in held), "sha256:" + "7" * 64)
     from_ = datetime.fromtimestamp(time.time() if at is None else at, timezone.utc) - timedelta(minutes=1)
-    target = {**approves(environment, o["manifest"], o["intent"]["params"], approval_id=approval, binds=binds, policy=policy), "reason": "for a test", **over}
+    target = {**approves(environment, o["manifest"], o["intent"]["params"], approval_id=approval, binds=binds, policy=policy, reviewers=reviewers), "reason": "for a test", **over, **({"reviewers": target_reviewers} if target_reviewers else {})}
     signed = signed_operation({"capability": "RELEASE_APPROVAL", "operation": operation, "projects": [o["manifest"]["project_id"]], "decision_ref": "test", "nonce": new_id("evt"),
                                "target": target, "granted_at": stamp(from_.timestamp()), "expires_at": stamp((from_ + timedelta(hours=hours)).timestamp())}, key=key)
     return {"signed": signed, "binds": binds}
 
 
-def answer(o: Mapping[str, Any], environment: str, operation: str, producer: EvidenceProducer, *, newest: Mapping[str, str] | None = None, **over: Any) -> dict[str, Any]:
-    """The verification service's word which records of this file stand, under the deployer's number."""
+def answer(o: Mapping[str, Any], environment: str, operation: str, producer: EvidenceProducer, *, newest: Mapping[str, Any] | None = None, evidence_said: Mapping[str, str] | None = None,
+           reviewers: Any = (), at: float | None = None, **over: Any) -> dict[str, Any]:
+    """The verification service's word which records of this file stand, under the deployer's number. `newest`: {check: id or the whole entry}; `evidence_said`: {id: what became of it}."""
     m, held = o["manifest"], records_of(o)
-    said = {"operation": operation, "environment": environment, "file": m["artifacts"][0]["digest"], "newest": {n: r["id"] for n, r in held.items()} if newest is None else dict(newest)}
+    said = {"operation": operation, "environment": environment, "file": m["artifacts"][0]["digest"], "reviewers": list(reviewers),
+            "newest": {n: {"id": r["id"], "outcome": r["result"]["outcome"], "at": r["created_at"]} for n, r in held.items()}}
+    if newest is None or evidence_said is None:
+        said["newest"] |= {n: {"id": i, "outcome": "PASS", "at": stamp(at)} for n, i in source_checks(environment, m).items()}
+    said["evidence"] = dict.fromkeys(sorted(n["id"] for n in said["newest"].values()), "STANDS") | dict(evidence_said or {})
+    if newest is not None:
+        said["newest"] = {n: {"outcome": "PASS", "at": stamp(at), **(v if isinstance(v, Mapping) else {"id": v})} for n, v in newest.items()}
     r = evidence(99, digests=["sha256:" + "e" * 64], project_id=m["project_id"], created_at=stamp())
     r["id"], r["subject"] = new_id("evd"), {**r["subject"], "source_commit": m["source_commit"], "gate_item": {"gate": "OPERATIONS", "item": "STANDING"}}
     r["test_suite"]["suite_id"] = STANDING
@@ -85,10 +98,11 @@ def answer(o: Mapping[str, Any], environment: str, operation: str, producer: Evi
 
 
 def permitted(o: dict[str, Any], environment: str, operation: str, producer: EvidenceProducer, **how: Any) -> dict[str, Any]:
-    """The order with a person's yes and the answer to the deployer's question; a way back has neither."""
+    """The order with a person's yes and the answer to the deployer's question; of a way back the deployer kept the yes itself."""
+    at = how.get("at")
     if o["intent"]["kind"] == "ROLLBACK":
-        return o
-    return {**o, "approval": person(o, environment, **how), "standing": answer(o, environment, operation, producer)}
+        return {**o, "standing": answer({**o, "evidence": [producer.produce(r) for r in how["kept"].values()]}, environment, operation, producer, at=at)}
+    return {**o, "approval": person(o, environment, **how), "standing": answer(o, environment, operation, producer, at=at)}
 
 
 def orders(made: Mapping[str, Mapping[str, Any]], producer: EvidenceProducer, target: Callable[[], Any]) -> Callable[[str, Any, str], dict]:

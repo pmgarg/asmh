@@ -7,8 +7,9 @@ from asmh.release.deploy_service import DeployDesk, DeployDoor
 from asmh.release.deploy_verifier import (DATA_CHECKS, LEVEL5_CHECKS, DeploymentVerifier, VerifyDecision, deciding, level5_records, manifest_refusal,
                                           signed_checks)
 from asmh.release.cleanup import killed_ones
-from asmh.release.deploy_order import needed, order_of
+from asmh.release.deploy_order import order_of
 from asmh.release.deploy_permit import Permits, approves
+from asmh.release.people import kept_apart
 from asmh.release.drill_copy import DrillCopy
 from asmh.release.rehearsal_data import admitted as rehearsal_admitted
 from asmh.release.facts import ReleaseFacts
@@ -17,6 +18,7 @@ from asmh.release.guards import confirmed_intent, deployed_to_staging, release_g
 from asmh.release.health import HEALTH, HealthReading, HealthRule, HealthWatch
 from asmh.release.licensing import CodeIndex, licence_refusal, notice, obligations, verbatim_refusal
 from asmh.release.merge_licences import merge_licences
+from asmh.release.people import makers
 from asmh.release.model import (CONTROLLER, MANIFEST, PRODUCTION, STAGING, UNSIGNED, Unsigned, BuildResult, BuiltArtifact, Composition, intent_params,
                                 manifest_digest, manifest_of, manifest_record, release_params_digest, signer, tree_digest)
 from asmh.release.pipeline import ReleasePipeline
@@ -30,7 +32,7 @@ from asmh.release.targets import ContainerTarget, DeployFailed, DeployTarget, Re
 from asmh.release.trust import problem as trust_problem
 from asmh.release.trust import project_trust, signed_body, verified_trust
 
-__all__ = ["Permits", "approves", "needed", "killed_ones", "order_of", "rehearsal_admitted", "UNSIGNED", "Unsigned", "signer", "BUILD_IDENTITY", "BuildRecords", "BuildResult", "BuildService", "BuildZone", "BuilderDesk", "zoned_build", "BuiltArtifact", "CONTROLLER", "CodeIndex", "Composition", "Credential",
+__all__ = ["makers", "Permits", "approves", "kept_apart", "killed_ones", "order_of", "rehearsal_admitted", "UNSIGNED", "Unsigned", "signer", "BUILD_IDENTITY", "BuildRecords", "BuildResult", "BuildService", "BuildZone", "BuilderDesk", "zoned_build", "BuiltArtifact", "CONTROLLER", "CodeIndex", "Composition", "Credential",
            "ContainerTarget", "DATA_CHECKS", "DataRehearsal", "data_inputs", "StagingDesk", "StagingDoor", "StagingLook", "runs_alone", "ServiceStaging", "Checked", "DatasetBook", "DeployDesk", "DeployDoor", "DeployFailed", "DeployTarget", "DeploymentVerifier", "DrillCopy", "HEALTH", "HealthReading",
            "HealthRule", "HealthWatch", "LEVEL5_CHECKS", "MANIFEST", "PRODUCTION", "PROVENANCE", "ProjectEnd", "ReleaseFacts", "ReleaseGateEvidence", "ReleaseJudge", "ServiceJudge", "LATER", "security_inputs",
            "ReleasePipeline", "Revision", "STAGING", "StagingChecks", "StagingController", "VerifyDecision", "confirmed_intent", "dataset_version",

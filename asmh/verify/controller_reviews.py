@@ -28,6 +28,7 @@ from asmh.verify.oracles import judged_verdict
 from asmh.verify.protected_store import CONTROLLER, EVAL_OPERATOR
 
 SCOPE = "SCOPE"
+PERSON, REVIEWED = "PERSON", "REVIEWED"         # a person's signed PASS on the source; a signed review that said anything else
 _PURPOSE = "TEST_REVIEW authentication (FR-VR-06)"
 
 
@@ -205,9 +206,22 @@ def person_verdict(session: Any, check: Mapping[str, Any], candidate: Any, answe
     return {**asked, "answer": _signed_verdict(session, asked["check"], candidate, answer.get("answer") if isinstance(answer, Mapping) else None)}
 
 
+def _reviewed(session: Any, candidate: Any, answer: Any) -> None:
+    """FR-POL-06: who reviewed a change does not approve its release, also when the review let nothing pass (CR-0137). It decides nothing here."""
+    from asmh.evals.api import verify_source_review
+    try:
+        body = verify_source_review(answer["signed"]["decision"], answer["signed"]["packet"], trust(session.service))
+        mine = body["project_id"] == session.project
+    except (AsmhError, KeyError, TypeError, ValueError, AttributeError, RecursionError):
+        return                                                   # no person's signature on it
+    if mine:
+        session.service.ledger(session.project, {"kind": REVIEWED, "session": session.id, "candidate": candidate.commit, "person": body["reviewer"]["identity"]})
+
+
 def _signed_verdict(session: Any, check: Mapping[str, Any], candidate: Any, answer: Any) -> Any:
     from asmh.evals.api import verify_source_review
     if judged_verdict(check.get("oracle") or {}, answer)[0] != "PASS":
+        _reviewed(session, candidate, answer)
         return answer
     try:
         shown = answer["signed"]["packet"]                             # what the person was shown is checked as well as its digests
@@ -222,7 +236,7 @@ def _signed_verdict(session: Any, check: Mapping[str, Any], candidate: Any, answ
         why = f"{type(e).__name__}: {e}"
     if why:
         return {"qualified": False, "reason": f"the person's signed source review is not there or does not count: {why}"[:600]}
-    session.service.ledger(session.project, {"kind": "PERSON", "session": session.id, "check": str(check.get("id")), "candidate": candidate.commit,
+    session.service.ledger(session.project, {"kind": PERSON, "session": session.id, "check": str(check.get("id")), "candidate": candidate.commit,
                                              "person": body["reviewer"]["identity"], "decision": record_digest(thaw(answer["signed"]["decision"]))})
     return answer
 

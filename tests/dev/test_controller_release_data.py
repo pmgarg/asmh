@@ -395,6 +395,31 @@ def test_a_rehearsal_has_a_limited_time_and_its_end_is_looked_up(staged, monkeyp
     assert staged.ask("good")["rollback_rehearsal"] == "UNVERIFIABLE" and "not removed whole: volume left-over" in staged.said("rollback_rehearsal")
 
 
+def test_what_an_ended_check_left_is_owed_until_it_is_gone(monkeypatch):
+    """The same process goes on: its next check, or the service's own look, removes what the first try did not, and nothing runs before that."""
+    class Place:
+        tries, there, closed = 0, ["volume v"], False
+
+        def remove(self):
+            self.tries += 1
+            if self.tries == 1:
+                raise Unavailable("the container engine did not answer")
+            if self.tries == 3:
+                self.there = []
+
+        def here(self):
+            return self.there
+    monkeypatch.setattr(cleanup, "sweep_engine", lambda *a, **kw: [])
+    place = Place()
+    with pytest.raises(Unavailable, match="did not answer"), cleanup.gone_after(place, 60):
+        pass
+    with pytest.raises(cleanup.NotKept, match="volume v"):
+        cleanup.killed_ones()                                                  # it says that it removed it, and it is still there
+    cleanup.killed_ones()
+    cleanup.killed_ones()
+    assert place.tries == 3 and not place.there                                # and then it is forgotten
+
+
 @W.needs_build
 def test_a_file_that_the_build_service_did_not_sign_gets_nothing_signed(staged):
     """And every argument of the row with a false value; a result that the caller sends along."""

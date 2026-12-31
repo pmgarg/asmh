@@ -32,7 +32,9 @@ from asmh.verify.env_currency import DEFAULT_LOCKFILE, environment_identity, ver
 from tests.dev import protected_composition as PC
 from tests.dev import release_world as W
 from tests.dev import signed_approvals as SA
+from tests.dev import sign_in_words as SW
 from tests.dev import zone_services as Z
+from tests.dev.owner_signing import owner_key
 from tests.dev.later_phase_data import use_phase1_data_profile_for_later_phases
 from tests.dev.release_run import Run
 from tests.dev.test_controller_service import PRJ, project_of
@@ -135,33 +137,50 @@ def test_the_service_computes_and_signs_the_items_of_an_honest_release(built, zo
 @W.needs_build
 def test_the_service_says_which_of_its_records_stand_for_one_question_of_the_deployer(built, zone):
     """CR-0137 (PROPOSED). A true older record in the place of a newer one, or a revocation that the control plane left out, is seen in this answer; what other commits,
-    trees or files got is not in it, and an answer is given once. What the deployer does with it: test_deploy_service.py."""
-    m, names = built.handed["manifest"], ["SUP-1", "SUP-2", "smoke"]
-    about = {"environment": "STAGING", "commit": m["source_commit"], "tree": m["source_tree"], "file": m["artifacts"][0]["digest"], "names": names, "policy_bundle": Z.BUNDLE}
+    trees or files got is not in it, and an answer is given once. It names every check, also one that nobody asked about, and every person whose signed review is here.
+    What the deployer does with it: test_deploy_service.py."""
+    m, unknown = built.handed["manifest"], "evd_01J00000000000000000000077"
+    about = {"environment": "STAGING", "commit": m["source_commit"], "tree": m["source_tree"], "file": m["artifacts"][0]["digest"], "evidence": [unknown], "policy_bundle": Z.BUNDLE}
     numbers = (f"dpl_{n:032x}" for n in range(100))
 
-    def ask(**over):
+    def whole(**over):
         what = {**about, "operation": next(numbers), **over}
         r = zone.kept.verifier.verify_evidence(zone.service.release_standing(**what)).record
         said = json.loads(r["result"]["details"])
         assert {k: said[k] for k in ("operation", "environment", "file")} == {k: what[k] for k in ("operation", "environment", "file")}
         assert r["test_suite"]["suite_id"] == STANDING and r["subject"]["source_commit"] == what["commit"] and r["verifier"]["identity"] == "asmh-verification-controller"
-        return said["newest"]
+        return said
+
+    def ask(**over):
+        return {n: v["id"] for n, v in whole(**over)["newest"].items()}
     assert ask() == {}                                           # nothing was signed about it yet
     first = zone.items(built.handed)
     assert ask() == {i: r["id"] for i, r in first.items()} and set(first) == {"SUP-1", "SUP-2"}
-    assert ask(names=["SUP-1"]) == {"SUP-1": first["SUP-1"]["id"]}
+    ids = {i: r["id"] for i, r in first.items()}
+    said = whole(evidence=[unknown, *ids.values()])
+    assert said["evidence"] == {unknown: "UNKNOWN", **dict.fromkeys(ids.values(), "STANDS")} and said["reviewers"] == []
+    assert said["newest"]["SUP-1"] == {"id": ids["SUP-1"], "outcome": "PASS", "at": first["SUP-1"]["created_at"]}
+    assert set(whole(evidence=[*ids.values()], commit="9" * 40)["evidence"].values()) == {"UNKNOWN"}                       # signed, but about another commit
     assert ask(commit="9" * 40) == ask(tree="9" * 40) == ask(file="sha256:" + "0" * 64) == {}
     again = zone.items(change(built, lambda h: h.update(reports={})))                 # the same release is looked at again
     assert again["SUP-2"]["result"]["outcome"] == "FAIL" and ask() == {**{i: r["id"] for i, r in first.items()}, **{i: r["id"] for i, r in again.items()}}
     newest = ask()
+    assert whole()["newest"]["SUP-2"]["outcome"] == "FAIL"
+    assert whole(evidence=[ids["SUP-2"], newest["SUP-2"]])["evidence"] == {ids["SUP-2"]: "REPLACED", newest["SUP-2"]: "STANDS"}
     zone.controller.ledger(PRJ, {"kind": REVOCATION, "evidence": newest["SUP-2"]})
-    assert ask()["SUP-2"] != newest["SUP-2"]
+    assert ask()["SUP-2"] != newest["SUP-2"] and whole(evidence=[newest["SUP-2"]])["evidence"] == {newest["SUP-2"]: "REVOKED"}
+    for kind, person in (("PERSON", "Olivia "), ("REVIEWED", "quinn"), ("PERSON", "quinn"), ("APPROVED", "vera")):          # who approved a requirement reviewed no change
+        zone.controller.ledger(PRJ, {"kind": kind, "person": person, "candidate": "8" * 40})
+    for commit, person in ((m["source_commit"], "sam"), ("8" * 40, "rita")):      # the security review of this very release (CR-0132), and of another one
+        zone.controller.ledger(PRJ, {"kind": "SIGN_IN_REVIEW", "person": person, "candidate": commit, "question": "sha256:" + "0" * 64, "verdict": "APPROVE"})
+    assert whole()["reviewers"] == ["olivia", "quinn", "sam"]
+    many = [f"evd_01J{n:023d}" for n in range(300)]              # a real approval of production binds about 70
+    assert whole(evidence=many)["evidence"] == dict.fromkeys(many, "UNKNOWN")
     used = "dpl_" + "f" * 32
     ask(operation=used)
     with pytest.raises(PolicyDenied, match="answered already"):
         ask(operation=used)
-    for wrong in ({"operation": "dpl_1"}, {"operation": "bld_" + "0" * 32}, {"environment": "TEST"}, {"names": []}, {"names": "SUP-1"}, {"names": ["SUP-1\n"]}, {"commit": "HEAD"}, {"file": None}):
+    for wrong in ({"operation": "dpl_1"}, {"operation": "bld_" + "0" * 32}, {"environment": "TEST"}, {"evidence": []}, {"evidence": "evd_1"}, {"evidence": ["evd_1\n"]}, {"evidence": [unknown] * 2001}, {"commit": "HEAD"}, {"file": None}):
         with pytest.raises(ValidationError):
             ask(**wrong)
     with pytest.raises(PolicyDenied, match="nothing is said"):
@@ -173,7 +192,17 @@ NO_MODEL = {"models": [], "missing": ""}
 
 def security(built, **adversarial):
     """What the control plane hands over for SEC-1 and QLT-2, with its own answer for SEC-2."""
-    return {**{k: built.handed[k] for k in ("manifest", "file", "inputs")}, "adversarial": {"outcome": "PASS", "said": "of the control plane", "risky": [], "of": {}, "signed_in": [], "threat": NO_MODEL, **adversarial}}
+    return {**{k: built.handed[k] for k in ("manifest", "file", "inputs")}, "adversarial": {"outcome": "PASS", "said": "of the control plane", "risky": [], "of": {}, "signed_in": [], "threat": NO_MODEL, "review": SW.signed_review(PRJ, sources(built)), **adversarial}}
+
+
+OBLIGATIONS = {"TO-ADD": [f"{REQ}.AC1"], "TO-MUL": [f"{REQ}.AC2"]}
+
+
+def sources(built, *, commit=None, models=(), version=1, kw=(), **over):
+    """What a person is asked to read of this release, made here from the same requirement and design that the service was shown."""
+    m = built.handed["manifest"]
+    return SW.question(commit or m["source_commit"], m["source_tree"], {REQ: SA.requirement(REQ, version=version, **over)},
+                       SA.design(PRJ, OBLIGATIONS, {REQ: version}, **dict(kw)), models)
 
 
 COUNTS = {"check": "mutation", "outcome": "PASS", "threshold": 0.7, "killed": 9, "survived": 1, "unverifiable": 0, "mutants": 10}
@@ -223,10 +252,63 @@ def test_sec_1_takes_the_authenticated_interfaces_from_what_was_approved(built, 
     monkeypatch.setattr(ReleaseJudge.__init__, "__kwdefaults__", {**ReleaseJudge.__init__.__kwdefaults__, "attack": lambda *a, **k: Scan(tools={"zap": "stand-in"})})
     zone.whole()
     SA.show(zone.service, SA.requirement(REQ, version=2, **over), day=1, obligations={"TO-ADD": [f"{REQ}.AC1"], "TO-MUL": [f"{REQ}.AC2"]}, **kw)
-    r = zone.items(security(built, **about), "security")["SEC-1"]["result"]
+    review = SW.signed_review(PRJ, sources(built, version=2, models=about.get("threat", NO_MODEL)["models"], kw=kw, **over))     # a yes lifts nothing that a source names
+    r = zone.items(security(built, **about, review=review), "security")["SEC-1"]["result"]
     assert r["outcome"] == ("PASS" if says is None else "UNVERIFIABLE"), r["details"]
     assert says is None or says.format(REQ=REQ) in r["details"] and "NOT attacked" in r["details"]
     assert "that no threat model exists" in r["details"] or about
+
+
+@W.needs_build
+def test_sec_1_passes_only_on_a_persons_signed_security_review_of_exactly_this_release(built, zone, monkeypatch):
+    """AT-FR-RL-03, CR-0132 point 3. The reviewer's own probe: "Employees must prove their identity before accessing records" holds no word of the list, the attack saw no
+    sign-in, and SEC-1 is open until an independent person signed for this commit and these sources. A "no" stays, whoever says yes later."""
+    monkeypatch.setattr(ReleaseJudge.__init__, "__kwdefaults__", {**ReleaseJudge.__init__.__kwdefaults__, "attack": lambda *a, **k: Scan(tools={"zap": "stand-in"})})
+    zone.whole()
+    says = {"statement": "Employees must prove their identity before accessing records."}
+    SA.show(zone.service, SA.requirement(REQ, version=2, **says), day=1, obligations=OBLIGATIONS)
+    asked = sources(built, version=2, **says)
+
+    def sec(review):
+        r = zone.items(security(built, review=review), "security")["SEC-1"]["result"]
+        return r["outcome"], r["details"]
+    stranger, writer = owner_key("somebody"), {"authors": ("run_1", "human:olivia-owner")}
+    good = SW.signed_review(PRJ, asked)
+    edited = copy.deepcopy(good)
+    next(iter(edited["packet"]["content"].values()))["commit"] = "9" * 40
+    unsigned = {**good, "signed": {**good["signed"], "signature": ""}}
+    denied = SW.signed_review(PRJ, asked, verdict="DENY")
+    made = SW.signed_review
+    for name, review, why in (
+            ("no review", {}, "no person has said yet"), ("another commit", made(PRJ, sources(built, commit="9" * 40, version=2, **says)), "about another commit"),
+            ("the older requirement", made(PRJ, sources(built)), "not those in force"), ("another threat model", made(PRJ, sources(built, version=2, models=_people("ANONYMOUS")["models"], **says)), "not those in force"),
+            ("another tree", made(PRJ, {**asked, "tree": "9" * 40}), "about another commit"), ("words that ask something else", made(PRJ, {**asked, "statement": "Is it blue?"}), "about another commit"),
+            ("another project", made("prj_01J00000000000000000000099", asked), "another approval"), ("another question", made(PRJ, asked, subject="constraint_check"), "another approval"),
+            ("another role", made(PRJ, asked, role="owner"), "another approval"), ("other binds", made(PRJ, asked, binds={"artifact_digests": ["sha256:" + "0" * 64]}), "binds another content"),
+            ("no signature", unsigned, "does not count"), ("altered after it was signed", edited, "does not count"), ("a stranger's key", made(PRJ, asked, key=stranger), "does not count"),
+            ("the author", made(PRJ, asked, **writer), "not an independent one"), ("eight days old", made(PRJ, asked, at=SW.stamp(days=8)), "older than 7 days"),
+            ("a request that ended", made(PRJ, asked, until=SW.stamp(minutes=1)), "request ended"), ("half of it", {"packet": good["packet"]}, "does not count")):
+        outcome, said = sec(review)
+        assert outcome == "UNVERIFIABLE" and "no person has said yet" in said and why in said, (name, outcome, said)
+    outcome, said = sec(good)
+    assert outcome == "PASS" and "no sign-in is needed by the signed security review of olivia-owner" in said, said
+    assert sec(denied)[0] == "UNVERIFIABLE" and "did not find" in sec(denied)[1]
+    assert sec(made(PRJ, asked))[0] == "UNVERIFIABLE" and "did not find" in sec({})[1]
+    (yes, no) = [e for e in zone.controller.entries(PRJ) if e["kind"] == "SIGN_IN_REVIEW"]
+    assert (yes["verdict"], no["verdict"]) == ("APPROVE", "DENY") and yes["person"] == "olivia-owner" and yes["question"] == no["question"] == record_digest(asked)
+
+
+@W.needs_build
+def test_who_wrote_the_requirements_does_not_answer_for_the_sign_in(built, zone, monkeypatch):
+    """AT-FR-POL-06: known to the service from the signed requirement review, whatever the packet of the control plane names."""
+    monkeypatch.setattr(ReleaseJudge.__init__, "__kwdefaults__", {**ReleaseJudge.__init__.__kwdefaults__, "attack": lambda *a, **k: Scan(tools={"zap": "stand-in"})})
+    zone.whole()
+    zone.service.ask("approved_now")
+    session = next(s for s in zone.controller.sessions(PRJ) if s.approved is not None)
+    assert session.approved.authors == ("tsk_writer",)
+    session.approved.authors = ("human:Olivia-Owner",)
+    r = zone.items(security(built), "security")["SEC-1"]["result"]
+    assert r["outcome"] == "UNVERIFIABLE" and "not an independent one" in r["details"]
 
 
 @W.needs_build
@@ -307,7 +389,7 @@ def test_a_row_is_asked_with_what_it_names_and_nothing_else(built, zone):
     m = h["manifest"]
     good = {"manifest": m, "file": h["file"], "trust": h["trust_record"], "envelopes": h["envelopes"], "reports": h["reports"], "admitted": [list(x) for x in h["admitted"]],
             "copied": h["copied"], "profile": "COMMERCIAL_SAAS"}
-    look = {"manifest": m, "file": h["file"], "risky": [], "threat": NO_MODEL, "asked": record_digest([])}
+    look = {"manifest": m, "file": h["file"], "risky": [], "threat": NO_MODEL, "review": {}, "asked": record_digest([])}
     assert (set(good), set(look)) == (set(GATES["RELEASE_SUPPLY"].about), set(GATES["RELEASE_SECURITY"].about))
 
     def ask(gate="RELEASE_SUPPLY", about=good, **over):

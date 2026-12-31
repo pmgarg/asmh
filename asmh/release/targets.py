@@ -8,6 +8,8 @@ production and nothing here calls it one.
 * The door changes over only once the new revision answers its readiness question, so a revision that does not start gets no traffic.
 * Which file a revision runs is measured, not remembered: `running` packs the folder its container has mounted again and gives that digest.
   The folder is mounted read-only; what the install script wrote into the container's own disk is not measured.
+* What has to go is written down (`leaving`) before the door is touched, and stays written down until the door no longer names it and the engine has no
+  such container (CR-0112 point 5). Every later call goes on with it: after an error, after a crash between any two steps, and when nothing serves here.
 * Stored data (`environment.store` of the runtime manifest) lies in one volume per environment, which every release of it uses. A rollback
   changes the program and never the data."""
 from __future__ import annotations
@@ -24,7 +26,7 @@ import time
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Callable, Iterator, Mapping, Protocol, Sequence
+from typing import Any, Callable, Iterable, Iterator, Mapping, Protocol, Sequence
 
 from asmh.core.api import AsmhError, PolicyDenied, ReadView, Unavailable, ValidationError, documents, workdirs
 from asmh.release import bundle, router
@@ -38,6 +40,7 @@ FULL_STAGES = (25, 100)                        # LLD C15 step 7; the canary befo
 ADDRESS = "127.0.0.2"                          # of this computer alone, and not the one address that the verification controller may speak with (CR-0137)
 CANARY_PERCENT = 5
 INSTALL_LIMIT_S = 600
+CONFIRM_S = 5.0                                # how long the door may take to say that it sends nothing to what must go
 BACKUPS = 3                                    # of the production store, one before each change of what runs there
 _ENV = {k: os.environ[k] for k in ("PATH", "HOME", "DOCKER_HOST") if k in os.environ}
 
@@ -99,22 +102,25 @@ class ContainerTarget:
         with self._held(environment) as state:
             done = state["keys"].get(revision.key, {})
             if done.get("state") == "FAILED":
+                self._settle(environment, state)
                 raise DeployFailed(f"{revision.key} failed here: {done['reason']}")
             mine = next((r for r in state["active"] if r["key"] == revision.key), None)
             if done.get("state") == "DONE" and (mine is None or mine["percent"] >= revision.percent):
+                self._settle(environment, state)
                 return {"revision": revision.key, "replayed": True}
             if len(revision.digests) != 1:
                 raise ValidationError("a revision runs exactly one release file")
             state["keys"][revision.key] = {"state": "BEGUN", "release_id": revision.release_id}
+            same = next((r for r in state["active"] if (r["release_id"], r["digest"]) == (revision.release_id, revision.digests[0])), None)
+            entry = same if same and self._inspect(same["container"]).get("Running") else None
+            if entry is None:                                    # until it serves it is something that must not stay
+                self._leave(state, {"key": revision.key, "release_id": revision.release_id, "digest": revision.digests[0], "container": self._name(environment, revision.key)})
             self._save(environment, state)
-            same = [r for r in state["active"] if (r["release_id"], r["digest"]) == (revision.release_id, revision.digests[0])]
             try:
-                entry = same[0] if same and self._inspect(same[0]["container"]).get("Running") else self._start(environment, revision, state)
+                entry = entry or self._start(environment, revision, state)
                 self._ready(environment, entry)
             except DeployFailed as e:
-                self._discard([c for c in [self._name(environment, revision.key)] if all(r["container"] != c for r in state["active"])])
-                state["keys"][revision.key].update(state="FAILED", reason=str(e)[:600])
-                self._save(environment, state)
+                self._failed(environment, state, revision.key, str(e))
                 raise
             others = [r for r in state["active"] if r["container"] != entry["container"]]
             left, kept = 100 - (revision.percent if others else 100), []
@@ -135,6 +141,7 @@ class ContainerTarget:
                 self._change_over(environment, state, [])
                 state["keys"][key] = {"state": "DONE", "release_id": None}
                 self._save(environment, state)
+            self._settle(environment, state)
             return {"revision": key, "release_id": None}
 
     def keep(self, environment: str, key: str, release_id: str, digest: str) -> dict[str, Any]:
@@ -142,68 +149,127 @@ class ContainerTarget:
         nothing: when the release is not running, nothing changes, and `kept` says so."""
         with self._held(environment) as state:
             if state["keys"].get(key, {}).get("state") not in ("DONE", "FAILED"):
-                there = next((r for r in self.running(environment) if (r.release_id, r.digests) == (release_id, (digest,))), None) if state["active"] else None
-                entry = None if there is None else next(r for r in state["active"] if r["key"] == there.key)
+                entry = next((r for r in state["active"] if (r["release_id"], r["digest"]) == (release_id, digest) and self._up(r) == (digest,)), None)
                 if entry is None:
                     return {"kept": False}
                 self._change_over(environment, state, [{**entry, "key": key, "percent": 100}])
                 state["keys"][key] = {"state": "DONE", "release_id": release_id, "digest": digest, "percent": 100}
                 self._save(environment, state)
+            self._settle(environment, state)
             return {"kept": state["keys"][key]["state"] == "DONE", "revision": key, "release_id": release_id, "percent": 100, "digest": digest}
 
     def fail(self, environment: str, key: str, reason: str) -> None:
         with self._held(environment) as state:
-            stay = [r for r in state["active"] if r["key"] != key]
-            if stay and len(stay) != len(state["active"]):
-                stay[0] = {**stay[0], "percent": 100 - sum(r["percent"] for r in stay[1:])}
-                self._change_over(environment, state, stay)
-            state["keys"].setdefault(key, {}).update(state="FAILED", reason=reason[:600])
-            self._save(environment, state)
+            self._failed(environment, state, key, reason)
 
     def take_away(self, environment: str, key: str, stays: str, reason: str) -> None:
         """A rollback whose earlier release `stays` may not or cannot come back: every other release leaves the traffic and is ended, and nothing is started.
         What the environment has of `stays` is left as it is found, for a person. The key is spent only when the door and the engine confirm it."""
         with self._held(environment) as state:
-            gone = [r for r in state["active"] if r["release_id"] != stays]
-            if gone:
-                left = [r for r in state["active"] if r["release_id"] == stays][:1]
-                self._change_over(environment, state, [{**r, "percent": 100} for r in left])
-            if state["active"] or gone:
-                shown = {r["key"] for r in self.traffic(environment)["revisions"] or ()} - {r["key"] for r in state["active"]}
-                if shown or any(self._inspect(r["container"]) for r in gone):
-                    raise Unavailable(f"the failed release was not confirmed to be out of {environment}")
+            left = [r for r in state["active"] if r["release_id"] == stays][:1]
+            self._change_over(environment, state, [{**r, "percent": 100} for r in left])
             state["keys"].setdefault(key, {}).update(state="FAILED", reason=reason[:600])
             self._save(environment, state)
 
+    def _failed(self, environment: str, state: dict[str, Any], key: str, reason: str) -> None:
+        """The verdict is written down with what must go, before anything is tried: whoever comes again finds a spent key and never starts this release."""
+        stay = [r for r in state["active"] if r["key"] != key]
+        state["keys"].setdefault(key, {}).update(state="FAILED", reason=reason[:600])
+        if stay and len(stay) != len(state["active"]):           # one that serves everybody is not taken away without another
+            stay[0] = {**stay[0], "percent": 100 - sum(r["percent"] for r in stay[1:])}
+            self._change_over(environment, state, stay)
+        else:
+            self._save(environment, state)
+            self._settle(environment, state)
+
     def _change_over(self, environment: str, state: dict[str, Any], active: list[dict[str, Any]]) -> None:
-        """The door first, then the containers nobody is sent to any more, once they had time to answer what they had."""
-        gone = [r["container"] for r in state["active"] if all(r["container"] != a["container"] for a in active)]
-        self._route(environment, active)
-        state["active"] = active
+        """Writes down what serves and what must go, then the door, then the containers nobody is sent to any more."""
+        stays = {r["container"] for r in active}
+        for r in state["active"]:
+            if r["container"] not in stays:
+                self._leave(state, r)
+        state["active"], state["leaving"] = active, [r for r in state.get("leaving", ()) if r["container"] not in stays]
         self._save(environment, state)
-        if gone:
-            time.sleep(1.0)
-            for c in gone:
+        self._route(environment, active)
+        self._settle(environment, state)
+
+    @staticmethod
+    def _leave(state: dict[str, Any], entry: Mapping[str, Any]) -> None:
+        if all(entry["container"] != r["container"] for r in state.get("leaving", ())):
+            state["leaving"] = [*state.get("leaving", ()), dict(entry)]
+
+    def _settle(self, environment: str, state: dict[str, Any]) -> None:
+        """Ends what must go, and forgets it only when both say so: the door sends nothing there, and the engine has no such container. The engine is also
+        asked for revisions that nobody wrote down here. Whatever is not confirmed stays written down for the next call."""
+        serves = {r["container"] for r in state["active"]}
+        gone = [r for r in state.get("leaving", ()) if r["container"] not in serves]
+        there = {*(r["container"] for r in gone), *self._revisions(environment)} - serves
+        if self._strays(environment, state["active"], there):
+            self._route(environment, state["active"])
+            until = time.monotonic() + CONFIRM_S
+            while stray := self._strays(environment, state["active"], there):
+                if time.monotonic() > until:
+                    raise Unavailable(f"the release of {', '.join(stray)} was not confirmed to be out of the traffic of {environment}")
+                time.sleep(0.1)
+        if there := sorted(c for c in there if self._inspect(c)):
+            time.sleep(1.0)                                      # time to answer what they had
+            for c in there:
                 self._docker("stop", "-t", "10", c)
-            self._discard(gone)
+            self._discard(there)
+            if still := [c for c in there if self._inspect(c)]:
+                raise Unavailable(f"{', '.join(still)} was not confirmed to be out of {environment}")
+        if state.get("leaving"):
+            state["leaving"] = []
+            self._save(environment, state)
+
+    def _strays(self, environment: str, active: Sequence[Mapping[str, Any]], gone: Iterable[str]) -> list[str]:
+        """To which revisions beside `active` the door sends requests now. A door that is not there sends none."""
+        try:
+            shown = self.traffic(environment)["revisions"] or ()
+        except Unavailable:
+            if self._inspect(self._door(environment)).get("Running"):
+                raise
+            return []
+        return sorted(r["key"] for r in shown if r["key"] not in {a["key"] for a in active} or r.get("host") in gone)
+
+    def _revisions(self, environment: str) -> set[str]:
+        """Every container of a revision that the engine has of this environment, whatever is written down here."""
+        said = self._ok("ps", "-a", "--format", "{{.Names}}", "--filter", f"label={LABEL}={self.id}", "--filter", f"label=asmh.environment={environment}",
+                        "--filter", "label=asmh.revision")
+        return {c for c in said.split() if c.startswith(self._name(environment, "")[:-12])}
 
     # -------------------------------------------------------------------------------------------------- what it says
     def outcome(self, environment: str, key: str) -> dict[str, Any] | None:
-        return self._state(environment)["keys"].get(key)
+        """`pending`: something that must go was not confirmed to be gone yet, so nothing here is over."""
+        state = self._state(environment)
+        done = state["keys"].get(key)
+        return {**done, "pending": True} if done and state.get("leaving") else done
 
     def running(self, environment: str) -> tuple[Revision, ...]:
-        """What the door sends traffic to and what runs there, both asked now. A revision whose container is down has no digest."""
+        """What the door sends traffic to and what runs there, both asked now. A revision whose container is down has no digest. What must go is among
+        them as long as the door or the engine still has it, also when nothing else serves."""
         state = self._state(environment)
-        if not state["active"]:
+        serves = {r["container"] for r in state["active"]}
+        going = [r for r in state.get("leaving", ()) if r["container"] not in serves]
+        if not state["active"] and not going:
             return ()
-        shares = {r["key"]: r["percent"] for r in self.traffic(environment)["revisions"] or ()}
-        out = []
-        for r in state["active"]:
-            seen = self._inspect(r["container"])
-            tree = self._tree(r["digest"])
-            up = seen.get("Running") and seen.get("sources") and seen["sources"] <= {str(tree / d) for d in (bundle.SOURCE, bundle.ARTIFACT, bundle.DEPENDENCIES)}
-            out.append(Revision(r["key"], r["release_id"], (_measured(tree),) if up else (), shares.get(r["key"], 0)))
-        return tuple(out)
+        try:
+            shown = self.traffic(environment)["revisions"] or ()
+        except Unavailable:
+            if state["active"] or self._inspect(self._door(environment)).get("Running"):
+                raise
+            shown = ()
+        shares = {r["key"]: r["percent"] for r in shown}
+        mine = {r["key"] for r in state["active"]}
+        going = [r for r in going if r["key"] in shares and r["key"] not in mine or self._inspect(r["container"])]
+        return (*(Revision(r["key"], r["release_id"], self._up(r), shares.get(r["key"], 0)) for r in state["active"]),
+                *(Revision(r["key"], r["release_id"], self._up(r), 0 if r["key"] in mine else shares.get(r["key"], 0)) for r in going))
+
+    def _up(self, entry: Mapping[str, Any]) -> tuple[str, ...]:
+        """The file that the container of this revision runs from, measured; nothing when it is down."""
+        seen, tree = self._inspect(entry["container"]), self._tree(entry["digest"])
+        up = seen.get("Running") and seen.get("sources") and seen["sources"] <= {str(tree / d) for d in (bundle.SOURCE, bundle.ARTIFACT, bundle.DEPENDENCIES)}
+        return (_measured(tree),) if up else ()
 
     def traffic(self, environment: str) -> dict[str, Any]:
         """The door's own word: the routes it uses, and what the real requests to each revision came to since it started."""
@@ -416,7 +482,8 @@ class ContainerTarget:
         only what the order names too is removed. Asked for again it finds nothing to do."""
         if others := {r["key"] for r in self._state(environment)["active"]} - set(ends):
             raise ValidationError(f"{environment.lower()} serves what this order does not name: {', '.join(sorted(others))}")
-        if self._state(environment)["active"]:
+        state = self._state(environment)
+        if state["active"] or state.get("leaving"):
             self.clear(environment, key)
         named = set(removes) & set(self.left(environment))
         for kind, end in (("container", ("rm", "-f", "-v")), ("network", ("network", "rm"))):
@@ -598,7 +665,7 @@ class ContainerTarget:
         if not file.exists():
             return {"active": [], "keys": {}}
         state = documents.read(file, "the state of the environment", refuse=Unavailable)
-        if not isinstance(state.get("active"), list) or not isinstance(state.get("keys"), dict):
+        if not isinstance(state.get("active"), list) or not isinstance(state.get("keys"), dict) or not isinstance(state.get("leaving", []), list):
             raise Unavailable(f"the state of the environment {file} lacks what is active in it")
         return state
 
@@ -694,6 +761,12 @@ class ReleaseAdapter:
 
     def perform(self, intent: Mapping[str, Any], *, idempotency_key: str) -> dict[str, Any]:
         params, environment, key = intent["params"], self._environment(intent), intent["idempotency_key"]
+        if (done := self.target.outcome(environment, key) or {}).get("state") == "FAILED":         # decided: only what must go is still to do, nothing is tried again
+            if self.kind == "ROLLBACK" and params.get("remains") is not None:
+                self.target.take_away(environment, key, params["restores"], done["reason"])
+            else:
+                self.target.fail(environment, key, done["reason"])
+            raise DeployFailed(done["reason"])
         if self.kind == "ROLLBACK" and "removes" in params:
             return dict(self.target.retire(environment, key, params["ends"], params["removes"]))
         if self.kind == "ROLLBACK" and params.get("remains") is not None:                # CR-0112 point 5: first only taken away, nothing is started
@@ -741,7 +814,7 @@ class ReleaseAdapter:
         detail = {"running": [vars(r) | {"digests": list(r.digests)} for r in now], "outcome": dict(done)}
         if done.get("state") == "FAILED":
             back = self.kind == "ROLLBACK" and params.get("remains") is not None         # not over while the failed release is still there (CR-0112)
-            return ("ABSENT" if back and any(r.release_id != params["restores"] for r in now) else "DIFFERENT"), detail
+            return ("ABSENT" if done.get("pending") or back and any(r.release_id != params["restores"] for r in now) else "DIFFERENT"), detail
         if self.kind == "ROLLBACK" and "removes" in params:      # the end of the project: done is when nothing serves and nothing it names is there
             there = sorted(set(params["removes"]) & set(self.target.left(environment)))
             return ("ABSENT" if now or there else "PRESENT"), {**detail, "left": there}
