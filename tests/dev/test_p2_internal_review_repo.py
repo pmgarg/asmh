@@ -728,11 +728,13 @@ def test_what_the_tool_calls_do_not_show_goes_back_to_the_builder(monkeypatch, w
     CHANGE = Change("t", "x", "c", "b")
     cons = [{"id": "CON-1", "version": 1, "priority": "MANDATORY"}]
     ev = {"strict_all_mandatory": "FAIL", "candidate": {"source_commit": "c"}, "results": [{"constraint": {"id": "CON-1", "version": 1}, "verdict": "UNVERIFIABLE", "evidence": [why]}]}
-    rows = {"t": {"project_id": "P"}, "e": {"project_id": "P", "change": CHANGE._asdict(), "evaluation": ev, "digest": record_digest(ev), "set_digest": ConstraintControl._set_digest(cons)}}
+    rows = {"t": {"project_id": "P"}, "e": {"project_id": "P", "change": CHANGE._asdict(), "evaluation": ev, "digest": record_digest(ev), "set_digest": ConstraintControl._set_digest(cons),
+                                                      "facts": {"calls": "what the runs did"}}}
     u = SimpleNamespace(projections=SimpleNamespace(get=lambda _k, i: SimpleNamespace(data=rows[i])))
     c = object.__new__(ConstraintControl)
     c.cp = SimpleNamespace(store=SimpleNamespace(read=lambda: nullcontext(u)))
     monkeypatch.setattr(ConstraintControl, "applicable", lambda *_a: cons)
     monkeypatch.setattr(ConstraintControl, "_evaluation_id", lambda *_a: "e")
+    monkeypatch.setattr(ConstraintControl, "_facts", lambda *_a: {"calls": "what the runs did"})
     got = c.graph_of(CHANGE)
     assert got.startswith(start) and way_on in got
