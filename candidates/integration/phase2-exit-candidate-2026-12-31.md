@@ -13,11 +13,12 @@ record stays as it is, with its runs 52461901807, 52464657809, 52461910149 and 5
 | The stand-in of a stored evaluation carries what the task's runs did, like a real one (`test_p2_internal_review_repo.py`) | dec4e9ce | test code only |
 | A run's result that is handed in beside the turn of the checkpoints counts as progress; before, it was taken off as bookkeeping and the trial could end STALLED while it was going on (`asmh/evals/conductor.py`; `test_cp26_runtime_stall.py`: `test_a_result_committed_beside_the_checkpoints_turn_is_progress_not_its_bookkeeping`). Found by this candidate's own CI | a9addf08 (merge of phase 1's 2a6588d8) | phase 1's own; phase 2's paid run needs it |
 | The retry helper of the tests judges each call by itself (DEC28C-02, the reviewer's answer of 31 December on phase 1, point 2): only the engine's own record of a denial for time, written while it worked on exactly that call and its request, ends a try; a later call with the same request key, every other refusal and every other error are final (`tests/dev/timely.py`, `test_timely.py`) | 0ba34706 | phase 1's and phase 2's, the same text |
+| Before each test file, the garbage of the earlier files is collected and what is left is set aside from later collections (`tests/dev/conftest.py`; `test_cp32_switch_interval.py`: `test_what_earlier_test_files_left_is_set_aside_and_the_collector_stays_on`). A full garbage collection stopped a long test process for 0.57 s, which no 250 ms decision survives. No limit and no other test changed; real runs keep the runner's own setting | this commit | test code only |
 | P2-IR03, the three points of the reviewer's answer of 29 December | 3a10cd32 | phase 2 |
 | The reviewer's later item: constraint evidence and the task's runs and tool calls | 868a8812 | phase 2 |
 | The same kinds of mistake elsewhere: trace report, record of broken architecture rules | b8e1dea2 | phase 2 |
 
-Four earlier pushes of this candidate lack the last correction of the retry helper, the first three also the correction in the conductor, and the first two also one or both corrected tests. Their runs are records, no evidence for this commit (CR-0100):
+Five earlier pushes of this candidate lack the test setup's garbage collection, the first four also the last correction of the retry helper, the first three also the correction in the conductor, and the first two also one or both corrected tests. Their runs are records, no evidence for this commit (CR-0100):
 
 - 1302b70911504305ea3d43561f1f75da7f5261ce. Full CI by hand 52879255258 ended with three red parts: the list of jobs; the stand-in (two cases); and
   `test_trust_anchor_the_delivery_record[empty]`, whose setup needs one ordinary answer within the policy decision's time limit: the shared machine was too slow, so the
@@ -27,7 +28,13 @@ Four earlier pushes of this candidate lack the last correction of the retry help
 - dec4e9ced5dbe66407bcd73fc6ae64785a70addd. In its CI 52888144159 (pull request, stopped by the next push) `test_a_real_pi_dag_regression_is_restored_…`
   ended STALLED: this found the fault in the conductor. The same test passed in 52888160125 (by hand). kvm-phase2 52888157736 was stopped for the next push.
 - 9eb23caaf740d22e86a238234cd42b9fffdda34b. Full CI by hand 52896587042 passed in all jobs (29,629 tests). In 52895894238 (pull request) `test_composed_the_scope_reaches_the_evidence_…`
-  failed: a policy decision missed its time limit on the shared machine and was refused, as it must be. kvm-phase2 52908045782 and kvm-eval-trial 52908093811 were stopped for this commit.
+  failed: a policy decision missed its time limit on the shared machine and was refused, as it must be. kvm-phase2 52908045782 and kvm-eval-trial 52908093811 were stopped for the next push.
+- e8d25a31d8f442d95ebcffa2537478cf93639bac. Full CI by hand 52909416260 and 52917392460: in both, one test failed at the same place,
+  `test_a_grant_that_ran_out_lets_the_next_run_ask_and_the_owner_answer[dependency]`, which was 0.6 s longer than in the two runs in which it passed. Cause: the garbage
+  collection above. Shown with the same test files here: a collection forced at that decision takes 567 ms and the test fails in the same way; with the correction it takes
+  10 ms and the test passes. In 52909413094 (pull request) `test_r1_same_key_retry_after_admission_invalidated_gets_no_decision[profile-altered-with-metadata]` failed: an
+  answer was ready only after the server's budget, on a machine on which that whole test file took up to three times as long. kvm-phase2 52909418631 passed. kvm-eval-trial 52909421008 failed
+  (trial ended at its wall limit): the builder had started both microVM runs at the same time, and the two runners are one machine. They run one after the other for this commit.
 
 ## P2-IR03
 

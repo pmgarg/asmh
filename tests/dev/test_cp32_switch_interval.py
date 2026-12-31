@@ -76,6 +76,13 @@ def test_full_collections_are_bounded_never_lowered_or_disabled(thresholds):
     assert gc.isenabled()
 
 
+def test_what_earlier_test_files_left_is_set_aside_and_the_collector_stays_on():
+    """tests/dev/conftest.py, `_earlier_files_leave_no_long_collection`: a decision of 4 ms met a collection of about 0.6 s in a long test process."""
+    import gc
+    assert gc.isenabled()
+    assert gc.get_freeze_count() > len(gc.get_objects()) > 0
+
+
 _CHURN = """
 import gc, json
 from asmh.adapters.endpoints import bound_full_collections

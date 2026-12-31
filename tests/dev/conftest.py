@@ -1,5 +1,7 @@
 """Builder-test fixtures. The approved-policy register is replaced by two development fixture policies for every
 test, except tests that request `real_policy_register` and the files of the real runs, `PAID_RUNS` (which see the real register)."""
+import gc
+
 import pytest
 
 from tests.dev.config_fixture import DEV_POLICIES
@@ -16,6 +18,19 @@ def pytest_configure(config):
 def pytest_runtest_protocol(item, nextitem):
     from tests.dev.as_root import protocol
     return protocol(item, nextitem)
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _earlier_files_leave_no_long_collection(request):
+    """A full garbage collection stops every thread, a policy decision of 4 ms included, for as long as it takes to look at every object of the
+    process (see FULL_COLLECTION_EVERY in asmh/adapters/endpoints.py). One test process holds what hundreds of earlier tests left behind, which no
+    plane does, so the collection could take longer than a decision may (NFR-PF-01, 250 ms). Before each test file the garbage is collected and what
+    is left is set aside from later collections. The collector stays on, and no limit of a decision changes. A real run keeps the runner's own."""
+    if request.node.path.name.startswith(PAID_RUNS):
+        return
+    gc.unfreeze()
+    gc.collect()
+    gc.freeze()
 
 
 @pytest.fixture(autouse=True)
