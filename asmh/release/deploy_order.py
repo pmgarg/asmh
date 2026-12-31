@@ -1,4 +1,4 @@
-"""CR-0137 (PROPOSED, not approved): what a deployment needs beside the build's signature (FR-RL-03, FR-RL-06; K3 section 5).
+"""CR-0137: what a deployment needs beside the build's signature (FR-RL-03, FR-RL-06; K3 section 5).
 
 The deployer does nothing on a release file alone. With each `apply` the control plane hands over an order, and `refusal` compares it with the deployment:
 
@@ -34,7 +34,8 @@ def needed(environment: str, manifest: Mapping[str, Any]) -> tuple[str, ...]:
     """The gate items and staging checks whose signed PASS a deployment to this environment rests on."""
     if environment == STAGING:
         return "SUP-1", "SUP-2"
-    return "SUP-1", "SUP-2", "APV-3", *LEVEL5_CHECKS, *(DATA_CHECKS if manifest["changes_data"] is not False else ())
+    data = DATA_CHECKS if manifest["changes_data"] is not False else ()
+    return ("SUP-1", "SUP-2", "APV-3", *LEVEL5_CHECKS, *data)
 
 
 def mandatory(environment: str, manifest: Mapping[str, Any]) -> tuple[str, ...]:
