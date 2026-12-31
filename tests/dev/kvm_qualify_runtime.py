@@ -44,7 +44,7 @@ def test_the_runtime_of_this_commit_is_qualified_in_a_microvm(pi_image, base_reg
     try:
         for t, p, agent, _merges in _trial(base, policy_of, pi_kw=kw):
             assert t.adapter.rt.KIND == "microvm"
-            report = qualify_composed(t, p, agent, seen["asked"], boot_s=900, now=datetime.now(timezone.utc))
+            report, *_ = qualify_composed(t, p, agent, seen["asked"], boot_s=900, now=datetime.now(timezone.utc))
         keep(report, to)
         assert not (why := L._qualification({"qualification": str(to)})), why                    # the launcher takes what stands there
         print(f"the runtime {report['adapter_digest']} is qualified: {to}")

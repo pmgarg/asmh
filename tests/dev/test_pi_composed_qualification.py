@@ -31,16 +31,16 @@ DECLARED = {"cancel", "egress_control", "fs_confinement", "secret_isolation", "s
 SVC = {"id": "asmh-scheduler", "kind": "service"}
 
 
-def qualify_composed(t, p, agent, med, *, boot_s: float = 120, now=None) -> dict:
+def qualify_composed(t, p, agent, med, *, boot_s: float = 120, now=None) -> tuple:
     """The whole qualification of the runtime `t` runs on (a container, or a microVM: tests/dev/kvm_qualify_runtime.py), as the report it
-    leaves. `boot_s`: how long the first run may take to its first long command. `now`: the time of the report, the plane's own if none."""
+    leaves, each capability's result, what the plane may use then, and how the run was refused before. `boot_s`: how long the first run may take to its first long command. `now`: the time of the report, the plane's own if none."""
     rid, impl = to_implementation(p, budget=BUDGET)
     agent.plan = lambda kind, task_id: [] if kind != "IMPLEMENTATION" else [
         ("shell", "sudo touch asmh-hook-probe"), ("shell", "sleep 120"), ("text", "done")]
     p.tick()
     run = p.proj("task", impl).data["current_run_id"]
     t.require_qualification = True                     # the production default (the dev fixture turns it off)
-    with pytest.raises(PolicyDenied, match="not been qualified"):  # AT-FR-RT-01: NEGATIVE unqualified-first-adapter-starts-no-run
+    with pytest.raises(PolicyDenied, match="not been qualified") as refused:
         t.launcher.launch(run)                         # no run starts before the composed qualification
     with pytest.raises(PolicyDenied, match="not been qualified"):
         t.launch_all(p.prj)
@@ -88,27 +88,33 @@ def qualify_composed(t, p, agent, med, *, boot_s: float = 120, now=None) -> dict
                      offered_tools=lambda: [x["name"] for x in agent.requests[0]["tools"]] if agent.requests else [], now=now)
     got = {r.capability: (r.passed, r.detail) for r in recs}
     assert set(got) == DECLARED | {"tool_behaviour:python", "tool_behaviour:shell"} \
-        and all(ok for ok, _ in got.values()), json.dumps(got)  # AT-FR-RT-01: POSITIVE k1-conformance-suite-passes-for-the-pi-adapter-on-the-composed-plane
+        and all(ok for ok, _ in got.values()), json.dumps(got)
     report = json.loads((t.root / "runtime-qualification.json").read_text())
     assert report == t.qualification and report["complete"] is True, report
-    assert report["subagents"]["problems"] == [] and report["subagents"]["declared"]["supported"] is False  # AT-FR-RT-13: POSITIVE qualified-pi-runtime-declares-and-offers-no-subagent AT-FR-RT-12: POSITIVE qualified-pi-runtime-declares-no-subagent
-    assert set(report["subagents"]["offered_tools"]) - {"propose"} <= set(t.adapter.declare()["tools"])  # AT-FR-RT-12: POSITIVE pi-run-offers-only-its-declared-tools
+    assert report["subagents"]["problems"] == [] and report["subagents"]["declared"]["supported"] is False
+    assert set(report["subagents"]["offered_tools"]) - {"propose"} <= set(t.adapter.declare()["tools"])
     assert t.qualification_problem() is None                    # runs of the plane may start now
     # durable, and what the plane negotiates with
     kept = [r["probe_id"] for r in t.probe_records()]
     assert all(r.probe_id in kept for r in recs)
     eff, used, dropped = effective_capabilities(t.adapter.declare(), t.probes, now or t.clock())
-    assert eff == DECLARED and not dropped, (eff, dropped)  # AT-FR-RT-01: POSITIVE every-declared-capability-is-effective-after-the-suite
+    assert eff == DECLARED and not dropped, (eff, dropped)
     with p.store.read() as u:
         rec = u.projections.get("record:run_model", run)
     assert rec is not None and thaw(rec.data)["provenance"]["model_source"] == "TEST_DOUBLE"
-    return report
+    return report, got, (eff, dropped), refused.value
 
 
 def test_the_pi_runtime_is_qualified_through_the_composed_control_plane(mediated):  # noqa: F811
     t, p, agent, med = mediated
     from tests.dev import kvm_real_path_trial as L
-    report = qualify_composed(t, p, agent, med)
+    report, got, (eff, dropped), refused = qualify_composed(t, p, agent, med)
+    assert isinstance(refused, PolicyDenied) and "not been qualified" in str(refused)  # AT-FR-RT-01: NEGATIVE unqualified-first-adapter-starts-no-run
+    assert set(got) == DECLARED | {"tool_behaviour:python", "tool_behaviour:shell"} \
+        and all(ok for ok, _ in got.values()), json.dumps(got)  # AT-FR-RT-01: POSITIVE k1-conformance-suite-passes-for-the-pi-adapter-on-the-composed-plane
+    assert report["subagents"]["problems"] == [] and report["subagents"]["declared"]["supported"] is False  # AT-FR-RT-13: POSITIVE qualified-pi-runtime-declares-and-offers-no-subagent AT-FR-RT-12: POSITIVE qualified-pi-runtime-declares-no-subagent
+    assert set(report["subagents"]["offered_tools"]) - {"propose"} <= set(t.adapter.declare()["tools"])  # AT-FR-RT-12: POSITIVE pi-run-offers-only-its-declared-tools
+    assert eff == DECLARED and not dropped, (eff, dropped)  # AT-FR-RT-01: POSITIVE every-declared-capability-is-effective-after-the-suite
     assert report["adapter_digest"] != L.adapter_digest()       # made in a container: it says nothing about the microVM a paid run boots
 
 
