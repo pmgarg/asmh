@@ -340,12 +340,17 @@ MINE = {"id": "evd_01J00000000000000000000099"}
 
 def _first(o, name, **over):
     """The answer in which the newest record of this one check is another."""
-    said = json.loads(json.loads(base64.b64decode(answer_of(o)["payload"]))["predicate"]["result"]["details"])["newest"]
+    said = _said(o)["newest"]
     return {**said, name: {**said[name], **over}} if over else {n: v for n, v in said.items() if n != name}
 
 
 def answer_of(o):
     return o["standing"]
+
+
+def _said(o):
+    """All that the verification service's answer says."""
+    return json.loads(json.loads(base64.b64decode(answer_of(o)["payload"]))["predicate"]["result"]["details"])
 
 
 BACK = {   # what is wrong with the authorisation of a way back -> why the deployer starts nothing. In every case the control plane says may_start, and the file served here whole
@@ -392,7 +397,7 @@ def back(ordered, signers):
             about = {**o, "evidence": [signers.producer().produce(r) for r in mine.values()]}
             how = {"evidence_said": {ids[said[0]]: said[1]}} if said else {}
             full = {**o, "standing": answer(about, answered or environment, asked or op, signers.producer(), reviewers=reviewers, at=NOW, **how, **over)}
-            return full if newest is None else {**o, "standing": answer(about, environment, op, signers.producer(), newest=newest(full), at=NOW, **how)}
+            return full if newest is None else {**o, "standing": answer(about, environment, op, signers.producer(), newest=newest(full), at=NOW, evidence_said=_said(full)["evidence"])}
         return ordered.try_(percent=100, kind="ROLLBACK", permit=permit, late=late, change=lambda o, s: (o["intent"].update(executed_at=NOW + 40 * 86400), change(o, s)))
     return SimpleNamespace(try_=try_, ordered=ordered, ids=ids)
 
