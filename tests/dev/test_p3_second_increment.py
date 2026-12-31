@@ -3,7 +3,7 @@ served, its owner accepts another request over the plane's API, and the same pro
 
 Nothing here writes the plane's state: what moves the project are its own API, its own proposals endpoint, its approval service, the owner's
 operations and its own rounds. STAND-INS, none of which counts for an acceptance: those of tests/dev/path_world.py (the agents and the persons
-are scripts, the data-admission profile and the test keys of the policy bundle), and the two texts of CR-0121, applied as the loader would."""
+are scripts, the data-admission profile and the test keys of the policy bundle)."""
 from __future__ import annotations
 
 import io
@@ -17,18 +17,14 @@ from asmh.api.api import serve_in_thread
 from asmh.api.cli import main as cli
 from asmh.core.api import ADMISSION_RECORD, ReadView, sign_data_statement, thaw
 from asmh.discovery.api import EVALUATION, SUBJECT, UPDATE
-from asmh.gates import catalogue as C
 from asmh.policy.api import HumanToken
-from asmh.schemas import overlays
-from asmh.schemas.registry import SchemaSet, load_k5_files
 from tests.dev import test_integration_flow as IF
 from tests.dev import test_p5_parallel_composed as TPC
 from tests.dev.k5_fixtures import SYNTHETIC_DATASET, trust_synthetic_owner, typed_phrase
 from tests.dev.path_world import FIRST_BUILD, SCRIPT, Agents, PathWorld, bound, discovery, elicitation, operations, write
 from tests.dev.test_verify_service import needs_grader
 
-TEXTS = Path(__file__).resolve().parents[2] / "candidates" / "phase3"
-OWNER, REVIEWER = IF.OWNER, IF.REVIEWER
+OWNER = IF.OWNER
 MORE = "The answer of GET /add also says whether the sum is even, in the JSON field even."
 EASY = {"criterion": "a client adds two numbers with one address and reads the sum", "journey_ids": ["J1"]}
 PARITY = {"criterion": "a client reads from the same answer whether the sum is even", "journey_ids": ["J1"]}
@@ -38,19 +34,9 @@ SIGNED = {"decided_by": OWNER["id"], "authorization": "sha256:" + "a" * 64}
 
 
 @pytest.fixture
-def approved_texts(monkeypatch):
-    """STAND-IN for the approval of CR-0121: the two files as the two lists of approved additions would load them."""
-    deployed = overlays.k5_with_overlays()
-    files = {k: deployed.schema(k) for k in deployed.keys()}
-    text = json.loads((TEXTS / "CR-0121.k5-validation-plan.json").read_text())
-    for patch in text["patches"]:
-        files[patch["overlay_key"]] = overlays.apply_schema_patch(load_k5_files()[patch["base_schema"]], {"cr": text["cr"], "status": text["status"], **patch})
-    planned = SchemaSet(files)
-    monkeypatch.setattr(overlays, "k5_with_overlays", lambda: planned)
-    item, real = "CR-0121.gate-product-validation.json", C.read_gate_item_overlay
-    monkeypatch.setattr(C, "GATE_ITEM_OVERLAYS", (*C.GATE_ITEM_OVERLAYS, item))
-    monkeypatch.setattr(IF, "trial_manifest", lambda criteria, plain=IF.trial_manifest: bound(plain(criteria)))      # QA's manifest names the address each time
-    monkeypatch.setattr(C, "read_gate_item_overlay", lambda name: json.loads((TEXTS / item).read_text()) if name == item else real(name))
+def named_address(monkeypatch):
+    """QA's manifest names the address each time."""
+    monkeypatch.setattr(IF, "trial_manifest", lambda criteria, plain=IF.trial_manifest: bound(plain(criteria)))
 
 
 # ------------------------------------------------------------------------------------------------ the scripted agents
@@ -112,44 +98,13 @@ AGENTS = {**SCRIPT, "DISCOVERY": first_report, "ELICITATION": requirements, "DES
 
 
 class World(PathWorld):
-    """The persons answer also what CR-0121 asks: the owner approves the discovery reports and accepts each increment, the reviewer evaluates the obligations."""
+    """The path's world with an owner who asks for more. What CR-0121 asks of the persons: IF.validation_people."""
 
     def __init__(self, at: Path, *, policy_registry: Any):
         super().__init__(at, policy_registry=policy_registry, on_github=False)
-        self.answered: list[tuple[str, str]] = []
 
     def product(self, **more: Any) -> Any:
-        world = self
-
-        class Reading(Agents):
-            def launch_all(self, pid: str) -> Any:
-                out = super().launch_all(pid)
-                world.reports(self.p)
-                return out
-        import tests.dev.path_world as PW
-        plain, PW.Agents = PW.Agents, Reading
-        try:
-            return super().product(script=AGENTS, **more)
-        finally:
-            PW.Agents = plain
-
-    def reports(self, p: Any) -> None:
-        """The owner reads and approves a discovery report (the evaluation operator's word would not be a person's)."""
-        for a in p.listing("approval"):
-            if a.state == "REQUESTED" and a.data["kind"] == "DISCOVERY":
-                p.cp.approvals.grant(a.entity_id, dict(OWNER), a.data["binds_digest"], acknowledged_assumptions=a.data.get("required_acknowledgements") or ())
-                self.answered.append(("DISCOVERY", a.data["subject"]["type"]))
-
-    def people(self) -> list[str]:
-        self.reports(self.p)
-        done = super().people()
-        for a in self.p.conductor.open_approvals():
-            who = {SUBJECT: OWNER, EVALUATION: REVIEWER}.get((a.get("subject") or {}).get("type"))
-            if who is not None:
-                self.p.cp.approvals.grant(a["id"], dict(who), a["binds_digest"])
-                self.answered.append((a["subject"]["type"], a["subject"]["id"]))
-                done.append(f"REVIEW {a['subject']['type']}")
-        return done
+        return super().product(script=AGENTS, **more)
 
     def by_owner(self, *argv: str) -> tuple[int, Any]:
         """The owner's own command against the plane's API."""
@@ -188,7 +143,7 @@ class World(PathWorld):
 
 
 @needs_grader
-@pytest.mark.usefixtures("phase6_data", "approved_texts")
+@pytest.mark.usefixtures("phase6_data", "named_address")
 def test_a_second_increment_goes_through_p15_with_an_updated_report_to_its_own_release(phase4_registry, tmp_path):
     w = World(tmp_path, policy_registry=phase4_registry)
     try:
@@ -240,7 +195,8 @@ def second_increment(w: World) -> None:
     second = w.newest()
     assert second.entity_id != first and second.state == "DEPLOYED", (project().state, w.record.errors[-3:], w.agents.acks[-6:])
     after = project()
-    assert after.state == "OPERATIONS" and after.data["discovery_report"]["version"] == 2 and ("DISCOVERY", UPDATE) in w.answered
+    assert after.state == "OPERATIONS" and after.data["discovery_report"]["version"] == 2
+    assert any(a.data["kind"] == "DISCOVERY" and a.data["subject"]["type"] == UPDATE and a.state == "GRANTED" for a in w.p.listing("approval"))
     evaluated = [thaw(r.data) for r in w.p.listing("record:" + EVALUATION)]
     assert sorted((e["release"] == first, e["obligation"]["what"]) for e in evaluated) == sorted(
         [(True, EASY["criterion"]), (False, EASY["criterion"]), (False, PARITY["criterion"])])

@@ -54,6 +54,7 @@ def test_a_wrong_variant_is_refused_by_the_protected_test_that_sees_it(store, ev
 # ------------------------------------------------------------------------------------------------ the unchanged core
 NAMED = {  # module: names of a domain in its code, and why this is no logic of the design or the verification of that domain
     "arch/profiles.py": set(PROFILES) - {"GENERIC"},              # the profile definitions
+    "discovery/validation_plan.py": {"WEB_SAAS"},                 # the accessibility obligation the FRS gives web products by that name (FR-RQ-14)
     "policy/mandatory.py": {"WEB_SAAS"},                          # the project of the policy bundle's own example inputs
     "verify/manifest.py": {"DATA_PIPELINE"},                      # one of the product categories K5 allows in a runtime manifest
     "verify/test_plan.py": {"WEB_SAAS"},                          # the check items the FRS lists by that name (web products)

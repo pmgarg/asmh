@@ -22,7 +22,6 @@ import binascii
 import io
 import json
 import os
-import shutil
 import signal
 import subprocess
 import sys
@@ -35,7 +34,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
-from asmh.core.api import Conflict, PolicyDenied, Unavailable, ValidationError, bounded, bytes_digest, canonical_json, documents, record_digest, workdirs
+from asmh.core.api import Conflict, PolicyDenied, Unavailable, ValidationError, bounded, bytes_digest, canonical_json, documents, holes, record_digest, workdirs
 from asmh.release import bundle, licensing, scanners
 from asmh.release.source_proof import SourceProof
 from asmh.thread.api import register_file
@@ -296,7 +295,7 @@ class Builder:
                 bundle.unpack(f, to)
         else:
             to.mkdir()
-            shutil.copyfile(artifact, to / artifact.name)
+            holes.copy_file(artifact, to / artifact.name)
 
     def _report(self, sbom: Mapping[str, Any]) -> dict[str, Any]:
         with workdirs.held("scan") as work:

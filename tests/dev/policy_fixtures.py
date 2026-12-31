@@ -54,7 +54,7 @@ OLD_BUNDLE = ROOT / "tests/dev/data/bundle-1.0.0-phase1.3"       # the base bund
 
 
 def copy_phase4(dest: Path) -> Path:
-    """The base bundle with the PROPOSED rules of the later phases, unsigned (the tests sign with synthetic keys; the owner's bundle in force
+    """The base bundle with the rules of the later phases, unsigned (signed by the owner: signed_1_2_0; the bundle in force for phase 2
     denies every deploy): CR-0112, who deploys and with which approval; CR-0110, who plans the repair of an incident; CR-0120, each kind of
     write on the repository host; CR-0150, that a builder may send a coordination notice."""
     copy_base(dest)
@@ -73,6 +73,19 @@ def copy_phase4(dest: Path) -> Path:
     meta = json.loads((dest / "bundle.json").read_text())
     set_meta(dest, version="1.2.0-phase4.0", serial=3, **{k: [*meta[k], "asmh.host"] for k in ("packages", "mandatory")})
     return dest
+
+
+SIGNED_1_2_0 = ROOT / "tests/dev/data/proposed-policy-1.2.0"
+
+
+def signed_1_2_0():
+    """The registry with the bundle 1.2.0 as its two signers signed it (31 December 2026), under the register of the signers' real keys."""
+    from asmh.policy.api import PolicyBundleRegistry
+    from asmh.policy.bundle import PolicyTrust
+    ensure_tools()
+    reg = PolicyBundleRegistry(PolicyTrust.from_file(ROOT / "governance/policies/policy-signers.json"))
+    reg.load(SIGNED_1_2_0)
+    return reg
 
 
 def copy_old(dest: Path) -> Path:

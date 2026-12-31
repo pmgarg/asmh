@@ -18,6 +18,7 @@ from dataclasses import replace
 from typing import Any, Callable, Mapping
 
 from asmh.core.api import Conflict, EffectContext, GuardContext, PreconditionFailed, create_intent, record_digest, thaw
+from asmh.gates.api import NOT_APPLICABLE
 from asmh.release.api import CONTROLLER, PRODUCTION, STAGING, Unsigned, confirmed_intent, end_refusal, intent_params, manifest_digest
 from asmh.sched.release_tree import (IN_PRODUCTION, ReleaseTree, manifest_of, order_problem, releases, serving_release, serving_steps)
 
@@ -77,7 +78,7 @@ class ReleaseMachine:
         path = getattr(self.cp, "release_paths", {}).get(rel.data.get("project_id"))
         with path.gates.one_look() if path is not None else nullcontext():
             states = {g: svc.evaluate(rel.entity_id, g).state for g in need}
-        return [f"gate {g} is {s}" for g, s in states.items() if s not in ("PASS", "WAIVED", "NOT_APPLICABLE")] or (
+        return [f"gate {g} is {s}" for g, s in states.items() if s not in ("PASS", "WAIVED", NOT_APPLICABLE)] or (
             [] if need else [f"no gate of stage {which}"])
 
     def _approved(self, ctx: GuardContext, rel: Any, kind: str) -> tuple[bool, str]:

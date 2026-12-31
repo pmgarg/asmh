@@ -14,7 +14,7 @@ from asmh.sched.scheduler import SchedulerGuards
 from tests.dev import test_integration_flow as IF
 from tests.dev.k5_fixtures import SYNTHETIC_DATASET, trust_synthetic_owner, typed_phrase
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401
-from tests.dev.test_p3_validation_plan import World, _later, approved_texts, world  # noqa: F401
+from tests.dev.test_p3_validation_plan import World, _later, world  # noqa: F401
 from tests.dev.test_request_coverage import RUN37, _spec_world, proj, reqs
 
 NEXT = "GET /half?n=<integer> answers HTTP 200 with the JSON body {\"half\": 4} for n=8."

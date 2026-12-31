@@ -166,14 +166,14 @@ def _strip(node: Any) -> Any:
     return copy.deepcopy(node)
 
 
-def body_schema(kind: str, *, frozen: bool = False) -> dict[str, Any]:
-    return json.loads(_body_schema(kind, frozen, None if frozen else changed_body_key(kind)))
+def body_schema(kind: str, *, frozen: bool = False, phase: int = RUNTIME_PHASE) -> dict[str, Any]:
+    return json.loads(_body_schema(kind, frozen, None if frozen else changed_body_key(kind, phase)))
 
 
 def proposal_config(role: str, task_kind: str, composed: Collection[str] | None = None, *, phase: int = RUNTIME_PHASE) -> dict[str, Any]:
     """The runtime-config entries for the proposal tools of one run (empty kinds: the tools are not offered)."""
     kinds = kinds_for(role, task_kind, composed, phase=phase)
-    return {"proposal_kinds": kinds, "proposal_schemas": {k: body_schema(k) for k in kinds}}
+    return {"proposal_kinds": kinds, "proposal_schemas": {k: body_schema(k, phase=phase) for k in kinds}}
 
 
 def envelope_ids(run_id: str, kind: str, target: Mapping[str, Any], body: Mapping[str, Any],

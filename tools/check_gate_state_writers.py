@@ -19,7 +19,9 @@ from pathlib import Path
 WORD = "NOT_APPLICABLE"
 OWNER = "asmh/gates/applicability.py"
 OTHER_MEANINGS = {
+    "asmh/discovery/report.py": "mark of a stakeholder class of a discovery report (C06.7), not a gate state",
     "asmh/evals/exit_report.py": "exit-report obligation action (S0.3.6), not a gate state",
+    "asmh/ops/resilience.py": "recovery point of a product that keeps nothing (CR-0133), not a gate state",
     "asmh/req/review.py": "stakeholder-map entry status (workstream C, S1.7.x), not a gate state",
     "asmh/router/routing.py": "verifier model-diversity marker (workstream C, router), not a gate state",
     "asmh/security/admission.py": "dependency fact value for publisher attestation (workstream B, S1.19.x admission); "

@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence
 
 from asmh.core.api import AsmhError, PolicyDenied, PreconditionFailed, ReadView, ValidationError, bytes_digest, new_id, record_digest, thaw, workdirs
-from asmh.gates.api import ApplicabilityContext, GateInputs
+from asmh.gates.api import NOT_APPLICABLE, ApplicabilityContext, GateInputs
 from asmh.release.api import CONTROLLER, PRODUCTION, STAGING, Unsigned, signer
 from asmh.sched.release_tree import BASELINE, manifest_of
 from asmh.sched.sign_in_reviews import sign_in_answer
@@ -333,7 +333,7 @@ class ReleaseGates:
             looked = [svc.record(release_id, gate)[0] for gate in sorted(svc.catalogue.gates)]
         for ev in looked:
             rows.append(ev.as_record())
-            if ev.state not in ("PASS", "WAIVED", "NOT_APPLICABLE"):
+            if ev.state not in ("PASS", "WAIVED", NOT_APPLICABLE):
                 bad.append(f"{ev.gate} is {ev.state}")
         said = [{k: v for k, v in r.items() if k != "evaluated_at"} for r in rows]
         with self.cp.store.read() as u:

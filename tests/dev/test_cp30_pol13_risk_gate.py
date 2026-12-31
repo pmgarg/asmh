@@ -271,7 +271,7 @@ def test_an_assessment_needs_a_registered_person_a_scope_and_an_outcome_that_fit
 def test_cp30_pol13_the_gate_item_overlay_is_applied_only_as_approved():
     from asmh.gates.catalogue import (GATE_ITEM_OVERLAYS, apply_gate_item_overlay, read_gate_item_overlay,
                                       with_gate_item_overlays)
-    assert GATE_ITEM_OVERLAYS == ("CR-0041.gate-high-residual-risk.json",)
+    assert GATE_ITEM_OVERLAYS == ("CR-0041.gate-high-residual-risk.json", "CR-0121.gate-product-validation.json")        # the second one counts from phase 3
     ov = read_gate_item_overlay(GATE_ITEM_OVERLAYS[0])
     core = core_catalogue()
     cat = apply_gate_item_overlay(core, ov)

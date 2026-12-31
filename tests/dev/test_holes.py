@@ -164,6 +164,7 @@ PLAIN_COPIES = {
     "evals/away_backup.py:part_of": "the owner's sealed backup, whose archive holds every byte it writes",
     "evals/service_backup.py:_write": "the same: the services' own records from that backup",
     "policy/bundle.py": "the signed policy bundle",
+    "release/targets.py:_door_up": "the harness's own router program",
     "security/agent_vm.py": "the console of the VM, bounded; the owner's own files for the guest",
     "security/dep_install.py": "admitted wheels",
     "security/restore.py": "the owner's backup",

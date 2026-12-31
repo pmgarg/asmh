@@ -4429,7 +4429,7 @@ class ControlPlane:
             raise ValidationError(f"project {project_id} already has its gate service")
         # checkpoint 30 (owner decision 6, FR-POL-13; CR-0041 gate-item overlay): whatever catalogue the project's gate
         # service is given carries the approved overlay items (SEC-RSK-1, decided by the risk register's check)
-        base = with_gate_item_overlays(catalogue or core_catalogue())
+        base = with_gate_item_overlays(catalogue or core_catalogue(), self.engine.enabled_phase)
         # checkpoint 24 (FR-VR-28, S1.17.4 open integration item): the SECURITY gate of a project whose active profile
         # needs a threat model carries the obligations derived from its current reviewed model, read per evaluation
         catalogue_of = None if catalogue is not None else (

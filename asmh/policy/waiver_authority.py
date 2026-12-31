@@ -125,7 +125,7 @@ def envelope_digest(envelope: Mapping[str, Any]) -> str:
 
 OPERATION_FORMAT = "asmh-owner-operation/1"
 OPERATION_SIGNER_ROLE = "OWNER_APPROVER"
-# CR-0170 (proposed): one operation may also be signed with a key that has no other right (OPERATION_SIGNERS below)
+# CR-0170: one operation may also be signed with a key that has no other right (OPERATION_SIGNERS below)
 OPERATION_ALGORITHM = "SSH-ED25519"              # verified with the public register alone: a plane holds no key
 _OPERATION_FIELDS = frozenset({"format", "capability", "operation", "projects", "decided_by", "decision_ref", "nonce", "granted_at",
                                "expires_at", "signer"})

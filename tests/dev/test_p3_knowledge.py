@@ -35,9 +35,9 @@ class P:
         self.store = SqliteStateStore(tmp / "state.db")
         self.p = _Plane(self.store, Clock(), policy_engine=_policy_engine(registry, self.store), evidence=self.evidence)
         ids = self.p.cp.run_identity(RUN_KEYS, "k1")
-        self.b2 = self.p.cp.run_endpoints(policy=AllowAll(), policy_bundle=lambda r: POLICY_BUNDLE, run_identity=ids,
-                                          pipeline=self.p.cp.proposal_pipeline(decide=self.p.cp.policy_engine.decide))
-        self.ids, self.a = ids, _Project(self.p, ids, self.b2)
+        self.ids = ids
+        self.b2 = self.endpoints()
+        self.a = _Project(self.p, ids, self.b2)
         checks = merge_checks(self.p.eng, evidence_store_of=self.evidence.store, evidence_status=evidence_status,
                               current_versions_of=self.evidence.versions, policy_allows=lambda a, b: True, policy_version=lambda: "1")
         self.k = K.KnowledgeService(self.p.eng, clock=self.p.clock.iso, evidence_of=checks.evidence, versions_of=lambda pid, commit: self.versions[commit],
@@ -48,6 +48,10 @@ class P:
                                gateway_allows=lambda dc: True, proposal_kinds_of=proposal_kinds_for,
                                protected_of=plane_protected_of(self.store, self.p.cp.protected_store_of, CONTROLLER,
                                                                qa_reference_of=lambda pid: [], grader_material_of=lambda pid: []))
+
+    def endpoints(self):
+        return self.p.cp.run_endpoints(policy=AllowAll(), policy_bundle=lambda r: POLICY_BUNDLE, run_identity=self.ids,
+                                       pipeline=self.p.cp.proposal_pipeline(decide=self.p.cp.policy_engine.decide))
 
     @property
     def prj(self): return self.a.prj
@@ -413,15 +417,6 @@ def test_the_retention_period_of_the_project_wins_over_the_180_days(s):
 
 
 # ------------------------------------------------------------------------------------------ CR-0122: the evidence shows what the entry says
-@pytest.fixture
-def approved_form(monkeypatch):
-    """STAND-IN for the approval of CR-0122: its file as the list of approved additions would load it."""
-    from asmh.schemas import overlays
-    from tests.dev.test_p3_change_texts import overlaid_forms
-    forms = overlaid_forms()
-    monkeypatch.setattr(overlays, "k5_with_overlays", lambda: forms)
-
-
 def test_a_successful_run_verifies_no_observation_that_its_evidence_does_not_show(s):
     """"A successful run alone shall not verify an unrelated observation." """
     other = K.proven_sentence(new_id("req") + ".AC1")
@@ -668,10 +663,12 @@ def test_a_later_copy_with_bad_sources_takes_nothing_away_from_the_entry_it_copi
 
 
 # ------------------------------------------------------------------------------------------ CR-0122: the form
-def test_the_new_kinds_and_fields_reach_the_agent_and_come_back_through_the_run_api(s, approved_form):
+def test_the_new_kinds_and_fields_reach_the_agent_and_come_back_through_the_run_api(s, phase6_data):
     """The agent's own form shows them, the real run endpoint and pipeline take them, and a compatibility goes with its version."""
     from asmh.adapters.api import proposal_body_schema
-    assert {"bound_versions", "supersedes", "derived_from"} <= set(proposal_body_schema("memory.propose")["properties"])
+    s.p.eng.enabled_phase = 3
+    s.b2 = s.endpoints()                     # the plane composes its endpoint and its pipeline for the phase of its engine
+    assert {"bound_versions", "supersedes", "derived_from"} <= set(proposal_body_schema("memory.propose", phase=3)["properties"])
     first = s.propose(s.proven())
     eid = s.propose(s.proven("pydantic@2.9.0"), "COMPATIBILITY", bound_versions=["pydantic@2.9.0"])
     s.round()
@@ -684,10 +681,13 @@ def test_the_new_kinds_and_fields_reach_the_agent_and_come_back_through_the_run_
     assert set(s.shown()) == {f"project-memory/{first}"}
 
 
-def test_without_the_approved_text_the_new_fields_are_refused_and_the_new_kinds_are_not_shown(s):
+def test_below_phase_3_the_new_fields_are_refused_and_the_new_kinds_are_not_shown(s):
+    from asmh.thread.memory import context_entries
     with pytest.raises(AssertionError, match="REJECTED|400"):
         s.propose(s.proven("pydantic@2.9.0"), "COMPATIBILITY", bound_versions=["pydantic@2.9.0"])
     _plant(s, s.proven("pydantic@2.9.0"), entry_kind="COMPATIBILITY", bound_versions=["pydantic@2.9.0"])
     s.finish()
     s.round()
-    assert s.shown() == {}
+    with s.store.read() as u:
+        shown, withheld = context_entries(u, s.prj, max_chars=10_000)
+    assert shown == [] and len(withheld) == 1 and "not a control-plane memory record" in withheld[0]

@@ -5,7 +5,7 @@ from asmh.gates.standards import (EXCEPTION_CLASSES, RISK_CLASSES, ExceptionDeci
                                   control_records, exception_decision)
 from asmh.gates.profiles import (EffectiveProfile, ProfileBundle, apply_profiles, builtin_bundle_path,
                                  check_definition, read_bundle)
-from asmh.gates.applicability import (CHANGE_TYPES, RULES_VERSION, Applicability, ApplicabilityContext, applies,
+from asmh.gates.applicability import (CHANGE_TYPES, NOT_APPLICABLE, RULES_VERSION, Applicability, ApplicabilityContext, applies,  # noqa: F401 (NOT_APPLICABLE: to compare with)
                                       check_catalogue_rules)
 from asmh.gates.evaluator import (GATE_STATES, CheckResult, GateEvaluation, GateRecords, ItemEvidence, ItemOutcome, WaiverView,
                                   evaluate_gate, evaluate_release, guard_facts, transition_for)

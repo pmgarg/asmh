@@ -488,7 +488,7 @@ class PathWorld:
             else:
                 continue
             done.append(f"{kind} {subject.get('type')}")
-        return done
+        return done + [f"{kind} {subject}" for kind, subject, _ in IF.validation_people(self.p)]
 
     def turn(self) -> list[Any]:
         """One round of the plane after the merge: the release path, the outside work, the controller's verification, the people."""

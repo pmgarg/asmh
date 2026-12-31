@@ -1,0 +1,150 @@
+{
+  "cr": "CR-0121",
+  "status": "APPROVED: owner decision card 2026-12-31 05:05:41 UTC, option chosen verbatim 'Approve all twelve' (Approve the twelve change texts that the reviewer accepted?); in force from enabled phase 3",
+  "patches": [
+    {
+      "base_schema": "artifacts/discovery-report.schema.json",
+      "base_id": "https://schemas.asmh.local/v1/artifacts/discovery-report.schema.json",
+      "overlay_key": "artifacts/discovery-report.cr-0121.schema.json",
+      "overlay_id": "https://schemas.asmh.local/v1/artifacts/discovery-report.cr-0121.schema.json",
+      "operations": [
+        {
+          "op": "add",
+          "path": "/properties/product_validation_plan",
+          "value": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "acceptance_roles",
+              "accessibility",
+              "usability",
+              "outcome_measures"
+            ],
+            "description": "Product validation plan (LLD C06.8, FR-RQ-14): who accepts each increment, accessibility and usability per journey, business outcomes measured after release.",
+            "properties": {
+              "acceptance_roles": {
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "description": "roles of this report's stakeholders; the stakeholder's contact_ref is the person who accepts"
+              },
+              "accessibility": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "standard",
+                    "journey_ids"
+                  ],
+                  "properties": {
+                    "standard": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "journey_ids": {
+                      "type": "array",
+                      "minItems": 1,
+                      "uniqueItems": true,
+                      "items": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    }
+                  }
+                }
+              },
+              "usability": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "criterion",
+                    "journey_ids"
+                  ],
+                  "properties": {
+                    "criterion": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "what a user has to manage in the journey, and how a person can see that it holds"
+                    },
+                    "journey_ids": {
+                      "type": "array",
+                      "minItems": 1,
+                      "uniqueItems": true,
+                      "items": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    }
+                  }
+                }
+              },
+              "outcome_measures": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "id",
+                    "metric_id",
+                    "owner",
+                    "baseline",
+                    "reading_window_days"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "metric_id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "owner": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "baseline": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "reading_window_days": {
+                      "type": "integer",
+                      "minimum": 1
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "base_schema": "proposals/discovery-report-submit.schema.json",
+      "base_id": "https://schemas.asmh.local/v1/proposals/discovery-report-submit.schema.json",
+      "overlay_key": "proposals/discovery-report-submit.cr-0121.schema.json",
+      "overlay_id": "https://schemas.asmh.local/v1/proposals/discovery-report-submit.cr-0121.schema.json",
+      "operations": [
+        {
+          "op": "replace",
+          "path": "/properties/report",
+          "from": {
+            "$ref": "../artifacts/discovery-report.schema.json"
+          },
+          "value": {
+            "$ref": "../artifacts/discovery-report.cr-0121.schema.json"
+          }
+        }
+      ]
+    }
+  ]
+}

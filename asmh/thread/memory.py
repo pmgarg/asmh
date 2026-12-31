@@ -18,7 +18,7 @@ from __future__ import annotations
 import re
 from typing import Any, Callable, Iterable, Mapping
 
-from asmh.core.api import PolicyDenied, ValidationError, changed_body_key, is_id, new_id, thaw
+from asmh.core.api import RUNTIME_PHASE, PolicyDenied, ValidationError, changed_body_key, is_id, new_id, thaw
 from asmh.security.api import redact_text, require_project
 
 RECORD = "memory_entry"
@@ -103,14 +103,14 @@ _PASSWORD = re.compile(r"\b(?:password|passphrase)\s*(?:is|=|:)\s*(?!sha|argon|p
 _FOREIGN_ID = re.compile(r"\b(prj)_[0-9A-HJKMNP-TV-Z]{26}\b")
 
 
-def _validator() -> Any:
-    """The form in force: the frozen one, or the approved text that adds to it (CR-0122)."""
+def _validator(phase: int) -> Any:
+    """The form in force at `phase`: the frozen one, or the approved text that adds to it (CR-0122)."""
     from asmh.schemas import overlays
-    return overlays.k5_with_overlays().validator(changed_body_key("memory.propose") or "proposals/memory-propose.schema.json")
+    return overlays.k5_with_overlays().validator(changed_body_key("memory.propose", phase) or "proposals/memory-propose.schema.json")
 
 
-def _schema_errors(body: Mapping[str, Any]) -> list[str]:
-    return sorted(e.message for e in _validator().iter_errors(dict(body)))
+def _schema_errors(body: Mapping[str, Any], phase: int) -> list[str]:
+    return sorted(e.message for e in _validator(phase).iter_errors(dict(body)))
 
 
 def screen(project_id: str, body: Mapping[str, Any]) -> str | None:
@@ -144,7 +144,7 @@ class ProjectMemory:
         run_id = getattr(token, "run_id", None)
         if not project_id or not run_id:
             raise PolicyDenied("memory proposals come from a run identity")
-        errors = _schema_errors(body)
+        errors = _schema_errors(body, self.engine.enabled_phase)
         if errors:
             raise ValidationError(f"memory.propose violates K5: {errors[:3]}")
         run = self.runs(body["origin_run"])
@@ -204,7 +204,7 @@ MEMORY_WINDOW_SHARE = 0.10          # LLD C12.1: durable project memory gets at 
 CHARS_PER_TOKEN = 4
 
 
-def context_entries(view: Any, project_id: str, *, query: str = "", max_chars: int) -> tuple[list[dict], list[str]]:
+def context_entries(view: Any, project_id: str, *, query: str = "", max_chars: int, phase: int = RUNTIME_PHASE) -> tuple[list[dict], list[str]]:
     """The retrieval side of FR-KN-01 for the context builder (LLD C20: agents read project memory only through it).
 
     `view` is a read unit of the plane's state store (``projections``). Returns (entries to serve, withheld entry ids
@@ -212,7 +212,7 @@ def context_entries(view: Any, project_id: str, *, query: str = "", max_chars: i
     at read, never taken on the word of its record (memory is untrusted input, P23 §VI): it must be the control
     plane's record shape, its origin run must be a committed run of `project_id` that proposed it, and it must pass
     the same screen as at proposal time (an entry put by any other writer with poisoned text is withheld). Ranking is
-    lexical (query words found in the entry, then newest first) within `max_chars` in total."""
+    lexical (query words found in the entry, then newest first) within `max_chars` in total. `phase`: whose kinds of entries count (CR-0122)."""
     words = {w for w in re.findall(r"\w{3,}", (query or "").lower())}
     with_reasons: list[str] = []
     candidates: list[tuple[int, str, dict]] = []
@@ -220,7 +220,7 @@ def context_entries(view: Any, project_id: str, *, query: str = "", max_chars: i
         d = thaw(p.data)
         if d.get("project_id") != project_id or d.get("status") != "ACCEPTED":
             continue
-        why = _read_problem(view, project_id, p.entity_id, d)
+        why = _read_problem(view, project_id, p.entity_id, d, phase)
         if why:
             with_reasons.append(f"{p.entity_id}: {why}")
             continue
@@ -236,11 +236,11 @@ def context_entries(view: Any, project_id: str, *, query: str = "", max_chars: i
     return out, with_reasons
 
 
-def _read_problem(view: Any, project_id: str, entity_id: str, d: Mapping[str, Any]) -> str | None:
+def _read_problem(view: Any, project_id: str, entity_id: str, d: Mapping[str, Any], phase: int) -> str | None:
     text, origin = d.get("text"), d.get("origin_run")
     if not isinstance(text, str) or not text or d.get("entry_id") != entity_id or not isinstance(d.get("at"), str):
         return "not a control-plane memory record"
-    if d.get("entry_kind") not in _validator().schema["properties"]["entry_kind"]["enum"] or not isinstance(_content_class(d), str):
+    if d.get("entry_kind") not in _validator(phase).schema["properties"]["entry_kind"]["enum"] or not isinstance(_content_class(d), str):
         return "not a control-plane memory record"
     if not isinstance(origin, str) or d.get("proposed_by") != origin:
         return "provenance: not proposed by its origin run"

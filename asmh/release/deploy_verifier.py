@@ -17,7 +17,7 @@ from typing import Any, Callable, Iterable, Mapping
 
 from asmh.core.api import record_digest, thaw, utc_of
 from asmh.gates.api import CurrentVersions as BoundVersions
-from asmh.gates.api import binding_problems
+from asmh.gates.api import NOT_APPLICABLE, binding_problems
 from asmh.release.build import newest_report
 from asmh.release.model import ENVIRONMENTS, PRODUCTION, STAGE_OF_INTENT, STAGING, manifest_digest, manifest_record, tree_digest
 from asmh.release.statements import BLOCKING, LESSER, PROVENANCE, SBOM, VULNERABILITIES, BuildRecords, sbom_invocation, subject_digests
@@ -268,7 +268,7 @@ class DeploymentVerifier:
             for g in needed:
                 ev = got.get(g)
                 applies = ev is None or ev.gate != g or ev.applicability.applies
-                if ev is None or ev.gate != g or not (ev.state == "PASS" and ev.evidence_ids or ev.state == "NOT_APPLICABLE" and not applies):
+                if ev is None or ev.gate != g or not (ev.state == "PASS" and ev.evidence_ids or ev.state == NOT_APPLICABLE and not applies):
                     return f"gate {g} is {'not evaluated' if ev is None else ev.state}"
             return None
         step("gate.state", states)

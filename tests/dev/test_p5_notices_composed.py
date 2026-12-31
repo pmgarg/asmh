@@ -1,9 +1,8 @@
 """S5.4.3 on the composed plane (FR-TG-14; LLD C03.12): a builder's notice goes from its run's endpoint through the proposal pipeline, with the
-policy engine's decision, to the design owner's context and back to the other builder. RESTS ON CR-0150, which is not approved: nothing here
-counts for an acceptance.
+policy engine's decision, to the design owner's context and back to the other builder. Rests on CR-0150.
 
-What is not the product's own here, and is named: the policy bundle that knows the kind is signed by test keys (fixture phase4_registry; the
-owner's bundle in force refuses the kind, which is tested too); the runtime's statement of where a builder runs is given as PiTrial.bind reads
+What is not the product's own here, and is named: the owner's bundle that knows the kind is 1.2.0 (fixture phase4_registry; the
+one in force for phase 2 refuses the kind, which is tested too); the runtime's statement of where a builder runs is given as PiTrial.bind reads
 it (`worker_isolation`), without a container; the data profile of phase 5 (fixture phase6_data).
 
 Trust: the run's token and lease, the plane's records and the signed policy, never a field of the message. Avoid-list kinds probed: a wrong
@@ -208,8 +207,9 @@ def test_every_door_knows_the_kind_from_phase_5_and_refuses_it_below(phase4_regi
 def test_the_added_kind_is_the_only_difference_and_the_frozen_kinds_keep_their_form():
     frozen = proposal_kinds(4)
     assert {k: v for k, v in proposal_kinds(5).items() if k != KIND} == frozen and proposal_kinds(2) == frozen
+    changed = {"discovery_report.submit", "memory.propose"}             # their approved texts (CR-0121, CR-0122) are in force from phase 3
     for kind in frozen:
-        assert proposal_form(kind, 5) is None                         # asked of the frozen form, as before
+        assert (proposal_form(kind, 5) is None) is (kind not in changed) and proposal_form(kind, 2) is None, kind
     assert "x-asmh-derived" not in json.dumps(added_body_schema(KIND))          # no field that only the control plane sets: the body is closed
     assert proposal_form(KIND, 4) is None and proposal_form("no.such_kind", 5) is None
     assert proposal_kinds(5)[KIND]["roles"] == ["builder"] and proposal_kinds(5)[KIND]["task_kinds"] == ["IMPLEMENTATION", "REPAIR"]

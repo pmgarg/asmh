@@ -145,16 +145,12 @@ class Story:
 
 
 @pytest.fixture(scope="module")
-def saw(policy_trust, policy_keys, tmp_path_factory):
+def saw(tmp_path_factory):
     """The whole story once; its data profile and policy bundle are those of the fixtures phase6_data and phase4_registry, for a module."""
     from asmh.core import data_admission
-    from asmh.policy.api import PolicyBundleRegistry
-    from tests.dev.policy_fixtures import copy_phase4, sign
+    from tests.dev.policy_fixtures import signed_1_2_0
     at, real = tmp_path_factory.mktemp("r31"), data_admission.data_profile
-    bundle = copy_phase4(at / "bundle")
-    sign(bundle, policy_keys)
-    registry = PolicyBundleRegistry(policy_trust)
-    registry.load(bundle)
+    registry = signed_1_2_0()
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(data_admission, "data_profile", lambda phase: real(2 if phase in (3, 4, 5, 6) else phase))
         w = PathWorld(at / "world", policy_registry=registry, on_github=False)

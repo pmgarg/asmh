@@ -4,8 +4,8 @@ phase 3; below it nothing of this exists and the plane works as before.
 Phase 3: the full discovery review (S3.2.1), the acceptance of increments by the people the discovery plan names (S3.3.2), the project's
 knowledge (S3.2.2, S3.3.1) and their owner operations. Phase 6: the binds of the operations loop's own approvals and its round.
 
-CR-0121 is not approved: until it is approved and deployed (`takes_plans`), `ProductValidation.review` (which demands a validation plan in every
-discovery report) does not decide a submission; `review_report` does, and a project whose report declares no plan has none in force, which its check says."""
+CR-0121 (approved 31 December 2026) is in force from phase 3: `ProductValidation.review` demands a validation plan in every discovery report. Where the
+text is not deployed (`takes_plans`), `review_report` decides, and a project whose report declares no plan has none in force, which its check says."""
 from __future__ import annotations
 
 from typing import Any, Callable, Mapping

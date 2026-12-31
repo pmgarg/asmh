@@ -22,7 +22,7 @@ from tests.dev.test_verify_service import needs_grader
 
 STAND_INS = ("the agents are scripts, or scripts answer as the model of agents in containers: no model is called", "the persons (owner, reviewer, QA) are scripts", "GitHub, its check runner and its code owner",
              "customers", "the data-admission profile of phases 3 to 6 (fixture phase6_data, CR-0135)",
-             "the policy bundle with the deploy rule is signed by test keys (fixture phase4_registry, CR-0112)", "the architecture round of the design",
+             "the architecture round of the design",
              "the owner's risk assessment and declaration of operation", "an observation window of half a second")
 
 

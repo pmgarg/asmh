@@ -1,5 +1,5 @@
-"""CR-0112 (proposed): who may deploy, as the policy decides it (K6 deploy; S4.2.1, AT-FR-RL-06; R31). The rules are a candidate under
-synthetic keys. The bundle in force denies every deploy, and the last test says so."""
+"""CR-0112: who may deploy, as the policy decides it (K6 deploy; S4.2.1, AT-FR-RL-06; R31). The rules are the
+bundle 1.2.0 with its two real signatures. The bundle in force for phase 2 denies every deploy, and the last test says so."""
 from __future__ import annotations
 
 import pytest

@@ -405,7 +405,7 @@ def to_requirements(p, evaluation=None, admit=True):
     p.tick()
     disc = p.task_of("DISCOVERY")
     assert disc.state == "LEASED"
-    apr = p.req.submit_discovery({**thaw(disc.data), "id": disc.entity_id}, discovery_report(p.prj), brownfield=False)
+    apr = p.req.submit_discovery({**thaw(disc.data), "id": disc.entity_id}, with_plan(p, discovery_report(p.prj)), brownfield=False)
     with pytest.raises(PreconditionFailed):
         fire_project(p.eng, p.prj, "P02", actor=SVC, key="p02-early")           # no grant yet: B refuses
     p.grant(apr)
@@ -1776,7 +1776,7 @@ def test_the_trigger_router_moves_the_project_from_discovery_to_implementation_w
     p.tick()
     assert adv() == []
     disc = p.task_of("DISCOVERY")
-    apr = p.req.submit_discovery({**thaw(disc.data), "id": disc.entity_id}, discovery_report(p.prj), brownfield=False)
+    apr = p.req.submit_discovery({**thaw(disc.data), "id": disc.entity_id}, with_plan(p, discovery_report(p.prj)), brownfield=False)
     assert adv() == []                                                       # not granted yet
     p.grant(apr)
     assert p.state("task", disc.entity_id) == "LEASED" and adv() == []       # the run that wrote the report is still at work
@@ -2786,6 +2786,8 @@ class ScriptedAgents:
                                     audience="control_plane_run_api").token
             over = {}
             for kind, target, body, *files in self.script.get(t.data.get("kind"), lambda p, t: [])(self.p, t):
+                if kind == "discovery_report.submit":
+                    body = with_plan(self.p, body)
                 if kind == "result":                                       # the run's own result fields
                     over.update(body)
                     continue
@@ -2805,6 +2807,7 @@ class ScriptedAgents:
             r = _b2_call(self.p, self.b2, "result", run, bearer, res)
             self.acks.append((t.data.get("kind"), "result", r.body.get("status"), r.body.get("errors")))
             out.append(run)
+        validation_people(self.p, kinds=("DISCOVERY",))
         return out
 
 
@@ -3088,6 +3091,41 @@ def _trial_discovery_report(pid):
     r = discovery_report(pid)
     r["report"].pop("brownfield_baseline", None)
     return r
+
+
+VALIDATION_PLAN = {"acceptance_roles": ["product owner"], "accessibility": [], "usability": [{"criterion": "a user reaches the goal of the journey", "journey_ids": ["J1"]}],
+                   "outcome_measures": [{"id": "O1", "metric_id": "M1", "owner": "product owner", "baseline": "3 days", "reading_window_days": 30}]}
+
+
+def with_plan(p, body):
+    """What an agent's form asks for from phase 3 on (CR-0121): the product validation plan. The scripted reports are written for phase 2."""
+    if p.cp.engine.enabled_phase < 3 or "product_validation_plan" in body["report"]:
+        return body
+    return {**body, "report": {**body["report"], "product_validation_plan": VALIDATION_PLAN, "stakeholders": [
+        {"id": "S1", "role": "product owner", "interest": "the product does what was asked", "contact_ref": person(p, "owner")}]}}
+
+
+def person(p, role, *, but=()):
+    """The first person of the plane's directory with this role."""
+    return next(name for name, who in p.cp.directory.principals.items() if who["kind"] == "human" and role in who["roles"] and name not in but)
+
+
+def validation_people(p, *, kinds=("DISCOVERY", "REVIEW")):
+    """STAND-IN, the persons by script, from phase 3 on (CR-0121): the owner reads and approves a discovery report (the evaluation operator's word is not a
+    person's) and accepts each increment; a reviewer who accepts none evaluates each obligation. Each through the plane's own approval service."""
+    from asmh.discovery.api import EVALUATION, SUBJECT
+    if p.cp.engine.enabled_phase < 3:
+        return []
+    owner, done = person(p, "owner"), []
+    who = {SUBJECT: lambda: owner, EVALUATION: lambda: person(p, "reviewer", but=(owner,))}
+    for a in p.listing("approval"):
+        kind, subject = a.data.get("kind"), (a.data.get("subject") or {}).get("type")
+        if a.state != "REQUESTED" or kind not in kinds or not (kind == "DISCOVERY" or subject in who):
+            continue
+        by = owner if kind == "DISCOVERY" else who[subject]()
+        p.cp.approvals.grant(a.entity_id, {"id": by, "kind": "human"}, a.data["binds_digest"], acknowledged_assumptions=a.data.get("required_acknowledgements") or ())
+        done.append((kind, subject, a.data["subject"]["id"]))
+    return done
 
 
 def existing_repository_discovery(p, t):

@@ -16,6 +16,7 @@ import pytest
 
 from asmh.core.api import PolicyDenied, ValidationError, new_id
 from asmh.policy.api import PLANE_OPERATIONS
+from asmh.policy.waiver_authority import OPERATION_SIGNERS
 from tests.dev.owner_signing import owner_key, owner_register, signed_operation
 from tests.dev.test_cp23_project_encryption import world  # noqa: F401
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401
@@ -41,16 +42,21 @@ def _body(clock, cap, op, project, target):
 
 def test_a_registered_key_of_no_owner_of_this_plane_orders_nothing(ops):  # noqa: F811
     stranger = owner_key("other-owner")
-    ops.trust = owner_register(owner_key()[0], stranger[0])
+    # an operation that takes another key of the owner than the approver's (CR-0170) is signed with that one
+    theirs, ours = ({cap: owner_key(who, roles[0]) for cap, roles in OPERATION_SIGNERS.items()} for who in ("other-owner", "olivia-owner"))
+    ops.trust = owner_register(*(k[0] for k in (owner_key(), stranger, *theirs.values(), *ours.values())))
     ch, ran = ops.cp.owner_operations, []
     for k in ch.handlers:
         ch.handlers[k] = lambda p, t, g, k=k: ran.append(k) or {"ok": 1}
     for cap, op in list(ch.handlers):
-        with pytest.raises(PolicyDenied, match="no human owner of this plane"):
-            ch.apply(ops.prj, signed_operation(_body(ops.cp.clock, cap, op, ops.prj, {"reason": "r"}), key=stranger))
+        with pytest.raises(PolicyDenied, match="no human owner of this plane|is no person of this plane's directory"):
+            ch.apply(ops.prj, signed_operation(_body(ops.cp.clock, cap, op, ops.prj, {"reason": "r"}), key=theirs.get(cap, stranger)))
     assert ran == []
+    people = dict(ops.cp.directory.principals)                        # the owner is an expert too: only an expert decides a replay (CR-0170)
+    people["olivia-owner"] = {**people["olivia-owner"], "roles": [*people["olivia-owner"]["roles"], "expert"]}
+    object.__setattr__(ops.cp.directory, "principals", people)
     for cap, op in list(ch.handlers):
-        ch.apply(ops.prj, signed_operation(_body(ops.cp.clock, cap, op, ops.prj, {"reason": "r"})))
+        ch.apply(ops.prj, signed_operation(_body(ops.cp.clock, cap, op, ops.prj, {"reason": "r"}), key=ours.get(cap)))
     assert ran == list(ch.handlers)
 
 

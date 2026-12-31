@@ -9,7 +9,7 @@ CR-0150 (FR-TG-14, S5.4.3; not approved): the kind `coordination_notice.submit`,
 (events/proposal.schema.json) names every kind, so a proposal of an added kind is checked by a copy of that form with the kind and its
 body schema added (`proposal_form`); every other proposal, and every proposal below that phase, is checked by the frozen one.
 
-An approved addition to the body of a kind that exists (`changed_body_key`; the texts CR-0121 and CR-0122 ask for one each) counts at every place that
+An approved addition to the body of a kind that exists (`changed_body_key`; CR-0121 and CR-0122 have one each, from phase 3 on) counts at every place that
 reads a proposal: the agent's form, the shim, the run endpoint and the pipeline. Without it the agent could never send what the text allows."""
 from __future__ import annotations
 
@@ -55,9 +55,12 @@ def added_body_schema(kind: str) -> dict[str, Any] | None:
     return None if name is None else json.loads(resources.files("asmh.schemas").joinpath("overlays", name).read_text(encoding="utf-8"))
 
 
-def changed_body_key(kind: str) -> str | None:
-    """The key (in overlays.k5_with_overlays()) of the approved addition to the body of `kind`; None: the frozen body is in force."""
-    if kind not in proposal_kinds():
+BODIES_FROM_PHASE = 3                 # CR-0121 and CR-0122: "from phase 3"; below it the frozen bodies are in force and no form shows the added fields
+
+
+def changed_body_key(kind: str, phase: int = RUNTIME_PHASE) -> str | None:
+    """The key (in overlays.k5_with_overlays()) of the approved addition to the body of `kind` at `phase`; None: the frozen body is in force."""
+    if phase < BODIES_FROM_PHASE or kind not in proposal_kinds(phase):
         return None
     stem = "proposals/" + kind.replace(".", "-").replace("_", "-")
     found = [k for k in overlays.k5_with_overlays().keys() if k.startswith(stem + ".cr-")]
@@ -80,7 +83,7 @@ def _changed_form(schemas: SchemaSet, frozen: str, key: str) -> Any:
 
 def proposal_form(kind: str, phase: int = RUNTIME_PHASE) -> Any | None:
     """The validator of a whole proposal of `kind` where an approved text adds the kind at `phase`, or adds to its body; None: the frozen form decides."""
-    if (key := changed_body_key(kind)) is not None:
+    if (key := changed_body_key(kind, phase)) is not None:
         return _changed_form(overlays.k5_with_overlays(), key.split(".cr-")[0] + ".schema.json", key)
     return _added_form(kind, phase)
 
@@ -98,4 +101,4 @@ def _added_form(kind: str, phase: int) -> Any | None:
     return validator_for(form, registry=k5().registry.with_contents([(body["$id"], body)]))
 
 
-__all__ = ["NOTICE_OVERLAY", "OVERLAY", "added_body_schema", "changed_body_key", "proposal_form", "proposal_kinds"]
+__all__ = ["BODIES_FROM_PHASE", "NOTICE_OVERLAY", "OVERLAY", "added_body_schema", "changed_body_key", "proposal_form", "proposal_kinds"]

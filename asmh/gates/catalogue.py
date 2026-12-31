@@ -18,7 +18,7 @@ from typing import Any, Mapping
 
 import yaml
 
-from asmh.core.api import FrozenDict, ValidationError, freeze, record_digest
+from asmh.core.api import RUNTIME_PHASE, FrozenDict, ValidationError, freeze, record_digest
 from asmh.schemas import k5
 
 
@@ -71,10 +71,13 @@ def core_catalogue() -> GateCatalogue:
 
 
 # ------------------------------------------------------------------ approved gate-item overlays (owner decision 6)
-GATE_ITEM_OVERLAYS = ("CR-0041.gate-high-residual-risk.json",)
+GATE_ITEM_OVERLAYS = ("CR-0041.gate-high-residual-risk.json", "CR-0121.gate-product-validation.json")
+FROM_PHASE = {"CR-0121.gate-product-validation.json": 3}                      # the text says from when its item counts; one that is not named here: from phase 1
 # the approved bytes of each runtime copy: an overlay file edited without this pin (and its review) is refused
 GATE_ITEM_OVERLAY_SHA256 = {"CR-0041.gate-high-residual-risk.json":
-                            "ee2273bdca1b5d87c6c1355ee9c6f92e5650f29842f8887ebe476b7415ea6747"}
+                            "ee2273bdca1b5d87c6c1355ee9c6f92e5650f29842f8887ebe476b7415ea6747",
+                            "CR-0121.gate-product-validation.json":
+                            "7afa6efa77d04d4a652eced13eb523e50607b6e0bdddc03d95032cf6b71141e7"}
 # the controller checks an overlay item may name (each is computed by the composition root from committed records)
 KNOWN_CHECKS = frozenset({"risk_register.high_residual_accepted", "product_validation.accepted"})
 _OVERLAY_FIELDS = {"cr", "status", "decision", "contract", "base", "base_version", "base_sha256", "add_items"}
@@ -132,10 +135,12 @@ def apply_gate_item_overlay(cat: GateCatalogue, ov: Any) -> GateCatalogue:
                          (*cat.items, *items))
 
 
-def with_gate_item_overlays(cat: GateCatalogue) -> GateCatalogue:
-    """Every approved gate-item overlay applied to `cat` (the composition root's catalogue for a gate service). A
+def with_gate_item_overlays(cat: GateCatalogue, phase: int = RUNTIME_PHASE) -> GateCatalogue:
+    """Every approved gate-item overlay in force at `phase` applied to `cat` (the composition root's catalogue for a gate service). A
     catalogue that already holds an overlay item holds it exactly as approved (else refused); it is not added twice."""
     for name in GATE_ITEM_OVERLAYS:
+        if phase < FROM_PHASE.get(name, 1):
+            continue
         ov = read_gate_item_overlay(name)
         items = _overlay_items(ov)
         have = {i.id: i for i in cat.items}

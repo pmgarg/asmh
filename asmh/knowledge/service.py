@@ -27,7 +27,7 @@ from dataclasses import replace
 from datetime import timedelta
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
-from asmh.core.api import AsmhError, Conflict, PolicyDenied, PreconditionFailed, Unavailable, ValidationError, record_digest, thaw
+from asmh.core.api import BODIES_FROM_PHASE, AsmhError, Conflict, PolicyDenied, PreconditionFailed, Unavailable, ValidationError, record_digest, thaw
 from asmh.knowledge.catalogue import CatalogueSnapshot, _norm, citation_problems, plan_citations, snapshot
 from asmh.knowledge.lifecycle import (CONTROL_PLANE, RECORD, EntryKind, EntryStatus, KnowledgeEntry, KnowledgeLifecycle, PromotionBasis,
                                       digest_of, ended_sources, fresh, parse_time, read_entries, servable, taken_back)
@@ -82,7 +82,7 @@ def context_entries(view: Any, project_id: str, *, now: str, query: str = "", ma
     withheld ids with the reason). Provenance and screen are checked by that function as before; of what passes, only entries that are VERIFIED,
     fresh, bound to no version the project left and not replaced are served, each with ``verified_by``."""
     from asmh.thread.api import context_entries as screened
-    ranked, withheld = screened(view, project_id, query=query, max_chars=2**62)
+    ranked, withheld = screened(view, project_id, query=query, max_chars=2**62, phase=BODIES_FROM_PHASE)
     mine = {e.entry_id: e for e in read_entries(view, project_id)}
     chosen = chosen_versions(view, project_id)
     left = {b for e in mine.values() for b in _left_behind(e, chosen)}

@@ -27,7 +27,9 @@ APPROVED_PATCH_OVERLAYS = ("CR-0028.usage-record-settlement.overlay.json",)
 # human approver. The engine validates execution runs, approvals and waivers against the derived schemas
 # (asmh.core.entities ENTITY_OVERLAY_SCHEMAS).
 # CR-0062: a profile definition may mark safety-critical components (LLD C08.3), which the frozen artifact has no field for.
-APPROVED_PATCH_OVERLAY_SETS = ("CR-0039.k5-required-when.json", "CR-0062.profile-safety-critical.json")
+# CR-0121: a discovery report may hold a product validation plan. CR-0122: the further kinds and fields of a knowledge note. Both add to the body of a proposal
+# from enabled phase 3 on (asmh/core/proposal_kinds.py changed_body_key); the schemas themselves are there at every phase.
+APPROVED_PATCH_OVERLAY_SETS = ("CR-0039.k5-required-when.json", "CR-0062.profile-safety-critical.json", "CR-0121.k5-validation-plan.json", "CR-0122.k5-knowledge-kinds.json")
 PROFILE_DEFINITION = "artifacts/profile-definition.cr-0062.schema.json"
 SET_FIELDS = {"cr", "status", "patches"}
 PATCH_FIELDS = {"cr", "status", "base_schema", "base_id", "overlay_key", "overlay_id", "operations"}

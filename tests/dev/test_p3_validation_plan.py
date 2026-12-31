@@ -1,14 +1,12 @@
 """S3.3.2 product validation plan (FR-RQ-14, AT-FR-RQ-14, mandatory control) on the composed plane: the plan declared in the discovery
 report, acceptance through the real approval service, gate item PVP-1 through the real gate service, readings after release.
 
-STAND-INS, none of which counts for acceptance: the two CR-0121 texts (not approved) are applied by the test exactly as the loader would;
-the release machine is walked by an engine whose guards all say yes (its guards are phase 4 work); the wiring asked of the owner of
+STAND-INS, none of which counts for acceptance: the release machine is walked by an engine whose guards all say yes (its guards are phase 4 work); the wiring asked of the owner of
 asmh/sched/composition.py (review hook, binds provider, gate check) is set here."""
 from __future__ import annotations
 
 import io
 import json
-from pathlib import Path
 
 import pytest
 
@@ -21,8 +19,8 @@ from asmh.discovery import api as discovery
 from asmh.gates import catalogue as C
 from asmh.gates.api import ApplicabilityContext, GateInputs, core_catalogue
 from asmh.policy.api import Directory, HumanToken
-from asmh.schemas import overlays
-from asmh.schemas.registry import SchemaSet, load_k5_files
+from asmh.schemas import k5
+from asmh.schemas.overlays import k5_with_overlays
 from asmh.thread.api import CurrentVersions
 from asmh.verify.api import compiled_validation, release_run
 from asmh.verify.test_plan import project_test_plan
@@ -31,25 +29,12 @@ from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401
 from tests.dev.test_gates_composed import GART, GCOMMIT, GSUITE, gate_evidence
 from tests.dev.test_p3_discovery import Plane
 
-TEXTS = Path(__file__).resolve().parents[2] / "candidates" / "phase3"
 PEOPLE = {"olivia": ["owner"], "omar": ["owner"], "rita": ["reviewer"], "eva": ["reviewer"], "carl": []}
 SVC, YES = IF.SVC, lambda ctx: (True, "")
 STANDARD = "WCAG 2.2 AA"
 PLAN = {"acceptance_roles": ["finance manager"], "accessibility": [{"standard": STANDARD, "journey_ids": ["J1"]}],
         "usability": [{"criterion": "a manager finds and approves a claim without help", "journey_ids": ["J1"]}],
         "outcome_measures": [{"id": "O1", "metric_id": "M1", "owner": "finance manager", "baseline": "3 days", "reading_window_days": 30}]}
-
-
-@pytest.fixture
-def approved_texts(monkeypatch):
-    files = {k: overlays.k5_with_overlays().schema(k) for k in overlays.k5_with_overlays().keys()}
-    text = json.loads((TEXTS / "CR-0121.k5-validation-plan.json").read_text())
-    for patch in text["patches"]:
-        ov = {"cr": text["cr"], "status": text["status"], **patch}
-        files[ov["overlay_key"]] = overlays.apply_schema_patch(load_k5_files()[ov["base_schema"]], ov)
-    planned = SchemaSet(files)
-    monkeypatch.setattr(overlays, "k5_with_overlays", lambda: planned)
-    monkeypatch.setattr(C, "KNOWN_CHECKS", C.KNOWN_CHECKS | {discovery.CHECK})
 
 
 class World(Plane):
@@ -158,7 +143,7 @@ class World(Plane):
 
 
 @pytest.fixture
-def world(tmp_path, producer, verifier, approved_texts, phase6_data):  # noqa: F811
+def world(tmp_path, producer, verifier, phase6_data):  # noqa: F811
     ev = IF.Evidence(producer, verifier, tmp_path)
     yield World(tmp_path, ev)
     ev.close()
@@ -185,10 +170,11 @@ def test_a_report_without_a_complete_plan_is_refused_at_intake(world, over, why)
     assert world.project()["discovery_summary"]["accepts_each_increment"] == [{"role": "finance manager", "person": "rita"}]
 
 
-def test_before_the_change_text_is_approved_no_report_can_declare_a_plan(tmp_path):
-    plane = Plane(tmp_path)
-    with pytest.raises(ValidationError, match="invalid"):
-        plane.submit(plane.report(product_validation_plan=PLAN))
+def test_below_phase_3_the_form_takes_no_plan(tmp_path):
+    report = {**Plane(tmp_path).report(), "product_validation_plan": PLAN}
+    key = "proposals/discovery-report-submit.schema.json"
+    assert any("product_validation_plan" in str(i) for i in k5().issues(key, {"report": report}))
+    assert not k5_with_overlays().issues(key.replace(".schema", ".cr-0121.schema"), {"report": report})
 
 
 # ------------------------------------------------------------------------------------------------ acceptance and the gate
@@ -197,7 +183,7 @@ def _gate(world, rid):
     current = CurrentVersions(source_commit=GCOMMIT, artifact_digests=frozenset(GART), suites={"arch-checks": GSUITE},
                               environment_digest=IF.ENV, policy_bundle_digest=IF.POL)
     inputs = GateInputs("STAGING_VERIFIED", ApplicabilityContext("MEDIUM", {"CODE"}, deploy_targets={"staging"}), current, required_artifacts=GART)
-    catalogue = C.apply_gate_item_overlay(core_catalogue(), json.loads((TEXTS / "CR-0121.gate-product-validation.json").read_text()))
+    catalogue = C.with_gate_item_overlays(core_catalogue(), 3)
     svc = world.p.cp.gates(pid, inputs=lambda sid: inputs, evidence_store=world.ev.store(pid), catalogue=catalogue)
     svc.checks = {**svc.checks, discovery.CHECK: world.pv.check}
     for item in ("OPS-1", "OPS-2", "OPS-3", "APV-3"):

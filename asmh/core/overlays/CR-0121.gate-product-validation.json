@@ -1,0 +1,19 @@
+{
+  "cr": "CR-0121",
+  "status": "APPROVED: owner decision card 2026-12-31 05:05:41 UTC, option chosen verbatim 'Approve all twelve' (Approve the twelve change texts that the reviewer accepted?); in force from enabled phase 3",
+  "decision": "CR-0121, point 4: gate item PVP-1; owner decision card 2026-12-31 05:05:41 UTC, option chosen verbatim 'Approve all twelve' (Approve the twelve change texts that the reviewer accepted?)",
+  "contract": "C14 core gate catalogue (gates.yaml, K5 artifacts/gate-catalogue.schema.json)",
+  "base": "asmh/gates/contracts/gates.yaml",
+  "base_version": "1.0.0-draft.2",
+  "base_sha256": "1c9802e5698c89bc9d90bf641eda0bb6275eedd8d18990dcc135fcca47b7f4ef",
+  "add_items": [
+    {
+      "gate": "OPERATIONS",
+      "id": "PVP-1",
+      "text": "Every acceptance role of the approved product validation plan accepted exactly this increment, and every usability and accessibility obligation of the plan was compiled for it and passed its own independent evaluation (FR-RQ-14)",
+      "mandatory": true,
+      "waivable": false,
+      "check": "product_validation.accepted"
+    }
+  ]
+}
