@@ -43,6 +43,22 @@ def test_an_answer_that_a_newer_one_replaced_is_not_bound(monkeypatch, old, stal
     assert bound(monkeypatch, Store({OLD: record(OLD, old, "1"), NEW: record(NEW, "PASS", "2"), OTHER: record(OTHER, "PASS", "1", "SEC-2")}), stale) == [NEW, OTHER]
 
 
+def test_of_two_answers_that_both_pass_the_newer_one_is_bound(monkeypatch):
+    """AT-FR-RL-02, CR-0137: found by the whole release: the sign-in question was answered, a check that had passed was signed again, and the approval held
+    both; the verification service rightly calls the older one replaced, so the deployer refused every approval of this release."""
+    assert bound(monkeypatch, Store({OLD: record(OLD, "PASS", "1"), NEW: record(NEW, "PASS", "2")})) == [NEW]
+
+
+def test_a_pass_about_another_file_or_another_duty_is_no_successor(monkeypatch):
+    """AT-FR-RL-02"""
+    def about(i, at, **more):
+        r = record(i, "PASS", at)
+        return {**r, "subject": {**r["subject"], **more.pop("subject", {})}, **more}
+    store = Store({"evd_a": about("evd_a", "1", obligation_id="obl_1"), "evd_b": about("evd_b", "2", obligation_id="obl_2"),
+                   "evd_c": about("evd_c", "3", subject={"artifact_digests": ["sha256:b"]})})
+    assert bound(monkeypatch, store) == ["evd_a", "evd_b", "evd_c"]
+
+
 @pytest.mark.parametrize("store, stale", [
     ({OLD: record(OLD, "FAIL", "1"), NEW: record(NEW, "PASS", "2")}, ()), ({OLD: record(OLD, "PASS", "1"), OTHER: record(OTHER, "PASS", "2", "SEC-2")}, (OLD,))],
     ids=["a refusal that still counts", "stale and nothing newer about the item"])

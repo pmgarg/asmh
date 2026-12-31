@@ -349,7 +349,9 @@ def level5_records(store: Any, current: Any, m: Mapping[str, Any]) -> tuple[str 
 
 def deciding(store: Any, current: Any, ids: Iterable[str]) -> list[str]:
     """The evidence a gate rests on, without what its evaluator left out: a record that decided nothing (UNVERIFIABLE, stale, revoked) and was
-    followed by a current one of the same suite about the same item (asmh.gates.evaluator, VER-03)."""
+    followed by a current one of the same suite about the same item (asmh.gates.evaluator, VER-03). A PASS that a current record of the same check
+    about the very same files followed is left out as well: the newer one speaks for it, and the verification service calls the older one
+    replaced (asmh/verify/controller_standing.py), so no approval that binds it could ever be used. A FAIL that counts is never left out."""
     records, revoked = [store.get(i) for i in ids], store.revoked_ids()
 
     def decided(r: Mapping[str, Any]) -> bool:
@@ -357,8 +359,13 @@ def deciding(store: Any, current: Any, ids: Iterable[str]) -> list[str]:
 
     def about(r: Mapping[str, Any]) -> tuple[Any, ...]:
         return r["test_suite"]["suite_id"], r["subject"].get("gate_item")
-    return [r["id"] for r in records if decided(r) or not any(
-        about(n) == about(r) and n["created_at"] > r["created_at"] and n["id"] not in revoked and not stale_reasons(n, current) for n in records)]
+
+    def exactly(r: Mapping[str, Any]) -> tuple[Any, ...]:
+        return r["test_suite"]["suite_id"], r["subject"], r.get("obligation_id"), r.get("scope")
+
+    def followed(r: Mapping[str, Any], same: Any) -> bool:
+        return any(same(n) == same(r) and n["created_at"] > r["created_at"] and n["id"] not in revoked and not stale_reasons(n, current) for n in records)
+    return [r["id"] for r in records if not followed(r, about if not decided(r) else exactly) or decided(r) and r["result"]["outcome"] == "FAIL"]
 
 
 def _first(ids: Iterable[str], why: Callable[[str], str | None]) -> str | None:
