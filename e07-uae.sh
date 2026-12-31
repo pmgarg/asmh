@@ -1,5 +1,6 @@
 # On the UAE computer, in Ubuntu: installs the version of the USD 10 run, checks it, then waits for the signing rounds. usage: bash e07-uae.sh
 set -Eeuo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"
 trap 'echo "NOT DONE: stopped at line $LINENO. Send me all lines above."' ERR
 C=2dc6be746d10ba1ab09b19e954dfbf69f3b369ef; SRC=/opt/asmh-zones/src; Z=$SRC/tools/setup_zones.py; OUT=~/asmh-exchange/heldout-request.json
 V=asmh-verification-controller; S=/srv/asmh/data/$V; H=/var/lib/asmh-heldout; PYI="/opt/asmh-zones/venv/bin/python -I -B"
@@ -27,4 +28,4 @@ GOT=$(python3 -c 'import hashlib,json,sys; print(hashlib.sha256(json.dumps(json.
 sudo systemctl start "$U"; sleep 5; echo "runner: $(systemctl is-active "$U")"
 [ "$GOT" = 5c111a53fc2d4dc90a4cfbbde31bd3e28ac25b6bb090a6686fde5ac6944d8a9a ] || { echo "STOP: the verifier check does not count for this version. Send me this:"; cat "$OUT"; exit 1; }
 echo "INSTALLED AND CHECKED: $C"
-exec bash "$(dirname "$(realpath "$0")")/rounds-uae.sh" e07
+exec bash "$HERE/rounds-uae.sh" e07
