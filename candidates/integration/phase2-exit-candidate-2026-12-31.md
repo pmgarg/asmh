@@ -9,9 +9,15 @@ record stays as it is, with its runs 52461901807, 52464657809, 52461910149 and 5
 |---|---|---|
 | Phase 1's candidate ddaaa4ec: start faults of the protected run, setup faults, retry helper of its tests, CR-0106 | 88872c1a (merge) | phase 1's own |
 | Phase 2's start checks: every question of its paid run asked in one free job (`tests/dev/kvm_real_phase2_start_checks.py`) | 4f8c931a | test code only |
+| The list of the jobs that the paid workflow accepts names the two free start checks (`test_p2_internal_review_qa_drivers.py`) | this commit | test code only |
 | P2-IR03, the three points of the reviewer's answer of 29 December | 3a10cd32 | phase 2 |
 | The reviewer's later item: constraint evidence and the task's runs and tool calls | 868a8812 | phase 2 |
 | The same kinds of mistake elsewhere: trace report, record of broken architecture rules | b8e1dea2 | phase 2 |
+
+The first push of this candidate, 1302b70911504305ea3d43561f1f75da7f5261ce, differs from it only in that list and in this record. Its full CI failed in the
+test that holds the list (52879250214), and in the run by hand (52879255258) also in `test_trust_anchor_the_delivery_record[empty]`: the setup of that test needs one
+ordinary answer within the policy decision's time limit, and the shared machine was too slow for it, so the answer was refused, as it must be. The same test passed in
+52879250214 on the same commit. Neither the limit nor the test is changed. Its microVM run kvm-phase2 (52879257824) is no evidence for this commit (CR-0100).
 
 ## P2-IR03
 
