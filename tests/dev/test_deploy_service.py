@@ -26,7 +26,7 @@ from asmh.release.statements import BUILD_IDENTITY, PROVENANCE, SBOM, BuildRecor
 from asmh.security.api import SignerKeyRegister
 from asmh.thread.api import EvidenceRejected
 from tests.dev.deploy_case import C2, OTHER, P, POLICY, T2, Signers
-from tests.dev.deploy_orders import answer, order, orders, owners, permitted, person, proofs, records_of, stamp
+from tests.dev.deploy_orders import answer, order, orders, owners, permitted, person, proofs, records_of, source_checks, stamp
 from tests.dev.owner_signing import owner_key
 from tests.dev.release_world import needs_build
 from tests.dev.test_controller_release_data import built  # noqa: F401 (fixture)
@@ -169,7 +169,7 @@ def held(environment, previous=None):
 def ordered(handed, signers):
     """`try_(environment, percent, change)`: hands a deployment with its order to the deployer, whose target only says what serves and notes what it is told."""
     it, told = handed(), []
-    state = {"active": [{"digest": SERVES}], "keys": {"int_0": {"state": "DONE", "release_id": "rel_0", "digest": SERVES, "percent": 100},
+    state = {"active": [{"digest": SERVES, "release_id": "rel_0"}], "keys": {"int_0": {"state": "DONE", "release_id": "rel_0", "digest": SERVES, "percent": 100},
                                                       "int_1": {"state": "DONE", "release_id": "rel_x", "digest": FILE, "percent": 5}}}
     it.desk.clock = lambda: NOW
     it.target._state = lambda _environment: state
@@ -214,11 +214,11 @@ def test_a_build_signature_alone_is_no_permission_to_deploy(ordered, name):
 
 
 def _binds(o, _op):                                             # what the approval binds is changed after the signature
-    o["approval"]["binds"]["evidence_ids"].append("evd_01J00000000000000000000009")
+    o["approval"]["binds"]["evidence_ids"].append("evd_01J00000000000000000000099")
 
 
 def _all_but(o, name):
-    return {n: r["id"] for n, r in records_of(o).items() if n != name}
+    return {**{n: r["id"] for n, r in records_of(o).items() if n != name}, **{n: i for n, i in source_checks("PRODUCTION", MAN).items() if n != name}}
 
 
 APR = "apr_01J00000000000000000000001"
@@ -240,8 +240,20 @@ PERMITS = {   # what the control plane hands over, and what root's file says -> 
     "no word of the verification service": (dict(late=lambda o, _op: o.update(standing=None)), "was not handed over or does not verify"),
     "its word on an earlier question": (dict(asked="dpl_" + "0" * 32), "given for something else"),
     "its word on another environment": (dict(answered="STAGING"), "given for something else"),
-    "its word that a newer record exists": (dict(newest=lambda o: {**_all_but(o, "smoke"), "smoke": "evd_01J00000000000000000000009"}), "not the newest that stands"),
-    "its word that a record was revoked": (dict(newest=lambda o: _all_but(o, "SUP-2")), "not the newest that stands"),
+    "a person who reviewed the change": (dict(reviewers=["quinn", "Olivia-Owner "]), "may not approve this release"),
+    "a person who asked for the approval": (dict(reviewers=["human:olivia-owner"]), "may not approve this release"),
+    "a person whose signed review the verification service holds": (dict(reviewed=["OLIVIA-OWNER"]), "may not approve this release"),
+    "an approval that does not say who reviewed": (dict(reviewers_text="quinn;olivia-owner "), "another deployment: reviewers"),
+    "its word that a check of the source failed since": (dict(newest=lambda o: {**_all_but(o, "FUN-1"), "FUN-1": {"id": source_checks("PRODUCTION", MAN)["FUN-1"], "outcome": "FAIL"}}), "FUN-1 of this file is FAIL"),
+    "its word that a check of the source is missing": (dict(newest=lambda o: _all_but(o, "REQ-1")), "holds no REQ-1 of this file"),
+    "its word that a check of the source was made again": (dict(newest=lambda o: {**_all_but(o, "ARC-1"), "ARC-1": "evd_01J00000000000000000000099"}), "ARC-1 .* is not what the person approved"),
+    "a check of the source that is too old": (dict(newest=lambda o: {**_all_but(o, "QLT-1"), "QLT-1": {"id": source_checks("PRODUCTION", MAN)["QLT-1"], "at": stamp(NOW - 8 * 86400)}}), "QLT-1 .* not of the last 7 days"),
+    "an optional check that the approval rests on was revoked": (dict(ids="more", said={"evd_01J00000000000000000000077": "REVOKED"}), "evd_01J00000000000000000000077 REVOKED"),
+    "an optional check that the approval rests on was replaced": (dict(ids="more", said={"evd_01J00000000000000000000077": "REPLACED"}), "evd_01J00000000000000000000077 REPLACED"),
+    "a record that the service never signed": (dict(ids="more"), "evd_01J00000000000000000000077 UNKNOWN"),
+    "bound evidence withdrawn on this computer": (dict(gone=("evidence", lambda o: source_checks("PRODUCTION", MAN)["SEC-2"])), "the evidence evd_.* was withdrawn"),
+    "its word that a newer record exists": (dict(newest=lambda o: {**_all_but(o, "smoke"), "smoke": "evd_01J00000000000000000000099"}), "newest smoke .* is not what the person approved"),
+    "its word that a record was revoked": (dict(newest=lambda o: _all_but(o, "SUP-2")), "holds no SUP-2"),
     "an approval withdrawn on this computer": (dict(gone=("approvals", lambda o: APR)), "was withdrawn"),
     "evidence withdrawn on this computer": (dict(gone=("evidence", lambda o: records_of(o)["SUP-1"]["id"])), "the evidence evd_.* was withdrawn"),
     "the person's key revoked on this computer": (dict(gone=("keys", lambda o: owner_key()[0]["key_id"])), "REVOKED|revoked|ACTIVE"),
@@ -256,12 +268,17 @@ def test_at_fr_rl_06_the_deployer_itself_checks_the_persons_approval_and_that_no
     how, root = dict(how), ordered.it.root_file
     late, gone, project, signed_for = how.pop("late", None), how.pop("gone", None), how.pop("project", None), how.pop("environment", None)
     asked, answered, newest = how.pop("asked", None), how.pop("answered", None), how.pop("newest", None)
+    reviewed, text, said = how.pop("reviewed", ()), how.pop("reviewers_text", None), how.pop("said", None)
+    if text is not None:
+        how |= {"reviewers": [], "target_reviewers": text}
     if how.get("key"):
         how["key"] = owner_key("mallory")
     how["at"] = NOW + how.get("at", 0)
 
     def permit(o, environment, op):
         about = o if project is None else {**o, "manifest": {**o["manifest"], "project_id": project}}
+        if how.get("ids") == "more":
+            how["ids"] = sorted([*(r["id"] for r in records_of(o).values()), *source_checks("PRODUCTION", MAN).values(), "evd_01J00000000000000000000077"])
         if gone is not None:
             what, of = gone
             if what == "keys":
@@ -269,7 +286,7 @@ def test_at_fr_rl_06_the_deployer_itself_checks_the_persons_approval_and_that_no
             else:
                 root["withdrawn"][what] = {of(o): {"at": stamp(NOW), "reason": "x"}}
         return {**o, "approval": person(about, signed_for or environment, **how),
-                "standing": answer(o, answered or environment, asked or op, signers.producer(), newest=None if newest is None else newest(o))}
+                "standing": answer(o, answered or environment, asked or op, signers.producer(), newest=None if newest is None else newest(o), at=NOW, reviewers=reviewed, evidence_said=said)}
     with pytest.raises((PolicyDenied, ValidationError), match=why):
         ordered.try_(permit=False if how.pop("permit", True) is False else permit, late=late or (lambda o, op: None))
     assert ordered.told == []
@@ -282,7 +299,7 @@ def test_at_fr_rl_06_an_approval_serves_no_second_time_after_what_it_allowed_was
     def once(o, environment, op):
         given.append(given[0] if given else person(o, environment, at=NOW))
         ids = given[0]["binds"]["evidence_ids"]
-        return {**o, "approval": given[0], "standing": answer(o, environment, op, signers.producer())} if sorted(r["id"] for r in records_of(o).values()) == ids else pytest.fail("other evidence")
+        return {**o, "approval": given[0], "standing": answer(o, environment, op, signers.producer(), at=NOW)} if {r["id"] for r in records_of(o).values()} <= set(ids) else pytest.fail("other evidence")
     mine = held("PRODUCTION", SERVES)
     for percent in (5, 25):
         assert ordered.try_(percent=percent, permit=once, records=mine)
@@ -306,7 +323,7 @@ def test_a_question_of_the_deployer_is_good_for_one_deployment(ordered, signers)
 def test_a_list_of_used_approvals_that_cannot_be_read_deploys_nothing(ordered):
     file = ordered.it.desk.inbox / D.PERMITS
     assert ordered.try_() and json.loads(file.read_text())["PRODUCTION"]
-    for text in ("", "[]", "{"):
+    for text in ("", "[]", "{", '{"PRODUCTION": {"a": "USED"}}'):
         file.write_text(text)
         with pytest.raises(Unavailable):
             ordered.try_()
@@ -318,16 +335,129 @@ def test_what_is_enough_for_staging_is_not_enough_for_production(ordered):
         ordered.try_(records=held("STAGING"))
 
 
-def test_the_way_back_leads_only_to_what_served_there_whole(ordered):
-    """It needs no evidence, because it must work when nothing else does; a release that had 5 percent and was taken back is no way back."""
-    with pytest.raises(PolicyDenied, match="has served this environment whole, and this one has not"):
-        ordered.try_(percent=100, kind="ROLLBACK")
+MINE = {"id": "evd_01J00000000000000000000099"}
+
+
+def _first(o, name, **over):
+    """The answer in which the newest record of this one check is another."""
+    said = json.loads(json.loads(base64.b64decode(answer_of(o)["payload"]))["predicate"]["result"]["details"])["newest"]
+    return {**said, name: {**said[name], **over}} if over else {n: v for n, v in said.items() if n != name}
+
+
+def answer_of(o):
+    return o["standing"]
+
+
+BACK = {   # what is wrong with the authorisation of a way back -> why the deployer starts nothing. In every case the control plane says may_start, and the file served here whole
+    "only may_start and what served here once": (dict(kept=False), "none is kept"),
+    "no answer of the verification service": (dict(late=lambda o, _op: o.update(standing=None)), "was not handed over or does not verify"),
+    "an answer to an earlier question": (dict(asked="dpl_" + "0" * 32), "given for something else"),
+    "an answer about another environment": (dict(answered="STAGING"), "given for something else"),
+    "an answer under another policy": (dict(policy_bundle={"version": "2", "digest": "sha256:" + "0" * 64}), "under the approved policy bundle"),
+    "what ran under the approval was taken back": (dict(spent=True), "was taken back"),
+    "the approval withdrawn on this computer": (dict(gone=("approvals", APR)), "was withdrawn"),
+    "evidence of the source withdrawn on this computer": (dict(gone=("evidence", "SEC-1")), "the evidence evd_.* was withdrawn"),
+    "the person's key revoked since": (dict(gone=("keys", None)), "REVOKED|revoked|ACTIVE"),
+    "a person who reviewed the change": (dict(reviewers=["Olivia-Owner "]), "may not approve this release"),
+    "a mandatory check that is not there": (dict(newest=lambda o: _first(o, "SEC-2")), "holds no SEC-2"),
+    "a check made again that failed": (dict(newest=lambda o: _first(o, "REQ-2", **MINE, outcome="FAIL")), "newest REQ-2 of this file is FAIL"),
+    "a check that is open now": (dict(newest=lambda o: _first(o, "SEC-1", **MINE, outcome="UNVERIFIABLE")), "SEC-1 of this file is UNVERIFIABLE"),
+    "a revoked record that a newer one hides": (dict(said=("SUP-2", "REVOKED"), newest=lambda o: _first(o, "SUP-2", **MINE)), "does not stand any more: evd_.* REVOKED"),
+    "a record that the service does not know": (dict(said=("QLT-1", "UNKNOWN")), "UNKNOWN")}
+
+
+@pytest.fixture
+def back(ordered, signers):
+    """`try_(...)`: the release serves everybody under a person's approval; later the way back to it is ordered."""
+    mine = held("PRODUCTION", SERVES)
+    ids = {**{n: r["id"] for n, r in mine.items()}, **source_checks("PRODUCTION", MAN)}
     ordered.state["keys"]["int_1"]["percent"] = 100
-    assert ordered.try_(percent=100, kind="ROLLBACK")
-    for change in (lambda o, _s: o["intent"].pop("permission"), lambda o, _s: o["intent"]["permission"].update(may_start=False), lambda o, _s: o["intent"].update(target="staging/x"), lambda o, _s: o["intent"]["params"].update(restores="rel_0"), lambda o, _s: o["intent"].update(state="ABORTED")):
+
+    def try_(kept=True, late=lambda o, op: None, asked=None, answered=None, spent=False, gone=None, reviewers=(), newest=None, said=None, change=lambda o, _s: None, **over):
+        root, ordered.it.desk.clock = ordered.it.root_file, lambda: NOW
+        if kept:
+            assert ordered.try_(percent=100, records=mine)
+            ordered.told.clear()
+        if spent:
+            ordered.it.desk.taken_back("PRODUCTION", key="int_1")
+        if gone:
+            what, of = gone
+            if what == "keys":
+                root["revocations"] = {"keys": {owner_key()[0]["key_id"]: {"at": stamp(NOW), "reason": "x"}}, "reservations": {}}
+            else:
+                root["withdrawn"][what] = {ids.get(of, of): {"at": stamp(NOW), "reason": "x"}}
+        ordered.it.desk.clock = lambda: NOW + 40 * 86400         # the person's hours and the seven days of the evidence are long over
+
+        def permit(o, environment, op):
+            about = {**o, "evidence": [signers.producer().produce(r) for r in mine.values()]}
+            how = {"evidence_said": {ids[said[0]]: said[1]}} if said else {}
+            full = {**o, "standing": answer(about, answered or environment, asked or op, signers.producer(), reviewers=reviewers, at=NOW, **how, **over)}
+            return full if newest is None else {**o, "standing": answer(about, environment, op, signers.producer(), newest=newest(full), at=NOW, **how)}
+        return ordered.try_(percent=100, kind="ROLLBACK", permit=permit, late=late, change=lambda o, s: (o["intent"].update(executed_at=NOW + 40 * 86400), change(o, s)))
+    return SimpleNamespace(try_=try_, ordered=ordered, ids=ids)
+
+
+@pytest.mark.parametrize("name", BACK)
+def test_a_way_back_that_starts_a_release_needs_an_authorisation_that_holds_now(back, name):
+    """CR-0137, the reviewer's P1 of the fourth package: "any rollback that starts, restarts or redeploys a release shall require authenticated current authorisation ...
+    A control-plane assertion of may_start shall not establish that authorisation." """
+    how, why = BACK[name]
+    with pytest.raises((PolicyDenied, ValidationError), match=why):
+        back.try_(**how)
+    assert back.ordered.told == []
+
+
+@pytest.mark.parametrize("how", [{}, {"newest": lambda o: _first(o, "SUP-2", **MINE), "said": ("SUP-2", "REPLACED")}], ids=["as it was", "a check made again since"])
+def test_an_authorised_way_back_needs_no_fresh_yes(back, how):
+    """The honest case: weeks later, without a person, under the approval that this deployer used and kept, and a fresh answer that all of it stands."""
+    assert back.try_(**how) and back.ordered.told == [("PRODUCTION", "rel_x", 100)]
+
+
+def test_the_way_back_leads_only_to_what_served_there_whole(back):
+    """And never to a release that had 5 percent; nor on an intent that only takes away, names another place or release, or does not run."""
+    for change in (lambda o, _s: o["intent"].pop("permission"), lambda o, _s: o["intent"]["permission"].update(may_start=False), lambda o, _s: o["intent"].update(target="staging/x"),
+                   lambda o, _s: o["intent"]["params"].update(restores="rel_0"), lambda o, _s: o["intent"].update(state="ABORTED")):
         with pytest.raises(PolicyDenied):
-            ordered.try_(percent=100, kind="ROLLBACK", change=change)
-    assert len(ordered.told) == 1
+            back.try_(change=change)
+    back.ordered.state["keys"]["int_1"]["percent"] = 5
+    with pytest.raises(PolicyDenied, match="has served this environment whole, and this one has not"):
+        back.try_()
+    assert back.ordered.told == []
+
+
+def test_what_was_taken_back_spends_its_own_approval_and_no_other(ordered):
+    """The way back to the release before it rests on that one's approval, so only the failed one's is used up; also when nobody can say whose it was."""
+    file = ordered.it.desk.inbox / D.PERMITS
+    row = lambda rid: {"was": "USED", "at": NOW, "approval": {}, "manifest": {"release_id": rid}}  # noqa: E731
+    was = lambda: {a: k["was"] for a, k in json.loads(file.read_text())["PRODUCTION"].items()}  # noqa: E731
+    desk, state = ordered.it.desk, ordered.state
+    state["active"] = [{"digest": SERVES, "release_id": "rel_0"}, {"digest": FILE, "release_id": "rel_x"}]
+    everyone = {"a": row("rel_older"), "b": row("rel_0"), "c": row("rel_x")}
+    for call, spent in ((lambda: desk.taken_back("PRODUCTION", stays="rel_0"), "c"), (lambda: desk.taken_back("PRODUCTION", key="int_1"), "c"), (lambda: desk.taken_back("PRODUCTION"), "bc"),
+                        (lambda: desk.taken_back("PRODUCTION", key="int_9"), "abc")):
+        file.parent.mkdir(exist_ok=True)
+        file.write_text(json.dumps({"PRODUCTION": everyone, "STAGING": {"a": row("rel_x")}}))
+        call()
+        assert was() == {a: "SPENT" if a in spent else "USED" for a in "abc"} and json.loads(file.read_text())["STAGING"]["a"]["was"] == "USED"
+    state.update(active=[state["active"][0]], leaving=[state["active"][1]])                   # a removal that was broken off: the release is on its way out
+    file.write_text(json.dumps({"PRODUCTION": everyone}))
+    desk.taken_back("PRODUCTION", stays="rel_0")
+    assert was()["c"] == "SPENT"
+
+
+@pytest.mark.parametrize("call", ["keep", "take_away", "fail", "clear", "retire"])
+def test_an_approval_is_used_up_before_anything_is_taken_away(ordered, call):
+    """A crash right after the removal leaves no approval of the failed release in force."""
+    ordered.state["active"] = [{"digest": FILE, "release_id": "rel_x"}]
+    ordered.state["active"], serving = [{"digest": SERVES, "release_id": "rel_0"}], ordered.state["active"]
+    assert ordered.try_()
+    ordered.state["active"] = serving
+    seen = []
+    setattr(ordered.it.target, call, lambda *a: seen.append(ordered.it.desk._permits()) or (_ for _ in ()).throw(Unavailable("the engine is gone")))
+    args = {"keep": ("rel_0", SERVES), "take_away": ("rel_0", "x"), "fail": ("x",), "clear": (), "retire": ([], [])}[call]
+    with pytest.raises(Unavailable):
+        getattr(ordered.it.door, call)("PRODUCTION", "int_1", *args)
+    assert [k["was"] for k in seen[0]["PRODUCTION"].values()] == ["SPENT"]
 
 
 def test_nobody_else_is_answered_and_nobody_else_is_believed(handed):

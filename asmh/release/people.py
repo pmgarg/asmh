@@ -4,9 +4,12 @@ Both are read from the records of the merges the manifest names and never from t
 `separation_of_duties` on the RELEASE approval; this module tells it whom it has to keep apart."""
 from __future__ import annotations
 
+import re
 from typing import Any, Mapping
 
 from asmh.core.api import PreconditionFailed, thaw
+
+RUN = re.compile(r"run_[0-9A-Z]{26}")
 
 
 def makers(view: Any, manifest: Mapping[str, Any]) -> dict[str, list[str]]:
@@ -38,4 +41,12 @@ def makers(view: Any, manifest: Mapping[str, Any]) -> dict[str, list[str]]:
     return {"authors": sorted(authors), "reviewers": sorted({str(w["id"]) for w in said if isinstance(w, Mapping) and w.get("kind") == "human" and w.get("id")})}
 
 
-__all__ = ["makers"]
+def kept_apart(approval: Mapping[str, Any]) -> list[str]:
+    """The persons who may not give this approval of a release, by its record: who reviewed a change of it, and who asked. Its authors are runs of agents, and no
+    agent holds an owner's key; a person among them is named too."""
+    asked = approval.get("created_by") or {}
+    return sorted({*map(str, approval.get("reviewers") or ()), *(str(a) for a in approval.get("authors") or () if not RUN.fullmatch(str(a))),
+                   *([str(asked["id"])] if asked.get("kind") == "human" else ())})
+
+
+__all__ = ["kept_apart", "makers"]

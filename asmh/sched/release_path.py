@@ -18,7 +18,7 @@ from typing import Any, Callable, Mapping, Sequence
 from asmh.core.api import AsmhError, Command, Conflict, OutcomeUnknown, PolicyDenied, PreconditionFailed, ReadView, ValidationError, record_digest, thaw
 from asmh.release.api import (CONTROLLER, DatasetBook, DeployDoor, DeploymentVerifier, DrillCopy, HealthRule, HealthWatch, ReleaseFacts, ReleaseGateEvidence, ReleaseJudge, ServiceJudge,
                               ReleasePipeline, ServiceStaging, StagingChecks, StagingController, deciding, deployed_to_staging, gate_suites, level5_records, level5_suites, release_adapters,
-                              release_guards, staging_environment, needed, order_of, rehearsal_admitted, UNSIGNED, Unsigned)
+                              release_guards, staging_environment, order_of, rehearsal_admitted, UNSIGNED, Unsigned)
 from asmh.release.api import merge_licences
 from asmh.arch.api import manual_design_reviewed
 from asmh.policy.api import SOURCE_HISTORY
@@ -287,13 +287,20 @@ class ReleasePath:
                 raise PolicyDenied(f"no release intent {revision.key} orders this deployment")
             m = thaw(self.gates._manifest(view, revision.release_id))
             order = order_of(thaw(intent.data), intent.state, m, environment, self.store)
-            if intent.data["kind"] == "ROLLBACK":
-                return order
-            order["approval"] = self.permits.of(view, revision.release_id, "STAGING_DEPLOY" if environment == "STAGING" else "RELEASE")
-        order["standing"] = self.cp.verification_service.release_standing(
-            operation=operation, environment=environment, commit=m["source_commit"], tree=m["source_tree"], file=m["artifacts"][0]["digest"], names=list(needed(environment, m)),
-            policy_bundle=dict(self.gates._ports(self.project_id)["publisher"].bundle_in_force()))
-        return order
+            kind, back = "STAGING_DEPLOY" if environment == "STAGING" else "RELEASE", intent.data["kind"] == "ROLLBACK"
+            if not back:
+                order["approval"] = self.permits.of(view, revision.release_id, kind)
+            ids = self.permits.bound(view, revision.release_id, kind) if back else [str(e) for e in ((order["approval"] or {}).get("binds") or {}).get("evidence_ids") or ()]
+        if not ids:
+            return order                                         # nobody approved it: the deployer says so
+        try:
+            order["standing"] = self.cp.verification_service.release_standing(
+                operation=operation, environment=environment, commit=m["source_commit"], tree=m["source_tree"], file=m["artifacts"][0]["digest"], evidence=ids,
+                policy_bundle=dict(self.gates._ports(self.project_id)["publisher"].bundle_in_force()))
+        except AsmhError:
+            if not back or intent.data["params"].get("remains") is None:
+                raise                                            # asked for again; what serves everybody stays until something can take its place
+        return order                                             # the failed release has to leave now (CR-0112 point 5): without the answer the deployer starts nothing
 
     def _statement(self) -> dict[str, Any]:
         """The owner's signed data statement of the project, when it holds now (CR-0029); refused otherwise."""

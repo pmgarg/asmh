@@ -128,45 +128,62 @@ class DeployDesk(SA.StagingDesk):
         if why is not None:
             raise PolicyDenied(f"the deployer refuses {release_id} for {environment}: {why}")
         kept = self._permits()
+        mine = kept.get(environment, {})
         if intent["kind"] == "ROLLBACK":
-            self.taken_back(environment)
+            why = self.permits.restored(order, environment=environment, key=key, digest=digest, kept=mine.values())
         else:
-            why = self.permits.refusal(order, environment=environment, key=key, spent=[a for a, was in kept.get(environment, {}).items() if was == "SPENT"])
-            if why is not None:
-                raise PolicyDenied(f"the deployer refuses {release_id} for {environment}: {why}")
-            replace_file(self.inbox / PERMITS, {**kept, environment: {**kept.get(environment, {}), envelope_digest(order["approval"]["signed"]): "USED"}})
+            why = self.permits.refusal(order, environment=environment, key=key, spent=[a for a, k in mine.items() if k["was"] == "SPENT"])
+        if why is not None:
+            raise PolicyDenied(f"the deployer refuses {release_id} for {environment}: {why}")
+        if intent["kind"] == "ROLLBACK":
+            self.taken_back(environment, stays=release_id)
+        else:                                                    # kept before anything runs under it: the way back to this file rests on it (Permits.restored)
+            signed = envelope_digest(order["approval"]["signed"])
+            replace_file(self.inbox / PERMITS, {**kept, environment: {**{a: k for a, k in mine.items() if a != signed}, signed: {
+                "was": "USED", "at": self.clock(), "approval": order["approval"], "manifest": order["manifest"]}}})
         try:
             return {"done": self.target.apply(environment, Revision(key, release_id, (digest,), percent))}
         except DeployFailed as e:
             return {"failed": e.detail}
 
-    def _permits(self) -> dict[str, dict[str, str]]:
+    def _permits(self) -> dict[str, dict[str, dict[str, Any]]]:
         file = self.inbox / PERMITS
-        return documents.read(file, "the approvals that were used here", refuse=Unavailable) if file.exists() else {}
+        kept = documents.read(file, "the approvals that were used here", refuse=Unavailable) if file.exists() else {}
+        if not all(isinstance(e, dict) and all(isinstance(k, dict) and set(k) == {"was", "at", "approval", "manifest"} for k in e.values()) for e in kept.values()):
+            raise Unavailable("the approvals that were used here cannot be read")
+        return kept
 
-    def taken_back(self, environment: str) -> None:
-        """What ran here was taken back: an approval under which it ran permits nothing any more, though its hours are not over."""
-        kept = self._permits()
-        if kept.get(environment):
-            replace_file(self.inbox / PERMITS, {**kept, environment: dict.fromkeys(kept[environment], "SPENT")})
+    def taken_back(self, environment: str, *, stays: str | None = None, key: str | None = None) -> None:
+        """What runs here beside the release `stays`, or the release of `key` alone, is taken back: an approval under which it ran permits nothing any more, though its
+        hours are not over, neither a deployment nor a way back. Written before anything is taken away, so that no crash in between leaves it in force."""
+        state, kept = self.target._state(environment), self._permits()
+        if key is None:
+            gone = {r.get("release_id") for r in (*state["active"], *state.get("leaving", ()))} - {stays}
+        else:
+            gone = {(state["keys"].get(key) or {}).get("release_id")}
+        if mine := kept.get(environment):                        # of a key that nobody knows here: every one
+            replace_file(self.inbox / PERMITS, {**kept, environment: {
+                a: {**k, "was": "SPENT"} if gone == {None} or k["manifest"]["release_id"] in gone else k for a, k in mine.items()}})
 
     def clear(self, environment: str, key: str) -> dict[str, Any]:
         self.taken_back(environment)
         return self.target.clear(environment, key)
 
     def keep(self, environment: str, key: str, release_id: str, digest: str) -> dict[str, Any]:
-        said = self.target.keep(environment, key, release_id, digest)
-        if said["kept"]:
-            self.taken_back(environment)
-        return said
+        self.taken_back(environment, stays=release_id)           # a way back was ordered, whether or not this release is found running
+        return self.target.keep(environment, key, release_id, digest)
 
     def fail(self, environment: str, key: str, reason: str) -> None:
-        self.taken_back(environment)
+        self.taken_back(environment, key=key)
         self.target.fail(environment, key, reason)
 
     def take_away(self, environment: str, key: str, stays: str, reason: str) -> None:
-        self.taken_back(environment)
+        self.taken_back(environment, stays=stays)
         self.target.take_away(environment, key, stays, reason)
+
+    def retire(self, environment: str, key: str, ends: list[Any], removes: list[Any]) -> dict[str, Any]:
+        self.taken_back(environment)
+        return self.target.retire(environment, key, ends, removes)
 
     def running(self, environment: str) -> list[dict[str, Any]]:
         return [{"key": r.key, "release_id": r.release_id, "digests": list(r.digests), "percent": r.percent} for r in self.target.running(environment)]
@@ -201,7 +218,7 @@ CALLS: dict[str, tuple[dict[str, type], Callable[..., Any]]] = {
     "left": ({"environment": str}, lambda d, environment: d.target.left(environment)),
     "data_left": ({}, lambda d: d.target.data_left()),
     "retire": ({"environment": str, "key": str, "ends": list, "removes": list},
-               lambda d, environment, key, ends, removes: d.target.retire(environment, key, ends, removes)),
+               DeployDesk.retire),
     "delete_data": ({}, lambda d: d.target.delete_data())}
 
 

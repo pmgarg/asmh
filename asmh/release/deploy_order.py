@@ -6,11 +6,13 @@ The deployer does nothing on a release file alone. With each `apply` the control
   INTENT_S;
 * for a deployment, what the verification service signed about exactly this file, of the commit and tree that the build service signed: SUP-1 and SUP-2 for
   staging; for production also APV-3 and every due check of staging, and the way back must have been rehearsed over the release that serves there now;
-* for the way back, a file that has served that environment whole before. It needs no new evidence, because it must work when nothing else does.
+* for the way back, a file that has served that environment whole before. That and the control plane's word permit nothing yet: what a rollback starts, restarts or
+  deploys again needs its own signed authorisation (asmh.release.deploy_permit). Only taking away needs none, because it must work when nothing else does.
 
 Trusted, and who can write it: the evidence is the verification service's, by the signer's published keys. What serves, and what served, is the deployer's own
-state. The intent is the control plane's word, and EXECUTING authorises nothing: that a person approved exactly this, and that neither the approval nor the evidence was
-taken back or replaced since, is for asmh.release.deploy_permit to establish, from the person's signature, root's file and the verification service's fresh answer."""
+state. The intent is the control plane's word, and neither EXECUTING nor `may_start` authorises anything: that a person approved exactly this and may, and that neither the
+approval nor any evidence under it was taken back or replaced since, is for asmh.release.deploy_permit to establish, from the person's signature, root's file and the
+verification service's fresh answer."""
 from __future__ import annotations
 
 import re
@@ -18,6 +20,7 @@ from datetime import datetime, timezone
 from typing import Any, Iterable, Mapping
 
 from asmh.core.api import AsmhError
+from asmh.gates.api import core_catalogue
 from asmh.release.deploy_verifier import DATA_CHECKS, LEVEL5_CHECKS, LEVEL5_SUITE
 from asmh.release.model import PRODUCTION, STAGE_OF_INTENT, STAGING, intent_params, tree_digest
 
@@ -32,6 +35,15 @@ def needed(environment: str, manifest: Mapping[str, Any]) -> tuple[str, ...]:
     if environment == STAGING:
         return "SUP-1", "SUP-2"
     return "SUP-1", "SUP-2", "APV-3", *LEVEL5_CHECKS, *(DATA_CHECKS if manifest["changes_data"] is not False else ())
+
+
+def mandatory(environment: str, manifest: Mapping[str, Any]) -> tuple[str, ...]:
+    """Everything that has to stand as a PASS for this environment: each mandatory item of the gate catalogue that applies, and the checks on staging. DATA applies
+    unless the manifest says that no stored data changes. COMPLIANCE applies when a regime is declared, which nothing here can do yet: what an approval binds of it counts all the same."""
+    late = {"OPERATIONS", *(("DATA",) if manifest["changes_data"] is not False else ())} if environment != STAGING else set()
+    core = core_catalogue()
+    items = [i.id for i in core.items if i.mandatory and (core.gates[i.gate]["applicability"] == "always" or i.gate in late)]
+    return (*items, *(n for n in needed(environment, manifest) if n not in items))
 
 
 def name_of(record: Mapping[str, Any]) -> str | None:
@@ -109,7 +121,7 @@ def _unproven(envelopes: Iterable[Any], m: Mapping[str, Any], environment: str, 
 
 def order_of(intent: Mapping[str, Any], state: str, manifest: Mapping[str, Any], environment: str, store: Any) -> dict[str, Any]:
     """The control plane's side: the order of one deployment, with the newest record of each kind that is due and not revoked, whatever its outcome. `approval` and
-    `standing` are for the caller to add; a way back has neither."""
+    `standing` are for the caller to add; a way back has only `standing`: the deployer kept the approval itself."""
     last: dict[str, Mapping[str, Any]] = {}
     if intent["kind"] != "ROLLBACK":
         revoked, due = store.revoked_ids(), needed(environment, manifest)
@@ -132,4 +144,4 @@ def _text(at: float) -> str:
     return datetime.fromtimestamp(at, timezone.utc).isoformat(timespec="seconds")
 
 
-__all__ = ["needed", "order_of", "refusal"]
+__all__ = ["mandatory", "needed", "order_of", "refusal"]

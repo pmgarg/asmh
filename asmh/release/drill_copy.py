@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from asmh.core.api import Unavailable, ValidationError, new_id, workdirs
-from asmh.release import bundle, stateless, stored_data
+from asmh.release import bundle, cleanup, stateless, stored_data
 from asmh.release.model import STAGING
 from asmh.release.operations import Operation, asked_for, operations, sitemap, sitemap_path
 from asmh.release.stateless import KEEP, PATIENCE_S
@@ -115,7 +115,7 @@ class DrillCopy:
 
     def stop(self) -> None:
         if self._place is not None:
-            self._place.remove()
+            cleanup.ended(self._place)                          # looked up, and owed until nothing of it is found
         if self._work is not None:
             workdirs.release(self._work)
         self._place = self._work = self._stores = self._pair = None

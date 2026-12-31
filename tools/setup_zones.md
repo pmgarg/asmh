@@ -238,7 +238,8 @@ and for an approval in `questions.json` of that folder too:
   names the number to sign. It signs no release before that. After a loss, look first which release was the last one, and what the release branch holds now. When you
   put the folder of `asmh-builder` back from a backup, leave the file `sources.json` out: an older record is worse than none.
 * `RELEASE_APPROVAL`, `approve`: exactly one release, one environment, one file and one set of checks. The deployer reads your signature itself. It is good for at
-  most 24 hours; when the release is taken back, or anything in it changes, you are asked for a new one.
+  most 24 hours; when the release is taken back, or anything in it changes, you are asked for a new one. The command names as `reviewers` everybody who reviewed a change of
+  the release or asked for the approval. They may not approve it: if you are one of them, do not sign, the deployer refuses it. If you reviewed a change and your name is missing there, do not sign either.
 
 **Withdraw** an approval or a record of evidence. On this computer, at once, without a restart, and for good:
 
@@ -251,8 +252,11 @@ sudo python3 /opt/asmh-zones/src/tools/setup_zones.py withdraw --evidence evd_..
 It must say `WITHDRAWN`. From then on nothing is deployed on it, and no release is signed over a merge that rests on that evidence. What runs already goes on
 running until it is taken back.
 
-What it does not do: whether you may approve this release at all (who wrote or reviewed a change may not) is checked by the harness when it takes your signature, not by
-the deployer. And whoever took the harness over could start the automatic way back to a release that served there before.
+The automatic way back starts nothing without you having approved it once: the deployer keeps your signature of each deployment, and starts a release again only under the one that let
+it serve there, as long as neither the approval nor its evidence was withdrawn, and the verification controller says freshly that all its checks stand. Keep the folder of
+`asmh-deployer`: without the kept signatures a release that no longer runs is not started again by itself, and you approve a deployment instead.
+
+What it does not do: a review that was never signed is known to the harness alone. That is why the names stand in what you sign.
 
 ## Later
 

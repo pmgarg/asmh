@@ -197,7 +197,7 @@ TABLE: dict[str, dict[str, object]] = {
                       "operation": ("bld_1", "one operation of the asker")},
     "release_standing": {                                           # CR-0137, proposed; and tests/dev/test_controller_release_gates.py
         "operation": ("bld_" + "0" * 32, "asked for by the number"), "environment": ("TEST", "asked for by the number"), "commit": ("HEAD", "asked for by the number"),
-        "tree": ("", "asked for by the number"), "file": ("sha256:0", "asked for by the number"), "names": ([], "asked for by the number"),
+        "tree": ("", "asked for by the number"), "file": ("sha256:0", "asked for by the number"), "evidence": ([], "asked for by the number"),
         "policy_bundle": ({"version": "1.0.0", "digest": "sha256:" + "0" * 64}, "nothing is said about the evidence")},
     "constraint_evidence": {                                        # and tests/dev/test_controller_constraints.py
         "repository": NO_REPOSITORY, "commit": ("0" * 40, "was not handed over"), "target": ("0" * 40, "was not handed over"), "tree": ("0" * 40, "is the tree .* here, not"),
@@ -279,7 +279,7 @@ def test_a_false_value_for_the_provenance_of_a_merge_is_refused(v4, zone, merged
 
 
 def test_a_false_value_for_the_standing_of_a_release_is_refused(zone):  # noqa: F811
-    good = {"operation": "dpl_" + "0" * 32, "environment": "STAGING", "commit": "1" * 40, "tree": "2" * 40, "file": "sha256:" + "3" * 64, "names": ["SUP-1"], "policy_bundle": Z.BUNDLE}
+    good = {"operation": "dpl_" + "0" * 32, "environment": "STAGING", "commit": "1" * 40, "tree": "2" * 40, "file": "sha256:" + "3" * 64, "evidence": [new_id("evd")], "policy_bundle": Z.BUNDLE}
     before = _state(zone)
     for arg, false, why in _false("release_standing"):
         with pytest.raises(AsmhError, match=why):

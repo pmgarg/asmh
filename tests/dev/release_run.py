@@ -21,7 +21,6 @@ from asmh.core.outbox import OutboxDispatcher
 from asmh.core.transitions import ReadView
 from asmh.evals.reviewers import ReviewerRegister, ReviewerTrust, ssh_register_entry, ssh_sign
 from asmh.gates.api import ApplicabilityContext, GateInputs, GateService, StoreEvidence, binds_digest, core_catalogue
-from asmh.release import deploy_order
 from asmh.release import deploy_verifier as V
 from asmh.release.build_service import workflow
 from asmh.release.code_scan import Scan
@@ -89,6 +88,7 @@ class Run:
         self.validated: list[str] = []
         self.known = {"compared": 1, "works": record_digest({"greeting 1.0.0": "MIT"}), "found": []}
         self.now = lambda: datetime.now(timezone.utc)
+        self.reviewed: list[str] = []                               # whose signed reviews the verification service holds
         self.signs, self.withheld = deployer is not None, set()     # `withheld`: the kinds of approval that are given in the control plane only, without a signature
         self.evidence = EvidenceStore(at / "evidence.sqlite", zones.records, project_id=W.PROJECT)
         self.producer = EvidenceProducer(zones.signer.client(VERIFIER))
@@ -261,8 +261,8 @@ class Run:
                 out[g] = self.gates.evaluate(rid, g)
                 continue
             if (rid, g) not in self.gate_evidence:
-                self.gate_evidence[rid, g] = self._stand_in(m, g, "X-1")
-            out[g] = SimpleNamespace(gate=g, state="PASS", evidence_ids=(self.gate_evidence[rid, g],), applicability=SimpleNamespace(applies=True))
+                self.gate_evidence[rid, g] = [self._stand_in(m, g, i.id) for i in core_catalogue().items_of(g) if i.mandatory]
+            out[g] = SimpleNamespace(gate=g, state="PASS", evidence_ids=tuple(self.gate_evidence[rid, g]), applicability=SimpleNamespace(applies=True))
         return out
 
     def _plane(self) -> Any:
@@ -271,14 +271,18 @@ class Run:
         return SimpleNamespace(cp=SimpleNamespace(store=self.store, verification_service=SimpleNamespace(release_standing=self._standing)), project_id=W.PROJECT, permits=self.permits,
                                gates=SimpleNamespace(_manifest=ReleaseGates._manifest, _ports=lambda _pid: ports), store=self.evidence, envelope=self.zones.store.get)
 
-    def _standing(self, *, operation, environment, commit, tree, file, names, policy_bundle):
-        """STAND-IN of the verification service (asmh/verify/controller_standing.py): the newest record of each name in the store, signed with its key."""
+    def _standing(self, *, operation, environment, commit, tree, file, evidence, policy_bundle):
+        """STAND-IN of the verification service (asmh/verify/controller_standing.py): the same rules over the records in the store, signed with its key."""
         found: dict[str, dict] = {}
-        for r in sorted((r for r in self.evidence.all_evidence() if r["id"] not in self.evidence.revoked_ids() and file in r["subject"]["artifact_digests"]), key=lambda r: (r["created_at"], r["id"])):
-            if (name := deploy_order.name_of(r)) in names:
-                found[str(name)] = r["id"]
+        revoked, known = self.evidence.revoked_ids(), {}
+        for r in sorted((r for r in self.evidence.all_evidence() if file in r["subject"]["artifact_digests"]), key=lambda r: (r["created_at"], r["id"])):
+            name = (r["subject"].get("gate_item") or {}).get("item") or r["test_suite"]["suite_id"].removeprefix(V.LEVEL5_SUITE)
+            known[r["id"]] = name
+            if r["id"] not in revoked:
+                found[name] = {"id": r["id"], "outcome": r["result"]["outcome"], "at": r["created_at"]}
+        became = {i: "REVOKED" if i in revoked else "UNKNOWN" if i not in known else "STANDS" if found[known[i]]["id"] == i else "REPLACED" for i in evidence}
         o = {"manifest": {"project_id": W.PROJECT, "source_commit": commit, "artifacts": [{"digest": file}]}, "evidence": []}
-        return deploy_orders.answer(o, environment, operation, self.producer, newest=found, policy_bundle=dict(policy_bundle))
+        return deploy_orders.answer(o, environment, operation, self.producer, newest=found, evidence_said=became, reviewers=self.reviewed, policy_bundle=dict(policy_bundle))
 
     def _stand_in(self, m, gate, item):
         return self.evidence.append_evidence(self.producer.produce({

@@ -135,33 +135,46 @@ def test_the_service_computes_and_signs_the_items_of_an_honest_release(built, zo
 @W.needs_build
 def test_the_service_says_which_of_its_records_stand_for_one_question_of_the_deployer(built, zone):
     """CR-0137 (PROPOSED). A true older record in the place of a newer one, or a revocation that the control plane left out, is seen in this answer; what other commits,
-    trees or files got is not in it, and an answer is given once. What the deployer does with it: test_deploy_service.py."""
-    m, names = built.handed["manifest"], ["SUP-1", "SUP-2", "smoke"]
-    about = {"environment": "STAGING", "commit": m["source_commit"], "tree": m["source_tree"], "file": m["artifacts"][0]["digest"], "names": names, "policy_bundle": Z.BUNDLE}
+    trees or files got is not in it, and an answer is given once. It names every check, also one that nobody asked about, and every person whose signed review is here.
+    What the deployer does with it: test_deploy_service.py."""
+    m, unknown = built.handed["manifest"], "evd_01J00000000000000000000077"
+    about = {"environment": "STAGING", "commit": m["source_commit"], "tree": m["source_tree"], "file": m["artifacts"][0]["digest"], "evidence": [unknown], "policy_bundle": Z.BUNDLE}
     numbers = (f"dpl_{n:032x}" for n in range(100))
 
-    def ask(**over):
+    def whole(**over):
         what = {**about, "operation": next(numbers), **over}
         r = zone.kept.verifier.verify_evidence(zone.service.release_standing(**what)).record
         said = json.loads(r["result"]["details"])
         assert {k: said[k] for k in ("operation", "environment", "file")} == {k: what[k] for k in ("operation", "environment", "file")}
         assert r["test_suite"]["suite_id"] == STANDING and r["subject"]["source_commit"] == what["commit"] and r["verifier"]["identity"] == "asmh-verification-controller"
-        return said["newest"]
+        return said
+
+    def ask(**over):
+        return {n: v["id"] for n, v in whole(**over)["newest"].items()}
     assert ask() == {}                                           # nothing was signed about it yet
     first = zone.items(built.handed)
     assert ask() == {i: r["id"] for i, r in first.items()} and set(first) == {"SUP-1", "SUP-2"}
-    assert ask(names=["SUP-1"]) == {"SUP-1": first["SUP-1"]["id"]}
+    ids = {i: r["id"] for i, r in first.items()}
+    said = whole(evidence=[unknown, *ids.values()])
+    assert said["evidence"] == {unknown: "UNKNOWN", **dict.fromkeys(ids.values(), "STANDS")} and said["reviewers"] == []
+    assert said["newest"]["SUP-1"] == {"id": ids["SUP-1"], "outcome": "PASS", "at": first["SUP-1"]["created_at"]}
+    assert set(whole(evidence=[*ids.values()], commit="9" * 40)["evidence"].values()) == {"UNKNOWN"}                       # signed, but about another commit
     assert ask(commit="9" * 40) == ask(tree="9" * 40) == ask(file="sha256:" + "0" * 64) == {}
     again = zone.items(change(built, lambda h: h.update(reports={})))                 # the same release is looked at again
     assert again["SUP-2"]["result"]["outcome"] == "FAIL" and ask() == {**{i: r["id"] for i, r in first.items()}, **{i: r["id"] for i, r in again.items()}}
     newest = ask()
+    assert whole()["newest"]["SUP-2"]["outcome"] == "FAIL"
+    assert whole(evidence=[ids["SUP-2"], newest["SUP-2"]])["evidence"] == {ids["SUP-2"]: "REPLACED", newest["SUP-2"]: "STANDS"}
     zone.controller.ledger(PRJ, {"kind": REVOCATION, "evidence": newest["SUP-2"]})
-    assert ask()["SUP-2"] != newest["SUP-2"]
+    assert ask()["SUP-2"] != newest["SUP-2"] and whole(evidence=[newest["SUP-2"]])["evidence"] == {newest["SUP-2"]: "REVOKED"}
+    for kind, person in (("PERSON", "Olivia "), ("REVIEWED", "quinn"), ("PERSON", "quinn"), ("APPROVED", "vera")):          # who approved a requirement reviewed no change
+        zone.controller.ledger(PRJ, {"kind": kind, "person": person, "candidate": "8" * 40})
+    assert whole()["reviewers"] == ["olivia", "quinn"]
     used = "dpl_" + "f" * 32
     ask(operation=used)
     with pytest.raises(PolicyDenied, match="answered already"):
         ask(operation=used)
-    for wrong in ({"operation": "dpl_1"}, {"operation": "bld_" + "0" * 32}, {"environment": "TEST"}, {"names": []}, {"names": "SUP-1"}, {"names": ["SUP-1\n"]}, {"commit": "HEAD"}, {"file": None}):
+    for wrong in ({"operation": "dpl_1"}, {"operation": "bld_" + "0" * 32}, {"environment": "TEST"}, {"evidence": []}, {"evidence": "evd_1"}, {"evidence": ["evd_1\n"]}, {"evidence": [unknown] * 2001}, {"commit": "HEAD"}, {"file": None}):
         with pytest.raises(ValidationError):
             ask(**wrong)
     with pytest.raises(PolicyDenied, match="nothing is said"):
