@@ -73,8 +73,8 @@ def arc2(monkeypatch, *, run=None, states=("PASS",), traced="UNVERIFIABLE", desi
            "subject": {"source_commit": "v1", "artifact_digests": [R.tree_digest("t1")]}}
     monkeypatch.setattr(gates, "_ports", lambda pid: {"publisher": NS(store=NS(revoked_ids=set, by_subject=lambda q: [row]), bundle_in_force=lambda: "b"),
                                                       "environment": NS(current_digest=lambda: "e")})
-    monkeypatch.setattr(gates, "_baseline", lambda view, man: {"verified_commit": "v1", "tree": "t1"})
-    gates.cp.phase2 = NS(gates=NS(suites=lambda view, pid: {"s": "d"}))
+    monkeypatch.setattr(gates, "_baseline", lambda view, man: {"verified_commit": "v1", "tree": "t1", "merge_request": "mr_1"})
+    gates.cp.phase2 = NS(gates=NS(suites=lambda view, pid, mr: {"s": "d"} if mr == "mr_1" else {}))
     return gates._merged(None, "p", {"source_commit": "c1"})["ARCHITECTURE", "ARC-2"]
 
 
