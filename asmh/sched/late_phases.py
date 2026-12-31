@@ -18,15 +18,18 @@ from asmh.knowledge.api import CAPABILITY as KNOWLEDGE
 from asmh.knowledge.api import CITATIONS, KnowledgeService, approved_names, context_entries, stack_text
 from asmh.ops.api import BUDGET_RISK, ITEM
 from asmh.sched.design_stage import ADR, ADR_ACCEPTANCE, acceptance_id, adr_problems, content_digest
-from asmh.verify.api import DEPS_FILE, compiled_validation, declared_versions, release_run
+from asmh.sched.sign_in_reviews import sign_in_binds
+from asmh.verify.api import DEPS_FILE, SIGN_IN_SUBJECT, compiled_validation, declared_versions, release_run
 
 
 def subject_binds(cp: Any) -> dict[str, Callable[[Any, str], Any]]:
-    """What approvals of phases 3 and 6 are bound to, for the plane's approval guards."""
+    """What approvals of phases 3, 4 and 6 are bound to, for the plane's approval guards."""
     phase = cp._enabled_phase()
     out: dict[str, Callable[[Any, str], Any]] = {}
     if phase >= 3:
         out |= {k: (lambda view, i, k=k: cp.late.validation.binds(view, i, k)) for k in (SUBJECT, EVALUATION, UPDATE)}
+    if phase >= 4:
+        out[SIGN_IN_SUBJECT] = lambda view, i: sign_in_binds(cp, view, i)      # CR-0132 point 3
     if phase >= 6:
         out |= {k: (lambda view, i, k=k: None if cp.operations is None else cp.operations.subject_binds()[k](view, i)) for k in (BUDGET_RISK, ITEM)}
     return out

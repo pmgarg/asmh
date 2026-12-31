@@ -11,7 +11,7 @@ from asmh.release.people import makers
 
 P, OTHER = "prj_01J00000000000000000000001", "prj_01J00000000000000000000002"
 M = {"project_id": P, "merges": ["int_1", "int_2"], "source_commit": "9" * 40}
-PEOPLE = {n: {"kind": "human", "roles": ["owner", "reviewer"]} for n in ("olivia", "mark", "rita", "sam", "tess", "uma")}
+PEOPLE = {n: {"kind": "human", "roles": ["owner", "reviewer"]} for n in ("olivia", "mark", "rita", "sam", "tess", "uma", "vera")}
 
 
 def human(name):
@@ -30,7 +30,10 @@ def records(**changes):
          ("approval", "a2"): {"kind": "REVIEW", "subject": {"type": "judged_review", "id": "jr3"}, "approver": human("sam")},
          ("approval", "a3"): {"kind": "REVIEW", "subject": {"type": "merge_request", "id": "mr3"}, "approver": human("olivia")},
          ("approval", "a4"): {"kind": "SPEC", "subject": {"type": "merge_request", "id": "mr2"}, "approver": human("olivia")},
-         ("approval", "a5"): {"kind": "REVIEW", "subject": {"type": "merge_request", "id": "mr2"}, "approver": human("uma"), "project_id": OTHER}}
+         ("approval", "a5"): {"kind": "REVIEW", "subject": {"type": "merge_request", "id": "mr2"}, "approver": human("uma"), "project_id": OTHER},
+         ("record:sign_in_review_request", "s1"): {"commit": "9" * 40}, ("record:sign_in_review_request", "s2"): {"commit": "7" * 40},      # CR-0132
+         ("approval", "a6"): {"kind": "REVIEW", "subject": {"type": "sign_in_review", "id": "s1"}, "approver": human("vera")},
+         ("approval", "a7"): {"kind": "REVIEW", "subject": {"type": "sign_in_review", "id": "s2"}, "approver": human("olivia")}}
     return {**r, **changes}
 
 
@@ -47,7 +50,7 @@ def read(rows):
 def test_the_authors_and_the_reviewers_of_everything_merged_are_named_and_kept_from_approving():
     """AT-FR-POL-06: every run of a merged task; every person who decided a review of it, also one whose decision was replaced."""
     got = read(records())
-    assert got == {"authors": ["run_a", "run_b", "run_c"], "reviewers": ["mark", "rita", "sam", "tess"]}
+    assert got == {"authors": ["run_a", "run_b", "run_c"], "reviewers": ["mark", "rita", "sam", "tess", "vera"]}
     asked = request_payload(SimpleNamespace(command=SimpleNamespace(payload={"approval": got}), effect="approval.request", machine="release",
                                             entity_id="rel_1"), "RELEASE")
     guards = ApprovalGuards(Directory(PEOPLE))

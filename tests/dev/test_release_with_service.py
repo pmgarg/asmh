@@ -20,6 +20,7 @@ from types import SimpleNamespace
 import pytest
 
 from asmh.core.api import PolicyDenied, ReadView, new_id
+from asmh.evals.reviewers import INDEPENDENT_VERIFIER
 from asmh.ops.resilience import INTAKE, RECOVERY, RESTORE
 from asmh.release.api import DATA_CHECKS, LEVEL5_CHECKS, DeployDesk, DeployDoor, StagingDesk, rehearsal_admitted
 from asmh.release.statements import BUILD_IDENTITY, BuildRecords
@@ -32,17 +33,20 @@ from asmh.verify import controller_reviews as reviews
 from asmh.verify.qa_signers import REGISTER_FORMAT
 from tests.dev import path_world
 from tests.dev import release_world as W
+from tests.dev import sign_in_words as SW
 from tests.dev import signed_approvals as SA
 from tests.dev import test_integration_flow as IF
 from tests.dev import trust_v4
 from tests.dev.k5_fixtures import synthetic_owner_key
 from tests.dev.later_phase_data import use_phase1_data_profile_for_later_phases
+from tests.dev.owner_signing import owner_key
 from tests.dev.path_world import PathWorld
 from tests.dev.release_files import data_statement
 from tests.dev.test_controller_service import PRJ
 from tests.dev.test_ir_protected_composition import _a_person_signs, _both, _close, _owner_signs_tier_1, services  # noqa: F401 (fixture)
 from tests.dev.test_p2_lane_b_composed import needs_grader
 
+VERIFIER = owner_key("vera-verifier", INDEPENDENT_VERIFIER)      # who releases does not review
 BEFORE_STAGING = {"REQ-1", "REQ-2", "REQ-3", "FUN-1", "FUN-2", "FUN-3", "RGR-1", "ARC-1", "ARC-2", "ARC-3", "QLT-1", "QLT-2", "SEC-1", "SEC-2", "SUP-1", "SUP-2",
                   "APV-1", "APV-2"}
 
@@ -110,6 +114,9 @@ class ServiceWorld(PathWorld):
             (line,) = ops.step(PRJ)
             assert "applied" in line, line
             done.append(f"signed for {asked['environment']}")
+        for a in self.p.conductor.open_approvals():              # that the release needs no sign-in counts with a person's signature alone (CR-0132)
+            if (a.get("subject") or {}).get("type") == "sign_in_review":
+                SW.person_answers(self.p.cp, self.at / "approvals", a, key=VERIFIER)
         self.yeses = [*getattr(self, "yeses", []), *done]
         return [*done, *super().people()]
 
@@ -136,6 +143,7 @@ def world(tmp_path, monkeypatch, trust_4, services, phase4_registry, phase6_data
     w = ServiceWorld(tmp_path / "world", services, policy_registry=phase4_registry)
     for who in ("owners", "reviewers"):
         doc["controller"][who].append(w.owner)
+    doc["controller"]["reviewers"].append(VERIFIER[0])
     services.path.write_text(json.dumps(doc))
     yield w
     w.close()

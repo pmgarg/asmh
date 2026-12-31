@@ -6,7 +6,8 @@ A true older record can be shown in the place of a newer FAIL, and a revocation 
 service answers from its own ledger, signed, about every check of the file that it ever signed. Of the control plane it takes which file it is and which records an
 approval binds; one that this service did not sign is UNKNOWN. It says nothing about approvals: those are a person's signature, which the deployer reads itself
 (asmh/release/deploy_permit.py). The reviewers are those of every review whose signature this service verified in this project, also of an attempt that was not
-merged and whatever they said: that is never fewer than reviewed the release."""
+merged and whatever they said: that is never fewer than reviewed the release. Beside them stands who
+answered the security review of exactly this commit (CR-0132)."""
 from __future__ import annotations
 
 import re
@@ -17,6 +18,7 @@ from asmh.core.api import PolicyDenied, ValidationError, bytes_digest, canonical
 from asmh.thread.api import EvidenceProducer
 from asmh.verify.controller_orders import REVOCATION
 from asmh.verify.controller_reviews import PERSON, REVIEWED, scope_problems
+from asmh.verify.sign_in_review import ANSWERED
 from asmh.verify.signed_evidence import EvidencePublisher
 
 SUITE = "asmh-release-standing"
@@ -61,7 +63,8 @@ def release_standing(session: Any, *, operation: str, environment: str, commit: 
             raise PolicyDenied("this question of the deployer was answered already: single use")
         details = canonical_json({"operation": operation, "environment": environment, "file": file, "newest": newest(entries, commit=commit, tree=tree, file=file),
                                   "evidence": standing(entries, evidence, commit=commit),
-                                  "reviewers": sorted({one_person(e["person"]) for e in entries if e["kind"] in (PERSON, REVIEWED)})}).decode()
+                                  "reviewers": sorted({one_person(e["person"]) for e in entries if e["kind"] in (PERSON, REVIEWED)
+                                                       or (e["kind"], e.get("candidate")) == (ANSWERED, commit)})}).decode()
         publisher = EvidencePublisher(EvidenceProducer(session.signing), None, session.project, lambda: at, dict(policy_bundle), session.harness_version)
         envelope = publisher.producer.produce(publisher.tree_record(
             scope="GATE_ITEM", gate_item={"gate": "OPERATIONS", "item": "STANDING"}, commit=commit, tree=tree, outcome="PASS",

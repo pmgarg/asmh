@@ -197,6 +197,8 @@ from asmh.verify.failure_route import (DELIVERY_RECORD, DefectDelivery, delivere
                                        route_failed_verification)
 from asmh.verify.approved_records import Presenter  # noqa: E402
 from asmh.verify.build_jobs import live_tasks, sign_in_facts, task_expected  # noqa: E402
+from asmh.verify.sign_in_review import DENIED as SIGN_IN_DENIED, RECORD as SIGN_IN_RECORD, SUBJECT as SIGN_IN_SUBJECT, WAITS as SIGN_IN_WAITS  # noqa: E402
+from asmh.verify.sign_in_review import question as sign_in_question  # noqa: E402
 from asmh.verify.controller_service import PURE as PROTECTED_LOOK_UPS  # noqa: E402
 from asmh.verify.owner_test_review import OwnerTestReviews, signature_of as test_signature_of  # noqa: E402
 from asmh.verify.test_jobs import accepted_test, suite_status  # noqa: E402

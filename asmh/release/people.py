@@ -17,7 +17,7 @@ def makers(view: Any, manifest: Mapping[str, Any]) -> dict[str, list[str]]:
     unknown, and an unknown author could approve.
 
     authors: every run that worked on a merged task, whether or not its commit was the one taken. reviewers: every person who decided a review
-    of one of those merge requests, tasks or commits, for or against, also when the decision has lapsed since."""
+    of one of those merge requests, tasks or commits, or the security review of the released commit (CR-0132), for or against, also when the decision has lapsed since."""
     pid, wanted = manifest["project_id"], set(manifest["merges"])
     requests = {p.entity_id: thaw(p.data) for p in view.projections("record:merge_request")
                 if p.data.get("intent") in wanted and p.data.get("project_id") == pid}
@@ -32,7 +32,9 @@ def makers(view: Any, manifest: Mapping[str, Any]) -> dict[str, list[str]]:
         c for d in requests.values() if (c := (d.get("reconciliation") or {}).get("merge_commit"))}
     reviews = {p.entity_id: thaw(p.data) for p in view.projections("record:judged_review")
                if p.data.get("project_id") == pid and p.data.get("commit") in commits}
-    about = {("merge_request", i) for i in requests} | {("task", t) for t in tasks} | {("judged_review", i) for i in reviews}
+    about = {("merge_request", i) for i in requests} | {("task", t) for t in tasks} | {("judged_review", i) for i in reviews} | {
+        ("sign_in_review", p.entity_id) for p in view.projections("record:sign_in_review_request")
+        if p.data.get("project_id") == pid and p.data.get("commit") == manifest["source_commit"]}
     said = [x.get("decided_by") for d in reviews.values() for x in (d, *(d.get("superseded") or ()))]
     for p in view.projections("approval"):
         subject = p.data.get("subject") or {}

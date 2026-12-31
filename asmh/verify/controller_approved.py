@@ -47,6 +47,7 @@ class Approved:
     design: dict[str, Any] | None = None
     derived: tuple[str, ...] = ()                                    # those of `requirements` that are derived from a signed one
     key: str = ""                                                    # that signed it: revoked, it approves nothing any more
+    authors: tuple[str, ...] = ()                                    # who wrote the requirements, by the signed packet
 
     @property
     def versions(self) -> dict[str, int]:
@@ -173,7 +174,7 @@ def _taken(session: Any, body: Mapping[str, Any], shown: dict[str, dict], derive
             raise PolicyDenied(f"requirement {r} was approved at version {was[0]} with another content")
     kids = _derived(force, derived, before)
     mine = Approved({**force, **kids}, decision, thaw(dict(body.get("security") or {})), derived=tuple(sorted(kids)),
-                    key=str(body["reviewer"]["key_id"]))
+                    key=str(body["reviewer"]["key_id"]), authors=tuple(sorted({str(x) for r in force for x in shown[r].get("authors") or ()})))
     if session.approved is not None and session.approved.decision == decision:
         mine.design = session.approved.design
     elif session.approved is not None and session.approved.design is not None and not _design_problems(session, session.approved.design, mine):

@@ -274,7 +274,8 @@ def security_trigger(view: Any, project_id: str, criteria: Any, comp: Mapping | 
 
 def sign_in_facts(view: Any, project_id: str, profiles: Any) -> dict[str, Any]:
     """CR-0132 point 3 (proposed), from the committed records: {"needed": what asmh/verify/signed_in.py says of the approved requirements, the design and the
-    threat models, "threat": {"models", "missing"}, for the verification controller's service, which has the first two itself}."""
+    threat models, "threat": {"models", "missing"}, for the verification controller's service, which has the first two itself, "sources": (requirements,
+    design, models), as a person is asked about them when nothing is needed (asmh/verify/sign_in_review.py)}."""
     from asmh.req.api import security_answer
     from asmh.verify.signed_in import signed_in_interfaces
     from asmh.verify.threat_model import ThreatModelRegistry, needs_threat_model, requirements_digest
@@ -283,7 +284,8 @@ def sign_in_facts(view: Any, project_id: str, profiles: Any) -> dict[str, Any]:
     now, why = ThreatModelRegistry.from_view(view, project_id).current(requirements_digest(view, project_id))
     threat = {"models": [thaw(m) for m in _models_in_force(view, project_id)], "missing": why if now is None and needs_threat_model(profiles) else ""}
     design, _ = _compilation(current_design_record(view, project_id))
-    return {"needed": signed_in_interfaces(reqs, answers, design, threat["models"], missing_model=threat["missing"]), "threat": threat}
+    return {"needed": signed_in_interfaces(reqs, answers, design, threat["models"], missing_model=threat["missing"]), "threat": threat,
+            "sources": (reqs, design, threat["models"])}
 
 
 def start_commit(engine: Any, task_id: str, project_id: str, candidate: str) -> str | None:

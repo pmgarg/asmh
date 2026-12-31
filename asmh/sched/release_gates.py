@@ -22,7 +22,8 @@ from asmh.core.api import AsmhError, PolicyDenied, PreconditionFailed, ReadView,
 from asmh.gates.api import ApplicabilityContext, GateInputs
 from asmh.release.api import CONTROLLER, PRODUCTION, STAGING, Unsigned, signer
 from asmh.sched.release_tree import BASELINE, manifest_of
-from asmh.verify.api import ReleaseUnderTest, freeze, gate_checks, judged_verdict, release_run, semantic_check, sign_in_facts, trace_facts
+from asmh.sched.sign_in_reviews import sign_in_answer
+from asmh.verify.api import ReleaseUnderTest, freeze, gate_checks, judged_verdict, release_run, semantic_check, trace_facts
 
 RULES = "release-gates/1"
 SUITE = "release-gate:"
@@ -230,7 +231,7 @@ class ReleaseGates:
 
     def adversarial(self, man: Mapping[str, Any]) -> dict[str, Any] | None:
         """What stands for SEC-2 of this release now, for QLT-2, which refers to it (CR-0132 point 4), and which interfaces need a sign-in by what was
-        approved, for SEC-1 (point 3); None while nobody verified the whole
+        approved or by a person's security review, for which it asks, for SEC-1 (point 3); None while nobody verified the whole
         product at its commit. asmh.release ReleaseGateEvidence asks."""
         pid = str(man["project_id"])
         with self.cp.store.read() as u:
@@ -238,9 +239,10 @@ class ReleaseGates:
             rec = release_run(view, pid, man["source_commit"])
             if rec is None or (self.cp.currency_ports.get(pid) or (None, None))[1] is None:
                 return None
-            a, entry = self._verified(view, pid, man)["SECURITY", "SEC-2"], sign_in_facts(view, pid, self.cp._profiles(view, pid))
+            a = self._verified(view, pid, man)["SECURITY", "SEC-2"]
+        entry = sign_in_answer(self.cp, man, signs_itself=self.cp.phase2.gates.gate_signer(pid) is None)
         risky = sorted(a.facts.get("risky") or ())
-        return {"outcome": a.outcome or "UNVERIFIABLE", "said": a.why, "risky": risky, "signed_in": entry["needed"], "threat": entry["threat"],
+        return {"outcome": a.outcome or "UNVERIFIABLE", "said": a.why, "risky": risky, "signed_in": entry["needed"], "threat": entry["threat"], "review": entry["review"],
                 "of": {"record": rec["id"], "levels": a.facts.get("level3"), "signed_in": record_digest(entry)}}
 
     def _reviewed(self, view: Any, pid: str, man: Mapping[str, Any]) -> Answer:

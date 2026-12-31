@@ -102,7 +102,9 @@ def test_the_plane_reads_the_three_sources_from_its_records(monkeypatch):
     monkeypatch.setattr("asmh.req.api.security_answer", lambda _v, _p, _r, _d: RULE)
     monkeypatch.setattr(build_jobs, "current_design_record", lambda *_: "a design")
     monkeypatch.setattr(build_jobs, "_compilation", lambda _d: (SA.design("prj_x", {"TO-A": [f"{REQ}.AC1"]}, {REQ: 1}), ""))
-    assert build_jobs.sign_in_facts(view, "prj_x", ()) == {"needed": [], "threat": {"models": [], "missing": ""}}
+    said = build_jobs.sign_in_facts(view, "prj_x", ())
+    assert (said["needed"], said["threat"]) == ([], {"models": [], "missing": ""})
+    assert set(said["sources"][0]) == {REQ} and said["sources"][1]["interfaces"] and said["sources"][2] == []
     got = build_jobs.sign_in_facts(view, "prj_x", ("web-saas",))
     assert got["threat"]["missing"] == "no threat model" and len(got["needed"]) == 1
     tms.append(model())
