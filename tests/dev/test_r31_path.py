@@ -96,6 +96,8 @@ class Story:
         saw["about"] = self.agreed()
         w.until(lambda: self.state(third) in ENDED, turns=10)
         saw["canary's way"], saw["after the canary"] = self.path.way(third), self.active()
+        # the release's own look or that of Operations sees it first; the second one says it in its incident
+        saw["why it went back"] = [saw["canary's way"][-2][1]["reason"], *(x for i in self.path.incidents() if i["release"] == third for x in i.get("reasons") or ())]
 
         merges = len(self.read(lambda v: tree._merged(v, w.pid)))              # P13-c: the next change breaks it too, and is no part of that task
         w.break_production()
@@ -186,7 +188,7 @@ def test_rv30_can_a_a_canary_that_is_refused_goes_back(saw):
     assert state == "CANARY" and {r for r, _ in active} == {saw["second"], saw["third"]}, saw["canary"]
     way = saw["canary's way"]
     assert [s for s, _ in way][-3:] == ["CANARY", "ROLLING_BACK", "ROLLED_BACK"], way
-    assert "constraints of" in way[-2][1]["reason"], way[-2]
+    assert any("constraints of" in x for x in saw["why it went back"]), (way[-2], saw["why it went back"])
     assert saw["after the canary"] == [(saw["second"], 100)]
 
 
