@@ -67,6 +67,14 @@ def freeze(value: Any) -> Any:
 
 
 def thaw(value: Any) -> Any:
+    # The same fast path as in `freeze`: the exact types a snapshot is made of first, the costly check against the Mapping ABC only for others.
+    t = type(value)
+    if t in _SCALARS:
+        return value
+    if t is FrozenDict:
+        return {k: thaw(v) for k, v in value._d.items()}
+    if t is tuple:
+        return [thaw(v) for v in value]
     if isinstance(value, Mapping):
         return {k: thaw(v) for k, v in value.items()}
     if isinstance(value, tuple):

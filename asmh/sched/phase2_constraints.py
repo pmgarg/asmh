@@ -74,10 +74,12 @@ def trajectory_evidence(events: Any, run_ids: Any) -> tuple[list[dict], list[dic
     import re
     runs, commands, network = set(run_ids), [], []
     for e in events:
-        env = thaw(getattr(e, "envelope", e))
+        env = getattr(e, "envelope", e)
+        if env.get("type") != "policy.decided":                      # most events: not worth a copy
+            continue
+        env = thaw(env)
         pl = env.get("payload") or {}
-        if env.get("type") != "policy.decided" or pl.get("run_id") not in runs \
-                or pl.get("decision") not in ("ALLOW", "MODIFY"):
+        if pl.get("run_id") not in runs or pl.get("decision") not in ("ALLOW", "MODIFY"):
             continue
         act = (pl.get("input_redacted") or {}).get("action") or {}
         params = act.get("params") if isinstance(act.get("params"), Mapping) else {}
