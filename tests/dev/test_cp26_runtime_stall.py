@@ -152,6 +152,35 @@ def test_a_result_committed_right_after_the_round_is_progress_not_a_stall():
     assert p.proj("task", impl).data.get("verification_started") is True
 
 
+@pytest.mark.parametrize("moment", ["before", "after"])
+def test_a_result_committed_beside_the_checkpoints_turn_is_progress_not_its_bookkeeping(moment):
+    """CI run 52888144159 (31 December): the same end, STALLED with the task VERIFYING, by another door. The checkpoints of live runs are no
+    progress, so what their turn commits is taken off the round's progress. It was counted from outside the turn: a result that waited for the
+    plane lock and got it right before or right after that turn was taken off too, and nothing later saw it."""
+    p, impl, clock = _plane()
+    tok = run_task(p, impl)
+    run = p.proj("task", impl).data["current_run_id"]
+    c = _conductor(p, clock, [], max_rounds=12)
+    turn, seen, quiet = c._turn, {}, []
+
+    def result():
+        if quiet and not seen:
+            p.fire("execution_run", run, "R12", RUNTIME, token=tok)
+            seen["round"] = quiet[0]
+
+    def beside(rec, actor, fn, **kw):
+        quiet[:] = [rec.rounds] if actor == "checkpoints" and rec.rounds > 1 else []          # the first round makes the first checkpoint
+        if moment == "before":
+            result()
+        turn(rec, actor, fn, **kw)
+        if moment == "after":
+            result()
+    c._turn = beside
+    rec = c.run()
+    assert p.state("task", impl) == "VERIFYING" and seen["round"] > 1
+    assert rec.rounds > seen["round"], (rec.outcome, rec.rounds, seen, rec.blockers)          # the round after it was given
+
+
 def test_positive_control_a_result_that_arrives_while_the_conductor_waits_is_unaffected():
     """The normal path: the result lands while the conductor waits on its live run (outside any round)."""
     p, impl, clock = _plane()
