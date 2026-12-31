@@ -343,8 +343,9 @@ class GateControl:
     # ------------------------------------------------------------------------------------------- broken rules (CR-0078)
     @staticmethod
     def _broken_id(project_id: str, mr: Any, suite: str) -> str:
+        """Of one build task too: what a change is not charged with depends on the tasks that are merged once its own is."""
         r = mr.integration.record
-        return derived("art", BROKEN, project_id, mr.requested_commit, r["tree"], str(r.get("target_revision")), suite)
+        return derived("art", BROKEN, project_id, mr.task, mr.requested_commit, r["tree"], str(r.get("target_revision")), suite)
 
     def _broken_record(self, project_id: str, mr: Any, suite: str) -> Any:
         with self.cp.store.read() as u:
@@ -423,7 +424,7 @@ class GateControl:
             if not G.compile_adr_checks(adrs, specs)[0]:
                 return []
             r, suite = mr.data["integration"]["record"], self.suites(view, project_id, None)[ARCH_SUITE]
-            p = view.projection(f"record:{BROKEN}", derived("art", BROKEN, project_id, mr.data["requested_commit"], r["tree"],
+            p = view.projection(f"record:{BROKEN}", derived("art", BROKEN, project_id, mr.data["task"], mr.data["requested_commit"], r["tree"],
                                                             str(r.get("target_revision")), suite))
         if p is None:
             return [Reason("ARCHITECTURE_NOT_CHECKED", "ARC-1, ARC-3: the accepted architecture rules are not checked on this tree yet")]

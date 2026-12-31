@@ -244,6 +244,17 @@ def test_a_trace_needs_a_persons_yes_to_the_mapping_and_evidence_that_was_signed
         gate.trace(other, evidence)
 
 
+@pytest.mark.parametrize("outcome", ["FAIL", "ERROR"])
+def test_a_trace_is_of_the_latest_run_or_of_none(gate, seen_as, outcome):
+    """The same kind as P2-IR03: what an earlier run executed is not shown for a request whose latest verification failed."""
+    c = gate.candidate()
+    evidence = gate.verify(c)
+    assert "; run None;" not in _records(gate, gate.trace(c, evidence))["REQ-2"]["result"]["details"]
+    seen_as[gate.merge(c)] = {"outcome": outcome}
+    got = gate.trace(c, evidence)
+    assert "; run None;" in _records(gate, got)["REQ-2"]["result"]["details"]
+
+
 def test_revoked_evidence_traces_nothing(zone, gate):  # noqa: F811
     from asmh.verify.controller_orders import REVOCATION
     c = gate.candidate()

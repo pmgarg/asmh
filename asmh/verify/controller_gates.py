@@ -170,8 +170,7 @@ def trace(session: Any, job: Any, a: Asked) -> Found:
     unread: dict[str, str] = {}
     symbols = T.tree_symbols(a.files, unread)
     target = git(a.repo, "rev-parse", "--verify", "-q", f"{about['integrated']}^1").stdout.decode().strip()
-    runs = [r for r in _runs(session, a, target, about["merge_request"]) if r["outcome"] in ("PASS", "UNVERIFIABLE")]
-    run = runs[-1] if runs else {"attempt": None, "coverage": {}, "tests": {}}
+    run = T.last_completed(_runs(session, a, target, about["merge_request"]))
     coverage, regions = T.executed_symbols(run["coverage"], symbols), T.changed_regions(changed, commit, symbols)
     version_of = _versions(a, reqs, comp, symbols, run, commit)
     ref = {"artifact_id": str(about["report"].get("design")), "digest": record_digest(comp)}

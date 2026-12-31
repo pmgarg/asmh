@@ -130,10 +130,10 @@ class TraceControl:
         controller recorded for this merge request on exactly this tree; empty when there is none (nothing is inferred)."""
         key = (pid, base["tree"], str(base.get("merge_request")))
         if key not in self._runs:
-            hit = [r for r in self.runs_of(pid, base, host) if r["outcome"] in ("PASS", "UNVERIFIABLE")]
-            if not hit:
-                return {"attempt": None, "coverage": {}, "tests": {}}
-            self._runs = {key: {k: hit[-1][k] for k in ("attempt", "coverage", "tests")}}
+            last = T.last_completed(self.runs_of(pid, base, host))
+            if last["attempt"] is None:
+                return last
+            self._runs = {key: {k: last[k] for k in ("attempt", "coverage", "tests")}}
         return self._runs[key]
 
     def runs_of(self, pid: str, base: Mapping[str, Any], host: Any) -> list[dict]:
