@@ -21,7 +21,7 @@
 
 Trusts: the event log, the product host's objects and the register. A `Change` is a task's candidate commit, the target revision and the tree that
 their merge has: a constraint reads the commit's message and what the change adds to its target, so the same tree of another commit or target is
-another change. An evaluation is never read for another change, project, constraint set or set of runs of the task (its id is derived from all of
+another change. An evaluation is never read for another change, project, constraint set or other runs and tool calls of the task (its id is derived from all of
 them), a person's check and a stored rule result neither, and an altered evaluation is refused by digest.
 """
 from __future__ import annotations
@@ -31,7 +31,7 @@ from typing import Any, Mapping, NamedTuple
 from asmh.core.api import AsmhError, PolicyDenied, ReadView, ValidationError, new_id, record_digest, thaw
 from asmh.policy.api import signed_approvals
 from asmh.req.api import (CheckEvidence, ConstraintRegister, checked_evidence, constraint_evaluation_record,
-                          constraint_statement, constraint_verdict, outside_tree as outside, trajectory_events, tree_entries, tree_texts)
+                          constraint_calls, constraint_statement, constraint_verdict, outside_tree as outside, trajectory_events, tree_entries, tree_texts)
 from asmh.sched.phase2_reviews import review, standing
 
 VERIFIER = {"id": "asmh-verification-controller", "kind": "service"}
@@ -192,22 +192,24 @@ class ConstraintControl:
         with self.cp.store.read() as u:
             return sorted(r.entity_id for r in ReadView(u).projections("execution_run") if r.data.get("task_id") == task_id)
 
-    def _evaluation_id(self, project_id: str, of: Change, cons: list[dict]) -> str:
-        """The runs too: what a later run of the task did is not in an evaluation that was made before it."""
-        return derived("art", EVALUATION_RECORD, project_id, of._asdict(), self._runs(of.task), self._set_digest(cons))
+    def _evaluation_id(self, project_id: str, of: Change, cons: list[dict], calls: str) -> str:
+        """``calls``: the runs of the task and their tool calls; what a run did later is not in an evaluation that was made before it."""
+        return derived("art", EVALUATION_RECORD, project_id, of._asdict(), calls, self._set_digest(cons))
 
     def for_merge(self, of: Change) -> str | None:
         """The merge decision's answer: `graph_of`, and a decided evaluation counts only once its signed evidence is held (FR-VR-11). A stop
         or a signer that was away between the two leaves UNSIGNED, a wait: the next `check` signs what is stored."""
-        got = self.graph_of(of)
+        with self.cp.store.read() as u:
+            t = u.projections.get("task", of.task)
+        pid = None if t is None else t.data.get("project_id")
+        calls = "" if t is None else self._facts(pid, of.task)["calls"]
+        got = self.graph_of(of, calls)
         if got not in (None, "FAIL"):
             return got
-        with self.cp.store.read() as u:
-            pid = u.projections.get("task", of.task).data.get("project_id")
         cons = self.applicable(pid, of.task)
         if not cons:
             return got
-        rid = self._evaluation_id(pid, of, cons)
+        rid = self._evaluation_id(pid, of, cons, calls)
         with self.cp.store.read() as u:
             data = thaw(u.projections.get(f"record:{EVALUATION_RECORD}", rid).data)
         if self.held is None or not self.held(pid, **self._statement(data, cons)):
@@ -218,9 +220,10 @@ class ConstraintControl:
 
     @staticmethod
     def _statement(data: Mapping[str, Any], cons: list[dict]) -> dict[str, Any]:
-        return constraint_statement(data["evaluation"], cons, **data["change"])
+        return constraint_statement(data["evaluation"], cons, **data["change"], calls=data["facts"]["calls"])
 
-    def graph_of(self, of: Change) -> str | None:
+    def graph_of(self, of: Change, calls: str | None = None) -> str | None:
+        """``calls``: what the task's runs did until now (:meth:`_facts`), when the caller has read it already."""
         with self.cp.store.read() as u:
             t = u.projections.get("task", of.task)
         if t is None:
@@ -229,14 +232,16 @@ class ConstraintControl:
         cons = self.applicable(pid, of.task)
         if not cons:
             return None
-        rid = self._evaluation_id(pid, of, cons)
+        now = self._facts(pid, of.task)["calls"] if calls is None else calls
+        rid = self._evaluation_id(pid, of, cons, now)
         with self.cp.store.read() as u:
             p = u.projections.get(f"record:{EVALUATION_RECORD}", rid)
         d = thaw(p.data) if p is not None else None
         if d is None:
-            return f"UNCHECKED: {len(cons)} accepted constraints have no evaluation of tree {tree} for this commit and target revision"
+            return f"UNCHECKED: {len(cons)} accepted constraints have no evaluation of tree {tree} for this commit, target revision and what the task's runs did"
         ev = d.get("evaluation") or {}
-        if (d.get("project_id"), d.get("change"), (ev.get("candidate") or {}).get("source_commit")) != (pid, of._asdict(), of.commit) \
+        if (d.get("project_id"), d.get("change"), (ev.get("candidate") or {}).get("source_commit"), (d.get("facts") or {}).get("calls")) != (
+                pid, of._asdict(), of.commit, now) \
                 or d.get("digest") != record_digest(ev) or d.get("set_digest") != self._set_digest(cons):
             return f"UNKNOWN: the stored evaluation of tree {tree} does not match what it names"
         return constraint_verdict(ev, cons)
@@ -266,12 +271,12 @@ class ConstraintControl:
     def _check_id(project_id: str, key: str, of: Change) -> str:
         return derived("art", CHECK_REQUEST, project_id, key, of.checked)
 
-    def _facts(self, project_id: str, mr: Any) -> dict[str, Any]:
-        """Which runs' tool calls count, and up to where in the log: an evaluation keeps them, so that it can be made again exactly (the
-        verification controller's service signs only what it finds itself)."""
+    def _facts(self, project_id: str, task_id: str) -> dict[str, Any]:
+        """Which runs' tool calls count, up to where in the log, and the digest of both: an evaluation keeps them, so that it can be made again exactly
+        (the verification controller's service signs only what it finds itself) and counts only while the task's runs did nothing more."""
         with self.cp.store.read() as u:
-            last = max((thaw(getattr(e, "envelope", e))["seq"] for e in ReadView(u).project_event_envelopes(0, project_id=project_id)), default=0)
-        return {"runs": self._runs(mr.task), "until": last}
+            runs, events = self._runs(task_id), list(ReadView(u).project_event_envelopes(0, project_id=project_id))
+        return {"runs": runs, "until": max((getattr(e, "envelope", e)["seq"] for e in events), default=0), "calls": constraint_calls(runs, *trajectory_evidence(events, runs))}
 
     def _calls(self, project_id: str, facts: Mapping[str, Any]) -> tuple[list[dict], list[dict]]:
         with self.cp.store.read() as u:
@@ -279,7 +284,7 @@ class ConstraintControl:
         return tuple([c for c in calls if c["seq"] <= facts["until"]] for calls in (commands, network))
 
     def evidence(self, project_id: str, mr: Any, host: Any, files: Mapping[str, str], facts: Mapping[str, Any] | None = None) -> CheckEvidence:
-        facts = facts or self._facts(project_id, mr)
+        facts = facts or self._facts(project_id, mr.task)
         commands, network = self._calls(project_id, facts)
         of = Change.of(mr)
         return checked_evidence(host.repo, target=of.target, tree=of.tree, commit=of.commit, files=files,
@@ -293,8 +298,9 @@ class ConstraintControl:
         if not cons:
             return None
         of = Change.of(mr)
-        rid = self._evaluation_id(project_id, of, cons)
-        if self.graph_of(of) in (None, "FAIL"):
+        facts = self._facts(project_id, mr.task)
+        rid = self._evaluation_id(project_id, of, cons, facts["calls"])
+        if self.graph_of(of, facts["calls"]) in (None, "FAIL"):
             with self.cp.store.read() as u:
                 stored = thaw(u.projections.get(f"record:{EVALUATION_RECORD}", rid).data)
             self._complete(stored, cons, publish, host)
@@ -302,7 +308,6 @@ class ConstraintControl:
         recorded = {f"{c['id']}@{c['version']}": r for c in cons
                     if not c.get("relation") and c["check_kind"] in ("MANUAL", "LLM_JUDGE")
                     and (r := self._manual(project_id, c, of)) is not None}
-        facts = self._facts(project_id, mr)
         ev = self.evidence(project_id, mr, host, files, facts)
         with self.cp.store.read() as u:
             prior = u.projections.get(f"record:{EVALUATION_RECORD}", rid)
@@ -343,7 +348,7 @@ class ConstraintControl:
         """The service evaluates again, from the owner's and the QA person's own signatures and its own copy of the commits, and signs what it finds,
         UNVERIFIABLE too: that decides nothing, and the evaluation is made again each round."""
         project_id, of, facts = data["project_id"], Change(**data["change"]), data["facts"]
-        rid = self._evaluation_id(project_id, of, cons)
+        rid = self._evaluation_id(project_id, of, cons, facts["calls"])
         try:
             with self.cp.store.read() as u:
                 kept = signed_approvals(ReadView(u), project_id)

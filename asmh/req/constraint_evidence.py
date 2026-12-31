@@ -136,14 +136,20 @@ def verdict_of(evaluation: Mapping[str, Any], constraints: Sequence[Mapping[str,
     return "FAIL" if bad["FAIL"] else f"UNVERIFIABLE: {bad['UNVERIFIABLE'] or evaluation.get('conflicts')}"
 
 
-def statement_of(evaluation: Mapping[str, Any], constraints: Sequence[Mapping[str, Any]], *, task: str, commit: str, tree: str, target: str) -> dict[str, Any]:
+def calls_digest(runs: Sequence[str], commands: Sequence[Mapping[str, Any]], network: Sequence[Mapping[str, Any]]) -> str:
+    """What the task's runs did, by the control plane's log: the runs and their tool calls that an evaluation was made over."""
+    return record_digest({"runs": list(runs), "commands": list(commands), "network": list(network)})
+
+
+def statement_of(evaluation: Mapping[str, Any], constraints: Sequence[Mapping[str, Any]], *, task: str, commit: str, tree: str, target: str, calls: str) -> dict[str, Any]:
     """What the evidence of an evaluation says: the same at every call, so a repeat signs nothing twice. ``target``: the revision that ``commit`` was merged
-    into. The digest of the suite covers it and the task beside the constraints, as what a constraint finds in a change depends on them."""
+    into; ``calls``: :func:`calls_digest`. The digest of the suite covers both and the task beside the constraints, as what a constraint finds in a change
+    depends on them."""
     undecided = any(r["verdict"] == "UNVERIFIABLE" for r in evaluation["results"]) and verdict_of(evaluation, constraints) != "FAIL"
     return {"scope": "CONSTRAINTS", "commit": commit, "tree": tree,
             "outcome": "PASS" if evaluation["strict_all_mandatory"] == "PASS" else "UNVERIFIABLE" if undecided else "FAIL",
-            "suite": {"suite_id": SUITE, "digest": record_digest({"constraints": evaluation["constraint_set_digest"], "task": task, "target": target})},
+            "suite": {"suite_id": SUITE, "digest": record_digest({"constraints": evaluation["constraint_set_digest"], "task": task, "target": target, "calls": calls})},
             "details": json.dumps([{k: thaw(r[k]) for k in ("constraint", "verdict", "evidence")} for r in evaluation["results"]], sort_keys=True)}
 
 
-__all__ = ["SUITE", "UNREADABLE", "checked_evidence", "commit_message", "covers", "named_by", "outside", "statement_of", "tree_entries", "tree_texts", "verdict_of"]
+__all__ = ["SUITE", "UNREADABLE", "calls_digest", "checked_evidence", "commit_message", "covers", "named_by", "outside", "statement_of", "tree_entries", "tree_texts", "verdict_of"]

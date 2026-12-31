@@ -84,12 +84,13 @@ __all__ += ["derivation_scope"]
 # Phase 2 (S2.2.1, S2.2.5, S2.7.2): the constraint register and evaluator, and the trajectory results a REVIEW binds
 from asmh.req.constraint_graph import (NOT_READ, NOT_SHOWN, CheckEvidence, ConstraintRegister, diff_evidence,  # noqa: E402
                                        evaluation_of as constraint_evaluation, evaluation_record as constraint_evaluation_record)
-from asmh.req.constraint_evidence import (UNREADABLE as CONSTRAINT_UNREADABLE, checked_evidence, commit_message, covers as constraint_covers,  # noqa: E402
+from asmh.req.constraint_evidence import (UNREADABLE as CONSTRAINT_UNREADABLE, calls_digest as constraint_calls, checked_evidence, commit_message,  # noqa: E402
+                                          covers as constraint_covers,
                                           named_by as constraint_names, outside as outside_tree, statement_of as constraint_statement, tree_entries,
                                           tree_texts, verdict_of as constraint_verdict)
 from asmh.req.trajectory import controller_events as trajectory_events, norm_host, trajectory_failures  # noqa: E402
 
-__all__ += ["CONSTRAINT_UNREADABLE", "checked_evidence", "commit_message", "constraint_covers", "constraint_evaluation", "constraint_names",
+__all__ += ["CONSTRAINT_UNREADABLE", "checked_evidence", "commit_message", "constraint_calls", "constraint_covers", "constraint_evaluation", "constraint_names",
             "constraint_statement", "constraint_verdict", "outside_tree", "tree_entries", "tree_texts"]
 __all__ += ["NOT_READ", "NOT_SHOWN", "CheckEvidence", "ConstraintRegister", "constraint_evaluation_record", "diff_evidence", "norm_host",
             "trajectory_events", "trajectory_failures"]

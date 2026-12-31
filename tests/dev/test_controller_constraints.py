@@ -89,8 +89,8 @@ def asked(zone, tmp_path):  # noqa: F811
             made[key] = commit, TVS.git(repo, "merge-tree", "--write-tree", target, commit).splitlines()[0]
         return made[key]
 
-    def ask(constraints, *, extra=None, message="a store", onto=None, shown=None, checks=(), commands=(), tasks=TASKS, **lies):
-        """``onto``: another target revision than the one that the candidate began from."""
+    def ask(constraints, *, extra=None, message="a store", onto=None, shown=None, checks=(), commands=(), tasks=TASKS, over=None, **lies):
+        """``onto``: another target revision than the one that the candidate began from. ``over``: the tool calls that the control plane says it evaluated."""
         shown_tasks["now"], target = tasks, onto or ask.target
         commit, tree = candidate(extra or {"calc/store.py": "import json\n"}, message)
         checks = [f(tree, commit, target) for f in checks]
@@ -103,7 +103,7 @@ def asked(zone, tmp_path):  # noqa: F811
         recorded = {c["packet"]["content"][next(iter(c["packet"]["content"]))]["constraint"]: {
             "verdict": "PASS" if c["signed"]["body"]["verdict"] == "APPROVE" else "FAIL", "ref": f"check by {OWNER}"} for c in checks}
         mine = sorted(constraints, key=lambda c: (c["id"], c["version"]))
-        said = RQ.constraint_statement(RQ.constraint_evaluation(mine, evidence, recorded), mine, task=TASK, commit=commit, tree=tree, target=target) if mine else {}
+        said = RQ.constraint_statement(RQ.constraint_evaluation(mine, evidence, recorded), mine, task=TASK, commit=commit, tree=tree, target=target, calls=RQ.constraint_calls(**(over or calls))) if mine else {}
         eid = publisher.publish_constraints(**{
             "repo": repo, "commit": commit, "target": target, "tree": tree, "task": TASK, "accepted": [accepted(c) for c in constraints] if shown is None else shown,
             "checks": checks, "evaluated": [f"{c['id']}@{c['version']}" for c in mine], "calls": calls,
@@ -235,6 +235,16 @@ def test_the_tool_calls_are_named_as_the_control_planes_word(zone, asked):  # no
     got = asked([c], commands=[["python", "-m", "pytest"]])
     assert got["result"]["outcome"] == "PASS" and "1 commands of 1 runs, sha256:" in got["result"]["details"]
     assert asked([c], extra={"calc/y.py": "Y = 1\n"}, commands=[["curl", "http://x"]])["result"]["outcome"] == "FAIL"
+
+
+def test_the_signed_evaluation_is_of_the_runs_and_their_tool_calls(asked):
+    """The external reviewer's later item of 29 December 2026: the same constraints, commit and tree after other tool calls are another evaluation."""
+    c = constraint()
+    none, one = asked([c]), asked([c], commands=[["pytest", "-q"]])
+    assert none["result"]["outcome"] == one["result"]["outcome"] == "PASS" and none["subject"] == one["subject"]
+    assert none["test_suite"]["digest"] != one["test_suite"]["digest"] == asked([c], commands=[["pytest", "-q"]])["test_suite"]["digest"]
+    with pytest.raises(PolicyDenied, match="this service finds PASS"):                     # evidence over other calls than the ones it is shown
+        asked([c], commands=[["pytest", "-q"]], over={"runs": ["run_a"], "commands": [], "network": []})
 
 
 def test_no_evidence_without_the_owners_scope(zone, asked):  # noqa: F811
