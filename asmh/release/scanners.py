@@ -18,6 +18,7 @@ import os
 import subprocess
 import sys
 import tarfile
+import tempfile
 import urllib.request
 import zipfile
 from dataclasses import dataclass
@@ -180,8 +181,25 @@ def fetch(root: Path, parts: Sequence[str] = ("tools", "image", "database")) -> 
     if "image" in parts:
         subprocess.run(["docker", "pull", "-q", ZAP], check=True, timeout=1800, stdout=subprocess.DEVNULL)
     if "database" in parts:
-        subprocess.run([scanner(TRIVY)[0], "image", "--download-db-only", "--cache-dir", str(root), "--db-repository", ",".join(DATABASE)],
+        _newest_database(Path(root))
+
+
+def _newest_database(root: Path) -> None:
+    """Trivy leaves a database that it has in place until that is a day old, and a report on it would be refused soon after: the newest one is fetched
+    into a directory of its own and then takes the place. Its date comes last, so what a scan reads meanwhile is never called newer than it is."""
+    root.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="new-", dir=root) as new:
+        subprocess.run([scanner(TRIVY)[0], "image", "--download-db-only", "--cache-dir", new, "--db-repository", ",".join(DATABASE)],
                        check=True, timeout=1800, env=database_route.fetching_env(os.environ))
+        got = database(Path(new))
+        try:
+            if utc_of(database(root).updated_at) > utc_of(got.updated_at):
+                return                                                           # a registry that is behind takes nothing back
+        except Unavailable:
+            pass
+        (root / "db").mkdir(exist_ok=True)
+        for name in ("trivy.db", "metadata.json"):
+            os.replace(Path(new) / "db" / name, root / "db" / name)
 
 
 def database_root() -> Path:

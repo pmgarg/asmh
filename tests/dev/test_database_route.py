@@ -6,10 +6,12 @@ was made by hand on 28 December 2026 (review sheet of CR-0130)."""
 from __future__ import annotations
 
 import base64
+import json
 import socket
 import ssl
 import subprocess
 import threading
+from pathlib import Path
 
 import pytest
 
@@ -81,11 +83,42 @@ def test_without_the_word_there_is_no_way(tmp_path):
         R.DatabaseRoute("short", log=print)
 
 
+def downloaded(argv, date, content=b"new"):
+    db = Path(argv[argv.index("--cache-dir") + 1]) / "db"
+    if not (db / "trivy.db").exists():                               # as Trivy: a database that is there and not a day old stays
+        db.mkdir(parents=True)
+        (db / "trivy.db").write_bytes(content)
+        (db / "metadata.json").write_text(json.dumps({"UpdatedAt": date}))
+
+
+@pytest.mark.parametrize("held, offered, kept", [("2026-12-30T19:15:57.2Z", "2026-12-31T07:08:14.1Z", "2026-12-31T07:08:14Z"),
+                                                 ("2026-12-31T07:08:14.1Z", "2026-12-30T19:15:57.2Z", "2026-12-31T07:08:14Z"),
+                                                 (None, "2026-12-31T07:08:14.1Z", "2026-12-31T07:08:14Z")])
+def test_the_newest_database_takes_the_place_of_one_that_is_not_yet_a_day_old(tmp_path, monkeypatch, held, offered, kept):
+    """CR-0130, SUP-2: every six hours the newest database, not the same one until a report on it is refused as older than 24 hours."""
+    if held:
+        downloaded(["--cache-dir", str(tmp_path)], held, b"held")
+    monkeypatch.setattr(scanners, "scanner", lambda name: (name, "1"))
+    monkeypatch.setattr(subprocess, "run", lambda argv, **kw: downloaded(argv, offered))
+    scanners.fetch(tmp_path, ("database",))
+    assert scanners.database(tmp_path).updated_at == kept
+    assert (tmp_path / "db" / "trivy.db").read_bytes() == (b"held" if held and held > offered else b"new") and [p.name for p in tmp_path.iterdir()] == ["db"]
+
+
+def test_a_download_that_brought_nothing_leaves_the_database_as_it_was(tmp_path, monkeypatch):
+    downloaded(["--cache-dir", str(tmp_path)], "2026-12-30T19:15:57.2Z", b"held")
+    monkeypatch.setattr(scanners, "scanner", lambda name: (name, "1"))
+    monkeypatch.setattr(subprocess, "run", lambda argv, **kw: None)
+    with pytest.raises(Unavailable):
+        scanners.fetch(tmp_path, ("database",))
+    assert (tmp_path / "db" / "trivy.db").read_bytes() == b"held"
+
+
 def test_the_scanner_that_fetches_is_given_this_way_and_no_other(tmp_path, monkeypatch):
     (tmp_path / R.CREDENTIAL).write_text(WORD)
     asked = []
     monkeypatch.setattr(scanners, "scanner", lambda name: (name, "1"))
-    monkeypatch.setattr(subprocess, "run", lambda argv, **kw: asked.append((argv, kw["env"])))
+    monkeypatch.setattr(subprocess, "run", lambda argv, **kw: [asked.append((argv, kw["env"])), downloaded(argv, "2026-12-31T07:08:14.1Z")])
     for k, v in {"CREDENTIALS_DIRECTORY": str(tmp_path), R.VARIABLE: f"{R.ADDRESS}:{R.PORT}", "HTTPS_PROXY": "http://elsewhere:1", "https_proxy": "http://elsewhere:1", "NO_PROXY": "*",
                  "TRIVY_DB_REPOSITORY": "elsewhere/db"}.items():
         monkeypatch.setenv(k, v)
