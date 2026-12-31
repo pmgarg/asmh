@@ -83,13 +83,14 @@ def answer(o: Mapping[str, Any], environment: str, operation: str, producer: Evi
            reviewers: Any = (), at: float | None = None, **over: Any) -> dict[str, Any]:
     """The verification service's word which records of this file stand, under the deployer's number. `newest`: {check: id or the whole entry}; `evidence_said`: {id: what became of it}."""
     m, held = o["manifest"], records_of(o)
+    policy = next(iter(r["policy_bundle"]["digest"] for r in held.values()), "sha256:" + "7" * 64)
     said = {"operation": operation, "environment": environment, "file": m["artifacts"][0]["digest"], "reviewers": list(reviewers),
-            "newest": {n: {"id": r["id"], "outcome": r["result"]["outcome"], "at": r["created_at"]} for n, r in held.items()}}
+            "newest": {n: {"id": r["id"], "outcome": r["result"]["outcome"], "at": r["created_at"], "policy": r["policy_bundle"]["digest"]} for n, r in held.items()}}
     if newest is None or evidence_said is None:
-        said["newest"] |= {n: {"id": i, "outcome": "PASS", "at": stamp(at)} for n, i in source_checks(environment, m).items()}
+        said["newest"] |= {n: {"id": i, "outcome": "PASS", "at": stamp(at), "policy": policy} for n, i in source_checks(environment, m).items()}
     said["evidence"] = dict.fromkeys(sorted(n["id"] for n in said["newest"].values()), "STANDS") | dict(evidence_said or {})
     if newest is not None:
-        said["newest"] = {n: {"outcome": "PASS", "at": stamp(at), **(v if isinstance(v, Mapping) else {"id": v})} for n, v in newest.items()}
+        said["newest"] = {n: {"outcome": "PASS", "at": stamp(at), "policy": policy, **(v if isinstance(v, Mapping) else {"id": v})} for n, v in newest.items()}
     r = evidence(99, digests=["sha256:" + "e" * 64], project_id=m["project_id"], created_at=stamp())
     r["id"], r["subject"] = new_id("evd"), {**r["subject"], "source_commit": m["source_commit"], "gate_item": {"gate": "OPERATIONS", "item": "STANDING"}}
     r["test_suite"]["suite_id"] = STANDING

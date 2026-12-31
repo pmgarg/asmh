@@ -28,11 +28,10 @@ class Look(NamedTuple):
 
 
 def newest(session: Any, a: Any, row: str, m: Mapping[str, Any]) -> Look | None:
-    """This service's newest look by this row at exactly this commit, tree and file; revoked evidence says nothing."""
-    from asmh.verify.controller_orders import REVOCATION
+    """This service's newest look by this row at exactly this commit, tree and file; evidence that was revoked, or signed under another policy bundle, says nothing."""
+    from asmh.verify.controller_standing import void
     lines = session.service.entries(session.project)
-    revoked = {e["evidence"] for e in lines if e["kind"] == REVOCATION}
-    gone = {(e["run"], e["key"].partition("#")[0]) for e in lines if e["kind"] == "EVIDENCE" and e["evidence"] in revoked}
+    gone = void(lines, a.policy_bundle["digest"])
     for n, e in reversed(list(enumerate(lines))):
         if e["kind"] == "GATE" and e["gate"] == row and (e["candidate"], e["tree"]) == (a.commit, a.tree) and f"file {m['artifacts'][0]['digest']}" in e["taken"]:
             return Look(n, {i: o for i, o in e["outcomes"].items() if (e["run"], i) not in gone}, e)

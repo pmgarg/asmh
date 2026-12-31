@@ -221,6 +221,9 @@ def _whole_run(session: Any, a: Any) -> tuple[Mapping[str, Any], Mapping[str, An
     if not runs:
         return OPEN, "no run of the whole product at this commit"
     line, run = runs[-1], kept[runs[-1]["run"]]
+    from asmh.verify.controller_standing import void
+    if any(r == line["run"] for r, _check in void(session.service.entries(session.project), a.policy_bundle["digest"])):
+        return OPEN, f"evidence of the run {line['run']} was revoked or signed under another policy bundle: the product is verified again"
     if line["outcome"] != "PASS" or line["omitted"]:
         outcome = "FAIL" if line["outcome"] == "FAIL" else OPEN
         return outcome, f"the run {line['run']} of the whole product is {line['outcome']}; omitted: {line['omitted'][:3]}"[:900]
@@ -268,13 +271,12 @@ def _profile(session: Any, a: Any) -> tuple[str, str] | None:
 def _merged(session: Any, a: Any, lines: list, own: list) -> dict[str, tuple[str, str]]:
     """What this service found of exactly this tree when it was merged, under the requirements and the design that are approved now; the worst that it
     found by the newest rules decides. ARC-2 is open where the code shows no signature: for an interface seen from outside its tests decide (CR-0111)."""
-    from asmh.verify.controller_orders import REVOCATION
-    revoked = {e["evidence"] for e in lines if e["kind"] == REVOCATION}
-    void = {(e["run"], e["key"].partition("#")[0]) for e in lines if e["kind"] == "EVIDENCE" and e["evidence"] in revoked}
+    from asmh.verify.controller_standing import void
+    gone = void(lines, a.policy_bundle["digest"])
     design, out = record_digest(a.what.design), {}
     for item, (_gate, row) in MERGED.items():
         mine = [e for e in lines if e["kind"] == "GATE" and e["gate"] == row and e["tree"] == a.tree and (e["requirements"], e["design"]) == (a.what.decision, design)
-                and item in e["outcomes"] and (e["run"], item) not in void]
+                and item in e["outcomes"] and (e["run"], item) not in gone]
         same = [e for e in mine if e["suite"] == mine[-1]["suite"]]
         worst = max(same, key=lambda e: WORSE.get(e["outcomes"][item], 1), default=None)
         out[item] = (OPEN, f"this service has not evaluated {item} of the tree {a.tree[:12]} under what is approved now") if worst is None else (

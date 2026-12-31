@@ -279,7 +279,7 @@ class Run:
             name = (r["subject"].get("gate_item") or {}).get("item") or r["test_suite"]["suite_id"].removeprefix(V.LEVEL5_SUITE)
             known[r["id"]] = name
             if r["id"] not in revoked:
-                found[name] = {"id": r["id"], "outcome": r["result"]["outcome"], "at": r["created_at"]}
+                found[name] = {"id": r["id"], "outcome": r["result"]["outcome"], "at": r["created_at"], "policy": r["policy_bundle"]["digest"]}
         became = {i: "REVOKED" if i in revoked else "UNKNOWN" if i not in known else "STANDS" if found[known[i]]["id"] == i else "REPLACED" for i in evidence}
         o = {"manifest": {"project_id": W.PROJECT, "source_commit": commit, "artifacts": [{"digest": file}]}, "evidence": []}
         return deploy_orders.answer(o, environment, operation, self.producer, newest=found, evidence_said=became, reviewers=self.reviewed, policy_bundle=dict(policy_bundle))

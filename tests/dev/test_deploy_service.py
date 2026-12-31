@@ -222,6 +222,7 @@ def _all_but(o, name):
 
 
 APR = "apr_01J00000000000000000000001"
+OLD = "sha256:" + "0" * 64                                       # the digest of another policy bundle
 PERMITS = {   # what the control plane hands over, and what root's file says -> why the deployer refuses
     "only the word that the intent is EXECUTING": (dict(permit=False), "no person's signed approval"),
     "an approval that nobody signed": (dict(late=lambda o, _op: o["approval"].update(signed={"body": o["approval"]["signed"]["body"], "signature": ""})), "does not count"),
@@ -252,6 +253,9 @@ PERMITS = {   # what the control plane hands over, and what root's file says -> 
     "an optional check that the approval rests on was replaced": (dict(ids="more", said={"evd_01J00000000000000000000077": "REPLACED"}), "evd_01J00000000000000000000077 REPLACED"),
     "a record that the service never signed": (dict(ids="more"), "evd_01J00000000000000000000077 UNKNOWN"),
     "bound evidence withdrawn on this computer": (dict(gone=("evidence", lambda o: source_checks("PRODUCTION", MAN)["SEC-2"])), "the evidence evd_.* was withdrawn"),
+    "a mandatory PASS of the source under an older policy": (dict(newest=lambda o: {**_all_but(o, "SEC-1"), "SEC-1": {"id": source_checks("PRODUCTION", MAN)["SEC-1"], "policy": OLD}}), "newest SEC-1 .* was signed under the policy bundle sha256:0"),
+    "a mandatory PASS that names no policy": (dict(newest=lambda o: {**_all_but(o, "QLT-1"), "QLT-1": {"id": source_checks("PRODUCTION", MAN)["QLT-1"], "policy": ""}}), "newest QLT-1 .* that nobody names"),
+    "an optional check that the approval rests on is of an older policy": (dict(ids="more", said={"evd_01J00000000000000000000077": "OTHER_POLICY"}), "evd_01J00000000000000000000077 OTHER_POLICY"),
     "its word that a newer record exists": (dict(newest=lambda o: {**_all_but(o, "smoke"), "smoke": "evd_01J00000000000000000000099"}), "newest smoke .* is not what the person approved"),
     "its word that a record was revoked": (dict(newest=lambda o: _all_but(o, "SUP-2")), "holds no SUP-2"),
     "an approval withdrawn on this computer": (dict(gone=("approvals", lambda o: APR)), "was withdrawn"),
@@ -364,6 +368,8 @@ BACK = {   # what is wrong with the authorisation of a way back -> why the deplo
     "evidence of the source withdrawn on this computer": (dict(gone=("evidence", "SEC-1")), "the evidence evd_.* was withdrawn"),
     "the person's key revoked since": (dict(gone=("keys", None)), "REVOKED|revoked|ACTIVE"),
     "a person who reviewed the change": (dict(reviewers=["Olivia-Owner "]), "may not approve this release"),
+    "a mandatory PASS under an older policy": (dict(newest=lambda o: _first(o, "SEC-1", policy=OLD)), "newest SEC-1 .* was signed under the policy bundle sha256:0"),
+    "a check that was approved and replaced is of an older policy": (dict(said=("SUP-2", "OTHER_POLICY"), newest=lambda o: _first(o, "SUP-2", **MINE)), "OTHER_POLICY"),
     "a mandatory check that is not there": (dict(newest=lambda o: _first(o, "SEC-2")), "holds no SEC-2"),
     "a check made again that failed": (dict(newest=lambda o: _first(o, "REQ-2", **MINE, outcome="FAIL")), "newest REQ-2 of this file is FAIL"),
     "a check that is open now": (dict(newest=lambda o: _first(o, "SEC-1", **MINE, outcome="UNVERIFIABLE")), "SEC-1 of this file is UNVERIFIABLE"),

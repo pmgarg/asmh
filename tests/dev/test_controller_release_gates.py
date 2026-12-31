@@ -24,6 +24,7 @@ from asmh.release.api import LATER, ReleaseJudge, ServiceJudge, security_inputs,
 from asmh.release.code_scan import Scan
 from asmh.release.deploy_permit import STANDING
 from asmh.security import zones
+from asmh.verify import controller_reviews as reviews
 from asmh.verify.api import RemotePublisher
 from asmh.verify.controller_gates import GATES
 from asmh.verify.controller_orders import REVOCATION
@@ -80,12 +81,12 @@ def zone(built, monkeypatch):
     from asmh.thread.api import EvidenceStore
     SA.keep_shown(cz.service, SA.requirement(REQ), obligations={"TO-ADD": [f"{REQ}.AC1"], "TO-MUL": [f"{REQ}.AC2"]})
     pinned = record_digest(environment_identity(cz.service.executor, DEFAULT_LOCKFILE, lambda: {**verification_config("0.1.0"), **recorders(2)}))
-    kept = EvidenceStore(root / "evidence.sqlite", sz.verifier, project_id=PRJ)
-    publisher = RemotePublisher(cz.service, kept, PRJ, lambda: "2026-12-28T00:00:00.000Z", Z.BUNDLE, "0.1.0", phase=2)
+    kept, bundle = EvidenceStore(root / "evidence.sqlite", sz.verifier, project_id=PRJ), dict(Z.BUNDLE)
+    publisher = RemotePublisher(cz.service, kept, PRJ, lambda: "2026-12-28T00:00:00.000Z", lambda: dict(bundle), "0.1.0", phase=2)
 
     def publish(**what):
         return publisher.publish_gate(**{"repo": built.world.product.host, "environment_digest": pinned, "native": None, **what})
-    it = SimpleNamespace(controller=controller, service=cz.service, kept=kept, publish=publish, judge=ServiceJudge(publish, profile="COMMERCIAL_SAAS", clock=lambda: datetime.now(timezone.utc)))
+    it = SimpleNamespace(bundle=bundle, controller=controller, service=cz.service, kept=kept, publish=publish, judge=ServiceJudge(publish, profile="COMMERCIAL_SAAS", clock=lambda: datetime.now(timezone.utc)))
 
     def items(handed, what="supply_chain"):
         before = {r["id"] for r in kept.all_evidence()}
@@ -159,7 +160,7 @@ def test_the_service_says_which_of_its_records_stand_for_one_question_of_the_dep
     ids = {i: r["id"] for i, r in first.items()}
     said = whole(evidence=[unknown, *ids.values()])
     assert said["evidence"] == {unknown: "UNKNOWN", **dict.fromkeys(ids.values(), "STANDS")} and said["reviewers"] == []
-    assert said["newest"]["SUP-1"] == {"id": ids["SUP-1"], "outcome": "PASS", "at": first["SUP-1"]["created_at"]}
+    assert said["newest"]["SUP-1"] == {"id": ids["SUP-1"], "outcome": "PASS", "at": first["SUP-1"]["created_at"], "policy": Z.BUNDLE["digest"]}
     assert set(whole(evidence=[*ids.values()], commit="9" * 40)["evidence"].values()) == {"UNKNOWN"}                       # signed, but about another commit
     assert ask(commit="9" * 40) == ask(tree="9" * 40) == ask(file="sha256:" + "0" * 64) == {}
     again = zone.items(change(built, lambda h: h.update(reports={})))                 # the same release is looked at again
@@ -185,6 +186,38 @@ def test_the_service_says_which_of_its_records_stand_for_one_question_of_the_dep
             ask(**wrong)
     with pytest.raises(PolicyDenied, match="nothing is said"):
         ask(policy_bundle={**Z.BUNDLE, "digest": "sha256:" + "0" * 64})
+
+
+@W.needs_build
+def test_a_new_answer_makes_no_record_of_an_older_policy_current(built, zone, monkeypatch):
+    """CR-0137, the reviewer's P1 of the fifth package: "A newly signed standing answer shall not make evidence issued under a superseded policy bundle current." The owner
+    approves another bundle: each record of the old one is named with its own bundle and does not stand, also beside newer records of the new one, and also when it was replaced."""
+    m, numbers, new = built.handed["manifest"], (f"dpl_{n:032x}" for n in range(100)), {"version": "2.0.0", "digest": "sha256:" + "d" * 64}
+    zone.whole()
+    old = {**zone.items(built.handed), **zone.items(security(built), "security")}
+    ids = {i: r["id"] for i, r in old.items()}
+
+    def ask(bundle, *evidence):
+        r = zone.kept.verifier.verify_evidence(zone.service.release_standing(
+            operation=next(numbers), environment="PRODUCTION", commit=m["source_commit"], tree=m["source_tree"], file=m["artifacts"][0]["digest"], evidence=evidence, policy_bundle=bundle)).record
+        assert r["policy_bundle"] == bundle and r["result"]["outcome"] == "PASS"
+        said = json.loads(r["result"]["details"])
+        return said["evidence"], {i: n["policy"] for i, n in said["newest"].items()}
+    assert ask(Z.BUNDLE, *ids.values()) == (dict.fromkeys(ids.values(), "STANDS"), dict.fromkeys(ids, Z.BUNDLE["digest"])) and "SEC-1" in ids
+    real = reviews.scope_now
+    monkeypatch.setattr(reviews, "scope_now", lambda session: {**real(session), "policy_digest": new["digest"]})        # what the owner's signature of the next protocol brings
+    assert ask(new, *ids.values()) == (dict.fromkeys(ids.values(), "OTHER_POLICY"), dict.fromkeys(ids, Z.BUNDLE["digest"]))
+    zone.bundle.update(new)
+    again = {i: r["id"] for i, r in zone.items(built.handed).items()}
+    said, policies = ask(new, *ids.values(), *again.values())
+    assert set(again) == {"SUP-1", "SUP-2"} and said == {**dict.fromkeys(ids.values(), "OTHER_POLICY"), **dict.fromkeys(again.values(), "STANDS")}
+    assert policies == {**dict.fromkeys(ids, Z.BUNDLE["digest"]), **dict.fromkeys(again, new["digest"])}
+    # nor is what an old record rests on signed again as if it were new: QLT-2 refers to SEC-2 of the run of the whole product
+    (run,) = [e["run"] for e in zone.controller.entries(PRJ) if e["kind"] == "RUN"]
+    zone.controller.ledger(PRJ, {"kind": "EVIDENCE", "session": "s", "run": run, "attempt": "a", "key": "CRITERION#1", "candidate": m["source_commit"], "bundle": dict(Z.BUNDLE), "created_at": "2026-12-28T00:00:00.000Z",
+                                 "evidence": "evd_01J00000000000000000000088", "envelope": "sha256:" + "8" * 64, "says": {"outcome": "PASS", "bundle": Z.BUNDLE["digest"], "about": []}})
+    qlt = zone.items(security(built), "security")["QLT-2"]["result"]
+    assert qlt["outcome"] == "UNVERIFIABLE" and "the product is verified again" in qlt["details"], qlt
 
 
 NO_MODEL = {"models": [], "missing": ""}

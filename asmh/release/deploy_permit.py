@@ -8,11 +8,13 @@
   control plane does not write;
 * that all of the evidence is current, not a selected part of it: the verification service's signed answer, under a one-time number of the deployer's, names its newest record
   of every check of exactly this file, and what became of each record that the approval binds. Every mandatory one that applies (deploy_order.mandatory) is a PASS that
-  the person approved, and nothing the person approved was revoked or replaced.
+  the person approved, and nothing the person approved was revoked or replaced. Each of these records was itself signed under the policy bundle that the person approved
+  and that is in force there; that the answer is new and of this bundle says nothing about them.
 
 The automatic way back needs no fresh yes (CR-0112 point 5), but whatever it starts, restarts or deploys again needs an authorisation that holds now (:meth:`Permits.restored`):
 the approval under which this deployer itself let this very file serve here, neither withdrawn nor used up, of a person whose key is still good and who may; and a fresh signed
-answer that every mandatory check of it stands as a PASS and nothing it was approved on was revoked. `may_start` is the control plane's word and establishes none of it.
+answer that every mandatory check of it stands as a PASS and nothing it was approved on was revoked, with the same look at the policy bundle of every record. `may_start` is the
+control plane's word and establishes none of it.
 
 Trusted, and who can write it: the owners and the withdrawals are root's file of the zones; the answer is the verification service's signature; which approvals were used, the
 deployer's own file. The control plane carries these words and none of its own counts: neither that an intent is EXECUTING nor that an approval was granted."""
@@ -32,7 +34,7 @@ NAMED = ("approval", "release", "environment", "file", "intent", "binds", "polic
 STANDING = "asmh-release-standing"                               # the suite of the verification service's answer
 QUESTION_S = 600
 NOBODY = "nobody"
-STANDS, REPLACED = "STANDS", "REPLACED"                     # what became of a record that an approval binds; also REVOKED and UNKNOWN
+STANDS, REPLACED = "STANDS", "REPLACED"                     # what became of a record that an approval binds; also REVOKED, UNKNOWN and OTHER_POLICY
 
 
 def approves(environment: str, manifest: Mapping[str, Any], params: Mapping[str, Any], *, approval_id: str, binds: Mapping[str, Any], policy: str,
@@ -91,7 +93,7 @@ class Permits:
         said, why = self._answer(order["standing"], asked, environment, m, target["policy"])
         if said is None:
             return why
-        return self._may(person, target, said) or self._current(said, binds, mandatory(environment, m), held)
+        return self._may(person, target, said) or self._current(said, binds, mandatory(environment, m), held, target["policy"])
 
     def restored(self, order: Mapping[str, Any], *, environment: str, key: str, digest: str, kept: Iterable[Mapping[str, Any]]) -> str | None:
         """Why the way back may not start this file here, or None. `kept`: the approvals that this deployer let something run under in this environment, the newest last.
@@ -116,7 +118,7 @@ class Permits:
         said, why = self._answer(order["standing"], asked, environment, m, target["policy"])
         if said is None:
             return why
-        return self._may(person, target, said) or self._current(said, binds, mandatory(environment, m), None)
+        return self._may(person, target, said) or self._current(said, binds, mandatory(environment, m), None, target["policy"])
 
     def _root(self) -> tuple[Mapping[str, Any], Any]:
         from asmh.evals.api import ReviewerRegister, ReviewerTrust
@@ -146,7 +148,7 @@ class Permits:
             r, said = v.record, json.loads(v.record["result"]["details"])
             about = (v.key_project, r["project_id"], r["test_suite"]["suite_id"], r["subject"]["source_commit"], said["file"], said["operation"], said["environment"])
             whole = all(isinstance(said[k], t) for k, t in (("newest", dict), ("evidence", dict), ("reviewers", list))) and all(
-                {"id", "outcome", "at"} <= set(n) for n in said["newest"].values())
+                {"id", "outcome", "at", "policy"} <= set(n) for n in said["newest"].values())
         except (AsmhError, AttributeError, KeyError, TypeError, ValueError):
             return None, "the verification service's answer about the newest evidence was not handed over or does not verify"
         if not whole or about != (self.project_id, self.project_id, STANDING, m["source_commit"], m["artifacts"][0]["digest"], asked, environment):
@@ -155,7 +157,8 @@ class Permits:
             return None, "the verification service does not say that the evidence stands under the approved policy bundle"
         return said, None
 
-    def _current(self, said: Mapping[str, Any], binds: set[str], names: Iterable[str], held: Mapping[str, Mapping[str, Any]] | None) -> str | None:
+    def _current(self, said: Mapping[str, Any], binds: set[str], names: Iterable[str], held: Mapping[str, Mapping[str, Any]] | None,
+                 policy: str) -> str | None:
         """`held`: the evidence of a deployment. None: a way back, for which a check may have been made again since, as long as it passed."""
         newest, back = said["newest"], held is None
         for name in names:
@@ -163,6 +166,8 @@ class Permits:
                 return f"the verification service holds no {name} of this file that stands, and it is mandatory"
             if n["outcome"] != "PASS":
                 return f"the newest {name} of this file is {n['outcome']}"
+            if n["policy"] != policy:
+                return f"the newest {name} of this file, {n['id']}, was signed under the policy bundle {str(n['policy'])[:80] or 'that nobody names'}, not under {policy}"
             if not back and n["id"] not in binds:
                 return f"the newest {name} of this file, {n['id']}, is not what the person approved"
             if not back and not self.clock() - EVIDENCE_S <= datetime.fromisoformat(n["at"].replace("Z", "+00:00")).timestamp():
