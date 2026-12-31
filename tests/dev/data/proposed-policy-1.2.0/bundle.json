@@ -1,0 +1,28 @@
+{
+ "name": "asmh-base",
+ "version": "1.2.0-phase4.0",
+ "packages": [
+  "asmh.main",
+  "asmh.tools",
+  "asmh.network",
+  "asmh.deps",
+  "asmh.merge",
+  "asmh.deploy",
+  "asmh.spend",
+  "asmh.memory",
+  "asmh.creds",
+  "asmh.proposals",
+  "asmh.autonomy",
+  "asmh.host"
+ ],
+ "mandatory": [
+  "asmh.deploy",
+  "asmh.merge",
+  "asmh.creds",
+  "asmh.memory",
+  "asmh.spend",
+  "asmh.network",
+  "asmh.host"
+ ],
+ "serial": 3
+}
