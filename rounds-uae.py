@@ -52,6 +52,12 @@ def reviews(run):
     return next((d for d in (REVIEWS / f"run-{first}", REVIEWS / f"run-{run}") if d.is_dir()), REVIEWS / f"run-{run}")
 
 
+def record(item): return json.dumps(item, sort_keys=True)       # with "refused_before" once the run refused an answer: then it is asked again
+
+
+def refused(text): return "the run refused it" in text
+
+
 def git(*args): return subprocess.run(["git", "-C", OWNER, *args], check=True, capture_output=True, text=True).stdout
 
 
@@ -72,6 +78,7 @@ if ready.returncode:
 say("PAID COMPUTER READY. Leave this window open until I say that the run is over.")
 
 stop, told = KEEP / "first-run", None
+given_before = set()
 while True:
     run = newest()
     if run is None:
@@ -89,8 +96,16 @@ while True:
             told = text
         time.sleep(20 if got is None else 5)
         continue
+    items = json.loads(bundle.read_text())["items"]
+    if given_before and all(record(i) in given_before for i in items):       # the service has these answers and the run did not refuse them: it is only busy
+        bundle.unlink()
+        if told != "busy":
+            say("The run has not read your QA answers yet: it is busy with its tests. Nothing to do for you now.")
+            told = "busy"
+        time.sleep(20)
+        continue
     told = None
-    kinds = {i["kind"] for i in json.loads(bundle.read_text())["items"]}
+    kinds = {i["kind"] for i in items}
     if "data-admission" in kinds:
         stop.write_text(run)                                  # this is the first part: what comes next in it stays open on purpose
     elif stop.is_file() and stop.read_text() == run:
@@ -119,7 +134,10 @@ while True:
     done = tool("deliver", "--bundle", bundle, "--answers", back, *where, "--register", register)
     say("\n".join(line for line in done.stdout.strip().splitlines() if not line.startswith("YOUR TURN")))       # that step was done above
     if done.returncode:
-        say("NOT ALL DELIVERED. Send me the lines above; the same question comes again by itself.")
+        say("The verification service has your answers; the run reads them later." if manifests and "has not read it" in done.stdout else
+            "NOT ALL DELIVERED. Send me the lines above; the same question comes again by itself.")
+    if manifests and not given.returncode and not refused(done.stdout):
+        given_before.update(record(i) for i in items if i["kind"] == "qa-manifest")
     if manifests:
         back.unlink()                                         # it may still hold private checks
     to_mac.unlink(missing_ok=True)
