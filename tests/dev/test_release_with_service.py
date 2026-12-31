@@ -1,6 +1,6 @@
 """DEC28B-03 for phase 4, as one story: a product is built, verified and merged on the composed plane whose verification controller is a service of its own,
 and its first release goes through every gate before staging on evidence that this service found and signed. There it waits, by name, until the service has a
-way to staging. With that way (CR-0137, PROPOSED: this second half counts for no acceptance before the owner's yes) the service sees the release on staging and
+way to staging. With that way (CR-0137: this second half counts for no acceptance before the owner's yes) the service sees the release on staging and
 signs what it saw, makes the drills on a copy of its own, and the release goes to production. Every deployment goes through the deployer's program
 (asmh/release/deploy_service.py), so the release path holds no container of its own.
 

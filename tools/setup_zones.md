@@ -211,7 +211,7 @@ rights and keeps a container's limits, and then, as the runner's user, what a pr
 `/opt/asmh-zones/venv/bin/python -I -B -m asmh.security.zones`. The services' messages:
 `journalctl -u asmh-signer -u asmh-broker -u asmh-verification-controller`.
 
-## 7. The accounts of releases (CR-0130 and CR-0137, both PROPOSED: only after you approved them)
+## 7. The accounts of releases (CR-0130 and CR-0137: only after you approved them)
 
 Not needed for the trials of phases 1 and 2, and `install` makes none of it. After `install`, while no trial runs, once for each project that is released:
 
@@ -350,7 +350,7 @@ What it does not do: a review that was never signed is known to the harness alon
      one was revoked.
 
   A revocation is never taken back, and no later install forgets it, not even one with an older register.
-* **"The register of keys cannot be read"** (CR-0170, proposed): there is nothing to run beforehand. Each time that a person's signed labels, your statement
+* **"The register of keys cannot be read"** (CR-0170): there is nothing to run beforehand. Each time that a person's signed labels, your statement
   about a labeller or an expert's decision is used, the verification controller asks what the governance branch on GitHub says at that moment. It has no way to
   the network itself: `asmh-register.socket` starts a small program for each question, which reads this one file. A key that you mark REVOKED there, or a role
   that you take away, ends what rests on it with the next use. While GitHub cannot be reached, nothing is decided on such a signature and the signed files

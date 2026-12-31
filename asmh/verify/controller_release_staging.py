@@ -1,4 +1,4 @@
-"""CR-0137 (PROPOSED, not approved: what is signed here counts for no acceptance before the owner's yes). The row RELEASE_STAGING of GATES
+"""CR-0137. The row RELEASE_STAGING of GATES
 (asmh/verify/controller_gates.py): a release on staging, seen and signed by the verification controller's service (FR-RL-06; S4.2.1).
 
 It signs the level 5 records smoke and recovery, and the gate items OPS-1 by smoke, OPS-2 by recovery and by this service's own newest rehearsal of the way back

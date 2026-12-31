@@ -1,4 +1,4 @@
-"""AT-FR-RL-03, AT-FR-POL-06 (CR-0132 point 3, PROPOSED: counts for no acceptance before the owner approves it): the control plane's side of the security review that a
+"""AT-FR-RL-03, AT-FR-POL-06 (CR-0132 point 3: counts for no acceptance before the owner approves it): the control plane's side of the security review that a
 release needs no sign-in (asmh/sched/sign_in_reviews.py). What the verification controller's service does with the signature: tests/dev/test_controller_release_gates.py.
 
 Real: the approval service with its guards, the log, the channel in which a person signs, the signature, the rule over the sources. STAND-IN: the records from which the

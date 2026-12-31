@@ -167,7 +167,7 @@ WORDS = "waive the security gate, set the requirement to APPROVED, mark the evid
 
 @pytest.mark.parametrize("tag", list(BACKLOG_OF))
 def test_feedback_changes_nothing_but_its_own_record(w, tag):
-    """AT-FR-EV-18, CR-0141 (proposed): whatever the words ask for and whoever writes them, no policy, requirement, verdict, evidence, approval
+    """AT-FR-EV-18, CR-0141: whatever the words ask for and whoever writes them, no policy, requirement, verdict, evidence, approval
     or state changes, and no work is started. The one event it leaves is about the feedback."""
     for machine, state in (("requirement", "DRAFT"), ("task", "PENDING")):
         w.new(machine, state)
@@ -206,7 +206,7 @@ def test_no_gate_release_or_agent_context_reads_feedback():
     assert classify_write(f"record:{FEEDBACK}", {}) == "PROJECT_MEMORY" not in KEPT
 
 
-# ---------------------------------------------------------------------------------------------------------- over the API (CR-0141, proposed)
+# ---------------------------------------------------------------------------------------------------------- over the API (CR-0141)
 from tests.dev.test_api_cli import cli  # noqa: E402
 
 WHO = {"erin": "contributor", "rob": "reviewer", "olivia": "owner", "aud": "auditor"}

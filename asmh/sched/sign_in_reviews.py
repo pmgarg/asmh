@@ -1,4 +1,4 @@
-"""The control plane's side of the security review that a release needs no sign-in (CR-0132 point 3, proposed; asmh/verify/sign_in_review.py).
+"""The control plane's side of the security review that a release needs no sign-in (CR-0132 point 3; asmh/verify/sign_in_review.py).
 
 When no approved source names a sign-in and none is silent, one person is asked, once for each release commit and each state of the sources, by a REVIEW
 approval over the record of the question. Whoever wrote a part of it may not answer (FR-POL-06). Where the verification controller's service signs, the

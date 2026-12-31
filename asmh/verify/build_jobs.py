@@ -273,7 +273,7 @@ def security_trigger(view: Any, project_id: str, criteria: Any, comp: Mapping | 
 
 
 def sign_in_facts(view: Any, project_id: str, profiles: Any) -> dict[str, Any]:
-    """CR-0132 point 3 (proposed), from the committed records: {"needed": what asmh/verify/signed_in.py says of the approved requirements, the design and the
+    """CR-0132 point 3, from the committed records: {"needed": what asmh/verify/signed_in.py says of the approved requirements, the design and the
     threat models, "threat": {"models", "missing"}, for the verification controller's service, which has the first two itself, "sources": (requirements,
     design, models), as a person is asked about them when nothing is needed (asmh/verify/sign_in_review.py)}."""
     from asmh.req.api import security_answer

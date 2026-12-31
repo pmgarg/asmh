@@ -1,4 +1,4 @@
-"""CR-0151 (PROPOSED; FR-CX-05, FR-IN-01): a new product whose repository holds only the rules of its code host starts from that commit, when the
+"""CR-0151 (FR-CX-05, FR-IN-01): a new product whose repository holds only the rules of its code host starts from that commit, when the
 owner says yes to exactly it. Trust: the commit in the plane's own mirror, the code host's answer and the owner's decision, never the discovery
 report's word. STAND-IN: the code host is tests/dev/fake_github.py; the adapter that asks it is the product's own."""
 from __future__ import annotations

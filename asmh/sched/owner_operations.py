@@ -73,11 +73,11 @@ project's releases, from which repository and by which workflow, or its next ver
 signature}`` as asmh.release.trust keeps it: the statement carries the owner's signature itself, because every deployment verifies it
 again, long after this file has expired. It is the signer's own, and it waits while the project has no release path.
 
-RELEASE_APPROVAL / ``approve``, target ``{approval, release, environment, file, intent, binds, policy, reason}`` (CR-0137, proposed; FR-RL-06): the owner's yes to exactly
+RELEASE_APPROVAL / ``approve``, target ``{approval, release, environment, file, intent, binds, policy, reason}`` (CR-0137; FR-RL-06): the owner's yes to exactly
 one deployment. It grants the request that waits, and the deployer verifies the signature itself. ``withdraw``, target ``{approval, reason}``. ``questions.json`` lists what
 waits (``releases``; asmh.sched.release_permits).
 
-SOURCE_HISTORY / ``begin``, target ``{history, trust, reason}`` (CR-0130, proposed): the build service has no history of the project, because it never built for it or
+SOURCE_HISTORY / ``begin``, target ``{history, trust, reason}`` (CR-0130): the build service has no history of the project, because it never built for it or
 because the history was lost; the owner says under which trust record it begins. The build service names the number, and verifies the signature itself.
 
 NVERSION / ``approve``, target ``{candidates, reason}`` (FR-TG-11, LLD C03.8): the critical parts of this project may be built in up to so
@@ -93,7 +93,7 @@ labelling sheet of a rubric family, signed with their own key: whoever signed is
 ``<directory>/<project>/labelling/<family>.json``. When a second person has answered too, the examples on which they differ are asked once more
 (``questions.json``, ``labels``); then the agreed ones are registered as two item sets, one under each name. Labels never come from a model.
 
-LABELLER_INDEPENDENCE / ``attest``, target ``{family, examples, labeller, written_by, chosen_by, reason}`` (CR-0170, proposed): the owner's statement that
+LABELLER_INDEPENDENCE / ``attest``, target ``{family, examples, labeller, written_by, chosen_by, reason}`` (CR-0170): the owner's statement that
 this labeller neither wrote nor chose the examples of that file. ``written_by`` and ``chosen_by`` name everybody who did, separated by commas; a labeller
 among them, under any name the register gives them, is refused. Answers wait in the inbox until it is there, and no calibration counts without it.
 

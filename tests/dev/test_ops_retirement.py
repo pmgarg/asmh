@@ -528,7 +528,7 @@ def test_the_owners_statement_of_trust_has_a_data_class():
 
 
 def test_only_the_taking_down_of_a_retiring_project_has_a_subject_for_the_policy():
-    """AT-FR-OP-05, CR-0134 (proposed): I01 decides anew who asked. For a project it is the release controller, and for nothing but its end."""
+    """AT-FR-OP-05, CR-0134: I01 decides anew who asked. For a project it is the release controller, and for nothing but its end."""
     from asmh.sched.composition import ControlPlane
     machine = SimpleNamespace(subject=lambda: {"principal": "asmh-release-controller"})
     cp = SimpleNamespace(release_machine=machine, _trackers={}, _project_decision_part=lambda view, pid: {"project": pid})

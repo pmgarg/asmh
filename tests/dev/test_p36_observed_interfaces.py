@@ -1,4 +1,4 @@
-"""CR-0111 (proposed): when an address or a command counts as implemented (ARC-2), and the two items about wished-for requirements (REQ-3, FUN-3). The rule
+"""CR-0111: when an address or a command counts as implemented (ARC-2), and the two items about wished-for requirements (REQ-3, FUN-3). The rule
 is one function for the control plane and for the verification service. An honest release through both: test_p36_path.py, test_release_with_service.py."""
 from __future__ import annotations
 

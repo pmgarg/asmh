@@ -1,4 +1,4 @@
-"""The signed statement of a merge, and the chain of them that a release rests on (CR-0131, proposed; NFR-SE-09, SLSA Source L3; K3 section 10).
+"""The signed statement of a merge, and the chain of them that a release rests on (CR-0131; NFR-SE-09, SLSA Source L3; K3 section 10).
 
 A typed verification record of the kind "source provenance", signed by the verification controller with the project's key. It keeps two things apart:
 

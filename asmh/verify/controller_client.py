@@ -65,7 +65,7 @@ class VerificationService:
                     raise
 
     def staging_way(self) -> bool:
-        """Whether the owner configured this service a way to the staging environment of the project (CR-0137, proposed)."""
+        """Whether the owner configured this service a way to the staging environment of the project (CR-0137)."""
         return self.ask("staging_way") is True
 
     def release_standing(self, **what: Any) -> dict[str, Any]:
@@ -303,7 +303,7 @@ class RemotePublisher(EvidencePublisher):
         return {"evidence": [self.store.append_evidence(e) for e in got["evidence"]], "outcomes": got["outcomes"], "value": got["value"]}
 
     def sign_merge(self, repo: Path | str, claim: Mapping[str, Any], accepted: Any = ()) -> dict[str, Any]:
-        """The service's signed source provenance of one settled merge (asmh/verify/controller_source.py; CR-0131, proposed).
+        """The service's signed source provenance of one settled merge (asmh/verify/controller_source.py; CR-0131).
         ``accepted``: {packet, signed} of the owner's acceptance of every constraint."""
         self.service.before("source_provenance")
         return self.service.job("source_provenance", {"repository": packed(self.service, repo, claim["new"], claim["candidate"]), "claim": dict(claim),

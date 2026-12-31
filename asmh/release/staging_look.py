@@ -1,4 +1,4 @@
-"""CR-0137 (PROPOSED, not approved): smoke and recovery of a release on staging (FR-RL-06), for a controller that has a way to staging alone. The checks
+"""CR-0137: smoke and recovery of a release on staging (FR-RL-06), for a controller that has a way to staging alone. The checks
 are those of `StagingController`; what differs is that staging is asked over `StagingDoor`, about a release file that the caller verified itself."""
 from __future__ import annotations
 

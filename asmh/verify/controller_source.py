@@ -1,4 +1,4 @@
-"""The signed source provenance of merges in the verification controller's service (CR-0131, proposed; NFR-SE-09). One job, ``source_provenance``, about one
+"""The signed source provenance of merges in the verification controller's service (CR-0131; NFR-SE-09). One job, ``source_provenance``, about one
 settled merge, and one call, ``latest_source``: which merge was signed here last.
 
 The service takes from the control plane that the protected branch of the repository moved, and when, and by which merge request and intent; the statement

@@ -241,7 +241,7 @@ def test_a_release_goes_to_production_only_after_the_real_drills_on_its_isolated
 
 @W.needs_grader
 def test_the_real_copy_of_a_product_without_data_passes_with_its_recovery_time(copies):
-    """AT-FR-OP-06 for a product that stores nothing (CR-0133, proposed), on the real isolated copy."""
+    """AT-FR-OP-06 for a product that stores nothing (CR-0133), on the real isolated copy."""
     outcome, details = D.drilled(copies(design=D.RATES, source=D.stateless(), **D.NO_STORE), {})
     assert outcome[RESTORE] == outcome[RECOVERY] == "PASS", details
     assert '"stored": "NOTHING"' in details[RESTORE] and '"rto_s"' in details[RECOVERY] and '"rpo_s": "NOT_APPLICABLE"' in details[RECOVERY]

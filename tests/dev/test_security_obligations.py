@@ -1,4 +1,4 @@
-"""SEC-1, SEC-2 and QLT-2 as CR-0132 (proposed) words them: the mandatory mutation threshold is computed again and enforced through SEC-2, QLT-2 refers to that
+"""SEC-1, SEC-2 and QLT-2 as CR-0132 words them: the mandatory mutation threshold is computed again and enforced through SEC-2, QLT-2 refers to that
 answer, and no blocker list of a scanner stands for an obligation of the profile or of the threat model. AT-FR-GT-01, AT-FR-RL-03, AT-FR-VR-28.
 
 Trusts: the counts that the controller's own run wrote down, its policy. Probed: counts absent, of nothing, with mutants without an answer, below

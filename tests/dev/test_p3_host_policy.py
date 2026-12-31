@@ -1,4 +1,4 @@
-"""CR-0120 (proposed): each kind of write on the repository host has its own rule in the policy (K6 api.call; S3.1.1, S3.1.2, AT-FR-IN-01,
+"""CR-0120: each kind of write on the repository host has its own rule in the policy (K6 api.call; S3.1.1, S3.1.2, AT-FR-IN-01,
 AT-FR-IN-02, FR-POL-01). The rules are a candidate under synthetic keys; the bundle in force knows none of these writes, and the last tests say so."""
 from __future__ import annotations
 

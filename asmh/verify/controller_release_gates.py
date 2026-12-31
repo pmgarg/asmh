@@ -17,7 +17,7 @@ is older than one shown before is refused: the ledger keeps the newest. For RELE
 high risk (both can only take a PASS away), for RELEASE_SECURITY the project's threat models or why there is none (CR-0132 point 3), and by which
 digest the control plane finds each answer again (`asked`).
 
-Level 5, and APV-3, OPS-1, OPS-2, OPS-3 and DAT-1 that rest on staging, are not here: the service has no way to the staging environment (CR-0137, proposed)."""
+Level 5, and APV-3, OPS-1, OPS-2, OPS-3 and DAT-1 that rest on staging, are not here: the service has no way to the staging environment (CR-0137)."""
 from __future__ import annotations
 
 import json

@@ -1,4 +1,4 @@
-"""CR-0135 (proposed): the entries of phases 3 to 6 in the owner's data profile, read by the real code from the proposed file. The file in force is
+"""CR-0135: the entries of phases 3 to 6 in the owner's data profile, read by the real code from the proposed file. The file in force is
 unchanged and admits nothing from phase 3 on (test_cr0048_phase2_profile.py)."""
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""CR-0130 and CR-0137 (both PROPOSED: these tests count for no acceptance before the owner approves them). AT-FR-RL-02, AT-FR-RL-03, AT-FR-RL-06 with the users of a
+"""CR-0130 and CR-0137. AT-FR-RL-02, AT-FR-RL-03, AT-FR-RL-06 with the users of a
 protected installation: the control plane, the signer, the verification controller, the build service and the deployer are programs of five users
 (S4.1.1, S4.2.1; asmh/release/build_service.py, asmh/release/deploy_service.py).
 

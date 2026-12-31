@@ -1,4 +1,4 @@
-"""CR-0170 point 6 (proposed): asmh/security/register_source.py as root's unit runs it, against a real git repository. (AT-FR-VR-18, AT-FR-VR-20)
+"""CR-0170 point 6: asmh/security/register_source.py as root's unit runs it, against a real git repository. (AT-FR-VR-18, AT-FR-VR-20)
 
 Not shown here: systemd's socket and the units' users (tests/dev/test_setup_zones.py reads their text), and GitHub itself."""
 from __future__ import annotations

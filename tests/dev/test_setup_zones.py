@@ -496,7 +496,7 @@ def test_one_reservation_is_revoked_by_its_name(here, capsys):
 
 
 def test_an_approval_or_a_record_is_withdrawn_in_roots_file(here, capsys):
-    """CR-0137 and CR-0130 (proposed): what the deployer and the build service read before each deployment and each signature. A later install keeps it. The deployer's side:
+    """CR-0137 and CR-0130: what the deployer and the build service read before each deployment and each signature. A later install keeps it. The deployer's side:
     tests/dev/test_deploy_service.py."""
     was, apr, evd = here.path.read_bytes(), "apr_01J00000000000000000000001", "evd_01J00000000000000000000001"
     assert zones.withdrawn(here.doc()) == {"approvals": {}, "evidence": {}}

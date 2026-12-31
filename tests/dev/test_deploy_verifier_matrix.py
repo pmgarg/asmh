@@ -183,7 +183,7 @@ def test_every_check_has_a_case():
     assert {c for _f, c, _s in CASES.values()} | {SIGNED_SOURCE} == {*V.CHECKS, *V.STAGING_CHECKS, *V.PRODUCTION_CHECKS} and len(SOURCES) > 1
 
 
-# ---------------------------------------------------------------------------------------------- CR-0131 (PROPOSED): the signed provenance of every merge
+# ---------------------------------------------------------------------------------------------- CR-0131: the signed provenance of every merge
 @pytest.fixture(scope="module")
 def v4_signers(tmp_path_factory):
     with pytest.MonkeyPatch.context() as m:

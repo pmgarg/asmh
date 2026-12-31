@@ -113,7 +113,7 @@ WITHDRAWN = ("approvals", "evidence")
 
 
 def withdrawn(doc: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
-    """What the owner took back on this computer (`tools/setup_zones.py withdraw`; CR-0137, proposed): {"approvals": {id: when and why}, "evidence": {...}}. The
+    """What the owner took back on this computer (`tools/setup_zones.py withdraw`; CR-0137): {"approvals": {id: when and why}, "evidence": {...}}. The
     control plane cannot write it, so it cannot hold a withdrawal back either."""
     said = doc.get("withdrawn", {k: {} for k in WITHDRAWN})
     if not isinstance(said, dict) or set(said) != set(WITHDRAWN) or not all(isinstance(v, dict) for v in said.values()):

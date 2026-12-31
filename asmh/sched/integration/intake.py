@@ -1,4 +1,4 @@
-"""The starting point of a new product whose repository holds the rules of its code host but no product (CR-0151, PROPOSED; FR-CX-05, FR-IN-01).
+"""The starting point of a new product whose repository holds the rules of its code host but no product (CR-0151; FR-CX-05, FR-IN-01).
 
 CR-0010 starts a new product from an empty commit. A repository on a code host is not empty when the harness gets it: the file that names who
 approves changes, and the checks, have to be on the release branch before anybody can be made to use them. From phase 3 such a repository is a

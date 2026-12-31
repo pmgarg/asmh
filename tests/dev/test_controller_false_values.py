@@ -193,12 +193,12 @@ TABLE: dict[str, dict[str, object]] = {
         "environment_digest": ("sha256:0", "the verification environment here is"), "phase": (1, "the verification environment here is"),
         "native": "SHOWN: the toolchain stands in the environment digest",
         "policy_bundle": ({"version": "1.0.0", "digest": "sha256:" + "0" * 64}, "no evidence for the gate"), "created_at": "SHOWN: as for publish"},
-    "source_provenance": {                                          # CR-0131, proposed; and tests/dev/test_source_statements.py
+    "source_provenance": {                                          # CR-0131; and tests/dev/test_source_statements.py
         "repository": NO_REPOSITORY, "claim": (lambda claim: {**claim, "tree": "c" * 40}, "another tree or other parents"), "evidence": ([], "rested on"),
         "tasks": ({}, "none of the build tasks"), "accepted": ([{"packet": {}, "signed": {}}], "comes as the packet")},
     "latest_source": {**dict.fromkeys(("branch", "repository"), "SHOWN: the signed answer names the branch and the repository it is about"),
                       "operation": ("bld_1", "one operation of the asker")},
-    "release_standing": {                                           # CR-0137, proposed; and tests/dev/test_controller_release_gates.py
+    "release_standing": {                                           # CR-0137; and tests/dev/test_controller_release_gates.py
         "operation": ("bld_" + "0" * 32, "asked for by the number"), "environment": ("TEST", "asked for by the number"), "commit": ("HEAD", "asked for by the number"),
         "tree": ("", "asked for by the number"), "file": ("sha256:0", "asked for by the number"), "evidence": ([], "asked for by the number"),
         "policy_bundle": ({"version": "1.0.0", "digest": "sha256:" + "0" * 64}, "nothing is said about the evidence")},

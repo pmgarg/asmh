@@ -1,4 +1,4 @@
-"""CR-0130 and CR-0137, both PROPOSED (these tests count for no acceptance before the owner approves them): the users of the build service and of the deployer
+"""CR-0130 and CR-0137: the users of the build service and of the deployer
 that the owner's setup makes (tools/setup_zones.py release-accounts), and the helper by which the verification controller sees staging.
 
 The privileged steps run only on the owner's computer; here they are printed or noted. Real: the files that are written, and two operating system users

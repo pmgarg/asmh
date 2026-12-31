@@ -1,4 +1,4 @@
-"""CR-0137 (PROPOSED: these tests count for no acceptance before the owner approves it). AT-FR-RL-06, AT-FR-RL-07, AT-FR-OP-08 in the verification controller's
+"""CR-0137. AT-FR-RL-06, AT-FR-RL-07, AT-FR-OP-08 in the verification controller's
 service (S4.2.2; asmh/verify/controller_release_data.py, asmh/release/staging_access.py, asmh/release/staging_data.py): the data checks of staging are
 seen and signed there, over a way that leads to staging alone.
 

@@ -1,4 +1,4 @@
-"""CR-0137 (PROPOSED: counts for no acceptance before the owner approves it). AT-FR-RL-06, AT-FR-RL-07 with the users of a protected installation: the
+"""CR-0137. AT-FR-RL-06, AT-FR-RL-07 with the users of a protected installation: the
 deployer with the staging helper, the verification controller's service and the control plane are processes of three users (S4.2.2; asmh/release/staging_access.py).
 
 Real: the users and the kernel's word about them, the helper as its own program, the services as their unit files start them, the containers of staging and

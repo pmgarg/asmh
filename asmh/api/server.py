@@ -219,7 +219,7 @@ class ApiApp:
     statements (asmh.sched phase2_statements.Statements; phase 2),
     owner_operations (asmh.sched phase2_owner_ops.OwnerOperations; phase 2, overlay of owner decisions 12 and 13),
     intents (callable intent_id, body, actor -> dict; WS-A), evidence (callable project_id, id -> dict; WS-B),
-    feedback (asmh.evals.feedback.FeedbackBook; phase 6, proposed overlay CR-0141),
+    feedback (asmh.evals.feedback.FeedbackBook; phase 6, overlay of CR-0141),
     trace (callable project_id, query -> dict), trace_validation (callable project_id -> K5 trace-validation-report; the
     independent validator is story S2.5.2, phase 2), artifact_types (mapping record type -> ArtifactType).
     """
@@ -618,7 +618,7 @@ class ApiApp:
             raise NotFound(f"regression scenario {req.params['id']} not found in this project")
         return Response(202, out)
 
-    # ------------------------------------------------------------------ feedback on a run or a release (CR-0141, proposed; phase 6)
+    # ------------------------------------------------------------------ feedback on a run or a release (CR-0141; phase 6)
     def h_post_v1_projects_projectid_feedback(self, req: Request) -> Response:
         """The person is the one who signed in, whatever the body says."""
         fid, backlog = self._need("feedback").give(req.project_id, req.actor["id"], req.body)

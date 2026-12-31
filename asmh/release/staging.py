@@ -267,7 +267,7 @@ class StagingController:
 
 
 class ServiceStaging:
-    """Stands at `StagingChecks.controller` where the verification controller is a service of its own (CR-0137, proposed): it sees staging itself, signs what
+    """Stands at `StagingChecks.controller` where the verification controller is a service of its own (CR-0137): it sees staging itself, signs what
     it saw and has it stored (asmh/verify/controller_release_data.py, controller_release_staging.py). `publish`: as for ServiceJudge; `envelope(ref)`: the
     plane's store of signed statements; `admission()`: the owner's signed data statement, which the service checks itself."""
 

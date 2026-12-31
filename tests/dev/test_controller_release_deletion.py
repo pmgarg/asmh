@@ -1,4 +1,4 @@
-"""CR-0137 (PROPOSED: counts for no acceptance before the owner approves it). AT-FR-OP-08: of a deletion test counts in the row RELEASE_DATA what the
+"""CR-0137. AT-FR-OP-08: of a deletion test counts in the row RELEASE_DATA what the
 verification service signed itself at exactly the released commit and nobody revoked (asmh/verify/controller_release_data.py `_OwnEvidence`).
 
 Real: the service, its run of the product's tests and its signature. The row PROBE only opens the evidence, so that no container of staging is needed."""

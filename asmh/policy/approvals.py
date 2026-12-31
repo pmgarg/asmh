@@ -52,7 +52,7 @@ APPROVER_ROLES: dict[str, frozenset[str]] = {
     "STAGING_DEPLOY": frozenset({"owner", "release_manager"}), "RELEASE": frozenset({"owner", "release_manager"}),
     "POLICY_CHANGE": frozenset({"security_approver"}), "HARNESS_PROMOTION": frozenset({"owner"}),
     "RISK_ACCEPTANCE": frozenset({"owner"})}
-# CR-0170 (proposed), LLD A10: the approval of one clean replay of a paper's results. It is a REVIEW that a person with the directory role `expert`
+# CR-0170, LLD A10: the approval of one clean replay of a paper's results. It is a REVIEW that a person with the directory role `expert`
 # decides, and only with their signed decision on that replay; the role decides nothing else, and nobody else decides this.
 REPLAY_SUBJECT, REPLAY_ROLE = "scientific_replay", "expert"
 WAIVER_AUTHORITIES = frozenset({"waiver_authority", "security_approver"})    # K4 waivers/{id}:grant

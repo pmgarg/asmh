@@ -1,4 +1,4 @@
-"""CR-0137, point 7 (PROPOSED, not approved: what is signed here counts for no acceptance before the owner's yes). The row RELEASE_DRILLS of GATES
+"""CR-0137, point 7. The row RELEASE_DRILLS of GATES
 (asmh/verify/controller_gates.py): the drills of FR-OP-06 on a copy of the release that this service makes itself, from the file that it verified, in its own engine.
 `watched` is OPS-3 (gates.yaml) for the row RELEASE_PRODUCT: by the runtime manifest in that file, and by this service's own newest drills of it.
 

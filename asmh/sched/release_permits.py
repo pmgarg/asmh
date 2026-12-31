@@ -1,4 +1,4 @@
-"""The control plane's side of a person's signed yes to a deployment (CR-0137, PROPOSED; FR-RL-06, FR-POL-06).
+"""The control plane's side of a person's signed yes to a deployment (CR-0137; FR-RL-06, FR-POL-06).
 
 Under the deployer's own user an approval that was given in a session of the control plane deploys nothing: the deployer reads the person's signature itself
 (asmh.release.deploy_permit). So the owner signs RELEASE_APPROVAL / approve, target `{approval, release, environment, file, intent, binds, policy, reviewers, reason}`, and puts the

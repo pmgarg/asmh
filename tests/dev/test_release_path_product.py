@@ -1,4 +1,4 @@
-"""AT-FR-RL-06, CR-0133 and CR-0137 (both PROPOSED): the very product, runtime manifest and design of the whole-release test (tests/dev/path_world.py) go through
+"""AT-FR-RL-06, CR-0133 and CR-0137: the very product, runtime manifest and design of the whole-release test (tests/dev/path_world.py) go through
 the checks that begin after staging, in one minute. The long test meets them only after eight. Real: the build, the containers and the rehearsal. STAND-INS: the
 design is that of the scripted agents and is taken as approved; the owner's data statement is named and not signed; who signs is not looked at here."""
 from __future__ import annotations

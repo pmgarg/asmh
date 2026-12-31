@@ -179,7 +179,7 @@ def test_at_fr_vr_18_a_third_person_and_a_revoked_key(box):
 
 
 def test_at_fr_vr_18_a_labellers_own_key_signs_answers_and_nothing_else(box):
-    """AT-FR-VR-18, CR-0170 (proposed): a person who only labels holds no owner's key."""
+    """AT-FR-VR-18, CR-0170: a person who only labels holds no owner's key."""
     b = box()
     b.keys["quinn"] = owner_key("quinn")
     assert "LABELLER key only, not 'OWNER_APPROVER'" in b.give("quinn", TRUTH)        # an owner's key does not say that its holder labels

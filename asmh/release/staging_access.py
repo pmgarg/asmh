@@ -1,4 +1,4 @@
-"""CR-0137 (PROPOSED, not approved: nothing here counts for an acceptance before the owner's yes): the one way from the verification controller to staging.
+"""CR-0137: the one way from the verification controller to staging.
 
 `StagingDesk` is a small program beside the deployment target, under the deployer's user, for the staging environment of ONE project. It answers the calls of
 `CALLS` and no other. The environment is in no call: it is a constant of this file, so a request cannot name production. It has no call that deploys,

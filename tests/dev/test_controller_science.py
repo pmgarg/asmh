@@ -480,7 +480,7 @@ def test_an_older_copy_of_a_replay_does_not_count(lab):
 
 
 def test_at_fr_vr_20_an_experts_own_key_decides_on_a_replay_and_signs_nothing_else(lab):
-    """AT-FR-VR-20, CR-0170 (proposed): a person who only decides on replays holds no owner's key; a labeller's key decides nothing."""
+    """AT-FR-VR-20, CR-0170: a person who only decides on replays holds no owner's key; a labeller's key decides nothing."""
     x = lab()
     own = {r: owner_key(f"nadia-{r.lower()}", r) for r in ("EXPERT", "LABELLER", "RELEVANCE_REVIEWER", "OWNER_APPROVER")}
     x.z.people([*x.z.branch.entries, *({**k[0], "person": "Nadia"} for k in own.values())])

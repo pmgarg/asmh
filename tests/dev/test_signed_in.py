@@ -1,4 +1,4 @@
-"""Which interfaces need a sign-in, by the approved requirements, the design and the threat model (CR-0132 point 3, proposed; SEC-1, AT-FR-RL-03).
+"""Which interfaces need a sign-in, by the approved requirements, the design and the threat model (CR-0132 point 3; SEC-1, AT-FR-RL-03).
 
 Trusts: the records handed in, which the service reads from signed files and the plane from its own store. Probes: each source alone; a product that says it
 has no sign-in; silence; a person's own "no" against words and against what is certain; a derived requirement; a model with anonymous visitors only, none

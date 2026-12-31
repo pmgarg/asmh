@@ -1,4 +1,4 @@
-"""STAND-IN, named as one: version 4 of the trust policy (CR-0131, PROPOSED), taken as if the register of approved policies held it.
+"""STAND-IN, named as one: version 4 of the trust policy (CR-0131), taken as if the register of approved policies held it.
 In force is version 3, under which nobody signs source provenance. Nothing that rests on this counts for an acceptance before the owner's yes."""
 from __future__ import annotations
 

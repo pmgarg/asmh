@@ -364,7 +364,7 @@ GATES = {
     "RELEASE_PRODUCT": Gate(R.product, R.PRODUCT, of_task=False),
     "RELEASE_SUPPLY": Gate(R.supply, R.SUPPLY, of_task=False), "RELEASE_SECURITY": Gate(R.security, R.SECURITY, of_task=False),
     "RELEASE_DATA": Gate(D.data, D.DATA, of_task=False), "RELEASE_STAGING": Gate(P.staging, P.STAGING, of_task=False),
-    "RELEASE_DRILLS": Gate(W.drills, W.DRILLS, of_task=False)}                             # CR-0137, proposed
+    "RELEASE_DRILLS": Gate(W.drills, W.DRILLS, of_task=False)}                             # CR-0137
 
 
 def gate_evidence(session: Any, job: Any, *, gate: str, repository: str, commit: str, tree: str, task: str, tasks: Mapping[str, Mapping[str, Any]] | None,

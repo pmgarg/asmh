@@ -64,8 +64,8 @@ INDEPENDENT_VERIFIER = "INDEPENDENT_VERIFIER"       # review 05 IR21: signs phas
 OWNER_APPROVER = "OWNER_APPROVER"                   # checkpoint 12 E04/E07: signs the owner's benchmark decisions
 SECURITY_APPROVER = "SECURITY_APPROVER"             # CR-0079: answers the ASK approvals of the role security_approver (dependencies)
 #   (protocol digest approvals, resolutions of material audit disagreements); a human, never the evaluation service
-LABELLER = "LABELLER"                               # CR-0170 (proposed): a person who answers labelling sheets (S4.3.1), and signs nothing else
-EXPERT = "EXPERT"                                   # CR-0170 (proposed): a person who decides on a paper's clean replay (S5.2.4), and signs nothing else
+LABELLER = "LABELLER"                               # CR-0170: a person who answers labelling sheets (S4.3.1), and signs nothing else
+EXPERT = "EXPERT"                                   # CR-0170: a person who decides on a paper's clean replay (S5.2.4), and signs nothing else
 ROLES = (RELEVANCE_REVIEWER, HELDOUT_TASK_AUTHOR, EVALUATION_SERVICE, INDEPENDENT_VERIFIER, OWNER_APPROVER, SECURITY_APPROVER, LABELLER, EXPERT)
 HMAC, SSH_ED25519 = "HMAC-SHA256", "SSH-ED25519"
 ALGORITHMS = (HMAC, SSH_ED25519)

@@ -1,4 +1,4 @@
-"""The control plane's part of the signed source provenance (CR-0131, proposed; NFR-SE-09): for each settled merge of the event log it asks the verification
+"""The control plane's part of the signed source provenance (CR-0131; NFR-SE-09): for each settled merge of the event log it asks the verification
 controller for its statement and keeps it as ``record:source_statement``. It signs nothing and decides nothing: a statement that is refused is missing, and
 a release without a whole chain is refused (asmh/release/deploy_verifier.py).
 

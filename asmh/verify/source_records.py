@@ -1,4 +1,4 @@
-"""What the verification controller establishes about a merge before it signs its source provenance (CR-0131, proposed; NFR-SE-09), the same in its own
+"""What the verification controller establishes about a merge before it signs its source provenance (CR-0131; NFR-SE-09), the same in its own
 service (asmh/verify/controller_source.py) and on a plane that signs itself (:class:`SourceSigner`).
 
 ``claim`` is the integration controller's word about one settled merge, from its entry in the event log. Everything about the commits is read here

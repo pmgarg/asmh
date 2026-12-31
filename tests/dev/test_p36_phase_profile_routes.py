@@ -1,4 +1,4 @@
-"""CR-0135 (proposed), NFR-PR-01 and NFR-PR-06 in the phases 3 and 6: the refusals that hold on every route in phase 2 (gateway, stores, runtime, dependencies)
+"""CR-0135, NFR-PR-01 and NFR-PR-06 in the phases 3 and 6: the refusals that hold on every route in phase 2 (gateway, stores, runtime, dependencies)
 hold there too. The very tests of phase 1's checkpoint 27 run again with the proposed file, its digest and the later phase; nothing in them is changed."""
 from __future__ import annotations
 

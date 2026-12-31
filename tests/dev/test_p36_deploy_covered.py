@@ -1,4 +1,4 @@
-"""CR-0112 (proposed), points 1 to 5 where the executor claims a deployment (I01): the proposed rules under synthetic keys, the real approval guard and
+"""CR-0112, points 1 to 5 where the executor claims a deployment (I01): its rules under synthetic keys, the real approval guard and
 the release machine's own answer together. Handmade records; the whole way with real files is in test_release_pipeline.py and test_p36_path.py."""
 from __future__ import annotations
 

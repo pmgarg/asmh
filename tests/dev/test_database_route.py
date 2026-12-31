@@ -1,4 +1,4 @@
-"""CR-0130 (PROPOSED: these tests count for no acceptance before the owner approves it). "Vulnerability database retrieval shall use the approved registry-proxy
+"""CR-0130. "Vulnerability database retrieval shall use the approved registry-proxy
 route. Any additional network route requires an explicit, narrowly scoped trust-zone amendment." (FR-RL-02, NFR-SE-01; trust-zones.yaml build_service)
 
 Real: the proxy, the pinned scanner, systemd's own reading of the units is not. The registries are stand-ins that note who reaches them; the real download by this way

@@ -1,4 +1,4 @@
-"""CR-0137 (PROPOSED, not approved: what this row signs counts for no acceptance before the owner's yes). The row RELEASE_DATA of GATES
+"""CR-0137. The row RELEASE_DATA of GATES
 (asmh/verify/controller_gates.py): the data of a release on staging, seen and signed by the verification controller's service (FR-RL-06, FR-RL-07, FR-OP-08; S4.2.2).
 
 It signs one level 5 record each of rollback_rehearsal, migration, backup_restore, reconciliation and privacy, all of one run, and the gate item DAT-1 by them.

@@ -1,4 +1,4 @@
-"""CR-0137 (PROPOSED: these tests count for no acceptance before the owner approves it). AT-FR-RL-06, AT-FR-POL-06: the control plane's side of a person's signed yes
+"""CR-0137. AT-FR-RL-06, AT-FR-POL-06: the control plane's side of a person's signed yes
 to a deployment (asmh/sched/release_permits.py), and the owner's word on a lost source history (CR-0130). What the deployer does with the signature:
 tests/dev/test_deploy_service.py; both together with real releases: tests/dev/test_release_pipeline.py.
 

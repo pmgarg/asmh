@@ -18,8 +18,8 @@ asks over it (asmh/verify/controller_client.py):
 * **calibrate**, **scientific_replay**, **replay_decision**: a judge's calibration report and a paper's clean replay, computed here from signed
   files and this service's own runs (asmh/verify/controller_science.py).
 * **constraint_evidence**: the accepted constraints of a merge tree, evaluated and signed here (asmh/verify/controller_constraints.py).
-* **source_provenance**, **latest_source**: the signed statement of a settled merge, and which one was signed last (asmh/verify/controller_source.py; CR-0131, proposed)
-* **release_standing**: which of its records about a release file are the newest that nobody revoked, for one deployment (asmh/verify/controller_standing.py; CR-0137, proposed)
+* **source_provenance**, **latest_source**: the signed statement of a settled merge, and which one was signed last (asmh/verify/controller_source.py; CR-0131)
+* **release_standing**: which of its records about a release file are the newest that nobody revoked, for one deployment (asmh/verify/controller_standing.py; CR-0137)
 * **gate_evidence**: the architecture, quality and trace items of a tree, evaluated and signed here (asmh/verify/controller_gates.py).
 * **publish**: evidence only for such a number, once, against the store's own suite and requirement versions. No call signs a record or
   a result that the caller sends.
@@ -811,7 +811,7 @@ class ControllerService:
         self.acceptance = self.state / "acceptance"                  # what the owner gave (asmh/verify/controller_acceptance.py)
         self._lock, self._ledger_lock = threading.Lock(), threading.Lock()
         self._now = now or (lambda: {"controller": entry})
-        self.register = S.RegisterNow(lambda: self._now()["controller"].get("register_socket"), lambda: self.clock())      # CR-0170, proposed
+        self.register = S.RegisterNow(lambda: self._now()["controller"].get("register_socket"), lambda: self.clock())      # CR-0170
         import asmh.evals.api                                        # noqa: F401  (what reads their signatures: loaded here, so that _code names it)
         self.commit = str(entry.get("commit") or "")                 # what the setup installed: the only candidate a scope may name
         self.withheld: dict[str, str] = {}                           # project -> REVOKED or SHREDDED, by the ledger
@@ -860,14 +860,14 @@ class ControllerService:
         return tuple(S.register_now(self._now(), "controller", "reviewers")) or self.owners
 
     def reviewers_now(self) -> list[dict[str, Any]]:
-        """CR-0170 (proposed): the same people as the protected governance branch names them at this moment, a key that was revoked here as revoked. Asked for
+        """CR-0170: the same people as the protected governance branch names them at this moment, a key that was revoked here as revoked. Asked for
         every use, and refused while it cannot be read (asmh/security/register_source.py)."""
         gone = self.revoked_keys()
         return [{**e, "status": "REVOKED"} if e.get("key_id") in gone else e for e in self.register.entries()]
 
     @property
     def staging(self) -> dict[str, Any]:
-        """CR-0137 (proposed): {project: {"socket", "uid"}}, the way to the staging environment of each project; root's file names it."""
+        """CR-0137: {project: {"socket", "uid"}}, the way to the staging environment of each project; root's file names it."""
         return dict(self._now()["controller"].get("staging") or {})
 
     def revoked_keys(self) -> frozenset[str]:
@@ -1031,7 +1031,7 @@ class ControllerService:
 
 
 def _ended_rehearsals(stop: threading.Event, every_s: float = 60) -> None:
-    """CR-0137 (proposed): what a killed service left of a rehearsal is removed when the next one starts, not when the next release comes."""
+    """CR-0137: what a killed service left of a rehearsal is removed when the next one starts, not when the next release comes."""
     from asmh.release.api import killed_ones
     while not stop.is_set():
         try:

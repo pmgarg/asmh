@@ -5,7 +5,7 @@ artifact stores, the early end of content, the legal hold and its log), the owne
 the containers and their removal, the signer's operator, P16 and P18.
 
 STAND-INS, by name: those of path_world.py; the runs have no sandbox that could be destroyed; the lifecycle manager signs in this process with a test key (fixture lifecycle_signer); the encryption of the
-volumes is a synthetic mount table (Deployment); the rules CR-0112 and CR-0134 are proposed and not approved."""
+volumes is a synthetic mount table (Deployment); the rules CR-0112 and CR-0134 are approved."""
 from __future__ import annotations
 
 import hashlib

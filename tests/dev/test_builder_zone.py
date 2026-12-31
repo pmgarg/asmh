@@ -1,4 +1,4 @@
-"""CR-0130 (PROPOSED: these tests count for no acceptance before the owner approves it). AT-FR-RL-02 with the build service as a zone of its own (S4.1.1;
+"""CR-0130. AT-FR-RL-02 with the build service as a zone of its own (S4.1.1;
 asmh/release/build_service.py BuilderDesk, asmh/security/signer_deploy.py): it holds no key and no certificate of the signer in a file, opens a session with the
 signer for each signature, and builds for a session of the control plane alone.
 

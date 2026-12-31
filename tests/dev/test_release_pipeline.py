@@ -106,7 +106,7 @@ def test_a_release_reaches_production_and_a_refused_promotion_takes_the_next_one
 
 @W.needs_build
 def test_the_deployer_accepts_what_the_release_machine_orders_and_no_more(deployed):
-    """CR-0137 (PROPOSED). The intents of the real release machine, with all they carry, pass the deployer's own check through staging, canary and the whole of
+    """CR-0137. The intents of the real release machine, with all they carry, pass the deployer's own check through staging, canary and the whole of
     production, and on the way back; an intent that was carried out before orders nothing."""
     run = deployed
     one = run.merged("1")

@@ -1,4 +1,4 @@
-"""CR-0137 (PROPOSED, not approved): what the deployer establishes itself before a deployment, beside the order (asmh.release.deploy_order; FR-RL-03, FR-RL-06, FR-POL-06):
+"""CR-0137: what the deployer establishes itself before a deployment, beside the order (asmh.release.deploy_order; FR-RL-03, FR-RL-06, FR-POL-06):
 
 * that a person approved it: an owner's signed RELEASE_APPROVAL / approve over exactly this project, environment, release, file, the parameters of the intent, the
   policy bundle and the evidence, in force now (24 hours at most). The policy asks for a person in both environments (CR-0112), so none goes without;

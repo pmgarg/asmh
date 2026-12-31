@@ -1,7 +1,7 @@
 """S4.1.1: the build service as a process of its own (FR-RL-02; LLD C15 step 1; trust-zones.yaml build_service, zone Z5).
 
   python -m asmh.release.build_service --config FILE --until-stdin-closes
-  python -m asmh.release.build_service --deployment /etc/asmh/zones.json          under the builder's own user (CR-0130, PROPOSED: this way counts
+  python -m asmh.release.build_service --deployment /etc/asmh/zones.json          under the builder's own user (CR-0130: this way counts
                                                                                   for no acceptance before the owner's yes)
 
 The control plane says WHAT is released: project, commit, registered runtime manifest. Everything the signed records claim is established

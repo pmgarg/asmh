@@ -1,4 +1,4 @@
-"""CR-0137 (PROPOSED, not approved: what is signed here counts for no acceptance before the owner's yes). One call, ``release_standing``: which of this service's own
+"""CR-0137. One call, ``release_standing``: which of this service's own
 records about a release file are the newest that nobody revoked, what became of the records that an approval binds, and which persons' signed reviews of the
 product's source it holds, for one deployment or one way back (FR-RL-03, FR-VR-11, FR-POL-06).
 

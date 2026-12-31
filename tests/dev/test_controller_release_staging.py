@@ -1,4 +1,4 @@
-"""CR-0137 (PROPOSED: these tests count for no acceptance before the owner approves it). AT-FR-RL-06, AT-FR-VR-37 in the verification controller's service
+"""CR-0137. AT-FR-RL-06, AT-FR-VR-37 in the verification controller's service
 (S4.2.1; asmh/verify/controller_release_staging.py, asmh/release/staging_look.py): smoke, recovery, OPS-1, OPS-2 and APV-3 are found and signed there.
 
 Real: the build service and its signer, the containers, the way to staging, the service's code, ledger and signatures. STAND-IN, named because it counts for no

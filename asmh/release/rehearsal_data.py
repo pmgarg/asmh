@@ -1,4 +1,4 @@
-"""CR-0137 (PROPOSED, not approved): the data with which a migration, a backup and a way back are rehearsed (FR-RL-06, FR-RL-07; LLD C15 step 5).
+"""CR-0137: the data with which a migration, a backup and a way back are rehearsed (FR-RL-06, FR-RL-07; LLD C15 step 5).
 
 It is made here and now. The release that keeps the data runs in the environment of the rehearsal, and is asked for each operation that writes, with the
 examples of its own journeys and with variations of them. So the data has the tables and the shape that this release really makes, and no record of a person: nothing

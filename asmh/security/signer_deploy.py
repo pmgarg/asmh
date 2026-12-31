@@ -238,7 +238,7 @@ class SignerSessions:
       Who asked for which project's key is in `key-log.jsonl`.
     * The verification controller's user (`controller_uid`) is the controller for its project P, and nothing else ("lifecycle" empty). The
       runner's user gets no certificate of the controller, whatever it asks (HLD section 8; owner decision I of 2026-12-27).
-    * The build service's user (`builder_uid`, only where the owner made that account: CR-0130, proposed) asks {"build": P} and signs as the build
+    * The build service's user (`builder_uid`, only where the owner made that account: CR-0130) asks {"build": P} and signs as the build
       service for P, and nothing else. Nobody else gets that certificate, and where there is no such account nobody gets one here.
 
     A project has one session of each kind at a time; while it is open nobody else has anything signed for that project as the same

@@ -1,4 +1,4 @@
-"""CR-0131 (PROPOSED), NFR-SE-09 for phase 4: the verification controller's signed statement of each settled merge. AT-NFR-SE-09: only a whole chain from the
+"""CR-0131, NFR-SE-09 for phase 4: the verification controller's signed statement of each settled merge. AT-NFR-SE-09: only a whole chain from the
 source baseline that the owner authorised to exactly the released commit counts, and what nobody signed is never shown as signed.
 
 Real: git repositories, keys, signatures, evidence store, event log, and in the last part the verification controller's service. STAND-INS: version 4 of the trust

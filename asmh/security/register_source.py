@@ -1,4 +1,4 @@
-"""CR-0170 point 6 (PROPOSED, not approved): whose key counts, and in which role, as the protected governance branch says it at this moment.
+"""CR-0170 point 6: whose key counts, and in which role, as the protected governance branch says it at this moment.
 
   python -I -B -m asmh.security.register_source --url URL --ref REF        as root's unit starts it, once for each connection of the verification controller
   python -I -B -m asmh.security.register_source --ask SOCKET               prints what the branch says now, as the user that may connect

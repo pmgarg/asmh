@@ -1,4 +1,4 @@
-"""CR-0130 (PROPOSED, not approved): the one way by which the vulnerability database comes (NFR-SE-01; trust-zones.yaml: build_service has the network
+"""CR-0130: the one way by which the vulnerability database comes (NFR-SE-01; trust-zones.yaml: build_service has the network
 class registry_proxy_only).
 
   python -I -B -m asmh.release.database_route        as root's unit starts it, under a user without a name and without files

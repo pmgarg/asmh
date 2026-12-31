@@ -1,4 +1,4 @@
-"""CR-0137 (PROPOSED, not approved): the rehearsal of a release for a controller that has a way to staging alone (FR-RL-06, FR-RL-07; S4.2.2). The checks are
+"""CR-0137: the rehearsal of a release for a controller that has a way to staging alone (FR-RL-06, FR-RL-07; S4.2.2). The checks are
 those of `StagingController`: rollback_rehearsal, migration, backup_restore, reconciliation and privacy, in one run.
 
 The products run in an environment made for the check on the controller's own engine, from files that the controller verified. What they store is test data that

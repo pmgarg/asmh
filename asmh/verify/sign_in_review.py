@@ -1,4 +1,4 @@
-"""A person's signed, independent security review that a release needs no sign-in (CR-0132 point 3, proposed; SEC-1, FR-RL-03, FR-VR-28).
+"""A person's signed, independent security review that a release needs no sign-in (CR-0132 point 3; SEC-1, FR-RL-03, FR-VR-28).
 
 That no approved source names a sign-in (asmh/verify/signed_in.py) shows nothing: "Employees must prove their identity" names none of its words. So a person
 reads the sources and answers for exactly one release commit. :func:`question` is what they read and sign: the commit and its tree, every requirement in

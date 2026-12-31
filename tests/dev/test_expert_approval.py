@@ -1,4 +1,4 @@
-"""CR-0170 (proposed), the conditions of its second version: the owner attests that a labeller neither wrote nor chose the examples; an expert's yes to a
+"""CR-0170, the conditions of its second version: the owner attests that a labeller neither wrote nor chose the examples; an expert's yes to a
 reproduction is also the GRANTED REVIEW of LLD A10 and gives no other right; and the verification controller decides nothing on a signature while it
 cannot establish which keys and roles are in force at that moment. (AT-FR-VR-18, AT-FR-VR-20)
 

@@ -1,4 +1,4 @@
-"""CR-0137 (PROPOSED: these tests count for no acceptance before the owner approves it). AT-FR-RL-03, AT-FR-RL-06: deployments go through the deployer's own
+"""CR-0137. AT-FR-RL-03, AT-FR-RL-06: deployments go through the deployer's own
 program (S4.2.1; asmh/release/deploy_service.py), which runs a file only with the build service's signature over exactly that file.
 
 Real: the desk and its socket, the build service, its signer and the signed records, the containers of staging and production, their stored data.

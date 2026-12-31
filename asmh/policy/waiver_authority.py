@@ -321,14 +321,14 @@ VALIDATION = "VALIDATION"                    # phase 3 (S3.3.2): the owner's rea
 RESEARCH_ROUTE = "RESEARCH_ROUTE"            # phase 5 (S5.3.6, FR-SM-14): one deep research goes to an expert, or back to the automated route
 DATASET = "DATASET"                          # phase 4 (S4.5.3, FR-OP-08): what one data set of the product holds and derives from
 PROJECT_TRUST = "PROJECT_TRUST"              # phase 4 (FR-RL-04): who builds the project's releases, from where and how
-RELEASE_APPROVAL = "RELEASE_APPROVAL"        # CR-0137 (proposed): one deployment of one release file is approved, or that yes is taken back
-SOURCE_HISTORY = "SOURCE_HISTORY"            # CR-0130 (proposed): the build service begins its history of a project, or begins it anew after a loss
+RELEASE_APPROVAL = "RELEASE_APPROVAL"        # CR-0137: one deployment of one release file is approved, or that yes is taken back
+SOURCE_HISTORY = "SOURCE_HISTORY"            # CR-0130: the build service begins its history of a project, or begins it anew after a loss
 NVERSION = "NVERSION"                        # phase 5 (FR-TG-11, LLD C03.8): several versions of a critical part may be built, at several times the cost
 PROJECT_END = "PROJECT_END"                  # phase 6 (S6.1.5, FR-OP-05): the plane asks the owner whether a project in operation ends
 CALIBRATION_LABELS = "CALIBRATION_LABELS"    # phase 4 (S4.3.1, LLD C13.9): one person's answers to the labelling sheet of a rubric family
 LABELLER_INDEPENDENCE = "LABELLER_INDEPENDENCE"   # the same: the owner attests that one labeller neither wrote nor chose the examples (CR-0170)
 REPLAY_DECISION = "REPLAY_DECISION"          # phase 5 (S5.2.4, FR-VR-20, LLD C13.11): an expert's decision on one clean replay of a paper's results
-# CR-0170 (proposed): the key says for what its holder is there, so whoever reads the register alone knows it (the verification controller's service). An
+# CR-0170: the key says for what its holder is there, so whoever reads the register alone knows it (the verification controller's service). An
 # owner who labels, or who is the expert, has a second key for that
 OPERATION_SIGNERS: Mapping[str, tuple[str, ...]] = {CALIBRATION_LABELS: ("LABELLER",), REPLAY_DECISION: ("EXPERT",)}
 # SEC-04: operations of the whole plane (its operations project records them), each about one project

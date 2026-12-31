@@ -389,7 +389,7 @@ def test_a_dependency_that_was_not_shown_to_be_cut_proves_nothing(w, target, see
 
 
 def test_a_product_that_stores_nothing_loses_only_its_place(w):
-    """CR-0133 (proposed). The recovery time is measured; there is no data, so no loss of it is claimed."""
+    """CR-0133. The recovery time is measured; there is no data, so no loss of it is claimed."""
     out = _drill(w, w.rid, Copy(w, stores=False))
     said = {ob: w.evidence.records[ob][-1]["result"]["details"] for ob in (RESTORE, RECOVERY)}
     assert out[RESTORE][0] == out[RECOVERY][0] == "PASS" and all('"stored": "NOTHING"' in x and '"rpo_s": "NOT_APPLICABLE"' in x for x in said.values())

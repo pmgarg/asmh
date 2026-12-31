@@ -1,4 +1,4 @@
-"""CR-0137, point 7 (PROPOSED: these tests count for no acceptance before the owner approves it). AT-FR-OP-06 and gate item OPS-3 in the verification
+"""CR-0137, point 7. AT-FR-OP-06 and gate item OPS-3 in the verification
 controller's service (S6.2.2; asmh/verify/controller_release_drills.py): the service makes the copy, does the drills and signs them.
 
 Real: the build service and its signer, the containers of the copy, the product and what it stores, the service's code, ledger and signatures. STAND-IN, named because

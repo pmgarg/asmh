@@ -22,10 +22,10 @@ Read tools/setup_zones.md first. The OWNER runs this with sudo on the paid compu
       ends what you approved, at once and for good: the broker sends no further call. KEY: a key of yours or of a verifier; nothing is sent for
       anybody until the updated reviewer register is installed (tools/setup_zones.md, "Revoke"). Needs no new commit and no restart.
   sudo python3 /opt/asmh-zones/src/tools/setup_zones.py withdraw (--approval ID | --evidence ID) --reason TEXT [--dry-run]
-      CR-0137 and CR-0130, both PROPOSED: takes back your approval of a deployment, or a record of evidence, on this computer, at once and for good. The deployer and
+      CR-0137 and CR-0130: takes back your approval of a deployment, or a record of evidence, on this computer, at once and for good. The deployer and
       the build service look here before each deployment and each signature, and the control plane cannot hold it back. Needs no commit and no restart.
   sudo python3 /opt/asmh-zones/src/tools/setup_zones.py release-accounts --project PROJECT --source URL [--branch main] [--dry-run]
-      CR-0130 and CR-0137, both PROPOSED: give it after you approved them. Users asmh-builder (makes and signs releases) and asmh-deployer (holds the
+      CR-0130 and CR-0137: give it after you approved them. Users asmh-builder (makes and signs releases) and asmh-deployer (holds the
       containers of staging and production), each with a directory and a Docker without root rights of its own, and their programs: the build service, and
       for PROJECT the deployments and the small helper by which the verification controller sees its staging environment, and nothing else. After `install`,
       while no trial runs; safe to repeat, also for a further project.
@@ -57,7 +57,7 @@ ETC, UNITS, LIB, RUN = Path("/etc/asmh"), Path("/etc/systemd/system"), Path("/va
 SERVICES = {"signer": "asmh-signer", "broker": "asmh-broker", "controller": "asmh-verification-controller"}
 CONTROLLER = SERVICES["controller"]
 STAMP = BASE / "installed-commit"
-# CR-0130, CR-0137 (both proposed). Not among SERVICES: a trial of phases 1 and 2 needs neither
+# CR-0130, CR-0137. Not among SERVICES: a trial of phases 1 and 2 needs neither
 ACCOUNTS = {"builder": "asmh-builder", "deployer": "asmh-deployer"}
 PROJECT = re.compile(r"^prj_[0-9A-HJKMNP-TV-Z]{26}$")
 BUILDER_ID = "https://asmh.local/builders/build-service@v1"      # the owner's trust record of a project names it
@@ -124,7 +124,7 @@ OnUnitActiveSec=6h
 [Install]
 WantedBy=timers.target
 """
-# CR-0170 point 6, PROPOSED: whose key counts now. The controller speaks with this host only, so a program of root's unit reads the protected governance branch
+# CR-0170 point 6: whose key counts now. The controller speaks with this host only, so a program of root's unit reads the protected governance branch
 # for it, once for each question; systemd holds the socket, which the controller's user alone may open (asmh/security/register_source.py)
 REGISTER_UNIT, REGISTER_SOCKET = "asmh-register", RUN / "asmh-register.sock"
 REGISTER_LISTENS = """[Unit]
@@ -312,7 +312,7 @@ def owners(source: Path = SOURCE) -> list[dict]:
 
 def reviewers(source: Path = SOURCE) -> list[dict]:
     """Whose signature the controller counts, public keys only: of the owners and the independent verifiers under a review of the source, of a labeller
-    and an expert (CR-0170, proposed) under their own signed files alone. Each reader names the roles that it takes."""
+    and an expert (CR-0170) under their own signed files alone. Each reader names the roles that it takes."""
     return [e for e in json.loads(governed(REGISTER, source))["entries"] if e.get("role") in ("OWNER_APPROVER", "INDEPENDENT_VERIFIER", "LABELLER", "EXPERT")]
 
 

@@ -1,4 +1,4 @@
-"""CR-0137 (PROPOSED, not approved: nothing here counts for an acceptance before the owner's yes): deployments under the deployer's own user (S4.2.1).
+"""CR-0137: deployments under the deployer's own user (S4.2.1).
 
 `DeployDesk` is a small program under the deployer's user, for the target of ONE project. It alone holds the container engine of staging and production. It
 answers the calls of `CALLS` to the control plane's user and to nobody else. `DeployDoor` is the control plane's side: a DeployTarget for the release path,

@@ -3,7 +3,7 @@ what is kept. Real: the release in production, its data, the archive, the signer
 
 STAND-INS, by name: those of tests/dev/release_run.py; `Lifecycle` (the key of the lifecycle manager; its real signature is in the drill of
 test_ops_retirement.py, on the plane's own stores); `NoContent` (this small plane keeps no sealed content). The two guards of an intent that no release
-asked for are changed as CR-0134 (proposed, not approved) would change them in the core; the test shows that without it the retirement waits."""
+asked for are changed as CR-0134 would change them in the core; the test shows that without it the retirement waits."""
 from __future__ import annotations
 
 import subprocess

@@ -137,7 +137,7 @@ def test_the_service_computes_and_signs_the_items_of_an_honest_release(built, zo
 
 @W.needs_build
 def test_the_service_says_which_of_its_records_stand_for_one_question_of_the_deployer(built, zone):
-    """CR-0137 (PROPOSED). A true older record in the place of a newer one, or a revocation that the control plane left out, is seen in this answer; what other commits,
+    """CR-0137. A true older record in the place of a newer one, or a revocation that the control plane left out, is seen in this answer; what other commits,
     trees or files got is not in it, and an answer is given once. It names every check, also one that nobody asked about, and every person whose signed review is here.
     What the deployer does with it: test_deploy_service.py."""
     m, unknown = built.handed["manifest"], "evd_01J00000000000000000000077"

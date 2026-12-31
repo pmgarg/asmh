@@ -1,4 +1,4 @@
-"""CR-0131 (PROPOSED) on a composed plane that signs itself: the merges of a product that scripted agents built are signed with their exact integration
+"""CR-0131 on a composed plane that signs itself: the merges of a product that scripted agents built are signed with their exact integration
 attempt and all evidence that the plane's own records hold mandatory (asmh.sched.integration.source_signing.own_records). With the verification controller as
 a service of its own: test_release_with_service.py.
 

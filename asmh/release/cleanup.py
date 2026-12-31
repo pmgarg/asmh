@@ -1,4 +1,4 @@
-"""CR-0137 (PROPOSED, not approved): the data of a rehearsal does not outlive it. The environment in which one runs has a limited time, it is looked up that nothing
+"""CR-0137: the data of a rehearsal does not outlive it. The environment in which one runs has a limited time, it is looked up that nothing
 of it is left, and what a killed process left is removed by the next one: at the start of the verification service, and before each rehearsal."""
 from __future__ import annotations
 

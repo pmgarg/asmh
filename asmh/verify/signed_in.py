@@ -1,4 +1,4 @@
-"""Which interfaces of a product need a sign-in, by what was approved (CR-0132 point 3, proposed; SEC-1, FR-RL-03, FR-VR-28).
+"""Which interfaces of a product need a sign-in, by what was approved (CR-0132 point 3; SEC-1, FR-RL-03, FR-VR-28).
 
 The attack of SEC-1 does not sign in, so it covers no authenticated interface. Which ones there are is read here from the approved design, the requirements
 and the threat model; what the running product shows is looked at beside it (asmh/release/attack.py). Each source can only add. That a running product

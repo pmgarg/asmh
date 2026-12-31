@@ -28,7 +28,7 @@ BUILD_S = 900
 class BuildService:
     """`call(name, body) -> body`: the session with the service (asmh.security CallClient). `install`: DependencyController.install, which
     establishes each admission again and gives its wheels. `repository`: the project's host repository, only to read which admissions the
-    commit lists; the service reads the commit itself. `newest(question)`: the verification controller's signed answer to the service's question before it signs. `packed`: the service runs under a user of its own (CR-0130, proposed) and cannot read that
+    commit lists; the service reads the commit itself. `newest(question)`: the verification controller's signed answer to the service's question before it signs. `packed`: the service runs under a user of its own (CR-0130) and cannot read that
     repository, so the commit is handed over as git's own pack; its id says what is in it, and `proof()` gives the signed
     words of others that it is the project's source (asmh.release.source_proof; the release path sets it)."""
 
@@ -91,7 +91,7 @@ class BuildService:
 
 
 def zoned_build(project_id: str, *, deployment: Callable[[], Mapping[str, Any]], store: Any, records: BuildRecords, repository: Path, install: Any = None) -> BuildService:
-    """The build service under its own user (CR-0130, proposed), for a session of the control plane's user; `deployment()`: root's file of the zones."""
+    """The build service under its own user (CR-0130), for a session of the control plane's user; `deployment()`: root's file of the zones."""
     def opened(_ended: Any = None) -> ServiceSession:
         return ServiceSession("builder", {"project": project_id}, doc=deployment())
     return BuildService(CallClient(opened(), reopen=opened, timeout=BUILD_S), store=store, records=records, repository=repository, install=install, packed=True)

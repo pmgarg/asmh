@@ -70,7 +70,7 @@ REFUSED_TURNS = 3
 class ReleasePath:
     """`build`: asmh.release BuildService; `records`: BuildRecords; `envelope(ref)`: the bytes of a stored signed statement; `trust`: the trust
     policy; `licences`: (approved dependency policy, the project's licence profile); `owner`: asmh.evals ReviewerTrust; `target`: a DeployTarget, or
-    the project's entry {"socket", "uid"} of the deployer in the deployment file (CR-0137, proposed): then nothing of this process holds the containers; `producer`: the verification controller's signing session; `runtime(project
+    the project's entry {"socket", "uid"} of the deployer in the deployment file (CR-0137): then nothing of this process holds the containers; `producer`: the verification controller's signing session; `runtime(project
     id)`: (version, content) of the runtime manifest in force."""
 
     def __init__(self, cp: Any, project_id: str, *, build: Any, records: Any, envelope: Callable[[str], bytes], trust: Mapping[str, Any],
@@ -103,7 +103,7 @@ class ReleasePath:
         self.datasets = DatasetBook(cp.engine, human_roles=cp.directory.human_roles, clock=cp.clock.iso)
         self.controller = StagingController(target, producer=producer, policy_bundle=ports["publisher"].bundle_in_force(), records=records,
                                             clock=cp.clock.iso, rule=rule, admitted=self._data_admitted, design=self._approved_design)
-        by_service = cp.verification_service is not None        # it sees staging itself where the owner gave it the way (CR-0137, proposed)
+        by_service = cp.verification_service is not None        # it sees staging itself where the owner gave it the way (CR-0137)
         controller = self.controller.run if not by_service else ServiceStaging(
             lambda **what: cp.phase2.gates.gate_signer(project_id)(**what), envelope=lambda ref: json.loads(envelope(ref)), admission=self._statement).run
         self.judge = ReleaseJudge(producer=producer, owner=owner, records=records, policy=trust, dependency_policy=licences[0], profile=licences[1],
@@ -111,7 +111,7 @@ class ReleasePath:
             lambda **what: cp.phase2.gates.gate_signer(project_id)(**what), profile=licences[1], clock=clock)
         judged = ReleaseGateEvidence(cp.engine, judge=self.judge, envelope=lambda ref: json.loads(envelope(ref)), file=build.file, evidence=self._evidence,
                                      admitted=self._admitted, copied=self._copied, current=gates.current, adversarial=gates.adversarial)
-        self.sources = SourceSigning(cp.engine, project_id, sign=self._sign_merge, records=records, policy=trust)               # CR-0131, proposed
+        self.sources = SourceSigning(cp.engine, project_id, sign=self._sign_merge, records=records, policy=trust)               # CR-0131
         self._signs_itself = None if producer is None else SourceSigner(
             project_id, producer.signer, store=store, policy=trust, now=clock, before=self.sources.signed,
             held=lambda claim, facts, repo: own_records(cp, project_id, claim, facts, repo, publisher=gates._ports(project_id)["publisher"]))

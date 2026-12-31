@@ -626,7 +626,7 @@ CONSUMES: dict[str, tuple[str, ...]] = {
     "VERIFICATION_JOB": ("assurance_inputs",),
 }
 DESIGN_RECORDS = ("design_compilation", "interface_contract", "architecture_decision")
-# CR-0016 (PROPOSED; A's design-stage controller): after a DENIED REVIEW of a research plan or design record, the
+# CR-0016 (A's design-stage controller): after a DENIED REVIEW of a research plan or design record, the
 # controller opens one rework task of the stage kind whose `reason` carries {type REVIEW_DENIED, id (approval), record,
 # digest, findings}. Its context states the denial and points at the denied record's content, so the model revises it.
 REWORK_RECORDS: dict[str, tuple[str, str, str]] = {      # kind -> (record type, item ref prefix, proposal kind)

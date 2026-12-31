@@ -1,4 +1,4 @@
-"""CR-0130 (PROPOSED, not approved): what shows the build service that it builds the project's source and not only a commit that somebody named (FR-RL-02, NFR-SE-09).
+"""CR-0130: what shows the build service that it builds the project's source and not only a commit that somebody named (FR-RL-02, NFR-SE-09).
 
 The control plane hands over signed words of others, and none of its own:
 

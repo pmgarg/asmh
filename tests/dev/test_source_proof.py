@@ -1,4 +1,4 @@
-"""CR-0130 (PROPOSED: counts for no acceptance before the owner approves it). AT-FR-RL-02, NFR-SE-09: the build service signs as a release only what the owner's
+"""CR-0130. AT-FR-RL-02, NFR-SE-09: the build service signs as a release only what the owner's
 baseline or the verification controller's signed merges show to be the project's source (asmh/release/source_proof.py).
 
 Real: the signatures, the keys, the trust record, the statements. STAND-IN: version 4 of the trust policy (tests/dev/trust_v4.py), without which no merge can be shown.

@@ -1,4 +1,4 @@
-"""CR-0170 (proposed): the keys of people who only label (LABELLER) and of an expert who only decides on a replay (EXPERT). Beside
+"""CR-0170: the keys of people who only label (LABELLER) and of an expert who only decides on a replay (EXPERT). Beside
 test_label_operations.py and test_controller_science.py: what such a key can never sign, and who can hold one. (AT-FR-VR-18, AT-FR-VR-20)"""
 from __future__ import annotations
 
