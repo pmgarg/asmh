@@ -26,6 +26,7 @@ from tests.dev import protected_run_product as P
 from tests.dev import test_integration_flow as F
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B's fixtures)
 from tests.dev.test_integration_flow import evidence, needs_grader  # noqa: F401 (fixture)
+from tests.dev.test_e07_signed_escalation import _Signs
 from tests.dev.test_cp33_independent_qa import signer as qa_person, typed
 
 
@@ -148,11 +149,18 @@ def test_the_scripted_loop_takes_it_to_a_verified_increment(evidence, base_regis
     lines = []
     qa = QaPerson(tmp_path / "review", F.qa_register, suite, require_use="DEVELOPMENT", log=lines.append)
     try:
-        p, rec, _op, agents = F.trial(s, evidence=evidence, rounds=60, work=tmp_path / "w", merges=True,
+        clock, port = F.Clock(), []
+        p, rec, _op, agents = F.trial(s, evidence=evidence, rounds=120, work=tmp_path / "w", merges=True, clock=clock,
                                       policy_registry=base_registry, qa_review=qa,
+                                      human=lambda op: port.append(_Signs(op.p, F.TrialSourceReviewer(op.p, op), tmp_path)) or port[0],
+                                      conductor_opts={"human_wait_s": 0, "wait": lambda s: clock.advance(seconds=s)},
                                       script={**P.compose(monkeypatch)["script"], "IMPLEMENTATION": _build})
-        refused = [a for a in agents.acks if a[2] != "ACCEPTED"]
-        assert not refused, str(refused)
+        # (the planner is asked a second time when building begins; its double hands in the same graph again)
+        refused = [a for a in agents.acks if a[2] != "ACCEPTED" and a[0] != "PLANNING"]
+        # what stopped E07, on purpose: the design's own names once, corrected in the same run; one test job refused in both its attempts,
+        # reopened by the owner's signed answer
+        assert [a[1] for a in refused] == ["design_compilation.submit"] + ["protected_test.submit"] * 2, str(refused)
+        assert "'from STARTING', 'to READY'" in str(refused[0]) and len(port[0].signed) == 1 and not port[0].refused
         assert not rec.errors, rec.errors
         seen = [f"{a['actor']}: {str(a['action'])[:400]}" for a in rec.actions if a["actor"] not in ("jobs", "scheduler")]
         assert rec.outcome == "DONE", str((rec.outcome, rec.final_state, rec.blockers, sorted(

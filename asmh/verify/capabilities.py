@@ -589,7 +589,7 @@ _DURATION = rf"{_NUMS1}[\s-]*(?:{_UNIT}|ns|µs|us|ms|s|h|hr|min)(?![\w-])"
 _DURATION_RE = re.compile(rf"(?<![\w.-]){_DURATION}")
 _VALUE_BEFORE_RE = re.compile(
     r"(?:(?<![\w-])(?:(?:sum|total|result|answer|duration|length|value|difference|average|running\s+time|playing\s+time|field\s+\w+)\s+"
-    r"(?:is|was|=|equals?|shows?|reads?|of)|equals?|shows?|returns?|contains?|lists?|adds?|with|plus|minus|sum\s+of|total\s+of|into|"
+    r"(?:is|was|=|equals?|shows?|reads?|of)|equals?|shows?|returns?|gives?|contains?|lists?|adds?|with|plus|minus|sum\s+of|total\s+of|into|"
     r"convert\w*|"
     r"(?:films?|movies?|songs?|videos?|recordings?|courses?|lessons?|class|classes|events?|meetings?|trips?|tours?|flights?|matches|match|shifts?|"
     r"appointments?|talks?|episodes?|tracks?)(?:\s+[\w-]+){0,2}\s+(?:runs?|lasts?|is|has))|=|:)\s*(?:(?:exactly|a|an|the|total|value|of)\s+)*$")
@@ -718,6 +718,58 @@ def _durations_as_data(text: str) -> str:
     return "".join(out) + text[last:]
 
 
+# time that is sold, booked or converted: an amount the product computes with, in a sentence that prices it, that names the thing it is
+# the length of, or that says what it equals. E07's first run: a price for time was read as a time limit of the service.
+_SPAN = (rf"(?<![\w.-])(?:(?:{_BOUND}|between|from|for\s+(?:each|the)|each|a|an)\s+)?(?:(?:the|a|an|each|every|any)\s+)?(?:(?:first|next|further|additional|extra|"
+         rf"free|started|begun|full|whole|single|half)\s+){{0,3}}(?:{_NUMS1}\s+)?(?:(?:started|begun|full|whole|further|free|extra)\s+)?(?:{_UNIT}|{_UNIT_DAY}|mins?|hr|h)(?![\w-])")
+_SPAN_RE = re.compile(_SPAN)
+_PRICED_RE = re.compile(
+    r"(?<![\w-])(?:pric(?:e|es|ed|ing)|costs?|fees?|charg(?:e|es|ed)|bill(?:s|ed)|rates?|rents?|tariffs?|surcharges?|discounts?|free|paid|pays?|"
+    r"eur|usd|gbp|chf|inr|aed|euros?|dollars?|(?:quotes?|quotation|totals?|amounts?|sums?)\s+(?:for|of|per|to\s+pay))(?![\w-])|(?<![\d.])\d+\.\d\d(?![\d.])|[€$£]")
+_LENGTH_OF_RE = re.compile(
+    r"(?<![\w-])(?:stays?|rentals?|hires?|leases?|loans?|parking|trips?|tours?|visits?|shifts?|lessons?|courses?|exams?|films?|movies?|songs?|flights?|"
+    r"holidays?|appointments?|meetings?|bookings?|durations?|lengths?)(?![\w-])")
+_AMOUNTS_RE = re.compile(             # "60 seconds are 1 minute", "95 minutes are rounded up to 2 hours", "a day has 24 hours"
+    rf"(?<![\w.-])(?:{_NUMS1}|an?|each|every)\s*(?:{_UNIT}|{_UNIT_DAY})\s*(?:=|is|are|equals?|makes?|has|have|(?:(?:is|are)\s+)?(?:rounded|round|counts?|counted|"
+    rf"converted)\s+(?:up\s+|down\s+)?(?:to|as|into))\s*(?:exactly\s+)?(?:the\s+next\s+)?(?:full\s+)?(?:{_NUMS1}\s*)?(?:{_UNIT}|{_UNIT_DAY})(?![\w-])")
+# words that make a time in the same sentence one that really passes, for the service or for its caller
+_HAPPENS_RE = re.compile(
+    r"(?<![\w-])(?:response\s+times?|respon(?:ds?|ded)|answer(?:s|ed)?\s+(?:in|within|after|every)|latenc\w+|delay\w*|takes?|took|elapsed?|passe[sd]|time[- ]?outs?|times?\s+out|"
+    r"wait\w*|sleep\w*|expir\w*|valid|cached?|ttl|deadlines?|arriv\w*|paus\w*|intervals?|re(?:fresh|new|calculat|comput|load|set|peat|tr)\w*|within|later|ago|before|since|"
+    r"until|till|while|when|once|over|old(?:er)?|new(?:er)?|times|again|now|ends?|ended|begins?|starts?|stops?|stopped|runs?|updat\w*|chang\w*|fetch\w*|"
+    r"writt?e?n?s?|sen[dt]s?|sync\w*|poll\w*|check\w*|delet\w*|remov\w*|releas\w*|clos\w*|lock\w*|cancel\w*|keeps?|kept|stor(?:e|es|ed)|load\w*|rises?|falls?|grows?|holds?|held|late|lag\w*|"
+    r"idle|inactiv\w*|quick\w*|fast\w*|slow\w*|window|sessions?|tokens?|requests|calls|hits|errors|messages|clients|jobs?|imports?|exports?|uploads?|downloads?|"
+    r"(?:the|a|an|each|every|per|one)\s+(?:request|call)(?!\s+(?:for|with|asks?|gives?|names?|carries|to))|response\s+(?:is|was)\s+(?:complete|there|ready|back|given))(?![\w-])|"
+    rf"(?<![\w-])(?:in|after(?!\s+the\s+(?:first|free)))\s+(?:the\s+|a\s+|an\s+)?(?:\w+\s+)?(?:{_NUMS1}\s*)?(?:{_UNIT}|{_UNIT_DAY})(?![\w-])")
+
+
+# "every hour" and "for 10 seconds" also tell when something happens and how long it lasts: an amount only beside what is priced or measured
+_COSTS_RE = re.compile(r"\s*(?:(?:of|after)\s+(?:[\w.]+\s+){1,5}?)?(?:is\s+|are\s+)?(?:costs?|charged|billed|priced|counts?|counted|free)(?![\w-])")
+_AMOUNT_BEFORE_RE = re.compile(
+    rf"(?:^|(?:{_PRICED_RE.pattern}|{_LENGTH_OF_RE.pattern}|\d|(?<![\w-])(?:is|are|added|asks?|due|nothing|value|percent|quotes?|totals?|sums?|amounts?))(?:\s+(?:of|is|are))?)\s*$")
+
+
+def _amount_here(before: str, span: str, after: str) -> bool:
+    if re.match(r"(?:for\s+)?(?:every|each)(?![\w-])", span) and not re.search(r"(?:for|of)\s+$", before):
+        return _COSTS_RE.match(after) is not None or (before.strip() != "" and _AMOUNT_BEFORE_RE.search(before) is not None)
+    if m := re.search(r"(?:^|\s)for\s+$", before):
+        return re.search(r"sec(?:ond)?s?$", span) is None and _AMOUNT_BEFORE_RE.search(before[:m.start()]) is not None
+    return True
+
+
+def _amounts_of_time(text: str) -> str:
+    """`text` (lower-cased) with the times of a sentence replaced that prices, books or converts them, unless a word of the same sentence
+    says that time passes ("the price is updated every 10 minutes", "a booking expires after 1 hour")."""
+    out = []
+    for clause in re.split(r"([.;](?:\s|$))", text):
+        if _SPAN_RE.search(clause) and not _HAPPENS_RE.search(clause) and (_PRICED_RE.search(clause) or _LENGTH_OF_RE.search(clause) or _AMOUNTS_RE.search(clause)):
+            converts = _AMOUNTS_RE.search(clause) is not None
+            clause = _SPAN_RE.sub(lambda m, c=clause, sure=converts:
+                                  "value" if sure or _amount_here(c[:m.start()], m.group(0), c[m.end():]) else m.group(0), clause)
+        out.append(clause)
+    return "".join(out)
+
+
 def _as_data(text: str) -> str:
     """`text` (one text of its own, lower-cased) with the phrases that are the product's own data replaced (see above)."""
     for pattern, neutral in _CONTENT_RULES:
@@ -728,7 +780,7 @@ def _as_data(text: str) -> str:
     for pattern, neutral in _DATA_RULES:
         if not (operated and neutral in ("article", r"\1article")):
             text = pattern.sub(neutral, text)
-    return _durations_as_data(text)
+    return _durations_as_data(_amounts_of_time(text))
 
 
 def _statement(text: str, criterion: Mapping) -> str:

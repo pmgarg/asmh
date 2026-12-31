@@ -15,6 +15,7 @@ from asmh.evals.conductor import Conductor
 from asmh.evals.reviewers import ReviewerRegister, ReviewerTrust, load_credential
 from tests.dev import test_cp23_trial_requirement_review as RR
 from tests.dev import test_integration_flow as F
+from tests.dev.protected_run_product import plan_every_run
 from tests.dev.test_integration_flow import evidence, producer, signer, verifier  # noqa: F401 (fixtures)
 
 OWNER = F.OWNER["id"]
@@ -51,13 +52,7 @@ class _Signs:
 # ------------------------------------------------------------------------------------------- a whole run, as E07's
 @pytest.fixture
 def every_attempt(monkeypatch):
-    """The scripted agents answer each run of a task, not only its first."""
-    launch = F.ScriptedAgents.launch_all
-
-    def again(self, pid):
-        self.done.clear()                       # a run is started only while it is REQUESTED, so none starts twice
-        return launch(self, pid)
-    monkeypatch.setattr(F.ScriptedAgents, "launch_all", again)
+    plan_every_run(monkeypatch)
 
 
 def _fails(times: int) -> dict:
@@ -67,7 +62,7 @@ def _fails(times: int) -> dict:
     def author(p, t):
         runs.append(t.entity_id)
         if t.entity_id == runs[0] and len([r for r in runs if r == runs[0]]) <= times:
-            return [("result", None, {"status": "FAILED", "final_message": "no test was accepted"})]
+            return [("result", None, {"status": "FAILED", "failure": {"class": "OUTPUT_INVALID", "detail": "no test was accepted"}})]
         return usual(p, t)
     return {**F.TRIAL_SCRIPT, "VERIFICATION_JOB": author}
 

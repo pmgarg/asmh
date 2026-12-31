@@ -232,6 +232,131 @@ def test_an_honest_sentence_is_taken_or_only_asked_for_the_meaning_of_its_names(
     assert not wrong and len(asked) < 40, (wrong, len(asked))
 
 
+# amounts of time that a product prices, books or converts, and times that really pass for the service or its caller
+AMOUNTS_OF_TIME = """
+60 seconds are 1 minute
+3600 seconds equal one hour
+one hour is 60 minutes
+1 hour = 60 minutes
+a stay of 95 minutes is charged as 2 hours
+a stay of 95 minutes costs 4.00
+the first 30 minutes are free
+the first 30 minutes cost nothing
+each started hour costs 2.00
+every started hour after the free 30 minutes costs 2.00
+2.00 per started hour
+the price is 2.00 per hour
+the fee is 2.00 for each started hour
+minutes are rounded up to the next full hour
+95 minutes are rounded up to 2 hours
+the quote for 120 minutes is 4.00
+the response is HTTP 200 with the price for 120 minutes
+a client asks for the price of 45 minutes
+a duration of 0 minutes costs 0.00
+the maximum price for one day is 18.00
+the daily maximum is 18.00 for 24 hours
+a stay longer than 24 hours is refused with HTTP 400
+the stay is at most 1440 minutes
+minutes must be a whole number from 0 to 1440
+minutes above 1440 are refused
+up to 30 minutes the price is 0.00
+between 31 and 90 minutes the price is 2.00
+31 minutes cost 2.00 and 91 minutes cost 4.00
+a parking time of 31 minutes counts as one started hour
+the total for 3 hours is 6.00
+the film lasts 120 minutes
+the course takes 6 weeks
+an exam of 90 minutes has 3 parts
+an hour has 60 minutes and a day has 24 hours
+seconds=3661 gives 1 hour, 1 minute and 1 second
+the answer for 3661 seconds is 1 hour, 1 minute and 1 second
+45 minutes of parking are free on Sunday
+the price of the first hour is 2.00 and of every further hour 1.50
+after the first hour each further 30 minutes cost 1.00
+minutes 30 is free and minutes 31 costs 2.00
+a ticket for 2 hours costs 5.00
+a rental of one week costs 70.00
+the price per hour is 2.00
+the quote is the price per started hour times the number of hours
+each started hour is charged in full
+one hour is charged for 45 minutes
+the first half hour is free
+up to one hour the price is 2.00
+a rental longer than one week gets a discount of 10 percent
+a weekly rate applies from seven days
+the daily maximum applies to a stay of more than nine hours
+for less than one hour nothing is charged
+at least one hour is charged
+parking for two hours costs 4.00
+the service quotes a price for a stay of 90 minutes
+the fee per day is 18.00
+an amount per night is multiplied by the number of nights
+the request asks for a quote for 2 hours
+the total per week is capped at 90.00
+every further hour costs 1.50
+the hourly price is 2.00
+two started hours are billed for 61 minutes
+a loan of 12 months has a rate of 5 percent
+the response is the price for one hour
+hours are charged per started hour
+the maximum stay is one day
+""".strip().splitlines()
+TIMES_THAT_PASS = """
+the response comes within 60 seconds
+the answer is sent in under 1 minute
+after 30 minutes the session ends
+the entry is removed 30 minutes after it was written
+the token stops working after 1 hour
+the service answers in 2 seconds
+the cache is kept for 60 seconds
+every 30 minutes the total is written again
+the service waits 5 seconds and then answers
+the lock is released after 10 seconds
+requests are limited to 100 per minute
+a reminder goes out 24 hours before the event
+the report is sent every 24 hours
+the first 30 minutes after the start the service answers 503
+the request is stopped after 30 seconds
+it takes 3 seconds to answer
+the job runs for 2 hours
+the price is updated every 10 minutes
+the free 30 minutes begin when the request arrives and the entry is deleted when they are over
+the response time for 100 requests is at most 2 seconds
+the price is recalculated every hour
+the quote is valid for one hour
+the quote expires after 30 minutes
+the price comes within one second
+the price is returned in under one second
+a booking is released after 10 minutes
+the booking is confirmed in 3 seconds
+the free trial ends after 30 days
+the price is changed once per day
+rates are loaded every hour
+the total is sent every hour
+after one hour the price is doubled
+free calls are limited to 100 per hour
+the rate is 100 requests per minute
+a parking session ends after 2 hours
+the reservation lapses 15 minutes later
+the price is held for 10 minutes
+the price is shown for 10 seconds
+a quote is answered in 2 seconds
+the booking disappears after an hour
+every hour the price rises by 1.00
+the quote is shown every 10 minutes
+for one hour the price is held
+the price is kept for one hour
+the shop shows the price for ten seconds
+a stay is closed 30 minutes after midnight
+""".strip().splitlines()
+
+
+def test_a_time_that_is_priced_booked_or_converted_is_an_amount_and_a_time_that_passes_a_need():
+    """BEFORE: most amounts were read as a time limit of the service ("60 seconds are 1 minute")."""
+    assert [(s, str(w)) for s in AMOUNTS_OF_TIME for o, texts in _places(s) for r, w in [_why(o, texts)] if r is None] == []
+    assert [s for s in TIMES_THAT_PASS for o, texts in _places(s) if _why(o, texts)[0] is not None] == []
+
+
 def test_a_real_need_is_never_taken():
     assert [(k, s) for k, s in NEEDS for o, texts in _places(s) if _why(o, texts)[0] is not None] == []
 

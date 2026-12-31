@@ -699,6 +699,44 @@ def _(tmp, mp):
     return f, read
 
 
+def _view():
+    import contextlib
+    return contextlib.nullcontext(SimpleNamespace(projections=SimpleNamespace(get=lambda *_a: None, list=lambda *_a: [])))
+
+
+def _asked_and_refused(at, step):
+    """A channel that reads a person's file: what it says of a damaged one, once it is not being copied any more."""
+    from asmh.evals import review_files as RF
+    RF._SAID.clear()
+    said: list[str] = []
+    f = put(at, {"n": 1})
+
+    def read():
+        if f.is_file():
+            os.utime(f, (1, 1))                                               # nobody is writing it
+        step(said)
+        return told(said)
+    return f, read
+
+
+@row("signed answer to an approval", "evals/approval_review:RunnerApprovalReviewer._take", absent="nothing", names="decision")
+def _(tmp, mp):
+    from asmh.evals import approval_review as AR
+    p = SimpleNamespace(store=SimpleNamespace(read=_view), cp=SimpleNamespace(approvals=SimpleNamespace(deny=lambda *_a, **_k: None)))
+
+    def judged(signed, *_a):
+        if not isinstance(signed, dict):
+            raise AsmhError("PolicyDenied: not a signed decision")
+        return {"verdict": "DENY", "reviewer": {"identity": "o"}, "packet_digest": "d"}
+    mp.setattr(AR, "verify_decision", judged)
+
+    def step(said):
+        r = AR.RunnerApprovalReviewer(p, None, tmp, None, log=said.append)
+        if r._take({"id": "a1"}, {}):
+            said.clear()
+    return _asked_and_refused(tmp / "a1" / AR.DECISION_FILE, step)
+
+
 @row("sealed log", "security/project_crypto:SealedLog.read", absent="nothing", other="x", quiet=("empty", "cut off"))
 def _(tmp, mp):                                                      # cut inside its first line: that line was never acknowledged
     import base64
@@ -774,6 +812,7 @@ ELSEWHERE = {
     "verify/controller_bodies:_written": "the service's own packet of tests: one that is absent or not whole is written again",
     "evals/qa_review:QaManifestChannel._answered": "moves aside what was asked, by its bytes; nothing in them is read",
     "evals/requirement_review:SignedRequirementReview._settle": "decisions already recorded in the store; one that does not read is asked again",
+    "evals/approval_review:RunnerApprovalReviewer._withdraw_packets": "test_one_bad_among_three_good_ones[approval packets]",
     "evals/requirement_review:owner_steps": "test_one_bad_among_three_good_ones[requirement packets]",
     "evals/requirement_review:_answered_asks": "an ingested answer that does not read leaves its ask on the owner's list, and a second answer is a duplicate",
     "evals/run_archive:_seal_key_id": SCREEN, "evals/run_archive:_manifest_claims": SCREEN, "evals/run_archive:_format_of": SCREEN,
@@ -924,6 +963,18 @@ def _(tmp, mp):
     (tmp / "prj_a" / "r2" / RQ.PACKET_FILE).write_text('{"ask": "a')
     got = RQ.owner_steps(tmp, "prj_a")
     return [s["ask"] for s in got if "problem" not in s] == ["a0", "a1", "a3"], [s["problem"] for s in got if "problem" in s], "r2"
+
+
+@many("approval packets")
+def _(tmp, mp):
+    from asmh.evals import approval_review as AR
+    said = []
+    for i in range(4):
+        put(tmp / f"a{i}" / AR.PACKET_FILE, {"project_id": "prj_a" if i != 3 else "prj_b"})
+    (tmp / "a1" / AR.PACKET_FILE).write_text('{"project')
+    r = AR.RunnerApprovalReviewer(SimpleNamespace(store=SimpleNamespace(read=_view)), None, tmp, None, log=said.append)
+    r._withdraw_packets("prj_a")
+    return [d.name for d in sorted(tmp.iterdir()) if (d / AR.PACKET_FILE).exists()] == ["a3"], said, "a1"
 
 
 @many("owner operations")

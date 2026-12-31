@@ -103,7 +103,7 @@ def body(fmt, texts, signer="reviewer", **exact):
 
 def _confirmations():
     from asmh.core import data_admission as D
-    from asmh.evals import heldout_approval as HA, qa_review as Q, replay_gate as G, reviewers as R, source_review as SR
+    from asmh.evals import approval_review as AR, heldout_approval as HA, qa_review as Q, replay_gate as G, reviewers as R, source_review as SR
     from asmh.evals import test_review_packet as TR
     from asmh.policy import waiver_authority as W
     from asmh.req import signed_review as S
@@ -128,6 +128,9 @@ def _confirmations():
         "asmh/evals/test_review_packet.py:sign_decision": lambda c, _m: TR.sign_decision(body(TR.DECISION_FORMAT, {
             "project_id": "p", "candidate": "c", "suite_digest": "s", "product_digest": "d", "generation": {"number": "1", "basis": "b", "nonce": "n"}},
             items={"t" + EVIL: "APPROVE"}), KEY, c),
+        "asmh/evals/approval_review.py:sign_decision": lambda c, _m: AR.sign_decision(
+            {**body(AR.DECISION_FORMAT, {k: "x" for k in (*AR.BOUND, "approval_id", "project_id", "binds_digest", "packet_digest")}), "verdict": "APPROVE",
+             "statement": {"a" + EVIL: "b" + EVIL}}, KEY, c),
         "asmh/evals/replay_gate.py:sign_invalidation": lambda c, _m: G.sign_invalidation(body(G.INVALIDATION_FORMAT, {
             "run": "r", "handle": "h", "evidence_ids": ["e"], "checks": ["c"], "check_implementation": {"digest": "d"}, "reason": "r", "ref": "f"}), KEY, c),
         "asmh/evals/replay_gate.py:sign_archive_op": lambda c, _m: G.sign_archive_op(body(G.ARCHIVE_OP_FORMAT, {"op": "x", "binding": binding, "reason": "r"}), KEY, c),

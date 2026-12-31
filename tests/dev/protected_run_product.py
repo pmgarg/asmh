@@ -9,6 +9,10 @@ source review, and an honest reviewer refuses placeholders. The task and the acc
 run shows the protected flow, the independent intake and genuine reviews, never a model's ability to write requirements or code; the
 closure packet says so.
 
+Since the paid run E07 stopped (31 December 2026) it also carries what that run met and the free one never did: a design with names of its
+own in a sentence, refused once and corrected in the same run (:func:`designs`), and one test job that fails for good, so that the owner is
+asked during the run and signs the answer (:func:`asks_the_owner`).
+
 Used by the protected run and its rehearsal (tests/dev/test_cp33_protected_run_product.py) only."""
 from __future__ import annotations
 
@@ -345,6 +349,19 @@ def compilation(p) -> dict:
                                       {"interfaces": ["IF-BUILD", "IF-INSTALL"], "layer": "packaging", "step": 2}])
 
 
+def designs(p, t) -> list:
+    """What the double hands in: the design with two honest sentences whose names nothing declares, then the same with the names declared."""
+    first, second = compilation(p), compilation(p)
+    for c in (first, second):
+        said = {"TO-HEALTH": "the service goes from STARTING to READY once GET /health answers", "TO-CONVERT": "60 seconds are 1 minute"}
+        for o in c["test_obligations"]:
+            if o["id"] in said:
+                o["contract"]["sequence"] = [said[o["id"]]]
+    health = next(i for i in second["interfaces"] if i["id"] == "IF-HEALTH")
+    health["signature"] = {**health["signature"], "values": ["STARTING", "READY"]}
+    return [("design_compilation.submit", "artifact", {"compilation": c}) for c in (first, second)]
+
+
 # ------------------------------------------------------------------ planning
 def planning(p, t) -> list:
     out = F._planning(p, t)
@@ -390,14 +407,22 @@ def test_body(cases: list[Case]) -> bytes:
     return "".join(out).encode()
 
 
+def asks_the_owner(p, t) -> bool:
+    """True until the owner has said yes to this task's question: every run of it before that ends without an accepted test."""
+    with p.store.read() as u:
+        return not any(a.data.get("kind") == "ESCALATION" and (a.data.get("subject") or {}).get("id") == t.entity_id
+                       and a.data.get("approver") and a.state != "DENIED" for a in u.projections.list("approval"))
+
+
 def protected_test(p, t) -> list:
     from tests.dev.test_verify_protected_store import ptest
     d = thaw(t.data)
     o = p.cp._obligation(p.prj, d["test_order"]["obligation_id"])
     cases = approved_cases(p)
     ordered = list(d["test_order"]["criteria"])        # the obligation's, or the one no test exercises yet (E2E-04)
-    body = test_body([cases[c][1] for c in ordered])
     c = ordered[0]
+    failing = cases[c][0] == "Health answer" and asks_the_owner(p, t)
+    body = b"def test_1():\n    pass\n" if failing else test_body([cases[x][1] for x in ordered])
     req = next(r for r in d["requirement_refs"] if r["id"] == c.split(".")[0])
     contract = o["contract"]
     name = {"IF-DURATION": "GET /duration", "IF-HEALTH": "GET /health"}[o["interfaces"][0]]
@@ -413,7 +438,8 @@ def protected_test(p, t) -> list:
     if contract["expected"].get("side_effects"):
         test["disk"] = {"scope": "working_directory", "start": "empty", "created": [], "changed": [], "removed": [],
                         "allow_other": False}
-    return [("protected_test.submit", "artifact", {"test": test}, [body])]
+    out = [("protected_test.submit", "artifact", {"test": test}, [body])]
+    return out + [("result", None, {"status": "FAILED", "failure": {"class": "OUTPUT_INVALID", "detail": "the test was refused"}})] if failing else out
 
 
 SCRIPT = {
@@ -421,7 +447,7 @@ SCRIPT = {
     "DISCOVERY": lambda p, t: [("discovery_report.submit", "artifact", discovery(p.prj))],
     "ELICITATION": lambda p, t: [("requirement.draft", "artifact", d) for d in drafts(p)]
                                 + [("elicitation_report.submit", "artifact", {"report": F.elicitation_report(p.prj)})],
-    "DESIGN": lambda p, t: [("design_compilation.submit", "artifact", {"compilation": compilation(p)})],
+    "DESIGN": designs,
     "PLANNING": planning,
     "VERIFICATION_JOB": protected_test,
 }
@@ -439,8 +465,30 @@ def pi_build(p, t) -> list:
                    ("text", "Built the duration service and committed it.")]
 
 
+def plan_every_run(monkeypatch) -> None:
+    """The double answers each run of a task from what is committed then, not every run with the plan of the first."""
+    scripted, on_pi, planned = F.ScriptedAgents.launch_all, F.PiRuntime.launch_all, {}
+
+    def again(self, pid):
+        self.done.clear()                       # a run is started only while it is REQUESTED, so none starts twice
+        return scripted(self, pid)
+
+    def afresh(self, pid):
+        for t in self.p.tasks() if self.real_model is None else ():
+            run = t.data.get("current_run_id")
+            if t.state == "LEASED" and run and planned.setdefault(t.entity_id, run) != run:
+                planned[t.entity_id] = run
+                self.plans.pop(t.entity_id, None)
+                for k in [k for k in getattr(self.agent, "_plans", ()) if k[1] == t.entity_id]:
+                    self.agent._plans.pop(k)
+        return on_pi(self, pid)
+    monkeypatch.setattr(F.ScriptedAgents, "launch_all", again)
+    monkeypatch.setattr(F.PiRuntime, "launch_all", afresh)
+
+
 def compose(monkeypatch) -> dict:
     """Point the trial's build step at this product; returns the trial arguments ({"script": ...})."""
+    plan_every_run(monkeypatch)
     monkeypatch.setattr(F, "_pi_build", pi_build)
     monkeypatch.setattr(F, "TRIAL_FILES", FILES)
     return {"script": SCRIPT}
