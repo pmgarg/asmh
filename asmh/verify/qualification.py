@@ -60,7 +60,7 @@ QUALIFICATION_TASK = "tsk_01J00000000000000000000Q02"
 # requirement bindings (req), what counts as a source (repo), the secret patterns a redaction mark is judged by (context), the recorded
 # checkout a task's work began with (adapters), whose order revokes evidence (evals: the register of owners). Every package asmh/verify
 # imports; a test keeps the list equal to its imports.
-VERDICT_ROOTS = ("adapters", "arch", "context", "core", "evals", "gates", "policy", "repo", "req", "schemas", "security", "thread")
+VERDICT_ROOTS = ("adapters", "arch", "context", "core", "evals", "gates", "ops", "policy", "release", "repo", "req", "research", "schemas", "security", "thread")
 
 
 def verifier_version(executor: Any) -> str:

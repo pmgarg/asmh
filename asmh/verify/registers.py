@@ -29,9 +29,6 @@ POSITIVE_LITERALS = frozenset({"PASS", "COMPATIBLE", "CALIBRATED", "CLOSED", "NO
 # works on its own and is tested; none of them holds anything back in a plane today, so no status may count them as working there.
 RELEASE_TIME_ONLY = (
     "verify.validation:VerifierValidation.level_usable", "verify.validation:VerifierValidation.promotable",
-    "verify.product_validation:ProductValidationService.validation_ok",
-    "verify.product_validation:ProductValidationService.apv_items",
-    "verify.product_validation:ProductValidationService.product_evidence_current",
     "verify.product_validation:assurance_report")
 
 # ------------------------------------------------------------------------------------------------ type 5: store provenance

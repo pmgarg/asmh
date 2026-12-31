@@ -166,7 +166,7 @@ def test_the_verifier_version_covers_every_code_that_decides_a_verdict(tmp_path,
             return {"image": "x"}
     base = Q.verifier_version(Ex())
     for f in ("verify/service.py", "core/api.py", "thread/evidence.py", "arch/api.py", "security/dsse.py", "security/agent_vm.py",
-              "gates/api.py", "policy/risk.py", "req/api.py"):
+              "gates/api.py", "policy/risk.py", "req/api.py", "release/api.py", "ops/api.py", "research/api.py"):
         old = (tmp_path / f).read_bytes()
         (tmp_path / f).write_bytes(old + b"\n# changed")
         assert Q.verifier_version(Ex()) != base, f
@@ -192,7 +192,7 @@ def test_every_package_the_verifier_imports_is_part_of_its_version():
 
 
 def test_release_time_functions_are_listed_as_not_running():
-    """VER-08: these work on their own and have no caller on a running path before phase 4: they are listed, so nobody counts
+    """VER-08: these work on their own and have no caller on a running path yet (those of the product validation run since the release gates of phase 4): they are listed, so nobody counts
     them as working in a plane. Once one is called, this test asks for the list to be corrected."""
     import ast
 
@@ -204,5 +204,5 @@ def test_release_time_functions_are_listed_as_not_running():
             if isinstance(n, ast.Call):
                 called.add(getattr(n.func, "attr", None) or getattr(n.func, "id", None))
     names = {x.rsplit(".", 1)[-1].split(":")[-1] for x in RELEASE_TIME_ONLY}
-    assert names == {"level_usable", "promotable", "validation_ok", "apv_items", "product_evidence_current", "assurance_report"}
+    assert names == {"level_usable", "promotable", "assurance_report"}
     assert not names & called
