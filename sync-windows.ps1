@@ -1,5 +1,5 @@
 # On the UAE computer: carries the signing files between Windows' Downloads and Ubuntu, so that TeamViewer's file transfer only sees Downloads.
-param([string]$Name = 'free')
+param([string]$Name = 'e07')
 $down = (New-Object -ComObject Shell.Application).NameSpace('shell:Downloads').Self.Path
 $x = '\\wsl.localhost\Ubuntu-24.04\home\prateek\asmh-exchange'
 if (-not (Test-Path $x)) { Write-Host "NOT READY: $x is not there"; return }
