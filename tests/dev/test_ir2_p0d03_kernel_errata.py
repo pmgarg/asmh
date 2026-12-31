@@ -84,7 +84,7 @@ def test_a_folder_inside_a_held_one_is_not_free():
     a = NS(entity_id="a", state="RUNNING", data={**builder, "write_scope": ["src"]})
     b = NS(entity_id="b", state="READY", data={**builder, "write_scope": ["src/a"]})
     ctx = NS(entity=b, view=NS(projections=lambda kind: [a, b]))
-    ok, why = SchedulerGuards.write_lease_free(NS(_data=lambda ctx: ctx.entity.data), ctx)
+    ok, why = SchedulerGuards.write_lease_free(NS(_data=lambda ctx: ctx.entity.data, parallel=None), ctx)
     assert not ok and "held by a" in why
 
 

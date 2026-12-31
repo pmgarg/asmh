@@ -49,6 +49,7 @@ NOT_VERIFIER = {
     "asmh.adapters.container.compat:run_once": "the BUILDER agent's own sandbox (container adapter of the coding "
                                                "agent), never a verifier and never given a frozen candidate",
     "asmh.adapters.container.compat:start_detached": "as above (the builder agent's long-running sandbox)",
+    "asmh.verify.controller_source:_held": "reads the member `run` of its own log; it starts nothing",
 }
 
 
