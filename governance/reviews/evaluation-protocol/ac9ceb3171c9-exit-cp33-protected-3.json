@@ -6,14 +6,14 @@
   "format_body": "asmh-protocol-review/2",
   "protocol_digest": "sha256:ac9ceb3171c9c097cf6faeac76966eaa10e0c01dba610660f81d23b9e842c864",
   "protocol_version": 3,
-  "reviewed_at": "2026-12-29T06:02:12Z",
+  "reviewed_at": "2026-12-31T05:19:38Z",
   "reviewer": "prateek-owner",
   "scope": [
    {
     "budget_usd": 1.0,
     "candidate": {
-     "commit": "59b25214c0e2e0e57ac8d1f709496a68c3ca447c",
-     "tree": "d663472fbd8d4b0ff1428cce89e5d778774dcc28"
+     "commit": "2a6588d8cb833b31465fd522fe088bdf83989238",
+     "tree": "4df1f1c56f9f1c872de2050bc40cc299e5a3f12a"
     },
     "execution": {
      "model": "none",
@@ -29,7 +29,7 @@
   ]
  },
  "format": "asmh-protocol-review/2",
- "signature": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgRyjNO3Zd9MY269bAzdsUlFVU6s\nEF2AJiIXjgJLvad2kAAAALYXNtaC1yZXZpZXcAAAAAAAAABnNoYTUxMgAAAFMAAAALc3No\nLWVkMjU1MTkAAABA+h7yJCqQstRBumUaJyAaprvFJG4I92YiZ/3ZBHIc8BfTzNf0i0pJfi\nRavpVtRzNetrZjk7TVF5o47E8V8pWkBg==\n-----END SSH SIGNATURE-----\n",
+ "signature": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgRyjNO3Zd9MY269bAzdsUlFVU6s\nEF2AJiIXjgJLvad2kAAAALYXNtaC1yZXZpZXcAAAAAAAAABnNoYTUxMgAAAFMAAAALc3No\nLWVkMjU1MTkAAABAMQYmvFobiloOvzwzEGP7JV/MGdhwR9WCKxsJRq9X8lI1UkqJLyGE1Q\nd6Pq65rH/noOcTr1lFBpicuLaIdE24Cg==\n-----END SSH SIGNATURE-----\n",
  "signer": {
   "identity": "prateek-owner",
   "key_id": "ssh-ed25519:SHA256:UuNF4PWMXEUzQdbwZ0IYAWBsfs8TWoHclojZRku8bLc"
