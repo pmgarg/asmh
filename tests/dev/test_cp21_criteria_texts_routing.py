@@ -109,6 +109,8 @@ def _restart_elicitation(p, t):
         if kind == "requirement.draft" and body.get("title") in ("Health", "Scope"):
             body = dict(body, acceptance_criteria=[dict(c, then=RESTART_THEN) if "/health" in c["when"] else c
                                                    for c in body["acceptance_criteria"]])
+            if body["title"] == "Health":        # E07: asked once whether the request means it; it does, so the same draft again
+                out.append((kind, target, body, *rest))
         out.append((kind, target, body, *rest))
     return out
 
@@ -144,11 +146,13 @@ def test_composed_trial_a_restart_criterion_is_refused_at_design_and_at_submit(s
     covering = sorted(o["id"] for o in comp["test_obligations"] if restart & set(o["criteria"]))
     others = [o["id"] for o in comp["test_obligations"] if o["id"] not in covering]
     assert restart and covering
-    # at submit: every test for an obligation covering the restart criterion is refused, naming the restart; the
-    # obligation that does not cover it (the $PORT launch) is admitted as before
-    refused = _submits(agents, "REJECTED")
-    assert refused and all("restart" in str(e) for e in refused), agents.acks
-    assert {o for o in covering if any(o in str(e) for e in refused)} == set(covering), agents.acks
+    # the elicitation agent was told once, while it worked
+    asked = [str(e) for _k, kind, st, e in agents.acks if kind == "requirement.draft" and st == "REJECTED"]
+    assert len(asked) == 1 and "restart" in asked[0], agents.acks
+    # E07: no test is ordered for an obligation covering the restart criterion (its submission would be refused: route_problem_for_test,
+    # tests/dev/test_capability_register_limits.py); the obligation that does not cover it (the $PORT launch) has its test as before
+    ordered = {t.data["test_order"]["obligation_id"] for t in p.listing("task") if t.data.get("test_order")}
+    assert not ordered & set(covering) and _submits(agents, "REJECTED") == [], (ordered, agents.acks)
     assert len(_submits(agents, "ACCEPTED")) <= len(others), agents.acks
     # at design: P07 refuses and the design stage escalates the verifier capability gap; the project stays in DESIGN
     assert gaps and all(any(o in g and "criterion it covers needs a restart" in g for g in gaps) for o in covering), gaps

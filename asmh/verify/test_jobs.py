@@ -380,6 +380,16 @@ class ProtectedTestJobs:
         return [dict(self._for_criterion(o, c), awaiting=have[o["id"]].get(c) == "AWAITING_TEST_REVIEW")
                 for o in ready for c in served[o["id"]] if have[o["id"]].get(c) != "READY"]
 
+    @staticmethod
+    def _no_route(view: Any, project_id: str, comp: Mapping) -> dict[str, str]:
+        """{obligation: why no test for it can be admitted}, by the rule of protected_test.submit (route_problem_for_test): no author run is
+        ordered, or ordered again, for it. It stays without a test, so every gate that asks for one stays shut, and the design stage asks its
+        author or the owner (capability_gaps); it is ordered as soon as a corrected design or requirement gives it a route."""
+        from asmh.verify.capabilities import design_defect, design_routes
+        from asmh.verify.product_loop import criteria_texts
+        return {oid: str(why) for oid, (route, why) in design_routes(comp, criteria_texts=criteria_texts(view, project_id)).items()
+                if route is None and not design_defect(why)}
+
     def order_missing(self, project_id: str) -> list[dict]:
         rec, reqs, jobs = self._read(project_id)
         comp, why = _compilation(rec)
@@ -413,6 +423,7 @@ class ProtectedTestJobs:
             disputes = {p.data["obligation_id"]: thaw(p.data) for p in view.projections(f"record:{DISPUTE_RECORD}")
                         if p.data.get("project_id") == project_id}
             further = self._uncovered(view, project_id, comp, tier2, status, store)
+            noway = self._no_route(view, project_id, comp)
         for o in [*tier2, *further]:
             oid, st = o["id"], status.get(o["id"], "MISSING")
             if o.get("criterion"):              # E2E-04: a criterion of READY obligations that no test exercises
@@ -434,6 +445,10 @@ class ProtectedTestJobs:
                 continue
             refs, key = self._refs_key(o, reqs, ddig)
             prior = jobs.get(key)
+            if oid in noway and (prior is None or prior.state in ENDED):
+                # E07, 31 Dec 2026: ten such jobs ran three times each, every test refused by protected_test.submit for this very reason
+                out.append({"obligation": oid, "action": "NO_ROUTE", "reason": noway[oid]})
+                continue
             if key in spent:                    # the rework bound of this key is spent: the owner decides, no new job
                 act = {"action": "REWORK_ESCALATED"}
                 if self.waits is not None:      # the bounded wait: a lapsed ask asked again, a decision used once

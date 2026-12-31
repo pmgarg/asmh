@@ -1,0 +1,326 @@
+"""E07 on 2dc6be74 (31 Dec 2026, USD 5.31) stopped for four reasons that no free run had shown: the reader of needs took ordinary names of the design
+("read from PORT", "from OPEN to DONE") for outside services; the author of the design never heard of it; ten test jobs, three runs each, were ordered
+for obligations whose tests are always refused; and the words of a requirement that no test can check came up only then."""
+from __future__ import annotations
+
+import pytest
+
+from asmh.core.api import ReadView, ValidationError, thaw
+from asmh.sched import design_stage as DS
+from asmh.verify.capabilities import obligation_route, requirement_needs
+from tests.dev.test_cp22_route_all_needs import AC, TEXTS, design, ob, text
+from tests.dev.test_design_stage import _no_request_in_these_fixtures  # noqa: F401
+from tests.dev.test_integration_flow import store, to_requirements  # noqa: F401
+from tests.dev.test_proposals import errors, live_run, pipeline, proposal, wd  # noqa: F401
+from tests.dev.test_req_proposals import p  # noqa: F401
+from tests.dev.test_verify_test_jobs import Plane, protected_store
+
+# what authors of small products write; none of it needs another program, a clock or two calls at once
+HONEST = """
+The service shall listen on the TCP port given by the PORT environment variable, or on port 8080 when PORT is not set.
+Given PORT is set to 9090, when the service is started, then it accepts requests on port 9090
+Given PORT is not set, when the service is started, then GET /health on port 8080 answers HTTP 200
+The service reads its port from PORT at startup
+The unit price is taken from the PRICES table in server.py
+Given the item code is WIDGET and the quantity is 3, when a client sends POST /quote, then the total is 3 times the price of WIDGET
+Every response, including errors, has the content type application/json
+POST /quote with quantity 0 answers HTTP 400 with an error field
+The same request always returns the same quote; no state is kept between requests
+The service keeps no state: a quote never depends on earlier requests
+No database, cache or file is used and nothing is stored between requests
+Send POST /quote twice with the same body, and compare the two responses
+Send POST /quote for STANDARD, then for EXPRESS, then for STANDARD again; the first and third response are equal
+The express surcharge is 25 percent of the base price
+Express delivery takes 2 days and standard delivery takes 5 days
+The response contains delivery_days 2 for EXPRESS and 5 for STANDARD
+The discount is computed from TIER and quantity
+The shipping zone is one of A, B or C and the rate comes from ZONE_RATES
+Rounds the total to two decimals, half up
+An unknown path answers HTTP 404 with a JSON error body
+A body that is not valid JSON answers HTTP 400 and the service keeps answering later requests
+The service continues to answer after an invalid request
+The error message names the missing field
+Weight must be greater than 0 and at most 30 kg
+The quote is valid for the currency EUR only
+Converts a temperature from C to F
+Given value 100, from C and to F, when GET /convert is called, then the result is 212
+The conversion factor is read from FACTORS
+Converts a length from KM to MI
+from and to are unit codes; a unit that is not in UNITS answers HTTP 400
+Converts 90 minutes to 1.5 hours
+The answer has the fields value, from, to and result
+Converting from K to C with value 0 gives -273.15
+The result has at most 6 decimals
+A client creates a note with POST /notes and gets its id
+Given a stored note, when DELETE /notes/{id} is called, then GET /notes/{id} answers HTTP 404
+Notes are kept in memory only and are lost when the service stops
+The newest note is listed first
+The list is sorted by creation time, newest first
+Title is required and has at most 100 characters
+Two notes with the same title get different ids
+No authentication is required
+A note that was deleted no longer appears in GET /notes
+Given an open task, when PATCH /tasks/1 sets done to true, then GET /tasks?status=done lists it
+A task moves from OPEN to DONE
+Moving a task from DONE to OPEN is allowed
+Moving a task from TODO to DONE answers HTTP 409
+Filtering by priority HIGH returns only tasks with priority HIGH
+The due date is given as YYYY-MM-DD
+Overdue tasks are those whose due date is before the date given in the today parameter
+The counter in GET /stats equals the number of tasks
+The monthly payment is computed from principal, annual rate and term in months
+Given principal 1200, rate 0 and 12 months, then the payment is 100.00
+The schedule has one row per month
+The last payment settles the rest
+The term is between 1 and 360 months
+The rate is given in percent per year
+Interest for the first month is principal times rate divided by 12
+The first 30 minutes are free
+Parking for 95 minutes costs 4.00 EUR
+Each started hour costs 2.00 EUR
+The daily maximum is 20.00 EUR
+Given entry 10:00 and exit 11:35, when POST /fee is called, then the fee is 4.00
+A lost ticket costs 25.00
+The fee is computed from the entry and exit times in the request
+Returns the number of words, lines and characters of the text
+Words are separated by whitespace
+An empty text gives 0 words
+Converts a title to a slug: Hello World becomes hello-world
+The longest word is returned; the first one when several have the same length
+Counts letters without regard to case
+The response lists the ten most frequent words
+The letter grade is taken from the grade scale: A from 90, B from 80, C from 70
+A score below 60 gives F
+The average is computed from all scores
+Scores outside 0 to 100 answer HTTP 422
+The weights must add up to 100
+Returns the ISO week of a date
+Given date 2026-03-01, then the weekday is SUNDAY
+Tells whether a year is a leap year
+The number of days from 2026-01-01 to 2026-02-01 is 31
+Business days leave out Saturday and Sunday
+An impossible date such as 2026-02-30 answers HTTP 400
+The category is NORMAL, OVER or UNDER and comes from the limits in the request
+BMI is weight in kg divided by height in m squared
+A height of 0 answers HTTP 400
+GET /health answers HTTP 200 with status ok
+The service starts with python server.py and needs nothing but the Python standard library
+The server binds to 0.0.0.0 on the port in PORT
+No other endpoint than POST /quote and GET /health exists
+A method that is not allowed answers HTTP 405
+When PORT holds text that is no number, the service exits with an error
+If PORT is not set the default 8080 is used
+PORT overrides the default port 8080
+Requests are answered one after another
+the server listens on the port read from PORT
+the discount is computed from TIER and QUANTITY
+the ticket moves from OPEN to DONE
+a ticket in DONE stays in DONE
+the response body has the field total
+the rows are sorted by created_at from newest to oldest
+the price is looked up in PRICES
+the state changes from PENDING to PAID and the response status is 200
+the amount is rounded to two decimals
+the order is found by the Location header
+the value of X-Request-Id comes back in the response
+the text is read from the Body of the request
+the user name from Alice's request is shown
+the list holds Alice and Bob
+the currency is changed from EUR to USD with the fixed rate 1.10
+the total is given in EUR
+the item is moved from Inbox to Archive
+the page shows the note under Notes
+the status is 404 with the code NOT_FOUND
+the status is one of NEW, OPEN and CLOSED
+a second request with the same Idempotency-Key gets the first answer
+the count is taken from COUNT(*) of the stored rows
+the last page has fewer than LIMIT entries
+the answer lists the days from MONDAY to FRIDAY
+the default LIMIT of 20 is used
+the ids go from A1 to A9
+the message says that NAME is missing
+the settings are read from the environment variable APP_MODE
+the role changes from VIEWER to EDITOR
+the reading is stored with the unit from UNIT
+the program reads the numbers from STDIN and prints their sum to STDOUT
+the error goes to STDERR and the exit status is 2
+the file named in INPUT is not changed
+the output is written to OUT
+the lines from A.txt come before the lines from B.txt
+with --help the usage text starts with USAGE
+the report is written in CSV
+the date is printed as YYYY-MM-DD
+the word count of README is printed
+the columns from NAME to PRICE are kept
+the log level is taken from LOG_LEVEL
+the table is converted from CSV to JSON
+the program exits with EX_USAGE
+the lines are sorted in ASCII order
+the value for KEY is replaced
+parse returns an error of type INCORRECT_TYPE
+the function returns SUCCESS for an empty array
+the iterator moves from BEGIN to END
+the element is read from DOM
+the number is parsed as INT64
+a value above INT64_MAX gives NUMBER_ERROR
+the kernel is chosen from HASWELL and FALLBACK
+the padding of SIMDJSON_PADDING bytes is kept
+the matrix is scaled by S and squared
+the norm of A is taken from THETA
+the overload of At takes a JSON pointer
+the function throws std::invalid_argument for a negative N
+the server answers PING with PONG
+after QUIT the server closes the connection
+the key set by SET is returned by GET
+the length comes from HEADER
+a frame of type DATA is echoed
+the state goes from CONNECTED to AUTHENTICATED after LOGIN
+an unknown command gets ERR
+the version is negotiated from V1 to V2
+""".strip().splitlines()
+NEEDS = [('dependency', 'the reading is stored in Cassandra'),
+ ('dependency', 'the order is sent to SAP'),
+ ('dependency', 'the reading is forwarded via MQTT'),
+ ('dependency', 'the file is uploaded to S3'),
+ ('dependency', 'the user is looked up in LDAP'),
+ ('dependency', 'the payment is charged through Stripe'),
+ ('dependency', 'the price is read from Bloomberg'),
+ ('dependency', 'the token is checked with Keycloak'),
+ ('dependency', 'the event is published to Kafka'),
+ ('dependency', 'the document is read from SharePoint'),
+ ('dependency', 'the ticket is copied to JIRA'),
+ ('dependency', 'the message is sent by Twilio'),
+ ('dependency', 'the rows are read from the ORACLE database'),
+ ('dependency', 'the cache is kept in Redis'),
+ ('dependency', 'the rate is read from the ECB service'),
+ ('dependency', 'the mail goes out through SMTP'),
+ ('time', 'the response is 201 within two seconds'),
+ ('time', 'the token expires after 15 minutes'),
+ ('time', 'the list is refreshed every 30 s'),
+ ('concurrency', 'both of two simultaneous requests are stored'),
+ ('concurrency', '100 clients send the request at once and none is lost'),
+ ('hardware', 'the light is switched on by GPIO 17')]
+
+
+def _why(o, texts, interfaces=None):
+    d = design([o])
+    if interfaces:
+        d["interfaces"][0]["signature"] = {**(d["interfaces"][0].get("signature") or {}), "values": interfaces}
+    return obligation_route(o, d, criteria_texts=texts)
+
+
+def _places(sentence):
+    """The sentence as a criterion, as a step and as a precondition of an obligation."""
+    o = ob("TO-X", ["IF-API"], [AC[1]], trigger=("CALL", "POST /readings"))
+    yield o, {**TEXTS, AC[1]: text(then=sentence)}
+    for field in ("sequence", "preconditions"):
+        yield {**o, "contract": {**o["contract"], field: [sentence]}}, TEXTS
+
+
+def test_an_honest_sentence_is_taken_or_only_asked_for_the_meaning_of_its_names():
+    """BEFORE: 17 of 96 and 22 of 65 of them were a verdict (no route), which only the owner could answer."""
+    asked, wrong = set(), []
+    for s in HONEST:
+        for o, texts in _places(s):
+            route, why = _why(o, texts)
+            if route is None and why.code == "NEED_NAME_SAID":
+                asked.add(s)
+                names = [n.split()[-1] if n.split()[0].islower() else n.split()[0] for n in why.said]     # "from PORT", "PRICES table"
+                route, why = _why(o, texts, names)                            # what the author is told to do
+            if route is None:
+                wrong.append((s, str(why)))
+    assert not wrong and len(asked) < 40, (wrong, len(asked))
+
+
+def test_a_real_need_is_never_taken():
+    assert [(k, s) for k, s in NEEDS for o, texts in _places(s) if _why(o, texts)[0] is not None] == []
+
+
+def test_a_name_used_as_data_in_the_design_needs_no_question_but_a_store_does():
+    moves = text(then="the ticket moves from OPEN to DONE")
+    o = ob("TO-X", ["IF-API"], [AC[1]], trigger=("CALL", "POST /readings"))
+    data = {**o, "contract": {**o["contract"], "inputs": {"status": "OPEN"}, "assertions": [{"subject": "status", "operator": "EQUALS", "expected": "DONE"}]}}
+    assert _why(o, {**TEXTS, AC[1]: moves})[1].said == ("from OPEN", "to DONE")
+    assert _why(data, {**TEXTS, AC[1]: moves})[0]
+    stored = {**data, "contract": {**data["contract"], "inputs": {"target": "NAS"}}}                      # a value names it, but something is written there
+    assert _why(stored, {**TEXTS, AC[1]: text(then="the file is written to the NAS")})[1].code == "NEED_NAME_SAID"
+    assert _why(o, {**TEXTS, AC[1]: text(then="the reading is stored in a DynamoDB table")})[1].code == "NEED_DEPENDENCY"
+
+
+def test_the_designs_own_words_are_its_authors_question_and_a_criterions_words_the_owners():
+    o = ob("TO-X", ["IF-API"], [AC[1]], trigger=("CALL", "POST /readings"), sequence=["the reading is put on the message queue"])
+    (slip,) = DS.contract_slips(design([o]), criteria_texts=TEXTS)
+    assert "No criterion it covers says that" in slip and "'message queue'" in slip or "'queue'" in slip, slip
+    assert [e["field"] for e in DS.unsaid_words(design([o]), criteria_texts=TEXTS)] == ["words"]
+    texts = {**TEXTS, AC[1]: text(then="the reading is put on the message queue")}
+    assert DS.contract_slips(design([o]), criteria_texts=texts) == [] and len(DS.capability_gaps(design([o]), criteria_texts=texts)) == 1
+
+
+def test_the_design_is_corrected_in_the_run_and_nobody_else_is_asked(wd):  # noqa: F811
+    from tests.dev.test_ir2_e2e05_design_contract_slip import contract
+    from tests.dev.test_ir2_e2e05_design_contract_slip import design as good
+    run, pipe = live_run(wd), pipeline(wd)
+    bad = contract(good(wd), sequence=["the service reads its port from PORT", "the order moves from OPEN to DONE"])
+    said = errors(pipe.accept(run, proposal(run, "design_compilation.submit", {"compilation": bad})))
+    assert "'from PORT', 'from OPEN', 'to DONE'" in said and "`configuration`" in said, said
+    itf = bad["interfaces"][0]
+    itf["signature"] = {**(itf.get("signature") or {}), "values": ["PORT", "OPEN", "DONE"]}
+    done = pipe.accept(run, proposal(run, "design_compilation.submit", {"compilation": bad}))
+    assert done["status"] == "ACCEPTED", errors(done)
+    with wd.store.read() as u:
+        v = ReadView(u)
+        gaps = DS.capability_gaps(DS.current_design_record(v, wd.prj).data["content"], criteria_texts=DS.approved_criterion_texts(v, wd.prj))
+        assert all("criterion mapping is not current" in g for g in gaps), gaps          # the fixture's own ids, no word of the design
+
+
+def test_no_author_run_is_ordered_for_an_obligation_whose_test_is_always_refused(monkeypatch):
+    """BEFORE: ORDERED, three paid runs, each test refused by protected_test.submit for the reason that was known already."""
+    from tests.dev import test_verify_test_jobs as TJ
+    pl = Plane()
+    c = f"{pl.rid}.AC1"
+    usual = TJ.compilation
+
+    def with_queue(*a):
+        d = usual(*a)
+        d["test_obligations"][0]["contract"]["sequence"] = ["the expense is put on the message queue"]
+        return d
+    monkeypatch.setattr(TJ, "compilation", with_queue)
+    rid = pl.design([("TO-APPROVE", 2, [c]), ("TO-REJECT", 2, [c])])
+    pl.stores[pl.p.prj] = protected_store()
+    acts = {a["obligation"]: a for a in pl.jobs.order_missing(pl.p.prj)}
+    assert acts["TO-APPROVE"]["action"] == "NO_ROUTE" and "queue" in acts["TO-APPROVE"]["reason"] and acts["TO-REJECT"]["action"] == "ORDERED", acts
+    assert [thaw(t.data)["test_order"]["obligation_id"] for t in pl.authoring_tasks()] == ["TO-REJECT"]
+    monkeypatch.setattr(TJ, "compilation", usual)                                 # the design says it another way: ordered now
+    pl.design([("TO-APPROVE", 2, [c]), ("TO-REJECT", 2, [c])], rid=rid, version=1)
+    assert {a["obligation"]: a["action"] for a in pl.jobs.order_missing(pl.p.prj) if a["obligation"] == "TO-APPROVE"} == {"TO-APPROVE": "ORDERED"}
+
+
+@pytest.fixture
+def elic(p):  # noqa: F811
+    return to_requirements(p).entity_id
+
+
+def _draft(p, elic, key, **over):  # noqa: F811
+    from tests.dev.test_req_proposals import ctx, draft_body
+    return p.c["requirement.draft"](ctx(p, elic, "requirement.draft", draft_body(**over), key=key))
+
+
+def test_the_requirements_author_is_asked_once_and_the_requests_own_words_stay(p, elic):  # noqa: F811
+    from tests.dev.test_integration_flow import crit
+    late = [dict(crit(), then="the response is 200 within 2 seconds")]
+    with pytest.raises(ValidationError, match=r"within 2 seconds.*send the same draft again unchanged"):
+        _draft(p, elic, "d1", acceptance_criteria=late)
+    with pytest.raises(ValidationError, match="within 2 seconds"):              # the answer was lost: the same one, not a yes
+        _draft(p, elic, "d1", acceptance_criteria=late)
+    assert _draft(p, elic, "d2", acceptance_criteria=late)["id"]
+    with pytest.raises(ValidationError, match="'at once'"):                       # other words are a question of their own
+        _draft(p, elic, "d3", title="Other", acceptance_criteria=[dict(crit(), when="ten managers approve it at once")])
+
+
+def test_only_words_no_test_can_check_are_asked_about():
+    one = {"statement": "The service listens on the port given by PORT.", "acceptance_criteria": [
+        {"id": "AC1", "given": "PORT is 9090", "when": "a client sends GET /health", "then": "the response is 200 on the port read from PORT"}]}
+    assert requirement_needs(one) == []
+    one["acceptance_criteria"][0]["then"] = "a row is added to the Postgres database"
+    (why,) = requirement_needs(one)[:1]
+    assert why.code == "NEED_DEPENDENCY"

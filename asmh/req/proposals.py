@@ -163,6 +163,32 @@ def draft_review_problems(svc: Any, project_id: str, body: Mapping[str, Any], *,
     return added_findings(submitted + drafts, [{**thaw(body), "id": "this draft"}])
 
 
+WORDS_ASKED_RECORD = "requirement_words_asked"
+
+
+def ask_about_words(svc: Any, project_id: str, refusal_id: str, body: Mapping[str, Any]) -> None:
+    """E07 (31 Dec 2026): words of a criterion that routing reads as a need no phase 1 verifier has are told to their author while it still
+    works, not after the design. Asked once for the same words: sent again as they are, the request means them, and the owner decides at
+    the design (the capability gap is as before)."""
+    from asmh.verify.api import requirement_needs
+    needs = {" ".join(w.said).lower(): str(w) for w in requirement_needs(body)}
+    if not needs:
+        return
+    with svc.engine.store.read() as u:
+        rows = {p.entity_id: thaw(p.data) for p in u.projections.list(f"record:{WORDS_ASKED_RECORD}") if p.data.get("project_id") == project_id}
+    asked = {w for i, r in rows.items() if i != refusal_id for w in r["words"]}
+    new = {w: why for w, why in needs.items() if w not in asked}
+    if not new:
+        return
+    if refusal_id not in rows:
+        svc.engine.put_record(WORDS_ASKED_RECORD, refusal_id, {"project_id": project_id, "title": body.get("title"), "words": sorted(new)},
+                              project_id=project_id, actor=ACTOR, idempotency_key=f"words-asked:{refusal_id}")
+    raise ValidationError("no phase 1 verifier can check what these words say, as they are read: " + "; ".join(list(new.values())[:8])
+                          + ". If the request asks for less than that, say only what the product answers or writes, in other words, and send the "
+                          "draft again. If the request really asks for it, send the same draft again unchanged: it is taken, and the owner is asked "
+                          "at the design. Never leave out what the request asks for (nothing was recorded).")
+
+
 def _put_refused(svc: Any, project_id: str, updates: Iterable[tuple[str, dict[str, Any]]]) -> None:
     """Write refused-constraint record updates (CR-0024), each on the version it was read at."""
     for cid, data in updates:
@@ -201,6 +227,8 @@ def proposal_committers(svc: Any) -> dict[str, Callable[[Any], dict[str, Any]]]:
             raise ValidationError("the automated specification review (FR-RQ-07) fails on this draft: "
                                   + "; ".join(review_problems[:8])
                                   + ". Fix the draft and resend it (nothing was recorded).")
+        if not RC.cited_constraints(body):          # a rewritten constraint keeps its exact words (CR-0024), and has its own way to the owner
+            ask_about_words(svc, t["project_id"], stable_id("art", "words " + seed), body)
         mine = [(i, r) for i, r in _records(svc, ELICITATION_RECORD, t["project_id"]) if r.get("task_id") == t["id"]]
         others = tuple(r["report"] for i, r in _records(svc, ELICITATION_RECORD, t["project_id"])
                        if r.get("task_id") != t["id"])

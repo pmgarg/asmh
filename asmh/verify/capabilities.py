@@ -145,8 +145,12 @@ ROUTE_REASON_KINDS: Mapping[str, str] = {
     # V-P1B-03: an effect or event whose words do not say for certain what it is: said again by the design's author; the owner is asked
     # only when the author was asked twice (V-RCA-01, design_stage.unsaid_too_often)
     **{c: CONTRACT_SLIP for c in ("NEED_TRIGGER_KIND", "NEED_TRIGGER_REF", "NEED_ASSERTION", "NEED_SPLIT", "NEED_EFFECT_SAID",
-                                  "NEED_EVENT_SAID")},
+                                  "NEED_EVENT_SAID", "NEED_NAME_SAID", "NEED_WORDS_SAID")},
 }
+# E07 (31 Dec 2026): what a reader of free text only guesses is a question to the author, never a verdict (avoid list, kind 1). NEED_NAME_SAID: a
+# name in capitals stands where another program could stand ("read from RATES") and the design does not say that it is its own.
+# NEED_WORDS_SAID (asmh.sched.design_stage): the design's own steps read as a need that none of its criteria states. Both stay "no route" at
+# every gate until they are answered; the author answers in the run, and the owner is asked when the author was asked twice (V-RCA-01)
 
 
 def route_reason_kind(reason: Any) -> str:
@@ -160,9 +164,9 @@ def design_defect(reason: Any) -> bool:
     return route_reason_kind(reason) == DESIGN_DEFECT
 
 
-def _r(code: str, text: str) -> Reason:
+def _r(code: str, text: str, *said: str) -> Reason:
     assert code in ROUTE_REASON_KINDS, code
-    return Reason(code, text)
+    return Reason(code, text, said)
 
 # A's capability inventory G4 (2026-12-17): the register's own limits, enforced by the router (a test route that cannot
 # honour them is never chosen; the obligation escalates as a verifier capability gap)
@@ -518,7 +522,7 @@ _READY_POLL_RE = re.compile(
 _CANDIDATE = r"(?:(?:the|this)\s+(?:http\s+|web\s+)?(?:service|product|server|application|program|system|candidate)|it|`?server\.py`?)"
 _ITEM = (r"(?:(?:no|an?|any)\s+)?(?:(?:external|outside|third[- ]party|remote|other|separate|user|persistent|message|web|html|data)\s+)"
          r"{0,2}(?:databases?|data\s*stores?|stores?|storage|persistence|services?|apis?|systems?|servers?|caches?|queues?|brokers?|"
-         r"logins?|authentication|authorization|credentials|accounts?|sessions?|pages?|ui|user\s+interface|front[- ]?end|dependency|"
+         r"logins?|authentication|authorization|credentials|accounts?|sessions?|pages?|ui|user\s+interface|front[- ]?end|files?|dependency|"
          r"dependencies)")
 _USE = (r"(?:us(?:e|es|ing)|ha(?:s|ve)|needs?|requires?|calls?|contacts?|access(?:es)?|includes?|provides?|serves?|offers?|"
         r"(?:connects?|talks?)\s+to|(?:depends?|relies|rely)\s+(?:up)?on)")
@@ -526,9 +530,10 @@ _ITEMS = rf"{_ITEM}(?:(?:\s*,\s*(?:(?:and|or|nor)\s+)?|\s+(?:and|or|nor)\s+)(?:{
 _DENIED_RE = re.compile(
     rf"(?:there\s+(?:is|are|(?:shall|must|will)\s+be)\s+no\s+{_ITEMS}|"
     rf"(?:{_CANDIDATE}\s+(?:(?:shall|must|will|may)\s+)?{_USE}\s+)?no\s+{_ITEMS}|"
+    rf"no\s+{_ITEMS}\s+(?:is|are)\s+(?:used|needed|required|involved)|"
     rf"{_CANDIDATE}\s+(?:shall|must|will|may|does|do)\s+(?:not|never)\s+{_USE}\s+{_ITEMS}|"
     rf"{_CANDIDATE}\s+(?:(?:shall|must|will)\s+)?(?:works?|runs?|operates?|functions?)\s+without\s+{_ITEMS})\Z")
-_CLAUSE_RE = re.compile(rf"([.;](?=\s|\Z)|,\s+and\s+(?={_CANDIDATE}\s|there\s))")
+_CLAUSE_RE = re.compile(rf"([.;](?=\s|\Z)|,\s+and\s+(?={_CANDIDATE}\s|there\s)|(?<=\w),?\s+and\s+(?=nothing\s))")
 
 
 def _without_denied(text: str) -> str:
@@ -564,9 +569,12 @@ def _own_surface(text: str) -> str:
     return _OWN_SURFACE_RE.sub(neutral, text)
 
 
+_FILE_NAME_RE = re.compile(r"(?<![\w./:-])[\w-]+\.(?:py|js|ts|sh|json|md|txt|html|css|toml|ya?ml|csv|ini|cfg)(?![\w./-]*\w)")
+
+
 def _foreign(text: str) -> str:
-    """`text` (lower-cased) without the phrases that name a store or a surface of the candidate itself."""
-    return _own_surface(_LOCAL_STORE_RE.sub(" local-store ", text))
+    """`text` (lower-cased) without the phrases that name a store, a surface or a file of the candidate itself (`server.py` is no server)."""
+    return _own_surface(_LOCAL_STORE_RE.sub(" local-store ", _FILE_NAME_RE.sub("own-file", text)))
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -642,6 +650,10 @@ _DATA_RULES: tuple[tuple[re.Pattern, str], ...] = (
     # a price, a wage or a speed per unit of time
     (re.compile(rf"(?<![\w-])((?:eur|usd|gbp|chf|euros?|dollars?|km|kilomet\w+|miles?|metres?|meters?|prices?|cost|fee|wage|salary|rent)"
                 rf"(?:\s+(?:is|of)\s+[\d.,]+(?:\s+\w+)?)?\s+)per\s+(?:{_UNIT}|{_UNIT_DAY})(?![\w-])"), r"\1each"),
+    (re.compile(rf"(?<![\w-])((?:percent|%)\s+|(?<!most )(?<!than )(?<!only )(?:one|a)\s+(?:row|line|entry|payment|instal+ment|column)\s+)per\s+{_UNIT_DAY}"
+                r"(?![\w-])"), r"\1each"),
+    # time that is sold: "the first 30 minutes are free", "parking for 95 minutes costs 4.00 EUR"
+    (re.compile(rf"(?<![\w.-]){_DURATION}(?=\s+(?:(?:is|are)\s+(?:free|charged|billed)|costs?\s+(?:[a-z]{{3}}\s+)?\d)(?![\w-]))"), "value"),
     (re.compile(r"(?<![\w-])(?:hourly|nightly)\s+(?=(?:rates?|wages?|prices?|fees?|costs?|forecasts?|pay)(?![\w-]))"), "own "),
     # a queue of people or things, and a place in it
     (re.compile(r"(?<![\w-])(?:(?:ticket|waiting|checkout|play|patient|customer|visitor|song|service\s+desk)\s+queues?|"
@@ -878,8 +890,41 @@ def _benign_name(tok: str, vocabulary: frozenset[str]) -> bool:
             or re.fullmatch(r"(?:RFC|ISO|UTF|SHA|CRC|HTTP|TLS|IPV)\d*", bare.upper()) is not None)
 
 
-def _product_dependency(segments: list[str], vocabulary: frozenset[str]) -> str | None:
-    """C1-04: a product-like name in an infrastructure position the design does not define (see the comment above)."""
+_ONE_VALUE = re.compile(r"[A-Za-z][\w-]{0,39}(?:[|,/][A-Za-z][\w-]{0,39})*")
+
+
+def design_values(compilation: Mapping) -> frozenset[str]:
+    """The names that the design's test contracts use as DATA: the keys and one-word values of inputs, trigger payloads and assertions (lower-cased
+    words). Prose is not read. ``{"status": "DONE"}`` shows that DONE is a value of the product."""
+    out: set[str] = set()
+
+    def read(v: Any) -> None:
+        if isinstance(v, Mapping):
+            read([*v, *v.values()])
+        elif isinstance(v, (list, tuple)):
+            for x in v:
+                read(x)
+        elif isinstance(v, str):
+            for x in (v,) if _ONE_VALUE.fullmatch(v) else re.findall(r'"([A-Za-z][\w-]{0,39})"', v):
+                out.update(t.lower() for t in _TOKEN.findall(x))
+    for o in compilation.get("test_obligations") or ():
+        c = o.get("contract") if isinstance(o, Mapping) else None
+        if isinstance(c, Mapping):
+            read([c.get("inputs"), (c.get("trigger") or {}).get("payload") if isinstance(c.get("trigger"), Mapping) else None,
+                  [a.get("expected") for a in c.get("assertions") or () if isinstance(a, Mapping)]])
+    return frozenset(out)
+
+
+def _product_dependency(segments: list[str], vocabulary: frozenset[str], values: frozenset[str] = frozenset(),
+                        guesses: list[str] | None = None) -> str | None:
+    """C1-04: a product-like name in an infrastructure position the design does not define (see the comment above). With ``guesses``, only a known
+    service or a name that says it is a product (``DynamoDB``) is returned; every other name goes there, for its author to say what it is.
+    ``values`` (design_values) are the product's own where nothing is handed over or fetched ("moves from OPEN to DONE")."""
+    def told(name: str) -> bool:
+        """Whether this name is the answer; else it is kept as a guess."""
+        if guesses is not None and name not in guesses:
+            guesses.append(name)
+        return guesses is None
     for seg in segments:
         toks = [(m.group(0), m.start(), m.end()) for m in _TOKEN.finditer(seg)]
         for n, (tok, start, end) in enumerate(toks):
@@ -901,13 +946,18 @@ def _product_dependency(segments: list[str], vocabulary: frozenset[str]) -> str 
             after = [t.lower() for t, *_ in toks[n + 1:n + 3]]
             if after and (after[0] in _INFRA_NOUNS or (len(after) > 1 and after[1] in _INFRA_NOUNS
                                                        and not _benign_name(toks[n + 1][0], frozenset()))):
-                return f"{tok} {after[0]}"
+                if told(f"{tok} {after[0]}"):
+                    return f"{tok} {after[0]}"
+                continue
             prev = [w.lower() for w in re.findall(r"[A-Za-z][\w'-]*", before)[-4:]]
             while prev and prev[-1] in _DETERMINERS:
                 prev.pop()
             if prev and prev[-1] in _PREPS and (acronym or camel or (len(prev) > 1
                                                                    and _STORE_VERBS.fullmatch(prev[-2]))):
-                return f"{prev[-1]} {tok}"
+                if _in_vocabulary(tok, values) and not any(_STORE_VERBS.fullmatch(w) for w in prev):
+                    continue
+                if told(f"{prev[-1]} {tok}"):
+                    return f"{prev[-1]} {tok}"
     return None
 
 
@@ -940,25 +990,33 @@ def register_limit(obligation: Mapping, compilation: Mapping, route: str, *,
     if not cap.get("concurrency") and (m := _CONCURRENCY_RE.search(text) or _CONCURRENCY_CLASS_RE.search(text)
                                        or _OVERLAP_RE.search(text)):      # CP22-05: overlap phrased as an order
         return _r("NEED_CONCURRENCY", f"{oid}: concurrent requests ({m.group(0)!r} in its steps, effects or criterion "
-                                      f"text) need a concurrency harness the {route} route does not have")
+                                      f"text) need a concurrency harness the {route} route does not have", m.group(0))
     if not cap.get("dependency_services"):
         local = _foreign(text)
         m = _DEPENDENCY_RE.search(text) or _DEPENDENCY_CLASS_RE.search(local) or _other_program(local, design_vocabulary(compilation))
         # the design's own names, and the ids of the criteria and requirements a text may cite ("as in AC2")
         ids = [*(obligation.get("criteria") or ()), *(criteria_texts or {})]
         vocabulary = design_vocabulary(compilation) | {t.lower() for i in ids for t in _TOKEN.findall(str(i))}
-        found = m.group(0) if m else _product_dependency(segments, vocabulary)
+        guesses: list[str] = []
+        found = m.group(0) if m else _product_dependency(segments, vocabulary, design_values(compilation), guesses)
         if found:
             return _r("NEED_DEPENDENCY", f"{oid}: its steps, effects or criterion text need a dependency service "
                                          f"({found!r}: database, cache, queue, bus, message or notification channel, "
-                                         f"or external service), which the {route} route never starts")
+                                         f"or external service), which the {route} route never starts", found)
+        if guesses:
+            return _r("NEED_NAME_SAID", f"{oid}: its steps, effects or criterion text name {', '.join(map(repr, guesses[:8]))} where a dependency "
+                                        f"service could stand (another program, which the {route} route never starts), and the design does not say what "
+                                        "that is. If it is the product's own, say so where the design defines it: a startup setting in "
+                                        "`configuration`, a state, value, constant or column in the `signature` of the interface that uses it (for "
+                                        "example `\"values\": [\"OPEN\", \"DONE\"]`); the words of a criterion stay as they are. If it is another "
+                                        "program, submit the design as it is; the owner is then asked", *guesses)
     if not cap.get("events") and (m := _EVENT_RE.search(text)):
         return _r("NEED_EVENTS", f"{oid}: a published event or message ({m.group(0)!r} in its steps, effects or "
-                                 "criterion text) needs an event/message bus the verifier can observe")
+                                 "criterion text) needs an event/message bus the verifier can observe", m.group(0))
     if (m := _TIMING_RE.search(text) or _TIMING_CLASS_RE.search(text)):
         return _r("NEED_TIMING", f"{oid}: a timing bound ({m.group(0)!r} in its steps, effects or criterion text) "
                                  "needs a latency-qualified harness; the verifier's test traffic timing is not "
-                                 "calibrated")
+                                 "calibrated", m.group(0))
     langs = {str((i.get("binding") or {}).get("language")) for i in _interfaces(obligation, compilation)
              if isinstance(i.get("binding"), Mapping) and (i.get("binding") or {}).get("language")}
     other = sorted(l for l in langs if l.lower() not in cap.get("runtime_languages", frozenset()))
@@ -1401,7 +1459,7 @@ def _clarify(oid: Any, where: str, cls: str, m: re.Match) -> Reason:
     return _r("NEED_CLARIFICATION", f"{oid}: {where} says {m.group(0)!r}, which leaves its {cls} need unresolved "
                                     "(is it a measurable bound, a simultaneity, an order, a condition?): it is not "
                                     "routed; the owner clarifies the criterion or the design re-expresses it "
-                                    "measurably (bounded escalation as a verifier capability gap)")
+                                    "measurably (bounded escalation as a verifier capability gap)", m.group(0))
 
 
 def _text_need(route: str, oid: Any, where: str, text: str, own: frozenset[str] = frozenset()) -> Reason | None:
@@ -1412,22 +1470,22 @@ def _text_need(route: str, oid: Any, where: str, text: str, own: frozenset[str] 
     if not cap.get("concurrency") and (m := _CONCURRENCY_RE.search(text) or _CONCURRENCY_CLASS_RE.search(text)
                                        or _OVERLAP_RE.search(text)):
         return _r("NEED_CONCURRENCY", f"{oid}: {where} needs overlapping or concurrent requests ({m.group(0)!r}), "
-                                      f"which the {route} route cannot issue or observe")
+                                      f"which the {route} route cannot issue or observe", m.group(0))
     if not cap.get("dependency_services"):
         local = _foreign(text)
         if m := _DEPENDENCY_RE.search(text) or _DEPENDENCY_CLASS_RE.search(local) or _other_program(local, own):
             return _r("NEED_DEPENDENCY", f"{oid}: {where} needs a dependency service ({m.group(0)!r}), which the "
-                                         f"{route} route never starts")
+                                         f"{route} route never starts", m.group(0))
     if not cap.get("events") and (m := _EVENT_RE.search(text)):
-        return _r("NEED_EVENTS", f"{oid}: {where} needs a published event or message ({m.group(0)!r})")
+        return _r("NEED_EVENTS", f"{oid}: {where} needs a published event or message ({m.group(0)!r})", m.group(0))
     if m := _TIMING_RE.search(text) or _TIMING_CLASS_RE.search(text):
         return _r("NEED_TIMING", f"{oid}: {where} needs a timing bound ({m.group(0)!r}); the verifier's test traffic "
-                                 "timing is not calibrated")
+                                 "timing is not calibrated", m.group(0))
     if not cap.get("restart") and (m := _RESTART_RE.search(text)):
-        return _r("NEED_RESTART", f"{oid}: {where} needs a restart of the candidate ({m.group(0)!r})")
+        return _r("NEED_RESTART", f"{oid}: {where} needs a restart of the candidate ({m.group(0)!r})", m.group(0))
     if m := _HARDWARE_RE.search(text):
         return _r("NEED_HARDWARE", f"{oid}: {where} needs hardware ({m.group(0)!r}): "
-                                   f"{MISSING_FOR_KIND['HARDWARE_INTERFACE']}, which no phase 1 route has")
+                                   f"{MISSING_FOR_KIND['HARDWARE_INTERFACE']}, which no phase 1 route has", m.group(0))
     settled = _settled(text)
     for cls, rx in _UNRESOLVED_RE:
         if m := rx.search(settled):
@@ -1659,6 +1717,31 @@ def obligation_route(obligation: Mapping, compilation: Mapping, *,
     return (None, why) if why else (route, None)
 
 
+def criterion_states(why: Any, obligation: Mapping, compilation: Mapping, *, criteria_texts: Mapping) -> bool:
+    """Whether a criterion (or requirement) that the obligation covers states this need itself, not only the design's own words around it:
+    the need is still there for the obligation without its steps, data and expected results."""
+    c = obligation.get("contract") if isinstance(obligation.get("contract"), Mapping) else {}
+    t = c.get("trigger") if isinstance(c.get("trigger"), Mapping) else {}
+    bare = {**{k: v for k, v in obligation.items() if k != "scenario_step"}, "contract": {"trigger": {k: v for k, v in t.items() if k != "payload"}}}
+    route, _ = _choose(obligation, compilation)
+    return route is None or any(r and getattr(r, "code", None) == getattr(why, "code", None)
+                                for _, r in _coverage(route, bare, compilation, criteria_texts))
+
+
+def requirement_needs(requirement: Mapping) -> list[Reason]:
+    """The needs that a requirement's own words state and no phase 1 route has, read the way routing reads them once it is approved. A name
+    whose meaning only the design tells (NEED_NAME_SAID) is none yet, and a NON_FUNCTIONAL requirement has its own rule."""
+    out: list[Reason] = []
+    for c in requirement.get("acceptance_criteria") or ():
+        if not isinstance(c, Mapping):
+            continue
+        cid = str(c.get("id") or "criterion")
+        o, texts = {"id": cid, "criteria": [cid]}, {cid: criterion_text_entry(c, "this requirement", 1, {"statement": requirement.get("statement")})}
+        found = [register_limit(o, {}, BLACK_BOX_TEST, criteria_texts=texts), *(w for _, w in _field_needs(BLACK_BOX_TEST, o, texts))]
+        out += [w for w in found if w and w.said and w.code != "NEED_NAME_SAID" and not any(w.said == x.said for x in out)]
+    return out
+
+
 def design_routes(compilation: Mapping, *, criteria_texts: Mapping) -> dict[str, tuple[str | None, str | None]]:
     """{obligation id: obligation_route(...)} for every test obligation of a design compilation (``criteria_texts``:
     the approved criteria's given/when/then, asmh.verify.api.criteria_texts(view, project))."""
@@ -1724,5 +1807,5 @@ def register() -> dict[str, dict[str, Any]]:
 __all__ = ["CAPABILITY_GAP", "DESIGN_DEFECT", "ROUTE_REASON_KINDS", "ROUTE_UNRESOLVED", "Reason", "design_defect",
            "design_vocabulary", "route_reason_kind", "UNRESOLVED", "BLACK_BOX_TEST", "CAPABILITIES", "HUMAN_REVIEW",
            "IN_PROCESS_TEST", "MISSING_FOR_KIND", "MISSING_FOR_TRIGGER", "PRODUCT_JOURNEY", "coverage_problem", "design_routes", "obligation_route", "register",
-           "register_limit", "removal_effect", "unsaid_entries", "restart_need", "route_needs", "NEED_CLASSES", "route_coverage",
+           "register_limit", "criterion_states", "requirement_needs", "removal_effect", "unsaid_entries", "restart_need", "route_needs", "NEED_CLASSES", "route_coverage",
            "criteria_mapping_problem", "unrouted_obligations", "route_problem_for_test", "unroutable"]

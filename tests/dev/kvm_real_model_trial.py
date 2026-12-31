@@ -777,9 +777,11 @@ def _source_review(report: dict):
     Packets go to $ASMH_SOURCE_REVIEW_DIR (default ~/asmh-source-reviews/<run>); the person signs with their own
     registered key on their OWN machine from a copy of the packet folder and copies only decision.json back
     (checkpoint 24 CP23-05: never `source-review --wait` with the key on this runner). Cold review 3 N3-04: the register is the PROTECTED
-    governance ref's (_governance_register), never the dispatched checkout's."""
+    governance ref's (_governance_register), never the dispatched checkout's. E07 (31 Dec 2026): every other approval the
+    operator leaves open (the owner's question about a stopped task among them) is a packet under <review dir>/approvals, answered the
+    same way (asmh.evals.approval_review)."""
+    from asmh.evals.approval_review import ApprovalReviewPort
     from asmh.evals.reviewers import ReviewerTrust
-    from asmh.evals.source_review import SourceReviewPort
     root = Path(os.environ.get("ASMH_SOURCE_REVIEW_DIR") or Path.home() / "asmh-source-reviews")
     review_dir = Path(report["source_review_dir"]) if report.get("source_review_dir") else \
         root / f"run-{os.environ.get('GITHUB_RUN_ID') or 'local'}"
@@ -791,7 +793,7 @@ def _source_review(report: dict):
         with open(root / "LOG.txt", "a", encoding="utf-8") as f:
             f.write(line + "\n")
     root.mkdir(parents=True, exist_ok=True)
-    return SourceReviewPort(review_dir, trust, log=log)
+    return ApprovalReviewPort(review_dir, trust, log=log)
 
 
 REQUIREMENT_REVIEW_DIR = "requirement-review"     # under the trial's state directory (TB-2), outside every sandbox
@@ -1127,7 +1129,8 @@ def drive_trial(*, ledger_run: str, budget: float, state: Path, report_path: Pat
     process = {"ledger_run": ledger_run, **dict(process or {}), "dispatch_budget_usd": budget}
     lock = TR.lock_state(state, wait_s=STANDING_JOB_WAIT_S)
     try:
-        with OrderlyStop() as stop:
+        age = job_age_s()
+        with OrderlyStop(None if age is None else STOP_AFTER_JOB_START_S - age) as stop:
             g = _open_generation(state, ledger_run=ledger_run, budget=budget, environment=environment, process=process,
                                  anchor_witness=anchor_witness)
             _run_generation(g, report, ledger_run=ledger_run, reservation=reservation, state=state,
@@ -1152,14 +1155,48 @@ def process_opts(conductor_opts: dict, generation: int) -> dict:
     return opts if first is None or int(generation) > 0 else {**opts, "process_wait_s": first}
 
 
+STOP_AFTER_JOB_START_S = 165 * 60.0      # reviewer, 31 Dec 2026: an orderly stop before the workflow's own limit (180 minutes), enforced here
+
+
+def job_age_s(proc: Path = Path("/proc")) -> float | None:
+    """How long the workflow job this process belongs to has been running: the age of the runner's worker process (one per job) among this
+    process's ancestors. None: no job (a drill on a developer's machine). A job whose worker cannot be seen counts as 15 minutes old at the start
+    of this process, more than its steps before the trial take."""
+    def stat(pid: str) -> tuple[str, int, float]:
+        name, rest = (proc / pid / "stat").read_text().split("(", 1)[1].rsplit(")", 1)
+        return name, int(rest.split()[1]), float(rest.split()[19]) / os.sysconf("SC_CLK_TCK")
+    up, pid, own = float((proc / "uptime").read_text().split()[0]), str(os.getpid()), None
+    try:
+        while pid != "0":
+            name, parent, started = stat(pid)
+            own = started if own is None else own
+            if name.startswith("Runner.Worker"):
+                return up - started
+            pid = str(parent)
+    except (OSError, ValueError, IndexError):        # an ancestor this user cannot read
+        pass
+    return None if os.environ.get("GITHUB_ACTIONS") != "true" else 900.0 + (up - own if own is not None else 0.0)
+
+
 class OrderlyStop:
     """CORE-02 (a): SIGINT and SIGTERM (Ctrl-C, a cancelled job) end the generation in order. The first one is raised as a
     KeyboardInterrupt in the main thread, so the finally of _run_generation keeps what a resume needs; one that comes while a
     generation is already ending (`ending`) is noted and changes nothing, also after the end: the process still removes its working
-    copies then, and the runner's second signal comes about when it does (V-UD-03). Outside the main thread no handler is set."""
+    copies then, and the runner's second signal comes about when it does (V-UD-03). Outside the main thread no handler is set.
+    `within_s`: the program sends itself the first one after that time, whoever forgets to cancel the job, so that the workflow's hard limit
+    never ends a trial that is still running."""
 
-    def __init__(self) -> None:
+    def __init__(self, within_s: float | None = None) -> None:
         self.ending, self.signals, self._old = False, [], {}
+        self.why, self._timer = "", None
+        if within_s is not None:
+            self._timer = threading.Timer(max(within_s, 1.0), self._time_is_up)
+            self._timer.daemon = True
+
+    def _time_is_up(self) -> None:
+        if not self.ending:
+            self.why = f"its own time limit, {STOP_AFTER_JOB_START_S / 60:.0f} minutes after the job began"
+            signal.pthread_kill(threading.main_thread().ident, signal.SIGTERM)
 
     def _handle(self, signum, _frame) -> None:
         self.signals.append(signal.Signals(signum).name)
@@ -1167,14 +1204,18 @@ class OrderlyStop:
             print(f"{self.signals[-1]}: the generation is already ending in order", flush=True)
             return
         self.ending = True
-        raise KeyboardInterrupt(f"stopped by {self.signals[-1]}")
+        raise KeyboardInterrupt(f"stopped by {self.why or self.signals[-1]}")
 
     def __enter__(self) -> "OrderlyStop":
         if threading.current_thread() is threading.main_thread():
             self._old = {s: signal.signal(s, self._handle) for s in (signal.SIGINT, signal.SIGTERM)}
+            if self._timer is not None:
+                self._timer.start()
         return self
 
     def __exit__(self, *_exc) -> None:
+        if self._timer is not None:
+            self._timer.cancel()
         if not self.signals:
             for s, h in self._old.items():
                 signal.signal(s, h)
@@ -1562,6 +1603,12 @@ def _plane_report(report: dict, p, op, *, settle_s: float = 120.0) -> None:
     sr = getattr(p, "source_reviewer", None)
     if sr is not None:
         report.setdefault("source_review", {}).update(decided=sr.decided, refused=sr.refused, waiting=sr.waiting())
+        ar = getattr(sr, "approvals", None)
+        if ar is not None:
+            report["approval_review"] = {"decided": ar.decided, "refused": ar.refused, "waiting": ar.waiting()}
+            for w in report["approval_review"]["waiting"]:
+                print(f"APPROVAL REVIEW: {w['kind']} {(w['subject'] or {}).get('type')} {w['approval']} (key role {w['signer_roles']}): "
+                      f"{w['sign']}", flush=True)
     with p.store.read() as u:
         tasks = {t.entity_id: {"kind": t.data.get("kind"), "state": t.state}
                  for t in u.projections.list("task") if t.data.get("project_id") == p.prj}

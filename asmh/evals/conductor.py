@@ -502,7 +502,11 @@ class Conductor:
                 continue
             if why == "AWAITING_HUMAN":
                 rec.pending_human = self.pending_human()
-                if rec.human_wait_s < self.human_wait_s and self.process_waited_s < self.process_wait_s:
+                nobody = self._nobody_answers(rec.pending_human)
+                if nobody:                       # P2C-05: nobody can answer any of it, so waiting is no use: end now and say who is needed
+                    rec.blockers = [{"needed": why} for why in nobody]
+                    logging.getLogger("asmh.evals.conductor").warning("the run stops for a person: %s", "; ".join(nobody))
+                elif rec.human_wait_s < self.human_wait_s and self.process_waited_s < self.process_wait_s:
                     t0 = self.monotonic()
                     # CP15-05: the open wait is committed (with its start on the plane's clock) before waiting, so a
                     # crash mid-wait is charged up to the restart, never forgotten
@@ -832,6 +836,12 @@ class Conductor:
                 out.append({"dependency": name, "kind": UNREADABLE_NEED, "action": f"could not be read: {type(exc).__name__}: {exc}"[:500]})
         return out
 
+    def _nobody_answers(self, pending: list[dict]) -> list[str]:
+        """Who or what is needed, when the human port says that nobody can answer ANY of the pending items here; else []."""
+        ask = getattr(self.human, "unanswerable", None)
+        said = [ask(d) for d in pending] if callable(ask) else []
+        return sorted(set(said)) if said and all(said) else []
+
     def builtin_human_dependencies(self) -> dict[str, Callable[[str], list[dict]]]:
         """Checkpoint 23 pass 2 P2-RV-01 / P3-RV-07: what a person must do that is not an open approval, read from the
         composed plane itself (never left to the caller to register): the stakeholder map the owner must confirm or a
@@ -1048,6 +1058,8 @@ class Conductor:
         # C's store before anyone is asked: the same current ask never needs a second human decision
         settle = getattr(getattr(self.cp, "requirements", None), "reconcile_quality_reviews", None)
         out = list(settle(self.project_id)) if settle is not None else []
+        own = getattr(self.human, "settle", None)            # what the person's signed decisions still have to do
+        out += list(own(self.project_id)) if own is not None else []
         # C06.7 (checkpoint 23 B2): the human REQUIREMENT_REVIEW of the set is asked first, and a SPEC approval is not
         # put to anyone while that review does not allow it (B's A01 would refuse the grant): it is asked once the
         # review is granted, never answered on the way there

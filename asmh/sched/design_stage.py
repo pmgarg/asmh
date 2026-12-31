@@ -808,12 +808,22 @@ def capability_gaps(compilation: Mapping[str, Any] | None, *, criteria_texts: Ma
 
 
 def _unrouted(compilation: Mapping[str, Any] | None, criteria_texts: Mapping[str, Any]) -> list[tuple[str, Any]]:
-    """(obligation id, the reason with its code) of every obligation of the design that no route takes."""
+    """(obligation id, the reason with its code) of every obligation of the design that no route takes. A need read from words that stand only
+    in the design's own steps, data or expected results is its author's to say otherwise (NEED_WORDS_SAID): no requirement asks for it."""
     if not compilation:
         return []
     from asmh.verify import api as verify_api
-    return [(str(oid), why) for oid, (route, why) in sorted(verify_api.design_routes(compilation, criteria_texts=criteria_texts).items())
-            if route is None and why]
+    obs = {o.get("id"): o for o in compilation.get("test_obligations") or () if isinstance(o, Mapping)}
+    out = []
+    for oid, (route, why) in sorted(verify_api.design_routes(compilation, criteria_texts=criteria_texts).items()):
+        if route is None and why:
+            if getattr(why, "said", ()) and why.code not in UNSAID and not verify_api.criterion_states(
+                    why, obs[oid], compilation, criteria_texts=criteria_texts):
+                why = verify_api.Reason("NEED_WORDS_SAID", f"{why}. No criterion it covers says that, only the design's own words here ("
+                                        f"{', '.join(map(repr, why.said))}): say what happens without them, or leave out what no criterion asks for. "
+                                        "If the product really needs it, submit the design as it is; the owner is then asked", why.said)
+            out.append((str(oid), why))
+    return out
 
 
 def open_slips(compilation: Mapping[str, Any] | None, *, criteria_texts: Mapping[str, Any]) -> list[Any]:
@@ -823,11 +833,12 @@ def open_slips(compilation: Mapping[str, Any] | None, *, criteria_texts: Mapping
 
 
 def unsaid_words(compilation: Mapping[str, Any] | None, *, criteria_texts: Mapping[str, Any]) -> list[dict[str, str]]:
-    """The effects and events of the design whose words do not say for certain what they are: {obligation, field, said}."""
+    """The effects, events, names and other words of the design that do not say for certain what they are: {obligation, field, said}."""
     from asmh.verify.api import unsaid_entries
     obs = {str(o.get("id")): o for o in (compilation or {}).get("test_obligations") or () if isinstance(o, Mapping)}
     return [{"obligation": oid, "field": field, "said": said} for oid, why in _unrouted(compilation, criteria_texts)
-            if getattr(why, "code", None) in UNSAID for field, said in unsaid_entries(obs[oid], why.code) or [("side_effects", str(why))]]
+            if getattr(why, "code", None) in UNSAID for field, said in ([("words", w) for w in why.said] or unsaid_entries(obs[oid], why.code)
+                                                                       or [("side_effects", str(why))])]
 
 
 def contract_slips(compilation: Mapping[str, Any] | None, *, criteria_texts: Mapping[str, Any]) -> list[str]:
@@ -844,7 +855,7 @@ def contract_slips(compilation: Mapping[str, Any] | None, *, criteria_texts: Map
 DESIGN_REFUSAL = "design_refusal"
 MAX_UNSAID_REFUSALS = 2     # refusals of the same words of an effect or event not said for certain; then the owner is asked about it
 MAX_UNSAID_ROUNDS = 6       # TBC (owner-tunable): refusals for such words, always other ones, of one design version; then the owner too
-UNSAID = frozenset({"NEED_EFFECT_SAID", "NEED_EVENT_SAID"})
+UNSAID = frozenset({"NEED_EFFECT_SAID", "NEED_EVENT_SAID", "NEED_NAME_SAID", "NEED_WORDS_SAID"})
 SAID_FIELDS = ("side_effects", "events_emitted")
 
 
@@ -892,7 +903,7 @@ def say_it_again(view, project_id: str, refusal_id: str) -> str:
     base = _design_base(view, project_id)
     rows = [p.entity_id for p in _refusals(view, project_id) if p.data.get("base") == base and p.data.get("unsaid")]
     n = 1 + (rows.index(refusal_id) if refusal_id in rows else len(rows))                  # a repeat after a stop is told the same
-    return (f"if neither the request nor a criterion tells what an effect or event named below is, submit the design again as it is, with a "
+    return (f"if neither the request nor a criterion tells what a name, effect or event named below is, submit the design again as it is, with a "
             f"`rationale` that begins with `not known, refused {n} times` and says why: the owner is then asked")
 
 
@@ -1498,7 +1509,7 @@ class DesignStageController:
             for e in body["unsaid"]:
                 where.setdefault(str(e["said"])[:120], []).append(str(e["obligation"]))
             rows = [f"{said!r} ({', '.join(obs[:3])}{f' and {len(obs) - 3} more' if len(obs) > 3 else ''})" for said, obs in where.items()]
-            what = "it does not say for certain what these expected effects or events are"
+            what = "it does not say for certain what these words, expected effects or events are"
         else:
             rows = [str(g)[:220] for g in body["gaps"]]
             what = f"{len(rows)} obligation(s) no phase-1 verifier route can observe"
