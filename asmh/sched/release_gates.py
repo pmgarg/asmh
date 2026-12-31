@@ -142,7 +142,7 @@ class ReleaseGates:
         exactly this tree; whether they still count is asked with the versions in force now."""
         ports, base = self._ports(pid), self._baseline(view, man)
         store, env = ports["publisher"].store, ports["environment"].current_digest()
-        suites, bundle, revoked = self.cp.phase2.gates.suites(view, pid), ports["publisher"].bundle_in_force(), store.revoked_ids()
+        suites, bundle, revoked = self.cp.phase2.gates.suites(view, pid, str(base["merge_request"])), ports["publisher"].bundle_in_force(), store.revoked_ids()
         out: dict[tuple[str, str], Answer] = {}
         for gate, item in CARRIED:
             mine = [r for r in store.by_subject({"scope": "GATE_ITEM", "subject": {"gate_item": {"gate": gate, "item": item}}})
@@ -415,7 +415,7 @@ class ReleaseGates:
         with self.cp.store.read() as u:
             view = ReadView(u)
             base, gates = self._baseline(view, man), self.cp.phase2.gates
-            have = {h["item"] for h in gates.held(pid, base["verified_commit"], base["tree"], gates.suites(view, pid))}
+            have = {h["item"] for h in gates.held(pid, base["verified_commit"], base["tree"], gates.suites(view, pid, str(base["merge_request"])))}
         mr = self.cp._integration[pid].project_requests().get(str(base["merge_request"]))
         if {item for _g, item in MEASURED} <= have or mr is None or mr.integration is None or mr.integration.record.get("tree") != base["tree"]:
             return
