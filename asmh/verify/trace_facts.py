@@ -150,6 +150,14 @@ def observations(rows: Sequence[tuple[Mapping[str, Any], str, str]], obligations
     return out
 
 
+def last_completed(runs: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """The last of a merge's verifications, oldest first, when it came to a usable end (PASS or UNVERIFIABLE); else no run at all: what an earlier one
+    executed never stands in for a later one that failed."""
+    if runs and runs[-1]["outcome"] in ("PASS", "UNVERIFIABLE"):
+        return dict(runs[-1])
+    return {"attempt": None, "coverage": {}, "tests": {}}
+
+
 def interface_facts(compilation: Mapping[str, Any]) -> dict[str, dict]:
     return {i["id"]: {"version": interface_version(i), "kind": i.get("kind"), "name": i.get("name"), "signature": i.get("signature") or {},
                       "in_scope": bool(i.get("realises"))} for i in compilation.get("interfaces") or []}
@@ -189,5 +197,5 @@ def unmatched_of(details: str) -> list[str] | None:
     return got if isinstance(got, list) and all(isinstance(x, str) for x in got) else None
 
 
-__all__ = ["PROTECTED_PATHS", "behaviour_kinds", "changed_regions", "executed_links", "executed_symbols", "interface_facts", "interface_version", "observations", "requirement_facts",
+__all__ = ["PROTECTED_PATHS", "behaviour_kinds", "changed_regions", "executed_links", "executed_symbols", "interface_facts", "interface_version", "last_completed", "observations", "requirement_facts",
            "stated_behaviour", "trace_items", "trace_suite", "approved_inputs", "tree_symbols", "unmatched_of"]

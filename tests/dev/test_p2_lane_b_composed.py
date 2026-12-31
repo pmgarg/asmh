@@ -14,6 +14,7 @@ import pytest
 from asmh.core.api import PolicyDenied, PreconditionFailed, ReadView, ValidationError, new_id, thaw
 from asmh.core.store import InMemoryStateStore
 from asmh.policy.api import HumanToken
+from asmh.sched import phase2_constraints as PC
 from asmh.sched.integration.githost import init_bare
 from asmh.sched.integration.plane import verification_plane
 from asmh.sched.phase2_package import BRANCH
@@ -350,13 +351,18 @@ def test_constraints_gates_trace_and_package_from_request_to_integrated_tree(flo
     for other in ("commit", "target"):                                              # P2-IR01: the same tree is not the same change
         of = f.change(**{other: "0" * 40})
         assert p2.constraints.graph_of(of).startswith("UNCHECKED") and p2.constraints.for_merge(of).startswith("UNCHECKED")
-        assert p2.constraints._evaluation_id(p.prj, of, rows) != p2.constraints._evaluation_id(p.prj, f.change(), rows)
+        assert p2.constraints._evaluation_id(p.prj, of, rows, "x") != p2.constraints._evaluation_id(p.prj, f.change(), rows, "x")
         for c in rows:                                                              # nor its rule's result or a person's check of it
             key = f"{c['id']}@{c['version']}"
             assert ruled.check_for(p.prj, key, f.change().checked)["verdict"] == "PASS" and ruled.check_for(p.prj, key, of.checked) is None
     with pytest.MonkeyPatch.context() as mp:                                        # nor is it evaluated once the task ran again
         mp.setattr(p2.constraints, "_runs", lambda _task, was=p2.constraints._runs(f.task): [*was, "run_later"])
         assert p2.constraints.graph_of(f.change()).startswith("UNCHECKED")
+    assert p2.constraints.for_merge(f.change()) is None
+    with pytest.MonkeyPatch.context() as mp:                                        # nor once one of its runs called another tool, which nobody evaluated
+        ran = PC.trajectory_evidence
+        mp.setattr(PC, "trajectory_evidence", lambda events, runs: ((lambda c, n: ([*c, {"seq": 10 ** 6, "argv": ["curl", "x"]}], n))(*ran(events, runs))))
+        assert p2.constraints.graph_of(f.change()).startswith("UNCHECKED") and p2.constraints.for_merge(f.change()).startswith("UNCHECKED")
     mr = f.request()
     with pytest.MonkeyPatch.context() as mp, p.store.read() as u:                   # P2-IR02: evidence of a rule is of the design it was made under
         view, commit, tree = ReadView(u), mr.requested_commit, mr.integration.record["tree"]

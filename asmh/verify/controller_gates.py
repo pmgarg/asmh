@@ -129,7 +129,7 @@ def quality(session: Any, job: Any, a: Asked) -> Found:
     """QLT-1: every approved target, measured in the tree or in this service's own runs of it. ``dated``: {target: {set_at, late?}} by the control plane's
     log (FR-AC-03, set before coding). ``merge_request``, ``attempt``: the request, and the run that verified it last ("" where no target is measured in
     a run). Only what this service measured for that request counts, in the environment in force, under the approvals in force and with the protected
-    tests in force."""
+    tests in force. That last run has to be such a one itself: no older run speaks in its place."""
     from asmh.req.api import tree_entries
     about = a.about
     reqs, dated = a.what.requirements, about["dated"]
@@ -138,24 +138,24 @@ def quality(session: Any, job: Any, a: Asked) -> Found:
         raise PolicyDenied(f"the targets that are approved here are {[t['id'] for t in targets]}: for each of them, and no other, it is said when it was set")
     criteria = {t["id"]: set(reqs[t["id"]].get("criteria") or ()) for t in targets}
     approved_now = T.approved_inputs(reqs, a.what.design)
-    suite = G.quality_suite(G.quality_rules(targets, approved_now, a.phase), merge_request=about["merge_request"], commit=a.commit, target=about["target"],
-                            attempt=about["attempt"])
     scopes = {t: G.target_scope(a.what.design, cs, a.what.texts, a.phase) for t, cs in criteria.items() if measures(reqs[t]) not in (None, "TREE")}
     mine = _runs(session, a, about["target"], about["merge_request"]) if scopes else []
     if (last := mine[-1]["run"] if mine else "") != about["attempt"]:
         raise PolicyDenied(f"the last verification of merge request {about['merge_request'][:60]} for this commit and target revision was the run "
                            f"{last or 'none'} here, not {about['attempt'][:60] or 'none'}")
-    runs = G.of_these_inputs(mine, target=about["target"], commit=a.commit, environment=a.environment, approved=approved_now)
+    runs = G.of_these_inputs(mine, latest=about["attempt"], target=about["target"], commit=a.commit, environment=a.environment, approved=approved_now)
 
     def in_force(obligation: str) -> list[tuple[str, str]]:
         return [(t["handle"], t["body_digest"]) for t in session.store.usable_tests(CONTROLLER, obligation, purpose="the tests that measure a quality target")]
+    suite = G.quality_suite(G.quality_rules(targets, approved_now, a.phase), merge_request=about["merge_request"], commit=a.commit, target=about["target"],
+                            attempt=about["attempt"], tests=G.measuring_tests(a.what.design, {c for t in scopes for c in criteria[t]}, in_force))
     measured = G.measure_targets(targets, reqs, scopes, G.tree_measures(a.files, tree_entries(a.repo, a.tree), a.elsewhere), a.tree, runs, in_force)
     verdict, rows, text = G.quality_result([{**t, **dated[t["id"]]} for t in targets], measured)
     return Found({"suite_id": G.QUALITY_SUITE, "digest": suite}, {"QLT-1": {
         "scope": "GATE_ITEM", "gate_item": {"gate": "QUALITY", "item": "QLT-1"}, "outcome": verdict, "details": f"{len(rows)} targets, rows {record_digest(rows)}: {text}"}},
         f"the merge into {about['target']} for merge request {about['merge_request']}; when each target was set and coding began, as the control plane's log has it; "
-        f"its runs {[r['attempt'] for r in runs]}, not counted {[r['attempt'] for r in mine if r['attempt'] not in {x['attempt'] for x in runs}]} (another environment or "
-        "other approvals)",
+        f"its runs {[r['attempt'] for r in runs]}, not counted {[r['attempt'] for r in mine if r['attempt'] not in {x['attempt'] for x in runs}]} (they, or "
+        "the last of them, ran in another environment or under other approvals)",
         {"verdict": verdict, "rows": rows})
 
 
@@ -174,8 +174,7 @@ def trace(session: Any, job: Any, a: Asked) -> Found:
     unread: dict[str, str] = {}
     symbols = T.tree_symbols(a.files, unread)
     target = git(a.repo, "rev-parse", "--verify", "-q", f"{about['integrated']}^1").stdout.decode().strip()
-    runs = [r for r in _runs(session, a, target, about["merge_request"]) if r["outcome"] in ("PASS", "UNVERIFIABLE")]
-    run = runs[-1] if runs else {"attempt": None, "coverage": {}, "tests": {}}
+    run = T.last_completed(_runs(session, a, target, about["merge_request"]))
     coverage, regions = T.executed_symbols(run["coverage"], symbols), T.changed_regions(changed, commit, symbols)
     version_of = _versions(a, reqs, comp, symbols, run, commit)
     ref = {"artifact_id": str(about["report"].get("design")), "digest": record_digest(comp)}

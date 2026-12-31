@@ -155,9 +155,11 @@ class GateControl:
         out = {ARCH_SUITE: G.architecture_suite(adrs, specs, self._design(view, project_id)), TRACE_SUITE: self.cp.phase2.trace.baseline_digest(view, project_id)}
         mr = view.projection("record:merge_request", mr_id) if mr_id else None
         if mr is not None and mr.data.get("integration"):
+            measured = {c for t in self._in_runs(view, project_id) for c in self._criteria(view, t)}
             out[QUALITY_SUITE] = G.quality_suite(
                 self.quality_rules(view, project_id), merge_request=mr_id, commit=mr.data["requested_commit"],
-                target=mr.data["integration"]["record"]["target_revision"], attempt=self._verifying(view, project_id, mr))
+                target=mr.data["integration"]["record"]["target_revision"], attempt=self._verifying(view, project_id, mr),
+                tests=G.measuring_tests(self._design(view, project_id), measured, self._in_force(project_id)) if measured else {})
         return out
 
     def approved_inputs(self, view: Any, project_id: str) -> str:
@@ -323,8 +325,8 @@ class GateControl:
                     self._listing(project_id, mr, commit, tree, suites[QUALITY_SUITE], rules, got["value"]["verdict"], got["value"]["rows"])
                     found |= got["outcomes"]
             else:
-                runs = G.of_these_inputs(self.cp.phase2.trace.runs_of(project_id, {"tree": tree, "merge_request": mr.id}, host), target=target, commit=commit,
-                                         environment=self.composed[project_id]["environment"].current_digest(), approved=approved)
+                runs = G.of_these_inputs(self.cp.phase2.trace.runs_of(project_id, {"tree": tree, "merge_request": mr.id}, host), latest=attempt, target=target,
+                                         commit=commit, environment=self.composed[project_id]["environment"].current_digest(), approved=approved)
                 verdict, rows, text = G.quality_result(targets, self.measure(project_id, targets, files, tree, host, runs))
                 listing = self._listing(project_id, mr, commit, tree, suites[QUALITY_SUITE], rules, verdict, rows)
                 self.publish(project_id, scope="GATE_ITEM", gate_item={"gate": "QUALITY", "item": "QLT-1"}, commit=commit,
@@ -341,8 +343,9 @@ class GateControl:
     # ------------------------------------------------------------------------------------------- broken rules (CR-0078)
     @staticmethod
     def _broken_id(project_id: str, mr: Any, suite: str) -> str:
+        """Of one build task too: what a change is not charged with depends on the tasks that are merged once its own is."""
         r = mr.integration.record
-        return derived("art", BROKEN, project_id, mr.requested_commit, r["tree"], str(r.get("target_revision")), suite)
+        return derived("art", BROKEN, project_id, mr.task, mr.requested_commit, r["tree"], str(r.get("target_revision")), suite)
 
     def _broken_record(self, project_id: str, mr: Any, suite: str) -> Any:
         with self.cp.store.read() as u:
@@ -421,7 +424,7 @@ class GateControl:
             if not G.compile_adr_checks(adrs, specs)[0]:
                 return []
             r, suite = mr.data["integration"]["record"], self.suites(view, project_id, None)[ARCH_SUITE]
-            p = view.projection(f"record:{BROKEN}", derived("art", BROKEN, project_id, mr.data["requested_commit"], r["tree"],
+            p = view.projection(f"record:{BROKEN}", derived("art", BROKEN, project_id, mr.data["task"], mr.data["requested_commit"], r["tree"],
                                                             str(r.get("target_revision")), suite))
         if p is None:
             return [Reason("ARCHITECTURE_NOT_CHECKED", "ARC-1, ARC-3: the accepted architecture rules are not checked on this tree yet")]
@@ -547,7 +550,8 @@ class GateControl:
         on this tree does not hold the merge of ``task_id`` while a criterion of its tests is of a task that is neither merged nor this
         one: no tree before that task's can show it, and that task may wait for this merge. The merge of that task has no such excuse.
 
-        ``merge_request`` is judged on the evaluation over its own latest verification, and on a miss any request of the tree showed. A tree
+        ``merge_request`` is judged only on its own evaluation, over its latest verification and with the protected tests in force (P2-IR03): what the
+        tree of another request showed is written in that request's evaluation and blocks nothing here. A tree
         that has no value for a target is the builder's to change (planning, like a miss); a run that showed too little is run again (wait). A
         waiver of QLT-1 in force for exactly this merge request (GateService.waived) lifts what an evaluation listed, never a missing evaluation."""
         with self.cp.store.read() as u:
@@ -563,14 +567,14 @@ class GateControl:
             have = self._delivered(view, project_id, task_id)
             later = {t for t, how in mine.items() if how != "TREE" and self._scope(view, project_id, t)["criteria"] - have}
             own = view.projection("record:merge_request", merge_request) if merge_request else None
-            latest = (merge_request, ((own.data.get("integration") or {}) if own is not None else {}).get("attempt_id"))
+            latest = (merge_request, ((own.data.get("integration") or {}) if own is not None else {}).get("attempt_id"),
+                      self.suites(view, project_id, merge_request).get(QUALITY_SUITE) if own is not None and mine else None)
             rows: dict[str, dict] = {}
             for p in view.projections(f"record:{EVALUATION}"):
                 if (p.data.get("project_id"), p.data["tree"], p.data.get("rules")) == (project_id, tree, rules):
-                    mine_too = merge_request is None or (p.data["merge_request"], p.data.get("attempt")) == latest
-                    for r in thaw(p.data)["targets"]:                  # several evaluations of one tree: a miss is never outvoted
-                        if not mine_too and r["verdict"] != "FAIL":
-                            continue
+                    if merge_request is not None and (p.data["merge_request"], p.data.get("attempt"), p.data.get("suite")) != latest:
+                        continue
+                    for r in thaw(p.data)["targets"]:                  # several evaluations of it: a miss is never outvoted
                         if r["target"] not in rows or WORSE[r["verdict"]] > WORSE[rows[r["target"]]["verdict"]]:
                             rows[r["target"]] = r
         out = [Reason("GATE_NOT_SIGNED", f"{item}: the verification controller's service signed no evaluation of this tree" + (

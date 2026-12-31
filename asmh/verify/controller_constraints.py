@@ -16,8 +16,8 @@ What it takes from the control plane, and the signed text says so: which revisio
 every evidence), and the tool calls of the task's runs, which only the control plane's log knows (HLD section 8).
 
 Whatever it finds is signed: PASS, FAIL or UNVERIFIABLE. An UNVERIFIABLE one decides nothing: it says that no merge can rest on this evaluation. The
-evidence is of one change (P2-IR01): its subject names the candidate commit and the tree, its suite's digest covers the constraints, the task and the
-target revision."""
+evidence is of one change (P2-IR01): its subject names the candidate commit and the tree, its suite's digest covers the constraints, the task, the
+target revision and the runs with their tool calls."""
 from __future__ import annotations
 
 import secrets
@@ -27,7 +27,6 @@ from typing import Any, Callable, Mapping, Sequence
 
 from asmh.core.api import AsmhError, PolicyDenied, ValidationError, bytes_digest, extract_tree, record_digest, thaw, tree_archive, workdirs
 from asmh.thread.api import EvidenceProducer
-from asmh.verify import wire
 from asmh.verify.controller_approved import approved
 from asmh.verify.controller_reviews import scope_problems, trust
 from asmh.verify.signed_evidence import EvidencePublisher
@@ -188,13 +187,14 @@ def constraint_evidence(session: Any, job: Any, *, repository: str, commit: str,
         extract_tree(tree_archive(repo, tree)[0], root, outside=False)
         evidence = RQ.checked_evidence(repo, target=target, tree=own, commit=commit, files=RQ.tree_texts(root), **facts, on=tree)
     found = RQ.constraint_evaluation(constraints, evidence, recorded)
-    mine_said = RQ.constraint_statement(found, constraints, task=task, commit=commit, tree=tree, target=target, shipped=shipped)
+    mine_said = RQ.constraint_statement(found, constraints, task=task, commit=commit, tree=tree, target=target, shipped=shipped,
+                                        calls=(called := RQ.constraint_calls(**facts)))
     if {k: said.get(k) for k in ("outcome", "suite", "details")} != {k: mine_said[k] for k in ("outcome", "suite", "details")}:
         raise PolicyDenied(f"this service finds {mine_said['outcome']} for the constraints of tree {tree[:12]}, with other results than the control plane: "
                            f"{RQ.constraint_verdict(found, constraints) or 'every mandatory one passed'}: {mine_said['details']}"[:1000])
     if (env := record_digest(session.verification_identity(phase, native))) != environment_digest:
         raise PolicyDenied(f"the verification environment here is {env}, not {str(environment_digest)[:80]}")
-    number, called = "cons_" + secrets.token_hex(12), bytes_digest(wire.encode(facts))
+    number = "cons_" + secrets.token_hex(12)
     later = "" if shipped is None else f", as the later commit {shipped} ships it, which is no evidence for a merge"
     aside = sorted(set(in_force) - set(evaluated))
     text = (f"{len(constraints)} accepted constraints on the merge into {target}{later}; not of task {task} as the control plane cut the build: "

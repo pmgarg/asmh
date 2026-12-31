@@ -24,7 +24,8 @@ STAND_IN = {"kvm_real_model_trial": 7, "kvm_real_attended_trial": 7, "kvm_rm_res
 QA_PERSON = {"kvm_real_e07_trial", "kvm_real_e07_body", "kvm_real_e07_rehearsal", "kvm_real_protected_e05", "kvm_real_attended_e07_trial",
              "kvm_real_attended_e07_body"}
 NO_PRODUCT = {"kvm_rm_design_eval"}                       # grades designs: no manifest, no product
-NO_MODEL = {"kvm_real_cancel_drill"}                      # the free cancellation drill: a scripted trial without a key (decision 30)
+# the free cancellation drill: a scripted trial without a key (decision 30); the free start checks open no trial and ask no model
+NO_MODEL = {"kvm_real_cancel_drill", "kvm_real_start_checks", "kvm_real_phase2_start_checks"}
 
 
 def test_every_driver_the_paid_workflow_accepts_is_classified():

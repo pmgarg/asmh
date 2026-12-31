@@ -19,10 +19,13 @@ from tests.dev.test_pi_composed import pi_image  # noqa: F401 (fixture)
 PROGRAM = "tests/dev/kvm_real_protected_e05.py"
 
 
-def checks(reservation: str, allowance: float, identity_keys) -> list[tuple]:  # noqa: F811
+def checks(reservation: str, allowance: float, identity_keys, program: str = PROGRAM, model: str = "none",
+           independent_suite: bool = True) -> list[tuple]:  # noqa: F811
+    """`program`, `model`: what the owner's protocol is signed for. `independent_suite` False: a run whose QA is not an independent suite; it is asked
+    that none is recorded for its reservation, and not for the two proofs that only a run with a suite needs."""
     from asmh.evals.replay_gate import require_gate_pass
     from tests.dev import data_protection_drill
-    from tests.dev.acceptance_run import acceptance_for, verifier_qualification
+    from tests.dev.acceptance_run import acceptance_for, refuse_recorded_suite, verifier_qualification
     from asmh.core.api import thaw
     from asmh.evals.api import load_protocol, protocol_digest
     from tests.dev.owner_policy import owner_signed_policy, protected_register
@@ -34,17 +37,19 @@ def checks(reservation: str, allowance: float, identity_keys) -> list[tuple]:  #
     def protocol():
         # the broker is asked with the record as it is, also when it was signed for another commit: the services check it for their own
         kept["record"] = json.loads(protected_register(K.ROOT, review_path(protocol_digest(thaw(load_protocol())), base)))
-        owner_signed_protocol(PaidRun(base, whole, PROGRAM, settings={"request": K.request_variant()}))
+        owner_signed_protocol(PaidRun(base, whole, program, model, settings={"request": K.request_variant()}))
 
     def commit():
         import subprocess
         return subprocess.run(["git", "rev-parse", "HEAD"], cwd=K.ROOT, capture_output=True, text=True, check=True, timeout=30).stdout.strip()
-    return [
+    suite = ("the acceptance suite and its record", lambda: acceptance_for(base) and None) if independent_suite else \
+        ("no independent suite recorded for this run", lambda: refuse_recorded_suite(base))
+    asked = [
         ("the replay gate", lambda: require_gate_pass(repo=K.ROOT, reservation=os.environ.get("ASMH_LEDGER_RUN"))),
         ("the reviewers' register", K._governance_register),
         ("the owner's signed policy", lambda: owner_signed_policy() and None),
         ("the owner's signed protocol", protocol),
-        ("the acceptance suite and its record", lambda: acceptance_for(base) and None),
+        suite,
         ("data protection of the runner", lambda: PC.with_deployed_keys(K.require_protected_runner)),
         ("a product in its microVM", lambda: K.require_product_vm(Path(os.environ["ASMH_BENCH_ARTEFACTS"]), Path(os.environ["ASMH_TRIAL_ROOTFS"]))),
         ("signer, controller and broker", lambda: PC.require_zones(reservation=base, budget_usd=whole, allowance_usd=allowance, prices=K.model_prices(),
@@ -55,6 +60,7 @@ def checks(reservation: str, allowance: float, identity_keys) -> list[tuple]:  #
         ("the security boundaries", PC.demonstrate_boundaries),
         ("the data protection drill", lambda: data_protection_drill.run(identity_keys, checkout=K.ROOT)),
     ]
+    return asked if independent_suite else [c for c in asked if c[0] not in ("the verifier's qualification", "the role sandboxes for this commit")]
 
 
 def ask(todo: list[tuple], say=print) -> dict[str, str]:
@@ -74,13 +80,17 @@ def ask(todo: list[tuple], say=print) -> dict[str, str]:
     return out
 
 
-def test_everything_a_protected_run_asks_before_it_opens(pi_image, identity_keys, capfd):  # noqa: F811
+def look(todo: list[tuple], capfd) -> None:
     def say(text):
         with capfd.disabled():
             print(text, flush=True)
-    run = os.environ.get("ASMH_START_CHECKS_FOR") or os.environ["ASMH_LEDGER_RUN"]
-    said = ask(checks(run, float(os.environ["ASMH_MODEL_BUDGET_USD"]), identity_keys), say)
+    said = ask(todo, say)
     if os.environ.get("ASMH_KVM_REPORT"):
         Path(os.environ["ASMH_KVM_REPORT"]).write_text(json.dumps({"start_checks": said}, indent=1, sort_keys=True), encoding="utf-8")
     refused = {n: s for n, s in said.items() if s.startswith("REFUSED")}
     assert not refused, sorted(refused)
+
+
+def test_everything_a_protected_run_asks_before_it_opens(pi_image, identity_keys, capfd):  # noqa: F811
+    run = os.environ.get("ASMH_START_CHECKS_FOR") or os.environ["ASMH_LEDGER_RUN"]
+    look(checks(run, float(os.environ["ASMH_MODEL_BUDGET_USD"]), identity_keys), capfd)

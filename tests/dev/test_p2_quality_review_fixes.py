@@ -192,10 +192,44 @@ def test_a_second_request_of_the_same_commit_and_tree_is_judged_on_its_own_run(f
         q = rows[m.id]
         assert q["attempt"] == m.integration.attempt_id and m.integration.attempt_id in str(q["targets"]) and q["verdict"] == "PASS"
     assert g.check(f.p.prj, a, files, None) == [] == g.check(f.p.prj, b, files, None)      # each once
-    # ---- a miss that any request of the tree showed holds every one of them
-    bad = {**rows[a.id], "attempt": "att_x", "targets": [{**t, "verdict": "FAIL", "why": "slow"} for t in rows[a.id]["targets"][:1]]}
-    f.p.eng.put_record("quality_evaluation", "art_01J00000000000000000000008", bad, project_id=f.p.prj, actor=IF.SVC, idempotency_key="x", expected_version=0)
+    # ---- a miss blocks the request whose latest verification showed it, and no other one (P2-IR03)
+    for n, (of, over) in enumerate(((a, {}), (a, {"attempt": "att_x"}), (b, {"attempt": "att_x"}), (b, {"suite": rows[a.id]["suite"]}))):
+        bad = {**rows[of.id], **over, "targets": [{**t, "verdict": "FAIL", "why": "slow"} for t in rows[of.id]["targets"][:1]]}
+        f.p.eng.put_record("quality_evaluation", f"art_01J0000000000000000000000{n}", bad, project_id=f.p.prj, actor=IF.SVC, idempotency_key=f"x{n}", expected_version=0)
+        assert (codes(f, a.id), codes(f, b.id)) == (["QUALITY_TARGET_MISSED"], []), (n, over)
+    own = {**rows[b.id], "targets": [{**t, "verdict": "FAIL", "why": "slow"} for t in rows[b.id]["targets"][:1]]}
+    f.p.eng.put_record("quality_evaluation", "art_01J00000000000000000000008", own, project_id=f.p.prj, actor=IF.SVC, idempotency_key="x", expected_version=0)
     assert codes(f, b.id) == ["QUALITY_TARGET_MISSED"]
+
+
+@needs_grader
+def test_signed_evidence_is_not_used_again_when_other_protected_tests_decide(flow, monkeypatch):  # noqa: F811
+    """P2-IR03: the same request, commit, target, run, environment and approvals, but another protected test in force. What was signed is no answer now."""
+    f = flow(nfrs=[("performance efficiency", "max response time <= 5000 ms")])
+    assert f.verify()[0]["action"] == "T12"
+    f.worker("integration")
+    f.worker("phase2")
+    g, m = f.p.cp.phase2.gates, f.request()
+    tree, commit = m.integration.record["tree"], m.requested_commit
+
+    def counts():
+        with f.p.store.read() as u:
+            suites = g.suites(ReadView(u), f.p.prj, m.id)
+        return "QLT-1" in {i["item"] for i in g.held(f.p.prj, commit, tree, suites)}, g._judged(f.p.prj, m, suites["asmh-quality-targets"]), codes(f)
+    assert counts() == (True, True, [])
+    real = g._in_force
+    for tests in (lambda now: [*now, ("tst_new", "sha256:" + "1" * 64)], lambda now: [(now[0][0], "sha256:" + "1" * 64)], lambda now: []):
+        with monkeypatch.context() as mp:
+            mp.setattr(g, "_in_force", lambda project, tests=tests: lambda o: tests(real(project)(o)))
+            assert counts() == (False, False, ["QUALITY_NOT_MEASURED"])
+            assert f.plane.integration.merge_decision(m.id)[0]
+    assert counts() == (True, True, [])                                    # the order in which the store names them says nothing
+    monkeypatch.setattr(g, "_in_force", lambda project: lambda o: real(project)(o)[::-1])
+    assert counts() == (True, True, [])
+    monkeypatch.setattr(g, "_in_force", lambda project: lambda o: [*real(project)(o), ("tst_new", "sha256:" + "1" * 64)])
+    acts = g.check(f.p.prj, m, f.p.cp.phase2.files(f.host, tree), None)     # asked again: what this run ran decides nothing now
+    assert [(x["item"], x["result"]) for x in acts if x["action"] == "GATE_EVIDENCE"] == [("QLT-1", "UNVERIFIABLE")]
+    assert codes(f) == ["QUALITY_NOT_MEASURED"] and "with other protected tests of" in g.outdated(f.p.prj, m.id)
 
 
 def link(monkeypatch, *links):

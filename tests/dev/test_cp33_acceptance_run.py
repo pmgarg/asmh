@@ -198,6 +198,28 @@ def test_the_start_checks_ask_all_and_say_which_wait_for_the_owner():
     assert [s.split(":")[0] for s in said.values()] == ["REFUSED", "WAITS FOR THE OWNER", "ok", "REFUSED", "ok"] and len(lines) == 5
 
 
+def test_phase_2s_start_checks_ask_for_its_own_paid_run(monkeypatch):
+    """Its program, its reservation with the whole budget, and no question that only a run with an independent suite has to answer."""
+    from tests.dev import kvm_real_attended_trial, kvm_real_phase2_start_checks as P2, kvm_real_start_checks as S, owner_protocol, owner_policy
+    seen = []
+    monkeypatch.setattr(owner_policy, "protected_register", lambda *_a: b"{}")
+    monkeypatch.setattr(owner_protocol, "owner_signed_protocol", seen.append)
+    todo = dict(P2.checks(None))
+    todo["the owner's signed protocol"]()
+    [run] = seen
+    assert (run.reservation, run.budget_usd, run.program, run.model, run.settings) == \
+        ("reservation:phase2-repeat-5", 5.0, "tests/dev/kvm_real_attended_trial.py", kvm_real_attended_trial.K.MODEL_ID, {"request": "full"})
+    assert f'program="{P2.PROGRAM}"' in Path(kvm_real_attended_trial.__file__).read_text(), "the program that says so itself"
+    e05 = dict(S.checks("reservation:any", 1.0, None))
+    assert set(e05) - set(todo) == {"the acceptance suite and its record", "the verifier's qualification", "the role sandboxes for this commit"}
+    assert set(todo) - set(e05) == {"no independent suite recorded for this run"}
+    asked = []
+    monkeypatch.setattr(A, "protected_file", lambda path: asked.append(path) or json.dumps({"format": "x", "suites": []}).encode())
+    monkeypatch.setattr(A, "recorded_suite", lambda run, raw: {"reservation": run})
+    with pytest.raises(A.AcceptanceRefused):
+        dict(P2.checks(None))["no independent suite recorded for this run"]()
+
+
 def test_a_rehearsal_publishes_its_whole_report(tmp_path, owner):
     _r, summary = launch(tmp_path, owner, publish=True)
     assert summary["full_report"]["request"] == SECRET

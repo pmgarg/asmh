@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from asmh.arch.adr_checks import check_layering
+from asmh.core.api import thaw
 from asmh.sched import phase2_gates as PG
 from asmh.sched.phase2_gates import _EXIT, GateControl
 from tests.dev import test_p2_lane_b_composed as LB
@@ -39,6 +40,13 @@ def test_a_change_that_breaks_a_rule_goes_back_to_its_builder(flow):  # noqa: F8
     (rec,) = f.rows("architecture_evaluation")
     assert [b["kind"] for b in rec["broken"]] == ["LAYERING"] and rec["already"] == []
     assert f.gate_items("ARC-1")[0]["result"]["outcome"] == "FAIL"
+    # ---- the same commit and tree for another build task: what is not charged to a change depends on its task, so this record is none of its own
+    mine, other = f.request(), "art_01J00000000000000000000007"
+    with f.p.store.read() as u:
+        data = thaw(u.projections.get("record:merge_request", mine.id).data)
+    for v, (task, code) in enumerate(((mine.task, "ARCHITECTURE_RULE_BROKEN"), ("tsk_01J00000000000000000000007", "ARCHITECTURE_NOT_CHECKED"))):
+        f.p.eng.put_record("merge_request", other, {**data, "task": task}, project_id=f.p.prj, actor=LB.IF.SVC, idempotency_key=task, expected_version=v)
+        assert [r.code for r in f.p.cp.phase2.gates.broken_rules(f.p.prj, other)] == [code]
 
 
 @needs_grader
