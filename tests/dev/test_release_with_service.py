@@ -13,6 +13,7 @@ import json
 import os
 import shlex
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from itertools import pairwise
 from pathlib import Path
 from types import SimpleNamespace
@@ -31,7 +32,7 @@ from asmh.security.api import LiveKeyRegister, latest_statement, merge_chain
 from asmh.security.signer_deploy import LocalZone
 from asmh.verify import controller_reviews as reviews
 from asmh.verify.qa_signers import REGISTER_FORMAT
-from tests.dev import path_world
+from tests.dev import owner_signing, path_world
 from tests.dev import release_world as W
 from tests.dev import sign_in_words as SW
 from tests.dev import signed_approvals as SA
@@ -46,7 +47,7 @@ from tests.dev.test_controller_service import PRJ
 from tests.dev.test_ir_protected_composition import _a_person_signs, _both, _close, _owner_signs_tier_1, services  # noqa: F401 (fixture)
 from tests.dev.test_p2_lane_b_composed import needs_grader
 
-VERIFIER = owner_key("vera-verifier", INDEPENDENT_VERIFIER)      # who releases does not review
+VERIFIER = owner_key("rita", INDEPENDENT_VERIFIER)               # who releases reviews nothing of it: the deployer refuses an approver whose signed review the service holds
 BEFORE_STAGING = {"REQ-1", "REQ-2", "REQ-3", "FUN-1", "FUN-2", "FUN-3", "RGR-1", "ARC-1", "ARC-2", "ARC-3", "QLT-1", "QLT-2", "SEC-1", "SEC-2", "SUP-1", "SUP-2",
                   "APV-1", "APV-2"}
 
@@ -87,6 +88,7 @@ class ServiceWorld(PathWorld):
     def product(self, monkeypatch):
         self.signed, self.answered = _owner_signs_tier_1(monkeypatch, IF, self.at / "owner-inbox"), []
         _a_person_of_qa_signs(monkeypatch)
+        monkeypatch.setattr(owner_signing, "signed_source_review", partial(owner_signing.signed_source_review, key=VERIFIER))
         _a_person_signs(monkeypatch, IF, self.at / "approvals", self.answered)
         return super().product(verification_service=self.service_zone.service, requirement_review=SA.owner_signs(monkeypatch, self.at / "requirement-review"))
 
