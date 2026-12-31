@@ -64,7 +64,13 @@ def requirements(p: Any, t: Any) -> list:
 def design(p: Any, t: Any) -> list:
     """Both rounds: one interface for each operation and script, with every approved criterion. The architecture decision of the first stays."""
     from tests.dev.phase2_trial import trial_design
-    return SCRIPT["DESIGN"](p, t) if len(p.tasks("DESIGN")) == 1 else trial_design(p, t)
+    if len(p.tasks("DESIGN")) == 1:
+        return SCRIPT["DESIGN"](p, t)
+    out = trial_design(p, t)
+    for i in out[0][2]["compilation"]["interfaces"]:
+        if i["kind"] == "CLI_COMMAND":
+            i["signature"]["exit_codes"] = [0]                       # as in the first round: no criterion names another end (CR-0111)
+    return out
 
 
 def new_criteria(p: Any) -> list[str]:
