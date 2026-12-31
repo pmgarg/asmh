@@ -294,14 +294,15 @@ _BARE_ANSWER = ("; if the criterion states no more than a success status, the te
 
 
 def served_criteria(view: Any, project_id: str, comp: Mapping, *, phase: int) -> dict[str, list[str]]:
-    """Per tier-2 obligation of the design, the criteria a protected test must exercise: all it covers but the CLI-only
-    ones (the product journey's, CR-0018) and those of requirements that are not APPROVED (no evidence is ever signed
-    for them)."""
+    """Per obligation of the design that a test is ordered for (:func:`_ordered_tiers`), the criteria a protected test must exercise: all it covers but
+    the CLI-only ones (the product journey's, CR-0018) and those of requirements that are not APPROVED (no evidence is ever signed for them). A change
+    of a finished product can give the tier 1 obligation of an interface another criterion: the test it has does not exercise that one."""
+    tiers = _ordered_tiers(current_design_record(view, project_id))
     approved = {p.entity_id for p in view.projections("requirement") if p.data.get("project_id") == project_id
                 and p.state == "APPROVED" and not p.data.get("stale")}
     cli_only = cli_only_criteria(comp.get("interfaces"), phase=phase)
     return {o["id"]: [c for c in o.get("criteria") or () if c not in cli_only and criterion_requirement(c) in approved]
-            for o in comp.get("test_obligations") or () if o.get("tier") == 2}
+            for o in comp.get("test_obligations") or () if o.get("tier") in tiers}
 
 
 def suite_status(view: Any, project_id: str, comp: Mapping, store: Any, obligation_ids: Any, *, purpose: str, phase: int) -> dict[str, str]:
@@ -626,7 +627,7 @@ class ProtectedTestJobs:
             return signature_of(ReadView(u), project_id, facts)
 
     def _unexercised(self, project_id: str, store: Any) -> set[tuple[str, str]]:
-        """(obligation, criterion) for each criterion a tier-2 obligation of the current design serves that no usable test of it exercises."""
+        """(obligation, criterion) for each criterion an obligation of the current design serves that no usable test of it exercises."""
         with self.engine.store.read() as u:
             view = ReadView(u)
             comp, _ = _compilation(current_design_record(view, project_id))

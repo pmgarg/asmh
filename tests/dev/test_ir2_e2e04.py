@@ -26,14 +26,14 @@ OB = "TO-APPROVE"
 class Two(World):
     """One tier-2 obligation that covers AC1 and AC2 (and, with ``more``, further obligations)."""
 
-    def __init__(self, more=()):
+    def __init__(self, more=(), compiled=False):
         super().__init__()
         self.ac1, self.ac2 = f"{self.pl.rid}.AC1", f"{self.pl.rid}.AC2"
-        obs = [(OB, 2, [self.ac1, self.ac2]), *((o, 2, [c.replace("RID", self.pl.rid) for c in cs]) for o, cs in more)]
+        obs = [(OB, 2, [self.ac1, self.ac2]), *((o, *(tier or [2]), [c.replace("RID", self.pl.rid) for c in cs]) for o, *tier, cs in more)]
         # the design alone (manual_design would also file the fixture's tests)
         IF.review_design(self.p, self.p.eng.put_record(
             "design_compilation", new_id("art"), {"project_id": self.p.prj, "content": compilation(
-                self.p.prj, self.pl.rid, obs)}, project_id=self.p.prj, actor=IF.DESIGNER, idempotency_key=new_id("evt"),
+                self.p.prj, self.pl.rid, obs), **({"compiled": {"submission_digest": "sha256:" + "0" * 64}} if compiled else {})}, project_id=self.p.prj, actor=IF.DESIGNER, idempotency_key=new_id("evt"),
             expected_version=0))
 
     def file(self, crit, *, oid=OB, critical=False, criteria=None):
@@ -92,6 +92,29 @@ def test_another_obligation_s_test_of_a_shared_criterion_does_not_replace_its_ow
         w.end(a["task"])
     assert w.p.cp._protected_readiness(w.p.prj, both) == {OB: True, "TO-LIST": True}
     assert w.jobs().order_missing(w.p.prj) == []
+
+
+UNIT = "TO-U-APPROVE"
+
+
+@pytest.mark.parametrize("compiled", [True, False])
+def test_the_interface_s_own_obligation_gets_a_test_of_the_criterion_that_a_change_gave_it(compiled):
+    """FR-VR-23, P15: a design of the phase 2 compiler names one criterion in the tier 1 obligation of an interface. A change of a finished product
+    can put a new one in its place. The test there exercises the old one; before the correction nobody was asked for another, and verification
+    waited for it until the change was given up. The planner's own phase 1 design has no such order."""
+    w = Two(more=[(UNIT, 1, ["RID.AC2"])], compiled=compiled)
+    w.p.cp.protected_store_of = lambda pid: w.pl.stores.get(pid)
+    w.file(w.ac1)
+    w.file(w.ac2)
+    w.file(w.ac1, oid=UNIT, criteria=[w.ac1])                           # written for the design before the change
+    acts = w.jobs().order_missing(w.p.prj)
+    assert [(o["obligation_id"], o["criteria"]) for o in w.open_orders()] == ([(UNIT, [w.ac2])] if compiled else [])
+    assert w.p.cp._protected_readiness(w.p.prj, [OB, UNIT]) == {OB: True, UNIT: not compiled}
+    if compiled:
+        w.file(w.ac2, oid=UNIT, criteria=[w.ac2])
+        w.end(acts[0]["task"])
+        assert w.p.cp._protected_readiness(w.p.prj, [OB, UNIT]) == {OB: True, UNIT: True}
+        assert w.jobs().order_missing(w.p.prj) == [] and w.open_orders() == []
 
 
 def test_a_further_test_awaiting_its_review_is_not_ready_and_a_denied_one_is_reworked_for_its_criterion(w):
