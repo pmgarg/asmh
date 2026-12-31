@@ -33,6 +33,39 @@
     "phrase": "CHECKPOINT ARCHIVE CHAIN 09e25546c704893b"
    },
    "signature": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgRyjNO3Zd9MY269bAzdsUlFVU6s\nEF2AJiIXjgJLvad2kAAAALYXNtaC1yZXZpZXcAAAAAAAAABnNoYTUxMgAAAFMAAAALc3No\nLWVkMjU1MTkAAABAra5V74y4feZk2tZQvaC0U8YFwJR9S2LJ1pkW3hBaqQceyUXgGMQhSE\nGuyBbCaMZOKuhWGHptiKTDsg6O0SbYDg==\n-----END SSH SIGNATURE-----\n"
+  },
+  {
+   "body": {
+    "binding": {
+     "genesis": "sha256:8a9bd4210142d6510a78b30cd39f536fe8205111fa311c3217037f5b52fd0d64",
+     "head": {
+      "hash": "sha256:943e3096e8dc9075fb5cd75045c2597117e7848b2df3bb1b7e7d60943699920d",
+      "seq": 5
+     },
+     "key_id": "e6cba3dae409b994",
+     "root": "sha256:94c82ff75a2d9154157344333b9600e7aba40bafea9b8d85c54422ba9a588e47",
+     "root_name": "asmh-run-archive",
+     "runner": "sha256:6735afc6abdbae103256a60158d599a6389f71a01a1aa4c67b529e63aca97439"
+    },
+    "decided_at": "2026-12-31T06:56:21Z",
+    "expires_at": "2027-01-07T06:56:21Z",
+    "format": "asmh-archive-chain-checkpoint/1",
+    "generation": 2,
+    "max_tail": 4,
+    "nonce": "b9f52b418b3c7de3afbdb731212bb4e9",
+    "reason": "second part of the protected free run",
+    "ref": "https://github.com/pmgarg/asmh/actions/runs/52915486124",
+    "reviewer": {
+     "identity": "prateek-owner",
+     "key_id": "ssh-ed25519:SHA256:UuNF4PWMXEUzQdbwZ0IYAWBsfs8TWoHclojZRku8bLc",
+     "role": "OWNER_APPROVER"
+    }
+   },
+   "confirmation": {
+    "method": "interactive",
+    "phrase": "CHECKPOINT ARCHIVE CHAIN 30a34d0845ed25a4"
+   },
+   "signature": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgRyjNO3Zd9MY269bAzdsUlFVU6s\nEF2AJiIXjgJLvad2kAAAALYXNtaC1yZXZpZXcAAAAAAAAABnNoYTUxMgAAAFMAAAALc3No\nLWVkMjU1MTkAAABANoSFrxkghu+C1Y7aWskds0DfP7+YtszyrjC9H2gLq7Ybbl0gv64S9p\nSD3TTO4FFc+ppnTqiCBx2ZIBIsB0h2CQ==\n-----END SSH SIGNATURE-----\n"
   }
  ]
 }
