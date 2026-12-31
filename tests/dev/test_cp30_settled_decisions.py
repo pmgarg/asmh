@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from contextlib import contextmanager
 from typing import Any
 
 import pytest
@@ -46,9 +47,8 @@ class W:
         self.path, self.db, self.eng, self.pol, self.reg, self.paced = path, db, eng, pol, reg, paced
 
 
-@pytest.fixture
-def world(policy_trust, policy_keys):
-    """Makes a plane in the folder it is given: each try of a test that needs timely decisions has its own."""
+@contextmanager
+def _planes(policy_trust, policy_keys):
     made = []
 
     def make(folder) -> W:
@@ -63,10 +63,26 @@ def world(policy_trust, policy_keys):
         reg.load(b)
         paced = Paced(db)
         return W(path, db, eng, PolicyEngine(reg, paced), reg, paced)
-    yield make
-    for reg, db in made:
-        reg.close()
-        db.close()
+    try:
+        yield make
+    finally:
+        for reg, db in made:
+            reg.close()
+            db.close()
+
+
+@pytest.fixture
+def world(policy_trust, policy_keys):
+    """Makes a plane in the folder it is given: each try of a test that needs timely decisions has its own."""
+    with _planes(policy_trust, policy_keys) as make:
+        yield make
+
+
+@pytest.fixture
+def w(policy_trust, policy_keys, tmp_path):
+    """One plane for the whole test (test_cp30_cold_review_c2.py)."""
+    with _planes(policy_trust, policy_keys) as make:
+        yield make(tmp_path)
 
 
 def inp(rid: str | None, target="read_file", params=None, atype="tool.call", subject=None) -> dict[str, Any]:
@@ -123,6 +139,31 @@ def _append(w: W, payload: dict[str, Any], *, subject_id: str | None = None, key
                                    subject_id=subject_id or payload["decision_id"],
                                    actor=actor or {"id": "forger", "kind": "agent_role"}, payload=payload,
                                    correlation_id=payload.get("run_id"), idempotency_key=key or new_id("evt")))
+
+
+def test_only_the_timely_call_of_these_tests_is_ever_tried_again(world, tmp_path):
+    """`late` is late on purpose: it ends no try. A timely call that comes late ends its try before the test looks at it."""
+    tries = []
+
+    @needs_timely_decisions
+    def subject(tmp_path, timely):
+        w = world(tmp_path)
+        tries.append(tmp_path)
+        rid = a_run(w.eng)
+        late(w, inp(rid), rkey(rid, "late"))
+        if timely:
+            if len(tries) == 1:
+                w.paced.decided_commit.append(LATE_S)
+            assert w.pol.decide(inp(rid, params={"path": "src/t.py"}), request_key=rkey(rid, "timely"))["decision"] == "ALLOW"
+        raise AssertionError("the test's own failure")
+    for timely in (False, True):
+        tries.clear()
+        folder = tmp_path / str(timely)
+        folder.mkdir()
+        with pytest.raises(AssertionError, match="the test's own failure"):
+            subject(tmp_path=folder, timely=timely)
+        assert len(tries) >= 2 if timely else len(tries) == 1      # more than two only when this host is slow itself
+        assert len(set(tries)) == len(tries)
 
 
 # ============================================================================ observed_controls (the audit reader)

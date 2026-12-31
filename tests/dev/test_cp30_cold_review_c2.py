@@ -40,9 +40,8 @@ from tests.dev.test_cp30_final_authorization import _stop_run
 from tests.dev.test_cp30_release_timing import (DUE_S, assert_one_unconfirmed_supersession, history, refused,
                                                 lost_reply, release_row, reply_row, sleep_until, timed_world)
 from tests.dev.test_cp30_settled_decisions import (_closure, _dep_input, engine_view, floor, inp, logged,  # noqa: F401
-                                                   resolver_view, rkey, world)
+                                                   resolver_view, rkey, w)
 from tests.dev.test_observed_controls import a_run
-from tests.dev.timely import needs_timely_decisions
 
 DELIVERED, UNDELIVERED = "delivered", "undelivered"
 
@@ -73,14 +72,12 @@ def settled_status(db, ev) -> tuple[str, str | None]:
 
 
 # ======================================================================== finding 2: the resolver is the engine's rule
-@needs_timely_decisions
-def test_an_open_or_due_release_is_unresolved_for_every_reader_like_the_engine(world, tmp_path):
+def test_an_open_or_due_release_is_unresolved_for_every_reader_like_the_engine(w):
     """A settled request's ALLOW released in time by a writer that never answered it (no delivery record: the writer
     crashed after its release COMMIT; here the engine is asked directly, so nothing delivers it). Inside its bound
     (LIVE) it is a decision for the engine and the resolver alike. Past the bound it is OPEN, then DUE: the engine
     leaves it out of the run's decisions; the resolver must too: UNRESOLVED, no authority grant, no let-through, in
     the audit's `unresolved`. Pre-fix: the resolver answered FINAL (authority granted, let_through counted)."""
-    w = world(tmp_path)
     from asmh.policy.api import RELEASE_SCOPE
     rid = a_run(w.eng)
     k = rkey(rid, "open")
@@ -107,12 +104,10 @@ def test_an_open_or_due_release_is_unresolved_for_every_reader_like_the_engine(w
         assert resolver_view(w, rid) == engine_view(w, rid) == [], label
 
 
-@needs_timely_decisions
-def test_the_resolver_and_the_engine_share_one_release_state_function(world, tmp_path):
+def test_the_resolver_and_the_engine_share_one_release_state_function(w):
     """No duplicated rule: the resolver's `released` is the engine's module-level `release_state` (LIVE or FINAL), the
     function PolicyEngine._release_state delegates to with its `delivered` port; on the same record and clock they
     agree in every state (LIVE, OPEN, DUE)."""
-    w = world(tmp_path)
     import asmh.policy.settled as settled
     from asmh.policy import engine as engmod
     rid = a_run(w.eng)
@@ -127,12 +122,10 @@ def test_the_resolver_and_the_engine_share_one_release_state_function(world, tmp
             assert settled.released(u, ev, now) is (want == engmod.LIVE), (now, want)  # CP30-C2-F2: POSITIVE resolver-uses-engine-release-state
 
 
-@needs_timely_decisions
-def test_dep_install_never_reaches_a_settled_request_record(world, tmp_path):
+def test_dep_install_never_reaches_a_settled_request_record(w):
     """Equivalent-defect audit (dep_install): the admission path looks a policy decision up by (decision id, decision
     id); a settled request's record is keyed by its request key, so an OPEN dep.add release is not found (refused),
     whatever its release state; its resolver status is UNRESOLVED once past its bound."""
-    w = world(tmp_path)
     for n in range(5):                                    # a loaded machine may miss the 250 ms: that request is a DENY and the next one is asked
         try:
             d = w.pol.decide(_dep_input(), request_key=f"b2:run-x:permission:dep-open-req-000{n}")
