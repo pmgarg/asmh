@@ -57,5 +57,6 @@ show("ERRORS", [safe(e, 260) for e in rep.get("errors") or []], 6)
 show("BLOCKERS", [safe(b, 300) for b in rep.get("blockers") or []], 12)
 show("ACTIONS", [safe(re.sub(r"^r\d+ ", "", a), 260) for a in rep.get("actions") or [] if re.search(r"(?i)fail|refus|escal|error|gap", a)], 16)
 log = F.parent / "log.txt"
-if log.is_file():
+if not rep and log.is_file():                                # no report: names only, no ordinary word at all
+    PLAIN.clear()
     print("LOG, last lines"); [print("  ", safe(l, 200)) for l in log.read_text(errors="replace").splitlines()[-25:]]
