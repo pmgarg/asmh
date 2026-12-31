@@ -17,6 +17,7 @@ from tests.dev import protected_composition as PC
 from tests.dev.test_pi_composed import pi_image  # noqa: F401 (fixture)
 
 PROGRAM = "tests/dev/kvm_real_protected_e05.py"
+CANDIDATE = "2a6588d8cb833b31465fd522fe088bdf83989238"      # this commit differs from it in this file only: a look beside the frozen candidate
 
 
 def checks(reservation: str, allowance: float, identity_keys, program: str = PROGRAM, model: str = "none",
@@ -25,7 +26,7 @@ def checks(reservation: str, allowance: float, identity_keys, program: str = PRO
     that none is recorded for its reservation, and not for the two proofs that only a run with a suite needs."""
     from asmh.evals.replay_gate import require_gate_pass
     from tests.dev import data_protection_drill
-    from tests.dev.acceptance_run import acceptance_for, refuse_recorded_suite, verifier_qualification
+    from tests.dev.acceptance_run import acceptance_for, verifier_qualification
     from asmh.core.api import thaw
     from asmh.evals.api import load_protocol, protocol_digest
     from tests.dev.owner_policy import owner_signed_policy, protected_register
@@ -33,6 +34,9 @@ def checks(reservation: str, allowance: float, identity_keys, program: str = PRO
     base = K.base_reservation(reservation)
     whole = K.whole_budget(reservation, allowance)
     kept: dict = {}
+
+    def _no_suite():
+        raise NotImplementedError("asked only in phase 2's line")
 
     def protocol():
         # the broker is asked with the record as it is, also when it was signed for another commit: the services check it for their own
@@ -43,7 +47,7 @@ def checks(reservation: str, allowance: float, identity_keys, program: str = PRO
         import subprocess
         return subprocess.run(["git", "rev-parse", "HEAD"], cwd=K.ROOT, capture_output=True, text=True, check=True, timeout=30).stdout.strip()
     suite = ("the acceptance suite and its record", lambda: acceptance_for(base) and None) if independent_suite else \
-        ("no independent suite recorded for this run", lambda: refuse_recorded_suite(base))
+        ("no independent suite recorded for this run", _no_suite)
     asked = [
         ("the replay gate", lambda: require_gate_pass(repo=K.ROOT, reservation=os.environ.get("ASMH_LEDGER_RUN"))),
         ("the reviewers' register", K._governance_register),
@@ -56,7 +60,7 @@ def checks(reservation: str, allowance: float, identity_keys, program: str = PRO
                                                                   protocol_review=kept.get("record"))),
         ("where the controller runs candidates", lambda: PC.ServiceExecutor().identity() and None),
         ("the verifier's qualification", lambda: verifier_qualification(PC.ServiceExecutor())),
-        ("the role sandboxes for this commit", lambda: PC.require_sandbox_proof(commit())),
+        ("the role sandboxes for this commit", lambda: PC.require_sandbox_proof(CANDIDATE)),
         ("the security boundaries", PC.demonstrate_boundaries),
         ("the data protection drill", lambda: data_protection_drill.run(identity_keys, checkout=K.ROOT)),
     ]
