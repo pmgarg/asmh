@@ -10,18 +10,21 @@ record stays as it is, with its runs 52461901807, 52464657809, 52461910149 and 5
 | Phase 1's candidate ddaaa4ec: start faults of the protected run, setup faults, retry helper of its tests, CR-0106 | 88872c1a (merge) | phase 1's own |
 | Phase 2's start checks: every question of its paid run asked in one free job (`tests/dev/kvm_real_phase2_start_checks.py`) | 4f8c931a | test code only |
 | The list of the jobs that the paid workflow accepts names the two free start checks (`test_p2_internal_review_qa_drivers.py`) | 8f7dca53 | test code only |
-| The stand-in of a stored evaluation carries what the task's runs did, like a real one (`test_p2_internal_review_repo.py`) | this commit | test code only |
+| The stand-in of a stored evaluation carries what the task's runs did, like a real one (`test_p2_internal_review_repo.py`) | dec4e9ce | test code only |
+| A run's result that is handed in beside the turn of the checkpoints counts as progress; before, it was taken off as bookkeeping and the trial could end STALLED while it was going on (`asmh/evals/conductor.py`; `test_cp26_runtime_stall.py`: `test_a_result_committed_beside_the_checkpoints_turn_is_progress_not_its_bookkeeping`). Found by this candidate's own CI | a9addf08 (merge of phase 1's 2a6588d8) | phase 1's own; phase 2's paid run needs it |
 | P2-IR03, the three points of the reviewer's answer of 29 December | 3a10cd32 | phase 2 |
 | The reviewer's later item: constraint evidence and the task's runs and tool calls | 868a8812 | phase 2 |
 | The same kinds of mistake elsewhere: trace report, record of broken architecture rules | b8e1dea2 | phase 2 |
 
-Two earlier pushes of this candidate differ from it only in these two tests and in this record. Their runs are records, no evidence for this commit (CR-0100):
+Three earlier pushes of this candidate lack the correction in the conductor, and the first two also one or both corrected tests. Their runs are records, no evidence for this commit (CR-0100):
 
 - 1302b70911504305ea3d43561f1f75da7f5261ce. Full CI by hand 52879255258 ended with three red parts: the list of jobs; the stand-in (two cases); and
   `test_trust_anchor_the_delivery_record[empty]`, whose setup needs one ordinary answer within the policy decision's time limit: the shared machine was too slow, so the
   answer was refused, as it must be. That test passed on the same commit in 52879250214 (pull request; stopped by the next push). Neither the limit nor that test is changed.
   kvm-phase2 52879257824 passed.
-- 8f7dca535d9668bdc0b1243ac1a9bec5501fd06b. Its runs 52885508376 (CI) and 52885515078 (kvm-phase2) were stopped for this commit.
+- 8f7dca535d9668bdc0b1243ac1a9bec5501fd06b. Its runs 52885508376 (CI) and 52885515078 (kvm-phase2) were stopped for the next push.
+- dec4e9ced5dbe66407bcd73fc6ae64785a70addd. In its CI 52888144159 (pull request, stopped by the next push) `test_a_real_pi_dag_regression_is_restored_…`
+  ended STALLED: this found the fault in the conductor. The same test passed in 52888160125 (by hand). kvm-phase2 52888157736 was stopped for the next push.
 
 ## P2-IR03
 
