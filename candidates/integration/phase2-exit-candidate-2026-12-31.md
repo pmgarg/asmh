@@ -13,12 +13,13 @@ record stays as it is, with its runs 52461901807, 52464657809, 52461910149 and 5
 | The stand-in of a stored evaluation carries what the task's runs did, like a real one (`test_p2_internal_review_repo.py`) | dec4e9ce | test code only |
 | A run's result that is handed in beside the turn of the checkpoints counts as progress; before, it was taken off as bookkeeping and the trial could end STALLED while it was going on (`asmh/evals/conductor.py`; `test_cp26_runtime_stall.py`: `test_a_result_committed_beside_the_checkpoints_turn_is_progress_not_its_bookkeeping`). Found by this candidate's own CI | a9addf08 (merge of phase 1's 2a6588d8) | phase 1's own; phase 2's paid run needs it |
 | The retry helper of the tests judges each call by itself (DEC28C-02, the reviewer's answer of 31 December on phase 1, point 2): only the engine's own record of a denial for time, written while it worked on exactly that call and its request, ends a try; a later call with the same request key, every other refusal and every other error are final (`tests/dev/timely.py`, `test_timely.py`) | 0ba34706 | phase 1's and phase 2's, the same text |
-| Before each test file, the garbage of the earlier files is collected and what is left is set aside from later collections (`tests/dev/conftest.py`; `test_cp32_switch_interval.py`: `test_what_earlier_test_files_left_is_set_aside_and_the_collector_stays_on`). A full garbage collection stopped a long test process for 0.57 s, which no 250 ms decision survives. No limit and no other test changed; real runs keep the runner's own setting | this commit | test code only |
+| Before each test file, the garbage of the earlier files is collected and what is left is set aside from later collections (`tests/dev/conftest.py`; `test_cp32_switch_interval.py`: `test_what_earlier_test_files_left_is_set_aside_and_the_collector_stays_on`). A full garbage collection stopped a long test process for 0.57 s, which no 250 ms decision survives. No limit and no other test changed; real runs keep the runner's own setting | 3296a1dc | test code only |
+| `governance/heldout-suite-approvals.json` as the owner merged it on the governance line on 31 December (0862cb4e), unchanged | this commit | the owner's |
 | P2-IR03, the three points of the reviewer's answer of 29 December | 3a10cd32 | phase 2 |
 | The reviewer's later item: constraint evidence and the task's runs and tool calls | 868a8812 | phase 2 |
 | The same kinds of mistake elsewhere: trace report, record of broken architecture rules | b8e1dea2 | phase 2 |
 
-Five earlier pushes of this candidate lack the test setup's garbage collection, the first four also the last correction of the retry helper, the first three also the correction in the conductor, and the first two also one or both corrected tests. Their runs are records, no evidence for this commit (CR-0100):
+Six earlier pushes are records. The first five lack the test setup's garbage collection, the first four also the last correction of the retry helper, the first three also the correction in the conductor, and the first two also one or both corrected tests. Their runs are records, no evidence for this commit (CR-0100):
 
 - 1302b70911504305ea3d43561f1f75da7f5261ce. Full CI by hand 52879255258 ended with three red parts: the list of jobs; the stand-in (two cases); and
   `test_trust_anchor_the_delivery_record[empty]`, whose setup needs one ordinary answer within the policy decision's time limit: the shared machine was too slow, so the
@@ -35,6 +36,7 @@ Five earlier pushes of this candidate lack the test setup's garbage collection, 
   10 ms and the test passes. In 52909413094 (pull request) `test_r1_same_key_retry_after_admission_invalidated_gets_no_decision[profile-altered-with-metadata]` failed: an
   answer was ready only after the server's budget, on a machine on which that whole test file took up to three times as long. kvm-phase2 52909418631 passed. kvm-eval-trial 52909421008 failed
   (trial ended at its wall limit): the builder had started both microVM runs at the same time, and the two runners are one machine. They run one after the other for this commit.
+- 3296a1dc78c0efa45f8b278e4d0cd958b3ef1389. Its three runs 52930483771, 52930473857 and 52930476464 were stopped after two minutes: the held-out approvals were older than on the governance line.
 
 ## P2-IR03
 
