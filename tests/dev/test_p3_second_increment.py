@@ -208,5 +208,5 @@ def second_increment(w: World) -> None:
         [(True, EASY["criterion"]), (False, EASY["criterion"]), (False, PARITY["criterion"])])
     assert [r.data["release"] for r in w.p.listing("record:" + SUBJECT)].count(second.entity_id) == 1
     import urllib.request
-    with urllib.request.urlopen(f"http://127.0.0.1:{w.door()}/add?a=2&b=2", timeout=10) as r:
+    with urllib.request.urlopen(f"http://{w.door()}/add?a=2&b=2", timeout=10) as r:
         assert json.loads(r.read())["even"] is True
