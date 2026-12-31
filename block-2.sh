@@ -1,6 +1,6 @@
 set -Eeuo pipefail
 trap 'echo "NOT DONE: stopped at line $LINENO. Send me all lines above."' ERR
-C=ddaaa4ec8381cb3f9bbfcc7fd9ade327cb841055; K=~/.asmh-owner/owner-approver.cred
+C=2a6588d8cb833b31465fd522fe088bdf83989238; K=~/.asmh-owner/owner-approver.cred
 [ -f "$K" ] || { echo "STOP: your approval key is not on this computer"; exit 1; }
 cd ~/asmh-sign; git fetch -q origin; git fetch -q origin $C; git checkout -q --detach $C; [ "$(git rev-parse HEAD)" = $C ]
 D=~/Downloads/asmh-sign-2-$(date +%H%M%S); mkdir "$D"
@@ -50,7 +50,7 @@ cat > "$D/heldout-request.json" <<'HELDOUT_END'
    }
   }
  },
- "verifier_version": "asmh-verifier@sha256:09a99ff9e95b55be6dac9f5701bf224567b525b1da410202a7507def58120054"
+ "verifier_version": "asmh-verifier@sha256:1ba714ab9037989ebd875bb7f8007f4dba746dfa3c8a72d66c5a8aac72e6da19"
 }
 HELDOUT_END
 echo; echo "=== 1 of 2: the protected free run, USD 0, no model ==="

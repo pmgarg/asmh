@@ -1,6 +1,6 @@
 set -Eeuo pipefail
 trap 'echo "NOT DONE: stopped at line $LINENO. Send me all lines above."' ERR
-C=ddaaa4ec8381cb3f9bbfcc7fd9ade327cb841055; SRC=/opt/asmh-zones/src; Z=$SRC/tools/setup_zones.py; OUT=~/asmh-exchange/heldout-request.json
+C=2a6588d8cb833b31465fd522fe088bdf83989238; SRC=/opt/asmh-zones/src; Z=$SRC/tools/setup_zones.py; OUT=~/asmh-exchange/heldout-request.json
 V=asmh-verification-controller; S=/srv/asmh/data/$V; H=/var/lib/asmh-heldout; PYI="/opt/asmh-zones/venv/bin/python -I -B"
 cd /; sudo -v
 mountpoint -q /srv/asmh/data && mountpoint -q /srv/asmh/custody || { echo "STOP: the volumes are closed. Tell me"; exit 1; }
@@ -24,5 +24,5 @@ sudo runuser -u $V -g $V -G kvm -- env -i -C $S PATH=/usr/sbin:/usr/bin:/sbin:/b
 sudo cat $H/request.json > "$OUT"
 GOT=$(python3 -c 'import hashlib,json,sys; print(hashlib.sha256(json.dumps(json.load(open(sys.argv[1])),sort_keys=True).encode()).hexdigest())' "$OUT")
 sudo systemctl start "$U"; sleep 5; echo "runner: $(systemctl is-active "$U")"
-if [ "$GOT" = 964d109c8dc529abb014f30934a13553775cd1671f5199009f69364163d843e0 ]; then echo "BLOCK 1 DONE, go on with block 2"
+if [ "$GOT" = 5c111a53fc2d4dc90a4cfbbde31bd3e28ac25b6bb090a6686fde5ac6944d8a9a ]; then echo "BLOCK 1 DONE, go on with block 2"
 else echo "BLOCK 1 DONE, but do NOT do block 2: send me this"; cat "$OUT"; fi
