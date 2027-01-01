@@ -108,6 +108,7 @@ class MultiTaskProduct:
         self.product = product_qualification(evidence_store_of=self.evidence.store, protected_store_of=self.store_of,
                                              evidence_status=evidence_status,
                                              policy_digest_of=lambda pid: POLICY["digest"],
+                                             confirmed_methods=self.p.eng.confirmed_methods,
                                              environment_digest_of=lambda: FAKE_ENV)    # Fverify-03 setup
         # cold review 3 N3-05: the project's own vacuity executor and test port, registered on the control plane as
         # its verification plane registers them; the review reads them from there (it has none of its own)

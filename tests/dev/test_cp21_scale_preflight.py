@@ -219,7 +219,7 @@ def build_project() -> dict[str, Any]:
                                 subject=("artifact", rec_id), requested_by=F.SVC, required_role="reviewer"),
             F.REVIEWER)
     F.DS.register_arch_checks(p.eng, p.prj, idempotency_key="arch-1")
-    sign_methods(p.store, p.approvals, p.prj)            # how each criterion is verified: confirmed by the same person
+    sign_methods(p.cp, p.prj)            # how each criterion is verified: confirmed by the same person
     # D's protected-test orders: one TEST_AUTHORING verification job per tier-2 obligation (SR-15)
     orders = p.cp.protected_test_jobs({"tokens": 100000, "cost_usd": 1.0, "wall_seconds": 600}).order_missing(p.prj)
     assert sum(o.get("action") == "ORDERED" for o in orders) == N_REQUIREMENTS, orders[:3]

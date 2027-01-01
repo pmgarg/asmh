@@ -106,7 +106,7 @@ def IS_design(pl, c):
     IF.review_design(pl.p, pl.p.eng.put_record(
         "design_compilation", new_id("art"), {"project_id": pl.p.prj, "content": realised(c)}, project_id=pl.p.prj,
         actor=IF.DESIGNER, idempotency_key=new_id("evt"), expected_version=0))
-    sign_methods(pl.p.store, pl.p.approvals, pl.p.prj)                # how each criterion is verified: confirmed by a person
+    sign_methods(pl.p.cp, pl.p.prj)                # how each criterion is verified: confirmed by a person
 
 
 # ------------------------------------------------------------------ T12: a CLI-only criterion never decides a build task

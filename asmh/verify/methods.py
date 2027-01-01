@@ -7,7 +7,7 @@ the route, so it lifts no restriction of the verifier.
 """
 from __future__ import annotations
 
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 from asmh.core.api import ValidationError, record_digest
 from asmh.verify import observation
@@ -44,12 +44,13 @@ def methods_question(view: Any, project_id: str) -> dict[str, Any] | None:
             "record": observation.record(project_id, got[0].entity_id, table), "acknowledgements": acks}
 
 
-def methods_problem(view: Any, project_id: str) -> str | None:
-    """Why nothing may be built on the routes of the current design yet; None: a person's yes to today's table is in force."""
+def methods_problem(view: Any, project_id: str, confirmed: Callable[[Any, str], list] | None) -> str | None:
+    """Why nothing may be built on the routes of the current design yet; None: a person's signed yes to today's table is in force. `confirmed`: the
+    engine's `confirmed_methods` (observation.confirmed_by_signature), which checks the signature at each question; None confirms nothing."""
     got = _now(view, project_id)
     if got is None:
         return "no current design compilation whose verification methods somebody could sign"
-    return observation.problem(view, project_id, *got[1])
+    return observation.problem(confirmed(view, project_id) if confirmed is not None else (), *got[1])
 
 
 def methods_binds(view: Any, design_id: str) -> Mapping[str, Any] | None:

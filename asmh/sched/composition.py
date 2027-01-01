@@ -108,7 +108,7 @@ from asmh.thread.api import (CurrentVersions, Node, TraceMaintainer, evidence_gu
                              trace_impact)
 from asmh.verify.api import ASSURANCE, CONTROLLER as PROTECTED_CONTROLLER
 from asmh.verify.api import proposal_committers as verify_committers
-from asmh.verify.api import judged_review_binds, methods_binds, methods_problem, persistent_protected_store, requirements_view, system_failure
+from asmh.verify.api import judged_review_binds, methods_binds, methods_problem, observation, persistent_protected_store, requirements_view, system_failure
 from asmh.verify.api import request_system_rerun, system_limitation, system_staleness
 from asmh.verify.api import PROTECTED_LOOK_UPS, PROTECTED_SUITE_ID, Presenter
 from asmh.verify.api import QUALIFICATION_SUBJECT, qualification_test_binds
@@ -972,6 +972,8 @@ class ControlPlane:
         compose_resolution_reader(self.approval_guards.owner_resolution_current)
         self._books: dict[str, DiagnosisBook] = {}
         self.owners: dict[str, str] = {}
+        # E07-IR01: how each criterion is verified counts as confirmed only with a person's signature that holds now, at every gate
+        confirmed_methods = observation.confirmed_by_signature(lambda: self.reviewer_trust, self.clock.dt)
         guards: dict[str, Callable] = {}
         scoped = {n: dict(ps) for n, ps in self.approval_guards.machine_scoped().items()}       # B: approval, waiver
         for n, ps in self.replanner.machine_scoped().items():                                  # A: task
@@ -993,7 +995,7 @@ class ControlPlane:
                                          retirement_evidence=self.retirement_evidence,
                                          system_failure=system_failure).predicates()),
                  ("A", intent_guards(clock=self.clock.ts, approval_ok=self._approval_ok, directory=self.directory)),
-                 ("A", DesignStagePredicates(clock=self.clock.dt,
+                 ("A", DesignStagePredicates(clock=self.clock.dt, confirmed_methods=confirmed_methods,
                                              protected_readiness=self._protected_readiness).predicates()),
                  ("B", self.approval_guards.guards()),
                  ("A+B", {n: dispatch_by_machine(n, ps) for n, ps in scoped.items()}),
@@ -1030,6 +1032,7 @@ class ControlPlane:
         self.engine = TransitionEngine(self.store, guards=guards, effects=effects,
                                        entity_overlays={"approval": approval_operator_overlay,
                                                         "waiver": approval_operator_overlay})
+        self.engine.confirmed_methods = confirmed_methods
         # owner decision 4 (CR-0039 item 1): a started run's model and settings are recorded by R04 (the runtime's start
         # acknowledgement) in the run's after-state, from its start facts (_run_start_fields)
         self.engine.state_recorders.update({"Q02": self.approval_guards.spec_approver, "R04": self._run_start_fields,
@@ -4481,7 +4484,7 @@ class ControlPlane:
     def _methods_problem(self, project_id: str) -> str | None:
         """Why no test may rest on the verification methods of the current design yet (None: a person has signed them)."""
         with self.store.read() as u:
-            return methods_problem(ReadView(u), project_id)
+            return methods_problem(ReadView(u), project_id, self.engine.confirmed_methods)
 
     def _obligation(self, project_id: str, obligation_id: str) -> Mapping[str, Any] | None:
         """A test obligation of the project's CURRENT, valid design compilation (None: unknown, refused by D)."""
