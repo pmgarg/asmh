@@ -32,6 +32,7 @@ from asmh.verify import obligations as OBL
 from asmh.verify.allowed_skips import mandatory_requirements
 from asmh.verify.behaviour import expectations, with_machine
 from asmh.verify.capabilities import unrouted_obligations
+from asmh.verify.methods import methods_problem
 from asmh.verify.native_verify import native_plan
 from asmh.thread.api import CurrentVersions
 from asmh.verify.obligations import cli_only_criteria
@@ -219,9 +220,10 @@ def current_unrouted(engine: Any, project_id: str, obligation_ids: Any, *, phase
         view = ReadView(u)
         comp, why = _compilation(current_design_record(view, project_id))
         texts = criteria_texts(view, project_id)
+        unsigned = methods_problem(view, project_id, phase=phase, timing=timing) if comp is not None else None
     if comp is None:
         return [f"{o}: no current design compilation to route against ({why})" for o in ids]
-    return unrouted_obligations(comp, ids, criteria_texts=texts, phase=phase, timing=timing)
+    return [*unrouted_obligations(comp, ids, criteria_texts=texts, phase=phase, timing=timing), *([unsigned] if unsigned else [])]
 
 
 def awaited_reviews_open(view: Any, task: Mapping) -> list[str]:

@@ -16,7 +16,7 @@ from asmh.verify.api import protected_test_binds
 from asmh.verify.jobs import CONTROLLER
 from tests.dev import test_integration_flow as IF
 from tests.dev.test_verify_protected_store import ALICE, obligation, ptest, review, store as protected_store
-from tests.dev.test_verify_test_jobs import Plane, _jobs
+from tests.dev.test_verify_test_jobs import Plane, _jobs, compilation
 
 BODY_V1 = b"def test_approve(client):\n    assert client.post('/expenses/1/approve').status_code == 200\n"
 BODY_V2 = b"def test_approve_or_reject(client):\n    assert client.post('/expenses/1/reject').status_code == 200\n"
@@ -43,7 +43,7 @@ def _supersede(pl, design):
     new = IF.approved_new_version(pl.p, pl.rid)
     pl.p.fire("requirement", pl.rid, "Q04", IF.OWNER)
     assert pl.p.state("requirement", pl.rid) == "SUPERSEDED"
-    pl.design([("TO-APPROVE", 2, [f"{new}.AC1"])], rid=design, version=1)
+    IF.manual_design(pl.p, compilation(pl.p.prj, new, [("TO-APPROVE", 2, [f"{new}.AC1"])], version=2), rid=design, version=1)
     return new
 
 

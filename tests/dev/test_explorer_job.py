@@ -343,3 +343,41 @@ def test_the_paid_run_is_red_when_the_clean_product_never_became_healthy(tmp_pat
     with pytest.raises(AssertionError, match="did not start healthy"):
         E.test_model_policy_explores_the_real_product_within_budget(tmp_path)
     assert json.loads((tmp_path / "r.json").read_text())["runs"]["clean"]["findings"] is None
+
+
+# ------------------------------------------------------------------ what the network said when the product gave no answer
+def test_a_request_without_an_answer_keeps_what_the_network_said_in_its_finding():
+    """CI run 52930757203 had a correct product refused with CRASH and nothing said why. The finding names it now, the health probe's too, and
+    it stays the same finding when only that differs."""
+    from asmh.verify.regression_scenarios import seen
+    prints = []
+    for cause in ("ConnectionRefusedError (errno 111)", "TimeoutError"):
+        p = sim("CRASH_ON:create_expense")
+
+        def act(a, p=p, cause=cause):
+            o = p.act(a)
+            return {**o, "unanswered": {"error": "URLError", "cause": cause, "latency_ms": 1.5}} if o.get("status") in ("DOWN", "FAIL") else o
+        r = ExplorationJob(act, job_inputs(SIM_MANIFEST)).run()
+        (f,) = [f for f in r["findings"] if f["class"] == "CRASH"]
+        assert f["unanswered"] and {q["cause"] for q in f["unanswered"]} == {cause} and {q["i"] for q in f["unanswered"]} <= {e["i"] for e in f["evidence"]}
+        prints.append(seen(f["class"], f["where"], f["reproduction"]))
+    assert prints[0] == prints[1]
+    assert all("unanswered" not in f for f in ExplorationJob(sim("NO_PERSIST").act, job_inputs(SIM_MANIFEST)).run()["findings"])
+
+
+@needs_grader
+def test_the_record_of_a_real_product_says_why_it_gave_no_answer(tmp_path):
+    m = real_manifest()
+    with ProductSandbox(real_snapshot(tmp_path, None), m, SERVICES, packaged=True) as sb:
+        assert run_lifecycle(sb.act, m)["HEALTH"] == "PASS"
+        api = {"op": "api", "path": "/health"}
+        assert "unanswered" not in sb.act(api) and "unanswered" not in sb.act({"op": "probe", "what": "health"})
+        assert "unanswered" not in sb.act({"op": "api", "path": "/no-such-page"})                       # an answer, though a 404
+        sb._docker("exec", sb._product, "sh", "-c", "kill -9 $(cat /tmp/product.pid)")
+        o, h = sb.act(api), sb.act({"op": "probe", "what": "health"})
+        assert (o["status"], o["code"], o["crash"], h["status"]) == ("DOWN", None, True, "FAIL")        # judged as before
+        for x in (o, h):
+            assert x["unanswered"]["error"] == "URLError" and x["unanswered"]["cause"] == "ConnectionRefusedError (errno 111)", x
+        named = sb.act({"op": "api", "name": "list_expenses", "body": {}})
+        assert named["status"] == "DOWN" and named["unanswered"]["cause"] == "ConnectionRefusedError (errno 111)"
+        assert "unanswered" not in sb.act({"op": "start"})

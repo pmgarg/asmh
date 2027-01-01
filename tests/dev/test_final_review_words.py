@@ -209,7 +209,9 @@ def test_a_revision_that_leaves_the_citation_out_still_has_to_carry_the_constrai
     every = s.CR.crit("one client", "it sends requests", "every request is answered")
     with pytest.raises(ValidationError, match=f"no longer carries refused constraint {s.cid}"):
         s.revise("d2", statement="One client gets an answer to every request.", acceptance_criteria=[every], source_refs=s.CR.SRC)
-    assert s.revise("d3", statement="A client is limited to 100 requests per minute.", source_refs=s.CR.SRC)["id"] == s.rid        # it says it all the same
+    with pytest.raises(ValidationError, match="no phase 1 verifier can check what these words say"):                             # its author is told once
+        s.revise("d3", statement="A client is limited to 100 requests per minute.", source_refs=s.CR.SRC)
+    assert s.revise("d3b", statement="A client is limited to 100 requests per minute.", source_refs=s.CR.SRC)["id"] == s.rid       # it says it all the same
     with pytest.raises(ValidationError, match="no longer carries"):                                                              # and has to go on saying it
         s.revise("d4", acceptance_criteria=[every], source_refs=s.CR.SRC)
     assert s.state()["status"] == "REWRITTEN" and s.p.req.spec_held(s.p.prj) == []

@@ -22,7 +22,7 @@ from typing import Any, Callable, Mapping, Sequence
 from asmh.core.api import PolicyDenied, ValidationError, documents, record_digest
 from asmh.security.api import TRUST_FILE, source_evidence, source_statements_required, verified_trust_policy
 from asmh.verify import source_records as S
-from asmh.verify.controller_approved import PHASE, approved, mandatory
+from asmh.verify.controller_approved import PHASE, mandatory, verifiable
 from asmh.verify.controller_constraints import accepted_constraints, applying
 from asmh.verify.controller_orders import REVOCATION
 from asmh.verify.controller_reviews import scope_problems
@@ -52,7 +52,7 @@ def _own(entries: Sequence[Mapping[str, Any]], shown: Sequence[Any]) -> tuple[li
 
 def _must(session: Any, task: str, tasks: Mapping[str, Mapping[str, Any]] | None, accepted: Sequence[Mapping[str, Any]]) -> S.Must:
     """What the merge of the build task needs, by what persons approved."""
-    what = approved(session, design=True)
+    what = verifiable(session)
     obligations = mandatory(session, SimpleNamespace(task_kind="IMPLEMENTATION", task_id=task), tasks).obligations
     return S.merge_needs(what.design, obligations, (c for c in tasks[task].get("acceptance_criteria_refs") or () if c in what.criteria),
                          applying(accepted_constraints(session, accepted), what.versions, task, tasks), phase=PHASE)

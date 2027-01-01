@@ -130,6 +130,8 @@ class RequirementsService:
         self.criterion_check: Callable[[Mapping[str, Any]], str | None] | None = None
         # phase 3 (S3.2.1): the full discovery checks (asmh.discovery.api.review_report, set by the composition)
         self.discovery_review: Callable[[Any, str, Mapping[str, Any]], dict[str, Any]] | None = None
+        # phase 2: project id -> the routers' `timing` port (decision 9): with a calibration a time bound is no unmet need
+        self.timing_of: Callable[[str], Any] | None = None
         # RUN-05: the plane's ASK for one consultation of a task: `task_ask(task, consultation)` requests it bound to the
         # task's CURRENT binds, which is what A01 compares a grant with; `ask_state(task, approval)` is LIVE, ENDED or STALE.
         self.task_ask, self.ask_state = task_ask, ask_state

@@ -32,7 +32,7 @@ from asmh.verify import journeys as J
 from asmh.verify import oracles as OR
 from asmh.verify.manifest import RequirementsView
 from asmh.verify.product_runtime import ProductSandbox
-from asmh.verify.service import freeze
+from asmh.verify.service import CONTROLLER, freeze
 from tests.dev import test_integration_flow as IF
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B's synthetic-key fixtures)
 from tests.dev.test_verification_plane import _ports
@@ -149,6 +149,12 @@ def _verdicts(session):
     return {c["id"]: c["verdict"] for c in session.record["checks"]}
 
 
+def _findings(svc, session) -> list:
+    """What the exploration found in a session, with the network's own words where the product gave no answer: for the log of a failed test."""
+    kept = svc.store.get(CONTROLLER, "evidence", session.record["evidence_digest"], purpose="the findings of a failed test")
+    return [{k: f.get(k) for k in ("class", "where", "unanswered", "reproduction")} for f in (kept.get("exploration") or {}).get("findings") or []]
+
+
 @needs_grader
 def test_at_fr_vr_33_apv19_a_real_products_session_without_its_journey_evidence_is_unverifiable(tmp_path, producer, verifier, monkeypatch):  # noqa: F811
     """AT-FR-VR-33, APV-19: the real web product is built, installed, started and driven on the composed plane as always; what the
@@ -172,7 +178,8 @@ def test_at_fr_vr_33_apv19_a_real_products_session_without_its_journey_evidence_
         assert svc.apv_items(product.commit, req, ENV)["APV-1"]["outcome"] == "UNVERIFIABLE"  # AT-FR-VR-33: NEGATIVE composed-apv19-missing-journey-evidence-blocks-the-release-item
         monkeypatch.setattr(J, "validate", real)
         kept = svc.validate(product, "RELEASE_CANDIDATE", req, environment=ENV)
-        assert kept.verdict == "PASS", kept.record["reasons"]  # AT-FR-VR-33: POSITIVE composed-the-same-product-passes-with-its-journey-evidence
+        assert kept.verdict == "PASS", (kept.record["reasons"], _findings(svc, kept))  # AT-FR-VR-33: POSITIVE composed-the-same-product-passes-with-its-journey-evidence
+        assert _findings(svc, kept) == []
         assert svc.apv_items(product.commit, req, ENV)["APV-1"]["outcome"] == "PASS"
 
 

@@ -853,6 +853,7 @@ def _(tmp, mp):
             raise AsmhError("PolicyDenied: not a signed decision")
         return {"verdict": "APPROVE", "reviewer": {"identity": "o"}}
     mp.setattr(AR, "verify_decision", judged)
+    mp.setattr(AR.RunnerApprovalReviewer, "_shown", lambda *_a: {})                 # the facts of the store now: as shown
 
     def step(said):
         r = AR.RunnerApprovalReviewer(p, None, tmp, None, log=said.append)

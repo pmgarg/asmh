@@ -422,6 +422,13 @@ NFR_PHASE2_RULE = ("The quality gate measures some non-functional targets; a NON
                    "availability or a network cannot be verified. Never weaken or reword a goal the request states to "
                    "make it measurable: record one that is not as an open question for the owner instead of a requirement.")
 
+# E07 (31 Dec 2026): ordinary names in capitals were read as other programs, and the design stopped at the owner
+OWN_NAMES_RULE = (
+    "Say in the design which names are the product's own: every startup setting in `configuration`, and every state, value, constant and "
+    "column that a step, an expected result or a criterion names (OPEN, DONE, RATES) in the `signature` of the interface that uses it, for "
+    "example `\"values\": [\"OPEN\", \"DONE\"]`. A name in capitals that the design does not explain is taken for another program, and the "
+    "design is refused. The name of another program (SAP, Keycloak) stays one, whatever the design declares. In steps and expected results write what goes in and what comes out, not how the product does it inside.")
+
 
 # Paid run 51946599942: a phase 2 author was never told what a protected test cannot see, wrote "no persistence" as criteria
 # over a restart, read-only folders and $HOME, and spent both reworks on criteria no route verifies. Told up front.
@@ -513,7 +520,7 @@ _DELIVERABLES: dict[str, str | Callable[[Callable[..., str]], str]] = {
               "consumer; references and ids resolve and are unique; `implementation_order` lists every interface "
               "once and respects `call_edges`; `low_confidence_extractions` is empty; `compilation.project_id` is "
               "this project; interface `status` is PROPOSED and node `implementation_state` NOT_STARTED.\n"
-              + CLI_CRITERION_RULE + from2(CLI_OUTPUT_RULE) + "\n" + EFFECT_RULE + "\n" + INTERFACE_RULE
+              + CLI_CRITERION_RULE + from2(CLI_OUTPUT_RULE) + "\n" + EFFECT_RULE + "\n" + OWN_NAMES_RULE + "\n" + INTERFACE_RULE
               + "\n" + ADR_RULE + "\n" + (from2(NFR_PHASE2_RULE) or NFR_PHASE1_RULE) + from2(REALISATION_RULE, KINDS_RULE, PROTOCOL_RULE, BEHAVIOUR_RULE),
     "PLANNING": lambda from2: "Plan the implementation of the approved design. Deliver exactly one `task_graph.update`: "
                 "`objectives` are this cycle's selected objectives from the capability register (at most three), "
@@ -1884,6 +1891,8 @@ class TaskContext:
             else:
                 current = record_digest({k: v for k, v in thaw(rec.data).items() if k != "project_id"})
                 what = rtype.replace("_", " ")
+            if (ad.get("subject") or {}).get("type") == "verification_methods":      # it binds the table of methods, not the record alone
+                what, current = "verification methods of the design", r.get("digest")
             ref = ref_fmt.format(id=rec.entity_id, version=rec.version)
             findings = r.get("findings") or {}
             lines = [f"Rework after a DENIED {REWORK_APPROVAL[kind]} approval (CR-0016). Approval {apr.entity_id} DENIED "
@@ -2309,4 +2318,4 @@ class TaskContext:
                            p.state, view)]
 
 
-__all__ = ["ADR_RULE", "REQUEST_COVERAGE_RULE", "BUILDER_LAUNCH_RULE", "LAUNCH_FIELDS", "RESERVED_LAUNCH_NAMES", "STARTUP_SETTINGS_RULE", "TEST_LAUNCH_RULE", "DISK_FIELDS", "TEST_DISK_RULE", "FIRST_INCREMENT_RULE", "MERGE_TARGET", "merge_source_branch", "CLI_CRITERION_RULE", "EFFECT_RULE", "INTERFACE_RULE", "CONSUMES", "DELIVERABLES", "REWORK_RECORDS", "PROTECTED_SOURCES", "TASK_POLICIES", "TaskContext", "objective_text", "protected_leaks"]
+__all__ = ["ADR_RULE", "REQUEST_COVERAGE_RULE", "BUILDER_LAUNCH_RULE", "LAUNCH_FIELDS", "RESERVED_LAUNCH_NAMES", "STARTUP_SETTINGS_RULE", "TEST_LAUNCH_RULE", "DISK_FIELDS", "TEST_DISK_RULE", "FIRST_INCREMENT_RULE", "MERGE_TARGET", "merge_source_branch", "CLI_CRITERION_RULE", "EFFECT_RULE", "OWN_NAMES_RULE", "INTERFACE_RULE", "CONSUMES", "DELIVERABLES", "REWORK_RECORDS", "PROTECTED_SOURCES", "TASK_POLICIES", "TaskContext", "objective_text", "protected_leaks"]

@@ -11,7 +11,8 @@ so this module carries each of those decisions in and out, in the pattern of :mo
   The run ends AWAITING_HUMAN when nobody answers; a resumed run writes the same packet and reads the decision then.
 * The person signs on their OWN machine (``tools/reviewer_cli.py approval-review``) after typing the phrase shown.
   Nothing here holds or makes a key.
-* `related` in the packet is context outside the signature: records that name the approval and keep changing.
+* Every field of the packet is covered by the signature, `related` (the consultation or wait that names the approval) too, and
+  the answer holds for the facts shown: did one of them change in the store since, it is refused and a new packet is written (E07-IR03).
 * What is trusted: the owner-registered register of the protected governance ref (who may sign, in which role: an ACTIVE
   key), and this process's own packet, rebuilt from the store on every ask, never read back from the review directory. The
   directory is writable by whoever has the runner account, so nothing in it is believed: a decision counts only with a
@@ -43,9 +44,12 @@ from asmh.evals.reviewers import INDEPENDENT_VERIFIER, OWNER_APPROVER, SECURITY_
 from asmh.evals.source_review import RunnerSourceReviewer, SourceReviewPort
 from asmh.policy.api import binds_digest
 from asmh.security.api import VIEW_RECORD
+from asmh.verify.api import observation
 
 PACKET_FORMAT, DECISION_FORMAT = "asmh-approval-review-packet/1", "asmh-approval-review/1"
 PACKET_FILE, DECISION_FILE, REFUSAL_FILE = "packet.json", "decision.json", "refused.txt"
+METHODS = observation.SUBJECT
+METHODS_SIGNERS = (INDEPENDENT_VERIFIER, OWNER_APPROVER)
 VERDICTS = ("APPROVE", "DENY")
 BODY_AT = "body_at"                      # on the runner's computer; the person reads it with asmh.verify.controller_reading
 SIGNERS = {"reviewer": (INDEPENDENT_VERIFIER, OWNER_APPROVER), "owner": (OWNER_APPROVER,), "security_approver": (SECURITY_APPROVER,),
@@ -95,7 +99,10 @@ EFFECTS = {("ESCALATION", "task"): "APPROVE lets the stopped task go on, as you:
            ("REPORTED_VULNERABILITY_TEST", "reported_vulnerability_test"): "STATE says, as you in the role qa, that the protected tests of the obligation you name "
            "show that this reported vulnerability is gone; the item then closes when they pass on the release that serves",
            ("DENIED_ESCALATION", "denied_escalation"): "you denied this escalation, so the run stays held; REOPEN lets it try again from the "
-           "start. Leave it unsigned to keep it held"}
+           "start. Leave it unsigned to keep it held",
+           ("REVIEW", METHODS): "APPROVE confirms, criterion by criterion, that the check named for it can show what the criterion means, without "
+           "anything that this check cannot do. Not sure about one is DENY: nothing is built, and the design (or the requirement) is revised with "
+           "your words. An APPROVE gives the verifier no ability that it does not have"}
 BUDGET_STOPS = ("BUDGET_EXHAUSTED", "budget.exhausted")
 BOUND = ("project_id", "approval_id", "binds_digest")
 
@@ -118,8 +125,14 @@ def _now() -> str:
 
 
 def packet_digest(packet: Mapping[str, Any]) -> str:
-    """Everything of the packet but `related` (context that keeps changing while the person reads)."""
-    return record_digest({k: v for k, v in dict(packet).items() if k != "related"})
+    """Over every field of the packet: the person decides on what is shown, so nothing is shown that the signature leaves out (E07-IR03)."""
+    return record_digest(dict(packet))
+
+
+def _facts(packet: Mapping[str, Any]) -> dict[str, Any]:
+    """{name: value} of what a packet shows, one line for every record in it."""
+    return {name: v for k, part in packet.items() for name, v in (
+        ((f"{k}.{i}", x) for i, x in part.items()) if isinstance(part, Mapping) else ((k, part),))}
 
 
 def confirmation_phrase(body: Mapping[str, Any]) -> str:
@@ -176,10 +189,24 @@ def _problem(packet: Mapping[str, Any], body: Mapping[str, Any]) -> str | None:
     return None
 
 
+def methods_of(packet: Mapping[str, Any]) -> dict | None:
+    """The table of a question how each criterion is verified (None: another question), checked against what the approval binds and asks."""
+    a = packet.get("approval") or {}
+    subj = a.get("subject") or {}
+    if subj.get("type") != METHODS:
+        return None
+    t = ((packet.get("content") or {}).get(f"record:{observation.RECORD}/{subj.get('id')}") or {}).get("table")
+    if not isinstance(t, Mapping) or (a.get("binds") or {}).get("artifact_digests") != [observation.table_digest(t)] \
+            or sorted(a.get("required_acknowledgements") or ()) != sorted(observation.acknowledgements(t)):
+        raise ValidationError("the packet does not hold the table that its approval binds: nothing to sign; the run has to ask again")
+    return dict(t)
+
+
 def decision_body(packet: Mapping[str, Any], verdict: str, *, identity: str, role: str, key_id: str, notes: str = "",
                   acknowledged: Any = (), reviewed_at: str | None = None, statement: Mapping[str, Any] | None = None) -> dict:
     if packet.get("format") != PACKET_FORMAT:
         raise ValidationError("not an approval review packet")
+    methods_of(packet)
     if role not in signer_roles(packet):
         raise PolicyDenied(f"this approval is signed with a key in one of {list(signer_roles(packet))}, not {role}")
     body = {"format": DECISION_FORMAT, "packet_digest": packet_digest(packet), **{k: packet[k] for k in BOUND},
@@ -296,7 +323,11 @@ def content_of(store: Any, protected_store_of: Callable[[str], Any] | None, appr
             named = p.entity_id == subj.get("id") or (           # a dependency view: the approval names its digest
                 p.entity_type == VIEW_RECORD and record_digest(data.get("view") or {}) == subj.get("id"))
             if named and data.get("project_id") in (None, pid):
+                if subj.get("type") == METHODS and p.entity_type != f"record:{observation.RECORD}":
+                    continue                                 # the table names the design by its digest; the person judges the table
                 out[f"{p.entity_type}/{p.entity_id}"] = data
+            elif p.entity_type == f"record:{observation.SIGNED}":    # an answer to it that was kept (`_keep`) is no fact that the person judges
+                continue
             elif data.get("project_id") == pid and str(approval["id"]) in json.dumps(data, default=str):
                 related[f"{p.entity_type}/{p.entity_id}"] = data
     if subj.get("type") == "protected_test" and protected_store_of is not None:
@@ -454,7 +485,8 @@ class RunnerApprovalReviewer:
                 self.log(f"the protected tests that wait for a person's review cannot be read now: {why}")
             self._bodies[project_id] = why
 
-    def _take(self, a: Mapping[str, Any], packet: Mapping[str, Any], apply: Callable[[Mapping, Mapping, Mapping], None]) -> bool:
+    def _take(self, a: Mapping[str, Any], packet: Mapping[str, Any], apply: Callable[[Mapping, Mapping, Mapping], None],
+              content: Mapping[str, Any] | None = None) -> bool:
         """Read the signed answer to `packet`, if there is one, and apply it. True: applied now."""
         f = self.dir / a["id"] / DECISION_FILE
         got = placed(f, self.log)
@@ -468,17 +500,26 @@ class RunnerApprovalReviewer:
                 self._refuse(a["id"], f, raw, "ValidationError: the decision file is not complete JSON")
             return False
         try:
+            now = self._shown(a, content)
+        except AsmhError as exc:                                # the store or its service cannot be read now: the answer stays where it lies
+            self.log(f"approval {a['id']}: its decision is read when the facts can be ({type(exc).__name__}: {exc})")
+            return False
+        try:
             body = verify_decision(signed, packet, self.trust)
+            self._as_shown(a, packet, now)
             of = a.get("subject") or {}
             if f"record:{SHOWN_ELSEWHERE.get(of.get('type'))}/{of.get('id')}" in (packet.get("content") or {}):
                 self.p.cp.approvals.keep_signed(packet, signed)
-            apply(a, body, {"packet": {k: v for k, v in packet.items() if k != "related"}, "decision": signed})
+            if body["verdict"] == "APPROVE" and methods_of(packet) is not None:
+                self._keep(a, packet, signed)
+            apply(a, body, {"packet": dict(packet), "decision": signed})
         except (AsmhError, KeyError, TypeError) as exc:
             with self.p.store.read() as u:
-                now = u.projections.get("approval", a["id"])
-            if now is not None and now.state in ("GRANTED", "DENIED"):
+                cur = u.projections.get("approval", a["id"])
+            if cur is not None and cur.state in ("GRANTED", "DENIED"):
                 return False                                    # decided meanwhile: nothing to refuse, nothing twice
             self._refuse(a["id"], f, raw, f"{type(exc).__name__}: {exc}")
+            self._packet(a, content)
             return False
         self.decided.append({"approval": a["id"], "kind": a.get("kind"), "verdict": body["verdict"],
                              "reviewer": body["reviewer"]["identity"]})
@@ -501,9 +542,18 @@ class RunnerApprovalReviewer:
                 if q["kind"] == "REGRESSION_SCENARIO":
                     said["decision"] = body["verdict"]
                 st.answer(project_id, q, said, {"kind": "human", "id": str(body["reviewer"]["identity"])}, signed=record_digest(dict(body)), proof=proof)
-            if self._take(a, self._packet(a, content), apply):
+            if self._take(a, self._packet(a, content), apply, content):
                 out.append(f"{q['kind']} {q['id']} answered: {self.decided[-1]['verdict']} by {self.decided[-1]['reviewer']}")
         return out
+
+    def _keep(self, a: Mapping[str, Any], packet: Mapping[str, Any], signed: Mapping[str, Any]) -> None:
+        """The signed yes itself, for the verification service, which takes nobody's word for it (asmh.verify.controller_approved.approve_methods)."""
+        with self.p.store.read() as u:
+            had = u.projections.get(f"record:{observation.SIGNED}", a["id"])
+        body = {"project_id": packet["project_id"], "packet": dict(packet), "signed": dict(signed)}
+        if had is None or thaw(had.data) != body:
+            self.p.cp.engine.put_record("signed_verification_methods", a["id"], body, project_id=packet["project_id"], actor={"kind": "service", "id": "approval-review"},
+                                        idempotency_key=f"signed-methods:{a['id']}:{record_digest(body)}", expected_version=0 if had is None else had.version)
 
     def _apply(self, a: Mapping[str, Any], body: Mapping[str, Any], proof: Mapping[str, Any]) -> None:
         who = {"kind": "human", "id": str(body["reviewer"]["identity"])}
@@ -550,12 +600,23 @@ class RunnerApprovalReviewer:
         refuse_aside(f, raw, msg, f.parent / REFUSAL_FILE)
         self.log(f"approval {rid}: decision REFUSED ({msg}); it stays open")
 
+    def _as_shown(self, a: Mapping[str, Any], packet: Mapping[str, Any], now: Mapping[str, Any]) -> None:
+        """E07-IR03: the answer holds for the facts the person was shown. Did the store change since (a reason, a count, what an approval of
+        this kind would do), the signature is refused and the approval is put again with the facts of now."""
+        if packet_digest(now) != packet_digest(packet):
+            self._packets.pop(a["id"], None)                    # written again with the facts of now, by `_take` if it is still open
+            changed = sorted(k for k in {*_facts(now), *_facts(packet)} if _facts(now).get(k) != _facts(packet).get(k))
+            raise PolicyDenied(f"what was shown has changed since the packet was made ({', '.join(changed)}): read the new packet and sign that one")
+
     def _packet(self, a: Mapping[str, Any], content: Mapping[str, Any] | None = None) -> dict:
         """The packet of an approval, or of a question with the `content` the plane gave with it."""
         known = self._packets.get(a["id"])
         if known is not None and known["binds_digest"] == a.get("binds_digest"):
             return known
-        d = self.dir / a["id"]
+        return self._write(a, self._shown(a, content))
+
+    def _shown(self, a: Mapping[str, Any], content: Mapping[str, Any] | None = None) -> dict:
+        """The packet as the store has it now."""
         research = getattr(self.p.cp, "phase2_research", None)
         content, related = (dict(content), {}) if content is not None else content_of(
             self.p.store, getattr(self.p.cp, "protected_store_of", None), a, self._asked_tests(str(a.get("project_id"))))
@@ -567,7 +628,10 @@ class RunnerApprovalReviewer:
                   "content": content, "related": related,
                   "registered_roles": sorted({e["role"] for e in self.trust.register.entries if key_counts(e) and (
                       e["role"] != SECURITY_APPROVER or not self.trust.register.security_approver_problem(str(e["identity"])))})}
-        packet = json.loads(json.dumps(packet, default=str))
+        return json.loads(json.dumps(packet, default=str))
+
+    def _write(self, a: Mapping[str, Any], packet: dict) -> dict:
+        d = self.dir / a["id"]
         d.mkdir(mode=0o700, parents=True, exist_ok=True)
         write_json_atomic(d / PACKET_FILE, packet)
         (d / PACKET_FILE).chmod(0o600)                          # it may hold a protected test body
@@ -577,5 +641,5 @@ class RunnerApprovalReviewer:
         return packet
 
 
-__all__ = ["ApprovalReviewPort", "BODY_AT", "DECISION_FORMAT", "PACKET_FORMAT", "RunnerApprovalReviewer", "confirmation_phrase", "no_defect_decision",
-           "content_of", "decision_body", "design_decision", "designs_shown", "nobody_signs", "packet_digest", "sign_decision", "signer_roles", "verdicts_of", "verify_decision"]
+__all__ = ["ApprovalReviewPort", "BODY_AT", "DECISION_FORMAT", "METHODS_SIGNERS", "PACKET_FORMAT", "RunnerApprovalReviewer", "confirmation_phrase", "no_defect_decision",
+           "content_of", "decision_body", "methods_of", "design_decision", "designs_shown", "nobody_signs", "packet_digest", "sign_decision", "signer_roles", "verdicts_of", "verify_decision"]

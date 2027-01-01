@@ -24,6 +24,7 @@ from asmh.verify import performance_calibration as PC
 from asmh.verify.qa_signers import QaSignerRegister, parse_public_key, register_entry
 from tests.dev import test_cp22_route_all_needs as RT
 from tests.dev import test_integration_flow as IF
+from tests.dev.methods_signed import sign_methods
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401
 from tests.dev.test_p2_behaviour_composed import observed, row
 from tests.dev.test_p2_lane_b_composed import flow  # noqa: F401
@@ -300,6 +301,8 @@ def calibrated(f, measured_here, register=True):
     cal.register_of, cal.now = (lambda: QaSignerRegister([entry])), (lambda: datetime.now(timezone.utc))
     if register:
         cal.register(env)
+        # only now the time limit has a way, and a person can sign it
+        assert sign_methods(f.p.store, f.p.approvals, f.p.prj, timing=f.p.cp.timing_of(f.p.prj))
     return env["body_digest"]
 
 

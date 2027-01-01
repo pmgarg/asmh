@@ -126,7 +126,7 @@ from asmh.thread.api import (CurrentVersions, Node, TraceMaintainer, evidence_gu
                              trace_impact)
 from asmh.verify.api import ASSURANCE, CONTROLLER as PROTECTED_CONTROLLER
 from asmh.verify.api import proposal_committers as verify_committers
-from asmh.verify.api import judged_review_binds, persistent_protected_store, requirements_view, system_failure
+from asmh.verify.api import judged_review_binds, methods_binds, methods_problem, persistent_protected_store, requirements_view, system_failure
 from asmh.verify.api import request_system_rerun, system_limitation, system_staleness
 from asmh.verify.api import PROTECTED_LOOK_UPS, PROTECTED_SUITE_ID, Presenter, judged_apart, not_selected
 from asmh.verify.api import QUALIFICATION_SUBJECT, qualification_test_binds, sign_typed_record, verify_typed_record
@@ -995,6 +995,7 @@ class ControlPlane:
                               QUALIFICATION_SUBJECT: qualification_test_binds(
                                   lambda pid: self.protected_store_of(pid) if self.protected_store_of else None),
                               "judged_review": judged_review_binds,     # D: human judged review (CR-0017 part 2)
+                              "verification_methods": lambda view, design: methods_binds(view, design, phase=self.deployed_phase, timing_of=self.timing_of),    # D: how each criterion of the design is verified
                               RESOLUTION_SUBJECT: request_resolution_binds,   # C: owner resolution (CR-0021)
                               # C: the human REQUIREMENT_REVIEW verdict record (cp22 F-runtime-02, C06.7)
                               QUALITY_SUBJECT: requirement_review_binds,
@@ -1210,6 +1211,7 @@ class ControlPlane:
             from asmh.sched.phase2 import Phase2
             self.phase2 = Phase2(self)
             self.requirements.constraint_intake = self.phase2.constraints.propose
+            self.requirements.timing_of = self.timing_of
             self.requirements.baseline_problem = self._baseline_index_problem
             self.requirements.criterion_check = status_only_problem      # one obligation per criterion (C10.6)
         if (enabled_phase := self.engine.enabled_phase) >= 3:
@@ -4640,6 +4642,7 @@ class ControlPlane:
                  # an obligation whose declared side effects no controller-observed test can see, and reported PASS)
                  "compilation_of": self._compilation, "criteria_texts_of": self._criteria_texts,
                  "phase": self.deployed_phase, "calibrations_of": self.calibration_ports.get,
+                 "methods_problem_of": self._methods_problem,
                  **({"request_test_review": review_request_port(self.approvals, self.protected_store_of)}
                     if self.protected_store_of else {}),
                  # checkpoint 24 round 3 (FR-VR-17, S1.9.8): rubric_score.submit -> the project's RubricScorer over
@@ -4924,6 +4927,11 @@ class ControlPlane:
                 return next((a for k in kinds if (a := granted_on(view, project_id, k, subject_id, want, now))), None)
         return _On()
 
+    def _methods_problem(self, project_id: str) -> str | None:
+        """Why no test may rest on the verification methods of the current design yet (None: a person has signed them)."""
+        with self.store.read() as u:
+            return methods_problem(ReadView(u), project_id, phase=self.deployed_phase, timing=self.timing_of(project_id))
+
     def _obligation(self, project_id: str, obligation_id: str) -> Mapping[str, Any] | None:
         """A test obligation of the project's CURRENT, valid design compilation (None: unknown, refused by D)."""
         with self.store.read() as u:
@@ -5016,7 +5024,8 @@ class ControlPlane:
                     raise PolicyDenied(f"the verification controller's session is not {project_id}'s")
                 before = None
                 if self.verification_service is not None:
-                    before = self.verification_service.before = Presenter(self.verification_service, self.store.read, project_id)
+                    before = self.verification_service.before = Presenter(
+                        self.verification_service, self.store.read, project_id, calibrations_of=self.calibration_ports.get)
                 self._persistent_stores[project_id] = SerializedStore(self.verification_service.store(
                     operator=operator) if self.verification_service is not None else persistent_protected_store(
                     self.protected_root, project_id, self.clock.iso, human_roles=self.directory.human_roles,
@@ -5502,6 +5511,7 @@ class ControlPlane:
                                  approvals=self.approvals,
                                  design_unsettled=self.design_compiler.unsettled if self.design_compiler else None,
                                  waits=self.waits,   # checkpoint 23 pass 3: a spent rework bound's ask is a bounded wait
+                                 timing_of=self.timing_of,
                                  owner_folder=self.requirement_review_dir)   # the owner's own, as for the requirement review
 
     def _approved_criteria(self, project_id: str) -> list[str]:

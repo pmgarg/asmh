@@ -333,6 +333,7 @@ class ProtectedTestJobs:
     # phase 2: why the current design may still be replaced (an open extraction question, SR-25 not decided); a test
     # ordered from it now would be authored for a design nobody may build. None: the design stands
     design_unsettled: Callable[[Any, str, Any], str | None] | None = None
+    timing_of: Callable[[str], Any] = lambda _pid: None      # decision 9: the routers' `timing` port, as at protected_test.submit
     owner_folder: Any = None                      # where the owner reads a test they are asked about, when its body is in this process
     # FR-SM-07: (project, requirement) pairs whose tests this worker already retired (in memory: after a restart the
     # idempotent call runs once more)
@@ -410,6 +411,17 @@ class ProtectedTestJobs:
         return [dict(self._for_criterion(o, c), awaiting=have[o["id"]].get(c) == "AWAITING_TEST_REVIEW")
                 for o in ready for c in served[o["id"]] if have[o["id"]].get(c) != "READY"]
 
+    def _no_route(self, view: Any, project_id: str, comp: Mapping) -> dict[str, str]:
+        """{obligation: why no test for it can be admitted}, by the rule of protected_test.submit (route_problem_for_test), with this plane's phase
+        and calibrations: no author run is
+        ordered, or ordered again, for it. It stays without a test, so every gate that asks for one stays shut, and the design stage asks its
+        author or the owner (capability_gaps); it is ordered as soon as a corrected design or requirement gives it a route."""
+        from asmh.verify.capabilities import design_defect, design_routes
+        from asmh.verify.product_loop import criteria_texts
+        return {oid: str(why) for oid, (route, why) in design_routes(
+                    comp, criteria_texts=criteria_texts(view, project_id), phase=self.engine.deployed_phase,
+                    timing=self.timing_of(project_id)).items() if route is None and not design_defect(why)}
+
     def order_missing(self, project_id: str) -> list[dict]:
         rec, reqs, jobs = self._read(project_id)
         comp, why = _compilation(rec)
@@ -434,6 +446,11 @@ class ProtectedTestJobs:
             return out
         if not self._design_reviewed(project_id):              # CORE2-07: no paid author run for a design nobody accepted
             return out + [{"action": "WAITING", "design": rec.entity_id, "reason": UNREVIEWED}]
+        from asmh.verify.methods import methods_problem
+        with self.engine.store.read() as u:                    # no paid author run on a way of verifying nobody has signed
+            unsigned = methods_problem(ReadView(u), project_id, phase=self.engine.deployed_phase, timing=self.timing_of(project_id))
+        if unsigned:
+            return out + [{"action": "WAITING", "design": rec.entity_id, "reason": unsigned}]
         store = self.protected_store_of(project_id)
         if store is None:
             return out + [{"action": "NO_STORE", "reason": "no protected test store composed for the project (fail closed)"}]
@@ -449,6 +466,7 @@ class ProtectedTestJobs:
             disputes = {p.data["obligation_id"]: thaw(p.data) for p in view.projections(f"record:{DISPUTE_RECORD}")
                         if p.data.get("project_id") == project_id}
             further = self._uncovered(view, project_id, comp, tier2, status, store)
+            noway = self._no_route(view, project_id, comp)
         for o in [*tier2, *further]:
             oid, st = o["id"], status.get(o["id"], "MISSING")
             if o.get("criterion"):              # E2E-04: a criterion of READY obligations that no test exercises
@@ -470,6 +488,10 @@ class ProtectedTestJobs:
                 continue
             refs, key = self._refs_key(o, reqs, ddig)
             prior = jobs.get(key)
+            if oid in noway and (prior is None or prior.state in ENDED):
+                # E07, 31 Dec 2026: ten such jobs ran three times each, every test refused by protected_test.submit for this very reason
+                out.append({"obligation": oid, "action": "NO_ROUTE", "reason": noway[oid]})
+                continue
             if key in spent:                    # the rework bound of this key is spent: the owner decides, no new job
                 act = {"action": "REWORK_ESCALATED"}
                 if self.waits is not None:      # the bounded wait: a lapsed ask asked again, a decision used once

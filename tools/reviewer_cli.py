@@ -333,6 +333,7 @@ runner or the builder machine; the runner side of every owner decision is export
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 from typing import Mapping, Sequence
@@ -645,11 +646,41 @@ def source_review(cred, packet: dict, *, verdicts: list[str], notes: str, confir
     return sign_decision(body, cred, confirm)
 
 
+def _ask_methods(table: dict, ask=None) -> tuple[str, list[str], str]:
+    """How each criterion is verified: one answer for the whole table. Anything but the full yes is a DENY that names the criteria."""
+    from asmh.verify.api import observation
+    if ask is None:
+        if not sys.stdin.isatty():
+            raise PolicyDenied("give --verdict, and --acknowledge for every criterion, or run on an interactive terminal")
+        ask = input
+    rows = observation.shown(marked(table))                   # marked value by value: no text can look like another row
+    sys.stderr.write("\nHOW EACH CRITERION IS CHECKED\n\n" + "\n\n".join(f"{n}. {r['text']}" for n, r in enumerate(rows, 1)) + "\n\n")
+    while True:
+        sys.stderr.write(f"Can each of these {len(rows)} checks show what its criterion means, without anything the check cannot do?\n"
+                         f"Type ALL {len(rows)} for yes to every one. Otherwise the numbers that it cannot show OR that you are not sure of, and why on the "
+                         "same line (for example: 3 5 the rate comes from a bank) ")
+        sys.stderr.flush()
+        said = ask("> ").split()
+        if [w.upper() for w in said] == ["ALL", str(len(rows))]:
+            return "APPROVE", [r["criterion"] for r in rows], ""
+        numbers = []
+        while said and re.fullmatch(r"[0-9]{1,5},?", said[0]):
+            numbers.append(int(said.pop(0).rstrip(",")))
+        if numbers and all(1 <= n <= len(rows) for n in numbers):
+            which = ", ".join(rows[n - 1]["criterion"] for n in dict.fromkeys(numbers))
+            return "DENY", [], f"the check named for these criteria cannot show them, or I am not sure: {which}. {' '.join(said)}".strip()
+        sys.stderr.write(f"Not understood: nothing is signed yet. The numbers go from 1 to {len(rows)}.\n")
+
+
 def approval_review(cred, packet: dict, *, verdict: str | None, acknowledged: list[str], notes: str, confirm,
                     statement: dict | None = None) -> dict:
     """The person's signed decision of one open approval (see asmh.evals.approval_review)."""
-    from asmh.evals.approval_review import decision_body, sign_decision, verdicts_of
+    from asmh.evals.approval_review import decision_body, methods_of, sign_decision, verdicts_of
     sys.stderr.write(json_shown(packet) + "\n")
+    sys.stderr.write("Your signature covers every field shown above, and the verdict, words and acknowledgements you give below.\n")
+    methods = methods_of(packet)
+    if methods is not None and verdict is None:
+        verdict, acknowledged, notes = _ask_methods(methods)
     if verdict is None:
         if not sys.stdin.isatty():
             raise PolicyDenied("give --verdict, or run on an interactive terminal")

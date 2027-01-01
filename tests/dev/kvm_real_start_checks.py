@@ -46,6 +46,7 @@ def checks(reservation: str, allowance: float, identity_keys, program: str = PRO
         ("no independent suite recorded for this run", lambda: refuse_recorded_suite(base))
     asked = [
         ("the replay gate", lambda: require_gate_pass(repo=K.ROOT, reservation=os.environ.get("ASMH_LEDGER_RUN"))),
+        ("the real start of this job, for the orderly stop", K.require_job_clock),
         ("the reviewers' register", K._governance_register),
         ("the owner's signed policy", lambda: owner_signed_policy() and None),
         ("the owner's signed protocol", protocol),

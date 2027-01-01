@@ -564,6 +564,12 @@ class VerificationController:
                     if env_why:        # cp22 Fverify-07: no verification outside the pinned environment (no attempt)
                         out.append({"task": tid, "action": "WAITING", "environment": env_why, "reason": env_why})
                         continue
+                    from asmh.verify.methods import methods_awaited
+                    with self.engine.store.read() as u:
+                        unsigned = methods_awaited(ReadView(u), project_id, phase=self.phase, timing=self.timing_of(project_id))
+                    if unsigned:       # the person's answer is open: it spends none of the task's attempts
+                        out.append({"task": tid, "action": "AWAITING_HUMAN_REVIEW", "reason": unsigned})
+                        continue
                     try:
                         kw = build_job(r) if build_job is not None else None
                     except PolicyDenied as e:

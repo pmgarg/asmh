@@ -6,17 +6,18 @@ from __future__ import annotations
 
 class Reason(str):
     """A reason: its text (what people and records read) and a stable ``code`` that decisions read. Compares and
-    serialises as its text."""
+    serialises as its text. ``said``: the author's words it is about, where it is about words."""
 
     code: str
+    said: tuple[str, ...]
 
-    def __new__(cls, code: str, text: str) -> "Reason":
+    def __new__(cls, code: str, text: str, said: tuple[str, ...] = ()) -> "Reason":
         r = super().__new__(cls, text)
-        r.code = code
+        r.code, r.said = code, tuple(said)
         return r
 
     def __reduce__(self):
-        return (Reason, (self.code, str(self)))
+        return (Reason, (self.code, str(self), self.said))
 
 
 __all__ = ["Reason"]

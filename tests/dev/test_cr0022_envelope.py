@@ -7,6 +7,8 @@ import copy
 
 import pytest
 
+from asmh.core.api import thaw
+
 from tests.dev.test_proposals import wd  # noqa: F401  (fixture)
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401  (fixtures)
 from tests.dev.test_integration_flow import evidence, store  # noqa: F401  (fixtures)
@@ -36,8 +38,8 @@ def test_the_envelope_sets_aside_the_disk_expectation_for_d_and_nothing_else(wd)
 def test_run43_shape_a_black_box_test_for_a_side_effect_obligation_is_refused_when_written(store, evidence, effect, why):  # noqa: F811
     """Runs 40, 41, 43: a BLACK_BOX test was admitted (and reported PASS) for an obligation whose contract declares
     side effects on the candidate's disk, because A never composed D's compilation_of port. Composed now: the scripted
-    trial's design declares expected.side_effects, and every TEST_AUTHORING submit without a CR-0022 `disk`
-    expectation is refused in run naming the missing capability, so no such PASS can be recorded."""
+    trial's design declares expected.side_effects. An effect no route can observe gets no test job at all; else every TEST_AUTHORING
+    submit without a CR-0022 `disk` expectation is refused in run naming the missing capability, so no such PASS can be recorded."""
     from tests.dev import test_integration_flow as IF
 
     def design(p, t):
@@ -47,12 +49,18 @@ def test_run43_shape_a_black_box_test_for_a_side_effect_obligation_is_refused_wh
 
     p, rec, op, agents = IF.trial(store, script={**IF.TRIAL_SCRIPT, "DESIGN": design}, evidence=evidence, rounds=25)       # without evidence no research ends
     refused = [e for k, kind, st, e in agents.acks if kind == "protected_test.submit" and st == "REJECTED"]
-    assert refused and all(any(w in str(e) for w in why) for e in refused), agents.acks
     # the design compiler carries the declared effect into every tier 2 obligation; its own tier 1 unit obligation has none
     (d,) = p.listing("record:design_compilation")
     obs = d.data["content"]["test_obligations"]
     free = [o for o in obs if not (o["contract"].get("expected") or {}).get("side_effects")]
     assert len(obs) > len(free) and all(o["tier"] == 1 for o in free)
+    if why[0] == "disk":
+        assert refused and all(any(w in str(e) for w in why) for e in refused), agents.acks
+    else:                                               # no route at all: no author run is paid for a test that could only be refused
+        # the orders that remain are for the design compiler's own tier 1 obligations, which declare no effect
+        assert not refused and {thaw(t.data)["test_order"]["obligation_id"] for t in p.tasks("VERIFICATION_JOB") if t.data.get("test_order")} <= {
+            o["id"] for o in free}, agents.acks
+        assert p.listing("record:verifier_capability_gap"), rec.blockers
     assert len([1 for _k, kind, st, _ in agents.acks if kind == "protected_test.submit" and st == "ACCEPTED"]) <= len(free)
     assert rec.outcome != "DONE"
 

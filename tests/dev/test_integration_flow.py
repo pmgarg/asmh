@@ -331,8 +331,10 @@ class Platform:
         return Scheduler(self.eng, self.prj).tick()
 
     def grant(self, rid, who=OWNER):
-        rec = self.approvals.record(rid)
-        return self.approvals.grant(rid, who, rec["binds_digest"])
+        rec, kept = self.approvals.record(rid), self.proj("approval", rid).data
+        # a yes to how the criteria are verified names every criterion; no other question is answered for more than was asked here
+        named = kept["required_acknowledgements"] if (kept.get("subject") or {}).get("type") == "verification_methods" else None
+        return self.approvals.grant(rid, who, rec["binds_digest"], **({"acknowledged_assumptions": list(named)} if named else {}))
 
 
 def crit(then="the expense status is APPROVED and an audit entry is recorded"):
@@ -444,10 +446,10 @@ def quality_review(p, reviewer=OWNER):
     return apr
 
 
-def approved_requirement(p, elic, criterion=None):
+def approved_requirement(p, elic, criterion=None, *further):
     task = {**thaw(elic.data), "id": elic.entity_id}
     rid = p.req.draft(task, {"title": "Approve expense", "statement": "A manager can approve a pending expense.",
-                             "kind": "FUNCTIONAL", "priority": "MANDATORY", "acceptance_criteria": [criterion or crit()],
+                             "kind": "FUNCTIONAL", "priority": "MANDATORY", "acceptance_criteria": [criterion or crit(), *further],
                              "source_refs": [{"source_id": "request", "kind": "SECTION", "value": "S1"}],
                              "assumption_ids": []}, idempotency_key="d1")
     assert p.req.submit_spec(rid, review=p.req.current_review(rid), elicitation_report=None, idempotency_key="s1") == "PROPOSED"
@@ -608,17 +610,24 @@ def review_compiled_design(p, rid):
                 and a.data["subject"]["id"] == rid:
             p.grant(a.entity_id, REVIEWER)
     p.cp.design_stage.step(p.prj)
-def review_design(p, rec):
+    from tests.dev.methods_signed import sign_methods
+    sign_methods(p.store, p.approvals, p.prj)
+
+
+def review_design(p, rec, signed=True):
     """A reviewer GRANTS the REVIEW bound to this design record's digest."""
     apr = p.approvals.request(project_id=p.prj, kind="REVIEW", scope={"action": "approve.REVIEW",
                               "target": f"artifact/{rec.entity_id}"},
                               binds={"artifact_digests": [design_record_digest(rec.data)]},
                               subject=("artifact", rec.entity_id), requested_by=SVC, required_role="reviewer")
     p.grant(apr, REVIEWER)
+    if signed:
+        from tests.dev.methods_signed import sign_methods
+        sign_methods(p.store, p.approvals, p.prj)
     return apr
 
 
-def manual_design(p, content=None, *, interfaces=("IF-APPROVE",), rid=None, version=0, review=True):
+def manual_design(p, content=None, *, interfaces=("IF-APPROVE",), rid=None, version=0, review=True, signed=True):
     """Before phase 2 the design compiler is not deployed: a human writes the design-compilation record (A's
     put_record, K5 content) and a reviewer GRANTS a REVIEW approval bound to its digest (B), which C's
     capability_available reads. The controller registers the architecture checks for that record (A) and D's
@@ -627,8 +636,11 @@ def manual_design(p, content=None, *, interfaces=("IF-APPROVE",), rid=None, vers
     content = content or compilation(p, interfaces)
     rec = p.eng.put_record("design_compilation", rid, {"project_id": p.prj, "content": content}, project_id=p.prj,
                            actor=DESIGNER, idempotency_key=new_id("evt"), expected_version=version)
+    if signed:
+        from tests.dev.methods_signed import sign_methods
+        sign_methods(p.store, p.approvals, p.prj)              # how each criterion is verified, by the same person
     if review:
-        review_design(p, rec)
+        review_design(p, rec, signed)
     DS.register_arch_checks(p.eng, p.prj, idempotency_key=new_id("evt"))
     protected_tests(p, content)
     return rid
@@ -1839,7 +1851,13 @@ def test_agent_design_records_reach_implementation_only_through_an_independent_r
     assert thaw(dr.data["authors"]) == [planner["id"]]
     p.grant(dr.entity_id, REVIEWER)
     assert adv() == []                                                       # architecture checks not registered
-    assert p.cp.design_stage.step(p.prj) == [f"architecture checks registered {did}"]
+    assert p.cp.design_stage.step(p.prj) == [f"signature on the verification methods requested {did}",
+                                             f"architecture checks registered {did}"]
+    assert adv() == [] and p.cp.design_stage.step(p.prj) == []               # nobody has signed how each criterion is verified
+    (vm,) = [a for a in p.listing("approval") if a.data["subject"]["type"] == "verification_methods"]
+    assert vm.state == "REQUESTED" and thaw(vm.data["authors"]) == [planner["id"]]
+    from tests.dev.methods_signed import sign_methods
+    assert sign_methods(p.store, p.approvals, p.prj) == vm.entity_id
     assert adv() == ["P07"] and p.state("project", p.prj) == "IMPLEMENTATION"
 
 
@@ -3524,6 +3542,9 @@ class TrialSourceReviewer:
 
     def decide(self, a):
         subj = a.get("subject") or {}
+        if subj.get("type") == "verification_methods":          # how each criterion is verified: the same synthetic person
+            from asmh.evals.conductor import HumanDecision
+            return HumanDecision(grant=True, principal=dict(self.REVIEWER), reason="scripted", acknowledged_assumptions=tuple(a["required_acknowledgements"]))
         if a.get("kind") != "REVIEW" or subj.get("type") != "judged_review":
             return self.op.decide(a)
         from asmh.verify.api import HumanJudgedReview
@@ -3536,6 +3557,21 @@ class TrialSourceReviewer:
         HumanJudgedReview(self.p.eng, self.p.cp.approvals, human_roles=OPERATOR_DIRECTORY.human_roles).decide(
             a["project_id"], subj["id"], dict(self.REVIEWER), items, notes="scripted trial source review", signed=signed)
         return None                      # decided (granted or denied) by the review itself, not by the conductor
+
+
+class MethodsSigned:
+    """`op`, and the synthetic reviewer's yes to how each criterion is verified, for a scripted trial whose own people do not answer it."""
+
+    def __init__(self, p, op):
+        self.p, self.op = p, op
+
+    def __getattr__(self, name):
+        return getattr(self.__dict__["op"], name)
+
+    def decide(self, a):
+        if (a.get("subject") or {}).get("type") != "verification_methods":
+            return self.op.decide(a)
+        return TrialSourceReviewer(None, None).decide(a)
 
 
 class TrialRequirementReviewer:
@@ -4065,12 +4101,13 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
     # fn(p, op) -> asmh.evals.source_review.RunnerSourceReviewer) or nobody does (the operator leaves it open)
     real = getattr(runtime, "real_model", None) is not None
     # phase 2: decisions the operator leaves to a person (ApprovalReviewPort: a real one, by signed files)
-    if not real and not getattr(source_review, "decides_approvals", False):
+    attended = real or getattr(source_review, "decides_approvals", False)      # there the person also signs how each criterion is verified
+    if not attended:
         op = _Phase2Reviewer(p, op)
-    reviewer = source_review(p, op) if source_review else op if real else TrialSourceReviewer(p, op)
+    reviewer = source_review(p, op if attended else MethodsSigned(p, op)) if source_review else op if real else TrialSourceReviewer(p, op)
     p.source_reviewer = reviewer if source_review else None
     extra = SOURCE_REVIEW_WAIT_S if p.source_reviewer is not None else 0.0
-    port = human(op) if human else reviewer
+    port = human(op if real else MethodsSigned(p, op)) if human else reviewer
     qualification = {}
     p.test_reviewer = None
     if test_review is not None:                            # CP19-05: the qualification path, as production composes it

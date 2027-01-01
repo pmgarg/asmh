@@ -10,8 +10,8 @@ from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401
 from tests.dev.test_pi_composed import pi_image  # noqa: F401
 
 HUMAN_WAIT_S = 3600.0
-# the waiting counts too; 180 minutes is the job's own limit, and the paired baseline still runs after the full run
-CONDUCTOR_OPTS = {**K.CONDUCTOR_OPTS, "human_wait_s": HUMAN_WAIT_S, "wall_limit_s": 3600.0 + HUMAN_WAIT_S, "poll_s": 10.0}
+# beyond the job's own 180 minutes, whose end is an orderly stop: see kvm_rm_attended_research_slice.py
+CONDUCTOR_OPTS = {**K.CONDUCTOR_OPTS, "human_wait_s": HUMAN_WAIT_S, "wall_limit_s": 10800.0 + HUMAN_WAIT_S, "poll_s": 10.0}
 
 
 def test_the_attended_slice2_t2(producer, verifier, monkeypatch, pi_image):  # noqa: F811

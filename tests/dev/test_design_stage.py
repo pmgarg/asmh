@@ -93,6 +93,15 @@ class World:
         self.patch("approval", aid, state=state)
         return aid
 
+    def sign_methods(self, state="GRANTED"):
+        """A person's answer to how each criterion of the current design is verified (asmh.verify.methods)."""
+        from asmh.verify.api import methods_question
+        q = methods_question(self.view(), self.prj)
+        aid = self.grant("REVIEW", q["subject"][1], q["digest"], state="REQUESTED")
+        self.patch("approval", aid, state=state, subject=dict(zip(("type", "id"), q["subject"])), approver={"id": "rita", "kind": "human"},
+                   required_acknowledgements=q["acknowledgements"], acknowledged_assumptions=q["acknowledgements"])
+        return aid
+
     def view(self):
         cm = self.store.read()
         self._open = getattr(self, "_open", []) + [cm]
@@ -386,12 +395,16 @@ def test_design_coverage_is_derived_from_the_current_manual_record_never_claimed
     ok, why = g(w.ctx())
     assert not ok and "not a K5 design-compilation" in why
     rid, p = w.design(w.compilation())
+    assert g(w.ctx()) == (
+        False, "no person has confirmed how the criteria in force are verified, for this design and these requirement versions")
+    w.sign_methods()
     assert g(w.ctx()) == (True, "coverage INCOMPLETE: ")
     half = w.compilation()
     half["test_obligations"][0]["criteria"] = [w.crit[0]]
     w.design(half, rid=rid, version=p.version)                       # AC2 lost its tier-2 obligation
     ok, why = g(w.ctx())
-    assert not ok and "criteria_without_test_obligation" in why
+    assert not ok and f"{w.crit[1]}: no obligation of the design verifies it" in why      # said before the coverage, which has it too
+    assert DS.derive_coverage(half, w.crit)["criteria_without_test_obligation"] == [w.crit[1]]
     w.patch("requirement", w.rid, state="PROPOSED")
     assert g(w.ctx()) == (False, "no APPROVED requirement criteria")
 
@@ -570,6 +583,7 @@ def test_p07_refuses_a_design_compiled_against_another_requirement_version():
     ok, why = g(w.ctx())
     assert not ok and "other requirement versions" in why and rid
     w.design(good, rid=rid, version=p.version)
+    w.sign_methods()
     assert g(w.ctx())[0]
 
 

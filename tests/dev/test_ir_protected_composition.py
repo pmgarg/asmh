@@ -641,12 +641,16 @@ def _whole_trial(tmp_path, services, base_registry, monkeypatch, *, done=True, r
     from tests.dev import test_integration_flow as F
     signed, answered = _owner_signs_tier_1(monkeypatch, F, tmp_path / "owner"), []
     _a_person_signs(monkeypatch, F, tmp_path / "approvals", answered)
+    from tests.dev.methods_signed import OwnerSignsMethods
     zone, controller = _both(policy=base_registry.active()[0].ref()["digest"])
     evidence = F.Evidence(controller.producer, zone.verifier, tmp_path)
+    review = SA.owner_signs(monkeypatch, tmp_path / "requirement-review")
+    for who in review.principals.values():                             # as the attended port names them (ApprovalReviewPort.principals)
+        who["roles"] = sorted({*who["roles"], "reviewer"})
     try:
         p, rec, op, _ = F.trial(InMemoryStateStore(), evidence=evidence, rounds=rounds, work=tmp_path / "w", merges=True,
                                  policy_registry=base_registry, project_id=PRJ, verification_service=controller.service,
-                                 requirement_review=SA.owner_signs(monkeypatch, tmp_path / "requirement-review"))
+                                 human=lambda op: OwnerSignsMethods(op, tmp_path / "methods"), requirement_review=review)
         assert p.prj == PRJ and (rec.outcome == "DONE") is done, (rec.outcome, rec.blockers, rec.errors, sorted({str(a["action"])[:300] for a in rec.actions[-60:]}),
                                                                  [d.reason for d in op.log if d.decision == "DENY"][-3:])
         assert signed and not [e for e in rec.errors if e.get("unexpected")], rec.errors

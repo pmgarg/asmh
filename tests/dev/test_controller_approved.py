@@ -7,11 +7,12 @@ from __future__ import annotations
 
 import pytest
 
-from asmh.core.api import PolicyDenied, new_id
+from asmh.core.api import PolicyDenied, ValidationError, new_id
 from asmh.verify.api import CONTROLLER
 from tests.dev import signed_approvals as SA
 from tests.dev import test_verify_service as TVS
 from tests.dev.test_controller_authority import _asked, _session, opened
+from tests.dev.owner_signing import owner_key
 from tests.dev.test_controller_service import OBLIGATIONS, PRJ, _publish, verified, zone  # noqa: F401 (fixtures)
 from tests.dev import zone_services as Z
 
@@ -87,3 +88,77 @@ def test_a_project_is_shown_its_own_records_only(zone):  # noqa: F811
     other = SA.packet(new_id("prj"), SA.requirement(R1))
     with pytest.raises(PolicyDenied):
         _asked(zone.service, other, SA.decision(other))
+
+
+# ------------------------------------------------------------------------------------ a person's yes to how each criterion is verified (1 January 2027)
+TWO = {"TO-ADD": [TVS.C1], "TO-MUL": [TVS.C2]}
+
+
+def _design(**over):
+    return SA.design(PRJ, TWO, {R1: 1}, **over)
+
+
+def _new_test(service):
+    body = TVS.PROT1 + b"\n# one more\n"
+    return service.store().admit(CONTROLLER, {**TVS.ptest(TVS.C1, body, "TO-ADD"), "project_id": PRJ}, body)
+
+
+def _edited(table):
+    table["criteria"][0]["ways"][0]["cannot"] = []
+
+
+@pytest.mark.parametrize("lie, why", [
+    (lambda: SA.methods(_design(), SA.requirement(R1), verdict="DENY"), "only the yes"),
+    (lambda: SA.methods(_design(), SA.requirement(R1), leave_out=[TVS.C2]), "acknowledged"),
+    (lambda: SA.methods(_design(), SA.requirement(R1), key=owner_key("mallory-owner")), "register|signature|key"),
+    (lambda: SA.methods(_design(operation="POST /other"), SA.requirement(R1)), "another design"),
+    (lambda: SA.methods(SA.design(PRJ, TWO, {R1: 2}), SA.requirement(R1, version=2)), "other requirement versions"),
+    (lambda: SA.methods(_design(), SA.requirement(R1, thens=["the sum is returned as a number"])), "other requirement versions"),
+    (lambda: SA.methods(_design(), SA.requirement(R1), edit=_edited), "another verifier"),
+    (lambda: SA.methods(SA.design(new_id("prj"), TWO, {R1: 1}), SA.requirement(R1)), "this project"),
+    (lambda: {**SA.methods(_design(), SA.requirement(R1)), "packet": SA.methods(_design(operation="POST /other"), SA.requirement(R1))["packet"]}, "another packet")],
+    ids=["a no", "a criterion left out", "a stranger", "another design", "another version", "other words", "the limits struck out", "another project", "another packet"])
+def test_the_service_takes_only_a_registered_persons_yes_to_exactly_its_own_table(zone, lie, why):  # noqa: F811
+    """Whatever the control plane says: without that signature no test is taken. The service computes the table itself."""
+    service, packet = zone.service, SA.packet(PRJ, SA.requirement(R1))
+    service.before = lambda _name: None
+    _asked(service, packet, SA.decision(packet, day=1))
+    service.ask("approve_design", compilation=_design())
+    _session(zone).approved.methods = None
+    with pytest.raises((PolicyDenied, ValidationError), match=why):
+        service.ask("approve_methods", **lie())
+    assert service.ask("approved_now")["methods"] is None
+    with pytest.raises(PolicyDenied, match="no person's signed yes"):
+        _new_test(service)
+    service.ask("approve_methods", **SA.methods(_design(), SA.requirement(R1)))
+    assert _new_test(service) and [e["kind"] for e in zone.controller.entries(PRJ)].count("METHODS") >= 1
+
+
+def test_a_run_gives_no_evidence_once_the_yes_is_for_something_older_or_its_key_is_revoked(zone, verified):  # noqa: F811
+    run, kept = verified.verify(), _session(zone).approved.methods
+    assert run.outcome == "PASS"
+    zone.service.before = lambda _name: None
+    zone.service.ask("approve_design", compilation=_design(operation="GET /sum"))                     # a later design that nobody has signed for
+    with pytest.raises(PolicyDenied, match="no person's signed yes"):
+        _publish(verified, run)
+    zone.service.ask("approve_design", compilation=_design())
+    _session(zone).approved.methods = {**kept, "key": "SHA256:gone"}                                  # no ACTIVE key of the deployment any more
+    with pytest.raises(PolicyDenied, match="no person's signed yes"):
+        _publish(verified, run)
+    _session(zone).approved.methods = kept
+    assert _publish(verified, run)
+
+
+def test_no_yes_covers_a_criterion_that_the_verifier_has_no_way_for(zone):  # noqa: F811
+    """The register comes first: a design whose interface the verifier cannot reach gets nothing, and nobody can sign it."""
+    service, packet = zone.service, SA.packet(PRJ, SA.requirement(R1))
+    service.before = lambda _name: None
+    _asked(service, packet, SA.decision(packet, day=1))
+    library = _design(mode="LIBRARY_API", operation="add")
+    service.ask("approve_design", compilation=library)
+    with pytest.raises(ValidationError, match="no person is asked"):
+        SA.methods(library, SA.requirement(R1))
+    with pytest.raises(PolicyDenied):
+        service.ask("approve_methods", **SA.methods(_design(), SA.requirement(R1)))
+    with pytest.raises(PolicyDenied, match="has no way"):
+        _new_test(service)

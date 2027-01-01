@@ -248,7 +248,8 @@ def _of(reservation: str) -> str:
     """The names of TRIAL for the project of this reservation: what the owner signed for it, made here, since the runner has no key of theirs."""
     prj = project_of(reservation)
     packet = SA.packet(prj, SA.requirement(TVS.REQ))
-    shown = {"packet": packet, "signed": SA.decision(packet), "design": SA.design(prj, OBLIGATIONS, {TVS.REQ: 1})}
+    shown = {"packet": packet, "signed": SA.decision(packet), "design": (made := SA.design(prj, OBLIGATIONS, {TVS.REQ: 1})),
+             "methods": SA.methods(made, SA.requirement(TVS.REQ))}
     return f"PRJ, SCOPE, SHOWN, TASKS = {prj!r}, *json.loads({json.dumps([under_protocol(reservation), shown, TASKS])!r})\n"
 
 
@@ -267,6 +268,7 @@ c = PC.ControllerZone(project=PRJ, signer=z, harness_version="0.1.0", **SCOPE)
 store, mine = c.service.store(), Path(tempfile.mkdtemp(prefix="trial-"))
 c.service.ask("approve_requirements", packet=SHOWN["packet"], signed=SHOWN["signed"], derived=[])
 c.service.ask("approve_design", compilation=SHOWN["design"])
+c.service.ask("approve_methods", **SHOWN["methods"])
 RUN = new_id("run")
 c.service.ask("check_context", run=RUN, task=TVS.plan().task_id, items={"objective": "Add and multiply numbers."})
 if not store.inventory(CONTROLLER, purpose="look"):

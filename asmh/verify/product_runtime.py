@@ -104,6 +104,8 @@ def ask(r):
         out["code"], raw = e.code, e.read(r["max"] + 1)
     except Exception as e:
         out["code"], raw, out["status"] = None, b"", "DOWN"; out["error"] = type(e).__name__
+        c = getattr(e, "reason", None) if isinstance(getattr(e, "reason", None), BaseException) else e
+        out["cause"] = type(c).__name__ + (f" (errno {c.errno})" if getattr(c, "errno", None) else "")
     out["latency_ms"] = round((time.monotonic() - t0) * 1000, 3); out["cost_ms"] = out["latency_ms"]
     if len(raw) > r["max"]: raw, out["truncated"] = raw[:r["max"]], True
     text = raw.decode("utf-8", "replace")
@@ -213,6 +215,13 @@ def require_running(on, container: str) -> None:
         raise ExecutorUnavailable(f"the controller's own container {container} does not run commands any more")
 
 
+def _ended(p) -> int | None:
+    try:
+        return p.wait(1)
+    except subprocess.TimeoutExpired:
+        return None
+
+
 class _GuestProcess:
     """One controller driver (``_HTTP`` or ``_SHOT``) kept running in its adapter container for the whole session: starting a
     process per request took most of a session's time. An answer that does not come within ``timeout`` or is not one JSON
@@ -222,13 +231,14 @@ class _GuestProcess:
 
     def __init__(self, runtime, container: str, python: str, code: str):
         self.runtime, self.container, self._cmd, self._p = runtime, container, [python, "-I", "-c", code], None
+        self.why = ""                                # of the last request without an answer: what became of it
 
     def ask(self, request: Mapping, timeout: float) -> dict | None:
         if self._p is None or self._p.poll() is not None:
             self.close()
             self._p = self.runtime.popen("exec", "-i", self.container, *self._cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                          stderr=subprocess.DEVNULL)
-        p, late = self._p, threading.Event()
+        p, late, line = self._p, threading.Event(), b""
 
         def expire():
             late.set()
@@ -238,11 +248,15 @@ class _GuestProcess:
         try:
             p.stdin.write(json.dumps(dict(request)).encode() + b"\n")
             p.stdin.flush()
-            got = json.loads(p.stdout.readline(bounded.MAX_OUTPUT))
+            line = p.stdout.readline(bounded.MAX_OUTPUT)
+            got = json.loads(line)
             if late.is_set() or not isinstance(got, dict):
                 raise ValueError("no answer")
             return got
         except (OSError, ValueError):
+            self.why = (f"the controller's driver gave no answer within {timeout:g} s" if late.is_set() else
+                        "the controller's driver gave an answer that is not one whole JSON object" if line else
+                        f"the controller's driver ended (exit status {_ended(p)})")
             self.close()
             self.runtime.require_alive()         # a lost microVM is no observation of the product
             require_running(self.runtime, self.container)
@@ -279,6 +293,7 @@ class ProductSandbox:
     _driver: _GuestProcess | None = None
     _caller: _GuestProcess | None = None
     _seen: dict | None = None
+    _silent: dict | None = None             # of the last request without an answer in this step: the network's error and the time
     _deps: dict[str, str] = field(default_factory=dict)
     artifact: str | None = None
     artifact_path: Path | None = None
@@ -369,8 +384,10 @@ class ProductSandbox:
         handler = {"build": self._build, "install": self._install, "start": self._start, "probe": self._probe, "api": self._api,
                    "restart": self._restart, "logs": self._logs, "sitemap": self._sitemap, "page": self._page, "click": self._click,
                    "db": self._db, "cli": self._cli, "file": self._file}.get(op)
-        self._seen, self._took = None, {}
+        self._seen, self._took, self._silent = None, {}, None
         obs = handler(action) if handler else {"status": "UNKNOWN", "error": f"unknown operation {op!r}"}
+        if self._silent and obs.get("status") in ("DOWN", "FAIL"):      # no answer is judged as before; the record says what the network said
+            obs = {**obs, "unanswered": self._silent}
         if action.get("timed"):                    # V-PA-02: the adapter's own measurement, for a check that judges time; every
             obs = {**obs, **self._took}            # other caller gets the reduced answer the expected-state model compares whole
         if op in ("build", "install", "start"):
@@ -387,7 +404,7 @@ class ProductSandbox:
             self._driver = _GuestProcess(self._run_on, self._browser, "python3", _SHOT)
         seen = self._driver.ask({"url": self._url(route), "timeout_ms": 30000}, timeout=90)       # a busy host is no missing page
         if seen is None:
-            return {"route": route, "error": "browser adapter produced no observation"}
+            return {"route": route, "error": "browser adapter produced no observation", "cause": self._driver.why}
         png = seen.get("png")
         if png:
             if "sha256:" + hashlib.sha256(base64.b64decode(png)).hexdigest() != seen.get("digest"):
@@ -405,9 +422,12 @@ class ProductSandbox:
         if self._caller is None:
             self._caller = _GuestProcess(self._run_on, self._adapter, "python", _HTTP)
         got = self._caller.ask({"url": url, "method": method, "body": body, "timeout": timeout, "max": MAX_BODY}, int(timeout) + 30)
-        return self._timed(got if got is not None else {"code": None, "status": "DOWN", "error": "adapter produced no observation"})
+        return self._timed(got if got is not None else {"code": None, "status": "DOWN", "error": "adapter produced no observation", "cause": self._caller.why})
 
     def _timed(self, o: dict) -> dict:
+        if o.get("status") == "DOWN":              # why: the network error or what became of the driver, never a word of the product
+            self._silent = {k: o[k] for k in ("error", "cause", "latency_ms") if o.get(k) is not None}
+        o.pop("cause", None)
         self._took = {k: o[k] for k in ("latency_ms", "cost_ms") if k in o}
         return o
 

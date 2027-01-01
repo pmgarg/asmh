@@ -47,7 +47,7 @@ def signed(about, sid, content, binds, *, role="owner", verdict="APPROVE", key=N
               "content": content, "related": {}}
     entry, cred, _path = key or owner_key()
     body = AR.decision_body(packet, verdict, identity=cred.identity, role=entry["role"], key_id=cred.key_id, reviewed_at="2026-12-20T00:00:00Z")
-    return {"packet": {k: v for k, v in packet.items() if k != "related"}, "signed": AR.sign_decision(body, cred, lambda _shown: AR.confirmation_phrase(body))}
+    return {"packet": packet, "signed": AR.sign_decision(body, cred, lambda _shown: AR.confirmation_phrase(body))}
 
 
 def accepted(*versions, **kw):

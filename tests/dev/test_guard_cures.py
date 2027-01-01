@@ -75,7 +75,9 @@ CURES = {
         "the owner said no to the limitation": (TASK + "DESIGN", "test_guard_cures:test_the_owners_no_to_a_limitation_sends_the_question_to_the_designer"),
         "a claim it cites is not supported": (TASK + "DESIGN",
                                               "test_guard_cures:test_an_open_limitation_asks_the_owner_and_an_unsupported_or_older_statement_holds_nothing")}),
-    "design_coverage_complete": ([DS.DesignStagePredicates.design_coverage_complete], 9, {
+    "design_coverage_complete": ([DS.DesignStagePredicates.design_coverage_complete], 10, {
+        "nobody signed how the criteria are verified": (ASKS + "REVIEW", "test_p2_verification_methods:"
+                                                        "test_a_compiled_design_is_planned_only_after_the_person_s_yes_and_the_question_waits_for_its_review"),
         "no design, or one that does not cover the criteria": (TASK + "DESIGN", "test_p2_design_waits:test_nobody_answers_and_still_somebody_is_asked_in_every_state"),
         "the compiler is not composed": (START, "test_phase2_design:test_p07_accepts_only_the_compilers_record"),
         "the repository could not be indexed": (ASKS + "ESCALATION", "test_guard_cures:test_a_repository_that_could_not_be_indexed_is_tried_again_or_asked"),
@@ -240,7 +242,7 @@ def test_an_open_limitation_asks_the_owner_and_an_unsupported_or_older_statement
         yield first
         yield from _contracts(p)
         later = json.loads(json.dumps(first))
-        later[2]["compilation"]["interfaces"][0]["postconditions"] = ["the sum of a and b is the answer"]
+        later[2]["compilation"]["interfaces"][0]["semantics"]["postconditions"] = ["the sum of a and b is the answer"]
         yield tuple(later)                                                 # and its contracts are not sent again
     p, rec, seen = _trial(evidence, base_registry, tmp_path, answer=lambda n: True, script={"RESEARCH": _research(LIMIT, True), "DESIGN": design})
     assert rec.outcome == "DONE", (rec.outcome, rec.final_state, rec.blockers, rec.pending_human)
@@ -293,7 +295,8 @@ def _recheck(p, status):
 @pytest.mark.parametrize("status", ["CONTRADICTED", "PROPOSED"])
 def test_a_claim_that_turns_out_wrong_after_the_design_reopens_the_decision_that_rests_on_it(evidence, base_registry, tmp_path, status):  # noqa: F811
     """DEC28-C3, FR-02-3 (FR-RS-05, SR-04): the decision was accepted and the product is being built. BEFORE: nothing happened. A ledger whose
-    check is merely open again (PROPOSED) says nothing new and reopens nothing."""
+    check is merely open again (PROPOSED) says nothing new and reopens nothing. The new design's verification methods are a new question to a
+    person: the product task that waits for its verification meanwhile spends no attempt (BEFORE: two refusals, then the task had failed)."""
     late, told = [], []
 
     def design(p, t):
@@ -310,6 +313,7 @@ def test_a_claim_that_turns_out_wrong_after_the_design_reopens_the_decision_that
             return []
         return {"a later check (stand-in)": step}
     p, rec, _seen = _trial(evidence, base_registry, tmp_path, answer=lambda n: True, script={"RESEARCH": _research([], False), "DESIGN": design}, also=science)
+    assert not [t.entity_id for t in p.listing("task") if t.data.get("verification_errors")]
     assert rec.outcome == "DONE" and late, (rec.outcome, rec.final_state, rec.blockers, rec.pending_human)
     acc, no = _adrs(p)
     if status == "PROPOSED":

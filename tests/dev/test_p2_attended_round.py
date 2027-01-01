@@ -18,7 +18,9 @@ import pytest
 from asmh.core.api import PolicyDenied
 from asmh.evals import deployment as D
 from asmh.evals import trial_resume as TR
+from asmh.evals.approval_review import methods_of
 from asmh.repo import langs
+from asmh.verify.api import observation as OB
 from tests.dev import test_p2_real_trial_people as P
 from tests.dev.owner_protocol import PaidRun
 from tests.dev.test_p2_protected_resume import _data_protection
@@ -74,10 +76,16 @@ def _round(state: Path, reviews: Path, cred: Path, register: Path, machine: Path
     machine.mkdir(parents=True)
     got = O.collect(state, reviews, RUNNER, machine / "bundle.json", settle_s=1.0, sleep=time.sleep)
     ask, confirm = _person(got["code"], seen)
-    real = O.CLI.main
+    real, methods = O.CLI.main, O.CLI._ask_methods
+
+    def all_of(table):                           # how each criterion is checked: the owner types the full yes, which names their number
+        n = len(OB.shown(table))
+        return methods(table, ask=lambda text: seen.append(f"Type ALL {n}") or f"ALL {n}")
+    monkeypatch.setattr(O.CLI, "_ask_methods", all_of)
 
     def cli(argv, confirm=confirm):              # the one answer the CLI itself asks on the terminal, per kind
-        if argv[0] == "approval-review" and "--verdict" not in argv:
+        if argv[0] == "approval-review" and "--verdict" not in argv and methods_of(
+                json.loads(Path(argv[argv.index("--packet") + 1]).read_text())) is None:
             argv = [*argv, "--verdict", "APPROVE"]
         if argv[0] == "source-review":
             items = json.loads(Path(argv[argv.index("--packet") + 1]).read_text())["checklist"]
@@ -89,6 +97,7 @@ def _round(state: Path, reviews: Path, cred: Path, register: Path, machine: Path
             mac.setattr(m, "parser", _no_parser)
         signed = O.sign(machine / "bundle.json", str(cred), machine / "answers.json", ask=ask, confirm=confirm)
     monkeypatch.setattr(O.CLI, "main", real)
+    monkeypatch.setattr(O.CLI, "_ask_methods", methods)
     assert not signed["left_open"], signed
     out = O.deliver(machine / "bundle.json", machine / "answers.json", state, reviews, RUNNER, register)
     assert not out["not_delivered"], out
@@ -174,10 +183,11 @@ def test_one_generation_waits_for_every_signature_and_ends_done(tmp_path, monkey
         assert O.ADMISSION not in kinds and keys == ["SYNTHETIC"] * 2, (rounds, keys)
     # the first review failed three requirements: the agents rewrote them and the new set was asked about once more
     assert kinds.count("stakeholder-map") == 1 and kinds.count("requirement-review") == 2, rounds
-    # two tier 1 tests and the design mapping; the source of the task's candidate and of the whole product's. With the owner's own data
+    # how each criterion is checked, two tier 1 tests and the design mapping; the source of the task's candidate and of the whole product's. With the owner's own data
     # admission nobody has stated yet where production is (the test signatures' fixture does): the owner is asked that too
+    assert sum(t.startswith("Type ALL ") for t in seen) == 1, seen
     assert sum("Where does this project run in production?" in t for t in seen) == int(as_paid)
-    assert kinds.count("approval") == 3 + as_paid and kinds.count("source") == 2, rounds
+    assert kinds.count("approval") == 4 + as_paid and kinds.count("source") == 2, rounds
     assert g["report"].get("data_protection", {}).get("composed", False) is as_paid, g["report"].get("data_protection")
 
 
@@ -311,8 +321,18 @@ def test_every_attended_paid_run_waits_and_changes_nothing_else(monkeypatch):
         ((args, opts),) = used
         assert args == ("producer", "verifier", one, "image")
         assert {k: v for k, v in opts.items() if k in before} == before and opts["human_wait_s"] == 3600.0
-        assert opts["wall_limit_s"] == 7200.0 and opts["wall_limit_s"] / opts["poll_s"] < K.TRIAL_ROUNDS
+        assert _the_job_ends_first(opts)
         assert K.CONDUCTOR_OPTS is before
+
+
+def _the_job_ends_first(opts: dict) -> bool:
+    """Waiting alone never uses the trial's rounds up, and the workflow's own end, an orderly stop that a resume continues, comes before the final
+    wall limit: a slow run with its people present is never lost."""
+    import yaml
+    from tests.dev import kvm_real_model_trial as K
+    jobs = yaml.safe_load((K.ROOT / ".github/workflows/real-model-trial.yml").read_text())["jobs"]
+    longest = max(float(j["timeout-minutes"]) for j in jobs.values()) * 60
+    return K.limits_problem(opts) is None and opts["human_wait_s"] < longest < opts["wall_limit_s"]
 
 
 def test_the_attended_trial_changes_only_how_long_it_waits():
@@ -320,5 +340,4 @@ def test_the_attended_trial_changes_only_how_long_it_waits():
     from tests.dev import kvm_real_model_trial as K
     assert {k: v for k, v in A.CONDUCTOR_OPTS.items() if k in K.CONDUCTOR_OPTS} == K.CONDUCTOR_OPTS
     assert set(A.CONDUCTOR_OPTS) - set(K.CONDUCTOR_OPTS) == {"human_wait_s", "wall_limit_s", "poll_s"}
-    assert A.WALL_S / A.POLL_S < K.TRIAL_ROUNDS                # waiting alone never uses the trial's rounds up
-    assert K.DATA_ADMISSION_WAIT_S + A.WALL_S < 170 * 60                                 # the job's own limit is 180 minutes, its free steps included
+    assert _the_job_ends_first(A.CONDUCTOR_OPTS)

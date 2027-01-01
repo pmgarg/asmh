@@ -637,6 +637,9 @@ class DesignStagePredicates:
         if gaps:     # CR-0022 condition 12: escalated to the owner by the design stage controller, never design rework
             return False, ("verifier capability gap, escalated to the owner (CR-0022 condition 12): no verification "
                            "route can observe " + "; ".join(gaps[:8]))
+        from asmh.verify.api import methods_problem
+        if unsigned := methods_problem(ctx.view, pid, phase=self.phase, timing=self.timing_of(pid)):     # E07-IR01, IR02: the words say a route; a person signs that it really observes it
+            return False, unsigned
         alt_ok = self.alternatives_approved(ctx.view, pid, rec, comp, crit)
         d = derive_coverage(comp, crit, alternatives_approved=alt_ok, phase=self.phase)
         return d["verdict"] == "COMPLETE", "coverage INCOMPLETE: " + ", ".join(
@@ -836,6 +839,9 @@ def put_artifact(engine, record_type: str, artifact: Mapping[str, Any], *, proje
 
 
 REWORK_RECORD = "stage_rework"
+METHODS_DENIED = ("a person does not agree that the named routes can observe every criterion. A route sees only the product itself, at once: no other program, "
+                  "person, place or device, and no passing of time. Write the obligations of the criteria named below so that the product alone shows them; "
+                  "where a criterion itself asks for more, ask for a change of the requirement")
 MAX_REWORK = 2          # CR-0016 (APPROVED 2026-12-15): rework tasks per stage kind before the stage escalates to the owner
 CAPABILITY_GAP_RECORD = "verifier_capability_gap"   # CR-0022 condition 12: one per (project, design record digest)
 
@@ -856,13 +862,22 @@ def capability_gaps(compilation: Mapping[str, Any] | None, *, criteria_texts: Ma
 
 
 def _unrouted(compilation: Mapping[str, Any] | None, criteria_texts: Mapping[str, Any], *, phase: int = 1, timing: Any = None) -> list[tuple[str, Any]]:
-    """(obligation id, the reason with its code) of every obligation of the design that no route takes."""
+    """(obligation id, the reason with its code) of every obligation of the design that no route takes. A need read from words that stand only
+    in the design's own steps, data or expected results is its author's to say otherwise (NEED_WORDS_SAID): no requirement asks for it."""
     if not compilation:
         return []
     from asmh.verify import api as verify_api
-    return [(str(oid), why) for oid, (route, why) in sorted(verify_api.design_routes(compilation, criteria_texts=criteria_texts, phase=phase,
-                                                                                     timing=timing).items())
-            if route is None and why]
+    obs = {o.get("id"): o for o in compilation.get("test_obligations") or () if isinstance(o, Mapping)}
+    out = []
+    for oid, (route, why) in sorted(verify_api.design_routes(compilation, criteria_texts=criteria_texts, phase=phase, timing=timing).items()):
+        if route is None and why:
+            if getattr(why, "said", ()) and why.code not in UNSAID and not verify_api.criterion_states(
+                    why, obs[oid], compilation, criteria_texts=criteria_texts, phase=phase, timing=timing):
+                why = verify_api.Reason("NEED_WORDS_SAID", f"{why}. No criterion it covers says that, only the design's own words here ("
+                                        f"{', '.join(map(repr, why.said))}): say what happens without them, or leave out what no criterion asks for. "
+                                        "If the product really needs it, submit the design as it is; the owner is then asked", why.said)
+            out.append((str(oid), why))
+    return out
 
 
 def open_slips(compilation: Mapping[str, Any] | None, *, criteria_texts: Mapping[str, Any]) -> list[Any]:
@@ -872,11 +887,12 @@ def open_slips(compilation: Mapping[str, Any] | None, *, criteria_texts: Mapping
 
 
 def unsaid_words(compilation: Mapping[str, Any] | None, *, criteria_texts: Mapping[str, Any], phase: int = 1, timing: Any = None) -> list[dict[str, str]]:
-    """The effects and events of the design whose words do not say for certain what they are: {obligation, field, said}."""
+    """The effects, events, names and other words of the design that do not say for certain what they are: {obligation, field, said}."""
     from asmh.verify.api import unsaid_entries
     obs = {str(o.get("id")): o for o in (compilation or {}).get("test_obligations") or () if isinstance(o, Mapping)}
     return [{"obligation": oid, "field": field, "said": said} for oid, why in _unrouted(compilation, criteria_texts, phase=phase, timing=timing)
-            if getattr(why, "code", None) in UNSAID for field, said in unsaid_entries(obs[oid], why.code) or [("side_effects", str(why))]]
+            if getattr(why, "code", None) in UNSAID for field, said in ([("words", w) for w in why.said] or unsaid_entries(obs[oid], why.code)
+                                                                       or [("side_effects", str(why))])]
 
 
 def contract_slips(compilation: Mapping[str, Any] | None, *, criteria_texts: Mapping[str, Any]) -> list[str]:
@@ -893,7 +909,7 @@ def contract_slips(compilation: Mapping[str, Any] | None, *, criteria_texts: Map
 DESIGN_REFUSAL = "design_refusal"
 MAX_UNSAID_REFUSALS = 2     # refusals of the same words of an effect or event not said for certain; then the owner is asked about it
 MAX_UNSAID_ROUNDS = 6       # TBC (owner-tunable): refusals for such words, always other ones, of one design version; then the owner too
-UNSAID = frozenset({"NEED_EFFECT_SAID", "NEED_EVENT_SAID"})
+UNSAID = frozenset({"NEED_EFFECT_SAID", "NEED_EVENT_SAID", "NEED_NAME_SAID", "NEED_WORDS_SAID"})
 SAID_FIELDS = ("side_effects", "events_emitted")
 
 
@@ -941,7 +957,7 @@ def say_it_again(view, project_id: str, refusal_id: str) -> str:
     base = _design_base(view, project_id)
     rows = [p.entity_id for p in _refusals(view, project_id) if p.data.get("base") == base and p.data.get("unsaid")]
     n = 1 + (rows.index(refusal_id) if refusal_id in rows else len(rows))                  # a repeat after a stop is told the same
-    return (f"if neither the request nor a criterion tells what an effect or event named below is, submit the design again as it is, with a "
+    return (f"if neither the request nor a criterion tells what a name, effect or event named below is, submit the design again as it is, with a "
             f"`rationale` that begins with `not known, refused {n} times` and says why: the owner is then asked")
 
 
@@ -1265,6 +1281,9 @@ class DesignStageController:
             if again and not any(c[0] == "DESIGN" for c in cands):       # FR-02-2, FR-02-3: no design task was shown the refusal yet
                 p = view.projection(f"record:{ADR}", min(again))
                 cands.append(("DESIGN", p.entity_id, content_digest(p.data), p.version, None, {"refused_decisions": again}, "ADR_REFUSED"))
+            if design is not None and not any(c[0] == "DESIGN" for c in cands) and (no := self._methods_denied(view, project_id, design)) is not None:
+                # a criterion the named route cannot observe, or nobody is sure of: the design author's next version, with the person's words
+                cands.append(("DESIGN", design.entity_id, no[0], design.version, no[1], {"verification_methods": METHODS_DENIED}, "REVIEW_DENIED"))
             ddig = thaw(pj.data).get("discovery_report_digest") if pstate == "DISCOVERY" else None
             apr = self._denied(view, project_id, kind="DISCOVERY").get((project_id, ddig)) if ddig else None
             if apr is not None:
@@ -1323,6 +1342,10 @@ class DesignStageController:
                     gap = (gid, {"project_id": project_id, "record": design.entity_id, "digest": design_digest,
                                  "version": design.version, "gaps": gaps, "unsaid": unsaid, "only_unsaid": _only_unsaid(gaps, unsaid), "status": "ESCALATED",
                                  "cause": "VERIFIER_CAPABILITY_GAP"})
+            methods = None
+            if design is not None and pstate not in (None, "CANCELLED") and granted_on(view, project_id, "REVIEW", design.entity_id, design_digest, now):
+                # a person signs how each criterion is verified, once per design, requirement versions and register of the verifier
+                methods = self._methods_to_ask(view, project_id, design, reviews)
             undelivered = self._undelivered_design(view, project_id, design) if pstate == "DESIGN" else None
             checks_due = False
             if design is not None and granted_on(view, project_id, "REVIEW", design.entity_id, design_digest, now):
@@ -1352,6 +1375,16 @@ class DesignStageController:
             except Conflict:
                 continue                                    # another step took it first
             done.append(f"adr refused {adr.entity_id}: {'; '.join(body['why'])}")
+        if methods is not None:
+            # the record the person is shown, written before the question: the approval binds the digest of its table
+            if methods["write"]:
+                self.engine.put_record("verification_methods", design.entity_id, methods["record"], project_id=project_id, actor=self.requested_by,
+                                       expected_version=methods["version"], idempotency_key=f"methods-table:{design.entity_id}:{methods['digest']}:{methods['version']}")
+            self.approvals.request(project_id=project_id, kind="REVIEW", scope={"action": "approve.REVIEW", "target": f"verification_methods/{design.entity_id}"},
+                                   binds={"artifact_digests": [methods["digest"]]}, subject=methods["subject"], requested_by=self.requested_by,
+                                   required_role="reviewer", authors=[a] if (a := methods["author"]) else [],
+                                   required_acknowledgements=methods["acknowledgements"], expires_in_s=7 * 86400, idempotency_key=f"methods:{design.entity_id}:{methods['digest']}:{methods['n']}")
+            done.append(f"signature on the verification methods requested {design.entity_id}")
         for adr_id in adrs:
             accept_adr(self.engine, adr_id, now=now, idempotency_key=f"accept:{adr_id}", research=self.research)
             done.append(f"adr accepted {adr_id}")
@@ -1487,6 +1520,31 @@ class DesignStageController:
             for dg in (*dgs, tuple(sorted(dgs))):            # and all of them together: a plan with what its research found
                 out.add(((d.get("subject") or {}).get("id"), dg))
         return out
+
+    def _methods_to_ask(self, view, project_id: str, design, reviews: set) -> dict | None:
+        """The question about the verification methods of the current design, when it is not put yet: only for a design compiled against the
+        requirements in force and without a criterion that has no route (that one is the capability gap's, and no yes may cover it)."""
+        from asmh.verify.api import methods_question
+        comp, _ = compilation_of(design)
+        if comp is None or requirement_version_problems(view, project_id, comp) \
+                or _unrouted(comp, approved_criterion_texts(view, project_id), phase=self.phase, timing=self.timing_of(project_id)) \
+                or self.compiler is not None and self.compiler.unsettled(view, project_id, design):     # it may still be replaced: one question, not two
+            return None
+        q = methods_question(view, project_id, phase=self.phase, timing=self.timing_of(project_id))
+        if q is None or (design.entity_id, q["digest"]) in reviews:
+            return None
+        n = sum(1 for a in view.projections("approval") if (a.data.get("subject") or {}).get("type") == q["subject"][0]
+                and q["digest"] in ((a.data.get("binds") or {}).get("artifact_digests") or ()))
+        had = view.projection("record:verification_methods", design.entity_id)
+        return {**q, "author": self._author(None, design), "n": n, "version": had.version if had is not None else 0,
+                "write": had is None or had.data.get("table_digest") != q["digest"]}
+
+    def _methods_denied(self, view, project_id: str, design) -> tuple[str, str] | None:
+        """(digest, approval) when a person said no to the verification methods of the design as it is now."""
+        from asmh.verify.api import methods_question
+        q = methods_question(view, project_id, phase=self.phase, timing=self.timing_of(project_id))
+        apr = None if q is None else self._denied(view, project_id).get((design.entity_id, q["digest"]))
+        return None if apr is None else (q["digest"], apr)
 
     @staticmethod
     def _denied(view, project_id: str, *, kind: str = "REVIEW") -> dict[tuple[str, str], str]:
@@ -1643,7 +1701,7 @@ class DesignStageController:
             for e in body["unsaid"]:
                 where.setdefault(str(e["said"])[:120], []).append(str(e["obligation"]))
             rows = [f"{said!r} ({', '.join(obs[:3])}{f' and {len(obs) - 3} more' if len(obs) > 3 else ''})" for said, obs in where.items()]
-            what = "it does not say for certain what these expected effects or events are"
+            what = "it does not say for certain what these words, expected effects or events are"
         else:
             rows = [str(g)[:220] for g in body["gaps"]]
             what = f"{len(rows)} obligation(s) no verifier route of this control plane can observe"

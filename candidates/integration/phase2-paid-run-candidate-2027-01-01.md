@@ -1,0 +1,37 @@
+# Phase 2: the candidate for the paid run after E07's stop (1 January 2027)
+
+The reviewer released 56e85a82 with conditions (31 December, 18:51 UTC). It is withdrawn: E07 (phase 1's paid run on 2dc6be74) was stopped after USD 5.31 for a fault
+that 56e85a82 has too. This commit joins phase 1's correction, written once for both phases. Nothing was merged to main and no paid run was started.
+
+## What was wrong
+
+1. Ordinary names were read as outside services ("read from PORT", "from OPEN to DONE"), and amounts of time as time limits ("30 minutes are free").
+2. Tests were ordered, three attempts each, for obligations whose tests are always refused.
+3. A person's open questions could wait although nobody could answer them.
+
+## What is joined from phase 1, unchanged
+
+| Part | Where |
+|---|---|
+| A name whose meaning only the design tells is a question to the design's author; a declared one is the product's own; a real need stays a need | `asmh/verify/capabilities.py`, `asmh/verify/reason.py`, `asmh/context/task_context.py` |
+| An amount of time by its own form (a price per hour, a free half hour, an equation) is data; every other time stays a need | `asmh/verify/capabilities.py` (`_AMOUNT_RULES`) |
+| Words of a requirement that no test can check are told to its author once, while the requirement is still a draft | `asmh/req/proposals.py` (`ask_about_words`) |
+| No test job without a route; the obligation stays uncovered, and its gate stays shut | `asmh/verify/test_jobs.py` (`_no_route`) |
+| The program stops itself in order 165 minutes after the job began (the reviewer's condition) | `tests/dev/kvm_real_model_trial.py` (`OrderlyStop`, `job_age_s`); the paid phase 2 program runs through the same driver |
+
+Phase 2 had the signing round for escalations and the end of a run that nobody can answer already; those files are phase 2's own.
+
+## What is different in phase 2
+
+| Part | Where | Test |
+|---|---|---|
+| Orders and the question to the requirement's author are judged with the plane's own phase and calibrations | `asmh/verify/test_jobs.py`, `asmh/req/proposals.py`, `asmh/req/service.py`, `asmh/sched/composition.py` | `test_p2_e07_join.py` |
+| Overlapping requests are no unmet need here, and a time limit is none once a calibration is in force: phase 2 has a route for both | `asmh/verify/capabilities.py` (`requirement_needs`) | `test_p2_e07_join.py` |
+| The author of a compiled design is asked again when other names are open, at most three times for one criterion; then the owner is asked. Before, it was once whatever was open | `asmh/sched/phase2_design.py` (`_first_gap`) | `test_p2_e07_join.py` |
+
+## Known limit
+
+Two sentences with a real time still count as amounts: "the fee is charged 7 days after the due date" and "a late fee is added 14 days after the due date". They did on
+2dc6be74 and 56e85a82 as well.
+
+Evidence needed on this commit (CR-0100): full CI, the speed test on the reference computer, kvm-phase2, kvm-eval-trial and the run without repetition.

@@ -62,6 +62,7 @@ EXTRACTION = DS.SOURCE_EXTRACTION
 # the runtime names a call by its content, so the very same call is answered with the stored refusal (proposal_tool.envelope_ids)
 AGAIN = "with a `rationale` that says why (the same call without one only gets this answer again): the owner is then asked"
 GAP_ATTEMPT = "verifier_gap_attempt"       # CR-0090: a criterion no route observes, given back to its author once
+MAX_WORD_QUESTIONS = 3                     # TBC (owner-tunable): questions about names or words of one criterion, always other ones; then the owner
 CONFIRMATION = "source_extraction_confirmation"
 IMPLEMENTATION = "design_implementation_state"
 BASIS = "architecture_basis"
@@ -464,11 +465,11 @@ def avoidable_gaps(comp: Mapping[str, Any], texts: Mapping[str, Any], timing: An
 
 def unobservable(comp: Mapping[str, Any], texts: Mapping[str, Any], timing: Any = None) -> dict[str, list[Any]]:
     """{criterion: why} of the obligations no verifier route can observe (:func:`asmh.sched.design_stage.capability_gaps`)."""
-    from asmh.verify.api import design_defect, design_routes
-    routes, out = design_routes(comp, criteria_texts=texts, phase=2, timing=timing), {}
+    from asmh.verify.api import design_defect
+    whys, out = dict(DS._unrouted(comp, texts, phase=2, timing=timing)), {}
     for o in comp.get("test_obligations") or ():
-        route, why = routes[o["id"]]
-        for c in o["criteria"] if route is None and why and not design_defect(why) else ():
+        why = whys.get(o["id"])
+        for c in o["criteria"] if why and not design_defect(why) else ():
             out.setdefault(c, []).append(why)
     return out
 
@@ -770,14 +771,20 @@ class DesignCompiler:
         out = []
         for c, why in sorted(blind.items()):
             v = versions.get(c.split(".")[0])
-            rid = _stable(GAP_ATTEMPT, pid, c, str(v))
+            # other names or words than before are another question (E07: "from OPEN" explained, then "from RATES"); at most three per criterion
+            words = sorted({x.lower() for w in why if getattr(w, "code", None) in DS.UNSAID for x in getattr(w, "said", ())})
             with self.engine.store.read() as u:
+                asked = sorted(p.entity_id for p in u.projections.list(f"record:{GAP_ATTEMPT}") if p.data.get("project_id") == pid
+                               and p.data.get("criterion") == c and p.data.get("requirement_version") == v)
+                rid = _stable(GAP_ATTEMPT, pid, c, str(v), *words)
                 known = u.projections.get(f"record:{GAP_ATTEMPT}", rid)
+            if known is None and words and len(asked) >= MAX_WORD_QUESTIONS:
+                continue
             if known is None or (refusal and known.data.get("refusal") == refusal):
                 self._put(GAP_ATTEMPT, rid, {"criterion": c, "requirement_version": v, "why": [str(w)[:500] for w in why[:5]],
                                              "submission_digest": submission_digest, "refusal": refusal}, pid, CONTROLLER)
                 if unsaid := [str(w) for w in why if getattr(w, "code", None) in DS.UNSAID]:      # the author wrote it, so it can say it (V-TCC-01)
-                    out.append(f"{c}: {'; '.join(unsaid)} (correct the side effects in your test obligation of this criterion and submit the design "
+                    out.append(f"{c}: {'; '.join(unsaid)} (correct this in your design and submit it "
                                f"again. If nobody can say it for certain, submit it as it is {AGAIN})")
                     continue
                 out.append(f"{c}: no verifier route can observe it: {str(why[0])[:400]}. Try once to show the SAME criterion, with every word and value of "

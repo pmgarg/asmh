@@ -622,7 +622,10 @@ def confirm(hypotheses: Iterable[Mapping], recorder: Recorder, surfaces: Mapping
                       "evidence": [{"i": i, "digest": log[i]["digest"]} for i in sorted(set(ev))],
                       "reproduction": [{"i": e["i"], "action": copy.deepcopy(e["action"]),
                                         "observation": copy.deepcopy(e["observation"])} for e in steps],
-                      "detail": (hint + str(h.get("detail") or ""))[:500]})
+                      "detail": (hint + str(h.get("detail") or ""))[:500],
+                      # of a request without an answer, the health probe after it included: what the network said (the steps leave probes out)
+                      **({"unanswered": quiet} if (quiet := [{"i": i, **log[i]["observation"]["unanswered"]} for i in sorted(set(ev))
+                                                             if log[i]["observation"].get("unanswered")]) else {})})
     return found, unconfirmed
 
 

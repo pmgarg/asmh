@@ -64,7 +64,7 @@ NOT_A_DEFECT = "NOT_A_DEFECT"
 
 MAX_OBSERVATIONS = 60                  # of one finding that a person can decide about; with more the product is repaired instead
 # what the harness itself measures of one step; a product's own field of such a name is an answer like any other
-_MEASURED = frozenset({"t_ms", "latency_ms", "cost_ms", "call_ms", "process_ms", "mem_mb", "digest", "screenshot"})
+_MEASURED = frozenset({"t_ms", "latency_ms", "cost_ms", "call_ms", "process_ms", "mem_mb", "digest", "screenshot", "unanswered"})
 # what differs between two runs of the same product in its ANSWERS: ids it draws, the time of the run, the address it has in the run, memory
 # addresses and the directories of the run. An input is compared as it was sent.
 _UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"

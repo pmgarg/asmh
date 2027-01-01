@@ -31,7 +31,7 @@ from asmh.verify import controller_release_drills as W
 from asmh.verify import controller_release_gates as R
 from asmh.verify import controller_release_staging as P
 from asmh.verify import trace_facts as T
-from asmh.verify.controller_approved import approved
+from asmh.verify.controller_approved import verifiable
 from asmh.verify.controller_constraints import git, merged_tree, person_decided
 from asmh.verify.controller_orders import REVOCATION
 from asmh.verify.controller_reviews import scope_problems
@@ -377,7 +377,7 @@ def gate_evidence(session: Any, job: Any, *, gate: str, repository: str, commit:
     about = _named(about, row.about)
     if problems := scope_problems(session, policy_bundle):
         raise PolicyDenied(f"no evidence for the gate {gate}: " + "; ".join(problems), issues=problems)
-    what = approved(session, design=True)
+    what = verifiable(session)
     if not row.of_task and task != "":
         raise ValidationError(f"the gate {gate} is about no build task")
     if row.of_task and (not isinstance(tasks, Mapping) or task not in tasks):
