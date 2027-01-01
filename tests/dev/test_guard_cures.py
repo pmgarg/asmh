@@ -242,7 +242,7 @@ def test_an_open_limitation_asks_the_owner_and_an_unsupported_or_older_statement
         yield first
         yield from _contracts(p)
         later = json.loads(json.dumps(first))
-        later[2]["compilation"]["interfaces"][0]["postconditions"] = ["the sum of a and b is the answer"]
+        later[2]["compilation"]["interfaces"][0]["semantics"]["postconditions"] = ["the sum of a and b is the answer"]
         yield tuple(later)                                                 # and its contracts are not sent again
     p, rec, seen = _trial(evidence, base_registry, tmp_path, answer=lambda n: True, script={"RESEARCH": _research(LIMIT, True), "DESIGN": design})
     assert rec.outcome == "DONE", (rec.outcome, rec.final_state, rec.blockers, rec.pending_human)

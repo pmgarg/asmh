@@ -17,6 +17,8 @@ from tests.dev import test_verify_service as TVS
 from tests.dev.methods_signed import sign_methods
 from tests.dev.test_controller_authority import _session, opened  # noqa: F401 (fixture)
 from tests.dev.test_controller_service import OBLIGATIONS, PRJ, zone  # noqa: F401 (fixture)
+from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401
+from tests.dev.test_integration_flow import evidence  # noqa: F401
 
 R1 = TVS.REQ
 
@@ -111,3 +113,33 @@ def test_what_the_controller_measures_itself_is_named_with_the_target_and_nothin
     assert all("RESPONSE_TIME" in w["cannot"] for r in rows.values() for w in r["ways"])          # a test does not; the line says what does
     from asmh.verify.quality_route import _kind
     assert {_kind("max module lines", "<=", "count"), _kind("p95 latency", "<=", "ms"), _kind("peak memory", "<=", "MB"), _kind("throughput", ">=", "rps")} == set(OB.MEASURED)
+
+
+def test_a_no_goes_back_to_the_designer_with_the_persons_words_and_the_next_design_is_asked_again(evidence, base_registry, monkeypatch, tmp_path):  # noqa: F811
+    """A whole scripted trial whose person first says no: one new design, one new question, and after the yes the product is built."""
+    no, calls, plane = [], [], []
+    yes = F.TrialSourceReviewer.decide
+
+    def decide(self, a):
+        if (a.get("subject") or {}).get("type") == OB.SUBJECT and not no:
+            no.append(a["id"])
+            plane[0].approvals.deny(a["id"], {"kind": "human", "id": "rita"}, notes="1: the port comes from another program")
+            return None
+        return yes(self, a)
+    monkeypatch.setattr(F.TrialSourceReviewer, "decide", decide)
+
+    def design(p, t):
+        plane.append(p)
+        calls.append(thaw(t.data).get("reason"))
+        for kind, target, body in F._trial_design(p, t):
+            body = copy.deepcopy(thaw(body))
+            if len(calls) > 1:
+                body["compilation"]["interfaces"][0]["semantics"]["postconditions"] = ["the sum of a and b is the answer"]
+            yield kind, target, body
+    p, rec, _op, agents = F.trial(InMemoryStateStore(), evidence=evidence, rounds=60, work=tmp_path / "w", merges=True, policy_registry=base_registry,
+                                  script={**F.TRIAL_SCRIPT, "DESIGN": design})
+    assert rec.outcome == "DONE", (rec.outcome, rec.final_state, rec.pending_human, [a for a in agents.acks if a[0] == "DESIGN"])
+    asked = sorted(_asked(p), key=lambda a: a.last_seq)
+    assert [a.state for a in asked] == ["DENIED", "GRANTED"] and len(calls) == 2, [(a.state, a.entity_id) for a in asked]
+    (why,) = calls[1]
+    assert why["type"] == "REVIEW_DENIED" and why["id"] == no[0] and "verification_methods" in why["findings"]
