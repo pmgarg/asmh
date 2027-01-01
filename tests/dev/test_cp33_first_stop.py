@@ -43,6 +43,7 @@ def e07_limits(monkeypatch) -> dict:
     seen = []
     monkeypatch.setattr(B, "acceptance_for", lambda reservation: {"reservation": reservation})
     monkeypatch.setattr(K, "_drive", lambda *a, **k: seen.append((dict(K.CONDUCTOR_OPTS), k["acceptance"])))
+    monkeypatch.setattr(K, "job_clock", lambda *a: (60.0, "Runner.Worker"))          # (a job's real start; what it does without: test_e07_job_time)
     monkeypatch.setattr(B, "e05_gate", lambda report: "seen")
     B.test_one_protected_real_model_trial(*[None] * 6, monkeypatch)
     ((opts, acceptance),) = seen

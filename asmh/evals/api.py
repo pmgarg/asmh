@@ -20,6 +20,7 @@ from asmh.evals.requirement_review import RequirementReviewChannel, SignedRequir
 from asmh.evals.data_admission_channel import DataAdmissionChannel
 from asmh.evals.review_files import move_aside, refuse_aside, write_text_atomic
 from asmh.evals.source_review import verify_decision as verify_source_review
+from asmh.evals.approval_review import METHODS_SIGNERS, methods_of, verify_decision as verify_approval_review  # (the verification service checks it itself)
 from asmh.evals.stats import (ACCEPTANCE_MIN_TASKS, DEFAULT_MMI, Interval, PairedComparison, bootstrap_mean_interval,
                               compare_paired, holm, paired_lower_bound_t, qualified_verdict, sign_flip_p, verdict)
 

@@ -1375,6 +1375,8 @@ class TaskContext:
             else:
                 current = record_digest({k: v for k, v in thaw(rec.data).items() if k != "project_id"})
                 what = rtype.replace("_", " ")
+            if (ad.get("subject") or {}).get("type") == "verification_methods":      # it binds the table of methods, not the record alone
+                what, current = "verification methods of the design", r.get("digest")
             ref = ref_fmt.format(id=rec.entity_id, version=rec.version)
             findings = r.get("findings") or {}
             lines = [f"Rework after a DENIED {REWORK_APPROVAL[kind]} approval (CR-0016). Approval {apr.entity_id} DENIED "

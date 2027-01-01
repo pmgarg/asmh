@@ -87,7 +87,8 @@ def proposal_committers(*, protected_store_of: Callable[[str], Any] | None = Non
                         judge_job_of: Callable[[Mapping], tuple] | None = None,
                         configuration_of: Callable[[str], Iterable[Mapping] | None] | None = None,
                         compilation_of: Callable[[str], Mapping | None] | None = None,
-                        criteria_texts_of: Callable[[str], Mapping] | None = None
+                        criteria_texts_of: Callable[[str], Mapping] | None = None,
+                        methods_problem_of: Callable[[str], str | None] | None = None
                         ) -> dict[str, Callable]:
     """{proposal kind: committer} for the kinds whose ports are all supplied (a kind with a missing port is left out,
     so A's pipeline rejects it as having no committer). ``criteria_texts_of(project_id)``: the approved criteria's
@@ -157,6 +158,8 @@ def proposal_committers(*, protected_store_of: Callable[[str], Any] | None = Non
                     route_problem_for_test(test, cur, comp, criteria_texts=texts) if thaw(cur) != thaw(ob) else None)
                 if why:
                     raise PolicyDenied(why)
+                if methods_problem_of is not None and (why := methods_problem_of(pid)):
+                    raise PolicyDenied(f"no test is taken before a person has signed how each criterion is verified: {why}")
             if test.get("mode") == "BLACK_BOX":
                 missing = blackbox_target_problem(bytes(content))
                 if missing:

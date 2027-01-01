@@ -33,7 +33,7 @@ MACHINE_CLASSES: Mapping[str, str] = {
     "side_effect_intent": "EVIDENCE_AUDIT", "release": "EVIDENCE_AUDIT", "effect_registry": "EVIDENCE_AUDIT"}
 
 _SPEC = ("architecture_comparison", "architecture_decision", "adr_acceptance", "architecture_checks", "change_request",
-         "constraint", "design_compilation", "design_refusal", "requirement_words_asked", "elicitation_report", "increment_exclusion", "interface_contract",
+         "constraint", "design_compilation", "verification_methods", "signed_verification_methods", "design_refusal", "requirement_words_asked", "elicitation_report", "increment_exclusion", "interface_contract",
          "project_request", "refused_constraint", "request_resolution", "research_plan", "threat_model",
          "stage_rework", "context_scan", "risk", "risk_assessment", "supplier", "config_baseline",
          # checkpoint 23 fix Fcold-01: the C06.7 requirement review and its stakeholder map (cp23 B2)

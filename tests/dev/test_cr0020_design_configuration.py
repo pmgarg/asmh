@@ -67,6 +67,7 @@ def test_p07_refuses_a_design_whose_setting_criterion_has_no_launching_obligatio
     assert not ok and "CR-0020" in why and "PORT" in why
     obls = [dict(o, launch_settings=["PORT"]) for o in good["test_obligations"]]
     w.design(dict(bad, test_obligations=obls), rid=rid, version=p.version)
+    w.sign_methods()
     assert g(w.ctx())[0]
 
 

@@ -584,12 +584,17 @@ def test_a_whole_trial_is_verified_and_signed_by_the_service(tmp_path, services,
     """Every signature of a finished trial (verification, whole product, integration) is one of the verification controller's service."""
     from asmh.core.api import InMemoryStateStore
     from tests.dev import test_integration_flow as F
+    from tests.dev.methods_signed import OwnerSignsMethods
     zone, controller = _both(policy=base_registry.active()[0].ref()["digest"])
     evidence = F.Evidence(controller.producer, zone.verifier, tmp_path)
+    review = SA.owner_signs(monkeypatch, tmp_path / "requirement-review")
+    for who in review.principals.values():                             # as the attended port names them (ApprovalReviewPort.principals)
+        who["roles"] = sorted({*who["roles"], "reviewer"})
     try:
         p, rec, _op, _ = F.trial(InMemoryStateStore(), evidence=evidence, rounds=120, work=tmp_path / "w", merges=True,
+                                 human=lambda op: OwnerSignsMethods(op, tmp_path / "approvals"),
                                  policy_registry=base_registry, project_id=PRJ, verification_service=controller.service,
-                                 requirement_review=SA.owner_signs(monkeypatch, tmp_path / "requirement-review"))
+                                 requirement_review=review)
         assert p.prj == PRJ and rec.outcome == "DONE", (rec.outcome, rec.blockers, rec.errors)
         log = [json.loads(line) for line in services.log.read_text().splitlines()]
         assert len(log) > 3 and {(e["result"], e["requester"], e["project_id"]) for e in log} == {("SIGNED", PC.CONTROLLER, PRJ)}

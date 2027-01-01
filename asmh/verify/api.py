@@ -188,6 +188,11 @@ from asmh.verify.judged_review import HumanJudgedReview, judged_review_binds  # 
 
 __all__ += ["HumanJudgedReview", "judged_review_binds"]
 
+# the signed check of how each criterion is verified: what is asked, what it binds, and why nothing may rest on the routes yet
+from asmh.verify.methods import methods_binds, methods_problem, methods_question  # noqa: E402
+
+__all__ += ["methods_binds", "methods_problem", "methods_question"]
+
 # real-model run 19: a refused T12 routes to T13 (one sanitized defect report) or T10; defect_report.deliver owner
 from asmh.verify.failure_route import (DELIVERY_RECORD, DefectDelivery, delivered_reports, failed_obligations,  # noqa: E402
                                        route_failed_verification)
@@ -284,3 +289,8 @@ __all__ += ["ENDED_BY_SERVICE", "deletion_records_of", "end_restored", "kept_tes
 from asmh.verify.controller_orders import SHRED_DAYS  # noqa: E402
 
 __all__ += ["SHRED_DAYS"]
+
+# which way verifies each criterion, as one table that a person signs (review of 48bfbd9f)
+from asmh.verify import observation  # noqa: E402
+
+__all__ += ["observation"]

@@ -617,6 +617,9 @@ class DesignStagePredicates:
         if gaps:     # CR-0022 condition 12: escalated to the owner by the design stage controller, never design rework
             return False, ("verifier capability gap, escalated to the owner (CR-0022 condition 12): no verification "
                            "route can observe " + "; ".join(gaps[:8]))
+        from asmh.verify.api import methods_problem
+        if unsigned := methods_problem(ctx.view, pid):     # E07-IR01, IR02: the words say a route; a person signs that it really observes it
+            return False, unsigned
         alt_ok = self._selected_comparison(ctx.view, pid, rec, comp, crit)[0] is not None
         d = derive_coverage(comp, crit, alternatives_approved=alt_ok)
         return d["verdict"] == "COMPLETE", "coverage INCOMPLETE: " + ", ".join(
@@ -789,6 +792,9 @@ def put_artifact(engine, record_type: str, artifact: Mapping[str, Any], *, proje
 
 
 REWORK_RECORD = "stage_rework"
+METHODS_DENIED = ("a person does not agree that the named routes can observe every criterion. A route sees only the product itself, at once: no other program, "
+                  "person, place or device, and no passing of time. Write the obligations of the criteria named below so that the product alone shows them; "
+                  "where a criterion itself asks for more, ask for a change of the requirement")
 MAX_REWORK = 2          # CR-0016 (APPROVED 2026-12-15): rework tasks per stage kind before the stage escalates to the owner
 CAPABILITY_GAP_RECORD = "verifier_capability_gap"   # CR-0022 condition 12: one per (project, design record digest)
 
@@ -1204,6 +1210,9 @@ class DesignStageController:
                     cov = derive_coverage(comp, crit) if comp is not None and crit else {"verdict": why or "NO_CRITERIA"}
                     findings = {k: v for k, v in cov.items() if v}
                 cands.append((kind, rec.entity_id, dig, rec.version, apr, findings, "REVIEW_DENIED"))
+            if design is not None and not any(c[0] == "DESIGN" for c in cands) and (no := self._methods_denied(view, project_id, design)) is not None:
+                # a criterion the named route cannot observe, or nobody is sure of: the design author's next version, with the person's words
+                cands.append(("DESIGN", design.entity_id, no[0], design.version, no[1], {"verification_methods": METHODS_DENIED}, "REVIEW_DENIED"))
             ddig = thaw(pj.data).get("discovery_report_digest") if pstate == "DISCOVERY" else None
             apr = self._denied(view, project_id, kind="DISCOVERY").get((project_id, ddig)) if ddig else None
             if apr is not None:
@@ -1259,6 +1268,10 @@ class DesignStageController:
                     gap = (gid, {"project_id": project_id, "record": design.entity_id, "digest": design_digest,
                                  "version": design.version, "gaps": gaps, "unsaid": unsaid, "only_unsaid": _only_unsaid(gaps, unsaid), "status": "ESCALATED",
                                  "cause": "VERIFIER_CAPABILITY_GAP"})
+            methods = None
+            if design is not None and pstate not in (None, "CANCELLED") and granted_on(view, project_id, "REVIEW", design.entity_id, design_digest, now):
+                # a person signs how each criterion is verified, once per design, requirement versions and register of the verifier
+                methods = self._methods_to_ask(view, project_id, design, reviews)
             undelivered = self._undelivered_design(view, project_id, design) if pstate == "DESIGN" else None
             checks_due = False
             if design is not None and granted_on(view, project_id, "REVIEW", design.entity_id, design_digest, now):
@@ -1272,6 +1285,16 @@ class DesignStageController:
                                    authors=[author] if author else [],
                                    idempotency_key=f"review:{aid}:{digest}")
             done.append(f"review requested {aid}")
+        if methods is not None:
+            # the record the person is shown, written before the question: the approval binds the digest of its table
+            if methods["write"]:
+                self.engine.put_record("verification_methods", design.entity_id, methods["record"], project_id=project_id, actor=self.requested_by,
+                                       expected_version=methods["version"], idempotency_key=f"methods-table:{design.entity_id}:{methods['digest']}:{methods['version']}")
+            self.approvals.request(project_id=project_id, kind="REVIEW", scope={"action": "approve.REVIEW", "target": f"verification_methods/{design.entity_id}"},
+                                   binds={"artifact_digests": [methods["digest"]]}, subject=methods["subject"], requested_by=self.requested_by,
+                                   required_role="reviewer", authors=[a] if (a := methods["author"]) else [],
+                                   required_acknowledgements=methods["acknowledgements"], expires_in_s=7 * 86400, idempotency_key=f"methods:{design.entity_id}:{methods['digest']}:{methods['n']}")
+            done.append(f"signature on the verification methods requested {design.entity_id}")
         for adr_id in adrs:
             accept_adr(self.engine, adr_id, now=now, idempotency_key=f"accept:{adr_id}")
             done.append(f"adr accepted {adr_id}")
@@ -1359,6 +1382,31 @@ class DesignStageController:
             for dg in (d.get("binds") or {}).get("artifact_digests") or ():
                 out.add(((d.get("subject") or {}).get("id"), dg))
         return out
+
+    def _methods_to_ask(self, view, project_id: str, design, reviews: set) -> dict | None:
+        """The question about the verification methods of the current design, when it is not put yet: only for a design compiled against the
+        requirements in force and without a criterion that has no route (that one is the capability gap's, and no yes may cover it)."""
+        from asmh.verify.api import methods_question
+        comp, _ = compilation_of(design)
+        if comp is None or requirement_version_problems(view, project_id, comp) \
+                or _unrouted(comp, approved_criterion_texts(view, project_id)):
+            return None
+        q = methods_question(view, project_id)
+        if q is None or (design.entity_id, q["digest"]) in reviews:
+            return None
+        n = sum(1 for a in view.projections("approval") if (a.data.get("subject") or {}).get("type") == q["subject"][0]
+                and q["digest"] in ((a.data.get("binds") or {}).get("artifact_digests") or ()))
+        had = view.projection("record:verification_methods", design.entity_id)
+        return {**q, "author": self._author(None, design), "n": n, "version": had.version if had is not None else 0,
+                "write": had is None or had.data.get("table_digest") != q["digest"]}
+
+    @classmethod
+    def _methods_denied(cls, view, project_id: str, design) -> tuple[str, str] | None:
+        """(digest, approval) when a person said no to the verification methods of the design as it is now."""
+        from asmh.verify.api import methods_question
+        q = methods_question(view, project_id)
+        apr = None if q is None else cls._denied(view, project_id).get((design.entity_id, q["digest"]))
+        return None if apr is None else (q["digest"], apr)
 
     @staticmethod
     def _denied(view, project_id: str, *, kind: str = "REVIEW") -> dict[tuple[str, str], str]:

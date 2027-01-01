@@ -32,9 +32,12 @@ from asmh.evals.open_requests import needless, put_otherwise
 from asmh.evals.review_files import move_aside, placed, refuse_aside, settling, write_json_atomic
 from asmh.evals.reviewers import INDEPENDENT_VERIFIER, OWNER_APPROVER, SECURITY_APPROVER, LoadedCredential, ReviewerTrust
 from asmh.evals.source_review import RunnerSourceReviewer, SourceReviewPort
+from asmh.verify.api import observation
 
 PACKET_FORMAT, DECISION_FORMAT = "asmh-approval-review-packet/1", "asmh-approval-review/1"
 PACKET_FILE, DECISION_FILE, REFUSAL_FILE = "packet.json", "decision.json", "refused.txt"
+METHODS = observation.SUBJECT
+METHODS_SIGNERS = (INDEPENDENT_VERIFIER, OWNER_APPROVER)
 VERDICTS = ("APPROVE", "DENY")
 SIGNERS = {"reviewer": (INDEPENDENT_VERIFIER, OWNER_APPROVER), "owner": (OWNER_APPROVER,), "security_approver": (SECURITY_APPROVER,)}
 # required role -> key roles. CR-0079: the security approver's key answers an ASK, never a change of the policy
@@ -44,7 +47,10 @@ ELSEWHERE = {("REVIEW", "judged_review"), ("REVIEW", "requirement_review")}     
 EFFECTS = {("ESCALATION", "task"): "APPROVE lets the stopped task go on, as you: a failed one is reopened with a new attempt "
            "budget, a suspended one is resumed; DENY leaves it stopped",
            ("ESCALATION", "persistent_wait"): "when the reason says what GRANT and DENY do, APPROVE is GRANT; else "
-           "APPROVE releases what waits for one more bounded round and DENY keeps it held"}
+           "APPROVE releases what waits for one more bounded round and DENY keeps it held",
+           ("REVIEW", METHODS): "APPROVE confirms, criterion by criterion, that the check named for it can show what the criterion means, without "
+           "anything that this check cannot do. Not sure about one is DENY: nothing is built, and the design (or the requirement) is revised with "
+           "your words. An APPROVE gives the verifier no ability that it does not have"}
 BUDGET_STOPS = ("BUDGET_EXHAUSTED", "budget.exhausted")
 BOUND = ("project_id", "approval_id", "binds_digest")
 
@@ -109,10 +115,24 @@ def _problem(packet: Mapping[str, Any], body: Mapping[str, Any]) -> str | None:
     return None
 
 
+def methods_of(packet: Mapping[str, Any]) -> dict | None:
+    """The table of a question how each criterion is verified (None: another question), checked against what the approval binds and asks."""
+    a = packet.get("approval") or {}
+    subj = a.get("subject") or {}
+    if subj.get("type") != METHODS:
+        return None
+    t = ((packet.get("content") or {}).get(f"record:{observation.RECORD}/{subj.get('id')}") or {}).get("table")
+    if not isinstance(t, Mapping) or (a.get("binds") or {}).get("artifact_digests") != [observation.table_digest(t)] \
+            or sorted(a.get("required_acknowledgements") or ()) != sorted(observation.acknowledgements(t)):
+        raise ValidationError("the packet does not hold the table that its approval binds: nothing to sign; the run has to ask again")
+    return dict(t)
+
+
 def decision_body(packet: Mapping[str, Any], verdict: str, *, identity: str, role: str, key_id: str, notes: str = "",
                   acknowledged: Any = (), reviewed_at: str | None = None) -> dict:
     if packet.get("format") != PACKET_FORMAT:
         raise ValidationError("not an approval review packet")
+    methods_of(packet)
     if role not in signer_roles(packet):
         raise PolicyDenied(f"this approval is signed with a key in one of {list(signer_roles(packet))}, not {role}")
     body = {"format": DECISION_FORMAT, "packet_digest": packet_digest(packet), **{k: packet[k] for k in BOUND},
@@ -176,7 +196,11 @@ def content_of(store: Any, approval: Mapping[str, Any]) -> tuple[dict, dict]:
                 continue
             data = thaw(p.data)
             if p.entity_id == subj.get("id") and data.get("project_id") in (None, pid):
+                if subj.get("type") == METHODS and p.entity_type != f"record:{observation.RECORD}":
+                    continue                                 # the table names the design by its digest; the person judges the table
                 out[f"{p.entity_type}/{p.entity_id}"] = data
+            elif p.entity_type == f"record:{observation.SIGNED}":    # an answer to it that was kept (`_keep`) is no fact that the person judges
+                continue
             elif data.get("project_id") == pid and str(approval["id"]) in json.dumps(data, default=str):
                 related[f"{p.entity_type}/{p.entity_id}"] = data
     return out, related
@@ -299,6 +323,8 @@ class RunnerApprovalReviewer:
         try:
             body = verify_decision(signed, packet, self.trust)
             self._as_shown(a, packet, now)
+            if body["verdict"] == "APPROVE" and methods_of(packet) is not None:
+                self._keep(a, packet, signed)
             self._apply(a, body)
         except (AsmhError, KeyError, TypeError) as exc:
             with self.p.store.read() as u:
@@ -313,6 +339,15 @@ class RunnerApprovalReviewer:
         move_aside(f, raw, "applied")
         self.log(f"approval {a['id']}: {body['verdict']} by {body['reviewer']['identity']}")
         return True
+
+    def _keep(self, a: Mapping[str, Any], packet: Mapping[str, Any], signed: Mapping[str, Any]) -> None:
+        """The signed yes itself, for the verification service, which takes nobody's word for it (asmh.verify.controller_approved.approve_methods)."""
+        with self.p.store.read() as u:
+            had = u.projections.get(f"record:{observation.SIGNED}", a["id"])
+        body = {"project_id": packet["project_id"], "packet": dict(packet), "signed": dict(signed)}
+        if had is None or thaw(had.data) != body:
+            self.p.cp.engine.put_record("signed_verification_methods", a["id"], body, project_id=packet["project_id"], actor={"kind": "service", "id": "approval-review"},
+                                        idempotency_key=f"signed-methods:{a['id']}:{record_digest(body)}", expected_version=0 if had is None else had.version)
 
     def _apply(self, a: Mapping[str, Any], body: Mapping[str, Any]) -> None:
         who = {"kind": "human", "id": str(body["reviewer"]["identity"])}
@@ -370,5 +405,5 @@ class RunnerApprovalReviewer:
         return packet
 
 
-__all__ = ["ApprovalReviewPort", "DECISION_FORMAT", "PACKET_FORMAT", "RunnerApprovalReviewer", "confirmation_phrase", "content_of", "decision_body",
+__all__ = ["ApprovalReviewPort", "DECISION_FORMAT", "PACKET_FORMAT", "RunnerApprovalReviewer", "confirmation_phrase", "content_of", "decision_body", "methods_of",
            "nobody_signs", "packet_digest", "sign_decision", "signer_roles", "verify_decision"]

@@ -63,7 +63,7 @@ def admit(store, *, criterion=TVS.C1, body=TVS.PROT1, oid="TO-ADD", saw=False):
     service = store._service
     if service.ask("approved_now")["requirements"] is None:
         SA.show(service, SA.requirement(TVS.REQ, critical=True))
-    service.ask("approve_design", compilation=SA.design(PRJ, BOTH, {TVS.REQ: 1}))
+    SA.accept(service, SA.design(PRJ, BOTH, {TVS.REQ: 1}))
     return store.admit(CONTROLLER, {**TVS.ptest(criterion, body, oid), "project_id": PRJ}, body, authored_by={"saw_candidate": saw})
 
 
@@ -442,7 +442,7 @@ def test_no_evidence_is_published_while_an_obligation_lacks_its_own_test_of_a_sh
     """DEC28B-01, the reviewer's scenario on the publishing path: TO-ADD requires C1 and C2, TO-MUL requires C2; TO-ADD has a test of C1 only and
     TO-MUL's test of C2 passes. Nothing is signed for either; with a test of its own for C2 both are."""
     covers = (("TO-ADD", plan_says), ("TO-MUL", (TVS.C2,)))
-    zone.service.ask("approve_design", compilation=SA.design(PRJ, BOTH, {TVS.REQ: 1}))
+    SA.accept(zone.service, SA.design(PRJ, BOTH, {TVS.REQ: 1}))
     run = verified.verify(obligation_criteria=covers)
     ran = {(r.obligation_id, r.criterion): r.outcome for r in run.results if r.level == 2 and r.obligation_id and "#" not in r.check}
     assert ran == {("TO-ADD", TVS.C1): "PASS", ("TO-MUL", TVS.C2): "PASS"}
@@ -463,7 +463,7 @@ def test_the_signed_answers_choose_the_checks_for_security(zone, verified, answe
     """The plan says that nothing is security-relevant; the person's signed answer decides, and silence is a yes (CR-0084)."""
     packet = SA.packet(PRJ, SA.requirement(TVS.REQ))
     _asked(zone.service, packet, SA.decision(packet, day=1, security=answer))
-    zone.service.ask("approve_design", compilation=SA.design(PRJ, {"TO-ADD": [TVS.C1], "TO-MUL": [TVS.C2]}, {TVS.REQ: 1}))
+    SA.accept(zone.service, SA.design(PRJ, {"TO-ADD": [TVS.C1], "TO-MUL": [TVS.C2]}, {TVS.REQ: 1}))
     run = verified.verify(security_relevant=False)
     assert (3 in run.levels) == ("3" in levels)
     envelopes = zone.service.ask("publish", number=run.number, requirement_versions={}, suite=verified.suite, attempt_id=new_id("art"),
@@ -524,7 +524,7 @@ def test_a_signed_change_makes_the_old_approval_worthless(zone, verified):  # no
     _asked(zone.service, v2, SA.decision(v2, day=1))
     with pytest.raises(PolicyDenied, match="no design of this project"):          # the design of version 1 went with it
         _publish(verified, run)
-    zone.service.ask("approve_design", compilation=SA.design(PRJ, {"TO-ADD": [TVS.C1], "TO-MUL": [TVS.C2]}, {TVS.REQ: 2}))
+    SA.accept(zone.service, SA.design(PRJ, {"TO-ADD": [TVS.C1], "TO-MUL": [TVS.C2]}, {TVS.REQ: 2}), SA.requirement(TVS.REQ, version=2))
     with pytest.raises(PolicyDenied, match="is not approved at version 1"):
         _publish(verified, run)
 
@@ -544,10 +544,10 @@ def test_a_design_that_does_not_keep_the_signed_rule_is_none(zone, verified, lie
 def test_a_test_whose_criterion_stands_leaves_by_the_owners_signature_only(zone, verified):  # noqa: F811
     """A later design has the obligation of one test no more: it keeps the rule, and still the test blocks until the owner signs."""
     one = admit(verified.store, criterion=TVS.C2, body=TVS.PROT2 + b"\n")          # TO-ADD serves both criteria, with a test for each
-    zone.service.ask("approve_design", compilation=SA.design(PRJ, {"TO-ALL": [TVS.C1, TVS.C2], "TO-ADD": [TVS.C1, TVS.C2]}, {TVS.REQ: 1}))
+    SA.accept(zone.service, SA.design(PRJ, {"TO-ALL": [TVS.C1, TVS.C2], "TO-ADD": [TVS.C1, TVS.C2]}, {TVS.REQ: 1}))
     (left,) = verified.store.tests_set_aside()
     assert left["obligation"] == "TO-MUL" and left["test"] != one
-    zone.service.ask("approve_design", compilation=SA.design(PRJ, {"TO-ADD": [TVS.C1, TVS.C2]}, {TVS.REQ: 1}))
+    SA.accept(zone.service, SA.design(PRJ, {"TO-ADD": [TVS.C1, TVS.C2]}, {TVS.REQ: 1}))
     verified.suite["digest"] = verified.store.suite_digest()
     run = verified.verify(obligations=("TO-ADD",))
     with pytest.raises(PolicyDenied, match=f"test {left['test']} of obligation TO-MUL did not run"):

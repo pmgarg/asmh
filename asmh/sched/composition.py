@@ -108,7 +108,7 @@ from asmh.thread.api import (CurrentVersions, Node, TraceMaintainer, evidence_gu
                              trace_impact)
 from asmh.verify.api import ASSURANCE, CONTROLLER as PROTECTED_CONTROLLER
 from asmh.verify.api import proposal_committers as verify_committers
-from asmh.verify.api import judged_review_binds, persistent_protected_store, requirements_view, system_failure
+from asmh.verify.api import judged_review_binds, methods_binds, methods_problem, persistent_protected_store, requirements_view, system_failure
 from asmh.verify.api import request_system_rerun, system_limitation, system_staleness
 from asmh.verify.api import PROTECTED_LOOK_UPS, PROTECTED_SUITE_ID, Presenter
 from asmh.verify.api import QUALIFICATION_SUBJECT, qualification_test_binds
@@ -936,6 +936,7 @@ class ControlPlane:
                               QUALIFICATION_SUBJECT: qualification_test_binds(
                                   lambda pid: self.protected_store_of(pid) if self.protected_store_of else None),
                               "judged_review": judged_review_binds,     # D: human judged review (CR-0017 part 2)
+                              "verification_methods": methods_binds,    # D: how each criterion of the design is verified
                               RESOLUTION_SUBJECT: request_resolution_binds,   # C: owner resolution (CR-0021)
                               # C: the human REQUIREMENT_REVIEW verdict record (cp22 F-runtime-02, C06.7)
                               QUALITY_SUBJECT: requirement_review_binds,
@@ -4268,6 +4269,7 @@ class ControlPlane:
                  # D's capability register at protected_test.submit (runs 40, 41, 43: a BLACK_BOX test was admitted for
                  # an obligation whose declared side effects no controller-observed test can see, and reported PASS)
                  "compilation_of": self._compilation, "criteria_texts_of": self._criteria_texts,
+                 "methods_problem_of": self._methods_problem,
                  **({"request_test_review": review_request_port(self.approvals, self.protected_store_of)}
                     if self.protected_store_of else {}),
                  # checkpoint 24 round 3 (FR-VR-17, S1.9.8): rubric_score.submit -> the project's RubricScorer over
@@ -4475,6 +4477,11 @@ class ControlPlane:
         D's capability routing (cold review N2-13)."""
         with self.store.read() as u:
             return approved_criterion_texts(ReadView(u), project_id)
+
+    def _methods_problem(self, project_id: str) -> str | None:
+        """Why no test may rest on the verification methods of the current design yet (None: a person has signed them)."""
+        with self.store.read() as u:
+            return methods_problem(ReadView(u), project_id)
 
     def _obligation(self, project_id: str, obligation_id: str) -> Mapping[str, Any] | None:
         """A test obligation of the project's CURRENT, valid design compilation (None: unknown, refused by D)."""

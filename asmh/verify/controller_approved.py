@@ -8,6 +8,9 @@ requirements in force and their criteria, the design, and which protected tests 
   when the four checks of its scope (asmh/req/derivation_scope.py) hold here; it adds tests and takes none away.
 * :func:`approve_design`: no person signs a design of an evaluation project. The owner signed the evaluation protocol with the operator's rule, and this
   service applies that rule itself (asmh.evals.api.design_checks), against the criteria above. Without a signed scope there is no rule and no design.
+* :func:`approve_methods`: a person's signed yes that the named routes can observe every criterion (asmh/verify/observation.py; reviewer, 1 January 2027).
+  The table is computed here, from the requirements and the design above and this verifier's own register; the signature counts for exactly that table.
+  Without it no test is taken and no run or session gives evidence, whatever the control plane says.
 * :func:`retire_test`: the owner's signed operation PROTECTED_TEST ``retire``, the only way by which a test leaves the suite while its criterion stands.
   A test that failed on several candidates, or that a later design cannot start, does not run any more, but it stays mandatory until then.
 * :func:`mandatory`: what a run must show. For the whole product every obligation of the design; for a build task those of its criteria, by the same rule
@@ -22,16 +25,20 @@ from types import SimpleNamespace
 from typing import Any, Callable, Mapping, Sequence
 
 from asmh.core.api import PolicyDenied, ValidationError, named_in, record_digest, thaw
+from asmh.verify import observation
 from asmh.verify.capabilities import criterion_text_entry
 from asmh.verify.controller_contexts import remember
 from asmh.verify.obligations import BUILDER_KINDS, cli_only_criteria, cli_only_obligation, expected_obligations, expected_of
 from asmh.verify.protected_store import CONTROLLER
 
-APPROVED, WITHDRAWN, DESIGN, RETIRED = "APPROVED", "WITHDRAWN", "DESIGN", "RETIRED"
+APPROVED, WITHDRAWN, DESIGN, RETIRED, METHODS = "APPROVED", "WITHDRAWN", "DESIGN", "RETIRED", "METHODS"
 SYSTEM = "SYSTEM"
 NOTHING = ("no signed requirement review of this project was shown to the verification controller's service in this session: the owner's or independent "
            "verifier's signed decision (tools/reviewer_cli.py requirement-review) says what is approved")
 NO_DESIGN = "no design of this project that keeps the owner-approved rule was shown to the verification controller's service in this session"
+
+NO_METHODS = ("no person's signed yes to how each criterion of this design is verified was shown to the verification controller's service for these requirement "
+              "versions, this design and this verifier (tools/reviewer_cli.py approval-review)")
 
 
 @dataclass
@@ -43,6 +50,7 @@ class Approved:
     design: dict[str, Any] | None = None
     derived: tuple[str, ...] = ()                                    # those of `requirements` that are derived from a signed one
     key: str = ""                                                    # that signed it: revoked, it approves nothing any more
+    methods: dict[str, Any] | None = None                            # the signed yes to how it is verified: {table, criteria, key}
 
     @property
     def versions(self) -> dict[str, int]:
@@ -90,6 +98,34 @@ def approved(session: Any, *, design: bool = False) -> Approved:
     return got
 
 
+def methods_problems(session: Any, what: Approved) -> list[str]:
+    """Why nothing may rest on the routes of the approved design: the register first, then the person, both as they are now."""
+    yes = what.methods
+    if yes is not None and not any(e.get("key_id") == yes["key"] and e.get("status") == "ACTIVE" for e in session.service.reviewers):
+        yes = what.methods = None
+    try:
+        now = _table(what)
+    except ValidationError as e:
+        return [str(e)]
+    if gaps := observation.without_way(now):
+        return gaps
+    return [NO_METHODS] if yes is None or observation.problems(now, [{"digest": yes["table"], "criteria": yes["criteria"]}]) else []
+
+
+def _table(what: Approved) -> dict[str, Any]:
+    if what.design is None:
+        raise ValidationError(NO_DESIGN)
+    return observation.table(what.design, record_digest(what.design), what.versions, what.texts)
+
+
+def verifiable(session: Any) -> Approved:
+    """What is approved now, with a design and a person's yes to how each criterion is verified; refused otherwise."""
+    what = approved(session, design=True)
+    if why := methods_problems(session, what):
+        raise PolicyDenied("; ".join(why[:5]))
+    return what
+
+
 def approved_now(session: Any) -> dict[str, Any]:
     """What this session has been shown, by digest, so that the control plane shows only what is missing."""
     try:
@@ -98,7 +134,7 @@ def approved_now(session: Any) -> dict[str, Any]:
         got = None
     lines = session.service.entries(session.project)
     return {"requirements": got and got.decision, "derived": [] if got is None else list(got.derived), "design": got and got.design and
-            record_digest(got.design), "withdrawals": [e["decision"] for e in lines if e["kind"] == WITHDRAWN],
+            record_digest(got.design), "methods": got and got.methods and got.methods["decision"], "withdrawals": [e["decision"] for e in lines if e["kind"] == WITHDRAWN],
             "retired": [e["test"] for e in lines if e["kind"] == RETIRED]}
 
 
@@ -169,6 +205,8 @@ def _taken(session: Any, body: Mapping[str, Any], shown: dict[str, dict], derive
     kids = _derived(force, derived, before)
     mine = Approved({**force, **kids}, decision, thaw(dict(body.get("security") or {})), derived=tuple(sorted(kids)),
                     key=str(body["reviewer"]["key_id"]))
+    if session.approved is not None:
+        mine.methods = session.approved.methods                      # it counts for the table that was signed and for no other
     if session.approved is not None and session.approved.decision == decision:
         mine.design = session.approved.design
     elif session.approved is not None and session.approved.design is not None and not _design_problems(session, session.approved.design, mine):
@@ -244,6 +282,34 @@ def approve_design(session: Any, *, compilation: Mapping[str, Any]) -> dict[str,
                                                      "obligations": {o["id"]: sorted(o.get("criteria") or ()) for o in design["test_obligations"]}})
         mine.design = design
         return {"design": digest, "set_aside": aside}
+
+
+def approve_methods(session: Any, *, packet: Mapping[str, Any], signed: Mapping[str, Any]) -> dict[str, Any]:
+    """Take a person's signed yes to how each criterion is verified. The packet must hold the very table that this service computes."""
+    from asmh.evals.api import METHODS_SIGNERS, methods_of, verify_approval_review
+    from asmh.verify.controller_reviews import trust
+    p = thaw(dict(packet)) if isinstance(packet, Mapping) else {}
+    shown = methods_of(p)
+    if shown is None or p.get("project_id") != session.project:
+        raise PolicyDenied("it is no signed answer to how the criteria of this project are verified")
+    body = verify_approval_review(signed, p, trust(session.service))
+    if body["verdict"] != "APPROVE" or body["reviewer"]["role"] not in METHODS_SIGNERS:
+        raise PolicyDenied("only the yes of an owner or of an independent verifier says how the criteria are verified")
+    with session.scope_lock:
+        what = approved(session, design=True)
+        try:
+            table = observation.table_digest(now := _table(what))
+        except ValidationError as e:
+            raise PolicyDenied(str(e)) from None
+        yes = {"table": table, "criteria": sorted(body["acknowledged_assumptions"]), "key": str(body["reviewer"]["key_id"]), "decision": record_digest(dict(signed))}
+        if observation.table_digest(shown) != table:
+            raise PolicyDenied("the signature is for other requirement versions, another design or another verifier than those in force here")
+        if why := observation.problems(now, [{"digest": table, "criteria": yes["criteria"]}]):
+            raise PolicyDenied("; ".join(why[:5]))
+        if not any(e["kind"] == METHODS and e["decision"] == yes["decision"] for e in session.service.entries(session.project)):
+            session.service.ledger(session.project, {"kind": METHODS, "session": session.id, "person": body["reviewer"]["identity"], **yes})
+        what.methods = yes
+        return {"table": table}
 
 
 def retire_test(session: Any, *, signed: Mapping[str, Any]) -> str:
@@ -359,6 +425,6 @@ def omissions(what: Mandatory, ran: Mapping[str, Mapping[str, str]], parts: Mapp
     return out
 
 
-CALLS: dict[str, Callable[..., Any]] = {f.__name__: f for f in (approved_now, approve_requirements, approve_design, retire_test, tests_set_aside)}
+CALLS: dict[str, Callable[..., Any]] = {f.__name__: f for f in (approved_now, approve_requirements, approve_design, approve_methods, retire_test, tests_set_aside)}
 
-__all__ = ["Approved", "CALLS", "Mandatory", "approved", "approved_now", "approve_design", "approve_requirements", "decision_digest", "mandatory", "omissions", "retire_test", "tests_set_aside"]
+__all__ = ["Approved", "CALLS", "Mandatory", "approved", "approved_now", "approve_design", "approve_methods", "approve_requirements", "decision_digest", "mandatory", "omissions", "retire_test", "tests_set_aside", "verifiable"]
