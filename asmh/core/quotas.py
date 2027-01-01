@@ -66,7 +66,7 @@ def _account(view: Any, q: Mapping[str, Any]) -> dict[str, Any]:
         return {**thaw(p.data), "limits": q["limits"]}            # the quota as it stands now decides
     zero = dict.fromkeys(DIMENSIONS, 0)
     return {"organisation": q["organisation"], "scope": q["scope"], "owner_id": q["owner_id"], "in_period": q["in_period"],
-            "limits": q["limits"], "spent": dict(zero), "reserved": dict(zero)}
+            "limits": q["limits"], "spent": dict(zero), "reserved": dict(zero), "separate": {}}
 
 
 def _name(q: Mapping[str, Any]) -> str:
@@ -105,11 +105,14 @@ def _put(ctx: Any, account: str, data: Mapping[str, Any]) -> None:
 
 def hold(ctx: Any, project_id: str, need: Mapping[str, float], *, spend: bool = False) -> list[str]:
     """Reserve `need` on every quota in force (`refusals` was asked in this transaction); the account ids it stands on. `spend`: it counts as
-    spent at once (a grant that is settled in full, whatever happens)."""
+    spent at once (a grant that is settled in full, whatever happens), and `separate` says of which project, since no reservation names it."""
     side, out = "spent" if spend else "reserved", []
     for q in quotas_of(ctx.view, project_id):
         acc = _account(ctx.view, q)
         acc[side] = {d: acc[side][d] + need[d] for d in acc[side]}
+        if spend:
+            had = acc["separate"].get(project_id) or {}
+            acc["separate"] = {**acc["separate"], project_id: {d: had.get(d, 0) + need[d] for d in acc["spent"]}}
         _put(ctx, q["account"], acc)
         out.append(q["account"])
     return out

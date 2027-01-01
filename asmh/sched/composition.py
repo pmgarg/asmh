@@ -3363,6 +3363,11 @@ class ControlPlane:
         pid = run.data.get("project_id") if run is not None else None
         return pid if isinstance(pid, str) else None
 
+    def cross_project_report(self, by: str, organisation: str | None = None) -> dict[str, Any]:
+        """S7.2.2: gates, incidents, cost and capabilities of every project, for a person who looks beyond one (asmh.evals.cross_project)."""
+        from asmh.evals.api import cross_project_report
+        return cross_project_report(self.store, directory=self.directory, by=by, organisation=organisation)
+
     def _run_provider(self, run_id: Any) -> str | None:
         """The provider of the model the committed run was routed to."""
         with self.store.read() as u:
