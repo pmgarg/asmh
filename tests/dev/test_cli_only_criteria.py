@@ -22,6 +22,7 @@ from asmh.verify.manifest import RequirementsView, cli_only_errors, runs_cli_the
 from asmh.verify.obligations import cli_only_criteria, cli_only_obligation, served_over_network
 from tests.dev import test_installer_state as IS
 from tests.dev import test_integration_flow as IF
+from tests.dev.methods_signed import sign_methods
 from tests.dev.test_verify_test_jobs import Plane, compilation
 from tests.dev.test_verify_protected_store import store as protected_store
 
@@ -88,12 +89,24 @@ def test_a_relabelled_network_interface_still_gets_its_protected_test():
     assert [(a["obligation"], a["action"]) for a in pl.jobs.order_missing(pl.p.prj)] == [("TO-SUBMIT", "ORDERED")]
 
 
+def realised(c):
+    """Each obligation names the interface that realises its criterion, and what calls it, as a design that a person can sign does."""
+    for o in c["test_obligations"]:
+        (i,) = [i for i in c["interfaces"] if set(o["criteria"]) & set(i["realises"])]
+        served = "method" in i["signature"]
+        o["interfaces"] = [i["id"]]
+        o["contract"]["trigger"] = {**o["contract"]["trigger"], "kind": "CALL" if served else "CLI",
+                                    "ref": f"{i['signature']['method']} {i['signature']['path']}" if served else "install.sh ARTIFACT TARGET"}
+    return c
+
+
 def IS_design(pl, c):
     """The design-compilation record only (A's put_record): order_missing reads it and the protected store it is given;
     IF.manual_design would also admit a test per tier-2 obligation, which is what this test must show is not ordered."""
     IF.review_design(pl.p, pl.p.eng.put_record(
-        "design_compilation", new_id("art"), {"project_id": pl.p.prj, "content": c}, project_id=pl.p.prj,
+        "design_compilation", new_id("art"), {"project_id": pl.p.prj, "content": realised(c)}, project_id=pl.p.prj,
         actor=IF.DESIGNER, idempotency_key=new_id("evt"), expected_version=0))
+    sign_methods(pl.p.store, pl.p.approvals, pl.p.prj)                # how each criterion is verified: confirmed by a person
 
 
 # ------------------------------------------------------------------ T12: a CLI-only criterion never decides a build task
