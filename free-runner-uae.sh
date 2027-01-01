@@ -19,7 +19,7 @@ way() { if [ -d /run/WSL ]; then sudo chgrp "$ME" /run/WSL; sudo chmod 0750 /run
 
 check() {
   echo "== what the new user can reach"
-  as ASMH_PAID_STATE_PATHS="$PAID" python3 -I -B $SRC/tools/runner_separation_canary.py
+  sudo cat $SRC/tools/runner_separation_canary.py | as ASMH_PAID_STATE_PATHS="$PAID" python3 -I -B -
   local s said
   for s in /run/asmh-signer/sessions.sock /run/asmh-broker/sessions.sock /run/asmh-verification-controller/sessions.sock \
            /run/docker.sock /run/containerd/containerd.sock /run/user/$(id -u)/docker.sock $(sudo find /run/WSL -type s 2> /dev/null || true); do
