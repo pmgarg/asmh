@@ -212,20 +212,39 @@ def who(id_, kind, *people):
     ({"written_by": [{**WRITER, "people": []}]}, "which person wrote this task"), ({"written_by": [WRITER, *who("claude", "agent")]}, "which person wrote this task"),
     ({"tests_reviewed_by": who("reviewer-agent", "agent")}, "which person reviewed its tests"), ({"tests_reviewed_by": []}, "do not say who reviewed its tests"),
     ({"tests_reviewed_by": who("nobody-knows", "human")}, "which person reviewed its tests"), ({"review_signed_by": who("nobody-knows", "human")}, "which person signed that review"),
+    ({"written_by": [{**WRITER, "people": ["Wanda Weiss", "Somebody Else"]}]}, "which person wrote this task (Somebody Else)"),                     # named, and unknown to the register
     ({"written_by": [WRITER, *who("claude", "agent", "Ann Aal", "max  MOLL")]}, "does not label"),           # a human behind the agent
     ({"tests_reviewed_by": who("reviewer-agent", "agent", "Max Moll"), "review_signed_by": who("sam", "human", "Sam Saal")}, "does not label"),      # the real reviewer, not the signer
     ({"tests_reviewed_by": who("max-private", "human"), "review_signed_by": who("sam", "human", "Sam Saal")}, "does not label"),                    # known by another key
-    ({"review_signed_by": who("max", "human", "Max Moll")}, "does not label")])
+    ({"review_signed_by": who("max", "human", "Max Moll")}, "does not label"),
+    # the reviewer's case (third re-review): the person is stated by another identity of theirs than the one that labels
+    ({"written_by": [WRITER, *who("maxwell", "human", "max-private")]}, "does not label"), ({"written_by": [{**WRITER, "people": ["max-private"]}]}, "does not label"),
+    ({"written_by": [WRITER, *who("claude", "agent", "Ann Aal", "MAX-private ")]}, "does not label"), ({"tests_reviewed_by": who("reviewer-agent", "agent", "max-private")}, "does not label"),
+    ({"review_signed_by": who("sam", "human", "max-private")}, "does not label"), ({"written_by": [WRITER, *who("max-private", "agent", "Ann Aal")]}, "does not label"),
+    ({"written_by": [{**WRITER, "people": ["M. Moll"]}]}, "does not label")])                                  # two steps away: M. Moll has the key max-private, which Max Moll has too
 def test_an_accuracy_needs_labellers_who_are_shown_to_be_independent(w, roles, word):
     """The reviewer's case: an agent wrote the task and no record says who stood behind it. Then nothing is measured, whoever labelled."""
     b = base(**OFF)
     w.evaluation(**roles)
     d = w.diagnosis(b)
     w.propose(b, d)
-    labels, _ = labelled_by_two(w, d, (cred("max-private", "HELDOUT_TASK_AUTHOR"), "Max Moll"))
+    keys = (("max-private", "HELDOUT_TASK_AUTHOR", "Max Moll"), ("max-private", "EXPERT", "M. Moll"), ("sam", "RELEVANCE_REVIEWER", "Sam Saal"), ("ann", "HELDOUT_TASK_AUTHOR", "Ann Aal"))
+    labels, _ = labelled_by_two(w, d, *((cred(i, role), p) for i, role, p in keys))
     got = w.opt.accuracy(labels)
     assert got["against_people"]["status"] == ("NOT_ESTABLISHED" if word else "MEASURED") and (word is None) == (got["refused"] == [])
     assert word is None or all(word in r for r in got["refused"])
+
+
+def test_two_names_of_one_person_are_one_labeller(w):
+    """The same mistake on the other side: the register links the keys of both labellers, by a third entry, to one person."""
+    b = base(**OFF)
+    d = w.diagnosis(b)
+    w.propose(b, d)
+    labels, _ = labelled_by_two(w, d)
+    assert w.opt.accuracy(labels)["against_people"]["status"] == "MEASURED"
+    labels, _ = labelled_by_two(w, d, (cred("max", "HELDOUT_TASK_AUTHOR"), "Lea Lang"))
+    got = w.opt.accuracy(labels)["against_people"]
+    assert got["status"] == "NOT_ESTABLISHED" and len(got["labellers"]) == 1 and got["coverage"]["labelled_by_enough"] == 0
 
 
 def test_a_contributor_who_becomes_known_later_counts_too(w):

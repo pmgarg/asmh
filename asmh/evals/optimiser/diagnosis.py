@@ -13,7 +13,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Iterable, Mapping, Sequence
 
-from asmh.core.api import PolicyDenied, ValidationError, named_in, record_digest
+from asmh.core.api import PolicyDenied, ValidationError, one_person, record_digest
 from asmh.evals.optimiser.control_map import Harness
 from asmh.evals.optimiser.observe import Seen, behaviours
 from asmh.evals.reviewers import LABELLER, ReviewerTrust
@@ -147,27 +147,39 @@ def label_body(task_id: str, trace_digest: str, root_cause: str) -> dict[str, st
     return {"statement": "asmh-failure-cause-label/1", "task_id": task_id, "trace_digest": trace_digest, "root_cause": root_cause}
 
 
+def _names_of(entries: Iterable[Mapping[str, Any]], names: Iterable[Any]) -> set[str]:
+    """Every name under which the register knows whoever goes by one of `names`, those names included: the identities of all keys they ever had and the
+    person behind them, followed until nothing new is found. Each as `one_person` writes it."""
+    out = {one_person(n) for n in names} - {""}
+    pairs = [{one_person(e["identity"]), person_of(e)} for e in entries if person_of(e)]
+    while more := set().union(*(p for p in pairs if p & out)) - out:
+        out |= more
+    return out
+
+
 def _people(labels: Sequence[Mapping[str, Any]], diagnosed: Mapping[str, str], tasks: Mapping[str, str], trust: ReviewerTrust | None,
             authors: Mapping[str, Sequence[Mapping[str, Any]]]) -> tuple[dict[str, dict[str, str]], list[str]]:
     """({trace digest: {person: cause}}, refusals). A label counts with the signature of a registered LABELLER, and the register has to say which
     person holds that key: two keys of one person are one labeller."""
     entries = trust.register.entries if trust is not None else []
+    registered = {person_of(e) for e in entries} - {""}
 
-    def contributed(digest: str) -> list[str]:
-        """Every identity and person that wrote the task of this failure, reviewed its tests or signed that review. An agent or a service counts only with the
-        people behind it; a person by the name that is stated or by what any key they ever had says. One contributor without a person: refused."""
+    def contributed(digest: str) -> set[str]:
+        """The stated names of everybody who wrote the task of this failure, reviewed its tests or signed that review. An agent or a service counts only with the people
+        behind it. Each of these people is looked up in the register, by whatever name they were stated; one it does not know, and nobody is shown to be another."""
         rows = authors.get(digest) or ()
-        out: list[str] = []
+        out: set[str] = set()
         for r in rows:
             for role, what in ROLES.items():
                 who = r.get(role) or ()
                 if not who and role != "review_signed_by":
                     raise PolicyDenied(f"the records do not say who {what}, so nobody is shown to be independent of them")
                 for x in who:
-                    people = [*(x.get("people") or ()), *({person_of(e) for e in entries if x["kind"] == "human" and named_in(e["identity"], [x["id"]])} - {""})]
-                    if not people:
-                        raise PolicyDenied(f"the records do not say which person {what} ({x['kind']} {x['id']}), so nobody is shown to be independent of them")
-                    out += [x["id"], *people]
+                    people = x.get("people") or ([x["id"]] if x["kind"] == "human" else [])
+                    unknown = [n for n in people if not _names_of(entries, [n]) & registered]
+                    if unknown or not people:
+                        raise PolicyDenied(f"the records and the register do not say which person {what} ({', '.join(unknown) or x['id']}), so nobody is shown to be independent of them")
+                    out |= {one_person(n) for n in (x["id"], *people)}
         if not rows:
             raise PolicyDenied("the records do not say who contributed to this task, so nobody is shown to be independent of them")
         return out
@@ -182,8 +194,9 @@ def _people(labels: Sequence[Mapping[str, Any]], diagnosed: Mapping[str, str], t
             person = person_of(trust.register.find(by, LABELLER, x["key_id"]))
             if not person:
                 raise PolicyDenied("the register does not say which person holds this key (the owner adds 'person' to the entry)")
-            names = contributed(digest)
-            if named_in(by, names) or named_in(person, names):
+            mine = _names_of(entries, [by, person])            # every name of the labeller, so it does not matter by which one a contributor was stated
+            person = min(mine & registered)                    # two names of one person are one labeller
+            if mine & contributed(digest):
                 raise PolicyDenied("whoever wrote a task, reviewed its tests or signed that review does not label its failures")
         except PolicyDenied as e:
             refused.append(f"{by}: {e}")

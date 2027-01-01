@@ -150,6 +150,7 @@ class World:
         self.eng.create("project", self.prj, project_id=self.prj, actor=SVC, idempotency_key="c", data=k5_project(request_accepted=True, owner="olivia", risk_class="LOW"))
         self.service = cred("asmh-evaluation-service", EVALUATION_SERVICE)
         self.owner = cred("olivia", OWNER_APPROVER)
+        self.wanda, self.tess = cred("wanda", "HELDOUT_TASK_AUTHOR"), cred("tess", "HELDOUT_TASK_AUTHOR")
         self.trust = self.register()
         self.agents, self.controls = agents or ScriptedAgents(), dict(CONTROLS)
         self.registered = {self.prj: signed_by(self.owner, registration_body(self.prj))}
@@ -162,7 +163,7 @@ class World:
 
     def register(self, *more):
         """The register of keys: the service, the owner and `more` (credential, person)."""
-        rows = [(self.service, ""), (self.owner, "Olivia Ott"), *more]
+        rows = [(self.service, ""), (self.owner, "Olivia Ott"), (self.wanda, "Wanda Weiss"), (self.tess, "Tess Thal"), *more]
         reg = ReviewerRegister([{"identity": c.identity, "role": c.role, "key_id": c.key_id, "algorithm": c.algorithm, "status": "ACTIVE", **({"person": p} if p else {})} for c, p in rows])
         return ReviewerTrust(reg, [c for c, _ in rows])
 
