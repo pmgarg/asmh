@@ -32,4 +32,5 @@ GOT=$(python3 -c 'import hashlib,json,sys; print(hashlib.sha256(json.dumps(json.
 sudo systemctl start "$U"; sleep 5; echo "runner: $(systemctl is-active "$U")"
 [ "$GOT" = "$GOT_WANTED" ] || { echo "STOP: your signature for the hidden suite does not fit this version. Send me this:"; cat "$OUT"; exit 1; }
 echo "INSTALLED AND CHECKED: $C"
+[ -z "${NO_ROUNDS:-}" ] || exit 0
 exec bash "$HERE/rounds-uae.sh" free
