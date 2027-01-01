@@ -89,7 +89,7 @@ def ask(cp, project_id, requested_by=SVC):
                              expected_version=0 if had is None else had.version, idempotency_key=f"methods-table:{q['subject'][1]}:{q['digest']}")
     return rid or cp.approvals.request(project_id=project_id, kind="REVIEW", scope={"action": "approve.REVIEW", "target": "/".join(q["subject"])},
                                        binds={"artifact_digests": [q["digest"]]}, subject=q["subject"], requested_by=requested_by,
-                                       required_role="reviewer", required_acknowledgements=q["acknowledgements"])
+                                       required_role="reviewer", required_acknowledgements=q["acknowledgements"], expires_in_s=7 * 86400)     # as the design stage asks
 
 
 def record_of(cp, rid) -> dict:

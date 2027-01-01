@@ -298,7 +298,9 @@ def test_cp26c1_t07_and_t10_both_refused_the_run_cannot_act_and_the_reaper_does_
     assert res.status == 409 and res.body["reason"] == "REJECTION_LIMIT_REACHED", res.body
     refused = [e.payload for e in p.store.iter_events() if e.type == "request.rejected"
                and e.subject_id == run and e.payload.get("reason") == "REJECTION_LIMIT_REACHED"]
-    assert sorted(x["endpoint"] for x in refused) == ["heartbeat", "permission", "result"]
+    names = [x["endpoint"] for x in refused]                            # `ask` sends a permission once more when its answer came late: each is refused
+    assert sorted(set(names)) == ["heartbeat", "permission", "result"] and names.count("heartbeat") == names.count("result") == 1, names
+    assert names.count("permission") <= 2, names
     _expire_reap_tick(p, clock)
     assert p.state("task", impl) == "RUNNING" and runs_of(p.store, impl) == [run]  # AT-FR-POL-08: NEGATIVE both-refused-run-not-restarted
     with p.store.read() as u:
