@@ -26,7 +26,7 @@ written). ASMH_E05_LOCAL=1 runs that one test on Docker instead (Pi containers, 
 development: `ASMH_E05_LOCAL=1 python -m pytest tests/dev/kvm_eval_trial.py -k e05`.
 Independent review of 28 December 2026, question 2 (AT-FR-VR-12): a hostile builder in its microVM tries to change the host's event log and
 a signed evidence record (tests/dev/builder_tamper.py; the same attack in a container: tests/dev/test_builder_tamper.py).
-The file has 8 tests; the workflow's pytest summary must count all of them as passed.
+The file has 10 test cases; the workflow's pytest summary must count all of them as passed.
 """
 from __future__ import annotations
 
@@ -303,6 +303,19 @@ def test_at_fr_rt_06_a_missed_cancel_timeout_destroys_the_microvm_and_revokes_th
     forced = _r11(p, run)
     assert forced and forced[-1].payload["command"]["payload"]["trigger"] == "cancel.timeout", forced
     assert EngineRunLeases(p.eng).lease(run) is None  # AT-FR-RT-06: NEGATIVE missed-timeout-revokes-the-lease
+
+
+@pytest.mark.parametrize("refused", [False, True], ids=["at-once", "after-a-refused-start"])
+def test_a_build_run_that_failed_in_its_microvm_after_its_checkpoint_is_started_again_and_succeeds(microvm_trial, refused):
+    """Trial 53127998446: the plane's checkpoint, written into the work tree while the VM ran, did not survive the VM's end, and every
+    RESTART was refused until the trial's wall limit. The same build without KVM: tests/dev/test_vm_restart_composed.py."""
+    from tests.dev.test_vm_restart_composed import a_failed_build_run_is_started_again
+    a_failed_build_run_is_started_again(microvm_trial, refused, timeout=900)
+    t, p, _agent, _ = microvm_trial
+    assert t.adapter.rt.KIND == "microvm"
+    with p.store.read() as u:                                    # both runs that started were microVMs that ended in order
+        iso = [thaw(x.data) for x in u.projections.list("record:run_isolation")]
+    assert [(x["isolation_class"], x["status"]) for x in iso] == [("MICROVM", "EXITED")] * 2, iso
 
 
 def test_at_nfr_se_03_no_secret_in_a_live_agent_microvm_drives_environment_or_guest_memory(microvm_trial, tmp_path):
