@@ -9,12 +9,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from asmh.arch.api import current_design_record, design_record_digest
-from asmh.core.api import InMemoryStateStore, ReadView, ValidationError, thaw
+from asmh.arch.api import current_design_record
+from asmh.core.api import InMemoryStateStore, ReadView, ValidationError, record_digest, thaw
 from asmh.evals.approval_review import RunnerApprovalReviewer, decision_body, methods_of, sign_decision
 from asmh.evals.reviewers import ReviewerRegister, ReviewerTrust, load_credential
 from asmh.sched.design_stage import approved_criterion_texts, approved_requirement_versions, compilation_of
-from asmh.verify.api import CAPABILITIES, HUMAN_REVIEW, methods_problem, methods_question, observation as OB
+from asmh.verify.api import CAPABILITIES, HUMAN_REVIEW, methods_problem, observation as OB
 from tests.dev import test_cp23_trial_requirement_review as RR
 from tests.dev import test_integration_flow as F
 from tests.dev.test_integration_flow import evidence, producer, signer, verifier  # noqa: F401 (fixtures)
@@ -32,7 +32,8 @@ def _facts(p) -> tuple:
     with p.store.read() as u:
         view = ReadView(u)
         rec = current_design_record(view, p.prj)
-        return (thaw(compilation_of(rec)[0]), design_record_digest(rec.data), approved_requirement_versions(view, p.prj),
+        comp = thaw(compilation_of(rec)[0])
+        return (comp, record_digest(comp), approved_requirement_versions(view, p.prj),
                 approved_criterion_texts(view, p.prj)), rec.entity_id
 
 
