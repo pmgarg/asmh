@@ -12,6 +12,7 @@ import shutil
 import tempfile
 import threading
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -592,6 +593,7 @@ def test_a_whole_trial_is_verified_and_signed_by_the_service(tmp_path, services,
         who["roles"] = sorted({*who["roles"], "reviewer"})
     try:
         p, rec, _op, _ = F.trial(InMemoryStateStore(), evidence=evidence, rounds=120, work=tmp_path / "w", merges=True,
+                                 clock=F.Clock(datetime.now(timezone.utc)),     # the service asks its own clock whether an approval has run out
                                  human=lambda op: OwnerSignsMethods(op, tmp_path / "approvals"),
                                  policy_registry=base_registry, project_id=PRJ, verification_service=controller.service,
                                  requirement_review=review)

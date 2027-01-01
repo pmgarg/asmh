@@ -539,8 +539,9 @@ class DesignStagePredicates:
 
     def __init__(self, *, clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
                  protected_readiness: Callable[[str, list[str]], Mapping[str, bool] | None] | None = None,
-                 phase: int = RUNTIME_PHASE):
+                 phase: int = RUNTIME_PHASE, confirmed_methods: Callable[[Any, str], list] | None = None):
         self.clock, self.protected_readiness, self.phase = clock, protected_readiness, phase
+        self.confirmed_methods = confirmed_methods          # as TransitionEngine.confirmed_methods
 
     def predicates(self) -> dict[str, Callable[[GuardContext], Any]]:
         return {"research_resolved": self.research_resolved, "adrs_accepted": self.adrs_accepted,
@@ -618,7 +619,7 @@ class DesignStagePredicates:
             return False, ("verifier capability gap, escalated to the owner (CR-0022 condition 12): no verification "
                            "route can observe " + "; ".join(gaps[:8]))
         from asmh.verify.api import methods_problem
-        if unsigned := methods_problem(ctx.view, pid):     # E07-IR01, IR02: the words say a route; a person signs that it really observes it
+        if unsigned := methods_problem(ctx.view, pid, self.confirmed_methods):     # E07-IR01, IR02: the words say a route; a person signs that it really observes it
             return False, unsigned
         alt_ok = self._selected_comparison(ctx.view, pid, rec, comp, crit)[0] is not None
         d = derive_coverage(comp, crit, alternatives_approved=alt_ok)
@@ -1386,16 +1387,20 @@ class DesignStageController:
     def _methods_to_ask(self, view, project_id: str, design, reviews: set) -> dict | None:
         """The question about the verification methods of the current design, when it is not put yet: only for a design compiled against the
         requirements in force and without a criterion that has no route (that one is the capability gap's, and no yes may cover it)."""
-        from asmh.verify.api import methods_question
+        from asmh.verify.api import methods_problem, methods_question
         comp, _ = compilation_of(design)
         if comp is None or requirement_version_problems(view, project_id, comp) \
                 or _unrouted(comp, approved_criterion_texts(view, project_id)):
             return None
         q = methods_question(view, project_id)
-        if q is None or (design.entity_id, q["digest"]) in reviews:
+        if q is None:
             return None
-        n = sum(1 for a in view.projections("approval") if (a.data.get("subject") or {}).get("type") == q["subject"][0]
-                and q["digest"] in ((a.data.get("binds") or {}).get("artifact_digests") or ()))
+        asked = [a for a in view.projections("approval") if (a.data.get("subject") or {}).get("type") == q["subject"][0]
+                 and q["digest"] in ((a.data.get("binds") or {}).get("artifact_digests") or ())]
+        if (design.entity_id, q["digest"]) in reviews and (any(a.state in ("REQUESTED", "DENIED") for a in asked)
+                                                           or methods_problem(view, project_id, self.engine.confirmed_methods) is None):
+            return None                                          # open, or answered by a no or a signed yes; a yes without a valid signature is no answer: asked again
+        n = len(asked)
         had = view.projection("record:verification_methods", design.entity_id)
         return {**q, "author": self._author(None, design), "n": n, "version": had.version if had is not None else 0,
                 "write": had is None or had.data.get("table_digest") != q["digest"]}

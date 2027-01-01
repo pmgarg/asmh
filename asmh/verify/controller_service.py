@@ -438,11 +438,12 @@ class ControllerSession:
     def _with_approved(self, plan: Any, tasks: Mapping[str, Mapping[str, Any]] | None) -> Any:
         """The plan with the approved design's settings and criteria in place of the caller's, and with the checks for security (level 3) wherever the
         signed answers of the requirement review ask for them: the caller may only ask for more. Without an approved design it stays as it is: no
-        evidence comes of the run (:meth:`_left_out`)."""
+        evidence comes of the run (:meth:`_left_out`). With one, refused while no person's yes to the verification methods is in force."""
         try:
             what = approvals.approved(self, design=True)
         except PolicyDenied:
             return plan
+        approvals.may_run(self)                                      # asked again when the run's evidence is signed (:meth:`_left_out`)
         known = {o["id"] for o in what.design["test_obligations"]}
         if why := approvals.security_reason(what, plan, tasks):
             plan = replace(plan, security_relevant=True, security_reason=why) if plan.security_relevant is not True else plan

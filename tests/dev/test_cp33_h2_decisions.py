@@ -25,6 +25,7 @@ from tests.dev import test_verify_service as TVS
 from tests.dev.test_cp21_system_failure_route import _place, _request
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B's synthetic-key fixtures)
 from tests.dev.test_integration_flow import OWNER, SVC, evidence  # noqa: F401
+from tests.dev.methods_signed import sign_methods
 from tests.dev.test_verification_failure_route import b, failing  # noqa: F401
 from tests.dev.test_verify_service import needs_grader
 from tests.dev.test_verify_system import outcomes, s  # noqa: F401
@@ -409,6 +410,7 @@ def test_sw3_07_a_task_reopened_after_its_report_cap_starts_a_new_generation_and
             p.tick()
         p.fire("task", b.task, "T06", F.RUNTIME, token=F.run_task(p, b.task))
         p.cp.dispatcher.drain()
+        sign_methods(p.cp, p.prj)                                        # months have passed here: the yes of the verification methods ran out
         (a,) = b.vc.work(p.prj, build_job=b.jobs())
         return a["route"]["action"], p.state("task", b.task)
 

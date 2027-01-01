@@ -210,7 +210,7 @@ def current_unrouted(engine: Any, project_id: str, obligation_ids: Any) -> list[
         view = ReadView(u)
         comp, why = _compilation(current_design_record(view, project_id))
         texts = criteria_texts(view, project_id)
-        unsigned = methods_problem(view, project_id) if comp is not None else None
+        unsigned = methods_problem(view, project_id, engine.confirmed_methods) if comp is not None else None
     if comp is None:
         return [f"{o}: no current design compilation to route against ({why})" for o in ids]
     return [*unrouted_obligations(comp, ids, criteria_texts=texts), *([unsigned] if unsigned else [])]
