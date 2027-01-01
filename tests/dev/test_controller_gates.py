@@ -38,8 +38,17 @@ LONG = TVS.GOOD + "".join(f"\n\nN{n} = {n}\n" for n in range(30))
 
 
 def compilation(**versions):
+    """A library, whose tests call it in its own process (tier 1)."""
     c = SA.design(PRJ, WANT, {TVS.REQ: 1, SIZE: 1, **versions})
-    return {**c, "interfaces": [{**i, "signature": {"operation": "add", "symbol": "add", "parameters": {"a": "integer", "b": "integer"}}} for i in c["interfaces"]]}
+    quiet = {"state_changes": []}
+    return {**c, "interfaces": [{**i, "kind": "LIBRARY_API", "signature": {"operation": "add", "symbol": "add", "parameters": {"a": "integer", "b": "integer"}}}
+                                for i in c["interfaces"]],
+            "test_obligations": [{**o, "tier": 1, "level": "UNIT", "contract": {**o["contract"], "trigger": {"kind": "CALL", "ref": "add"},
+                                  "expected": {**(o["contract"].get("expected") or {}), **quiet}}} for o in c["test_obligations"]]}
+
+
+def parts():
+    return {k: compilation()[k] for k in ("interfaces", "test_obligations")}
 
 
 def small(most=20, **over):
@@ -61,7 +70,7 @@ def gate(zone, tmp_path):  # noqa: F811
     """A project in phase 2 with two approved requirements, a design, three protected tests, and a candidate that is merged and integrated."""
     from asmh.thread.api import EvidenceStore
     service, store = zone.service, zone.service.store()
-    w = SimpleNamespace(tasks=TASKS, approve=lambda *reqs, **kw: SA.keep_shown(service, *reqs, **{"obligations": WANT, "interfaces": compilation()["interfaces"], **kw}))
+    w = SimpleNamespace(tasks=TASKS, approve=lambda *reqs, **kw: SA.keep_shown(service, *reqs, **{"obligations": WANT, **parts(), **kw}))
     w.requirements = [SA.requirement(TVS.REQ), small()]
     w.approve(*w.requirements)
     for crit, body, oid in ((TVS.C1, TVS.PROT1, "TO-ADD"), (TVS.C2, TVS.PROT2, "TO-MUL"), (N1, TVS.PROT1.replace(b"_neg", b"_minus"), "TO-SIZE")):
@@ -214,7 +223,7 @@ def test_a_changed_requirement_or_design_asks_for_new_evidence(zone, gate):  # n
     c = gate.candidate()
     evidence = gate.verify(c)
     first = _records(gate, gate.quality(c))["QLT-1"], _records(gate, gate.trace(c, evidence))["REQ-2"]
-    SA.show(zone.service, gate.requirements[0], small(1, version=2), day=1, obligations=WANT, interfaces=compilation()["interfaces"])
+    SA.show(zone.service, gate.requirements[0], small(1, version=2), day=1, obligations=WANT, **parts())
     second = gate.quality(c)
     assert _said(second) == {"QLT-1": "FAIL"} and _records(gate, second)["QLT-1"]["test_suite"]["digest"] != first[0]["test_suite"]["digest"]
     old = gate.compilation()
@@ -317,7 +326,7 @@ def timed(zone, gate, monkeypatch):  # noqa: F811
     monkeypatch.setattr(gate_checks, "obligation_route", lambda *_a, **_kw: (None, ""))
     monkeypatch.setattr(controller_service, "attempt_tests",
                         lambda run: {o: [{**r, "behaviour": {"latency_ms": [w.ms]}} for r in rows] for o, rows in w.seen(run).items()})
-    w.approve = lambda day, first=gate.requirements[0]: SA.show(zone.service, first, w.fast, day=day, obligations=WANT, interfaces=compilation()["interfaces"])
+    w.approve = lambda day, first=gate.requirements[0]: SA.show(zone.service, first, w.fast, day=day, obligations=WANT, **parts())
     w.approve(1)
     w.admit = lambda body: zone.service.store().admit(CONTROLLER, {**TVS.ptest(N1, body, "TO-SIZE"), "requirement": {"id": SIZE, "version": 2}, "project_id": PRJ}, body)
     w.admit(TVS.PROT1.replace(b"_neg", b"_timed"))

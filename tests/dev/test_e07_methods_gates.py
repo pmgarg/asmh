@@ -55,7 +55,8 @@ def _closed(pl) -> None:
     assert why in current_unrouted(pl.p.eng, pl.p.prj, ["TO-1"])
     with pytest.raises(PreconditionFailed) as e:
         F.fire_project(pl.p.eng, pl.p.prj, "P07", actor=F.SVC, key=F.new_id("evt"))
-    assert any(why[:60] in str(x) for x in e.value.extensions["failed"]), e.value.extensions["failed"]
+    # P07 of phase 2 takes the design compiler's records only and says that first; of such a record: test_p2_verification_methods.py
+    assert any(why[:60] in str(x) or "not produced by the design compiler" in str(x) for x in e.value.extensions["failed"]), e.value.extensions["failed"]
 
 
 def _open(pl) -> None:

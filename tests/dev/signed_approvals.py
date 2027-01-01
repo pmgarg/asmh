@@ -9,7 +9,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Mapping, Sequence
 
-from asmh.core.api import record_digest
+from asmh.core.api import RUNTIME_PHASE, record_digest
 from asmh.req import review as RV
 from asmh.req import signed_review as SR
 from asmh.req.records import spec_binding
@@ -72,13 +72,14 @@ def design(project: str, obligations: Mapping[str, Sequence[str]], requirements:
 
 
 def methods(compilation: Mapping[str, Any], *requirements: Mapping[str, Any], key: tuple | None = None, verdict: str = "APPROVE", leave_out: Sequence[str] = (),
-            edit: Any = None) -> dict[str, Any]:
+            edit: Any = None, timing: Any = None) -> dict[str, Any]:
     """{packet, signed}: a person's signed answer to how each criterion of `requirements` (all in force) is verified under this design."""
     from asmh.evals import approval_review as AR
     from asmh.verify.api import observation as OB
     from asmh.verify.capabilities import criterion_text_entry
-    texts = {c["id"]: criterion_text_entry(c, r["id"], r["version"], r) for r in requirements for c in r["acceptance_criteria"]}
-    table = OB.table(compilation, record_digest(compilation), {r["id"]: r["version"] for r in requirements}, texts)
+    from asmh.verify.quality_route import measures
+    texts = {c["id"]: criterion_text_entry(c, r["id"], r["version"], r, measures(r)) for r in requirements for c in r["acceptance_criteria"]}
+    table = OB.table(compilation, record_digest(compilation), {r["id"]: r["version"] for r in requirements}, texts, phase=RUNTIME_PHASE, timing=timing)
     if edit:
         edit(table)
     binds = {"artifact_digests": [OB.table_digest(table)]}

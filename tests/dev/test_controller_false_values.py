@@ -72,7 +72,8 @@ TABLE: dict[str, dict[str, object]] = {
         "derived": "SHOWN: what stays within a signed requirement by this service's own check, and is then fixed; it takes no test away "
                    "(tests/dev/test_controller_approved.py)"},
     "approve_design": {"compilation": ({"project_id": PRJ}, "does not keep the operator's rule")},
-    "approve_methods": {"packet": ({"format": "x"}, "no signed answer"), "signed": ({}, "not a signed approval decision")},
+    "approve_methods": {"packet": ({"format": "x"}, "no signed answer"), "signed": ({}, "not a signed approval decision"),
+                        "timing": "SHOWN: its calibrations count only under the service's own register (asmh/verify/controller_phase2.py)"},
     "retire_test": {"signed": ({}, "does not count")}, "tests_set_aside": {},
     "store.record_qualification_evidence": {
         "principal": WHO, "handle": HANDLE, "evidence_ids": (["evd_0"], "signed no such evidence"), "candidate": ("d" * 40, "signed no such evidence"),

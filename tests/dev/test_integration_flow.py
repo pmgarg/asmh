@@ -604,6 +604,10 @@ def review_compiled_design(p, rid):
                 and a.data["subject"]["id"] == rid:
             p.grant(a.entity_id, REVIEWER)
     p.cp.design_stage.step(p.prj)
+    from tests.dev.methods_signed import sign_methods
+    sign_methods(p.store, p.approvals, p.prj)
+
+
 def review_design(p, rec, signed=True):
     """A reviewer GRANTS the REVIEW bound to this design record's digest."""
     apr = p.approvals.request(project_id=p.prj, kind="REVIEW", scope={"action": "approve.REVIEW",
