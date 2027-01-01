@@ -1,24 +1,28 @@
 """Quotas of an organisation and of its projects, kept by the budget ledger (phase 7, S7.2.2; NFR-MT-03, LLD C04.9).
 
-An organisation is known by its administration project: that project's event chain holds its policy, its members, its quotas and the
-quota accounts. `asmh.policy.organisation` writes the first three, each after an approval; only the budget ledger writes the accounts.
+An organisation is known by its administration project: that project's event chain holds its policy, its members, its people, its quotas and
+the quota accounts. `asmh.policy.organisation` writes the first four, each after an approval; only the budget ledger writes the accounts.
 
 A quota limits what a project, or all projects of the organisation together, may spend (the ledger's dimensions) in a calendar month
 (UTC) or altogether, and how many agent runs may live at once. The ledger asks it in the same transaction that leases a task or reserves
 a call: over quota there is no new run and no new call, and nothing else changes. What was reserved in one month is settled in that month,
 and a project that changes its organisation takes no old reservation along: each reservation names the accounts it stands on.
 
-A project of no organisation has no quota, and nothing here does anything."""
+Who works on a project: on a project of an organisation only the organisation's recorded people (`stranger`). The engine asks it at every
+write a person makes, the API at every request, reads included. A role in the plane's directory says what a person may do, never where.
+
+A project of no organisation has no quota and no such list, and nothing here does anything."""
 from __future__ import annotations
 
 from typing import Any, Mapping
 
 from asmh.core.frozen import thaw
 
-QUOTA, MEMBER, QUOTA_ACCOUNT = "organisation_quota", "organisation_member", "quota_account"
+QUOTA, MEMBER, PERSON, QUOTA_ACCOUNT = "organisation_quota", "organisation_member", "organisation_person", "quota_account"
 MONTH, ALWAYS = "MONTH", "ALWAYS"
 LIVE = ("LEASED", "RUNNING")
 SCOPES = ("organisation", "project")
+JOIN = "a security approver of the organisation records them as its person first (organisation change PERSON)"
 CURE = "the organisation approves another quota, or a monthly one begins anew"
 
 
@@ -39,6 +43,39 @@ def organisation_of(view: Any, project_id: Any) -> str | None:
     """The organisation the project belongs to; None: to none."""
     p = view.projection(f"record:{MEMBER}", member_id(project_id)) if isinstance(project_id, str) else None
     return None if p is None else p.data.get("organisation")
+
+
+def person_id(organisation: str, person: str) -> str:
+    return record_id("organisation", "person", organisation, person)
+
+
+def is_person(view: Any, organisation: str, person: Any) -> bool:
+    p = view.projection(f"record:{PERSON}", person_id(organisation, person)) if isinstance(person, str) else None
+    return p is not None and p.data.get("member") is True
+
+
+def organisations_of_person(view: Any, person: Any) -> set[str]:
+    return {p.data["organisation"] for p in view.projections(f"record:{PERSON}") if p.data.get("person") == person and p.data.get("member") is True}
+
+
+def has_people(view: Any, organisation: Any) -> bool:
+    return any(p.data.get("organisation") == organisation for p in view.projections(f"record:{PERSON}"))
+
+
+def stranger(view: Any, project_id: Any, person: Any) -> str | None:
+    """Why the person has no business in the project; None: as far as organisations go, they have.
+
+    A project of an organisation is for that organisation's people alone: no role of the plane, org_admin included, stands in for it. The
+    organisation's own administration project is for its people and for those of no organisation (who run the plane and decide the first
+    change of every organisation), never for another organisation's people."""
+    org = organisation_of(view, project_id)
+    if org is None:
+        if not has_people(view, project_id) or is_person(view, project_id, person) or not organisations_of_person(view, person):
+            return None
+        org = project_id
+    elif is_person(view, org, person):
+        return None
+    return f"{person} is not of the organisation that project {project_id} belongs to; {JOIN}"
 
 
 def period_of(view: Any, period: str) -> str:
@@ -126,5 +163,5 @@ def settle(ctx: Any, accounts: Any, held: Mapping[str, float], spent: Mapping[st
         _put(ctx, account, acc)
 
 
-__all__ = ["ALWAYS", "MEMBER", "MONTH", "QUOTA", "QUOTA_ACCOUNT", "SCOPES", "hold", "live_runs", "member_id", "members", "organisation_of",
-           "period_of", "quota_id", "quotas_of", "record_id", "refusals", "settle"]
+__all__ = ["ALWAYS", "MEMBER", "MONTH", "PERSON", "QUOTA", "QUOTA_ACCOUNT", "SCOPES", "has_people", "hold", "is_person", "live_runs", "member_id",
+           "members", "organisation_of", "organisations_of_person", "period_of", "person_id", "quota_id", "quotas_of", "record_id", "refusals", "settle", "stranger"]

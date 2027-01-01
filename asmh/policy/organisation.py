@@ -1,11 +1,16 @@
 """Organisations over projects (phase 7, S7.2.2; NFR-MT-03, LLD C04.9).
 
 An organisation is known by its administration project (`prj_...`): its records lie in that project's event chain. It has one policy
-(K5 `organization-policy`), members (each project with the person who owns it), quotas (asmh.core.quotas) and approved exceptions.
+(K5 `organization-policy`), people, members (each project with the person who owns it), quotas (asmh.core.quotas) and approved exceptions.
 
 Every change goes one way: `propose` records the exact change and asks for a POLICY_CHANGE approval, which a security approver who did not
 propose it gives; `apply` carries out exactly that change, once, in one transaction that finds the approval current. A change proposed on a
 state that has moved on since binds nothing any more and is proposed again.
+
+Its people are recorded first. On its projects nobody else acts or reads (`quotas.stranger`, asked by the engine and the API), and a project
+is owned by one of them. A project is transferred with a new owner of the receiving organisation, while none of its runs lives and no release
+of it is under way: from then on the former people have no part in it. What they decided before stays the decision about exactly what it
+names, until it ends; every later one is the new people's.
 
 Members inherit the policy: nothing is copied into a project, every use reads the present record. A project departs from one rule only by an
 approved exception, which ends at a date and falls with the rule it departs from: once the organisation changes that rule, the new one holds.
@@ -31,7 +36,8 @@ from asmh.policy.approvals import canonical_binds
 PHASE = 7
 CHANGE, POLICY, OVERRIDE = "organisation_change", "organisation_policy", "organisation_override"
 SUBJECT = CHANGE
-KINDS = ("POLICY", "QUOTA", "MEMBER", "OVERRIDE")
+KINDS = ("POLICY", "QUOTA", "PERSON", "MEMBER", "OVERRIDE")
+RELEASE_AT_REST = ("DRAFT", "DEPLOYED", "ROLLED_BACK", "FAILED")
 RULES = ("approved_tools", "approved_registries", "licence_allowlist", "model_rules", "security_rules_bundle")
 REQUIRED = ("approved_registries", "model_rules", "security_rules_bundle")
 ANYWHERE = "ANY"                                     # a model rule's residency that names no place
@@ -58,6 +64,8 @@ def _target(organisation: str, what: str, body: Mapping[str, Any]) -> tuple[str,
         return POLICY, organisation
     if what == "QUOTA":
         return quotas.QUOTA, quotas.quota_id(organisation, str(body.get("scope")), str(body.get("owner_id")))
+    if what == "PERSON":
+        return quotas.PERSON, quotas.person_id(organisation, str(body.get("person")))
     if what == "MEMBER":
         return quotas.MEMBER, quotas.member_id(str(body.get("project")))
     return OVERRIDE, quotas.record_id("organisation", "override", organisation, str(body.get("project")), str(body.get("rule")))
@@ -191,6 +199,9 @@ class Organisations:
             if g is None or g.state != "GRANTED" or g.version != grant.version or _utc(g.data["expires_at"]) <= self.approvals.clock():
                 raise Conflict(f"the approval of change {change} is no longer in force")
             getattr(self, f"_check_{what.lower()}")(ctx.view, org, body)
+            if what == "MEMBER" and body["to"] != org:
+                self._at_rest(ctx.view, body["project"])
+            ctx = ctx.acting_as(CONTROL_PLANE)                           # the approved change is carried out, not somebody's own act
             holder = body["to"] if what == "MEMBER" else org             # a transferred project is the new organisation's record
             row = {**body, "organisation": holder, "change": change, "project_id": holder}
             if kind == POLICY:
@@ -199,7 +210,11 @@ class Organisations:
                 ctx.put_entity(f"record:{OVERRIDE}", rid, "RECORDED", row, d["base"], project_id=holder)
             elif kind == quotas.QUOTA:
                 ctx.put_entity("record:organisation_quota", rid, "RECORDED", row, d["base"], project_id=holder)
+            elif kind == quotas.PERSON:
+                ctx.put_entity("record:organisation_person", rid, "RECORDED", row, d["base"], project_id=holder)
             else:
+                was = ctx.view.projection(f"record:{quotas.MEMBER}", rid)
+                row["former_owners"] = [] if was is None else sorted({*(was.data.get("former_owners") or ()), was.data["owner"]} - {row["owner"]})
                 ctx.put_entity("record:organisation_member", rid, "RECORDED", row, d["base"], project_id=holder)
 
         self.engine.put_record(CHANGE, change, {**d, "state": "APPLIED", "applied": applied}, project_id=org, actor=dict(by),
@@ -241,6 +256,27 @@ class Organisations:
             raise ValidationError(f"{owner} is not of organisation {org}")
         return {**body, "max_live_runs": cap}
 
+    def _check_person(self, view: Any, org: str, body: dict[str, Any]) -> dict[str, Any]:
+        """{person, member}: who works on the organisation's projects (`member` true), or no longer does."""
+        person = body.get("person")
+        if set(body) != {"person", "member"} or type(body["member"]) is not bool or not self.directory.is_human(person):
+            raise ValidationError("a change of the organisation's people names a person of the directory and member, true or false")
+        if not body["member"]:
+            if not quotas.is_person(view, org, person):
+                raise ValidationError(f"{person} is not of organisation {org}")
+            if owned := sorted(m.data["project"] for m in view.projections(f"record:{quotas.MEMBER}")
+                               if m.data.get("organisation") == org and m.data.get("owner") == person):
+                raise ValidationError(f"{person} owns {', '.join(owned)}: another person becomes the owner first (organisation change MEMBER)")
+        return body
+
+    @staticmethod
+    def _at_rest(view: Any, project: str) -> None:
+        """A transfer changes who may decide, so nothing that the former people started is under way."""
+        if n := quotas.live_runs(view, {project}):
+            raise Conflict(f"{n} agent runs of {project} live: put the project on hold, and apply the transfer when they have ended")
+        if moving := sorted(r.entity_id for r in view.projections("release") if r.data.get("project_id") == project and r.state not in RELEASE_AT_REST):
+            raise Conflict(f"release {', '.join(moving)} of {project} is under way: finish or abandon it, then apply the transfer")
+
     def _check_member(self, view: Any, org: str, body: dict[str, Any]) -> dict[str, Any]:
         """A project joins, changes its owner, or (`to`) goes to another organisation, which the organisation it is in decides."""
         if set(body) - {"project", "owner", "to"} or view.projection("project", str(body.get("project"))) is None:
@@ -253,6 +289,8 @@ class Organisations:
             raise PolicyDenied(f"{body['project']} belongs to another organisation, which alone transfers it")
         if to != org and (now != org or view.projection(f"record:{POLICY}", to) is None):
             raise ValidationError("a project is transferred from its own organisation to one that has a policy")
+        if not quotas.is_person(view, to, owner):
+            raise ValidationError(f"{owner} is not of organisation {to}, and a project is owned by one of its people; {quotas.JOIN}")
         return {**body, "to": to}
 
     def _check_override(self, view: Any, org: str, body: dict[str, Any]) -> dict[str, Any]:

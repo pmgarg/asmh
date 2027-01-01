@@ -247,12 +247,15 @@ def operations(doc: Mapping[str, Any] | None = None) -> list[Operation]:
 
 class ApiAuthorizer:
     def __init__(self, *, current_fencing: Callable[[str], int | None],
-                 record_role: Callable[[str, str, str], str | None], ops: list[Operation] | None = None, phase: int = 0):
+                 record_role: Callable[[str, str, str], str | None], ops: list[Operation] | None = None, phase: int = 0,
+                 stranger: Callable[[str, str], str | None] = lambda project_id, subject: None):
         """`current_fencing(run_id)`: the run's current fencing token (None for an unknown or ended run).
         `record_role(project_id, record_id, field)`: the role named by the record an operation decides.
+        `stranger(project_id, subject)`: why the person is not of the project's organisation (phase 7, NFR-MT-03; None: nothing stands
+        against them); then no role counts there, org_admin included, for reading or writing.
         `phase`: the enabled phase of the plane (K4_PROPOSED)."""
         self.ops = ops if ops is not None else operations(enforced_openapi(phase))
-        self.current_fencing, self.record_role = current_fencing, record_role
+        self.current_fencing, self.record_role, self.stranger = current_fencing, record_role, stranger
         self._k5 = _request_schemas(phase)           # K5 + the approved K4 overlays' own request schemas
 
     def match(self, method: str, path: str) -> tuple[Operation, dict[str, str]]:
@@ -298,6 +301,8 @@ class ApiAuthorizer:
         if not isinstance(token, HumanToken):
             raise Forbidden("a run token is refused on every human endpoint")
         project = params.get("projectId")
+        if project is not None and (why := self.stranger(project, token.subject)):
+            raise Forbidden(why)
         if project is None and not op.mutating:
             # K4: a project-less read such as GET /v1/projects is open to "any project role": the caller's org roles
             # plus every project role it holds anywhere (the handler filters results to the caller's own projects).

@@ -192,6 +192,32 @@ def test_the_chain_falls_back_and_says_why_and_refuses_when_nobody_is_left(profi
     assert m.decision({"id": "t", "kind": "REPAIR", "project_id": "p"}).model_id == "large"
 
 
+@pytest.mark.parametrize("cls, task", [
+    ("ACTION", {"kind": "IMPLEMENTATION"}), ("THINKING", {"kind": "DESIGN"}), ("CRITIQUE", {"kind": "VERIFICATION_JOB"}),
+    ("VISION", {"kind": "IMPLEMENTATION", "required_model_features": ["IMAGES"]}), ("COMPACTION", None)])
+def test_at_fr_mr_05_every_class_has_a_fallback_that_serves_and_ends_in_a_refusal(profiles, cls, task):
+    """AT-FR-MR-05 (fallback chains, each of the five classes): the first model serves; while it may not be used the second does and the decision
+    says why; with neither there is no call; and the first serves again once it may."""
+    down, chain = set(), ("middle", "large")
+    r = class_report(profiles)
+    m = models(profiles, r, table(profiles, r, **dict.fromkeys(W.CLASSES, chain)), usable=lambda e, p: "REVOKED" if e["model_id"] in down else None)
+    t = {"id": "t", "project_id": "p", **(task or {"kind": "IMPLEMENTATION"})}
+
+    def route():
+        return m.for_class(cls, ["SOURCE_CODE"], t) if task is None else m.decision(t)
+    first = route()
+    assert first.task_type == cls and first.passed_over == ()
+    name = {"openai": "openai/middle", "anthropic": "anthropic/large"}
+    down.add(first.model_id)
+    second = route()
+    assert {first.model_id, second.model_id} == set(chain) and second.passed_over == (f"{name[first.provider]}@2026-10-01: REVOKED",)
+    down.add(second.model_id)
+    with pytest.raises(PolicyDenied, match=f"no model of the chain of {cls} may be used now"):
+        route()
+    down.clear()
+    assert route().model_id == first.model_id
+
+
 def test_the_reviewer_prefers_another_family_than_the_builder_of_now(profiles):
     down = set()
     m = models(profiles, class_report(profiles), usable=lambda e, p: "away" if e["model_id"] in down else None)

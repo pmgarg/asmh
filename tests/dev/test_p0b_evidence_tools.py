@@ -216,7 +216,7 @@ def test_a_key_status_that_kept_no_owner_names_nobody(two_owners):
 def test_a_project_without_recorded_human_owners_has_nobody_who_signs_for_it(two_owners):
     w = two_owners
     for owners in ([], [{"id": "olivia-owner", "kind": "service"}]):
-        project = type("P", (), {"data": {"owners": owners}})()
+        project = type("P", (), {"entity_id": w.a, "data": {"owners": owners}})()
         assert w.p.cp._project_owner_ids(project) == set()
     assert w.p.cp._recorded_owners(new_id("prj")) == []
     with pytest.raises(PolicyDenied, match="is not one of the owners"):

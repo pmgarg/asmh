@@ -144,7 +144,8 @@ def _project(r: _Reader, project: Any) -> dict[str, Any]:
 
 
 def cross_project_report(store: Any, *, directory: Any, by: Any, organisation: str | None = None) -> dict[str, Any]:
-    """The report for `by`, a person with the role org_admin or auditor. `organisation`: of that one alone."""
+    """The report for `by`, a person with the role org_admin or auditor. `organisation`: of that one alone. A person of one or more
+    organisations sees those and no other; one of none runs the plane and sees them all (figures and states, never a project's content)."""
     if not READERS & set(directory.human_roles(by)):
         raise PolicyDenied(f"the report over all projects is for a person with the role {' or '.join(sorted(READERS))}")
     with store.read() as u:
@@ -152,6 +153,10 @@ def cross_project_report(store: Any, *, directory: Any, by: Any, organisation: s
         r, orgs = _Reader(view), {}
         for p in view.projections("project"):
             orgs.setdefault(quotas.organisation_of(view, p.entity_id) or NO_ORGANISATION, []).append(p)
+        if own := quotas.organisations_of_person(view, by):
+            orgs = {org: ps for org, ps in orgs.items() if org in own}
+            if organisation is not None and organisation not in own:
+                raise PolicyDenied(f"{by} is not of organisation {organisation}; {quotas.JOIN}")
         groups, bad = [], []
         for org in sorted(orgs if organisation is None else {organisation} & set(orgs)):
             rows = [_project(r, p) for p in orgs[org]]

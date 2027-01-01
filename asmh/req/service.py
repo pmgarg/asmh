@@ -12,7 +12,7 @@ import json
 from types import SimpleNamespace
 from typing import Any, Callable, Mapping, Protocol
 
-from asmh.core.api import AsmhError, Command, Conflict, NotFound, PolicyDenied, PreconditionFailed, ReadView, TransitionEngine, ValidationError, named_in, new_id, record_digest, same_json, thaw
+from asmh.core.api import AsmhError, Command, Conflict, NotFound, PolicyDenied, PreconditionFailed, ReadView, TransitionEngine, ValidationError, named_in, new_id, quotas, record_digest, same_json, thaw
 from asmh.req import intake, records
 from asmh.req import withdrawal as WD
 from asmh.req.review import apply_quality_review, review_rounds, stakeholder_map_digest, stakeholder_map_problems
@@ -424,8 +424,8 @@ class RequirementsService:
         return defects
 
     # ------------------------------------------------------------------- human REQUIREMENT_REVIEW (cp22 F-runtime-02)
-    def _authenticated_human(self, who: Mapping[str, Any], roles: frozenset[str], what: str) -> dict[str, str]:
-        """The principal as an authenticated human holding one of `roles` in the trusted directory (the composed
+    def _authenticated_human(self, who: Mapping[str, Any], roles: frozenset[str], what: str, project_id: str | None = None) -> dict[str, str]:
+        """(`project_id`: and, phase 7, of the organisation the project belongs to.) The principal as an authenticated human holding one of `roles` in the trusted directory (the composed
         `human_roles` port, B's owner-maintained Directory), never as the caller describes it. Agents, services and the
         evaluation operator hold no human roles; no port composed: refused (fail closed). checkpoint 23 B2."""
         w = dict(who or {})
@@ -438,6 +438,10 @@ class RequirementsService:
             raise PolicyDenied(f"{pid} is not an authenticated human with a {sorted(roles)} role in the trusted "
                                f"directory: {what} refused" + ("" if self.human_roles is not None
                                                                  else " (no directory port composed: fail closed)"))
+        if project_id is not None:
+            with self.engine.store.read() as u:
+                if why := quotas.stranger(ReadView(u), project_id, pid):
+                    raise PolicyDenied(f"{what}: {why}")
         return {"id": pid, "kind": "human"}
 
     def record_stakeholder_map(self, project_id: str, smap: list, *, recorded_by: Mapping[str, str],
@@ -453,7 +457,7 @@ class RequirementsService:
         if use != "DEVELOPMENT":
             raise PolicyDenied("use HUMAN is set only by the authenticated signed path (record_signed_stakeholder_map); "
                                "a caller-named principal is a DEVELOPMENT stand-in (Fruntime-01)")
-        who = self._authenticated_human(recorded_by, frozenset({"owner"}), "the stakeholder map (owner confirms it)")
+        who = self._authenticated_human(recorded_by, frozenset({"owner"}), "the stakeholder map (owner confirms it)", project_id)
         return self._store_map(project_id, smap, who, "DEVELOPMENT", {"path": "DEVELOPMENT_STAND_IN"},
                                idempotency_key)
 
@@ -466,7 +470,7 @@ class RequirementsService:
         body = SR.verify_map(signed, self.reviewer_trust, project_id=project_id)
         ack = self._unapplied(signed)
         who = self._authenticated_human({"id": body["confirmed_by"]["identity"], "kind": "human"},
-                                        frozenset({"owner"}), "the stakeholder map (owner confirms it)")
+                                        frozenset({"owner"}), "the stakeholder map (owner confirms it)", project_id)
         try:
             return self._store_map(project_id, body["map"], who, SR.HUMAN,
                                    {"path": SR.SIGNED, "signed": thaw(dict(signed))}, idempotency_key,
@@ -514,13 +518,13 @@ class RequirementsService:
             asks = [] if kind == "stakeholder-map" else SR.asks_of(ReadView(u), rid, rec)
         if kind == "stakeholder-map":
             body = SR.verify_map_of(rec, signed, self.reviewer_trust, project_id=project_id)
-            who = self._authenticated_human({"id": body["confirmed_by"]["identity"], "kind": "human"}, frozenset({"owner"}), "the stakeholder map")
+            who = self._authenticated_human({"id": body["confirmed_by"]["identity"], "kind": "human"}, frozenset({"owner"}), "the stakeholder map", project_id)
         else:
             ask = signed["body"].get("ask")
             if ask not in asks:
                 raise PolicyDenied(f"the decision answers {ask}, which this review was never settled with")
             body = SR.verify_decision_of(rec, signed, self.reviewer_trust, project_id=project_id, review_id=rid, ask=ask)
-            who = self._authenticated_human({"id": body["reviewer"]["identity"], "kind": "human"}, RV.REVIEWER_ROLES, "the REQUIREMENT_REVIEW")
+            who = self._authenticated_human({"id": body["reviewer"]["identity"], "kind": "human"}, RV.REVIEWER_ROLES, "the REQUIREMENT_REVIEW", project_id)
         return self.engine.put_record(DECISION_ACK_RECORD, decision_ack_id(digest), {
             "decision_digest": digest, "kind": kind, "applied_to": {"type": "signed-again", "id": rid}, "signer": dict(who),
             "applied_at": self.now(), "signed": thaw(dict(signed)), "note": "the recorded decision signed again: nothing else changed"},
@@ -694,7 +698,7 @@ class RequirementsService:
         (asmh.sched.owner_operations): another current one is refused, and a repeat after a crash only completes the ask.
         Returns (review id, the new ask)."""
         from asmh.req import review as RV
-        who = self._authenticated_human(by, frozenset({"owner"}), "re-opening a revoked requirement review")
+        who = self._authenticated_human(by, frozenset({"owner"}), "re-opening a revoked requirement review", project_id)
         entries, m, digest, _ = self._review_state(project_id)
         rid = RV.review_id(project_id, digest)
         with self.engine.store.read() as u:
@@ -901,7 +905,7 @@ class RequirementsService:
                                grant: bool = True, ack: tuple | None = None, security: Mapping[str, Any] | None = None) -> tuple[str, str]:
         from asmh.req import review as RV
         from asmh.req import security as SEC
-        who = self._authenticated_human(reviewer, RV.REVIEWER_ROLES, "the REQUIREMENT_REVIEW")
+        who = self._authenticated_human(reviewer, RV.REVIEWER_ROLES, "the REQUIREMENT_REVIEW", project_id)
         if use not in USES:
             raise ValidationError(f"use is one of {USES}")
         entries, m, digest, members = self._review_state(project_id)

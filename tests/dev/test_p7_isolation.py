@@ -1,0 +1,349 @@
+"""Phase 7 (NFR-MT-02, NFR-MT-03, NFR-SE-02; the owner's condition 3 and the planning review's P7-01, P7-02): who belongs to an organisation, and
+that nobody and nothing of one project or organisation reaches another, while 12 runs of 3 organisations with 30 projects work at once.
+
+The control plane, its engine, approvals, budget ledger, run identity, both APIs, project memory and signed evidence stores are the real ones;
+the runs are scripted. `ASMH_TEST_STORE=postgres` runs the same on PostgreSQL."""
+from __future__ import annotations
+
+import threading
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
+
+import pytest
+
+from asmh.core.api import BudgetExhausted, Conflict, PolicyDenied, ReadView, SqliteStateStore, ValidationError, new_id, quotas, thaw
+from asmh.core.transitions import rebuild
+from asmh.evals.api import cross_project_report
+from asmh.policy.api import ORGANISATION_CHANGE, Directory, HumanToken, change_binds
+from asmh.policy.approvals import binds_digest
+from asmh.thread.api import ProjectMemory
+from tests.dev import test_integration_flow as IF
+from tests.dev.test_at_project_memory_context import _Plane, _Project
+from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B's synthetic-key fixtures)
+from tests.dev.test_p7_organisation import ADA, OLA, ORG, OTHER, POLICY, PRJ, PRJ2, SAM, SVC, Plane, p  # noqa: F401 (fixture)
+
+ORGS, PER_ORG, RUNS = 3, 10, 12
+SECURITY = {"id": "sam", "kind": "human"}                 # runs the plane, of no organisation
+ROLES = {"own": ["owner"], "adm": ["org_admin", "auditor"], "sec": ["security_approver"]}
+
+
+def person(role, n):
+    return {"id": f"{role}{n}", "kind": "human"}
+
+
+class Estate:
+    """3 organisations of 10 projects each on one composed plane; 4 projects of each have a live agent run with its own run token."""
+
+    def __init__(self, store, ev, base_registry):
+        from tests.dev.k1_support import POLICY_BUNDLE
+        people = {**IF.DIRECTORY.principals, "sam": {"kind": "human", "roles": ["security_approver"]},
+                  **{person(r, n)["id"]: {"kind": "human", "roles": roles} for n in range(ORGS) for r, roles in ROLES.items()}}
+        self.ev = ev
+        self.p = p = _Plane(store, IF.Clock(), evidence=ev, directory=Directory(people), policy_engine=IF._policy_engine(base_registry, store))
+        self.ids = p.cp.run_identity(IF.RUN_KEYS, "k1")
+        self.b2 = p.cp.run_endpoints(policy=IF.AllowAll(), policy_bundle=lambda r: POLICY_BUNDLE, run_identity=self.ids,
+                                     pipeline=p.cp.proposal_pipeline(decide=p.cp.policy_engine.decide))
+        self.runs = [_Project(p, self.ids, self.b2) for _ in range(RUNS)]
+        p.cp.engine.enabled_phase = 7
+        p.cp.subject_binds[ORGANISATION_CHANGE] = p.cp.approval_guards.subject_binds[ORGANISATION_CHANGE] = change_binds
+        self.orgs = [self.project() for _ in range(ORGS)]
+        self.projects = {n: [x.prj for x in self.runs[n::ORGS]] + [self.project() for _ in range(PER_ORG - RUNS // ORGS)] for n in range(ORGS)}
+        for n, org in enumerate(self.orgs):
+            for r in ROLES:
+                self.change(org, "PERSON", {"person": f"{r}{n}", "member": True})
+            self.change(org, "POLICY", POLICY)
+            for prj in self.projects[n]:
+                self.change(org, "MEMBER", {"project": prj, "owner": f"own{n}"})
+        for i, x in enumerate(self.runs):
+            x.n, x.i = i % ORGS, i
+        # every owner and administrator holds their roles in the token for EVERY project: only the organisation keeps them out
+        every = [prj for ps in self.projects.values() for prj in ps] + self.orgs
+        self.tokens = {f"{r}{n}": HumanToken(f"{r}{n}", org_roles=frozenset({"org_admin"}) if r == "adm" else frozenset(),
+                                             project_roles={} if r == "adm" else {prj: frozenset(ROLES[r]) for prj in every})
+                       for n in range(ORGS) for r in ROLES}
+        self.app = p.cp.api(run_identity=self.ids, human_tokens=self.tokens.get)
+
+    def project(self):
+        prj = new_id("prj")
+        self.p.eng.create("project", prj, project_id=prj, actor=IF.OWNER, idempotency_key="c",
+                          data=IF.k5_project(project_id=prj, owner="olivia", risk_class="LOW", budget=IF.PROJECT_BUDGET))
+        return prj
+
+    def change(self, org, what, body):
+        c = self.p.cp.organisations.propose(org, what, body, by=IF.OWNER, reason="set up")
+        self.p.approvals.grant(c["approval"], SECURITY, self.p.proj("approval", c["approval"]).data["binds_digest"])
+        return self.p.cp.organisations.apply(c["change"])
+
+    def call(self, who, method, path, body=None):
+        return self.app.handle(method, path, headers={"Authorization": f"Bearer {who}", "Idempotency-Key": new_id("evt")}, body=body)
+
+    def question(self, x):
+        """A question to the owner about the run's task."""
+        with self.p.store.read() as u:
+            binds = self.p.cp.subject_binds["task"](ReadView(u), x.impl)
+        rid = self.p.approvals.request(project_id=x.prj, kind="ESCALATION", subject=("task", x.impl), binds=binds, requested_by=SVC,
+                                       scope={"action": "task.escalate", "target": x.impl, "params_digest": "sha256:" + "0" * 64},
+                                       authors=[], idempotency_key=f"q:{x.impl}")
+        return rid, binds_digest(binds)
+
+    def chain(self, project):
+        with self.p.store.read() as u:
+            return [e.envelope for e in u.events.since(0, project_id=project)]
+
+
+@pytest.fixture
+def estate(base_registry, producer, verifier, tmp_path, phase7_data):  # noqa: F811
+    (tmp_path / "ev").mkdir()
+    ev = IF.Evidence(producer, verifier, tmp_path / "ev")
+    store = SqliteStateStore(tmp_path / "state.db")
+    yield Estate(store, ev, base_registry)
+    ev.close()
+    store.close()
+
+
+def together(n, act):
+    """`act(i)` on n threads that begin every time at the same moment; what each of them raised."""
+    gate = threading.Barrier(n)
+
+    def one(i):
+        gate.wait(30)
+        return act(i)
+    with ThreadPoolExecutor(n) as pool:
+        return [f.result(90) for f in [pool.submit(one, i) for i in range(n)]]
+
+
+def test_at_nfr_mt_02_03_nothing_crosses_projects_or_organisations_while_12_runs_work_at_once(estate):
+    """AT-NFR-MT-02, AT-NFR-MT-03 (isolation under load): every run and the people of its organisation do their own work and, between it, try the
+    project next door and a project of another organisation by every way in. All own work succeeds, every other attempt is refused, and no
+    chain holds a trace of anybody who does not belong there."""
+    w, p, rounds = estate, estate.p, 3
+    with p.store.read() as u:
+        assert sum(t.state == "RUNNING" for t in u.projections.list("task")) == RUNS
+    asked = {x.i: w.question(x) for x in w.runs}
+    mem = ProjectMemory(p.eng, lambda r: None, clock=p.clock.iso)
+    before = {prj: len(w.chain(prj)) for prj in (*w.orgs, *(x for ps in w.projects.values() for x in ps))}
+
+    def work(i):
+        x, wrong = w.runs[i], []
+        neighbour, foreign = w.runs[(i + ORGS) % RUNS], w.runs[(i + 1) % RUNS]              # the same organisation, and another
+        assert neighbour.n == x.n != foreign.n
+        own, adm = f"own{x.n}", f"adm{x.n}"
+
+        def must(ok, what, got):
+            if not ok:
+                wrong.append((i, what, got))
+        for r in range(rounds):
+            # the run's own work
+            must((a := IF._b2_call(p, w.b2, "heartbeat", x.run, x.bearer, {"ts": p.clock.iso()})).status in (200, 204), "own heartbeat", a.body)
+            must((a := x.propose(f"fact {r} of {x.prj}")).body.get("status") == "ACCEPTED", "own memory", a.body)
+            must((a := sorted(e["text"] for e in mem.read(w.ids.verify(x.bearer), x.prj))) == [f"fact {k} of {x.prj}" for k in range(r + 1)],
+                 "own facts", a)
+            p.cp.budget.ledger.reserve(x.run, {"tokens": 10}, purpose="model", idempotency_key=f"own{r}")
+            for other in (neighbour, foreign):
+                # the run's token on another run, and a token for another project
+                for endpoint, body in (("heartbeat", {"ts": p.clock.iso()}),
+                                       ("proposals", {"task_id": other.impl, "proposal_id": new_id("prp"), "kind": "memory.propose",
+                                                      "target": {"entity": "memory"}, "body": {
+                                                          "data_class": "SPEC", "entry_kind": "DECISION", "origin_run": other.run, "text": f"planted {i}"}})):
+                    a = IF._b2_call(p, w.b2, endpoint, other.run, x.bearer, body)
+                    must(a.status in (401, 403, 409), f"{endpoint} of another run", a.status)
+                for what, act in (("token", lambda: w.ids.issue(run_id=x.run, task_id=x.impl, project_id=other.prj, fencing_token=1,
+                                                                audience="control_plane_run_api")),
+                                  ("memory", lambda: mem.read(w.ids.verify(x.bearer), other.prj))):
+                    try:
+                        must(False, what, act())
+                    except PolicyDenied:
+                        pass
+            # people: everything of their own organisation, nothing of another, whatever roles their token names there
+            must((a := w.call(own, "GET", f"/v1/projects/{neighbour.prj}")).status == 200, "own organisation", a.status)
+            must({b["id"] for b in w.call(adm, "GET", "/v1/projects").body} == {w.orgs[x.n], *w.projects[x.n]}, "the list", "")
+            q, digest = asked[foreign.i]
+            for who in (own, adm):
+                for method, path, body in (("GET", "", None), ("GET", "/approvals", None), ("POST", ":hold", {"reason": "stop them"}),
+                                           ("POST", f"/approvals/{q}:grant", {"expected_binds_digest": digest}),
+                                           ("POST", f"/approvals/{q}:deny", {"reason": "no"})):
+                    a = w.call(who, method, f"/v1/projects/{foreign.prj}{path}", body)
+                    must(a.status == 403, f"{who} {method} {path}", (a.status, a.body))
+            # the same decision past the API, by the service itself and by a record
+            for what, act in (("grant", lambda: p.approvals.grant(q, person("own", x.n), digest)),
+                              ("record", lambda: p.eng.put_record("note", new_id("art"), {"text": "x"}, project_id=foreign.prj,
+                                                                  actor=person("own", x.n), idempotency_key="n"))):
+                try:
+                    must(False, what, act())
+                except PolicyDenied:
+                    pass
+            seen = cross_project_report(p.store, directory=p.cp.directory, by=adm)
+            must([g["organisation"] for g in seen["organisations"]] == [w.orgs[x.n]], "the report", "")
+        return wrong
+    assert [x for wrong in together(RUNS, work) for x in wrong] == []
+
+    # afterwards, from the records alone: who and what stands in every chain
+    member = {prj: n for n, ps in w.projects.items() for prj in ps}
+    running = {x.prj: x for x in w.runs}
+    strangers = {f"{r}{n}": n for r in ROLES for n in range(ORGS)}
+    for prj, n in member.items():
+        new = w.chain(prj)[before[prj]:]
+        acts = [e for e in new if e["type"] != "request.rejected"]                          # a refusal is noted where it was tried
+        assert not [e for e in acts if strangers.get(e["actor"]["id"], n) != n], prj
+        assert prj in running or not acts, prj                                              # an idle project: nothing at all happened
+    with p.store.read() as u:
+        for x in w.runs:
+            facts = [e.data["text"] for e in u.projections.list("record:memory_entry") if e.data["project_id"] == x.prj]
+            assert sorted(facts) == [f"fact {r} of {x.prj}" for r in range(rounds)]
+            assert u.projections.get("approval", asked[x.i][0]).state == "REQUESTED" and not u.projections.get("project", x.prj).data.get("on_hold")
+        held = Counter(r.data["project_id"] for r in u.projections.list("record:budget_reservation"))
+        assert held == dict.fromkeys(running, rounds)
+        live = u.projections.digest()
+    assert p.store.verify_chain().ok
+    assert rebuild(p.store) == live
+    for x in w.runs[:ORGS]:                                                                 # and who may decide, can
+        q, digest = asked[x.i]
+        a = w.call(f"own{x.n}", "POST", f"/v1/projects/{x.prj}/approvals/{q}:grant", {"expected_binds_digest": digest})
+        assert a.status == 200, a.body
+
+
+def test_at_nfr_mt_03_the_last_of_a_quota_is_given_once_however_many_ask_and_to_nobody_elses_cost(estate):
+    """AT-NFR-MT-03 (quotas under load): organisation 0 has room for 5 more calls and its 4 runs ask for 3 each at the same moment, while the
+    runs of the others ask as well. 5 are given, the rest refused, and the others get all of theirs."""
+    w, p = estate, estate.p
+    w.change(w.orgs[0], "QUOTA", {"scope": "organisation", "owner_id": w.orgs[0], "limits": {"tokens": 50}, "period": "ALWAYS"})
+
+    def spend(i):
+        got = 0
+        for k in range(3):
+            try:
+                p.cp.budget.ledger.reserve(w.runs[i].run, {"tokens": 10}, purpose="model", idempotency_key=f"race{k}")
+                got += 1
+            except BudgetExhausted as e:
+                assert "organisation quota" in str(e)
+        return got
+    got = Counter()
+    for i, n in enumerate(together(RUNS, spend)):
+        got[w.runs[i].n] += n
+    assert got == {0: 5, 1: 12, 2: 12}
+    with p.store.read() as u:
+        (account,) = (a.data for a in u.projections.list("record:quota_account"))
+        assert account["reserved"]["tokens"] == 50 and account["organisation"] == w.orgs[0]
+    r = cross_project_report(p.store, directory=p.cp.directory, by="adm0")
+    assert r["state"] == "RECONCILED", r["problems"]
+
+
+def test_a_project_changes_its_organisation_and_its_former_people_are_out(estate, monkeypatch):
+    """AT-NFR-MT-03 (approved ownership transfer, P7-02) on the composed plane: refused while a run lives; afterwards the new owner decides and
+    signs for the project, and the old one neither reads, decides nor signs, though every role of theirs is unchanged."""
+    w, p, x = estate, estate.p, estate.runs[0]
+    c = p.cp.organisations.propose(w.orgs[0], "MEMBER", {"project": x.prj, "owner": "own1", "to": w.orgs[1]}, by=person("adm", 0), reason="sold")
+    q, digest = w.question(x)
+    with pytest.raises(PolicyDenied, match="no approval in force"):
+        p.cp.organisations.apply(c["change"])
+    d = p.proj("approval", c["approval"]).data["binds_digest"]
+    with pytest.raises(PolicyDenied, match="not of the organisation"):                      # the receiving side does not decide it
+        p.approvals.grant(c["approval"], person("sec", 1), d)
+    p.approvals.grant(c["approval"], person("sec", 0), d)
+    with pytest.raises(Conflict, match="agent runs of .* live"):
+        p.cp.organisations.apply(c["change"])
+    Plane.end(SimpleNamespace(store=p.store, eng=p.eng), x.prj)
+    p.cp.organisations.apply(c["change"])
+    path = f"/v1/projects/{x.prj}"
+    assert w.call("own0", "GET", path).status == w.call("adm0", "GET", path).status == 403 and w.call("own1", "GET", path).status == 200
+    with pytest.raises(PolicyDenied, match="not of the organisation"):
+        p.cp.require_project_owner(x.prj, "own0", "key order")
+    p.cp.require_project_owner(x.prj, "own1", "key order")
+    assert p.cp.data_admission(x.prj)["signer"]["identity"] == "olivia"                                       # what an earlier owner admitted stays admitted
+    with pytest.raises(PolicyDenied):
+        p.approvals.grant(q, person("own", 0), digest)
+    # a signed file is written down by the plane itself: each door asks who signed it, whoever brought the file
+    with pytest.raises(PolicyDenied, match="not of the organisation"):
+        p.req.record_stakeholder_map(x.prj, {}, recorded_by=person("own", 0), idempotency_key="map")
+    from asmh.policy import api as policy
+    from asmh.sched import research_decisions
+    from asmh.sched.owner_operations import OwnerOperations
+    from asmh.sched.research_decisions import ResearchDecisions
+    monkeypatch.setattr(policy, "owner_operation_authorizer", lambda *a, **k: lambda *a: {"decided_by": "own0"})
+    ops = SimpleNamespace(cp=p.cp, handlers={("LABELS", "answer"): None.__class__}, trust_of=lambda: object(), now=None)
+    envelope = {"capability": "LABELS", "operation": "answer", "target": {}}
+    monkeypatch.setattr("asmh.sched.owner_operations._claims", lambda e: e)
+    with pytest.raises(PolicyDenied, match="owner operation: own0 is not of the organisation"):
+        OwnerOperations.apply(ops, x.prj, envelope)
+    monkeypatch.setattr(research_decisions, "verify_decision", lambda *a, **k: {"decided_by": "own0"})
+    with pytest.raises(PolicyDenied, match="research decision: own0 is not of the organisation"):
+        ResearchDecisions.apply(SimpleNamespace(cp=p.cp), x.prj, {})
+    with p.store.read() as u:
+        now = binds_digest(p.cp.subject_binds["task"](ReadView(u), x.impl))
+    if now == digest:
+        assert w.call("own1", "POST", f"{path}/approvals/{q}:grant", {"expected_binds_digest": digest}).status == 200
+
+
+# ------------------------------------------------------------------------------------------------ the rules, one by one
+def may(p, project, who):  # noqa: F811
+    with p.store.read() as u:
+        return quotas.stranger(ReadView(u), project, who["id"]) is None
+
+
+def test_only_the_recorded_people_of_an_organisation_have_business_in_its_projects(p):  # noqa: F811
+    assert all(may(p, PRJ, w) for w in (ADA, SAM, OLA))                                     # of no organisation: as before phase 7
+    p.join(PRJ)
+    assert may(p, PRJ, OLA) and not may(p, PRJ, ADA) and not may(p, PRJ, SAM)               # no role stands in, org_admin included
+    assert may(p, PRJ, OLA) and may(p, PRJ2, ADA)
+    assert may(p, ORG, ADA) and may(p, ORG, OLA)                                            # who runs the plane sets organisations up
+    p.people(SAM, org=OTHER)
+    assert not may(p, ORG, SAM) and may(p, OTHER, SAM)                                      # another organisation's security approver does not
+    c = p.ask("QUOTA", {"scope": "organisation", "owner_id": ORG, "limits": {}, "period": "MONTH"})
+    with pytest.raises(PolicyDenied, match="not of the organisation"):
+        p.say(c["approval"])
+    with pytest.raises(PolicyDenied, match="not of the organisation"):
+        p.ask("POLICY", POLICY, by=SAM)
+
+
+def test_a_person_leaves_an_organisation_and_an_owner_only_after_another_took_over(p):  # noqa: F811
+    p.join(PRJ)
+    with pytest.raises(ValidationError, match="owns .* another person becomes the owner first"):
+        p.ask("PERSON", {"person": OLA["id"], "member": False})
+    p.people(ADA)
+    p.do("MEMBER", {"project": PRJ, "owner": ADA["id"]})
+    p.people(OLA, member=False)
+    assert not may(p, PRJ, OLA) and may(p, PRJ, ADA)
+    with pytest.raises(ValidationError, match="not of organisation"):
+        p.ask("PERSON", {"person": OLA["id"], "member": False})
+    p.people(OLA)
+    assert may(p, PRJ, OLA)
+
+
+def test_an_owner_who_left_between_the_proposal_and_its_use_gets_no_project(p):  # noqa: F811
+    p.people(OLA)
+    c = p.ask("MEMBER", {"project": PRJ, "owner": OLA["id"]})
+    p.say(c["approval"])
+    p.people(OLA, member=False)
+    with pytest.raises(ValidationError, match="owned by one of its people"):
+        p.orgs.apply(c["change"])
+    with p.store.read() as u:
+        assert quotas.organisation_of(ReadView(u), PRJ) is None
+
+
+@pytest.mark.parametrize("body, why", [
+    ({"person": "asmh-bot", "member": True}, "a person of the directory"), ({"person": "nobody", "member": True}, "a person of the directory"),
+    ({"person": OLA["id"], "member": "yes"}, "true or false"), ({"person": OLA["id"]}, "true or false"),
+    ({"person": OLA["id"], "member": True, "role": "owner"}, "true or false"), ({"person": OLA["id"], "member": False}, "not of organisation")])
+def test_a_change_of_people_names_a_person_and_yes_or_no(p, body, why):  # noqa: F811
+    with pytest.raises(ValidationError, match=why):
+        p.ask("PERSON", body)
+
+
+def test_a_project_is_transferred_to_a_person_of_the_receiving_organisation_and_not_during_a_release(p):  # noqa: F811
+    p.join(PRJ)
+    p.do("POLICY", POLICY, org=OTHER)
+    go = {"project": PRJ, "owner": ADA["id"], "to": OTHER}
+    with pytest.raises(ValidationError, match="owned by one of its people"):
+        p.ask("MEMBER", go)
+    p.people(ADA, org=OTHER)
+    rel = p.put("release", new_id("rel"), "CANARY", {}, project=PRJ)
+    c = p.ask("MEMBER", go, by=SVC | {"id": OLA["id"], "kind": "human"})
+    p.say(c["approval"])
+    with pytest.raises(Conflict, match="release .* under way"):
+        p.orgs.apply(c["change"])
+    p.put("release", rel, "DEPLOYED", {}, project=PRJ)
+    p.orgs.apply(c["change"])
+    assert may(p, PRJ, ADA) and not may(p, PRJ, OLA)
+    d = thaw(p.get(f"record:{quotas.MEMBER}", quotas.member_id(PRJ)).data)
+    assert d["owner"] == ADA["id"] and d["organisation"] == OTHER

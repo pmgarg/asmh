@@ -52,7 +52,7 @@ from asmh.context.api import IncrementStart, VerifiedBaseline, baseline_currency
 from asmh.core.api import (ACCOUNTING_HOLD, closed_by, listing, START_TREE, Command, budget_account, Reconciler, SideEffectExecutor, intent_binds, intent_guards, AsmhError, Checkpoints, Conflict, OutboxDispatcher, PolicyDenied, ReadView, StateStore, TransitionEngine,
                            NotFound, PreconditionFailed, Unavailable, ValidationError,
                            evaluation_of, k2, new_id, record_digest, resolve_mismatch, thaw,
-                           AHEAD_OF_LOG, RUNTIME_PHASE, projection_divergence)
+                           AHEAD_OF_LOG, RUNTIME_PHASE, projection_divergence, quotas)
 
 from asmh.discovery.api import CHECK as VALIDATION_CHECK
 from asmh.gates.api import GateService, StoreEvidence, core_catalogue, stale_mark, with_gate_item_overlays
@@ -1650,6 +1650,13 @@ class ControlPlane:
                 "authorization": grant["authorization"], "nonce": grant["nonce"],
                 "envelope": thaw(authorization), "prior": request["prior"], "verified_at": grant.get("verified_at")}
 
+    def require_of_organisation(self, project_id: str, who: Any, what: str) -> None:
+        """NFR-MT-03 (phase 7): a signed file is a person's act that the plane writes down as its own, so the engine's rule for what a person
+        writes does not see it. Asked where a file is taken in, before anything else about the signer."""
+        with self.store.read() as u:
+            if why := quotas.stranger(ReadView(u), project_id, who):
+                raise PolicyDenied(f"{what}: {why}")
+
     def require_project_owner(self, project_id: str, who: Any, what: str, *, takes_nothing: bool = False) -> None:
         """P0B-01, V-VD-01: the owner register says whose key signed. That is not enough: the signer is a human owner in this plane's
         directory AND one of the owners the project was created with (K5 `owners`, in the hash-chained log). A trial's directory is
@@ -1658,6 +1665,7 @@ class ControlPlane:
         of the plane may only do what takes nothing away (``takes_nothing``: reinstate the key); then the project's own record decides."""
         if "owner" not in self.directory.human_roles(str(who)):
             raise PolicyDenied(f"{what}: {who} is no human owner of this plane's directory")
+        self.require_of_organisation(project_id, who, what)
         owners = self._recorded_owners(project_id)
         if owners is None:
             if takes_nothing:
@@ -3465,7 +3473,7 @@ class ControlPlane:
         body = verify_data_statement(signed, self.reviewer_trust, expect=self._statement_expect(project))
         sid = body["attested_by"]["identity"]
         if not self.directory.is_human(sid) or "owner" not in self.directory.human_roles(sid) \
-                or sid not in self._project_owner_ids(project):
+                or sid not in self._project_owner_ids(project, ever=True):       # who signs NOW is asked by the write (admit_project_data)
             raise PolicyDenied(f"project {project.entity_id}: the statement's signer {sid!r} is not a human owner of "
                                f"this project (CR-0029)")
         return body, {"id": sid, "kind": "human"}
@@ -3506,10 +3514,18 @@ class ControlPlane:
                                idempotency_key=f"data-admission:{rid}", expected_version=0)
         return {**{k: v for k, v in rec.items() if k != "statement"}, "project_id": project_id}
 
-    @staticmethod
-    def _project_owner_ids(project: Any) -> set[str]:
-        return {o.get("id") for o in (project.data.get("owners") or ()) if isinstance(o, Mapping)
-                and o.get("kind") == "human" and isinstance(o.get("id"), str)}
+    def _project_owner_ids(self, project: Any, *, ever: bool = False) -> set[str]:
+        """The people who own the project. Phase 7 (NFR-MT-03): of a project in an organisation, the owner the organisation recorded, and
+        of those it was created with the ones who are of that organisation; a former owner keeps no say after a transfer. `ever`: the former
+        ones too, for a statement that one of them signed while they owned it: the data they admitted stay admitted (CR-0029: written once)."""
+        ids = {o.get("id") for o in (project.data.get("owners") or ()) if isinstance(o, Mapping)
+               and o.get("kind") == "human" and isinstance(o.get("id"), str)}
+        with self.store.read() as u:
+            view = ReadView(u)
+            member = view.projection(f"record:{quotas.MEMBER}", quotas.member_id(project.entity_id))
+            if member is not None and ever:
+                return ids | {member.data["owner"], *(member.data.get("former_owners") or ())}
+            return ids if member is None else {member.data["owner"]} | {i for i in ids if quotas.stranger(view, project.entity_id, i) is None}
 
     @staticmethod
     def _admission_subject(project: Any) -> dict[str, Any]:

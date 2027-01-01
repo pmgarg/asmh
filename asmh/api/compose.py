@@ -14,6 +14,7 @@ from __future__ import annotations
 from typing import Any, Callable, Mapping
 
 from asmh.api.server import ApiApp, IdempotencyCache, StoreIdempotencyCache, TokenVerifier
+from asmh.core.api import ReadView, quotas
 from asmh.policy.api import ApiAuthorizer
 
 
@@ -38,12 +39,20 @@ def _record_role(engine) -> Callable[[str, str, str], Any]:
     return role
 
 
+def _stranger(engine) -> Callable[[str, str], str | None]:
+    def why(project_id: str, subject: str) -> str | None:
+        with engine.store.read() as u:
+            return quotas.stranger(ReadView(u), project_id, subject)
+    return why
+
+
 def build_api(engine, *, verify_token: TokenVerifier, lifecycle: Any = None, approvals: Any = None,
               requirements: Any = None, run_endpoints: Any = None, extra: Mapping[str, Any] | None = None,
               telemetry: Any = None, idempotency: IdempotencyCache | None = None) -> ApiApp:
     components = {"engine": engine, "lifecycle": lifecycle, "approvals": approvals, "requirements": requirements,
                   "run_endpoints": run_endpoints, **dict(extra or {})}
-    authz = ApiAuthorizer(current_fencing=_fencing(engine), record_role=_record_role(engine), phase=engine.enabled_phase)
+    authz = ApiAuthorizer(current_fencing=_fencing(engine), record_role=_record_role(engine), phase=engine.enabled_phase,
+                          stranger=_stranger(engine))
     # cp22 F-runtime-06: the K4 Idempotency-Key answers live in the state store, so they survive a restart
     app = ApiApp(authorizer=authz, verify_token=verify_token,
                  components={k: v for k, v in components.items() if v is not None},

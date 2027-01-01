@@ -303,6 +303,7 @@ class ResearchDecisions:
     def apply(self, project_id: str, signed: Any) -> str:
         """APPLIED, or REVIEW_REQUESTED: a depth below the rule result waits for a GRANTED REVIEW (LLD C09.1)."""
         body = verify_decision(signed, self.cp.reviewer_trust, self.cp.directory.human_roles, project_id=project_id)
+        self.cp.require_of_organisation(project_id, body["decided_by"], "research decision")
         # a depth whose REVIEW was asked for was used in time: its file waits here for the reviewer, however long they take
         if not (body["decision"] == DEPTH and self.cp.phase2_research.depth_review_asked(
                 str(body["content"].get("task_id")), body["content"].get("level"))):

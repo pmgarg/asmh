@@ -3,7 +3,8 @@
 `PostgresStateStore` runs the SQL repositories of `asmh.core.store` unchanged (event log, projections, outbox, stored answers and
 their sealing); only the connection, the transactions and the few words of SQL that differ are its own. Callers see no difference.
 
-* One database belongs to one organisation: another organisation's role cannot even connect to it. `install_schema` is run once by
+* One database belongs to one installation (one plane, whatever number of organisations it serves): another one's role cannot even
+  connect to it. `install_schema` is run once by
   the database's owner; the plane connects with a runtime role that may add events and never change or delete one. A plane whose
   role could alter the log, or whose server lets anybody in unasked, is refused at open.
 * One writer at a time (a transaction lock of the database), reads in their own snapshot that wait for nobody.

@@ -384,6 +384,7 @@ class ApiApp:
         if "org_admin" not in getattr(tok, "org_roles", frozenset()):
             mine = set(getattr(tok, "project_roles", {}) or {})
             items = [p for p in items if p.entity_id in mine]
+        items = [p for p in items if self.authorizer.stranger(p.entity_id, req.actor["id"]) is None]      # phase 7: another organisation's
         return Response(200, [_view(p) for p in sorted(items, key=lambda p: p.entity_id)])
 
     def h_get_v1_projects_projectid(self, req: Request) -> Response:

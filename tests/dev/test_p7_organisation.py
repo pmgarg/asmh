@@ -10,7 +10,7 @@ import pytest
 from asmh.core.api import (BudgetExhausted, Conflict, PolicyDenied, ReadView, ValidationError, budget_account, budget_headroom, new_id, quotas,
                            reserve_separate, separate_refused, settle_separate, thaw)
 from asmh.core.store import InMemoryStateStore, SqliteStateStore
-from asmh.core.transitions import rebuild
+from asmh.core.transitions import Command, rebuild
 from asmh.policy.api import (ORGANISATION_CHANGE, ApprovalGuards, ApprovalService, Directory, Organisations, change_binds, organisation_rules)
 from asmh.sched.budget import BudgetControl
 from tests.dev.test_task_run_machines import PRJ, World
@@ -19,6 +19,7 @@ ORG, OTHER, PRJ2 = new_id("prj"), new_id("prj"), new_id("prj")
 ADA, SAM, OLA = ({"id": f"{n}@example.test", "kind": "human"} for n in ("ada", "sam", "ola"))
 PEOPLE = Directory({ADA["id"]: {"kind": "human", "roles": ["org_admin", "security_approver"]}, SAM["id"]: {"kind": "human", "roles": ["security_approver"]},
                     OLA["id"]: {"kind": "human", "roles": ["owner"]}, "asmh-bot": {"kind": "service"}})
+SVC = {"id": "asmh-control-plane", "kind": "service"}
 HOST = "models.scripted.invalid"
 BUNDLE = {"version": "1.1.0", "digest": "sha256:" + "b" * 64}
 RULE = {"data_class": "SOURCE_CODE", "allowed_providers": ["anthropic", HOST], "private_only": False, "residency": "ANY"}
@@ -55,7 +56,12 @@ class Plane(World):
     def say(self, rid, who=SAM):
         return self.approvals.grant(rid, who, self.get("approval", rid).data["binds_digest"])
 
+    def people(self, *who, org=ORG, member=True):
+        for w in who:
+            self.do("PERSON", {"person": w["id"], "member": member}, org=org)
+
     def join(self, *projects):
+        self.people(OLA)
         for p in projects:
             self.do("MEMBER", {"project": p, "owner": OLA["id"]})
 
@@ -66,6 +72,15 @@ class Plane(World):
     def running(self, project=PRJ):
         t = self.task("RUNNING", "RUNNING", project=project, lease_token=1, lease_id="x#1", lease_expires=2e9, budget=BUDGET)
         return self.get("task", t).data["current_run_id"]
+
+    def end(self, project):
+        """Every live run of the project is over."""
+        with self.store.read() as u:
+            live = [t for t in u.projections.list("task") if t.state in ("LEASED", "RUNNING") and t.data["project_id"] == project]
+        for t in live:
+            with self.store.transaction() as u:
+                self.eng._write_entity(u, Command("task", t.entity_id, "", 0, SVC, "", project), "task", t.entity_id, "READY",
+                                       {k: v for k, v in thaw(t.data).items() if not k.startswith("lease")}, t.version, causation_id=None, note="fixture")
 
     def account(self, project):
         with self.store.read() as u:
@@ -110,6 +125,8 @@ def test_a_reservation_is_settled_where_and_when_it_was_made_even_after_the_mont
     p.now += timedelta(days=5)                                                           # February: a new account, January's still open
     assert p.ctl.ledger.reserve(run, CALL, purpose="model", idempotency_key="1") == r    # the same call, asked again in February
     p.do("POLICY", POLICY, org=OTHER)
+    p.people(OLA, org=OTHER)
+    p.end(PRJ)
     p.do("MEMBER", {"project": PRJ, "owner": OLA["id"], "to": OTHER})
     p.ctl.ledger.settle(r, {"cost_usd": 0.2, "tokens": 100, "wall_seconds": 5})
     with p.store.read() as u:
@@ -149,13 +166,13 @@ def test_an_experiments_separate_grant_counts_on_the_quota(p):
     p.quota({"cost_usd": 0.5})
     grant = {"cost_usd": 0.4}
     for act in (reserve_separate, settle_separate):
-        p.eng.put_record("note_" + act.__name__, new_id("art"), {}, project_id=PRJ, actor=ADA, idempotency_key="x",
+        p.eng.put_record("note_" + act.__name__, new_id("art"), {}, project_id=PRJ, actor=SVC, idempotency_key="x",
                          then=lambda ctx, act=act: act(ctx, PRJ, grant))
     assert p.account(PRJ)[0]["spent"]["cost_usd"] == 0.4
     with p.store.read() as u:
         assert any("quota" in w for w in separate_refused(ReadView(u), PRJ, grant))
     with pytest.raises(BudgetExhausted, match="quota"):
-        p.eng.put_record("note_more", new_id("art"), {}, project_id=PRJ, actor=ADA, idempotency_key="x",
+        p.eng.put_record("note_more", new_id("art"), {}, project_id=PRJ, actor=SVC, idempotency_key="x",
                          then=lambda ctx: reserve_separate(ctx, PRJ, grant))
 
 
@@ -356,6 +373,7 @@ def test_at_nfr_mt_03_the_composed_plane_asks_the_policy_at_every_model_call_and
     build = _gateway_for(plane, forwarded, {"version": "2026-10-01"})
     gw = build({"run_id": run})
     assert _call(gw) == 200                                                             # of no organisation: as before
+    do("PERSON", {"person": IF.OWNER["id"], "member": True})
     do("MEMBER", {"project": prj, "owner": IF.OWNER["id"]})
     do("POLICY", {**POLICY, "model_rules": [{**RULE, "private_only": True}]})
     with pytest.raises(PolicyDenied, match="only on a private route"):

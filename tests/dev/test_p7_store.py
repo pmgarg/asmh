@@ -234,6 +234,51 @@ def test_many_writers_make_one_chain(info):
     assert not errors and rep.ok and rep.events == 120 and len(rep.heads) == 8
 
 
+WRITER = """
+import sys
+sys.path.insert(0, sys.argv[2])
+from asmh.core.pg_store import PostgresStateStore
+from asmh.core.store import projection
+from tests.dev.test_state_store import draft
+s = PostgresStateStore(sys.argv[1], busy_timeout_ms=20000)
+TSK = sys.argv[5]
+print("ready", flush=True)
+sys.stdin.readline()
+for _ in range(int(sys.argv[3])):
+    with s.transaction() as u:
+        cur = u.projections.get("task", TSK)
+        n, v = (0, 0) if cur is None else (cur.data["n"], cur.version)
+        e = u.events.append(draft(sys.argv[4], TSK))
+        u.projections.put(projection("task", TSK, "READY", v + 1, {"n": n + 1}, e.seq), expected_version=v)
+    print(e.seq, flush=True)
+"""
+
+
+def test_several_processes_write_at_once_and_none_loses_or_doubles_a_number(info):
+    """The next number of an event is last_seq() + 1. That is safe only because the writer's lock is taken before the number is read: shown
+    with processes of their own, which share nothing but the database. Each also raises one counter that all of them read first. One of
+    them is killed while it writes."""
+    processes, each = 6, 40
+    run = [subprocess.Popen([sys.executable, "-c", WRITER, info, str(Path(__file__).resolve().parents[2]), str(10**9 if i == 0 else each), new_id("prj"), TSK],
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) for i in range(processes)]
+    assert [c.stdout.readline() for c in run] == ["ready\n"] * processes
+    for c in run:
+        c.stdin.write("go\n"), c.stdin.flush()
+    killed = [int(run[0].stdout.readline()) for _ in range(each // 2)]
+    run[0].send_signal(signal.SIGKILL)
+    told = [[int(x) for x in c.communicate(timeout=60)[0].split()] for c in run]
+    told[0] = killed + told[0]
+    assert [c.returncode for c in run[1:]] == [0] * (processes - 1) and [len(t) for t in told[1:]] == [each] * (processes - 1)
+    numbers = sorted(x for t in told for x in t)
+    s = open_(info)
+    rep = s.verify_chain()
+    with s.read() as u:
+        written, counted = [e.seq for e in u.events.since(0)], u.projections.get("task", TSK).data["n"]
+    assert rep.ok and written == list(range(1, len(written) + 1)) and counted == len(written)        # no gap, no double, no lost update
+    assert len(set(numbers)) == len(numbers) and len(written) - len(numbers) in (0, 1)               # at most the killed one's last, unsaid
+    assert len({min(t) for t in told}) == processes and any(min(b) < max(a) for a in told for b in told if a is not b)   # they did overlap
+
+
 def test_a_busy_writer_is_told_and_nothing_hangs(info):
     a, b = open_(info), open_(info, busy_timeout_ms=50)
     with a.transaction() as u:

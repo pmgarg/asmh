@@ -10,7 +10,7 @@ from asmh.core.api import PolicyDenied, new_id, reserve_separate, settle_separat
 from asmh.core.budget import project_account_id
 from asmh.evals.api import cross_project_report
 from asmh.policy.api import Directory
-from tests.dev.test_p7_organisation import ADA, CALL, OLA, ORG, OTHER, POLICY, PRJ, PRJ2, Plane, p  # noqa: F401 (fixture)
+from tests.dev.test_p7_organisation import CALL, OLA, ORG, OTHER, POLICY, PRJ, PRJ2, SVC, Plane, p  # noqa: F401 (fixture)
 
 READERS = Directory({"ada": {"kind": "human", "roles": ["org_admin"]}, "aud": {"kind": "human", "roles": ["auditor"]},
                      "ola": {"kind": "human", "roles": ["owner"]}, "bot": {"kind": "service", "roles": ["auditor"]}})
@@ -25,7 +25,7 @@ def rows(r):
 
 
 def record(p, kind, rid, data, project, **kw):  # noqa: F811
-    return p.eng.put_record(kind, rid, data, project_id=project, actor=ADA, idempotency_key=new_id("art"), **kw)
+    return p.eng.put_record(kind, rid, data, project_id=project, actor=SVC, idempotency_key=new_id("art"), **kw)
 
 
 @pytest.fixture

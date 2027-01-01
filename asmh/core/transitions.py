@@ -27,6 +27,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, Callable, Mapping
 
+from asmh.core import quotas
 from asmh.core.data_admission import (STOP_TRANSITIONS, changed_fields, data_refusal, start_refusal, stop_scope,
                                       transition_scope)
 from asmh.core.enablement import RUNTIME_PHASE, refusal
@@ -537,10 +538,19 @@ class TransitionEngine:
             return self._write_entity(u, cmd, machine, entity_id, cur.state, {**thaw(cur.data), **thaw(patch)},
                                       expected_version, causation_id=None, note=note)[0]
 
+    @staticmethod
+    def _of_the_organisation(u, cmd: Command, project_id: Any, entity_type: str, entity_id: str) -> None:
+        """NFR-MT-03 (phase 7): whatever a person writes in a project of an organisation, they are one of its people, whichever service asks
+        and whatever role it found. Of a project of no organisation nothing is asked. What the plane itself does is not a person's act."""
+        if isinstance(cmd.actor, Mapping) and cmd.actor.get("kind") == "human" \
+                and (why := quotas.stranger(ReadView(u), project_id, cmd.actor.get("id"))):
+            raise PolicyDenied(why, entity_type=entity_type, entity_id=entity_id)
+
     def _write_entity(self, u, cmd: Command, entity_type: str, entity_id: str, state: str, data: Mapping[str, Any],
                       expected_version: int, *, causation_id: str | None, note: str,
                       idempotency_key: str | None = None) -> tuple[Projection, str]:
         cur = u.projections.get(entity_type, entity_id)
+        self._of_the_organisation(u, cmd, cmd.project_id if cur is None else cur.data.get("project_id") or cmd.project_id, entity_type, entity_id)
         before = cur.data if cur is not None else None      # cold review D1: what the write adds is what is checked
         why = refusal(entity_type, state, data, cur.state if cur else None, self.enabled_phase, previous=before,
                       entity_id=entity_id) or \
@@ -664,6 +674,7 @@ class TransitionEngine:
             cur = u.projections.get(machine, eid)
             if cur is None:
                 raise NotFound(f"no {machine} {eid}")
+            self._of_the_organisation(u, cmd, cur.data.get("project_id") or cmd.project_id, machine, eid)
             if cur.state not in tr.from_states:
                 raise Conflict(f"transition {tid} is not enabled from {machine}.{cur.state}", machine=machine,
                                state=cur.state, transition_id=tid)
