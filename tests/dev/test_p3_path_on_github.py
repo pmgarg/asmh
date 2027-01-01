@@ -69,7 +69,7 @@ class Town:
     def pause(self, _s: float) -> None:
         self.pauses += 1
         if self.world is not None:
-            self.world.clock.advance(minutes=20)             # a day of answers stays shorter than the 24 hours for which the list of known security holes counts
+            self.world.clock.advance(minutes=3)              # the list of known security holes counts for 24 hours and is published once a day: late in that day only hours are left
         if self.gh.issues[2]["state"] == "open":
             self.gh.issues[2]["state"] = "closed"
         elif not any(i["title"].startswith(TITLE) for i in self.gh.issues.values()):
@@ -106,7 +106,7 @@ def world(at: Path, registry, s: Setup, **host) -> Iterator[PathWorld]:
 @needs_grader
 @pytest.mark.usefixtures("phase6_data")
 def test_the_whole_path_with_a_host_that_waits(phase4_registry, tmp_path, town):
-    """All 15 steps on a main with a history of its own; the people and the check answer only while the host waits, 20 minutes for each answer."""
+    """All 15 steps on a main with a history of its own; the people and the check answer only while the host waits, 3 minutes for each answer."""
     s = town.setup(tmp_path / "connection")
     with world(tmp_path / "w", phase4_registry, s, say=town.said.append, sleep=town.pause) as w:
         town.world = w
