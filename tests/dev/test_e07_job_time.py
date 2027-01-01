@@ -27,12 +27,17 @@ def test_the_age_of_the_job_is_the_age_of_its_worker_not_of_the_trial(tmp_path, 
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
     p = _proc(tmp_path, [(os.getpid(), "python", 19000), (41, "bash", 18900), (40, above, 14000), (39, "Runner.Listener", 100)])
     assert K.job_age_s(p) == pytest.approx(6000)
+    monkeypatch.setattr(K.job_clock, "__defaults__", (p,))
+    assert K.require_job_clock() == {"job_age_s": 6000, "read_from": "Runner.Worker", "stops_itself_at_s": 9900.0}
 
 
 def test_a_job_whose_worker_cannot_be_seen_is_taken_for_older_never_for_endless(tmp_path, monkeypatch):
     p = _proc(tmp_path, [(os.getpid(), "python", 19000), (41, "sudo", 18900)])
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
-    assert K.job_age_s(p) == pytest.approx(900 + 1000)
+    assert K.job_clock(p) == (pytest.approx(900 + 1000), "assumed")
+    monkeypatch.setattr(K.job_clock, "__defaults__", (p,))
+    with pytest.raises(RuntimeError, match="cannot be read here"):                 # the start checks say so before anything is paid
+        K.require_job_clock()
     monkeypatch.delenv("GITHUB_ACTIONS")
     assert K.job_age_s(p) is None                           # no job at all: a developer's drill has no such limit
 

@@ -3,6 +3,8 @@
 for obligations whose tests are always refused; and the words of a requirement that no test can check came up only then."""
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from asmh.core.api import ReadView, ValidationError, thaw
@@ -13,6 +15,7 @@ from tests.dev.test_design_stage import _no_request_in_these_fixtures  # noqa: F
 from tests.dev.test_integration_flow import evidence, producer, signer, store, to_requirements, verifier  # noqa: F401
 from tests.dev.test_proposals import errors, live_run, pipeline, proposal, wd  # noqa: F401
 from tests.dev.test_req_proposals import p  # noqa: F401
+from tests.dev.test_verify_service import needs_grader
 from tests.dev.test_verify_test_jobs import Plane, protected_store
 
 # what authors of small products write; none of it needs another program, a clock or two calls at once
@@ -31,7 +34,6 @@ No database, cache or file is used and nothing is stored between requests
 Send POST /quote twice with the same body, and compare the two responses
 Send POST /quote for STANDARD, then for EXPRESS, then for STANDARD again; the first and third response are equal
 The express surcharge is 25 percent of the base price
-Express delivery takes 2 days and standard delivery takes 5 days
 The response contains delivery_days 2 for EXPRESS and 5 for STANDARD
 The discount is computed from TIER and quantity
 The shipping zone is one of A, B or C and the rate comes from ZONE_RATES
@@ -69,7 +71,6 @@ The due date is given as YYYY-MM-DD
 Overdue tasks are those whose due date is before the date given in the today parameter
 The counter in GET /stats equals the number of tasks
 The monthly payment is computed from principal, annual rate and term in months
-Given principal 1200, rate 0 and 12 months, then the payment is 100.00
 The schedule has one row per month
 The last payment settles the rest
 The term is between 1 and 360 months
@@ -163,7 +164,7 @@ the iterator moves from BEGIN to END
 the element is read from DOM
 the number is parsed as INT64
 a value above INT64_MAX gives NUMBER_ERROR
-the kernel is chosen from HASWELL and FALLBACK
+the kernel is one of HASWELL and FALLBACK
 the padding of SIMDJSON_PADDING bytes is kept
 the matrix is scaled by S and squared
 the norm of A is taken from THETA
@@ -260,7 +261,6 @@ minutes above 1440 are refused
 31 minutes cost 2.00 and 91 minutes cost 4.00
 the total for 3 hours is 6.00
 the film lasts 120 minutes
-the course takes 6 weeks
 the price of the first hour is 2.00 and of every further hour 1.50
 minutes 30 is free and minutes 31 costs 2.00
 a ticket for 2 hours costs 5.00
@@ -269,16 +269,19 @@ the price per hour is 2.00
 the quote is the price per started hour times the number of hours
 each started hour is charged in full
 the first half hour is free
-a weekly rate applies from seven days
 parking for two hours costs 4.00
 the fee per day is 18.00
 every further hour costs 1.50
 the hourly price is 2.00
 a loan of 12 months has a rate of 5 percent
 hours are charged per started hour
-the maximum stay is one day
 """.strip().splitlines()
 TIMES_TO_ASK_ABOUT = """
+the course takes 6 weeks
+a weekly rate applies from seven days
+the maximum stay is one day
+Express delivery takes 2 days and standard delivery takes 5 days
+Given principal 1200, rate 0 and 12 months, then the payment is 100.00
 every started hour after the free 30 minutes costs 2.00
 the response is HTTP 200 with the price for 120 minutes
 a client asks for the price of 45 minutes
@@ -388,6 +391,68 @@ def test_a_real_need_is_never_taken():
     assert [(k, s) for k, s in NEEDS for o, texts in _places(s) if _why(o, texts)[0] is not None] == []
 
 
+# E07-IR01: names that are no ordinary words, in the places where another program is handed something, asked, or named as one
+OUTSIDE = "SAP Keycloak SharePoint ECB MQTT S3 JIRA MuleSoft PostNord Bloomberg".split()
+AT_OUTSIDE = ("the order is sent to {}", "the rate is read from {}", "the rate comes from {}", "the user is looked up in {}", "the login is done through {}",
+              "the rate is read from the {} service", "the order is stored in the {} system", "the order is passed on to the system {}", "the service asks {} for the rate")
+AT_OUTSIDE_NOT_TITLED = ("the token is checked with {}", "the list is synchronised with {}", "the payment is approved by {}", "{} provides the rate")
+DECLARED = {
+    "a value of a signature": lambda d, o, n: d["interfaces"][0].update(signature={**(d["interfaces"][0].get("signature") or {}), "values": [n]}),
+    "the name of an interface": lambda d, o, n: d["interfaces"][0].update(name=f"{n} service"),
+    "a startup setting": lambda d, o, n: d.update(configuration=[{"name": n, "default": "x"}]),
+    "a part of a setting": lambda d, o, n: d.update(configuration=[{"name": f"{n.upper()}_URL", "default": "x"}]),
+    "data of the test": lambda d, o, n: o["contract"].update(inputs={"target": n}, assertions=[{"subject": "status", "operator": "EQUALS", "expected": n}]),
+}
+
+
+def _declared(o, texts, name, how):
+    o = {**o, "contract": dict(o["contract"])}
+    d = design([o])
+    d["interfaces"][0] = dict(d["interfaces"][0])
+    if how:
+        DECLARED[how](d, o, name)
+    return obligation_route(o, d, criteria_texts=texts)
+
+
+@pytest.mark.parametrize("how", [None, *DECLARED])
+def test_no_declaration_of_the_design_makes_another_program_its_own(how):
+    """E07-IR01 (1 Jan 2027). BEFORE: SAP had no route, and with SAP declared as a value of the design it was BLACK_BOX_TEST."""
+    opened = [(f.format(n), route) for f in (*AT_OUTSIDE, *AT_OUTSIDE_NOT_TITLED) for n in OUTSIDE if n not in ("Keycloak", "Bloomberg") or f in AT_OUTSIDE
+              for o, texts in _places(f.format(n)) for route, why in [_declared(o, texts, n, how)] if route is not None or why.code != "NEED_DEPENDENCY"]
+    assert opened == []
+
+
+@pytest.mark.parametrize("how", ["a value of a signature", "a startup setting"])
+def test_a_name_of_ordinary_words_is_still_said_by_the_design(how):
+    for sentence, name in (("the service reads its port from PORT", "PORT"), ("the log level is taken from LOG_LEVEL", "LOG_LEVEL")):
+        for o, texts in _places(sentence):
+            assert _declared(o, texts, name, None)[1].code == "NEED_NAME_SAID" and _declared(o, texts, name, how)[0], sentence
+
+
+def test_the_approved_words_themselves_say_what_another_name_is():
+    for s in ("the file is read from the setting SAPLING", "the order is put in the state WIP", "the kernel is the constant HASWELL"):
+        assert all(_why(o, texts)[0] for o, texts in _places(s)), s
+    told = str(requirement_needs({"statement": "Orders are kept.", "acceptance_criteria": [{"id": "AC1", "given": "an order", "when": "it is paid", "then": "it is sent to SAP"}]}))
+    assert "SAP" in told                                                         # its author is asked while it is written, not after the design
+
+
+def test_the_eight_times_that_slipped_through_have_no_route_and_computed_days_keep_theirs():
+    """E07-IR02 (1 Jan 2027). BEFORE: each of the first eight had a route, on 2dc6be74 too."""
+    passes = ("the price goes up each hour", "an invoice is made each day at midnight", "the loan is flagged 30 days past the due date",
+              "the price list is read anew each hour", "the trial is free for 14 days", "the quote dies in an hour", "the fee is charged 7 days after the due date",
+              "a late fee is added 14 days after the due date",
+              # their neighbours
+              "each hour the price goes up", "each day at midnight an invoice is made", "the list is emptied each night", "every started hour is charged at its start",
+              "a reminder is sent three days before the trip", "the account is closed a week after the last login", "the offer stands for two weeks",
+              "the seat is blocked for a week", "the code is deleted in a day", "the booking is dropped 2 days following the request")
+    counts = ("the due date is 30 days after the invoice date", "the end date is 2026-01-10, 9 days after the start date 2026-01-01",
+              "returns the number of days from the start date to the end date", "the schedule has one row for each month", "the total of each day is shown",
+              "a booking for 3 nights costs 210.00", "a pass for 7 days costs 30.00", "the number of days in a month is returned", "the number of hours in a day is 24",
+              "the balance after each month is shown", "each month has the fields principal and interest")
+    assert [(s, str(w)) for s in passes for o, texts in _places(s) for r, w in [_why(o, texts)] if r is not None or w.code != "NEED_TIMING"] == []
+    assert [(s, str(w)) for s in counts for o, texts in _places(s) for r, w in [_why(o, texts)] if r is None] == []
+
+
 def test_a_name_used_as_data_in_the_design_needs_no_question_but_a_store_does():
     moves = text(then="the ticket moves from OPEN to DONE")
     o = ob("TO-X", ["IF-API"], [AC[1]], trigger=("CALL", "POST /readings"))
@@ -395,7 +460,8 @@ def test_a_name_used_as_data_in_the_design_needs_no_question_but_a_store_does():
     assert _why(o, {**TEXTS, AC[1]: moves})[1].said == ("from OPEN", "to DONE")
     assert _why(data, {**TEXTS, AC[1]: moves})[0]
     stored = {**data, "contract": {**data["contract"], "inputs": {"target": "NAS"}}}                      # a value names it, but something is written there
-    assert _why(stored, {**TEXTS, AC[1]: text(then="the file is written to the NAS")})[1].code == "NEED_NAME_SAID"
+    assert _why(stored, {**TEXTS, AC[1]: text(then="the file is written to the NAS")})[1].code == "NEED_DEPENDENCY"
+    assert _why({**stored, "contract": {**stored["contract"], "inputs": {"target": "ARCHIVE"}}}, {**TEXTS, AC[1]: text(then="the file is written to ARCHIVE")})[1].code == "NEED_NAME_SAID"
     assert _why(o, {**TEXTS, AC[1]: text(then="the reading is stored in a DynamoDB table")})[1].code == "NEED_DEPENDENCY"
 
 
@@ -479,6 +545,7 @@ def test_only_words_no_test_can_check_are_asked_about():
 
 
 # ------------------------------------------------------------------------------------------- the whole run, free of charge
+@needs_grader
 def test_a_whole_run_with_e07s_kind_of_words_ends_done_and_asks_the_owner_nothing(evidence, base_registry, tmp_path):  # noqa: F811
     """31 Dec 2026: with such words in the requirements and the design every test job of the paid run was refused three times over, and eleven
     questions waited for an owner nobody could reach. The scripted trial had no such words, so it showed nothing."""
@@ -508,3 +575,233 @@ def test_a_whole_run_with_e07s_kind_of_words_ends_done_and_asks_the_owner_nothin
         assert rec.outcome == "DONE", (rec.outcome, rec.blockers, rec.pending_human)
     finally:
         store_.close()
+
+# the review thread's sentences on 0f74106e (1 Jan 2027) and mine: time is a need unless its own form makes it an amount or a value of the product.
+# LIMIT: a time told by something that happens ("when the shop closes", "before the user counts to two") holds no word of time
+TIME_LEFT = """
+the price goes up each hour
+an invoice is made each day at midnight
+the loan is flagged 30 days past the due date
+the price list is read anew each hour
+the trial is free for 14 days
+the quote dies in an hour
+the fee is charged 7 days after the due date
+a late fee is added 14 days after the due date
+the price falls each night
+the rent climbs each year
+the balance shrinks each month without a payment
+interest is put on the account each month
+a reminder goes out each morning
+a fine is added each week until the book is back
+the discount ends at midnight
+the offer is gone by tomorrow
+the voucher is dead after a year
+the coupon is good for 30 days
+the quote holds for 2 hours
+the quote is good until noon
+the price stands for one hour
+the offer stays open for a week
+the ticket is worthless after 2 hours
+the pass works for 24 hours
+the seat is given away after 15 minutes
+the first month is free, then the card is charged
+after 14 free days the plan costs 10.00
+the account is free for a year, then it is closed
+the loan is overdue 30 days after it was made
+the book is late on day 15
+a book not back in 14 days costs 0.20 per day
+the fee grows by 1.00 per day that the bill is open
+the penalty is 5.00 per week of delay
+the meter runs and adds 2.00 per started hour
+parking that has lasted an hour costs 2.00 more
+the user is warned 3 days before the plan ends
+a week before the due date a letter is made
+the invoice turns red 10 days late
+at the end of the month the total is billed
+on the first of each month the counter is zero
+each Monday the list is empty
+once a day the prices are copied
+twice an hour the stock is counted
+every other day the key is changed
+the old entries are gone after 90 days
+entries of more than 90 days vanish
+the basket empties itself overnight
+the code stops working after 5 minutes
+a code is good for one login and 5 minutes
+the lock opens by itself after an hour
+the answer is there in the blink of an eye
+the total shows up right away
+the call gives up after half a minute
+the last 10 minutes of a booking cannot be sold while they run
+the night rate starts at 22:00
+from 22:00 on the price is doubled
+at weekends the price by the hour is lower
+the price for an hour changes at noon
+the hour price is taken as it is at the moment of booking
+the parcel is collected at seven in the evening
+the door stays locked between 22:00 and 06:00
+the lights go off after dark
+a member who has not paid by Friday is blocked
+the report is made on the last day of the month
+the account sleeps once it has been idle for a while
+the session ends if nothing is clicked for 20 minutes
+the key is replaced each quarter
+the backup happens every Sunday
+a second request in the same minute is refused
+only 5 tries per hour are allowed
+the result may be one day old at most
+the cached price is up to an hour old
+the fine doubles after the third day
+the seat is held until the next morning
+tickets older than a month are archived
+the points are lost at year end
+the loan must be back by the end of the week
+the trial runs out two weeks after sign-up
+the user gets three tries a day
+the archive keeps seven years of invoices
+invoices are kept ten years
+the code is refreshed every thirty seconds
+the discount starts tomorrow
+the sale opens on 2027-03-01 at 09:00
+a reminder three days ahead of the meeting is made
+the stock is counted weekly
+the balance is set to zero at the turn of the year
+the summary is ready the next day
+the price rises from Monday on
+the token dies soon
+the answer comes at once
+the list is always up to date to the minute
+""".strip().splitlines()
+TIME_COUNTED = """
+the price per hour is 2.00
+the price is 2.00 per hour
+each started hour costs 2.00
+every further hour costs 1.50
+the first 30 minutes are free
+the price for 2 hours is 4.00
+the price for 90 minutes is 4.00
+a stay of 95 minutes costs 4.00
+2 hours cost 4.00
+90 minutes = 2 hours
+60 seconds are 1 minute
+95 minutes are rounded up to 2 hours
+the fee per day is 18.00
+18.00 EUR per day
+the first hour is free
+a booking of 3 days costs 54.00
+the wage per hour is 12.50
+minutes=1441 answers HTTP 400
+120 minutes are 2 hours
+the discount per month is 5.00
+the booking is from 09:00 to 10:00 in room A
+the slot 09:00 is free
+the shift is on Monday
+the week starts on Monday
+the list shows the bookings of the day sorted by start time
+the month view shows 31 days
+February 2024 has 29 days
+the report gives the total for each month
+the total of each month is shown
+the number of days between 2026-01-01 and 2026-01-10 is 9
+the field days must be a whole number
+minutes must be between 0 and 1440
+the daily total is 18.00
+the weekly report lists 7 rows
+the age is given in years
+GET /quote?minutes=95 answers 4.00
+the start date is before the end date
+a date in the past is refused with 400
+the created date is stored
+the price per night is 80.00
+3 nights cost 240.00
+the price for 3 nights is 240.00
+the daily rate is 18.00
+the maximum per day is 18.00
+at most 18.00 is charged per day
+the invoice date is 2026-01-01
+the due date is 30 days after the invoice date
+the opening hours are 09:00 to 17:00
+the time is written as HH:MM
+the timestamp is in ISO 8601
+the duration is 90 minutes
+the task has a due date
+overdue tasks are listed first
+the first day of the week is Monday
+the month is a number from 1 to 12
+the day is Monday
+the entry of 2026-01-02 shows 8 hours
+the sum of the hours of the week is 40
+hours above 40 are paid at 1.5 times the rate
+a month has 30 days in this calculation
+interest is 1 percent per month on the balance
+the interest for 12 months is 12.00
+the rest period is shown in days
+the tool prints the day of the week for a date
+""".strip().splitlines()
+OUTSIDE_SAID = """
+the order is posted to SAP
+the invoice is booked in our SAP system
+stock levels come from SAP every night
+the customer number is checked against Salesforce
+a new lead is created in HubSpot
+the login is done by Keycloak
+only people known to Okta get in
+the document is saved to SharePoint
+the contract is filed in DocuSign and signed there
+the exchange rate is taken from the ECB
+today's rate is read from the ECB service
+the rate of Bloomberg is used
+the file is put in an S3 bucket
+the picture is stored on Dropbox
+the report is uploaded to Google Drive
+a ticket is opened in JIRA
+a ticket is opened in ServiceNow for each failure
+the alert is posted to Slack
+the team is told in Microsoft Teams
+the sensor values arrive over MQTT
+the message is put on RabbitMQ
+the event goes out through NATS
+the payment goes through PayPal
+the card is charged by Adyen
+the refund is made by the bank
+the address is checked by Google Maps
+the parcel label comes from DHL
+the tracking number is given by UPS
+the text is translated by DeepL
+the answer is written by ChatGPT
+a text message goes to the customer's phone
+the customer gets an e-mail with the receipt
+the company's directory says who is a manager
+the tax number is verified with VIES
+the tax office receives the yearly file
+the weather comes from the national weather service
+the calendar entry appears in Outlook
+the search index in Elasticsearch has the new article
+the page is found through Algolia
+the log line arrives in Splunk
+the metrics are seen in Grafana
+the image is pulled from Docker Hub
+the code is pushed to GitHub
+the rows are written to Snowflake
+the numbers are in the finance team's Excel sheet on the network drive
+the secret is fetched from Vault
+the time is taken from an NTP server
+the price feed of the supplier is read
+the other team's service answers with the stock
+the old system gets a copy of each order
+""".strip().splitlines()
+
+
+def test_time_that_is_no_amount_by_its_own_form_has_no_route_and_what_is_counted_keeps_one():
+    """BEFORE: 41 of the thread's 60 had a route; a longer list of patterns would have missed the next eight again."""
+    assert [(s, str(w)) for s in TIME_LEFT for o, texts in _places(s) for r, w in [_why(o, texts)] if r is not None] == []
+    assert [(s, str(w)) for s in TIME_COUNTED for o, texts in _places(s) for r, w in [_why(o, texts)] if r is None] == []
+
+
+def test_somebody_elses_program_or_office_has_no_route_with_or_without_a_declaration():
+    """BEFORE: 16 of 50 had a route with nothing declared ("the refund is made by the bank"), 25 more with their name declared."""
+    for s in OUTSIDE_SAID:
+        for o, texts in _places(s):
+            for name in [None, *re.findall(r"(?<=[a-z] )[A-Z]\w+|[A-Z]{2,}\w*", s)]:
+                route, why = _declared(o, texts, name, name and "a value of a signature")
+                assert route is None, (s, name)

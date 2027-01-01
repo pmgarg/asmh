@@ -592,6 +592,7 @@ def approval_review(cred, packet: dict, *, verdict: str | None, acknowledged: li
     """The person's signed decision of one open approval (see asmh.evals.approval_review)."""
     from asmh.evals.approval_review import VERDICTS, decision_body, sign_decision
     sys.stderr.write(json.dumps(packet, indent=1, sort_keys=True) + "\n")
+    sys.stderr.write("Your signature covers every field shown above, and the verdict, words and acknowledgements you give below.\n")
     if verdict is None:
         if not sys.stdin.isatty():
             raise PolicyDenied("give --verdict, or run on an interactive terminal")

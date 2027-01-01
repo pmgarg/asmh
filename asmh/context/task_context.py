@@ -312,7 +312,7 @@ OWN_NAMES_RULE = (
     "Say in the design which names are the product's own: every startup setting in `configuration`, and every state, value, constant and "
     "column that a step, an expected result or a criterion names (OPEN, DONE, RATES) in the `signature` of the interface that uses it, for "
     "example `\"values\": [\"OPEN\", \"DONE\"]`. A name in capitals that the design does not explain is taken for another program, and the "
-    "design is refused. In steps and expected results write what goes in and what comes out, not how the product does it inside.")
+    "design is refused. The name of another program (SAP, Keycloak) stays one, whatever the design declares. In steps and expected results write what goes in and what comes out, not how the product does it inside.")
 
 # paid run 51946599942 wrote 35 criteria for a service of two endpoints, eight of them one rule with eight wrong inputs
 CRITERION_COUNT_RULE = (

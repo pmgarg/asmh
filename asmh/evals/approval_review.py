@@ -8,7 +8,9 @@ folder are those of phase 2's module of the same name, so one signing round serv
   open, or decides and the guards refuse, is written as ``<review dir>/<approval id>/packet.json`` (the approval, what it binds, and the
   content under review as the controller's store holds it) and stays open until a signed ``decision.json`` lies beside it.
 * The person signs on their OWN machine (``tools/reviewer_cli.py approval-review``) after typing the phrase shown. Nothing here holds or
-  makes a key. `related` in the packet is context outside the signature: records that name the approval and keep changing.
+  makes a key.
+* Every field of the packet is covered by the signature, `related` (the consultation or wait that names the approval) too, and
+  the answer holds for the facts shown: did one of them change in the store since, it is refused and a new packet is written (E07-IR03).
 * What is trusted: the owner-registered register of the protected governance ref (an ACTIVE key), and this process's own packet, rebuilt from
   the store on every ask, never read back from the review directory, which is writable by whoever has the runner account. A decision counts
   only with a valid signature over exactly this approval, this binds digest and this packet; every other one is refused, moved aside with its
@@ -62,8 +64,14 @@ def _now() -> str:
 
 
 def packet_digest(packet: Mapping[str, Any]) -> str:
-    """Everything of the packet but `related` (context that keeps changing while the person reads)."""
-    return record_digest({k: v for k, v in dict(packet).items() if k != "related"})
+    """Over every field of the packet: the person decides on what is shown, so nothing is shown that the signature leaves out (E07-IR03)."""
+    return record_digest(dict(packet))
+
+
+def _facts(packet: Mapping[str, Any]) -> dict[str, Any]:
+    """{name: value} of what a packet shows, one line for every record in it."""
+    return {name: v for k, part in packet.items() for name, v in (
+        ((f"{k}.{i}", x) for i, x in part.items()) if isinstance(part, Mapping) else ((k, part),))}
 
 
 def confirmation_phrase(body: Mapping[str, Any]) -> str:
@@ -284,14 +292,21 @@ class RunnerApprovalReviewer:
                 self._refuse(a["id"], f, raw, "ValidationError: the decision file is not complete JSON")
             return False
         try:
+            now = self._shown(a)
+        except AsmhError as exc:                                # the store or its service cannot be read now: the answer stays where it lies
+            self.log(f"approval {a['id']}: its decision is read when the facts can be ({type(exc).__name__}: {exc})")
+            return False
+        try:
             body = verify_decision(signed, packet, self.trust)
+            self._as_shown(a, packet, now)
             self._apply(a, body)
         except (AsmhError, KeyError, TypeError) as exc:
             with self.p.store.read() as u:
-                now = u.projections.get("approval", a["id"])
-            if now is not None and now.state in ("GRANTED", "DENIED"):
+                cur = u.projections.get("approval", a["id"])
+            if cur is not None and cur.state in ("GRANTED", "DENIED"):
                 return False                                    # decided meanwhile: nothing to refuse, nothing twice
             self._refuse(a["id"], f, raw, f"{type(exc).__name__}: {exc}")
+            self._packet(a)
             return False
         self.decided.append({"approval": a["id"], "kind": a.get("kind"), "verdict": body["verdict"],
                              "reviewer": body["reviewer"]["identity"]})
@@ -319,11 +334,22 @@ class RunnerApprovalReviewer:
         refuse_aside(f, raw, msg, f.parent / REFUSAL_FILE)
         self.log(f"approval {rid}: decision REFUSED ({msg}); it stays open")
 
+    def _as_shown(self, a: Mapping[str, Any], packet: Mapping[str, Any], now: Mapping[str, Any]) -> None:
+        """E07-IR03: the answer holds for the facts the person was shown. Did the store change since (a reason, a count, what an approval of
+        this kind would do), the signature is refused and the approval is put again with the facts of now."""
+        if packet_digest(now) != packet_digest(packet):
+            self._packets.pop(a["id"], None)                    # written again with the facts of now, by `_take` if it is still open
+            changed = sorted(k for k in {*_facts(now), *_facts(packet)} if _facts(now).get(k) != _facts(packet).get(k))
+            raise PolicyDenied(f"what was shown has changed since the packet was made ({', '.join(changed)}): read the new packet and sign that one")
+
     def _packet(self, a: Mapping[str, Any]) -> dict:
         known = self._packets.get(a["id"])
         if known is not None and known["binds_digest"] == a.get("binds_digest"):
             return known
-        d = self.dir / a["id"]
+        return self._write(a, self._shown(a))
+
+    def _shown(self, a: Mapping[str, Any]) -> dict:
+        """The packet as the store has it now."""
         content, related = content_of(self.p.store, a)
         packet = {"format": PACKET_FORMAT, "effect": _effect(a, content),
                   "project_id": str(a.get("project_id")), "approval_id": a["id"],
@@ -331,7 +357,10 @@ class RunnerApprovalReviewer:
                   "content": content, "related": related,
                   "registered_roles": sorted({e["role"] for e in self.trust.register.entries if key_counts(e) and (
                       e["role"] != SECURITY_APPROVER or not self.trust.register.security_approver_problem(str(e["identity"])))})}
-        packet = json.loads(json.dumps(packet, default=str))
+        return json.loads(json.dumps(packet, default=str))
+
+    def _write(self, a: Mapping[str, Any], packet: dict) -> dict:
+        d = self.dir / a["id"]
         d.mkdir(mode=0o700, parents=True, exist_ok=True)
         write_json_atomic(d / PACKET_FILE, packet)
         (d / PACKET_FILE).chmod(0o600)

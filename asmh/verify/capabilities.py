@@ -148,7 +148,8 @@ ROUTE_REASON_KINDS: Mapping[str, str] = {
                                   "NEED_EVENT_SAID", "NEED_NAME_SAID", "NEED_WORDS_SAID")},
 }
 # E07 (31 Dec 2026): what a reader of free text only guesses is a question to the author, never a verdict (avoid list, kind 1). NEED_NAME_SAID: a
-# name in capitals stands where another program could stand ("read from RATES") and the design does not say that it is its own.
+# name of ordinary words in capitals stands where another program could stand ("read from RATES") and the design does not say that it is its own.
+# Any other name there is another program, NEED_DEPENDENCY, whatever the design declares (E07-IR01).
 # NEED_WORDS_SAID (asmh.sched.design_stage): the design's own steps read as a need that none of its criteria states. Both stay "no route" at
 # every gate until they are answered; the author answers in the run, and the owner is asked when the author was asked twice (V-RCA-01)
 
@@ -251,11 +252,45 @@ _BOUND = (r"(?:within|under|in\s+under|in\s+less\s+than|less\s+than|no\s+later\s
 _PASSED = (rf"(?:(?:{_NUMS}|some)\s+(?:[\w-]+\s+)?(?:{_UNIT}|{_UNIT_DAY})\s+later,?(?=\s+(?:the|a|an|it|no|each|every)\s)|"
            rf"(?:{_NUMS}|the|another|some)\s+(?:[\w-]+\s+)?(?:{_UNIT}|{_UNIT_DAY})\s+(?:(?:has|have|had|must|are|is|were)\s+(?:fully\s+)?)?"
            r"(?:pass(?:es|ed)?|elapsed?|elapses|go(?:es|ne)?\s+by|went\s+by|over|up)(?![\w-])(?!\s+(?:since|\d|due|the\s+limit)))")
+# E07-IR02: time is read the other way round: what is left of a text after the amounts and the product's own data are set aside (_as_data) may hold no
+# time at all. A length ("14 days", "an hour", "after 14 free days"), what comes again ("each night", "twice an hour", "every other day"), a point of
+# the clock or the calendar that something waits for ("at midnight", "from 22:00 on", "on day 15", "at the end of the month"), a word that is a time
+# itself ("overnight", "tomorrow"). None needs a second word beside it that says "limit": that list always missed the next sentence.
+_SPAN = rf"(?:{_UNIT}|{_UNIT_DAY}|fortnights?|quarters?|mornings?|evenings?|afternoons?|midnights?|noons?|weekends?|weekdays?|\w+days?)"
+_POINT = (r"(?:midnight|noon|midday|dawn|dusk|sunrise|sunset|night|weekends?|once\s+a\s+time|\d{1,2}(?::\d{2}){1,2}(?!\s*(?:-|–|to|until|till)\s*\d)|\d{1,2}\s*(?:am|pm|o'?clock)|"
+          rf"(?:the\s+)?(?:(?:very\s+)?(?:end|start|beginning|turn|close|first|last|middle|same)\s+(?:(?:day|hour|minute|moment)\s+)?of\s+)(?:the|a|an|each|every|this|next)\s+(?:[\w-]+\s+)?{_UNIT_DAY}|"
+          r"(?:the|that|this|each|every)\s+(?:very\s+|same\s+)?(?:moment|instant))")
+_TIME_LEFT = (
+    rf"(?<![\w.-]){_NUMS1}(?:\s+of)?[\s-]*(?:[a-z][\w-]*\s+)?{_UNIT_DAY}(?![\w-])|"
+    rf"(?<!per )(?<!in )(?<![\w-])(?:an?|one|another|half\s+an?)\s+(?:(?:whole|full|further|single|free|started)\s+)?(?:minute|hour|day|night|week|month|year|fortnight)(?![\w-])(?!\s+(?:view|page|list|plan|number|name|is\s+an?|has|of\s+\d))|"
+    rf"(?<![\w-])the\s+first\s+{_UNIT_DAY}(?![\w-])(?!\s+of)|"
+    rf"(?<!for )(?<!of )(?<![\w-])(?:each|every)\s+(?:(?:other|second|third|single|working|business|new|started|begun|full|whole|further|additional|extra|calendar)\s+)?{_SPAN}(?![\w-])(?!\s+(?:has|have|is\s+(?:shown|listed|returned))(?![\w-]))|"
+    rf"(?<![\w-])per\s+(?:(?:started|begun|full|whole|further|additional|extra|working|calendar)\s+)?{_SPAN}(?![\w-])|"
+    rf"(?<![\w-])(?:once|twice|thrice|{_NUMS1}\s+times)\s+(?:an?|each|every|per)\s+{_SPAN}(?![\w-])|"
+    rf"(?<![\w-])(?:at|by|until|till|from|since|before|after|past|around|on|come)\s+{_POINT}(?![\w-])|"
+    r"(?<![\w-])between\s+\d{1,2}:\d{2}\s+and\s+\d{1,2}:\d{2}|(?<![\w-])(?:in|during)\s+the\s+(?:morning|afternoon|evening|night|daytime)(?![\w-])|(?<![\w-])after\s+dark(?![\w-])|"
+    r"(?<![\w-])(?:by|until|till|from|since|after|before|come)\s+(?:next\s+)?(?:mon|tues|wednes|thurs|fri|satur|sun)day(?![\w-])(?!\s+(?:to|until|till|through)\s)|"
+    rf"(?<![\w-])(?:in|within|during|on)\s+the\s+same\s+{_SPAN}(?![\w-])|(?<![\w-])(?:after|before|from|until|by|on|since)\s+the\s+(?:\w+(?:st|nd|rd|th)|first|second|third)\s+{_SPAN}(?![\w-])|"
+    r"(?<![\w-])on\s+(?:the\s+)?(?:day\s+\d+|\d+(?:st|nd|rd|th)\s+day|(?:mon|tues|wednes|thurs|fri|satur|sun)days)(?![\w-])|"
+    r"(?<![\w-])(?:overnight|tomorrow|tonight|annually|fortnightly)(?![\w-])|"
+    r"(?<![\w-])(?:daily|weekly|monthly|yearly)(?=\s*(?:$|[.,;:]|(?:at|on|in|by|and|from|until|when|while)(?![\w-])))")
 _PASSED_RE = re.compile(rf"(?<![\w-]){_PASSED}")
 _TIMING_CLASS_RE = re.compile(
+    rf"{_TIME_LEFT}|"
     rf"(?<![\w-]){_PASSED}|"
     rf"(?<![\w-]){_NUMS1}(?:\s+of)?[\s-]*{_UNIT}(?![\w-])|"
     r"(?<![\w-])each\s+(?:millisecond|second(?=\s*(?:$|[^\w\s]|(?:the|a|an|it|and|or|in|to|of|by|on|at)(?![\w-])))|minute)(?![\w-])|\w+ed\s+each\s+hour(?![\w-])|"
+    # E07-IR02: what comes again ("the price goes up each hour", "is made each day at midnight"), what comes a time after or before something
+    # else ("flagged 30 days past the due date"), what holds for a time ("is free for 14 days") or comes at its end ("dies in an hour").
+    # "for each day" and "60 minutes in an hour" count; a date that is computed is an amount by its own form (_AMOUNT_RULES)
+    rf"(?<!for )(?<!of )(?<!on )(?<!per )(?<!than )(?<!to )(?<!and )(?<=\w )each\s+(?:hour|{_UNIT_DAY})(?=\s*(?:$|[.,;:]|(?:at|on|in|until|by|and|when|while|from|after|before)(?![\w-])))|"
+    rf"(?<![\w-])(?:{_NUMS}\s+)(?:[\w-]+\s+)?{_UNIT_DAY}\s+(?:after|past|before|following|from|beyond|ahead\s+of|prior\s+to|later\s+than|earlier\s+than)(?![\w-])|"
+    rf"(?:^|(?<=[.;,:]\s))each\s+(?:hour|{_UNIT_DAY})\s+(?:at|the|a|an|it)(?![\w-])|"
+    r"(?<![\w-])(?:each|every)\s+(?:started|begun|full|whole|further|additional|extra)\s+(?:minute|hour)\s+(?:is|are)\s+\w+|"
+    r"(?<![\w-])(?:(?:stays?|remains?|keeps?|holds?|held|lasts?|stands?|appl(?:y|ies)|counts?|works?|(?<!loan )(?<!lease )(?<!contract )(?<!course )(?<!rental )runs?)(?:\s+[\w-]+)?|"
+    r"free|valid|open|closed|active|available|blocked|locked|good|reserved|visible|hidden|suspended|disabled|banned|cached|stored|saved|kept)\s+"
+    rf"for\s+{_NUMS}\s+(?:[\w-]+\s+)?{_UNIT_DAY}(?![\w-])|"
+    rf"(?<![\w-])(?!(?:{_UNIT}|{_UNIT_DAY}|many|number|units?)(?![\w-]))\w+\s+in\s+(?:an?|half\s+an?|the\s+next)\s+(?:{_UNIT}|{_UNIT_DAY})(?![\w-])|"
     rf"(?<![\w-]){_BOUND}\s+(?:{_NUMS}(?:\s+of)?[\s-]*)?(?:{_UNIT}|{_UNIT_DAY})(?![\w-])|"
     r"(?<![\w.-])\d+(?:\.\d+)?\s?(?:ns|µs|us|ms|s|h|hr|min)(?![\w-])|"
     r"(?<![\w-])in\s+(?:a|an|the)\s+(?:blink|flash|snap|heartbeat|jiffy|split\s+second|instant)(?![\w-])|"
@@ -319,6 +354,14 @@ _DEPENDENCY_CLASS_RE = re.compile(
     r"webhooks?)(?![\w-])|"
     r"(?<![\w-])(?:e-?mails?|mails?|sms|text\s+messages?|newsletters?|notifications?)\s+(?:is|are|was|were|gets?|"
     r"goes?|went)\s+(?:[\w-]+\s+)?(?:sent|delivered|dispatched|posted|pushed|out)(?![\w-])|"
+    r"(?<![\w-])(?:e-?mails?|sms|text\s+messages?)\s+(?:goes|go|went)\s+to(?![\w-])|"
+    # E07-IR01: somebody else's office or system, said without a name: "made by the bank", "the tax office receives", "the old system gets a copy"
+    r"(?<![\w-])(?:made|done|handled|checked|approved|confirmed|processed|paid|sent|charged|refunded|transferred|reported|given)\s+(?:by|to|with|at)\s+(?:the|a|an|their|our|its)\s+"
+    r"(?:[\w']+\s+)?(?:banks?|tax\s+office|couriers?|carriers?|insurers?|post\s+office|card\s+issuers?)(?![\w-])|"
+    r"(?<![\w-])(?:the|a|an|their|our|its)\s+(?:bank|tax\s+office|courier|carrier|insurer|post\s+office|card\s+issuer)\s+(?:receives?|gets?|sends?|confirms?|answers?|pays?|refunds?|approves?|rejects?|says|tells)(?![\w-])|"
+    rf"(?<![\w-])(?:other\s+teams?'?s?'?|another\s+team's|(?:the|an|our|their)\s+(?:old|legacy|former|previous|central|national))\s+{_SVC_STRICT}(?![\w-])|"
+    r"(?<![\w-])(?:company|corporate|staff|employee|active)(?:'s)?\s+directory(?![\w-])|(?<![\w-])(?:network|shared)\s+(?:drives?|shares?)(?![\w-])|"
+    r"(?<![\w-])(?:price|data|news|rates?|rss|live|stock)\s+feeds?(?![\w-])|"
     # infrastructure the candidate would hand data to: replication, a pipeline, a topic, a chat channel
     r"(?<![\w-])(?:replicat\w*|standby|fail[- ]?over|replicas?)(?![\w-])|"
     r"(?<![\w-])(?:produced|consumed|streamed|relayed|shipped)\s+(?:on\s*)?(?:to|from|on|onto|into)\s|"
@@ -439,10 +482,12 @@ _SERVICE_NAMES = frozenset((
     "Telegram Whatsapp WhatsApp Signal Zoom Outlook Gmail Google Dropbox OneDrive Sharepoint SharePoint Box Github GitHub Gitlab GitLab Bitbucket "
     "Nominatim Openstreetmap OpenStreetMap Mapbox Paypal PayPal Klarna Adyen Mollie Braintree Xero Datev Lexoffice Quickbooks QuickBooks "
     "Mailchimp Intercom Calendly Eventbrite Datadog Sentry Splunk Grafana Pagerduty PagerDuty Okta Keycloak Entra Azure Facebook Instagram "
+    "Microsoft Algolia DeepL Bloomberg Reuters FedEx DHL UPS Jenkins ServiceNow DocuSign Navision MuleSoft Workday "
     "Linkedin LinkedIn Twitter Youtube YouTube Spotify Amazon Ebay eBay Wikipedia Openai OpenAI Anthropic").split())
 # names that are ordinary words, persons' employers or subjects of a text too: these need a verb that hands over or fetches
 _WORD_NAMES = frozenset("Asana Notion Confluence Slack Discord Telegram Signal Zoom Outlook Google Box Sentry Entra Facebook Instagram "
                         "Twitter Youtube YouTube Spotify Amazon Wikipedia".split())
+_KNOWN_SERVICES = frozenset(n.lower() for n in _SERVICE_NAMES)
 _AT_NAME = re.compile(r"(?<![\w-])(?:in|into|to|from|via|at|with|by|on|through|using|over|against|of)\s+(?:(?:the|a|an|our|their|its)\s+)?"
                       r"(?:[\w-]+'s\s+)?$", re.I)
 _THING_AT_SERVICE = re.compile(r"\s+(?:tickets?|issues?|channels?|calendars?|boards?|sheets?|events?|logins?|contacts?|invoices?|payments?|"
@@ -450,7 +495,7 @@ _THING_AT_SERVICE = re.compile(r"\s+(?:tickets?|issues?|channels?|calendars?|boa
 _AT_SERVICE = re.compile(
     r"(?:(?<![\w-])(?:sav|stor|keep|kept|tak|took|fetch|load|import|export|cop(?:y|i)|send|sent|post|publish|push|pull|sync|look|open|creat|writ|"
     r"wrote|read|book|pay|paid|sign|log|upload|download|shar|forward|deliver|pass|hand|mirror|back|regist|connect|link|submit|search|get|got|gets|"
-    r"com(?:e|ing)|charg|giv|wait|approv|add|updat|enter|report|record|collect|receiv|list|show)\w*(?![\w-])[^.;!?]*?"
+    r"com(?:e|ing)|charg|giv|wait|approv|add|updat|enter|report|record|collect|receiv|list|show|appear|find|found|seen|told|translat)\w*(?![\w-])[^.;!?]*?"
     r"\s(?:in|into|to|from|via|at|with|by|on|through|using|over|against)\s+(?:(?:the|a|an|our|their|its)\s+)?(?:[\w-]+'s\s+)?|"
     r"(?<![\w-])(?:calls?|uses?|using|asks?|quer(?:y|ies)|contacts?|tells?|notif(?:y|ies)|updates?|opens?|informs?)\s+(?:the\s+|an?\s+)?)$", re.I)
 _DATA_AFTER = re.compile(r"\s+(?:no\.?\s*)?(?:#?\d|[A-Z]\d*(?![\w-]))")
@@ -459,9 +504,34 @@ _DATA_AFTER = re.compile(r"\s+(?:no\.?\s*)?(?:#?\d|[A-Z]\d*(?![\w-]))")
 def _at_named_service(name: str, before: str, after: str) -> bool:
     """Whether a product name stands where something is handed to it, fetched from it or asked of it, not as a label with a
     number ("Box 7") or a value ("the river Amazon", "the name is Signal")."""
-    if name not in _WORD_NAMES and (_AT_NAME.search(before) or _THING_AT_SERVICE.match(after)):
+    if name not in _WORD_NAMES and (_AT_NAME.search(before) or _THING_AT_SERVICE.match(after) or _PROGRAM_ACTS.match(after)):
         return True
     return _AT_SERVICE.search(before) is not None and _DATA_AFTER.match(after) is None
+
+
+# E07-IR01: the same places for a name that is no ordinary word (_ordinary) and on no list: "checked with ECB", "the system PostNord", "SAP
+# receives the order". A Capitalised one may be a person or a town, so it needs a fetch or the product itself calling it.
+_KIND_OF_PROGRAM = re.compile(r"(?<![\w-])(?:the|an?|our|their|its|external|other)\s+(?:system|program|application|platform|provider|supplier|vendor|tool|software|service|server|api)\s+$", re.I)
+_FETCHED_FROM = re.compile(r"(?<![\w-])(?:comes?|came|coming|tak(?:en|es?)|obtain\w*|provid\w*|suppl(?:y|ied)|look(?:ed|s)?\s+up|done|made|handled|runs?)\s+(?:[\w-]+\s+)?"
+                           r"(?:from|via|through|in)\s+(?:(?:the|a|an)\s+)?$", re.I)
+_DONE_BY = re.compile(r"(?<![\w-])(?:giv\w*|translat\w*|synchroni[sz]\w*|comput\w*|calculat\w*|convert\w*|process\w*|charg\w*|deliver\w*|provid\w*|suppl\w*|host\w*|issu\w*|handl\w*|done|made|sent|sign\w*)\s+"
+                      r"(?:by|with|via|through)\s+(?:the\s+)?$", re.I)
+_CALLED = re.compile(r"(?<![\w-])(?:calls?|asks?|quer(?:y|ies)|contacts?|notif(?:y|ies)|informs?)\s+(?:the\s+|an?\s+)?$", re.I)
+_CHECKED_WITH = re.compile(r"(?<![\w-])(?:check|validat|verif|authenticat|authori[sz])\w*\s+(?:[\w-]+\s+)?(?:with|against|by)\s+(?:the\s+)?$", re.I)
+_PROGRAM_ACTS = re.compile(r"\s+(?:(?:receives?|provides?|delivers?|supplies|sends?|confirms?|approves?|forwards?|stores?|rejects?)|(?:is|gets)\s+(?:notified|informed|called|asked|told))(?![\w-])")
+_SORTED_BY = re.compile(r"(?<![\w-])(?:sort|order|group|filter|identif|key|search|look)\w*\s+(?:up\s+)?by\s+(?:the\s+)?$", re.I)
+_MODALS = frozenset("MUST SHALL SHOULD WILL CAN CANNOT MAY".split())
+
+
+def _at_unknown_program(name: str, before: str, after: str, titled: bool) -> bool:
+    """Whether a name of no ordinary word stands where another program is handed something, asked, or named as one."""
+    if name in _MODALS or _SORTED_BY.search(before):
+        return False
+    if _KIND_OF_PROGRAM.search(before):
+        return True
+    if titled:
+        return _FETCHED_FROM.search(before) is not None or (m := _CALLED.search(before)) is not None and _product_acts(before[:m.start()].lower())
+    return _DATA_AFTER.match(after) is None and ((_AT_SERVICE.search(before) or _CHECKED_WITH.search(before) or _DONE_BY.search(before)) is not None or _PROGRAM_ACTS.match(after) is not None)
 
 
 # a store inside the candidate's own process or working directory (an SQLite file, an in-memory cache) is not a
@@ -586,7 +656,7 @@ def _foreign(text: str) -> str:
 # rule describes stays a need (a false refusal is still preferred to a false PASS).
 # ---------------------------------------------------------------------------------------------------------------------
 # a duration that IS a value: the predicate or object of a statement, not how long something takes ("in 3 s", "after 5 minutes")
-_DURATION = rf"{_NUMS1}[\s-]*(?:{_UNIT}|ns|µs|us|ms|s|h|hr|min)(?![\w-])"
+_DURATION = rf"{_NUMS1}[\s-]*(?:{_UNIT}|{_UNIT_DAY}|ns|µs|us|ms|s|h|hr|min)(?![\w-])"
 _DURATION_RE = re.compile(rf"(?<![\w.-]){_DURATION}")
 _VALUE_BEFORE_RE = re.compile(
     r"(?:(?<![\w-])(?:(?:sum|total|result|answer|duration|length|value|difference|average|running\s+time|playing\s+time|field\s+\w+)\s+"
@@ -691,6 +761,7 @@ _STATEMENT_RULES: tuple[tuple[re.Pattern, str], ...] = (
     (re.compile(r"(?<![\w-])and/or(?![\w-])"), "or"))
 _DATE = r"\d{4}-(?:\d\d-\d\d|w\d\d|\d\d)(?!\d)"
 _DATED_RE = re.compile(rf"(?<!\d){_DATE}", re.I)
+_DATED = r"\d{4}-\d\d-\d\d"
 # a date the request itself carries ("/calendar?week=2026-W19", "/days/2026-05-01"), not the day on which it is sent
 _DATE_ASKED_RE = re.compile(rf"/\S*[=/]{_DATE}", re.I)
 # a When that moves the clock, in place of a call: "a week has passed" (also _PASSED), "the date is 2027-02-05", "on 2026-01-16"
@@ -724,23 +795,36 @@ def _durations_as_data(text: str) -> str:
 _LONG = r"(?:minutes?|mins|hours?|hrs|days?|nights?|weeks?|months?|years?)"
 _PART = r"(?:started|begun|full|whole|further|additional|extra|single)"
 _MONEY = r"(?:\d+(?:\.\d+)?|nothing)(?:\s+(?:eur|usd|gbp|chf|inr|aed|euros?|dollars?|cents?|percent))?"
-_PRICE = r"(?:prices?|costs?|fees?|charges?|tariffs?|rents?|wages?|surcharges?|discounts?)"
+_PRICE = r"(?:interest|maximum|minimum|prices?|costs?|fees?|charges?|tariffs?|rents?|wages?|surcharges?|discounts?)"
 _TIMES = rf"{_NUMS1}\s*(?:{_UNIT}|{_UNIT_DAY})(?:\s*(?:,|and|,\s*and|)\s+{_NUMS1}\s*(?:{_UNIT}|{_UNIT_DAY}))*"
 _LONGS = rf"{_NUMS1}\s+(?:{_PART}\s+)*{_LONG}(?:\s+(?:and\s+)?{_NUMS1}\s+{_LONG})?"
-_START = r"((?:^|[.;:,]\s+|(?<![\w-])(?:and|but|then|that)\s+)(?:(?:the|a|an)\s+)?(?:(?:stay|parking|rental|ticket|trip|booking|loan|visit)\s+(?:of|for)\s+)?)"
+_START = r"((?:^|[.;:,]\s+|(?<![\w-])(?:and|but|then|that)\s+)(?:(?:the|a|an)\s+)?(?:(?:stay|parking|rental|ticket|trip|booking|loan|visit|course|tour|hire|pass|flight)\s+(?:of|for)\s+)?)"
 _AMOUNT_RULES: tuple[tuple[re.Pattern, str], ...] = (
     # "the price per hour", "the price is 2.00 per started hour", "costs 2.00 EUR per day", "18.00 EUR per day"
     (re.compile(rf"(?<![\w-])(?<!\d\s)((?:{_PRICE}|billing)(?:\s+(?:is|are|of|at))?(?:\s+{_MONEY})?|\d+(?:\.\d+)?\s+(?:eur|usd|gbp|chf|inr|aed|euros?|dollars?|cents?))\s+"
                 rf"(?:per|for\s+(?:each|every))\s+(?:{_PART}\s+)*(?:{_NUMS1}\s+)?{_LONG}(?![\w-])"), r"\1 each"),
     # "each started hour costs 2.00", "every further hour is charged in full"
-    (re.compile(rf"{_START}(?:each|every)\s+(?:{_PART}\s+)*{_LONG}(?=\s+(?:costs?\s+{_MONEY}|(?:is|are)\s+(?:free|(?:charged|billed)\s+(?:in\s+full|{_MONEY}|as|at)))"
+    (re.compile(rf"{_START}(?:each|every)\s+(?:{_PART}\s+)*{_LONG}(?=\s+(?:costs?\s+{_MONEY}|(?:is|are)\s+(?:free|(?:charged|billed)\s+(?:in\s+full|(?:at\s+)?{_MONEY}|as)))"
                 r"\s*(?:$|[.,;]|and\s))"), r"\1value"),
     # "the first 30 minutes are free", "2 hours cost 4.00", "a stay of 95 minutes costs 4.00"
     (re.compile(rf"{_START}(?:(?:first|next|last|free|further)\s+)*(?:{_LONGS}|(?:{_PART}\s+)*{_LONG})(?:\s+of\s+(?:parking|a\s+stay))?"
-                rf"(?=\s+(?:costs?\s+{_MONEY}|(?:is|are)\s+free(?:\s+of\s+charge)?)\s*(?:$|[.,;]|and\s))"), r"\1value"),
+                rf"(?=\s+(?:costs?\s+{_MONEY}|(?:is|are)\s+free(?:\s+of\s+charge)?)\s*(?:$|[.;]|,(?!\s*then\s)|and\s(?!then\s)))"), r"\1value"),
     # "the price for 2 hours is 4.00"
     (re.compile(rf"(?<![\w-])({_PRICE}|quotes?|totals?)\s+(?:for|of)\s+(?:a\s+(?:stay|rental|booking|visit|trip)\s+of\s+)?(?:the\s+first\s+)?{_LONGS}"
                 rf"(?=\s+(?:is|are|=)\s+{_MONEY}\s*(?:$|[.,;]|and\s))"), r"\1 for value"),
+    # "the interest for the first month is principal times rate"
+    (re.compile(rf"(?<![\w-])(interest|prices?|costs?|fees?|payments?)\s+for\s+the\s+(?:first|last)\s+{_LONG}(?=\s+(?:is|are|=)\s+(?:{_MONEY}|[\w-]+\s+(?:times|plus|minus|divided))(?![\w-]))"), r"\1 for value"),
+    # "the due date is 30 days after the invoice date", "the end date is 2026-01-10, 9 days after the start date"
+    (re.compile(rf"(?<![\w-])(dates?|days?)\s+(is|are|=)\s+(?:{_DATED},\s*)?{_NUMS1}\s+(?:[\w-]+\s+)?{_UNIT_DAY}\s+(?:after|before|from|past)\s+"
+                rf"(?=(?:(?:the|a|an|its)\s+)?(?:(?!(?:is|was|has)\s)[\w-]+\s+){{0,2}}?(?:dates?|days?|{_DATED})(?![\w-]))"), r"\1 \2 value from "),
+    # "18.00 is charged per day", "a month has 30 days", "February 2024 has 29 days"
+    (re.compile(rf"(?<![\w-])({_MONEY}\s+(?:is|are)\s+(?:charged|billed|paid|due|added))\s+(?:per|for\s+(?:each|every))\s+(?:{_PART}\s+)*{_LONG}(?![\w-])"), r"\1 each"),
+    (re.compile(rf"(?<![\w-])((?:months?|years?|weeks?|days?|january|february|march|april|may|june|july|august|september|october|november|december)(?:\s+\d{{4}})?\s+(?:has|have))\s+"
+                rf"{_NUMS1}\s+(?:{_UNIT}|{_UNIT_DAY})(?![\w-])(?!\s+(?:left|to|until|before|after|from))"), r"\1 value"),
+    # "2.00 per started hour", "hours are charged per started hour", "a loan of 12 months has a rate of 5 percent", "the term is between 1 and 360 months"
+    (re.compile(rf"((?:^|[.;:]\s+){_MONEY}|(?<![\w-])(?:hours|minutes|days|nights|weeks|months)\s+(?:are|is)\s+(?:charged|billed|paid))\s+per\s+(?:{_PART}\s+)*{_LONG}(?=\s*(?:$|[.,;]))"), r"\1 each"),
+    (re.compile(rf"(?<![\w-])((?:loan|stay|course|rental|contract|lease|booking)s?\s+(?:of|over))\s+{_LONGS}(?=\s+(?:has|have)\s+(?:a|an|\d+)\s)"), r"\1 value"),
+    (re.compile(rf"(?<![\w-])((?:term|age)\s+(?:is|must\s+be))\s+(?:between|from)\s+\d+\s+(?:and|to)\s+\d+\s+{_LONG}(?=\s*(?:$|[.,;]))"), r"\1 value"),
     # "60 seconds are 1 minute", "3661 seconds = 1 hour, 1 minute and 1 second", "95 minutes are rounded up to 2 hours"
     (re.compile(rf"{_START}{_TIMES}\s*(?:=|(?:is|are|equals?|makes?)(?:\s+(?:exactly|the\s+same\s+as))?\s|(?:is|are|count|counts)\s+(?:(?:rounded|round)\s+(?:up\s+|down\s+)?to|"
                 rf"(?:counted|charged|billed|converted)\s+(?:as|to|into)|as)\s)\s*{_TIMES}(?=\s*(?:$|[.;]))"), r"\1value"),
@@ -792,13 +876,87 @@ def _settled(text: str) -> str:
 BENIGN_NAMES = frozenset((
     "GET POST PUT PATCH DELETE HEAD OPTIONS HTTP HTTPS URL URI URN API REST RPC JSON NDJSON JSONL XML CSV TSV YAML YML "
     "TOML INI HTML CSS SVG PDF PNG JPEG JPG GIF WEBP TXT MD UTF UTF8 UTF16 ASCII UNICODE UTC GMT ISO RFC ID UUID ULID "
-    "GUID OK CLI CRUD NULL NONE TRUE FALSE NAN AND OR NOT NA EOF MIME TCP IP IPV4 IPV6 CORS ETAG CSRF XSS ACL RBAC PII "
+    "GUID BCRYPT SCRYPT ARGON2 PBKDF2 ED25519 OK CLI CRUD NULL NONE TRUE FALSE NAN AND OR NOT NA EOF MIME TCP IP IPV4 IPV6 CORS ETAG CSRF XSS ACL RBAC PII "
     "SKU VAT PIN FAQ KB MB GB TB KIB MIB GIB MD5 SHA SHA1 SHA256 SHA512 HMAC AES RSA BASE64 JWT CRC CRC32 GZIP ZIP TAR "
-    "EUR USD GBP JPY CHF CAD AUD CNY INR SEK NOK DKK PLN BRL MXN NZD ZAR SGD HKD KRW "
-    "PYTHON PYTEST ASMH TARGET ENV PATH HOME LANG STDIN STDOUT STDERR CELSIUS FAHRENHEIT KELVIN "
+    "KM CM MM MI FT YD KG LB LBS OZ EUR USD GBP JPY CHF CAD AUD CNY INR SEK NOK DKK PLN BRL MXN NZD ZAR SGD HKD KRW "
+    "DOM PYTHON PYTEST ASMH TARGET ENV PATH HOME LANG STDIN STDOUT STDERR CELSIUS FAHRENHEIT KELVIN "
     "MONDAY TUESDAY WEDNESDAY THURSDAY FRIDAY SATURDAY SUNDAY JANUARY FEBRUARY MARCH APRIL MAY JUNE JULY AUGUST "
     "SEPTEMBER OCTOBER NOVEMBER DECEMBER JAVASCRIPT TYPESCRIPT OPENAPI GRAPHQL WEBSOCKET WEBSOCKETS MARKDOWN SQLITE "
     "SQLITE3").split())
+# E07-IR01: the ordinary words that products use as settings, states, constants, columns, units and roles. Only a name made of these alone (OPEN,
+# LOG_LEVEL, TaskStore) leaves open whether it is the product's own, so only for such a name does the design's word count. Any other name where
+# something is handed over or fetched (SAP, Keycloak, ECB) is another program, whatever the design declares; only the approved text itself can
+# say otherwise ("the setting SAPLING", "the status WIP"). A missing word costs a question to the requirement's author, never a false PASS.
+_ORDINARY_WORDS = frozenset((
+    "able accept accepted access account action active actual add added address admin after age all allow allowed amount and answer app append "
+    "approved archive archived area arg args argument array article assigned at attempt attempts author auto available average back backlog bad "
+    "balance bank bar base basic batch before begin below bin bits blank block blocked board body book booked booking books border both bottom box "
+    "bool boolean boundary buffer build busy button buy byte bytes calc calculator cancelled canceled capacity car card cart case cat categories "
+    "category cell cells change changed char chars check checked child choice cities city class clean clear cleared client close closed code codes "
+    "color colors colour colours column columns command comment comments common company complete completed condition config configuration "
+    "confirmed connect connected console constant constants contact contacts content context conversion convert converted converter copy cost costs "
+    "count counter countries country course courses create created credit currency currencies current customer customers daily data dataset date "
+    "dates day days dead debit debug decimal decimals deck declined default defaults delete deleted delivered delivery depth desc description detail "
+    "details device digit digits dir directory disabled discount discounts distance doc docs document documents done double down draft drafts due "
+    "duration edit edited editor element elements empty enabled encoding end ended ending entries entry enum env error errors even event events "
+    "example exit expected expense expenses expired export express extra factor factors fail failed failure fallback false fee fees field fields file "
+    "filename files filter final finished first fixed flag flags float floor folder food font foot footer for format formula found fraction free "
+    "friend from front full function game gift good grade grades gram grams green grid group groups guest half hash head header headers health heavy "
+    "height help hidden high history hold holiday home host hour hours house icon ids image in inactive inbox income index info initial inner input "
+    "inputs insert inside int integer interest international interval invalid invoice invoices is item items job jobs join journal key keys kind "
+    "label labels language large last layout lead leader leap left length lesson letter letters level levels library light limit limits line linear "
+    "lines link links list listing lists literal loan local locale location lock locked log logged login logout logs long loss lost low lower mail "
+    "main major manager manual map margin mark marked match matched matrix max maximum measure medium meeting member members memo memory menu "
+    "message messages meta method methods middle min minimum minor minute minutes missing mode model moderator month monthly months move moved "
+    "movie multiplier name names national new next night no node nodes none norm normal not note notes null num number numbers object odd of off "
+    "offer office offset old on one only open opened opening operation operator option optional options or order ordered orders origin other out "
+    "outbox outer output over overdue owner package packages page pages paid pair panel paper parameter parameters params parent park parking "
+    "parser part partial parts pass passed password past path paths pattern payment payments peak pending percent period person phase phone pipe "
+    "place plain plan planned player players playing point pointer points policy pool port ports position positive precision premium previous price "
+    "prices primary print priority private product products profile program progress project projects property public purchase put quantity queue "
+    "queued question quick quiet quiz quota quote quotes random range rank rate rates ratio raw reader reading readings ready reason received "
+    "recipe recipes record records red region register regular rejected release released remaining reminder removed rent repeat report reports "
+    "request requested requests required reserved reset resolved response result results retry return returned returns review right role roles room "
+    "rooms root rotation round row rows rule rules run running salary sale sales same sample saved scale schedule schema school score scores screen "
+    "season seat seats second seconds secret section seed selected sender sent sequence serial series server session set sets setting settings "
+    "setup shape share shared sheet shelf shift shipped shipping shop short show side signed simple single size sizes skipped slot slots slug small "
+    "sold solution sort sorted source space special speed stage stages standard start started starting state states station status step steps stock "
+    "stop stopped storage store stored story string student students style subject submitted success sum summary supplier supported surcharge "
+    "suspended symbol syntax system table tables tag tags target task tasks tax taxes teacher team temp temperature template term terms test text "
+    "theme theta third threshold ticket tickets tier tiers time times timestamp title titles to today todo token top topic total totals trash tree "
+    "trial trip true type types under unit units unknown unlocked up update updated upload upper urgent usage use used user username users valid "
+    "value values variable version versions view viewer visible visit visitor waiting wallet warning week weekly weeks weight weights width window "
+    "wing wish wishlist won word words work worker working write writer wrong yard year yearly years yellow yes zero zone zones quit "
+    "array basket builder cache catalog catalogue controller dictionary engine exception factory formatter handler heap inventory iterator ledger "
+    "overflow padding registry repository stack tokenizer tokeniser validator vector "
+    "sub multi non pre post get api url uri json csv xml html http sql id uuid io std ascii utf alpha beta gamma delta epsilon sigma lambda pi"
+    "abort absent administrator adult afternoon aisle alive amber approver april asset august autumn away bag battery bed beer best better bicycle bidder "
+    "big bike black blue boat bond bonus bottle bread breakfast broken bronze brown building bus business buyer can cancel cash cashier center centre chair "
+    "cheese cheque clerk coach coal coat coffee cold conflict container cooked cool cotton coupon crate crew critical damaged debt december deluxe desk "
+    "diesel different dinner dirty dock doctor door draw dress drink driver drop dry east economy egg eight electric emergency employee employer energy "
+    "equal evening exam farm fatal february film fine finish fish five flat forest four fresh friday frozen fruit fuel fully garden gas gate give glass go "
+    "gold gray grey gross hat healthy held hot hotel huge hundred hybrid idle incomplete infant island january july june junior kept lake land landlord "
+    "leave licence license lose loser lunch magazine maintenance march may maybe meal mean meat median merge metal milk misc moderate monday morning "
+    "motorcycle mountain music narrow net nine north notice november nurse october oil ok orange oval pallet parcel partially partly passenger patient "
+    "pause permanent permit petrol pilot pin pink plane plastic platinum power prepaid present province purple quarantine quarter rack rebate receive redo "
+    "referee refund remove repair requester rest resume reviewer rider river road routine saturday scooter scrap sea seller send senior september seven "
+    "severe shirt shoe shut sick silver six skip solar song south spring square staff steel stone street stuck summer sunday supervisor swap take tall tea "
+    "technician teen temporary ten tenant thick thin thousand three thursday tie tiny tip toll town toy trace train travel triple trivial truck tuesday "
+    "twin two undo unpaid unwell vacant vacation van vegan vegetarian village void voucher wage warehouse warm warn water wednesday weekday weekend west "
+    "wet white whole wide win wind wine winner winter wood worse worst "
+).split())
+_SERIES_RE = re.compile(r"(?<![\w-])(?:from\s+|between\s+)?([A-Z]+)\d+\s+(?:to|and|through|until)\s+\1\d+(?![\w-])")          # "from A1 to A9", "from V1 to V2"
+_WORD_FORM = re.compile(r"[a-z]{4,}(?:ed|ing|tions?|able|ments?)")          # AUTHENTICATED, PROCESSING, CONFIRMATION
+_NAME_PART = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+")
+
+
+def _ordinary(name: str) -> bool:
+    """Whether `name` is made of ordinary words alone, so that it may be the product's own name as well as another program's (E07-IR01)."""
+    parts = [x.lower() for x in _NAME_PART.findall(name)]
+    return bool(parts) and name.lower() not in _KNOWN_SERVICES and all(x in _ORDINARY_WORDS or x.endswith("s") and x[:-1] in _ORDINARY_WORDS or
+                                                                       _WORD_FORM.fullmatch(x) is not None for x in parts)
+
+
 _INFRA_NOUNS = frozenset((
     "table tables queue queues topic topics bucket buckets cache caches database databases db cluster clusters "
     "instance instances broker brokers bus stream streams index indexes indices collection collections service "
@@ -816,7 +974,7 @@ _STORE_VERBS = re.compile(
     r"back|archiv|append|insert|put|emit|dispatch|notif|report)\w*")
 _TOKEN = re.compile(r"(?<![A-Za-z0-9])[A-Za-z][A-Za-z0-9]*")
 _CAMEL = re.compile(r"[A-Z][a-z0-9]+(?:[A-Z][A-Za-z0-9]*)+|[A-Z]{2,}[a-z][A-Za-z0-9]*")
-_ACRONYM = re.compile(r"[A-Z][A-Z0-9]{1,7}")
+_ACRONYM = re.compile(r"[A-Z][A-Z0-9]{1,15}")
 _TITLED = re.compile(r"[A-Z][a-z]{2,}")
 
 
@@ -906,6 +1064,19 @@ def design_vocabulary(compilation: Mapping) -> frozenset[str]:
     return frozenset(out)
 
 
+def _own_programs(compilation: Mapping) -> frozenset[str]:
+    """The ordinary words by which the design's interfaces themselves are called (not the values, columns or settings it declares): "calls the
+    readings api" beside the interface Readings API. "The ECB service" stays another program, whatever an interface is called (E07-IR01)."""
+    out: set[str] = set()
+    for i in compilation.get("interfaces") or ():
+        if isinstance(i, Mapping):
+            sem, sig = (i.get(k) if isinstance(i.get(k), Mapping) else {} for k in ("semantics", "signature"))
+            for s in _strings([i.get("id"), i.get("name"), i.get("kind"), i.get("location"), sem.get("operation"),
+                               *(sig.get(k) for k in ("operation", "method", "path", "function", "command", "argv", "name"))]):
+                out.update(t.lower() for t in _TOKEN.findall(s) if _ordinary(t))
+    return frozenset(out)
+
+
 # Python's own capitalised names (ValueError, KeyError, True, None ...) are what an in-process test observes
 _PY_NAMES = frozenset(n.upper() for n in dir(builtins) if n[:1].isupper())
 # an UpperCamelCase name with one of these endings is a product wherever it stands (DynamoDB, RabbitMQ, PostgreSQL)
@@ -953,21 +1124,28 @@ def design_values(compilation: Mapping) -> frozenset[str]:
 
 
 def _product_dependency(segments: list[str], vocabulary: frozenset[str], values: frozenset[str] = frozenset(),
-                        guesses: list[str] | None = None) -> str | None:
-    """C1-04: a product-like name in an infrastructure position the design does not define (see the comment above). With ``guesses``, only a known
-    service or a name that says it is a product (``DynamoDB``) is returned; every other name goes there, for its author to say what it is.
-    ``values`` (design_values) are the product's own where nothing is handed over or fetched ("moves from OPEN to DONE")."""
-    def told(name: str) -> bool:
+                        guesses: list[str] | None = None, cited: frozenset[str] = frozenset()) -> str | None:
+    """C1-04: a product-like name in an infrastructure position (see the comment above). E07-IR01: what the design says about a name
+    (``vocabulary``: its interfaces and settings; ``values``: its data, where nothing is handed over or fetched) counts only for a name of ordinary
+    words, which may be either; with ``guesses`` such a name goes there, for the author to say what it is. Any other name is returned: the design
+    cannot declare another program away. ``cited``: the ids of criteria and requirements."""
+    def told(name: str, ordinary: bool) -> bool:
         """Whether this name is the answer; else it is kept as a guess."""
-        if guesses is not None and name not in guesses:
+        if guesses is None or not ordinary:
+            return True
+        if name not in guesses:
             guesses.append(name)
-        return guesses is None
+        return False
     for seg in segments:
         toks = [(m.group(0), m.start(), m.end()) for m in _TOKEN.finditer(seg)]
+        series = [m.span() for m in _SERIES_RE.finditer(seg)]
+        whole = {start: m.group(0) for m in re.finditer(r"\w+", seg) for _, start, _ in toks if m.start() <= start < m.end()}
         for n, (tok, start, end) in enumerate(toks):
-            if _benign_name(tok, vocabulary) or seg[max(0, start - 2):start].endswith(("$", "${", "%")):
-                continue                        # a format, unit or design name, or a launch setting ($PORT, ${PORT})
-            if tok in _SERVICE_NAMES and _at_named_service(tok, seg[:start], seg[end:]):
+            ordinary = _ordinary(whole[start])                          # all of SAP_ORDERS, not its second part alone
+            if _benign_name(tok, (vocabulary if ordinary else frozenset()) | cited) or seg[max(0, start - 2):start].endswith(("$", "${", "%")) or \
+                    any(a <= start < b for a, b in series):
+                continue                        # a format, unit or design name, a launch setting ($PORT, ${PORT}) or a row of labels (A1 to A9)
+            if (tok in _SERVICE_NAMES or tok.isupper() and tok.lower() in _KNOWN_SERVICES and tok.capitalize() not in _WORD_NAMES) and _at_named_service(tok, seg[:start], seg[end:]):
                 return tok
             camel = _CAMEL.fullmatch(tok) is not None
             bare = tok[:-1] if len(tok) > 2 and tok.endswith("s") and tok[:-1].isupper() else tok
@@ -978,12 +1156,12 @@ def _product_dependency(segments: list[str], vocabulary: frozenset[str], values:
                       and not (sentence_start and tok.lower() in _STOP))
             if not (camel or acronym or titled):
                 continue
-            if camel and _PRODUCT_SUFFIX.fullmatch(tok):
+            if camel and _PRODUCT_SUFFIX.fullmatch(tok) or not ordinary and _at_unknown_program(whole[start], seg[:start], seg[end:], titled):
                 return tok
             after = [t.lower() for t, *_ in toks[n + 1:n + 3]]
             if after and (after[0] in _INFRA_NOUNS or (len(after) > 1 and after[1] in _INFRA_NOUNS
                                                        and not _benign_name(toks[n + 1][0], frozenset()))):
-                if told(f"{tok} {after[0]}"):
+                if told(f"{tok} {after[0]}", ordinary):
                     return f"{tok} {after[0]}"
                 continue
             prev = [w.lower() for w in re.findall(r"[A-Za-z][\w'-]*", before)[-4:]]
@@ -991,9 +1169,9 @@ def _product_dependency(segments: list[str], vocabulary: frozenset[str], values:
                 prev.pop()
             if prev and prev[-1] in _PREPS and (acronym or camel or (len(prev) > 1
                                                                    and _STORE_VERBS.fullmatch(prev[-2]))):
-                if _in_vocabulary(tok, values) and not any(_STORE_VERBS.fullmatch(w) for w in prev):
+                if ordinary and _in_vocabulary(tok, values) and not any(_STORE_VERBS.fullmatch(w) for w in prev):
                     continue
-                if told(f"{prev[-1]} {tok}"):
+                if told(f"{prev[-1]} {tok}", ordinary):
                     return f"{prev[-1]} {tok}"
     return None
 
@@ -1030,12 +1208,12 @@ def register_limit(obligation: Mapping, compilation: Mapping, route: str, *,
                                       f"text) need a concurrency harness the {route} route does not have", m.group(0))
     if not cap.get("dependency_services"):
         local = _foreign(text)
-        m = _DEPENDENCY_RE.search(text) or _DEPENDENCY_CLASS_RE.search(local) or _other_program(local, design_vocabulary(compilation))
+        m = _DEPENDENCY_RE.search(text) or _DEPENDENCY_CLASS_RE.search(local) or _other_program(local, _own_programs(compilation))
         # the design's own names, and the ids of the criteria and requirements a text may cite ("as in AC2")
         ids = [*(obligation.get("criteria") or ()), *(criteria_texts or {})]
-        vocabulary = design_vocabulary(compilation) | {t.lower() for i in ids for t in _TOKEN.findall(str(i))}
+        cited = frozenset(t.lower() for i in ids for t in _TOKEN.findall(str(i)))
         guesses: list[str] = []
-        found = m.group(0) if m else _product_dependency(segments, vocabulary, design_values(compilation), guesses)
+        found = m.group(0) if m else _product_dependency(segments, design_vocabulary(compilation), design_values(compilation), guesses, cited)
         if found:
             return _r("NEED_DEPENDENCY", f"{oid}: its steps, effects or criterion text need a dependency service "
                                          f"({found!r}: database, cache, queue, bus, message or notification channel, "
@@ -1694,7 +1872,7 @@ def _coverage(route: str, obligation: Mapping, compilation: Mapping,
     asserted = [a for a in contract.get("assertions") or () if isinstance(a, Mapping) and a.get("operator")]
     out.append(("assertion", None if asserted else _r("NEED_ASSERTION", f"{oid}: it states no assertion, so nothing "
                                                        "shows what the route must observe")))
-    out += _field_needs(route, obligation, criteria_texts, design_vocabulary(compilation))
+    out += _field_needs(route, obligation, criteria_texts, _own_programs(compilation))
     return out
 
 
