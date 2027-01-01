@@ -243,6 +243,11 @@ def _not_admitted() -> dict[str, tuple[str, str]]:
 CLAIM_CONTROLS.update({k: v for k, v in _not_admitted().items() if k not in CLAIM_CONTROLS})
 
 GRANTED_USES: dict[str, tuple[str, str]] = {
+    "asmh/policy/organisation.py::apply": (
+        "AUTHORITY", "phase 7 S7.2.2 (NFR-MT-03): an organisation's rule, quota, member or exception changes only on a GRANTED, unexpired POLICY_CHANGE "
+        "approval of a security approver who did not propose it, whose binds_digest equals this exact change; used once"),
+    "asmh/policy/organisation.py::write": (
+        "AUTHORITY", "the same approval read again in the transaction of `apply`: the version whose binds_digest was compared, still GRANTED and unexpired"),
     "asmh/sched/paper_plane.py::denied_on": (
         "NON_AUTHORITY", "phase 5 S5.2.4 (FR-RS-12): finds a person's DENIED of exactly this content that no later GRANTED of the same binds replaced, "
         "so that the work stops; what a yes allows is read by granted_on"),

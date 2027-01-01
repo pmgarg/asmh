@@ -3249,7 +3249,7 @@ class ControlPlane:
         self.__dict__.setdefault("_model_gateways", []).append(
             {"inventory": inventory is not None or plane_inventory,
              "suppliers": plane_inventory or getattr(inventory, "suppliers", None) is not None,
-             "observed": callable(observed_version)})
+             "observed": callable(observed_version), "routes": tuple(routes)})
 
         def build(start_request: Mapping) -> RoutedGateway:
             # checkpoint 27 CP26-04: no PAID run is authorized while the plane's model spend does not reconcile
@@ -3344,6 +3344,20 @@ class ControlPlane:
             raise PolicyDenied("a model inventory gate needs the run's committed project (fail closed)")
         return ModelInventory(self.engine, self.ai_governance, project_id=project_id,
                               suppliers=SupplierRegister(self.engine, project_id=project_id))
+
+    def model_unusable(self, model: Mapping[str, Any], project_id: str) -> str | None:
+        """Phase 7 S7.2.1 (FR-MR-05): why this project's tasks may not be routed to `model` now, by the plane's own inventory and supplier
+        register and the project's committed risk class (none committed: the highest). The inventory knows a model by the host that serves it:
+        every composed route that serves it must be one it may be used on."""
+        hosts = sorted({r.gateway.upstream_host for g in self.__dict__.get("_model_gateways") or () for r in g["routes"]
+                        if model["model_id"] in r.gateway.prices})
+        if not hosts:
+            return "no composed model route serves it"
+        with self.store.read() as u:
+            p = u.projections.get("project", project_id)
+        risk, inventory = (None if p is None else p.data.get("risk_class")) or "CRITICAL", self.model_inventory(project_id)
+        return next((f"{why} ({h})" for h in hosts if (why := inventory.unusable(
+            provider=h, model_id=model["model_id"], model_version=model["model_version"], risk_class=risk))), None)
 
     def _require_plane_inventory(self, inventory: Any) -> None:
         from asmh.policy.api import SupplierRegister

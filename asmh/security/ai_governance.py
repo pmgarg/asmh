@@ -122,6 +122,21 @@ class ModelInventory:
         if risk_class not in e["risk_classes"]:
             raise PolicyDenied(f"model {model_id} is not permitted for risk class {risk_class}")
 
+    def unusable(self, *, provider: str, model_id: str, model_version: str, risk_class: str) -> str | None:
+        """FR-MR-05: why a route may not choose the model now (None: it may). It only reads; every call still passes `require`."""
+        e = self.entry(provider, model_id)
+        if e is None:
+            return "not in the AI model inventory"
+        if self.suppliers is not None:
+            try:
+                self.suppliers.require("MODEL", provider)
+            except PolicyDenied as x:
+                return str(x)
+        q = e["qualification"]
+        if q.get("status") != "QUALIFIED" or q.get("model_version") != model_version:
+            return f"{q.get('status')} as version {q.get('model_version')}"
+        return None if risk_class in e["risk_classes"] else f"not permitted for risk class {risk_class}"
+
 
 def request_model(body: bytes) -> str | None:
     try:

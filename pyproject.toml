@@ -29,7 +29,8 @@ asmh = "asmh.api.cli:main"     # workstream C, S1.14.1 (K4 CLI)
 
 [project.optional-dependencies]
 # Phase 7 (S7.1.1), installed only where a plane runs on PostgreSQL. psycopg: LGPL-3.0-only, used unmodified as a library
-scale = ["psycopg[binary]==3.3.11"]
+# temporalio: MIT
+scale = ["psycopg[binary]==3.3.11", "temporalio==1.38.0"]
 
 [dependency-groups]
 dev = [

@@ -1152,7 +1152,8 @@ def routing_gate(engine: Any, routed: Any, *, accepted: Mapping[str, Any] | None
                 "task_type": d.task_type, "model": d.model(),
                 "model_profile": {"ref": d.model_profile_ref, "digest": d.model_profile_digest},
                 "diversity": d.diversity, **({"params": dict(d.params)} if d.params else {}),
-                **({"escalation": d.escalation} if d.escalation else {})}
+                **({"escalation": d.escalation} if d.escalation else {}),
+                **({"passed_over": list(d.passed_over)} if d.passed_over else {})}
         if prior is not None:
             if {k: v for k, v in thaw(prior.data).items() if k != "project_id"} == data:
                 return prior

@@ -37,6 +37,7 @@ import os
 import shutil
 import subprocess
 import threading
+from functools import partial
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
@@ -298,7 +299,7 @@ class PiTrial:
              launch_configuration: bool = False, candidate_disk: bool = False,
              routing: Mapping[str, Any] | None = None) -> "PiTrial":
         """`routing` (S1.6.5, FR-MR-01/03): {"table", "data_classes_of", "accepted", "reports", "verify_report"}
-        and optional "served(provider, model_id)". The run path's `model` port is then asmh.router.api.RoutedModels
+        and optional "served(provider, model_id)"; a table by workload class (phase 7) also takes "class_report". The run path's `model` port is then asmh.router.api.RoutedModels
         over the table (checked against `profiles` and the gateway's served models), and every start passes
         runflow.routing_gate first: an unreported routing change refuses the start, and each run's route decision is
         recorded. `model=` and `routing=` are exclusive; one is required."""
@@ -311,8 +312,15 @@ class PiTrial:
             raise PolicyDenied("an evaluation trial routes every model call through the routing table (S1.6.5, "
                                "FR-MR-01/03): bind routing=, never a fixed model=")
         if routing is not None:
-            from asmh.router.api import RoutedModels, diagnosed
-            routed = RoutedModels(routing["table"], data_classes_of=routing["data_classes_of"], profiles=profiles,
+            from asmh.router.api import BY_WORKLOAD_CLASS, RoutedModels, WorkloadModels, diagnosed
+            models: Any = RoutedModels
+            if routing["table"].get("by") == BY_WORKLOAD_CLASS:                         # S7.2.1 (FR-MR-05)
+                if cp.engine.enabled_phase < 7 or "class_report" not in routing or cp.ai_governance is None:
+                    raise PolicyDenied("routing by workload class is for phase 7, with the class report (routing key class_report) and "
+                                       "a plane that keeps the model inventory (ai_governance)")
+                models = partial(WorkloadModels, class_report=routing["class_report"], usable=cp.model_unusable,
+                                 allow_scripted=routing.get("scripted") is True and not self.evaluation)
+            routed = models(routing["table"], data_classes_of=routing["data_classes_of"], profiles=profiles,
                                   served=routing.get("served"), organisation=getattr(cp, "organisations", None),
                                   # S5.1.2 (FR-MR-02): the controller's diagnoses decide, and the features negotiation will ask for
                                   **({"failures_of": diagnosed(cp.store),

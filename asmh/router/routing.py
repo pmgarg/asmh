@@ -42,6 +42,7 @@ class RouteDecision:
     params: Mapping[str, Any]
     diversity: str                      # NOT_APPLICABLE | DIFFERENT_FAMILY | SAME_FAMILY_NO_ALLOWED_ALTERNATIVE
     escalation: str = ""                # FR-MR-02: "" | ESCALATED_<n> | EXHAUSTED (another model is due and no allowed one is left)
+    passed_over: tuple[str, ...] = ()   # FR-MR-05: models of the chain that could not be used now, each with why
 
     def model(self) -> dict[str, str]:
         return {"provider": self.provider, "model_id": self.model_id, "model_version": self.model_version}

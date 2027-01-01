@@ -8,3 +8,7 @@ from asmh.router.routing import (MIN_REPEATED_RUNS, RouteDecision, RoutedModels,
 
 __all__ = ["ModelProfiles", "diagnosed", "escalate", "gateway_pricing", "MODEL_FEATURES", "estimate_cost_usd", "family", "profile_gaps", "validate_profile", "MIN_REPEATED_RUNS",
            "RouteDecision", "RoutedModels", "check_routing_change", "route", "table_digest", "validate_table"]
+from asmh.router.workload import BY as BY_WORKLOAD_CLASS  # noqa: E402
+from asmh.router.workload import WorkloadModels, class_usage, evaluate_classes  # noqa: E402
+
+__all__ += ["BY_WORKLOAD_CLASS", "WorkloadModels", "class_usage", "evaluate_classes"]
