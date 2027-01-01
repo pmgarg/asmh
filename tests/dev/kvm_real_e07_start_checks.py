@@ -3,7 +3,6 @@ Dispatch with the run's own model. It lies beside the frozen candidate on a bran
 from __future__ import annotations
 
 from tests.dev import kvm_real_start_checks as S
-from tests.dev.kvm_real_archive_head import test_the_archives_present_end  # noqa: F401 (the request for the owner's next archive signature, in the same look)
 from tests.dev.kvm_real_start_checks import pi_image  # noqa: F401 (fixture)
 
 RUN, USD, MODEL, PROGRAM = "reservation:exit-cp31-e07-2", 10.0, "claude-sonnet-5-5", "tests/dev/kvm_real_e07_trial.py"
