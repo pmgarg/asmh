@@ -22,7 +22,7 @@ from __future__ import annotations
 import math
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import (Conflict, NotFound, PolicyDenied, PreconditionFailed, ReadView, ValidationError, budget_account, budget_amounts,
+from asmh.core.api import (Conflict, NotFound, PolicyDenied, PreconditionFailed, ReadView, ValidationError, budget_account, budget_amounts, quotas,
                            budget_resume_headroom, evaluation_of, record_digest, thaw)
 from asmh.sched.budget import first_call
 from asmh.sched.predicates import BUDGET_REASONS
@@ -127,6 +127,10 @@ class BudgetRaise:
                                 "budget": now, "at_least": {k: least[k] for k in raised}, "project_has_left": left, "action": ACTION})
         return out
 
+    def _owns(self, project_id: str, who: Any) -> bool:
+        with self.engine.store.read() as u:
+            return "owner" in quotas.roles_there(ReadView(u), project_id, who, self.directory.human_roles(who))
+
     @staticmethod
     def _need(task: Any) -> dict[str, float]:
         need, floor = budget_amounts(task.data.get("suspension_need") or {}), first_call(None)
@@ -137,7 +141,7 @@ class BudgetRaise:
         """Raise the budget the signed ``target`` names. Safe to repeat after a crash: a raise already recorded is returned."""
         who = (principal or {}).get("id")
         if (principal or {}).get("kind") != "human" or not self.directory.is_human(who) \
-                or "owner" not in set(self.directory.human_roles(who)):
+                or not self._owns(project_id, who):
             raise PolicyDenied("only a human owner raises a task's budget (CR-0082)")
         names = set(target) - {"task", "digest", "reason"}
         if not {"task", "digest", "reason"} <= set(target) or not names or not names <= set(RAISABLE) \

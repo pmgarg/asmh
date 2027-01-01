@@ -36,7 +36,7 @@ from importlib import resources
 
 import jsonschema
 
-from asmh.core.api import Conflict, NotFound, PolicyDenied, ValidationError, named_in, new_id, record_digest, thaw
+from asmh.core.api import Conflict, NotFound, PolicyDenied, ValidationError, named_in, new_id, quotas, record_digest, thaw
 from asmh.gates.api import GateCatalogue, GateItem
 from asmh.req.api import pending_changes, spec_binding
 from asmh.schemas import k5, validator_for
@@ -319,7 +319,7 @@ class ThreatModelDesk:
         self.controller = dict(controller or {"kind": "service", "id": "verification-controller"})
 
     def _registry(self, project_id: str) -> ThreatModelRegistry:
-        return ThreatModelRegistry(project_id, self.clock, human_roles=self.human_roles, engine=self.engine,
+        return ThreatModelRegistry(project_id, self.clock, human_roles=quotas.roles_for(self.human_roles, project_id), engine=self.engine,
                                    controller=self.controller)
 
     def _requirements_digest(self, project_id: str) -> str:
@@ -327,10 +327,10 @@ class ThreatModelDesk:
         with self.engine.store.read() as u:
             return requirements_digest(ReadView(u), project_id)
 
-    def _human(self, actor: Mapping) -> None:
+    def _human(self, project_id: str, actor: Mapping) -> None:
         aid = actor.get("id") if isinstance(actor, Mapping) else None
         if not isinstance(actor, Mapping) or actor.get("kind") != "human" or not aid \
-                or not set(self.human_roles(str(aid))):
+                or not set(quotas.roles_for(self.human_roles, project_id)(str(aid))):
             raise PolicyDenied("threat models are sent in and reviewed by a registered human of the plane's directory")
 
     @staticmethod
@@ -345,7 +345,7 @@ class ThreatModelDesk:
             return fn()
 
     def submit(self, project_id: str, tm: Mapping, actor: Mapping) -> dict:
-        self._human(actor)
+        self._human(project_id, actor)
 
         def run():
             if not isinstance(tm, Mapping):
@@ -358,7 +358,7 @@ class ThreatModelDesk:
         return self._locked(run)
 
     def review(self, project_id: str, record_id: str, expected_digest: str, actor: Mapping) -> dict:
-        self._human(actor)
+        self._human(project_id, actor)
 
         def run():
             reg = self._registry(project_id)

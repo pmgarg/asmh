@@ -17,7 +17,7 @@ from asmh.discovery.api import CAPABILITY as VALIDATION
 from asmh.knowledge.api import CAPABILITY as KNOWLEDGE
 from asmh.knowledge.api import CITATIONS, KnowledgeService, approved_names, context_entries, stack_text
 from asmh.ops.api import BUDGET_RISK, ITEM
-from asmh.policy.api import ORGANISATION_CHANGE, change_binds
+from asmh.policy.api import ORGANISATION_CHANGE, ORGANISATION_TRANSFER, change_binds, transfer_binds
 from asmh.sched.design_stage import ADR, ADR_ACCEPTANCE, acceptance_id, adr_problems, content_digest
 from asmh.sched.sign_in_reviews import sign_in_binds
 from asmh.verify.api import DEPS_FILE, SIGN_IN_SUBJECT, compiled_validation, declared_versions, release_run
@@ -35,13 +35,14 @@ def subject_binds(cp: Any) -> dict[str, Callable[[Any, str], Any]]:
         out |= {k: (lambda view, i, k=k: None if cp.operations is None else cp.operations.subject_binds()[k](view, i)) for k in (BUDGET_RISK, ITEM)}
     if phase >= 7:
         out[ORGANISATION_CHANGE] = change_binds                                # S7.2.2
+        out[ORGANISATION_TRANSFER] = transfer_binds
     return out
 
 
 class LatePhases:
     def __init__(self, cp: Any):
         self.cp, self.phase = cp, cp.engine.enabled_phase
-        self.validation = ProductValidation(cp.engine, cp.approvals, clock=cp.clock.iso, human_roles=cp.directory.human_roles,
+        self.validation = ProductValidation(cp.engine, cp.approvals, clock=cp.clock.iso, human_roles=cp.people,
                                             profiles_of=cp._profiles, compiled=lambda view, pid, commit: compiled_validation(release_run(view, pid, commit)))
         self.knowledge = KnowledgeService(cp.engine, clock=cp.clock.iso, evidence_of=self._evidence_of, versions_of=self._versions_of, revoked=self._revoked,
                                           adr_accepted=self._adr, keep_days=self._keep_days)

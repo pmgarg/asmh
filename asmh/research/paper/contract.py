@@ -26,7 +26,7 @@ from collections import Counter
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterable, Mapping, Protocol
 
-from asmh.core.api import RUNTIME_PHASE, Conflict, NotFound, PolicyDenied, ValidationError, record_digest, thaw
+from asmh.core.api import RUNTIME_PHASE, Conflict, NotFound, PolicyDenied, ValidationError, quotas, record_digest, thaw
 from asmh.research.broker import snapshot_text
 from asmh.research.checker import normalise_ws, quote_in_snapshot
 from asmh.research.quantities import quantities
@@ -457,8 +457,8 @@ class PaperContracts:
         return {CONTRACT_SUBJECT: whole, UNIT_SUBJECT: unit}
 
     # ---------------------------------------------------------------- what people do
-    def _human(self, principal: Mapping[str, str], roles: frozenset[str], what: str) -> dict[str, str]:
-        if principal.get("kind") != "human" or not roles & set(self.human_roles(str(principal.get("id")))):
+    def _human(self, project_id: str, principal: Mapping[str, str], roles: frozenset[str], what: str) -> dict[str, str]:
+        if principal.get("kind") != "human" or not roles & set(quotas.roles_for(self.human_roles, project_id)(str(principal.get("id")))):
             raise PolicyDenied(f"{what} needs a registered person who is {' or '.join(sorted(roles))}")
         return {"id": str(principal["id"]), "kind": "human"}
 
@@ -466,7 +466,7 @@ class PaperContracts:
                         idempotency_key: str) -> Any:
         """An expert's own rubric in place of the derived one, before the freeze."""
         self._on("register_rubric", "S5.2.4")
-        who = self._human(principal, frozenset({"expert"}), "a scientific rubric")
+        who = self._human(project_id, principal, frozenset({"expert"}), "a scientific rubric")
         p = self._get(project_id, contract_id)
         if p.data["status"] == FROZEN:
             raise Conflict("the contract is frozen, and its rubric with it")
@@ -481,7 +481,7 @@ class PaperContracts:
     def withdraw(self, *, project_id: str, contract_id: str, principal: Mapping[str, str], reason: str, idempotency_key: str) -> Any:
         """A person takes a contract back, a frozen one too; its task may then propose another. What was built on it stays on record under its digest."""
         self._on("withdraw", "S5.3.4")
-        who = self._human(principal, WITHDRAW_ROLES, "taking a paper contract back")
+        who = self._human(project_id, principal, WITHDRAW_ROLES, "taking a paper contract back")
         if not reason.strip():
             raise ValidationError("say why the contract is withdrawn")
         p = self._get(project_id, contract_id)

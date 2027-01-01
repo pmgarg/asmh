@@ -197,7 +197,7 @@ class ResearchPlane:
         """ControlPlane.research_factory in phase 2."""
         return R.ResearchController(
             engine, catalog=lambda pid: self.sources(pid)[0], approvals=self.approvals,
-            judge_route=self._judge_route, human_roles=self.cp.directory.human_roles,
+            judge_route=self._judge_route, human_roles=self.cp.people,
             indexed_repositories=self.s.indexed_repositories, clock=self.cp.clock.dt, phase=self.cp.deployed_phase,
             selected_level=selected_level, report_body=lambda run_id, digest: self.output_of(run_id, digest),
             **({"reproduction": self.paper.reproduction} if self.paper is not None else {}),
@@ -557,7 +557,7 @@ class ResearchPlane:
             raise Conflict(f"task {task_id} has ended")
         d = thaw(p.data["derived"])
         derived = R.DepthDecision(d["level"], d["rule"], tuple(d["detail"]), d["novelty_score"], d["signals_digest"])
-        roles = self.cp.directory.human_roles(str(actor.get("id"))) if actor.get("kind") == "human" else ()
+        roles = self.cp.roles_in(pid, str(actor.get("id"))) if actor.get("kind") == "human" else ()
         try:
             new = R.apply_override(derived, level, by=actor, roles=roles,
                                    review_granted_for=d["signals_digest"] if ok else None)

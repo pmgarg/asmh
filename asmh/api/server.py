@@ -31,7 +31,7 @@ import threading
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping, Protocol
 
-from asmh.core.api import (AsmhError, Command, Conflict, NotFound, PreconditionFailed, Unavailable, ValidationError, quotas,
+from asmh.core.api import (AsmhError, Command, Conflict, NotFound, PreconditionFailed, Unavailable, ValidationError, ReadView, project_owners, quotas,
                            entity_k5_record, new_id, refusal, thaw)
 from asmh.policy.api import ApiAuthorizer, Authorized, HumanToken, Operation, RunToken, operations
 from asmh.req.api import request_ref_for, request_ref_of
@@ -428,7 +428,11 @@ class ApiApp:
             raise ValidationError(f"a request can be accepted only in INTAKE or OPERATIONS, not {proj.state}")
         owners = list(proj.data.get("owners") or [])
         first = owners[0] if owners else None
-        owner = (first.get("id") if isinstance(first, Mapping) else first) or req.actor["id"]
+        owner = proj.data.get("owner") or (first.get("id") if isinstance(first, Mapping) else first) or req.actor["id"]
+        with self.engine.store.read() as u:
+            view = ReadView(u)
+            if quotas.organisation_of(view, req.project_id) is not None:             # P7-IR07: the owner of now, not who created the project
+                owner = min(project_owners(view, req.project_id), default=owner)
 
         def start(ctx: Any) -> None:
             """RUN-11: the project's reference to the request and P01/P15 commit WITH the acceptance, or none of them does:
@@ -442,7 +446,7 @@ class ApiApp:
                     "project_id": req.project_id, "request_ref": request_ref_of(accepted), "accepted_by": req.actor}, 0)
             ctx.put_entity("project", proj.entity_id, proj.state,
                            {**thaw(proj.data), "request_ref": request_ref_of(accepted),        # K5 artifactRef
-                            "request_accepted": True, "owner": proj.data.get("owner") or owner, **change}, proj.version)
+                            "request_accepted": True, "owner": owner, **change}, proj.version)
             ctx.transition("project", proj.entity_id, tid,
                            guard_inputs={"request_id": r.entity_id, "accepted_by": req.actor.get("id")})
         self.engine.put_record("project_request", r.entity_id, {**thaw(r.data), "status": "ACCEPTED",

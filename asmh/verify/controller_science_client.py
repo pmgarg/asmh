@@ -9,7 +9,7 @@ from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, Callable, ContextManager, Mapping, Sequence
 
-from asmh.core.api import PolicyDenied, ValidationError, record_digest, thaw
+from asmh.core.api import PolicyDenied, ValidationError, quotas, record_digest, thaw
 from asmh.verify.controller_client import VerificationService, packed
 from asmh.verify.scientific import Dataset, ScientificReplays
 from asmh.verify.scientific.phase import require_phase
@@ -82,7 +82,7 @@ class RemoteReplays(ScientificReplays):
         if signed is None:
             raise PolicyDenied("OWNER: with the verification controller's own process an expert's decision counts with their signature only: sign it with "
                                "tools/reviewer_cli.py owner-operation --capability REPLAY_DECISION --operation decide")
-        if principal.get("kind") != "human" or "expert" not in set(self.human_roles(str(principal.get("id")))):
+        if principal.get("kind") != "human" or "expert" not in set(quotas.roles_for(self.human_roles, project_id)(str(principal.get("id")))):
             raise PolicyDenied("a scientific replay is reviewed by a registered person with the role expert")
         data = self.get(project_id, replay_id)
         if data["status"] == "AWAITING_EXPERT" and expected_digest != record_digest(data["record"]):

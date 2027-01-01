@@ -249,7 +249,7 @@ class DependencyController:
                  org: OrgContext, admission_policy: Mapping[str, Any], wheelhouse: Path,
                  policy_input: Callable[[Mapping[str, Any], str, str, Mapping[str, Any]], Mapping[str, Any]],
                  environment: Mapping[str, str] | None = None, clock: Callable[[], datetime] | None = None,
-                 run_profile_of: Callable[[Any], str | None] | None = None):
+                 run_profile_of: Callable[[Any], str | None] | None = None, human_roles: Callable[[Any], Any] | None = None):
         """`run_profile_of(run id)`: the profile of the run's ACTIVE sandbox as its manager committed it (run_profile_of of
         research_route); without it no scratch dependency of a RESEARCH run passes the deny floor."""
         self.run_profile_of = run_profile_of
@@ -264,7 +264,7 @@ class DependencyController:
         self.wheelhouse, self.policy_input = Path(wheelhouse), policy_input
         self.env = dict(environment or default_environment())
         kw = {} if clock is None else {"clock": clock}
-        self.admissions = EngineDependencyAdmissions(engine, project_id=project_id, **kw)
+        self.admissions = EngineDependencyAdmissions(engine, project_id=project_id, human_roles=human_roles, **kw)
 
     # ---- facts and closure
     def _closure(self, lock: Sequence[Mapping[str, str]], root: str) -> tuple[list[dict], list[FetchedArtifact]]:

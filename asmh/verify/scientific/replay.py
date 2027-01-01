@@ -23,7 +23,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
-from asmh.core.api import (RUNTIME_PHASE, Conflict, NotFound, PolicyDenied, Unavailable, ValidationError, bounded, record_digest, thaw, workdirs)
+from asmh.core.api import (RUNTIME_PHASE, Conflict, NotFound, PolicyDenied, Unavailable, ValidationError, bounded, quotas, record_digest, thaw, workdirs)
 from asmh.schemas import k5
 from asmh.verify.scientific.numeric import comparison, frozen_targets, refuse_claimed_verdict, with_verdict
 from asmh.verify.scientific.package import KINDS, LOCKFILES, Clean, Dataset, Run, clean_package, run_once, shown
@@ -210,7 +210,7 @@ class ScientificReplays:
         """The expert's decision on exactly the record they read (`expected_digest` is its digest). The verdict is computed from it, not given.
         `signed`: the file they signed it with; the verification controller's own process takes nothing else (controller_science_client.py)."""
         require_phase(self.phase, "review", STORY)
-        if principal.get("kind") != "human" or "expert" not in set(self.human_roles(str(principal.get("id")))):
+        if principal.get("kind") != "human" or "expert" not in set(quotas.roles_for(self.human_roles, project_id)(str(principal.get("id")))):
             raise PolicyDenied("a scientific replay is reviewed by a registered person with the role expert")
         data, version = self._get(project_id, replay_id)
         if data is None:

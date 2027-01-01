@@ -196,8 +196,9 @@ class EngineDependencyAdmissions:
     only by the admission service and read back verified by the installer. Every check runs again at `load`, so an
     approval that was revoked, went stale or expired since the admission was recorded stops the install."""
 
-    def __init__(self, engine: Any, *, project_id: str, clock: Any = _now):
-        self.engine, self.project_id, self.clock = engine, project_id, clock
+    def __init__(self, engine: Any, *, project_id: str, clock: Any = _now, human_roles: Any = None):
+        """`human_roles(person)`: what the person may do in this project; then the role a caller names is not believed (`revoke`)."""
+        self.engine, self.project_id, self.clock, self.human_roles = engine, project_id, clock, human_roles
 
     def _policy_decision(self, u: Any, ca: ClosureAdmission) -> str | None:
         ev = u.events.find(ca.policy_decision_id, ca.policy_decision_id)
@@ -331,6 +332,8 @@ class EngineDependencyAdmissions:
         kind, role = str(by.get("kind") or ""), str(by.get("role") or "")
         if not ((kind == "human" and role in REVOKERS) or dict(by) == ADMISSION_ACTOR):
             raise PolicyDenied("an admission is revoked by an owner or security approver, or the admission service")
+        if kind == "human" and self.human_roles is not None and role not in self.human_roles(by.get("id")):
+            raise PolicyDenied(f"{by.get('id')} does not have the role {role} in project {self.project_id}")
         if not str(reason).strip():
             raise ValidationError("a revocation states its reason")
         with self.engine.store.read() as u:

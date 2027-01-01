@@ -17,7 +17,7 @@ from contextlib import nullcontext
 from dataclasses import replace
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import Conflict, EffectContext, GuardContext, PreconditionFailed, create_intent, record_digest, thaw
+from asmh.core.api import Conflict, EffectContext, GuardContext, PreconditionFailed, create_intent, quotas, record_digest, thaw
 from asmh.gates.api import NOT_APPLICABLE
 from asmh.release.api import CONTROLLER, PRODUCTION, STAGING, Unsigned, confirmed_intent, end_refusal, intent_params, manifest_digest
 from asmh.sched.release_tree import (IN_PRODUCTION, ReleaseTree, manifest_of, order_problem, releases, serving_release, serving_steps)
@@ -156,7 +156,8 @@ class ReleaseMachine:
         rel, actor = ctx.entity, ctx.command.actor or {}
         if (ctx.command.guard_inputs or {}).get("session"):
             who = actor.get("id")
-            ok = actor.get("kind") == "human" and self.cp.directory.is_human(who) and ABANDON_ROLES & set(self.cp.directory.human_roles(who))
+            ok = actor.get("kind") == "human" and self.cp.directory.is_human(who) and ABANDON_ROLES & quotas.roles_there(
+                ctx.view, rel.data.get("project_id"), who, self.cp.directory.human_roles(who))
             return bool(ok), f"{who} may not abandon a release"
         if dict(actor) != CONTROLLER:
             return False, "only the release controller applies the rule"

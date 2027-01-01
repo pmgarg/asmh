@@ -30,7 +30,7 @@ import math
 from datetime import datetime
 from typing import Any, Callable, Iterable, Mapping
 
-from asmh.core.api import NotFound, PolicyDenied, ReadView, ValidationError, record_digest, thaw
+from asmh.core.api import NotFound, PolicyDenied, ReadView, ValidationError, quotas, record_digest, thaw
 from asmh.policy.approvals import APPROVER_ROLES, ApprovalService, Directory, binds_digest
 
 LEVELS = ("LOW", "MEDIUM", "HIGH")
@@ -203,8 +203,12 @@ class RiskRegister(_Records):
             what = " and ".join([*([f"lowering {', '.join(lowered)}"] if lowered else []),
                                  *(["naming another owner"] if new_owner else [])])
             who = actor.get("id")
-            if actor.get("kind") != "human" or not self.directory.is_human(who) or not (
-                    who == before["owner"]["id"] or self.directory.human_roles(who) & APPROVER_ROLES[ACCEPTANCE_KIND]):
+            with self.engine.store.read() as u:                 # P7-IR07: of the project as it stands now, in an organisation too
+                view = ReadView(u)
+                held = quotas.roles_there(view, self.project_id, who, self.directory.human_roles(who))
+                named = who == before["owner"]["id"] and bool(held) | (quotas.organisation_of(view, self.project_id) is None) \
+                    and not quotas.owned_before(view, self.project_id, who)
+            if actor.get("kind") != "human" or not self.directory.is_human(who) or not (named or held & APPROVER_ROLES[ACCEPTANCE_KIND]):
                 raise PolicyDenied(f"{what} of risk {risk_key} is a decision of its registered human owner or of a "
                                    f"human who may decide a {ACCEPTANCE_KIND}, not of {who}")
         if new_owner and not self.directory.is_human(e["owner"]["id"]):

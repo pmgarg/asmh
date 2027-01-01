@@ -33,7 +33,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Mapping
 
-from asmh.core.api import Conflict, PolicyDenied, ReadView, ValidationError, new_id, record_digest, thaw
+from asmh.core.api import Conflict, PolicyDenied, ReadView, ValidationError, new_id, quotas, record_digest, thaw
 from asmh.policy.api import binds_digest
 from asmh.verify.jobs import CONTROLLER
 from asmh.verify.journeys import SHOWS_TWICE, UNIQUENESS
@@ -107,7 +107,7 @@ class HumanJudgedReview:
 
     def bind(self, project_id: str, snapshot: Any) -> "HumanJudgedReview":
         """The port for one session: ProductValidationService binds it to its project and frozen snapshot."""
-        return HumanJudgedReview(self.engine, self.approvals, self.human_roles, project_id, snapshot)
+        return HumanJudgedReview(self.engine, self.approvals, quotas.roles_for(self.human_roles, project_id), project_id, snapshot)
 
     # ------------------------------------------------------------------ the judge port
     def __call__(self, check: Mapping, observations: list) -> dict:

@@ -76,7 +76,7 @@ class TrajectoryControl:
     # ------------------------------------------------------------------------------------------- registry
     def register_environments(self, project_id: str, environments: Sequence[Mapping[str, Any]], *,
                               actor: Mapping[str, str]) -> dict[str, Any]:
-        if actor.get("kind") != "human" or not set(self.cp.directory.human_roles(actor.get("id"))) & WRITERS:
+        if actor.get("kind") != "human" or not self.cp.roles_in(project_id, actor.get("id")) & WRITERS:
             raise PolicyDenied("only the owner or a security approver records the project's environments")
         if (E := registry_problems(environments)):
             raise ValidationError(f"environment registry refused: {E[:3]}")

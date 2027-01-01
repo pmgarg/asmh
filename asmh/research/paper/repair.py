@@ -28,7 +28,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
-from asmh.core.api import RUNTIME_PHASE, Conflict, NotFound, PolicyDenied, ValidationError, bytes_digest, new_id, record_digest, thaw
+from asmh.core.api import RUNTIME_PHASE, Conflict, NotFound, PolicyDenied, ValidationError, bytes_digest, new_id, quotas, record_digest, thaw
 from asmh.research.paper.contract import CONTROLLER, PaperContracts, _rules, active, file_dependencies, surface_path, surface_symbol
 from asmh.research.paper.generate import provenance_problems, region_problems
 from asmh.research.paper.observe import observed_imports, surface_verdict
@@ -172,7 +172,7 @@ class PaperBuilds:
                       idempotency_key: str) -> Step:
         """A person's own verdict on every unit the uncalibrated review read."""
         self._on("decide_review")
-        if principal.get("kind") != "human" or not REVIEW_ROLES & set(self.human_roles(str(principal.get("id")))):
+        if principal.get("kind") != "human" or not REVIEW_ROLES & set(quotas.roles_for(self.human_roles, project_id)(str(principal.get("id")))):
             raise PolicyDenied("a requirement review is decided by a registered person with the qa or expert role")
         _, bid, b, version = self._open(project_id, contract_id)
         r = self._base(b)
@@ -188,7 +188,7 @@ class PaperBuilds:
     def refuse_review(self, *, project_id: str, contract_id: str, commit: str, principal: Mapping[str, str], reason: str, idempotency_key: str) -> Step:
         """A person does not accept what an uncalibrated judge read: nothing of it counts, and another review is asked for."""
         self._on("refuse_review")
-        if principal.get("kind") != "human" or not REVIEW_ROLES & set(self.human_roles(str(principal.get("id")))):
+        if principal.get("kind") != "human" or not REVIEW_ROLES & set(quotas.roles_for(self.human_roles, project_id)(str(principal.get("id")))):
             raise PolicyDenied("a requirement review is decided by a registered person with the qa or expert role")
         _, bid, b, version = self._open(project_id, contract_id)
         r = self._base(b)

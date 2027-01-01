@@ -24,6 +24,7 @@ from typing import Any, Callable, Mapping, Protocol
 
 import yaml
 
+from asmh.core import quotas
 from asmh.core.frozen import thaw
 from asmh.core.interfaces import Conflict, Outage, PreconditionFailed, ValidationError, new_id, record_digest
 from asmh.core.store import OutboxItem
@@ -241,7 +242,8 @@ def intent_guards(*, clock: Callable[[], float] = time.time,
             return False, "no resolution recording the observed external state and an observation reference"
         by = r.get("by")
         actor = ctx.command.actor or {}
-        if directory is None or not directory.is_human(by) or "owner" not in directory.human_roles(by):
+        if directory is None or not directory.is_human(by) or "owner" not in quotas.roles_there(
+                ctx.view, _intent(ctx).get("project_id") or ctx.command.project_id, by, directory.human_roles(by)):
             return False, "the resolution was not made by a registered owner"
         if actor.get("kind") != "human" or actor.get("id") != by or not (ctx.command.guard_inputs or {}).get("session"):
             return False, "the resolver is not the authenticated human of this command"

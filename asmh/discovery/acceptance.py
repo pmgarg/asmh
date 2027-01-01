@@ -25,7 +25,7 @@ import json
 from dataclasses import replace
 from typing import Any, Callable, Iterable, Mapping
 
-from asmh.core.api import PolicyDenied, ReadView, ValidationError, record_digest, thaw
+from asmh.core.api import PolicyDenied, ReadView, ValidationError, project_owners, quotas, record_digest, thaw
 from asmh.discovery.intake import review_report
 from asmh.discovery.report import APPROVAL_KIND, PLAN_FIELD, effective, revision
 from asmh.discovery.validation_plan import (ACCEPTANCE_APPROVAL_KIND, WEB_SAAS_PROFILE, Acceptance, ProductValidationPlan, _utc, acceptance_binds,
@@ -87,8 +87,8 @@ class ProductValidation:
         self.human_roles, self.profiles_of, self.compiled = human_roles, profiles_of, compiled
 
     # ------------------------------------------------------------------------------------------------ the plan
-    def _role_of(self, person: str) -> str | None:
-        may = set(self.human_roles(person)) & APPROVER_ROLES[ACCEPTANCE_APPROVAL_KIND]
+    def _role_of(self, project_id: str, person: str, view: Any = None) -> str | None:
+        may = set(quotas.roles_for(self.human_roles, project_id, view)(person)) & APPROVER_ROLES[ACCEPTANCE_APPROVAL_KIND]
         return "owner" if "owner" in may else min(may, default=None)
 
     def _parse(self, view: Any, project_id: str, report: Mapping[str, Any]) -> ProductValidationPlan:
@@ -103,11 +103,11 @@ class ProductValidation:
         """The discovery review of a plane with this control: `review_report`, a complete plan and people who can accept."""
         out = review_report(view, project_id, report)
         plan = self._parse(view, project_id, report)
-        unable = [f"{a.person!r} ({a.role})" for a in plan.acceptance if self._role_of(a.person) is None]
+        unable = [f"{a.person!r} ({a.role})" for a in plan.acceptance if self._role_of(project_id, a.person, view) is None]
         if unable:
-            owner = (view.projection("project", project_id).data or {}).get("owner")
+            owner = " or ".join(repr(o) for o in sorted(project_owners(view, project_id))) or "(nobody is recorded)"
             raise ValidationError(f"nobody can accept as {', '.join(unable)}: contact_ref names a person of the trusted directory who may "
-                                  f"decide reviews, for example the project's owner {owner!r}; the owner adds others there")
+                                  f"decide reviews, for example the project's owner {owner}; the owner adds others there")
         out["summary"]["accepts_each_increment"] = [{"role": a.role, "person": a.person} for a in plan.acceptance]
         return out
 
@@ -288,15 +288,16 @@ class ProductValidation:
             return None
         return acceptance_binds(plan, increment_digest(thaw(release.data)), since, about)
 
-    def _evaluates(self, plan: ProductValidationPlan) -> Callable[[str], bool]:
+    def _evaluates(self, plan: ProductValidationPlan, view: Any = None) -> Callable[[str], bool]:
         """Who evaluates independently: a reviewer of the directory who accepts nothing of this product."""
         accept = {a.person for a in plan.acceptance}
-        return lambda person: person not in accept and EVALUATOR in self.human_roles(person)
+        roles = quotas.roles_for(self.human_roles, plan.project_id, view)
+        return lambda person: person not in accept and EVALUATOR in roles(person)
 
     def _refusal(self, view: Any, plan: ProductValidationPlan, since: str | None, release_id: str, release: Mapping[str, Any], now: str) -> str | None:
-        if gone := [a.person for a in plan.acceptance if self._role_of(a.person) is None]:
+        if gone := [a.person for a in plan.acceptance if self._role_of(plan.project_id, a.person, view) is None]:
             return f"{', '.join(gone)} may no longer decide a review: the earlier answer has no authority"
-        if why := promotion_refusal(plan, increment_digest(release), _approvals(view, plan.project_id), evaluates=self._evaluates(plan), now=now, since=since,
+        if why := promotion_refusal(plan, increment_digest(release), _approvals(view, plan.project_id), evaluates=self._evaluates(plan, view), now=now, since=since,
                                     compiled=self.compiled(view, plan.project_id, release["source_commit"])):
             return why
         gates = view.projection("record:gate_status", release_id)
@@ -357,7 +358,7 @@ class ProductValidation:
         bound = binds_digest(binds)
         if obligation is None:
             kind, counts, whom, action = SUBJECT, lambda p: p == person, person, "accept.increment"
-            item, needs = {"release": release_id, "increment": increment, "person": person, "role": role}, self._role_of(person)
+            item, needs = {"release": release_id, "increment": increment, "person": person, "role": role}, self._role_of(plan.project_id, person)
             shown = {"person": person, "role": role, "question": f"Does this increment do what {role} needs? A yes counts only from {person}, for exactly "
                                                                  "these bytes."}
             if needs is None:
@@ -464,7 +465,7 @@ class ProductValidation:
             raise ValidationError("this answer is about another report or other changes than there are now")
         if wrong := [k for k in MUST_HOLD if target[k] not in (VALID, CHANGED)]:
             raise ValidationError(f"say of each of {', '.join(MUST_HOLD)} that it is {VALID} or {CHANGED}: {wrong}")
-        if target["stakeholders"] == VALID and (gone := [a.person for a in plan.acceptance if self._role_of(a.person) is None]):
+        if target["stakeholders"] == VALID and (gone := [a.person for a in plan.acceptance if self._role_of(project_id, a.person) is None]):
             raise ValidationError(f"the stakeholders are not valid any more: {', '.join(gone)} may no longer decide a review. Hand in an updated report")
         rec = {**target, "project_id": project_id, "recorded_by": str(signed["decided_by"]), "authorization": str(signed["authorization"])}
         if said is not None and said != rec:

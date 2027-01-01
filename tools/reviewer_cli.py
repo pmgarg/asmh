@@ -144,6 +144,10 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
                              --credential-file PATH --out FILE
         CR-0080: OWNER_APPROVER or INDEPENDENT_VERIFIER. Allow one named, nonmandatory test of a library's own suite to skip itself, for this version
         of its file and this product configuration, at most 90 days (asmh.verify.allowed_skips). The skip never counts as passed.
+  reviewer_cli.py platform-administrator (--grant --days N | --revoke) --identity NAME --person WHO --reason TEXT [--file ADMINISTRATORS.json]
+                             --register GOVERNANCE-REGISTER.json --credential-file PATH --out FILE
+        CR-0191: OWNER_APPROVER only. Give another person the grant to set up organisations on the plane, at most 366 days, or take it back, as the
+        next signed order of governance/reviewers/platform-administrators.json (asmh.evals.platform_grants). FILE is that file with the order added
   reviewer_cli.py heldout-approve --request REQUEST.json --days N --reason TEXT --ref REF --credential-file PATH --out FILE
   reviewer_cli.py heldout-revoke --approval APPROVAL.json --reason TEXT --ref REF --credential-file PATH --out FILE
   reviewer_cli.py heldout-result --aggregate AGGREGATE.json --approval APPROVAL.json --credential-file PATH --out FILE
@@ -1276,6 +1280,15 @@ def _main(argv, confirm) -> int:
         p.add_argument(a, required=True)
     p.add_argument("--repo", default=".", help="your checkout of the library, where you read --file")
     p.add_argument("--days", type=int, required=True)
+    p = sub.add_parser("platform-administrator")
+    q = p.add_mutually_exclusive_group(required=True)
+    q.add_argument("--grant", action="store_true")
+    q.add_argument("--revoke", action="store_true")
+    p.add_argument("--days", type=int)
+    p.add_argument("--credential-file")
+    p.add_argument("--file", help="your copy of governance/reviewers/platform-administrators.json; left out: the branch has none yet")
+    for a in ("--identity", "--person", "--reason", "--register", "--out"):
+        p.add_argument(a, required=True)
     p = sub.add_parser("heldout-revoke")
     p.add_argument("--credential-file")
     for a in ("--approval", "--reason", "--ref", "--out"):
@@ -1537,6 +1550,14 @@ def _main(argv, confirm) -> int:
                                 days=args.days, credential=cred)
             _write_new(args.out, SK.sign(body, cred, lambda text: confirm(SK.shown(basis) + "\n" + text)))
             print(f"signed allowance written to {args.out}: add it to native.allowed_skips of the product configuration")
+        elif args.cmd == "platform-administrator":
+            from asmh.evals import platform_grants as PG
+            cred = load_credential(_cred_path(args))
+            doc = None if args.file is None else json.loads(Path(args.file).read_text(encoding="utf-8"))
+            body = PG.new_order(doc, action=PG.GRANT if args.grant else PG.REVOKE, identity=args.identity, person=args.person, reason=args.reason,
+                                credential=cred, days=args.days)
+            _write_new(args.out, PG.signed(doc, body, cred, confirm, ReviewerTrust(ReviewerRegister.load(Path(args.register)))))
+            print(f"signed order {body['number']} written to {args.out}: it holds once it is {PG.FILE} of the governance branch")
         elif args.cmd in ("heldout-approve", "heldout-revoke", "heldout-result"):
             from asmh.evals import heldout_approval as HA
             cred = load_credential(_cred_path(args))

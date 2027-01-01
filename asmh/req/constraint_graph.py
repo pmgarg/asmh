@@ -49,7 +49,7 @@ import subprocess
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
-from asmh.core.api import Conflict, PolicyDenied, ValidationError, patterns, record_digest, thaw
+from asmh.core.api import Conflict, PolicyDenied, ValidationError, patterns, quotas, record_digest, thaw
 
 PRIORITIES = ("MANDATORY", "PREFERRED")
 CHECK_KINDS = ("RULE", "TEST", "LLM_JUDGE", "MANUAL")
@@ -1285,11 +1285,13 @@ class ConstraintRegister:
         self._put(c["project_id"], rec, actor, "propose")
         return rec
 
-    def accept(self, project_id: str, key: str, *, actor: Mapping[str, str], at: str) -> dict[str, Any]:
+    def accept(self, project_id: str, key: str, *, actor: Mapping[str, str], at: str, granted_as: Iterable[str] | None = None) -> dict[str, Any]:
         """Owner or architect (human) only. Refused when the accepted set plus this constraint has a structural
         problem or a MANDATORY-vs-MANDATORY (or unrankable) conflict (A-R3-3). The previous accepted version of the
-        same constraint is superseded in the same event."""
-        if actor.get("kind") != "human" or not set(self.roles(actor["id"])) & set(ACCEPTORS):
+        same constraint is superseded in the same event. `granted_as`: the roles of the person whose GRANTED review of exactly this constraint is
+        carried out here (`standing`): what they decided stays when another owns the project since; without one it is a new act (P7-IR07)."""
+        held = quotas.roles_for(self.roles, project_id)(actor["id"]) if granted_as is None else granted_as
+        if actor.get("kind") != "human" or not set(held) & set(ACCEPTORS):
             raise PolicyDenied("only the owner or an architect accepts a constraint")
         rec = self.get(project_id, key)
         if rec is None:
@@ -1338,7 +1340,7 @@ class ConstraintRegister:
         auto = rec["constraint"]["check_kind"] in AUTOMATED
         if auto and not (actor.get("kind") == "service" and actor.get("id") == "asmh-verification-controller"):
             raise PolicyDenied("an automated constraint result comes only from the verification controller")
-        if not auto and not (actor.get("kind") == "human" and QA_ROLE in set(self.roles(actor["id"]))):
+        if not auto and not (actor.get("kind") == "human" and QA_ROLE in set(quotas.roles_for(self.roles, project_id)(actor["id"]))):
             raise PolicyDenied("a MANUAL or LLM_JUDGE constraint check is recorded by a QA human")
         rid = _derived_id("evd", "constraint_check", project_id, key, of)
         with self.engine.store.read() as u:

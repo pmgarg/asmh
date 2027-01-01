@@ -457,7 +457,7 @@ class OwnerOperations:
         _exactly(target, "requirement", "version", "change", "reason")
         owner = self._owner(project_id, grant)
         others = {p: self.other_person(p, owner["id"]) for p in self.cp.directory.principals
-                  if p != owner["id"] and "owner" in self.cp.directory.human_roles(p)}
+                  if p != owner["id"] and "owner" in self.cp.roles_in(project_id, p)}
         if all(others.values()):
             raise ValidationError("you would be the author of the new version, and its review and its approval need another person with the "
                                   "owner role: " + ("; ".join(f"{p}: {why}" for p, why in sorted(others.items()))
@@ -618,9 +618,9 @@ class OwnerOperations:
         """Who may sign: an owner of the project; the answers to a labelling sheet, a person with a labeller's role; about a replay, an expert."""
         return {"CALIBRATION_LABELS": self._labeller, "REPLAY_DECISION": self._expert}.get(capability, self._owner)
 
-    def _labeller(self, _project_id: str, grant: dict) -> dict[str, str]:
+    def _labeller(self, project_id: str, grant: dict) -> dict[str, str]:
         from asmh.verify.api import LABELLER_ROLES
-        if not LABELLER_ROLES & set(self.cp.directory.human_roles(grant["decided_by"])):
+        if not LABELLER_ROLES & self.cp.roles_in(project_id, grant["decided_by"]):
             raise PolicyDenied(f"labels: {grant['decided_by']} is no person of this plane's directory with the role {', '.join(sorted(LABELLER_ROLES))}")
         return {"id": grant["decided_by"], "kind": "human"}
 
@@ -777,8 +777,8 @@ class OwnerOperations:
                                   policy_bundle=self.cp.policy_bundle_in_force())
 
     # ---- an expert's decision on a replay (S5.2.4)
-    def _expert(self, _project_id: str, grant: dict) -> dict[str, str]:
-        if "expert" not in self.cp.directory.human_roles(grant["decided_by"]):
+    def _expert(self, project_id: str, grant: dict) -> dict[str, str]:
+        if "expert" not in self.cp.roles_in(project_id, grant["decided_by"]):
             raise PolicyDenied(f"a replay is decided by an expert, and {grant['decided_by']} is no person of this plane's directory with the role expert")
         return {"id": grant["decided_by"], "kind": "human"}
 

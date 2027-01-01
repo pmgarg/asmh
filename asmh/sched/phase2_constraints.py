@@ -95,19 +95,33 @@ def trajectory_evidence(events: Any, run_ids: Any) -> tuple[list[dict], list[dic
     return commands, network
 
 
+class _Roles:
+    """The register's port `roles`: what the plane's people are to a constraint, in the project it is of (P7-IR07)."""
+
+    def __init__(self, people: Any):
+        self.people = people
+
+    @staticmethod
+    def named(held: Any) -> set[str]:
+        return {r for k in held for r in ROLES.get(k, ())}
+
+    def __call__(self, principal: str) -> set[str]:
+        return self.named(self.people(principal))
+
+    def of(self, project_id: str, view: Any = None) -> Any:
+        return lambda principal: self.named(self.people.of(project_id, view)(principal))
+
+
 class ConstraintControl:
     def __init__(self, cp: Any):
         self.cp = cp
-        self.register = ConstraintRegister(cp.engine, roles=self._roles, current=self._version,
+        self.register = ConstraintRegister(cp.engine, roles=_Roles(cp.people), current=self._version,
                                            task_state=self._task_state)
         self.held: Any = None                      # (project, what an evaluation states) -> its signed evidence is stored (asmh.sched.phase2)
         self.service: Any = None                   # project -> what has the verification controller's service sign an evaluation; None: this plane signs
         self.refused: dict[str, str] = {}          # evaluation -> why the service did not sign it when it was last asked
 
     # ------------------------------------------------------------------------------------------- register ports
-    def _roles(self, principal: str) -> set[str]:
-        return {r for k in self.cp.directory.human_roles(principal) for r in ROLES.get(k, ())}
-
     def _version(self, ref: str) -> int | None:
         with self.cp.store.read() as u:
             p = u.projections.get("requirement", ref.split(".", 1)[0])
@@ -162,7 +176,8 @@ class ConstraintControl:
                 out.append({"action": "CONSTRAINT_REVIEW", "constraint": key, "state": state})
                 continue
             try:
-                self.register.accept(project_id, key, actor=who, at=self.cp.clock.iso())
+                self.register.accept(project_id, key, actor=who, at=self.cp.clock.iso(),                # the grant was theirs to give, and stands
+                                     granted_as=_Roles.named(self.cp.directory.human_roles(who["id"])))
                 out.append({"action": "CONSTRAINT_ACCEPTED", "constraint": key})
             except PolicyDenied as ex:
                 self.cp.waits.escalate(project_id, f"constraint:{key}", f"constraint {key} cannot be accepted: {ex}",

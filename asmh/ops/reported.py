@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import PolicyDenied, PreconditionFailed, ValidationError
+from asmh.core.api import PolicyDenied, PreconditionFailed, ValidationError, quotas
 from asmh.ops.interface import ProtectedTests
 from asmh.ops.records import bounded, iso, told
 
@@ -32,7 +32,7 @@ class ShownByTest:
         if self.tests is None or self.roles is None:
             raise PreconditionFailed("the protected tests of the project are not composed with its operations: no test could be named")
         who = by.get("id")
-        if by.get("kind") != "human" or not isinstance(who, str) or ROLE not in self.roles(who):
+        if by.get("kind") != "human" or not isinstance(who, str) or ROLE not in quotas.roles_for(self.roles, project_id, view)(who):
             raise PolicyDenied(f"which test shows that a reported vulnerability is gone is stated by a person in the role {ROLE}")
         if not isinstance(said, Mapping) or set(said) != FIELDS or not all(isinstance(said[k], str) and said[k].strip() for k in FIELDS):
             raise ValidationError(f"the statement is an object of {sorted(FIELDS)}")

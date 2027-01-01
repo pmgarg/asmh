@@ -13,6 +13,9 @@ Who may act comes only from a record that is there now, never from one that is m
     who brings a project in                     its recorded owner, or a holder of the platform grant
     who works on a member project               the people recorded for the organisation; the platform grant does not open it
     who does the owner's work there             the one owner of the membership record (`quotas.withheld_roles`)
+    who lets a project go, who takes it in      a transfer needs two approvals: a security approver among the people of the organisation that
+                                                gives it, and another among the people of the one that receives it, who sees the project, the
+                                                owner, the version of the transfer, and the policy and quotas the project comes under
     which rules hold for it                     the organisation's policy; without one no project comes in
 A first change also records that the project administers an organisation.
 
@@ -38,12 +41,12 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterable, Mapping
 
-from asmh.core.api import (Conflict, NotFound, PolicyDenied, ReadView, ValidationError, budget_amounts, new_id, quotas, record_digest,
+from asmh.core.api import (Conflict, NotFound, PolicyDenied, ReadView, ValidationError, budget_amounts, new_id, one_person, project_owners, quotas, record_digest,
                            thaw)
 from asmh.policy.approvals import canonical_binds
 
 PHASE = 7
-CHANGE, POLICY, OVERRIDE = "organisation_change", "organisation_policy", "organisation_override"
+CHANGE, POLICY, OVERRIDE, TRANSFER = "organisation_change", "organisation_policy", "organisation_override", "organisation_transfer"
 SUBJECT = CHANGE
 KINDS = ("POLICY", "QUOTA", "PERSON", "MEMBER", "OVERRIDE")
 RELEASE_AT_REST = ("DRAFT", "DEPLOYED", "ROLLED_BACK", "FAILED")
@@ -95,6 +98,29 @@ def change_binds(view: Any, change_id: str) -> dict[str, Any] | None:
     if _version(view, _target(d["organisation"], d["what"], d["body"])) != d["base"]:
         return None
     return canonical_binds({"artifact_digests": [record_digest(d)]})
+
+
+def _terms(view: Any, change: str, d: Mapping[str, Any]) -> dict[str, Any] | None:
+    """What a transfer between organisations is about, as both approvals bind it: the project, both organisations, the proposed owner, the
+    version of the membership it makes, and what the receiving organisation answers for from then on. None: the change is no transfer."""
+    b = d["body"]
+    if d["what"] != "MEMBER" or b["to"] == d["organisation"]:
+        return None
+    policy = view.projection(f"record:{POLICY}", b["to"])
+    quota = view.projection(f"record:{quotas.QUOTA}", quotas.quota_id(b["to"], "organisation", b["to"]))
+    return {"change": change, "change_digest": record_digest({k: v for k, v in d.items() if k != "project_id"}), "project": b["project"], "from": d["organisation"], "to": b["to"], "owner": b["owner"],
+            "version": d["base"] + 1, **{f"receiving_{k}": None if p is None else {"version": p.version, "digest": record_digest(thaw(p.data))}
+                                         for k, p in (("policy", policy), ("quota", quota))}}
+
+
+def transfer_binds(view: Any, change_id: str) -> dict[str, Any] | None:
+    """What the approval of the receiving organisation binds: the terms it was shown (`record:organisation_transfer` in its own chain), while
+    they are the present ones. None: the transfer was applied, its base has moved on, or the receiving policy or quota is another by now."""
+    shown, p = view.projection(f"record:{TRANSFER}", change_id), view.projection(f"record:{CHANGE}", change_id)
+    if shown is None or p is None or change_binds(view, change_id) is None:
+        return None
+    terms = {k: v for k, v in thaw(shown.data).items() if k != "project_id"}
+    return canonical_binds({"artifact_digests": [record_digest(terms)]}) if terms == _terms(view, change_id, thaw(p.data)) else None
 
 
 def effective(view: Any, project_id: Any) -> dict[str, Any] | None:
@@ -161,7 +187,8 @@ class Organisations:
             raise PolicyDenied(f"organisations are disabled until phase {PHASE} (runtime phase {self.engine.enabled_phase})")
 
     def propose(self, organisation: str, what: str, body: Mapping[str, Any], *, by: Mapping[str, str], reason: str) -> dict[str, str]:
-        """Record the change and ask for its approval: {"change", "approval"}."""
+        """Record the change and ask for its approval: {"change", "approval"}. A transfer to another organisation asks that one too
+        ("acceptance"): the releasing organisation lets the project go, the receiving one takes it, and neither decides for the other."""
         self._ready()
         if (by or {}).get("kind") != "human" or not self.directory.is_human(by.get("id")):
             raise PolicyDenied("a person proposes a change of the organisation")
@@ -182,17 +209,28 @@ class Organisations:
                 "proposed_by": dict(by)}
 
         def begin(ctx: Any) -> None:                                     # from now on it administers an organisation (quotas.stranger)
+            if (terms := _terms(ctx.view, change, data)) is not None:    # what the receiving organisation reads and approves, in its own chain
+                ctx.acting_as(CONTROL_PLANE).put_entity(f"record:{TRANSFER}", change, "RECORDED", {**terms, "project_id": terms["to"]}, 0, project_id=terms["to"])
             if not quotas.is_administration(ctx.view, organisation):
-                ctx.put_entity(f"record:{quotas.ADMINISTRATION}", quotas.administration_id(organisation), "RECORDED",
+                ctx.put_entity("record:organisation_administration", quotas.administration_id(organisation), "RECORDED",
                                {"organisation": organisation, "begun_by": dict(by), "change": change, "project_id": organisation}, 0, project_id=organisation)
         p = self.engine.put_record(CHANGE, change, data, project_id=organisation, actor=dict(by), idempotency_key="propose",
-                                   then=None if known else begin)
+                                   then=None if known and not (what == "MEMBER" and body["to"] != organisation) else begin)
         binds = canonical_binds({"artifact_digests": [record_digest(thaw(p.data))]})
         rid = self.approvals.request(project_id=organisation, kind="POLICY_CHANGE", subject=(SUBJECT, change), binds=binds,
                                      scope={"action": "organisation.change", "target": change, "params_digest": record_digest(data)},
                                      requested_by=dict(by), authors=[by["id"]], expires_in_s=self.approval_days * 86400,
                                      idempotency_key=f"organisation:{change}")
-        return {"change": change, "approval": rid}
+        if what != "MEMBER" or body["to"] == organisation:
+            return {"change": change, "approval": rid}
+        with self.engine.store.read() as u:
+            binds = transfer_binds(ReadView(u), change)
+        if binds is None:
+            raise Conflict(f"the rules of {body['to']} changed while the transfer was proposed: propose it again")
+        return {"change": change, "approval": rid, "acceptance": self.approvals.request(
+            project_id=body["to"], kind="POLICY_CHANGE", subject=(TRANSFER, change), binds=binds,
+            scope={"action": "organisation.transfer", "target": change, "params_digest": binds["artifact_digests"][0]},
+            requested_by=CONTROL_PLANE, authors=[by["id"]], expires_in_s=self.approval_days * 86400, idempotency_key=f"organisation-transfer:{change}")}
 
     def _may_propose(self, view: Any, org: str, what: str, body: Mapping[str, Any], who: str) -> None:
         """Besides what the engine asks of everybody who writes in the administration project (`quotas.stranger`)."""
@@ -202,12 +240,12 @@ class Organisations:
         if why := quotas.stranger(view, org, who, platform=platform):
             raise PolicyDenied(why)
         if not quotas.is_administration(view, org) and not platform:
-            raise PolicyDenied(f"{who} has no platform grant: a person whom the directory names {quotas.PLATFORM_ADMIN} begins an organisation")
+            why = getattr(self.directory.platform, "problem", lambda: None)()
+            raise PolicyDenied(f"{who} has no platform grant: a person whom the directory names {quotas.PLATFORM_ADMIN} begins an organisation"
+                               + (f". {why}" if why else ""))
         project = body.get("project")
         if what == "MEMBER" and quotas.organisation_of(view, project) is None and not platform:
-            p = view.projection("project", str(project))
-            owners = {o.get("id") for o in (() if p is None else p.data.get("owners") or ()) if isinstance(o, Mapping) and o.get("kind") == "human"}
-            if who not in owners:
+            if who not in project_owners(view, project):
                 raise PolicyDenied(f"{who} does not own {project}, which is of no organisation yet: one of its owners, or a person whom the "
                                    f"directory names {quotas.PLATFORM_ADMIN}, brings it in")
 
@@ -223,18 +261,28 @@ class Organisations:
             return d["applied"]
         org, what, body = d["organisation"], d["what"], d["body"]
         kind, rid = _target(org, what, body)
+        transfer = what == "MEMBER" and body["to"] != org
         with self.engine.store.read() as u:
-            grant = self._grant(ReadView(u), change)
+            view = ReadView(u)
+            grant = self._grant(view, change)
+            taken = self._accepted(view, change, org, body["to"], grant) if transfer else None
         applied = {"record": kind, "id": rid, "version": d["base"] + 1, "approval": grant.entity_id,
-                   "approver": thaw(grant.data.get("approver"))}
+                   "approver": thaw(grant.data.get("approver")),
+                   **({} if taken is None else {"acceptance": taken.entity_id, "accepted_by": thaw(taken.data.get("approver"))})}
 
         def write(ctx: Any) -> None:
             # the change itself was just marked applied in this transaction: what the approval binds is its version before
             if _version(ctx.view, (kind, rid)) != d["base"]:
                 raise Conflict(f"what the change replaces has changed since it was approved: propose it again ({change})")
-            g = ctx.view.projection("approval", grant.entity_id)
-            if g is None or g.state != "GRANTED" or g.version != grant.version or _utc(g.data["expires_at"]) <= self.approvals.clock():
-                raise Conflict(f"the approval of change {change} is no longer in force")
+            for held in (grant, taken) if transfer else (grant,):
+                g = ctx.view.projection("approval", held.entity_id)
+                if g is None or g.state != "GRANTED" or g.version != held.version or _utc(g.data["expires_at"]) <= self.approvals.clock():
+                    raise Conflict(f"the approval of change {change} is no longer in force" + (" on both sides" if transfer else ""))
+            if transfer:                                                 # all of it in the transaction that carries the transfer out
+                shown = ctx.view.projection(f"record:{TRANSFER}", change)
+                if shown is None or {k: v for k, v in thaw(shown.data).items() if k != "project_id"} != _terms(ctx.view, change, d):
+                    raise Conflict(f"the policy or quota of {body['to']} is another than the one it accepted the project under: propose the transfer again")
+                self._two_sides(ctx.view, org, body["to"], grant, taken)
             self._may_propose(ctx.view, org, what, body, d["proposed_by"]["id"])          # they still may, when it is carried out
             getattr(self, f"_check_{what.lower()}")(ctx.view, org, body)
             if what == "MEMBER" and body["to"] != org:
@@ -267,6 +315,29 @@ class Organisations:
         if g is None:
             raise PolicyDenied(f"change {change} has no approval in force: a security approver who did not propose it approves it first")
         return g
+
+    def _accepted(self, view: Any, change: str, org: str, to: str, grant: Any) -> Any:
+        """The receiving organisation's approval in force, of exactly the terms it was shown."""
+        if transfer_binds(view, change) is None:
+            raise Conflict(f"the policy or quota of {to} is another than the one it was asked to take the project under: propose the transfer again")
+        g = self.guards.grant_of(view, "POLICY_CHANGE", (TRANSFER, change))
+        if g is None:
+            raise PolicyDenied(f"transfer {change} has no approval in force of the receiving organisation {to}: a security approver among its "
+                               "people approves it first")
+        self._two_sides(view, org, to, grant, g)
+        return g
+
+    @staticmethod
+    def _two_sides(view: Any, org: str, to: str, grant: Any, taken: Any) -> None:
+        """Each side is decided by one of its own people, and by another person each: who is of both speaks for one only, and the platform
+        grant for none."""
+        gives, takes = (str((g.data.get("approver") or {}).get("id")) for g in (grant, taken))
+        for side, who in ((org, gives), (to, takes)):
+            if not quotas.is_person(view, side, who):
+                raise PolicyDenied(f"{who} approved the transfer for {side} and is not its person: propose it again, and a security approver among "
+                                   "its people approves it")
+        if one_person(gives) == one_person(takes):
+            raise PolicyDenied(f"{gives} approved the transfer for both organisations: propose it again, and another person approves it for one of them")
 
     # -------------------------------------------------------------------------------------------- what may be proposed
     def _check_policy(self, view: Any, org: str, body: dict[str, Any]) -> dict[str, Any]:
@@ -316,7 +387,7 @@ class Organisations:
             raise Conflict(f"release {', '.join(moving)} of {project} is under way: finish or abandon it, then apply the transfer")
 
     def _check_member(self, view: Any, org: str, body: dict[str, Any]) -> dict[str, Any]:
-        """A project joins, changes its owner, or (`to`) goes to another organisation, which the organisation it is in decides."""
+        """A project joins, changes its owner, or (`to`) goes to another organisation, which both organisations decide (`transfer_binds`)."""
         if set(body) - {"project", "owner", "to"} or view.projection("project", str(body.get("project"))) is None:
             raise ValidationError("a membership names a project of this plane, its owner and, for a transfer, the organisation it goes to")
         owner = body.get("owner")

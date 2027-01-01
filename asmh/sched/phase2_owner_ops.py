@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
-from asmh.core.api import PolicyDenied, PreconditionFailed, Unavailable, ValidationError, thaw
+from asmh.core.api import NotFound, PolicyDenied, PreconditionFailed, Unavailable, ValidationError, thaw
 from asmh.sched.phase2_product import ProductDefects
 from asmh.sched.phase2_statements import Statements
 from asmh.sched.research_decisions import (CATALOG, CATALOG_RECORD, SOURCES_PATH, STACK_CATALOGUE, api_operation_in_force, catalog_content,
@@ -29,9 +29,16 @@ class OwnerOperations:
     def __init__(self, cp: Any):
         self.cp = cp
 
-    def _role(self, actor: Mapping[str, str], roles: frozenset[str], what: str) -> None:
-        if actor.get("kind") != "human" or not set(self.cp.directory.human_roles(actor.get("id"))) & roles:
-            raise PolicyDenied(f"{what}: {actor.get('id')} is not {' or '.join(sorted(roles))} in the plane's directory")
+    def _role(self, pid: str, actor: Mapping[str, str], roles: frozenset[str], what: str) -> None:
+        if actor.get("kind") != "human" or not self.cp.roles_in(pid, actor.get("id")) & roles:
+            raise PolicyDenied(f"{what}: {actor.get('id')} is not {' or '.join(sorted(roles))} in project {pid} by the plane's directory and the organisation's record of its owner")
+
+    def _project_of(self, task_id: str) -> str:
+        with self.cp.store.read() as u:
+            t = u.projections.get("task", task_id)
+        if t is None:
+            raise NotFound(f"no task {task_id}")
+        return str(t.data["project_id"])
 
     @property
     def _research(self) -> Any:
@@ -45,7 +52,7 @@ class OwnerOperations:
             return u.projections.get(f"record:{CATALOG_RECORD}", catalog_id(pid))
 
     def sources(self, pid: str, actor: Mapping[str, str]) -> dict[str, Any]:
-        self._role(actor, frozenset({"owner"}), "research sources")
+        self._role(pid, actor, frozenset({"owner"}), "research sources")
         research = self._research
         with self.cp.mutations:                              # the state and what is in force are of one moment
             now = state_of(self._catalog(pid))
@@ -54,7 +61,7 @@ class OwnerOperations:
 
     def set_sources(self, pid: str, content: Any, actor: Mapping[str, str], if_match: str | None) -> dict[str, Any]:
         """Replaces the whole catalogue. `if_match`: the ETag the owner read; another one in force changes nothing (412)."""
-        self._role(actor, frozenset({"owner"}), "research sources")
+        self._role(pid, actor, frozenset({"owner"}), "research sources")
         if not if_match:
             raise ValidationError("If-Match is required: the ETag of the catalogue this decision replaces")
         self._research
@@ -79,7 +86,7 @@ class OwnerOperations:
     def set_depth(self, task_id: str, level: int, actor: Mapping[str, str]) -> dict[str, Any]:
         """APPLIED, or REVIEW_REQUESTED: the same call after the REVIEW is granted applies the lower depth. Here only an owner decides
         (CR-0054 item 1); C09.1 lets an architect or an expert raise the depth, but not through this operation."""
-        self._role(actor, frozenset({"owner"}), "research depth")
+        self._role(self._project_of(task_id), actor, frozenset({"owner"}), "research depth")
         with self.cp.mutations:
             return thaw(self._research.set_depth(task_id, level, dict(actor)))
 
@@ -90,14 +97,14 @@ class OwnerOperations:
 
     # ------------------------------------------------------------------ regression scenarios (FR-VR-38)
     def scenarios(self, pid: str, actor: Mapping[str, str]) -> list[dict[str, Any]]:
-        self._role(actor, REVIEW_ROLES, "regression scenarios")
+        self._role(pid, actor, REVIEW_ROLES, "regression scenarios")
         said: Statements = self.cp.phase2.statements
         ids = sorted(ProductDefects(self.cp, pid).phase2.suite(pid).entries)
         return [v for i in ids if (v := said.scenario(pid, i, actor)) is not None]
 
     def review(self, pid: str, sid: str, body: Mapping[str, Any], actor: Mapping[str, str]) -> dict[str, Any] | None:
         """The person's decision, as ProductDefects.review records it. None: no such scenario in this project."""
-        self._role(actor, REVIEW_ROLES, "regression scenario review")
+        self._role(pid, actor, REVIEW_ROLES, "regression scenario review")
         with self.cp.mutations:
             defects = ProductDefects(self.cp, pid)
             if sid not in defects.phase2.suite(pid).entries:
@@ -108,7 +115,7 @@ class OwnerOperations:
 
     def withdraw(self, pid: str, sid: str, body: Mapping[str, Any], actor: Mapping[str, str]) -> dict[str, Any] | None:
         """CR-0068: an admitted or rejected regression test that no longer applies ends. None: no such scenario in this project."""
-        self._role(actor, REVIEW_ROLES, "regression scenario withdrawal")
+        self._role(pid, actor, REVIEW_ROLES, "regression scenario withdrawal")
         with self.cp.mutations:
             defects = ProductDefects(self.cp, pid)
             if sid not in defects.phase2.suite(pid).entries:

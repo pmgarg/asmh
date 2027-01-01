@@ -34,7 +34,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Iterable, Mapping, Protocol
 
 from asmh.core.api import (RUNTIME_PHASE, Conflict, NotFound, PolicyDenied, ReadView, ValidationError, bytes_digest, new_id,
-                           record_digest, thaw)
+                           quotas, record_digest, thaw)
 from asmh.research import semantics as S
 from asmh.research import quantities as Q
 from asmh.research.broker import (FETCH_RECORD, FetchedSource, SourceCatalog, as_model_input, derive_source, fetch_log,
@@ -598,7 +598,7 @@ class ResearchController:
                            idempotency_key: str, rationale: str | None = None):
         """A human QA decision on an AWAITING_HUMAN claim check (uncalibrated judge fallback)."""
         if not isinstance(principal, Mapping) or principal.get("kind") != "human" \
-                or not set(self.human_roles(str(principal.get("id")))) & QA_ROLES:
+                or not set(quotas.roles_for(self.human_roles, project_id)(str(principal.get("id")))) & QA_ROLES:
             raise PolicyDenied("only a registered human QA reviewer or owner decides a claim check")
         chk = self._get(CLAIM_CHECK, check_id)
         if chk is None or chk.data.get("project_id") != project_id or chk.data.get("status") != "AWAITING_HUMAN":
@@ -1061,7 +1061,7 @@ class ResearchController:
         """S5.3.6 (FR-SM-14): a person sends a level 2 or 3 research to an expert although the automated route is there. No further round is run;
         when the work at hand has ended its outcome is EXPERT_REVIEW_REQUIRED, whatever the evidence says, and only a GRANTED REVIEW of
         exactly that research resolves it. `withdraw` gives it back to the automated route."""
-        if not isinstance(principal, Mapping) or principal.get("kind") != "human" or not set(self.human_roles(str(principal.get("id")))) & EXPERT_ROUTE_ROLES:
+        if not isinstance(principal, Mapping) or principal.get("kind") != "human" or not set(quotas.roles_for(self.human_roles, project_id)(str(principal.get("id")))) & EXPERT_ROUTE_ROLES:
             raise PolicyDenied(f"FR-SM-14: only a person with one of the roles {', '.join(sorted(EXPERT_ROUTE_ROLES))} chooses the route of a research")
         if not self.automated:
             raise PolicyDenied("FR-SM-14: before phase 5 every level 2 or 3 research is on the expert route: there is nothing to choose")

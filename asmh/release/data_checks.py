@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
-from asmh.core.api import PolicyDenied, ReadView, ValidationError, record_digest, thaw
+from asmh.core.api import PolicyDenied, ReadView, ValidationError, quotas, record_digest, thaw
 from asmh.release.model import tree_digest
 from asmh.thread.api import Node, TraceGraph, derived_id, trace_builder
 
@@ -90,7 +90,7 @@ class DatasetBook:
                 table: str | None = None, made_by: str = "", derived_from: Sequence[str] = ()) -> str:
         """States a data set, or states it anew; its id. `table`: the table of the product's store it is; None: a derived set, and `made_by`
         says what makes it. A source must be stated before what derives from it, so no set derives from itself."""
-        if not self._may(actor):
+        if actor.get("kind") != "human" or not ROLES & set(quotas.roles_for(self.human_roles, project_id)(str(actor.get("id")))):
             raise PolicyDenied("a person with the owner, reviewer or QA role states what a data set holds")
         sources = sorted(set(derived_from))
         if not _text(name) or not isinstance(fields, Mapping) or not fields or not (table is None or _text(table)) or (table is None and not (_text(made_by) and sources)):
@@ -155,7 +155,10 @@ class DatasetBook:
         return datasets(view, project_id, self._may)
 
     def _may(self, actor: Mapping[str, Any]) -> bool:
-        return actor.get("kind") == "human" and bool(ROLES & set(self.human_roles(str(actor.get("id")))))
+        """Whether what the person stated counts, for reading it: a statement is asked for the present role when it is made (`declare`), and
+        what an owner stated stays when another owns the project (P7-IR07)."""
+        held = getattr(self.human_roles, "held", self.human_roles)
+        return actor.get("kind") == "human" and bool(ROLES & set(held(str(actor.get("id")))))
 
 
 def datasets(view: Any, project_id: str, may: Callable[[Mapping[str, Any]], bool]) -> list[dict[str, Any]]:

@@ -42,7 +42,7 @@ import shlex
 from pathlib import Path
 from typing import Any, Callable
 
-from asmh.core.api import AsmhError, ValidationError, documents, key_counts, same_json, thaw
+from asmh.core.api import AsmhError, ReadView, ValidationError, documents, key_counts, project_owners, same_json, thaw
 from asmh.evals.review_files import move_aside, placed, refuse_aside, write_json_atomic, write_text_atomic
 
 PACKET_FILE, DECISION_FILE, REFUSAL_FILE = "packet.json", "decision.json", "refused.txt"
@@ -148,6 +148,7 @@ class SignedRequirementReview:
         with self.cp.store.read() as u:
             m = u.projections.get("record:stakeholder_map", project_id)
             prj = u.projections.get("project", project_id)
+            owners = project_owners(ReadView(u), project_id)
             signed_map = m is not None and (m.data.get("authentication") or {}).get("path") == "SIGNED_REVIEWER_KEY"
         mf = self.dir / project_id / MAP_FILE
         if mf.parent.is_dir():
@@ -159,7 +160,7 @@ class SignedRequirementReview:
             from asmh.req.api import proposed_stakeholder_map
             report = thaw(prj.data.get("discovery_report"))
             if isinstance(report, dict) and prj.state in ("DISCOVERY", "REQUIREMENTS"):
-                f = self.propose_map(project_id, proposed_stakeholder_map(report, owner=prj.data.get("owner")))
+                f = self.propose_map(project_id, proposed_stakeholder_map(report, owner=min(owners, default=prj.data.get("owner"))))
                 self.log(f"STAKEHOLDER MAP NEEDED: {f} (tools/reviewer_cli.py stakeholder-map --packet {f})")
                 out.append(f"stakeholder map packet written {f}")
         out += self._signed_again(project_id)

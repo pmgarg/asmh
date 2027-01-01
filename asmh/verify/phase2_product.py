@@ -23,7 +23,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Mapping
 
-from asmh.core.api import AsmhError, NotFound, ValidationError, canonical_json
+from asmh.core.api import AsmhError, NotFound, ValidationError, canonical_json, quotas
 from asmh.verify.cli_runtime import CXX_IMAGE, cli_runner
 from asmh.verify.explorer_job import (ADAPTIVE_ACTIONS_PER_SURFACE, ADAPTIVE_MAX_ACTIONS, PROFILE, ExplorationJob, every_observation,
                                       job_inputs)
@@ -120,7 +120,7 @@ class Phase2Product:
                                            "no_defects": {"all": list(no_defects)}, "timings": timings})
 
     def suite(self, project_id: str) -> RegressionSuite:
-        return RegressionSuite(project_id, self.clock, human_roles=self.human_roles, engine=self.engine)
+        return RegressionSuite(project_id, self.clock, human_roles=quotas.roles_for(self.human_roles, project_id), engine=self.engine)
 
     def plan(self, project_id: str, open_tests: Iterable[str]) -> dict:
         """What one session explores and replays, as data: the verification controller's service runs it from this alone."""

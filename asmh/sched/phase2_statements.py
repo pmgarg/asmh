@@ -275,7 +275,7 @@ class Statements:
     def scenario(self, pid: str, sid: str, actor: Mapping[str, str]) -> dict | None:
         """What a reviewer reads before deciding: the scenario, its defect and the bindings it can take. None for anybody
         without a review role in the plane's directory (an accepted scenario becomes a protected test)."""
-        if actor.get("kind") != "human" or not set(self.cp.directory.human_roles(actor.get("id"))) & REVIEW_ROLES:
+        if actor.get("kind") != "human" or not self.cp.roles_in(pid, actor.get("id")) & REVIEW_ROLES:
             return None
         return self._shown(pid, sid)
 

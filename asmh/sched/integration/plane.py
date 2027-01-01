@@ -24,7 +24,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import RUNTIME_PHASE, ReadView, ValidationError, evaluation_of, thaw
+from asmh.core.api import RUNTIME_PHASE, ReadView, ValidationError, evaluation_of, quotas, thaw
 from asmh.sched import phase2_compat, phase2_product
 from asmh.sched.integration.controller import IntegrationController
 from asmh.sched.turns import sandbox_worker
@@ -187,6 +187,11 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any = None, workdi
         return int(prod["service_port"]) if isinstance(prod, Mapping) and prod.get("service_port") is not None else 8080
     cp.register_vacuity(project_id, executor, _vacuity_port)
     cp.evidence_producers[project_id] = evidence_producer    # SW4-02: signs an owner's evidence revocation
+    people = getattr(cp, "people", None)                                                              # P7-IR07: the roles that count in this project
+    roles = human_roles or people
+    if roles is not None and people is not None:
+        roles = quotas.ProjectRoles(getattr(roles, "held", roles), cp.store.read).of(project_id)
+    human_roles = None if human_roles is None else roles
     work = Path(workdir)
     (work / "verify").mkdir(parents=True, exist_ok=True)
     # S1.9.6 (checkpoint 19): level 4 falls back to a human semantic review (no calibrated judge before phase 4); with
@@ -297,7 +302,6 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any = None, workdi
     plane = VerificationPlane(project_id, verifier, publisher, vc, build_job, system, system_job,
                               composed={"format": PLANE_FORMAT, "merges": bool(merges)}, environment=env,
                               calibrations=calibrations)
-    roles = human_roles or getattr(getattr(cp, "directory", None), "human_roles", None)
     if getattr(cp, "waits", None) is not None and roles is not None:
         plane.environment_change = EnvironmentChange(env, cp.waits, human_roles=roles)
     plane.versions = verification_versions(cp.engine, store_of, policy_digest_of=policy_digest_of,

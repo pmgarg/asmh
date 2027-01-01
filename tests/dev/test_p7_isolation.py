@@ -12,10 +12,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from asmh.core.api import BudgetExhausted, Conflict, PolicyDenied, PreconditionFailed, ReadView, SqliteStateStore, ValidationError, new_id, quotas, thaw
+from asmh.core.api import AsmhError, BudgetExhausted, Conflict, PolicyDenied, PreconditionFailed, ReadView, SqliteStateStore, ValidationError, new_id, quotas, thaw
 from asmh.core.transitions import rebuild
 from asmh.evals.api import cross_project_report
-from asmh.policy.api import ORGANISATION_CHANGE, Directory, HumanToken, change_binds
+from asmh.policy.api import ORGANISATION_CHANGE, ORGANISATION_TRANSFER, Directory, HumanToken, change_binds, transfer_binds
 from asmh.policy.approvals import binds_digest
 from asmh.thread.api import ProjectMemory
 from tests.dev import test_integration_flow as IF
@@ -57,7 +57,8 @@ class Estate:
                                      pipeline=p.cp.proposal_pipeline(decide=p.cp.policy_engine.decide))
         self.runs = [_Project(p, self.ids, self.b2) for _ in range(RUNS)]
         p.cp.engine.enabled_phase = 7
-        p.cp.subject_binds[ORGANISATION_CHANGE] = p.cp.approval_guards.subject_binds[ORGANISATION_CHANGE] = change_binds
+        for about, binds in ((ORGANISATION_CHANGE, change_binds), (ORGANISATION_TRANSFER, transfer_binds)):
+            p.cp.subject_binds[about] = p.cp.approval_guards.subject_binds[about] = binds
         self.orgs = [self.project() for _ in range(ORGS)]
         self.projects = {n: [x.prj for x in self.runs[n::ORGS]] + [self.project() for _ in range(PER_ORG - RUNS // ORGS)] for n in range(ORGS)}
         for n, org in enumerate(self.orgs):
@@ -253,6 +254,12 @@ def test_a_project_changes_its_organisation_and_its_former_people_are_out(estate
     with pytest.raises(PolicyDenied, match="not of the organisation"):                      # the receiving side does not decide it
         p.approvals.grant(c["approval"], person("sec", 1), d)
     p.approvals.grant(c["approval"], person("sec", 0), d)
+    with pytest.raises(PolicyDenied, match="no approval in force of the receiving organisation"):
+        p.cp.organisations.apply(c["change"])
+    taken = p.proj("approval", c["acceptance"]).data["binds_digest"]
+    with pytest.raises(PolicyDenied, match="not of the organisation"):                      # nor the releasing side what the other takes in
+        p.approvals.grant(c["acceptance"], person("sec", 0), taken)
+    p.approvals.grant(c["acceptance"], person("sec", 1), taken)
     with pytest.raises(Conflict, match="agent runs of .* live"):
         p.cp.organisations.apply(c["change"])
     Plane.end(SimpleNamespace(store=p.store, eng=p.eng), x.prj)
@@ -413,6 +420,92 @@ def test_the_former_owner_who_stays_in_the_organisation_does_no_owners_work_any_
     assert a.status == 200, a.body
 
 
+def _acts(p, x):  # noqa: F811
+    """Every method of the plane's own services that does an owner's act and is not reached through the engine's guard: name -> call(actor). Called as a
+    service calls it, past the API: {True: what it returns} or a refusal."""
+    from asmh.release.data_checks import DatasetBook
+    from asmh.req.constraint_graph import ConstraintRegister
+    from asmh.research.controller import ResearchController
+    from asmh.sched.phase2_constraints import _Roles
+    from asmh.sched.phase2_gates import GateControl
+    from asmh.sched.phase2_owner_ops import OwnerOperations
+    from asmh.sched.phase2_trajectory import TrajectoryControl
+    from asmh.security.dep_install import EngineDependencyAdmissions
+    from asmh.verify.env_currency import EnvironmentCurrency
+    from asmh.verify.regression_scenarios import RegressionSuite
+    from asmh.verify.rubrics import REVIEW_ROLES
+    cp, prj = p.cp, x.prj
+    risk = cp.risk_register(prj)
+    if not risk.entries():
+        risk.register(risk_key="r1", title="t", source="OPERATIONS", owner={"id": "own0", "kind": "human"}, likelihood="HIGH", impact="HIGH", treatment="MITIGATE", controls=["c"],
+                      residual="HIGH", review_date="2027-06-30T00:00:00Z", actor=SVC)
+    research = ResearchController.__new__(ResearchController)
+    research.human_roles, research._get, research.phase, research._task = cp.people, lambda *a: None, 7, lambda t: None
+    nothing = ConstraintRegister(cp.engine, roles=_Roles(cp.people), current=lambda r: None, task_state=lambda t: None)
+    sid = {"n": 0}
+
+    def fresh():
+        sid["n"] += 1
+        return f"set-{sid['n']}"
+    return {
+        "architecture rule spec": lambda who: GateControl(cp).register_rule_spec(prj, fresh(), *RULE, actor=who),
+        "environments": lambda who: TrajectoryControl(cp).register_environments(prj, [{"name": "production", "kind": "PRODUCTION", "production": "NONE"}], actor=who),
+        "a data set": lambda who: DatasetBook(cp.engine, human_roles=cp.people, clock=cp.clock.iso).declare(
+            prj, name=fresh(), fields={"a": {"personal": False}}, actor=who, source_commit="c" * 40, table="t"),
+        "a risk's rating": lambda who: (risk.get("r1")["residual"] == "HIGH" or risk.update("r1", actor=SVC, residual="HIGH")) and risk.update("r1", actor=who, residual="LOW"),
+        "research sources": lambda who: OwnerOperations(cp)._role(prj, who, frozenset({"owner"}), "research sources"),
+        "research depth": lambda who: OwnerOperations(cp).set_depth(x.impl, 1, who),
+        "a regression scenario": lambda who: OwnerOperations(cp).review(prj, "none", {}, who),
+        "regression suite": lambda who: RegressionSuite(prj, cp.clock.iso, human_roles=cp.people.of(prj))._human(who),
+        "a budget raise": lambda who: cp.budget_raises.apply(prj, {"task": x.impl, "digest": "d", "reason": "r", "tokens": 1}, who),
+        "a claim check": lambda who: research.decide_claim_check(project_id=prj, check_id="none", decision="YES", principal=who, idempotency_key="k"),
+        "a research route": lambda who: research.choose_expert_route(project_id=prj, task_id="none", principal=who, why="w", idempotency_key="k"),
+        "a constraint": lambda who: nothing.accept(prj, "none@1", actor=who, at=cp.clock.iso()),
+        "a dependency's revocation": lambda who: EngineDependencyAdmissions(cp.engine, project_id=prj, human_roles=cp.people.of(prj)).revoke(
+            "none", reason="r", by={**who, "role": "owner"}),
+        "the verification environment": lambda who: EnvironmentCurrency.repin(SimpleNamespace(), who, "", human_roles=cp.people.of(prj)),
+        "a rubric score": lambda who: cp.people.of(prj)(who["id"]) & REVIEW_ROLES or (_ for _ in ()).throw(PolicyDenied("no role")),
+        "a threat model": lambda who: cp.threat_model_desk()._registry(prj).review("none", who)}
+
+
+RULE = ("LAYERING", {"layers": [{"name": "core", "modules": ["app.core"]}, {"name": "web", "modules": ["app.web"]}]})
+
+def test_no_service_lets_a_former_owner_do_an_owners_act_and_every_one_lets_the_present_owner(estate):
+    """P7-IR07, third review: the former owner keeps the role owner in the directory and stays a person of the organisation. Every service method that an owner's
+    role opens refuses them, called directly, and takes the present owner; somebody who left the organisation is refused the same way."""
+    w, p, x = estate, estate.p, estate.runs[0]
+    w.change(w.orgs[0], "PERSON", {"person": "next0", "member": True})
+    own, nxt, other = person("own", 0), {"id": "next0", "kind": "human"}, person("own", 1)
+
+    def refused(act, who):
+        try:
+            act(who)
+        except AsmhError as e:
+            return e.detail if type(e) is PolicyDenied else None                            # another refusal: past the question who they are
+        return None
+    acts = _acts(p, x)
+    assert {k for k, act in acts.items() if refused(act, own)} == set()
+    for who in (nxt, other):
+        assert {k for k, act in acts.items() if refused(act, who) is None} == set(), who
+    w.change(w.orgs[0], "MEMBER", {"project": x.prj, "owner": "next0"})
+    said = {k: refused(act, own) for k, act in acts.items()}
+    assert {k for k, why in said.items() if why is None} == set(), said
+    assert {k: why for k, act in acts.items() if (why := refused(act, nxt))} == {}
+    for k in ("architecture rule spec", "environments", "a data set", "a risk's rating"):    # and to the end, recorded as theirs
+        acts[k](nxt)
+    with p.store.read() as u:
+        assert {"recorded_by": nxt}.items() <= thaw(max(u.projections.list("record:architecture_rule_spec"), key=lambda r: r.last_seq).data).items()
+    assert p.cp.directory.human_roles("own0") == {"owner"}                                  # nothing was taken from them in the directory
+
+
+def test_a_port_asked_without_a_project_knows_no_owner_once_there_are_organisations(p):  # noqa: F811
+    people = quotas.ProjectRoles(PEOPLE.human_roles, p.store.read)
+    assert people(OLA["id"]) == people.of(PRJ)(OLA["id"]) == {"owner"}
+    p.join(PRJ)
+    assert people(OLA["id"]) == frozenset() and people.of(PRJ)(OLA["id"]) == people.of(PRJ2)(OLA["id"]) == {"owner"}
+    assert people(SAM["id"]) == PEOPLE.human_roles(SAM["id"]) and people.of(PRJ)(SAM["id"]) == frozenset()
+
+
 def test_a_person_leaves_an_organisation_and_an_owner_only_after_another_took_over(p):  # noqa: F811
     p.join(PRJ)
     with pytest.raises(ValidationError, match="owns .* another person becomes the owner first"):
@@ -457,7 +550,7 @@ def test_a_project_is_transferred_to_a_person_of_the_receiving_organisation_and_
     p.people(ADA, org=OTHER)
     rel = p.put("release", new_id("rel"), "CANARY", {}, project=PRJ)
     c = p.ask("MEMBER", go, by=SVC | {"id": OLA["id"], "kind": "human"})
-    p.say(c["approval"])
+    p.agree(c)
     with pytest.raises(Conflict, match="release .* under way"):
         p.orgs.apply(c["change"])
     p.put("release", rel, "DEPLOYED", {}, project=PRJ)

@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Any, Iterator, Mapping
+from typing import Any, Callable, Iterable, Iterator, Mapping
 
 from asmh.core.frozen import thaw
 from asmh.core.signer_keys import one_person
@@ -115,6 +115,57 @@ def acting(person: Any, without: frozenset[str]) -> Iterator[None]:
 def withheld(person: Any) -> frozenset[str]:
     now = _ACTING.get()
     return now[1] if now is not None and now[1] and isinstance(person, str) and one_person(person) == now[0] else frozenset()
+
+
+def owned_before(view: Any, project_id: Any, person: Any) -> bool:
+    """Whether the organisation records the person as an owner of the project who is none any more."""
+    m = view.projection(f"record:{MEMBER}", member_id(project_id)) if isinstance(project_id, str) else None
+    return m is not None and m.data["owner"] != person and person in (m.data.get("former_owners") or ())
+
+
+def roles_there(view: Any, project_id: Any, person: Any, held: Iterable[str]) -> frozenset[str]:
+    """Of the roles the person holds in the directory (`held`), those that count in this project: of a project of an organisation none for
+    who is not its person, and the owner's only for the recorded owner."""
+    org = organisation_of(view, project_id)
+    if org is not None and not is_person(view, org, person):
+        return frozenset()
+    return frozenset(held) - withheld_roles(view, project_id, person)
+
+
+class ProjectRoles:
+    """The port `human_roles` of every part that serves projects: the directory's roles, counted in the project the act is about.
+
+    `of(project_id)` answers for that project. Asked without a project it answers from the directory alone and, as soon as this plane has a
+    project in an organisation, never with the owner's role: a part that forgets to say which project it means refuses an owner, it never
+    lets a former one act."""
+
+    def __init__(self, held: Callable[[Any], Any], read: Callable[[], Any]):
+        self.held, self._read = held, read
+
+    def of(self, project_id: Any, view: Any = None) -> Callable[[Any], frozenset[str]]:
+        """`view`: of the transaction the question is asked in; None: what is committed now."""
+        def roles(person: Any) -> frozenset[str]:
+            held = frozenset(self.held(person) or ())
+            if not held:
+                return held
+            if view is not None:
+                return roles_there(view, project_id, person, held)
+            from asmh.core.transitions import ReadView
+            with self._read() as u:
+                return roles_there(ReadView(u), project_id, person, held)
+        return roles
+
+    def __call__(self, person: Any) -> frozenset[str]:
+        held = frozenset(self.held(person) or ())
+        if OWNER not in held:
+            return held
+        with self._read() as u:
+            return held - {OWNER} if any(True for _ in u.projections.list(f"record:{MEMBER}")) else held
+
+
+def roles_for(port: Callable[[Any], Any], project_id: Any, view: Any = None) -> Callable[[Any], Any]:
+    """The port `human_roles` for one project. A part that was composed with a plain list of people (a trial) has no organisations."""
+    return port.of(project_id, view) if callable(getattr(port, "of", None)) else port
 
 
 def period_of(view: Any, period: str) -> str:

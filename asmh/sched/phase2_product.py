@@ -57,7 +57,7 @@ def compose(cp: Any) -> Phase2Product | None:
     """The phase 2 part of product validation on ``cp``, or None before phase 2 (phase 1 behaviour unchanged)."""
     if product_phase(cp) < PHASE2_PRODUCT:
         return None
-    return Phase2Product(cp.engine, cp.clock.iso, human_roles=cp.directory.human_roles,
+    return Phase2Product(cp.engine, cp.clock.iso, human_roles=cp.people,
                          protected_store_of=lambda pid: cp.protected_store_of(pid) if cp.protected_store_of else None,
                          versions_of=partial(versions_in_force, cp), design_review_of=partial(signed_design_review, cp),
                          timings_of=lambda pid: cp.calibration_ports.get(pid))

@@ -258,7 +258,7 @@ class ReleaseGates:
 
     def _reviewer(self) -> Any:
         from asmh.verify.api import HumanJudgedReview
-        return HumanJudgedReview(self.cp.engine, self.cp.approvals, human_roles=self.cp.directory.human_roles)
+        return HumanJudgedReview(self.cp.engine, self.cp.approvals, human_roles=self.cp.people)
 
     def _product(self, _view: Any, pid: str, man: Mapping[str, Any]) -> dict[tuple[str, str], Answer]:
         pv = self._pv(pid)

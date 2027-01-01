@@ -7,18 +7,20 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from asmh.core.api import (BudgetExhausted, Conflict, PolicyDenied, ReadView, ValidationError, budget_account, budget_headroom, new_id, quotas,
+from asmh.core.api import (BudgetExhausted, Conflict, PolicyDenied, PreconditionFailed, ReadView, ValidationError, budget_account, budget_headroom, new_id, quotas,
                            reserve_separate, separate_refused, settle_separate, thaw)
 from asmh.core.store import InMemoryStateStore, SqliteStateStore
 from asmh.core.transitions import Command, rebuild
-from asmh.policy.api import (ORGANISATION_CHANGE, ApprovalGuards, ApprovalService, Directory, Organisations, change_binds, organisation_rules)
+from asmh.policy.api import (ORGANISATION_CHANGE, ORGANISATION_TRANSFER, ApprovalGuards, ApprovalService, Directory, Organisations, change_binds, organisation_rules,
+                             transfer_binds)
 from asmh.sched.budget import BudgetControl
 from tests.dev.test_task_run_machines import PRJ, World
 
 ORG, OTHER, PRJ2 = new_id("prj"), new_id("prj"), new_id("prj")
-ADA, SAM, OLA = ({"id": f"{n}@example.test", "kind": "human"} for n in ("ada", "sam", "ola"))
+ADA, SAM, OLA, GIL, TIA = ({"id": f"{n}@example.test", "kind": "human"} for n in ("ada", "sam", "ola", "gil", "tia"))    # GIL decides for ORG, TIA for OTHER
 PEOPLE = Directory({ADA["id"]: {"kind": "human", "roles": ["org_admin", "security_approver", "platform_admin"]}, SAM["id"]: {"kind": "human", "roles": ["security_approver", "platform_admin"]},
-                    OLA["id"]: {"kind": "human", "roles": ["owner"]}, "asmh-bot": {"kind": "service"}})
+                    OLA["id"]: {"kind": "human", "roles": ["owner"]}, "asmh-bot": {"kind": "service"},
+                    **{w["id"]: {"kind": "human", "roles": ["security_approver"]} for w in (GIL, TIA)}})
 SVC = {"id": "asmh-control-plane", "kind": "service"}
 HOST = "models.scripted.invalid"
 BUNDLE = {"version": "1.1.0", "digest": "sha256:" + "b" * 64}
@@ -37,7 +39,7 @@ class Plane(World):
         store.now = lambda: self.now
         self.eng.platform_person = PEOPLE.is_platform_person
         self.eng.enabled_phase = phase
-        self.guards = ApprovalGuards(PEOPLE, {ORGANISATION_CHANGE: change_binds}, clock=lambda: self.now, enabled_phase=phase)
+        self.guards = ApprovalGuards(PEOPLE, {ORGANISATION_CHANGE: change_binds, ORGANISATION_TRANSFER: transfer_binds}, clock=lambda: self.now, enabled_phase=phase)
         self.eng.guards.update(self.guards.guards())
         self.ctl = BudgetControl(self.eng)
         self.eng.guards.update(self.ctl.guards())
@@ -51,8 +53,14 @@ class Plane(World):
 
     def do(self, what, body, org=ORG):
         c = self.ask(what, body, org)
-        self.say(c["approval"])
+        self.agree(c) if "acceptance" in c else self.say(c["approval"])
         return self.orgs.apply(c["change"])
+
+    def agree(self, c, org=ORG, to=OTHER):
+        """Both organisations approve the transfer, each by one of its own people."""
+        for o, who, rid in ((org, GIL, c["approval"]), (to, TIA, c["acceptance"])):
+            self.people(who, org=o)
+            self.say(rid, who)
 
     def say(self, rid, who=SAM):
         return self.approvals.grant(rid, who, self.get("approval", rid).data["binds_digest"])
@@ -254,6 +262,112 @@ def test_a_project_is_transferred_only_by_the_organisation_it_is_in(p):
         p.ask("MEMBER", {"project": PRJ, "owner": OLA["id"]}, org=OTHER)
     with pytest.raises(ValidationError, match="has no policy"):
         p.ask("MEMBER", {"project": PRJ, "owner": OLA["id"], "to": OTHER})
+
+
+GO = {"project": PRJ, "owner": TIA["id"], "to": OTHER}
+
+
+def sold(p):
+    """A transfer of PRJ to TIA of OTHER, proposed; GIL is of ORG, TIA and SAM are of OTHER."""
+    p.join(PRJ)
+    p.people(GIL)
+    p.do("POLICY", POLICY, org=OTHER)
+    p.people(TIA, SAM, org=OTHER)
+    return p.ask("MEMBER", GO)
+
+
+def owner_of(p, project=PRJ):
+    m = p.get(f"record:{quotas.MEMBER}", quotas.member_id(project))
+    return m.data["organisation"], m.data["owner"], m.version
+
+
+def test_a_transfer_needs_both_organisations_bound_to_the_same_terms(p):
+    """CR-0191 point 5, the reviewer's sentence: approvals from both, bound to the same project, destination, proposed owner and version."""
+    c = sold(p)
+    t = thaw(p.get("record:organisation_transfer", c["change"]).data)
+    assert {k: t[k] for k in ("project", "from", "to", "owner", "version", "project_id")} == {
+        "project": PRJ, "from": ORG, "to": OTHER, "owner": TIA["id"], "version": 2, "project_id": OTHER}           # the receiver reads it in its own chain
+    assert t["receiving_policy"]["version"] == 1 and t["receiving_quota"] is None
+    for one, who in ((c["approval"], GIL), (c["acceptance"], SAM)):
+        with pytest.raises(PolicyDenied, match="no approval in force"):
+            p.orgs.apply(c["change"])
+        assert owner_of(p) == (ORG, OLA["id"], 1)
+        p.say(one, who)
+    done = p.orgs.apply(c["change"])
+    assert owner_of(p) == (OTHER, TIA["id"], 2) and (done["approver"]["id"], done["accepted_by"]["id"]) == (GIL["id"], SAM["id"])
+    assert p.orgs.apply(c["change"]) == done
+
+
+@pytest.mark.parametrize("side", ["approval", "acceptance"])
+@pytest.mark.parametrize("how", ["denied", "revoked", "expired", "never"])
+def test_a_transfer_is_applied_only_while_both_approvals_hold(p, side, how):
+    c = sold(p)
+    for s, who in (("approval", GIL), ("acceptance", SAM)):
+        if s != side or how in ("revoked", "expired"):
+            p.say(c[s], who)
+        elif how == "denied":
+            p.approvals.deny(c[s], who)
+    if how == "revoked":
+        p.approvals.revoke(c[side], GIL if side == "approval" else SAM)
+    if how == "expired":
+        p.now += timedelta(days=8)
+    with pytest.raises((PolicyDenied, Conflict)):
+        p.orgs.apply(c["change"])
+    assert owner_of(p) == (ORG, OLA["id"], 1) and p.get("record:organisation_change", c["change"]).data["state"] == "PROPOSED"
+
+
+@pytest.mark.parametrize("side", ["approval", "acceptance"])
+def test_an_approval_taken_back_while_the_transfer_is_carried_out_stops_it(p, side, monkeypatch):
+    """Between the look at both approvals and the transaction that writes, one is revoked: the transaction looks again itself."""
+    c = sold(p)
+    p.say(c["approval"], GIL)
+    p.say(c["acceptance"], SAM)
+    real = p.orgs.engine.put_record
+
+    def put(*a, **k):
+        monkeypatch.setattr(p.orgs.engine, "put_record", real)
+        p.approvals.revoke(c[side], GIL if side == "approval" else SAM)
+        return real(*a, **k)
+    monkeypatch.setattr(p.orgs.engine, "put_record", put)
+    with pytest.raises(Conflict, match="no longer in force on both sides"):
+        p.orgs.apply(c["change"])
+    assert owner_of(p) == (ORG, OLA["id"], 1) and p.get("record:organisation_change", c["change"]).data["state"] == "PROPOSED"
+
+
+@pytest.mark.parametrize("what", ["the receiver's policy", "the receiver's quota", "the owner"])
+def test_a_transfer_falls_when_what_was_approved_is_another_now(p, what):
+    c = sold(p)
+    p.say(c["approval"], GIL)
+    p.say(c["acceptance"], SAM)
+    if what == "the owner":
+        p.people(GIL)
+        p.do("MEMBER", {"project": PRJ, "owner": GIL["id"]})
+    elif what == "the receiver's policy":
+        p.do("POLICY", {**POLICY, "licence_allowlist": ["MIT"]}, org=OTHER)
+    else:
+        p.do("QUOTA", {"scope": "organisation", "owner_id": OTHER, "limits": {"cost_usd": 1}, "period": "MONTH"}, org=OTHER)
+    before = owner_of(p)
+    with pytest.raises(Conflict, match="again"):
+        p.orgs.apply(c["change"])
+    assert owner_of(p) == before
+
+
+def test_each_side_of_a_transfer_is_decided_by_another_person_of_its_own(p):
+    c = sold(p)
+    p.people(SAM)                                                                          # SAM is of both now
+    p.say(c["approval"], SAM)
+    p.say(c["acceptance"], SAM)
+    with pytest.raises(PolicyDenied, match="for both organisations"):
+        p.orgs.apply(c["change"])
+    c = p.ask("MEMBER", GO)
+    p.people(SAM, member=False)
+    p.say(c["approval"], SAM)                                                              # the platform grant lets SAM decide there, not stand for its people
+    p.say(c["acceptance"], TIA)
+    with pytest.raises(PolicyDenied, match="is not its person"):
+        p.orgs.apply(c["change"])
+    with pytest.raises(PreconditionFailed):
+        p.say(p.ask("MEMBER", GO, by=GIL)["approval"], GIL)                                 # who proposes it approves neither side
+    assert owner_of(p) == (ORG, OLA["id"], 1)
 
 
 # ------------------------------------------------------------------------------------------------ the policy in force

@@ -91,7 +91,7 @@ class GateControl:
     # ------------------------------------------------------------------------------------------- rules in force
     def register_rule_spec(self, project_id: str, ref: str, kind: str, spec: Mapping[str, Any], *,
                            actor: Mapping[str, str]) -> dict[str, Any]:
-        if actor.get("kind") != "human" or not set(self.cp.directory.human_roles(actor.get("id"))) & {"owner", "reviewer"}:
+        if actor.get("kind") != "human" or not self.cp.roles_in(project_id, actor.get("id")) & {"owner", "reviewer"}:
             raise PolicyDenied("only the owner or a reviewer records an architecture rule spec")
         if not isinstance(ref, str) or not ref or ref.startswith("json:"):
             raise ValidationError("a rule spec needs a name")

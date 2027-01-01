@@ -86,7 +86,8 @@ from asmh.policy.waiver_authority import envelope_digest  # noqa: F401,E402
 
 __all__ += ["envelope_digest"]
 from asmh.policy.organisation import SUBJECT as ORGANISATION_CHANGE  # noqa: F401,E402
-from asmh.policy.organisation import Organisations, change_binds  # noqa: F401,E402
+from asmh.policy.organisation import TRANSFER as ORGANISATION_TRANSFER  # noqa: F401,E402
+from asmh.policy.organisation import Organisations, change_binds, transfer_binds  # noqa: F401,E402
 from asmh.policy.organisation import effective as organisation_rules  # noqa: F401,E402
 
-__all__ += ["ORGANISATION_CHANGE", "Organisations", "change_binds", "organisation_rules"]
+__all__ += ["ORGANISATION_CHANGE", "Organisations", "change_binds", "organisation_rules", "ORGANISATION_TRANSFER", "transfer_binds"]

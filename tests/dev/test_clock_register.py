@@ -88,6 +88,7 @@ CLOCKS: dict[str, dict[str, int]] = {
         "asmh/policy/engine.py:PolicyEngine._catch_up": 1, "asmh/policy/engine.py:PolicyEngine.answer_refusal": 1,
     },
     GIVEN: {
+        "asmh/evals/platform_grants.py:new_order": 1,
         "asmh/verify/allowed_skips.py:allowance": 1,
         "asmh/arch/compiler.py:compile_design": 1, "asmh/arch/coverage.py:coverage_report": 1, "asmh/arch/profiles.py:Profile.record": 1,
         "asmh/repo/impact.py:_ts": 1,

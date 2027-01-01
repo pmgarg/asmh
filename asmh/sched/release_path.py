@@ -100,7 +100,7 @@ class ReleasePath:
         if pv is None:
             raise PreconditionFailed("no product validation is composed for the project: its releases could never pass")
         pv.deployed = deployed_to_staging(cp.engine)
-        self.datasets = DatasetBook(cp.engine, human_roles=cp.directory.human_roles, clock=cp.clock.iso)
+        self.datasets = DatasetBook(cp.engine, human_roles=cp.people, clock=cp.clock.iso)
         self.controller = StagingController(target, producer=producer, policy_bundle=ports["publisher"].bundle_in_force(), records=records,
                                             clock=cp.clock.iso, rule=rule, admitted=self._data_admitted, design=self._approved_design)
         by_service = cp.verification_service is not None        # it sees staging itself where the owner gave it the way (CR-0137)
@@ -464,7 +464,7 @@ def compose(cp: Any, project_id: str, **parts: Any) -> ReleasePath:
         from asmh.ops.api import Operations
         cp.compose_operations(Operations(cp.engine, design=lambda view, _pid: (path.design_in(view) or {}).get("digest"), facts=cp.serving_facts(path.facts), evidence=VerifiedEvidence(path._evidence), clock=cp.clock,
                                          waits=cp.waits, approvals=cp.approvals, tests=ObligationTests(cp, path._evidence),
-                                         roles=cp.directory.human_roles))
+                                         roles=cp.people))
     return path
 
 

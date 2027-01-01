@@ -34,7 +34,7 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Any, Callable, Iterable, Mapping
 
-from asmh.core.api import (AsmhError, GuardContext, ReadView, budget_amounts, budget_resume_headroom as resume_headroom,
+from asmh.core.api import (AsmhError, GuardContext, ReadView, budget_amounts, quotas, budget_resume_headroom as resume_headroom,
                            thaw)
 from asmh.sched.budget import first_call
 
@@ -155,11 +155,16 @@ class ControlPredicates:
                 "retirement_complete": self.retirement_complete}
 
     # ------------------------------------------------------------------------------------------ authorisation
+    def _roles_there(self, ctx: GuardContext, who: Any) -> frozenset[str]:
+        """P7-IR07: what the person may do in the project of the entity, by the transaction's own view."""
+        project = ctx.entity.entity_id if ctx.machine == "project" else ctx.entity.data.get("project_id") or ctx.command.project_id
+        return quotas.roles_there(ctx.view, project, who, self.directory.human_roles(who))
+
     def owner_action(self, ctx: GuardContext):
         who, why = _human_session(ctx, self.directory)
         if who is None:
             return False, why
-        return _r("owner" in self.directory.human_roles(who),
+        return _r("owner" in self._roles_there(ctx, who),
                   f"{who} does not hold the owner role (only an authenticated owner may take this action)")
 
     def _approval(self, ctx: GuardContext, kind: str) -> tuple[bool, str]:
@@ -196,7 +201,7 @@ class ControlPredicates:
             ok, _ = self._approval(ctx, "ESCALATION")
             return ok, "" if ok else (f"suspension {reason} is resolved by a human resume ({why}) or the owner's grant "
                                       "of its escalation")
-        roles = self.directory.human_roles(who)
+        roles = self._roles_there(ctx, who)
         return _r(bool(RESUME_ROLES & roles), f"{who} may not resume a task (needs owner or operator)")
 
     # ------------------------------------------------------------------------------------------ requirement
@@ -287,7 +292,7 @@ class ControlPredicates:
         by = by.get("id") if isinstance(by, Mapping) else by
         if self.directory is None:
             return False, "no principal directory composed (fail closed)"
-        return _r(isinstance(by, str) and self.directory.is_human(by) and "owner" in self.directory.human_roles(by),
+        return _r(isinstance(by, str) and self.directory.is_human(by) and "owner" in self._roles_there(ctx, by),
                   "the change request was not accepted by an owner")
 
     def system_evidence_current(self, ctx: GuardContext):

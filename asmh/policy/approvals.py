@@ -364,8 +364,10 @@ def asker(subject: Mapping[str, Any]) -> str:
 @dataclass(frozen=True)
 class Directory:
     """Authenticated principals (identity provider, owner-maintained): id -> {kind: human|agent_role|service,
-    roles: [...]}. Only humans hold approval roles; an unknown id holds nothing."""
+    roles: [...]}. Only humans hold approval roles; an unknown id holds nothing. `platform(id)`: whether the signed register of platform
+    administrators names the person now (asmh.evals.platform_grants); with it, a role written among the principals gives nobody that grant."""
     principals: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
+    platform: Callable[[Any], bool] | None = None
 
     def is_human(self, pid: Any) -> bool:
         p = self.principals.get(pid) if isinstance(pid, str) else None
@@ -377,11 +379,14 @@ class Directory:
 
     def is_platform_person(self, pid: Any) -> bool:
         """P7-IR06: the explicit grant to run the plane itself (role platform_admin). Nothing else stands for it."""
+        if self.platform is not None:
+            return self.is_human(pid) and self.platform(pid) is True
         return quotas.PLATFORM_ADMIN in self.human_roles(pid)
 
     def person_roles(self, pid: Any) -> frozenset[str]:
-        """The roles of the person behind ``pid``, under every way their name is written here ("Neha " and "neha" are one person)."""
-        return frozenset(r for x in self.principals if named_in(x, [pid]) for r in self.human_roles(x))
+        """The roles of the person behind ``pid``, under every way their name is written here ("Neha " and "neha" are one person). For keeping
+        duties apart: all of them, also the owner's where another owns the project, since here a role refuses and never permits."""
+        return frozenset(r for x in self.principals if named_in(x, [pid]) and self.is_human(x) for r in self.principals[x].get("roles", ()))
 
     def is_eval_operator(self, pid: Any) -> bool:
         """CR-0012: the owner-registered evaluation operator. Never a human and never holding human roles."""
@@ -577,9 +582,13 @@ class ApprovalGuards:
         if ctx.machine != "approval" or data.get("kind") != OWNER_RESOLUTION_KIND \
                 or data.get("required_role") != OWNER_RESOLUTION_ROLE:
             return "a request-part resolution is an ASK approval for the owner (CR-0021)"
-        if OWNER_RESOLUTION_ROLE not in self.directory.human_roles(ap):
+        if OWNER_RESOLUTION_ROLE not in self._roles_there(ctx, ap):
             return "only the owner resolves an ambiguity, conflict or exclusion of a request part (CR-0021)"
         return None
+
+    def _roles_there(self, ctx: GuardContext, who: Any) -> frozenset[str]:
+        """P7-IR07: what the person may do in the project the decision is about, by the transaction's own view."""
+        return quotas.roles_there(ctx.view, ctx.entity.data.get("project_id") or ctx.command.project_id, who, self.directory.human_roles(who))
 
     def approver_authorised(self, ctx: GuardContext):
         data = thaw(ctx.entity.data)
@@ -589,7 +598,7 @@ class ApprovalGuards:
             return False, refused
         if ap == EVAL_OPERATOR_ID:
             return self.operator_allowed(ctx)
-        roles = self.directory.human_roles(ap)
+        roles = self._roles_there(ctx, ap)
         if ctx.machine == "waiver":
             if ctx.transition.id == "W01":
                 if self.waiver_authority is None:

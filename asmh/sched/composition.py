@@ -52,7 +52,7 @@ from asmh.context.api import IncrementStart, VerifiedBaseline, baseline_currency
 from asmh.core.api import (ACCOUNTING_HOLD, closed_by, listing, START_TREE, Command, budget_account, Reconciler, SideEffectExecutor, intent_binds, intent_guards, AsmhError, Checkpoints, Conflict, OutboxDispatcher, PolicyDenied, ReadView, StateStore, TransitionEngine,
                            NotFound, PreconditionFailed, Unavailable, ValidationError,
                            evaluation_of, k2, new_id, record_digest, resolve_mismatch, thaw,
-                           AHEAD_OF_LOG, RUNTIME_PHASE, projection_divergence, quotas)
+                           AHEAD_OF_LOG, RUNTIME_PHASE, project_owners, projection_divergence, quotas)
 
 from asmh.discovery.api import CHECK as VALIDATION_CHECK
 from asmh.gates.api import GateService, StoreEvidence, core_catalogue, stale_mark, with_gate_item_overlays
@@ -1131,6 +1131,8 @@ class ControlPlane:
         self.engine.record_observers.append(self.replanner.announce_record_version)
         self.engine.record_observers.append(_restale_subject_of)
         self.engine.platform_person = self.directory.is_platform_person      # P7-IR06: the directory's explicit grant, nothing else
+        # P7-IR07: every part that serves projects asks this, never the directory: its roles count in the project an act is about
+        self.people = quotas.ProjectRoles(self.directory.human_roles, self.store.read)
         self.leases.engine = self.lifecycle.engine = self.capabilities.engine = self.checkpoints.engine = self.engine
         self.approvals = ApprovalService(self.engine, clock=self.clock.dt, closed_by_plane=self._closed_gate_items, roles_of=self.directory.person_roles,
                                          signed_only=SIGNED_ONLY if self.deployed_phase >= 2 else None)
@@ -1200,7 +1202,7 @@ class ControlPlane:
                                                 operator_allowed=self.operator_allowed,   # CR-0012 amendment 1
                                                 # checkpoint 23 B2: the human REQUIREMENT_REVIEW and stakeholder map
                                                 # are decided only by authenticated humans of the trusted directory
-                                                human_roles=self.directory.human_roles,
+                                                human_roles=self.people,
                                                 # Fruntime-01: signed decisions verified against the owner's register
                                                 reviewer_trust=self.reviewer_trust, other_person=self.other_person,
                                                 # Fcold-03: a lapsed decided review is re-asked, then escalated
@@ -1665,8 +1667,9 @@ class ControlPlane:
             return quotas.acting(who, quotas.withheld_roles(ReadView(u), project_id, who))
 
     def roles_in(self, project_id: str, who: Any) -> frozenset[str]:
-        with self.acting(project_id, who):
-            return self.directory.human_roles(who)
+        """What the person may do in this project: the directory's roles, none for who is not of its organisation, the owner's only for the
+        owner recorded now. Every method that carries out a person's act asks this, never the directory's `human_roles`."""
+        return self.people.of(project_id)(who)
 
     def require_project_owner(self, project_id: str, who: Any, what: str, *, takes_nothing: bool = False) -> None:
         """P0B-01, V-VD-01: the owner register says whose key signed. That is not enough: the signer is a human owner in this plane's
@@ -3540,13 +3543,11 @@ class ControlPlane:
         """The people who own the project. Of a project in an organisation (phase 7, P7-IR07) that is the one owner the organisation recorded,
         and nobody else: who owned it before, or created it, has no say in anything new. `ever`: the former ones too, only to read a
         statement that one of them signed while they owned it: the data they admitted stay admitted (CR-0029: written once)."""
-        created = {o.get("id") for o in (project.data.get("owners") or ()) if isinstance(o, Mapping)
-                   and o.get("kind") == "human" and isinstance(o.get("id"), str)}
-        with self.store.read() as u:
-            member = ReadView(u).projection(f"record:{quotas.MEMBER}", quotas.member_id(project.entity_id))
-        if member is None:
-            return created
-        return {member.data["owner"]} | (created | set(member.data.get("former_owners") or ()) if ever else set())
+        from types import SimpleNamespace
+        with self.store.read() as u:                                     # the project as the caller read it, the organisation's record as it is now
+            view = ReadView(u)
+            held = SimpleNamespace(projection=lambda kind, rid: project if kind == "project" else view.projection(kind, rid))
+            return project_owners(held, project.entity_id, ever=ever)
 
     @staticmethod
     def _admission_subject(project: Any) -> dict[str, Any]:
@@ -4160,7 +4161,7 @@ class ControlPlane:
                                    org=replace(org, organisation=lambda: self.organisations.dependency_rules(project_id)),
                                    admission_policy=admission_policy, wheelhouse=wheelhouse,
                                    policy_input=policy_input, environment=environment, clock=self.clock.dt,
-                                   run_profile_of=run_profile_of(self.engine))
+                                   run_profile_of=run_profile_of(self.engine), human_roles=self.people.of(project_id))
         self._dependencies[project_id] = ctl
         return ctl
 
@@ -4791,7 +4792,7 @@ class ControlPlane:
         counts only with the signature of this project's verification controller (C13.9): without its session nothing is calibrated here."""
         sign, sealed = self.typed_seal("artifacts/judge-calibration-report.schema.json")
         enabled_phase, here = self.engine.enabled_phase, project_id in self.evidence_producers and self.service_of(project_id) is None
-        return JudgeRegistry(project_id, self.clock.iso, human_roles=self.directory.human_roles, engine=self.engine, enabled_phase=enabled_phase,
+        return JudgeRegistry(project_id, self.clock.iso, human_roles=self.people.of(project_id), engine=self.engine, enabled_phase=enabled_phase,
                              seal=sign if here else None, seal_ok=sealed, labels_stand=lambda sets: self._labels_problem(project_id, sets))
 
     def _labels_problem(self, project_id: str, sets: Sequence[Any]) -> str | None:
@@ -4836,7 +4837,7 @@ class ControlPlane:
         held = StoreHeldEvidence(store, lambda: self._current_versions(project_id, {}), evidence_status,
                                  held=HeldEvidence())
         return RubricScorer(project_id, self.clock.iso, self.judge_registry(project_id), held,
-                            human_roles=self.directory.human_roles, engine=self.engine)
+                            human_roles=self.people.of(project_id), engine=self.engine)
 
     def judge_job_of(self, task: Mapping[str, Any]) -> tuple | None:
         """(JudgeJob, rubric, rubric family, judge) for a rubric_score.submit of `task`, built from committed state only:
@@ -5092,7 +5093,7 @@ class ControlPlane:
                     before = self.verification_service.before = Presenter(self.verification_service, self.store.read, project_id)
                 self._persistent_stores[project_id] = SerializedStore(self.verification_service.store(
                     operator=operator) if self.verification_service is not None else persistent_protected_store(
-                    self.protected_root, project_id, self.clock.iso, human_roles=self.directory.human_roles,
+                    self.protected_root, project_id, self.clock.iso, human_roles=self.people.of(project_id),
                     operator_allowed=operator, sandbox_roots=self.sandbox_roots,
                     seal_key=self.protected_seal_key, cipher=cipher), operator=operator, before=before)
             return self._persistent_stores[project_id]
@@ -5670,7 +5671,7 @@ class ControlPlane:
                                 "threat_models": self.threat_model_desk(),
                                 **({"statements": self.phase2.statements, "owner_operations": OwnerOperations(self),
                                     "trace_validation": self.phase2.trace.latest_report} if self.phase2 is not None else {}),
-                                **({"feedback": FeedbackBook(self.engine, lambda _pid, who: self.directory.human_roles(who), self.clock.dt)}
+                                **({"feedback": FeedbackBook(self.engine, self.roles_in, self.clock.dt)}
                                    if self.engine.enabled_phase >= 6 else {}),             # S6.2.1; its routes exist from the same phase (CR-0141)
                                 **dict(extra or {})})
 
@@ -5684,7 +5685,7 @@ class ControlPlane:
     def threat_model_desk(self):
         """D's K4 threat-model component (asmh.verify threat_model.ThreatModelDesk) on this plane: records through the
         engine as the verification controller, roles from the plane's directory, under the plane's mutation lock."""
-        return threat_model.ThreatModelDesk(self.engine, clock=self.clock.iso, human_roles=self.directory.human_roles,
+        return threat_model.ThreatModelDesk(self.engine, clock=self.clock.iso, human_roles=self.people,
                                             serial=self.mutations)
 
 
