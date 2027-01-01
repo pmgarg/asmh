@@ -25,6 +25,7 @@ class Plane:
         assert self.p.state("task", task) == "VERIFYING"
         self.p.clock.advance(days=30)                     # outbox rows are stamped with wall time
         self.p.cp.dispatcher.drain()                      # verification.enqueue -> the controller's request
+        sign_methods(self.p.cp, self.p.prj)               # a yes to how the criteria are verified ran out with the clock
         return task
 
     def obligation_set(self, task):
@@ -71,7 +72,6 @@ def test_build_tasks_are_never_settled_empty_and_wait_for_a_build_job(pl):
     _, t = IF.to_implementation(pl.p)
     pl.p.tick()
     pl.to_verifying(t)
-    sign_methods(pl.p.cp, pl.p.prj)                   # the yes to how the criteria are verified ran out with the clock
     with pytest.raises(ValidationError, match="INV-14"):
         pl.vc.settle_non_build(t)
     (act,) = pl.vc.work(pl.p.prj)
