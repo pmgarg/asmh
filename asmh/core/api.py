@@ -34,7 +34,7 @@ from asmh.core.budget import BudgetExhausted, BudgetLedger  # noqa: F401
 from asmh.core.budget import account as budget_account, amounts as budget_amounts  # noqa: F401
 from asmh.core.budget import reserve_separate, separate_refused, settle_separate  # noqa: F401
 from asmh.core.budget import headroom as budget_headroom, resume_headroom as budget_resume_headroom  # noqa: F401
-from asmh.core.checkpoints import LAST_GOOD, START_TREE, Checkpoints, checkpoint_id, first_lease, last_good_ref, shadow_ref  # noqa: F401
+from asmh.core.checkpoints import LAST_GOOD, START_TREE, Checkpoints, checkpoint_id, first_lease, keep_checkpoints, last_good_ref, shadow_ref, tree_lock  # noqa: F401
 from asmh.core.checkpoints import BASELINE_WRITER, VERIFIED_BASELINE  # noqa: F401  (CR-0030)
 from asmh.core.statemachines import K2Model, k2  # noqa: F401
 from asmh.core.intents import create_in as create_intent  # noqa: F401
@@ -57,7 +57,7 @@ __all__ = list(_if_all) + ["EVALUATION_KEYS", "TRIAL_RUNNER", "evaluation_of", "
                            "subject_refusal", "OPERATIONS_RUN_STATES",
                            "BUDGET_DIMENSIONS", "BudgetExhausted", "BudgetLedger", "budget_account", "budget_amounts", "reserve_separate", "separate_refused",
                            "settle_separate",
-                           "budget_headroom", "budget_resume_headroom", "Checkpoints", "LAST_GOOD", "START_TREE", "BASELINE_WRITER", "VERIFIED_BASELINE", "checkpoint_id", "first_lease", "last_good_ref", "shadow_ref",
+                           "budget_headroom", "budget_resume_headroom", "Checkpoints", "LAST_GOOD", "START_TREE", "BASELINE_WRITER", "VERIFIED_BASELINE", "checkpoint_id", "first_lease", "keep_checkpoints", "last_good_ref", "shadow_ref", "tree_lock",
                            "Command", "EffectContext", "GuardContext", "ReadView",
                            "RecoveryReport", "TransitionEngine", "TransitionResult", "pair_consistent", "rebuild",
                            "recover", "AHEAD_OF_LOG", "IDEMPOTENCY_SCOPE", "ProjectionDivergence", "projection_divergence", "DispatchReport", "OutboxDispatcher", "INTENT_GUARDS", "IntentOwner",

@@ -26,6 +26,7 @@ import importlib.util
 import json
 import shutil
 import socket
+import sys
 from pathlib import Path
 
 import pytest
@@ -61,6 +62,9 @@ class Opened(AssertionError):
     pass
 
 
+TOOLS = sorted(p.stem for p in (Path(__file__).resolve().parents[2] / "tools").glob("*.py"))
+
+
 class Trips(list):
     key = None
 
@@ -82,7 +86,14 @@ def sentinel(monkeypatch):
     monkeypatch.setattr(SEC, "read_secret_file", trip("credential file"))
     monkeypatch.setattr(socket, "create_connection", trip("network"))
     opened.key = trip("model key")
-    return opened
+    # a tool that is imported by its name while the paths are trapped keeps the trap in its own names: it is loaded anew here, and
+    # forgotten again, so that no later test gets the trapped one (CI 53145094908)
+    before = {n: sys.modules.pop(n, None) for n in TOOLS}
+    yield opened
+    for n, mod in before.items():
+        sys.modules.pop(n, None)
+        if mod is not None:
+            sys.modules[n] = mod
 
 
 class RealShaped:

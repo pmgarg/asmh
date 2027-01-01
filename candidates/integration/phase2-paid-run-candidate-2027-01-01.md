@@ -4,7 +4,7 @@ The reviewer released 56e85a82 with conditions (31 December, 18:51 UTC). It is w
 that 56e85a82 has too. This commit joins phase 1's correction, written once for both phases. Nothing was merged to main and no paid run was started.
 
 The reviewer closed E07-IR01 and E07-IR02 on phase 1's 7aabba0d4eb986b5a0c677ddb530caa39d752424 and approved its freeze (1 January, 06:20 UTC). Phase 1 is frozen at
-7bb5c6921005bcd2959ad36048ca0844477ecfd7, which adds only the owner's two signed approvals in `governance/heldout-suite-approvals.json`; that commit is joined here, with the suites list of the governance line (request 132). This is phase 2's final version for its paid run; its product code (`asmh/`, `tools/`) is that of d10c9b6a, one test file differs. Phase 2's own part still
+7bb5c6921005bcd2959ad36048ca0844477ecfd7, which adds only the owner's two signed approvals in `governance/heldout-suite-approvals.json`; that commit was joined as 2b2ca676, with the suites list of the governance line (request 132). The microVM trial 53127998446 on 2b2ca676 failed and showed one more fault, which both phases have; its correction (4ecbc6a1, written once for both phases) is joined here. Phase 2's own part still
 needs the reviewer's targeted review.
 
 ## What was wrong
@@ -53,6 +53,17 @@ Limit: that an approval became stale or was revoked, the service knows only from
 | The table is made with the plane's own phase and calibrations, by the control plane and by the verification service alike; a target that the controller measures is shown | `asmh/verify/methods.py`, `observation.py`, `controller_approved.py`, `approved_records.py` | `test_p2_verification_methods.py` |
 | The question is put when the compiler's own review of the design has ended | `asmh/sched/design_stage.py` (`_methods_to_ask`) | `test_p2_verification_methods.py` |
 | A verification waits while the question about a replaced design is open. Before, two refusals ended the task | `asmh/verify/methods.py` (`methods_awaited`), `flow.py`, `system.py` | `test_p2_verification_methods.py` |
+
+## A failed or suspended run in a microVM can be started again (trial 53127998446)
+
+One decision came late and was refused, as it must be, so a build run failed. Its task never got going again until the wall limit, for two reasons:
+
+| Fault | Now | Test |
+|---|---|---|
+| The plane writes a run's checkpoints into the work tree on the host while the microVM works on a copy. At the VM's end the copy replaced that tree with its `.git`, and the checkpoints were gone: every RESTART was refused | the copy back keeps the plane's own `refs/asmh` with their commits; nothing the run wrote under these names stays (`asmh/core/checkpoints.py` `keep_checkpoints`, `asmh/security/agent_vm.py` `_copy_back`) | `test_vm_restart_checkpoint.py` |
+| A RESTART after one that never started looked for that run's own checkpoint, and there is none | it takes the checkpoint of the run that wrote it, only through RESTART runs of the same task without one of their own (`asmh/adapters/runflow.py` `_restart_checkpoint`) | `test_vm_restart_checkpoint.py`, `test_vm_restart_composed.py`, `kvm_eval_trial.py` |
+
+Limits: in a microVM a checkpoint holds the tree as the run got it, so a restarted run begins that step again. A run that leaves a broken repository is refused a restart, as before.
 
 ## Known limit
 
