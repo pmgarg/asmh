@@ -42,6 +42,29 @@ def test_a_job_whose_worker_cannot_be_seen_is_taken_for_older_never_for_endless(
     assert K.job_age_s(p) is None                           # no job at all: a developer's drill has no such limit
 
 
+@pytest.mark.parametrize("paid_body", [False, True])
+def test_the_run_itself_refuses_a_guessed_job_start_before_it_opens_or_spends_anything(tmp_path, monkeypatch, paid_body):
+    """Reviewer, 1 January 2027: "ensure that the actual paid driver checks the real job start time before spending, rather than relying solely on
+    the separate free start check"."""
+    from tests.dev import acceptance_run as A
+    monkeypatch.setenv(A.PRIVATE_ENV, "1")
+    from tests.dev import kvm_real_e07_body as B
+    monkeypatch.setattr(K, "job_clock", lambda *a: (1900.0, "assumed"))
+    opened = []
+    monkeypatch.setattr(K, "_open_generation", lambda *a, **k: opened.append(1))
+    monkeypatch.setattr(K, "_drive", lambda *a, **k: opened.append(2))
+    with pytest.raises(RuntimeError, match="cannot be read here"):
+        if paid_body:
+            monkeypatch.setenv("ASMH_LEDGER_RUN", "reservation:exit-cp31-e07-2")
+            monkeypatch.setattr(B, "acceptance_for", lambda run: {})
+            B.test_one_protected_real_model_trial(*[None] * 6, monkeypatch)
+        else:
+            monkeypatch.setattr(K.TR, "key_file", lambda: tmp_path / "key")
+            K.drive_trial(ledger_run="reservation:x", budget=1.0, state=tmp_path / "s", report_path=tmp_path / "r.json", producer=None, verifier=None,
+                          policy_bundle=None, monkeypatch=monkeypatch, environment=None, plane=None, carry_of=None)
+    assert not opened
+
+
 def test_the_programs_limit_leaves_the_end_a_quarter_of_an_hour_before_every_jobs_own():
     jobs = yaml.safe_load((K.ROOT / ".github/workflows/real-model-trial.yml").read_text())["jobs"]
     assert min(float(j["timeout-minutes"]) for j in jobs.values()) * 60 - K.STOP_AFTER_JOB_START_S >= 900

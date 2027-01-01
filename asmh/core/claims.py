@@ -414,6 +414,8 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
     "asmh/verify/observation.py::granted": (
         "AUTHORITY", "the signed table of how each criterion is verified: GRANTED REVIEW, project, subject type, a human approver, binds_digest == "
         "digest(binds); problems() uses it only when its one digest is that of the table computed now, and it adds no route"),
+    "asmh/verify/approved_records.py::signed_methods": (
+        "NON_AUTHORITY", "which signed yes to the verification methods the plane shows to the verification service, which checks signature and table itself"),
     "asmh/sched/design_stage.py::granted_on": (
         "AUTHORITY", "A's design-stage predicates (P05/P07, ADR acceptance): GRANTED, unexpired, kind, subject = the "
         "artifact, binds artifact_digests hold its CURRENT content digest and binds_digest == digest(binds)"),

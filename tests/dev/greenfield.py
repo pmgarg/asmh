@@ -227,6 +227,8 @@ def after_design(p) -> list[str]:
         for rec in recs:
             protected_tests(p, thaw(rec.data).get("content") or {})
     done += ctl.step(p.prj)
+    from tests.dev.methods_signed import sign_methods
+    sign_methods(p.store, p.approvals, p.prj)
     fire_project(p.eng, p.prj, "P07", actor=SVC, key="p07")
     p.tick()
     approved = requirements(p, "APPROVED")[:3]

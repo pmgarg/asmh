@@ -321,7 +321,7 @@ class ControllerSession:
 
     def _admit_with(self, test: Mapping, body: bytes, *, purpose: str = "", authored_by: Mapping | None = None) -> dict[str, Any]:
         """What a new test is held against (DEC28-02): the approved requirement and design, never the caller's word for them."""
-        what = approvals.approved(self, design=True)
+        what = approvals.verifiable(self)
         obligation, ref = what.obligation(test.get("obligation_id")), dict(test.get("requirement") or {})
         if what.versions.get(str(ref.get("id"))) != ref.get("version"):
             raise PolicyDenied(f"protected test refused: {str(ref)[:120]} is no approved requirement at its version in force")
@@ -492,7 +492,7 @@ class ControllerSession:
     def _left_out(self, kept: Mapping[str, Any], requirement_versions: Mapping[str, int]) -> tuple[list[str], str]:
         """(why this run gives no evidence by what is approved now, the obligations that are left to later tasks)."""
         try:
-            what, must = approvals.approved(self, design=True), approvals.mandatory(self, kept["plan"], kept["tasks"])
+            what, must = approvals.verifiable(self), approvals.mandatory(self, kept["plan"], kept["tasks"])
         except PolicyDenied as e:
             return [e.detail], ""
         named = {**kept["versions"], **requirement_versions}

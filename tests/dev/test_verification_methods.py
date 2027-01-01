@@ -10,12 +10,11 @@ from types import SimpleNamespace
 import pytest
 
 from asmh.arch.api import current_design_record, design_record_digest
-from asmh.core.api import InMemoryStateStore, PolicyDenied, ReadView, ValidationError, thaw
+from asmh.core.api import InMemoryStateStore, ReadView, ValidationError, thaw
 from asmh.evals.approval_review import RunnerApprovalReviewer, decision_body, methods_of, sign_decision
 from asmh.evals.reviewers import ReviewerRegister, ReviewerTrust, load_credential
-from asmh.sched import verification_methods
 from asmh.sched.design_stage import approved_criterion_texts, approved_requirement_versions, compilation_of
-from asmh.verify.api import CAPABILITIES, HUMAN_REVIEW, observation as OB
+from asmh.verify.api import CAPABILITIES, HUMAN_REVIEW, methods_problem, methods_question, observation as OB
 from tests.dev import test_cp23_trial_requirement_review as RR
 from tests.dev import test_integration_flow as F
 from tests.dev.test_integration_flow import evidence, producer, signer, verifier  # noqa: F401 (fixtures)
@@ -132,17 +131,27 @@ def test_criteria_of_other_versions_or_of_no_requirement_make_no_table(facts):
 
 
 # ------------------------------------------------------------------------------------------- on the plane, signed
+class NobodyYet:
+    """The scripted people of a trial, of whom none has answered how the criteria are verified."""
+
+    def __init__(self, op):
+        self.op = F.TrialSourceReviewer(op.p, op)
+
+    def __getattr__(self, name):
+        return getattr(self.__dict__["op"], name)
+
+    def decide(self, a):
+        return None if a["subject"]["type"] == OB.SUBJECT else self.op.decide(a)
+
+
 @pytest.fixture
 def asked(tmp_path, evidence):  # noqa: F811
-    """A plane of its own with the open question, the owner's key and the port. `put(...)` asks about the table as it is now."""
+    """A plane of its own, whose design stage has asked and waits; the key of the person, and the port."""
     entry, cred = RR._owner(tmp_path / "keys", F.REVIEWER["id"])
-    p = F.trial(InMemoryStateStore(), evidence=evidence, rounds=8)[0]     # up to its design
+    p = F.trial(InMemoryStateStore(), evidence=evidence, rounds=8, human=NobodyYet)[0]     # up to its design
     got, design = _facts(p)
     t = OB.table(*got)
-    p.cp.engine.put_record(OB.RECORD, design, OB.record(p.prj, design, t), project_id=p.prj, actor=F.SVC, idempotency_key="table-1")
-    rid = p.approvals.request(project_id=p.prj, kind="REVIEW", scope={"action": "approve.REVIEW", "target": f"project/{p.prj}"}, required_role="reviewer",
-                              binds={"artifact_digests": [OB.table_digest(t)]}, subject=(OB.SUBJECT, design), requested_by=F.SVC,
-                              required_acknowledgements=OB.acknowledgements(t))
+    (rid,) = [a.entity_id for a in p.listing("approval") if a.data["subject"]["type"] == OB.SUBJECT and a.state == "REQUESTED"]
     port = RunnerApprovalReviewer(p, SimpleNamespace(decide=lambda a: None), tmp_path / "rev", ReviewerTrust(ReviewerRegister([entry])), log=lambda x: None)
 
     def problem(*a, **k):
@@ -231,13 +240,13 @@ def test_the_plane_takes_no_yes_to_an_older_table_and_ends_one_it_has(asked, whe
     if when == "after the yes":
         assert _put(asked, signed) == "GRANTED"
         with asked.p.store.read() as u:
-            assert verification_methods.problem(ReadView(u), asked.p.prj) is None
+            assert methods_problem(ReadView(u), asked.p.prj) is None
             assert ("approval", asked.record()["id"]) not in asked.p.cp.approval_guards.stale_candidates(ReadView(u), asked.p.prj)
     monkeypatch.setitem(OB.LIMITS, "OTHER_PROGRAM", ("use another program", None))                  # the register says something else now
     if when == "before the answer":
         assert _put(asked, signed) == "REQUESTED" and asked.port.refused
     with asked.p.store.read() as u:
-        assert "no person has confirmed" in verification_methods.problem(ReadView(u), asked.p.prj)
+        assert "no person has confirmed" in methods_problem(ReadView(u), asked.p.prj)
         assert ("approval", asked.record()["id"]) in asked.p.cp.approval_guards.stale_candidates(ReadView(u), asked.p.prj)
 
 

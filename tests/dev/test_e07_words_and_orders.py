@@ -951,6 +951,14 @@ def test_time_that_is_no_amount_by_its_own_form_has_no_route_and_what_is_counted
     assert [(s, str(w)) for s in TIME_COUNTED for o, texts in _places(s) for r, w in [_why(o, texts)] if r is None] == []
 
 
+def test_a_length_of_days_that_something_follows_is_waited_for():
+    """BEFORE: 48bfbd9f read "the loan ends 14 days later" as an amount in front of the sentence with what happens then."""
+    for s in ("the pass ends 14 days later. Then the login is refused", "the loan ends 14 days later. The book is then marked overdue",
+              "the lease ends 30 days later; the room is free again", "the due date is 14 days later. Once it has passed a fine is added",
+              "the pass ends 14 days later and is refused", "the recording starts 3 days later", "unpaid bookings are removed 2 days later"):
+        assert [str(w) for o, texts in _places(s) for r, w in [_why(o, texts)] if r is not None] == [], s
+
+
 def test_somebody_elses_program_or_office_has_no_route_with_or_without_a_declaration():
     """BEFORE: 16 of 50 had a route with nothing declared ("the refund is made by the bank"), 25 more with their name declared."""
     for s in OUTSIDE_SAID:

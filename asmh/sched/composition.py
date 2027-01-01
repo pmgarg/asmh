@@ -92,7 +92,6 @@ from asmh.sched.run_admission import RunAdmission
 from asmh.sched.phase2_design import DesignCompiler
 from asmh.sched.phase2_repo import RepositoryUnderstanding, accepted_repository, brownfield_index_verified, intake_index, intake_index_problem
 from asmh.sched.proposals import ProposalPipeline, committed_profiles, design_committers, planner_committers
-from asmh.sched import verification_methods
 from asmh.sched.trace_nodes import trace_node_versions
 from asmh.sched.triggers import TriggerRouter
 from asmh.sched.turns import LockOrderViolation
@@ -118,7 +117,7 @@ from asmh.thread.api import (CurrentVersions, Node, TraceMaintainer, evidence_gu
                              trace_impact)
 from asmh.verify.api import ASSURANCE, CONTROLLER as PROTECTED_CONTROLLER
 from asmh.verify.api import proposal_committers as verify_committers
-from asmh.verify.api import judged_review_binds, persistent_protected_store, requirements_view, system_failure
+from asmh.verify.api import judged_review_binds, methods_binds, methods_problem, persistent_protected_store, requirements_view, system_failure
 from asmh.verify.api import request_system_rerun, system_limitation, system_staleness
 from asmh.verify.api import PROTECTED_LOOK_UPS, PROTECTED_SUITE_ID, Presenter, judged_apart
 from asmh.verify.api import QUALIFICATION_SUBJECT, qualification_test_binds
@@ -973,10 +972,10 @@ class ControlPlane:
                               QUALIFICATION_SUBJECT: qualification_test_binds(
                                   lambda pid: self.protected_store_of(pid) if self.protected_store_of else None),
                               "judged_review": judged_review_binds,     # D: human judged review (CR-0017 part 2)
+                              "verification_methods": lambda view, design: methods_binds(view, design, phase=self.deployed_phase, timing_of=self.timing_of),    # D: how each criterion of the design is verified
                               RESOLUTION_SUBJECT: request_resolution_binds,   # C: owner resolution (CR-0021)
                               # C: the human REQUIREMENT_REVIEW verdict record (cp22 F-runtime-02, C06.7)
                               QUALITY_SUBJECT: requirement_review_binds,
-                              verification_methods.observation.SUBJECT: verification_methods.binds,   # how each criterion is verified
                               RISK_SUBJECT: risk_binds,     # B: RISK_ACCEPTANCE of a registered risk (FR-POL-13)
                               WAIT_SUBJECT: wait_binds,     # A: escalated persistent wait (checkpoint 23 B7)
                               **phase2_compat.subject_binds(self),      # S2.7.4: K06 architect review (from phase 2)
@@ -4490,6 +4489,7 @@ class ControlPlane:
                  # an obligation whose declared side effects no controller-observed test can see, and reported PASS)
                  "compilation_of": self._compilation, "criteria_texts_of": self._criteria_texts,
                  "phase": self.deployed_phase, "calibrations_of": self.calibration_ports.get,
+                 "methods_problem_of": self._methods_problem,
                  **({"request_test_review": review_request_port(self.approvals, self.protected_store_of)}
                     if self.protected_store_of else {}),
                  # checkpoint 24 round 3 (FR-VR-17, S1.9.8): rubric_score.submit -> the project's RubricScorer over
@@ -4729,6 +4729,11 @@ class ControlPlane:
                 return next((a for k in kinds if (a := granted_on(view, project_id, k, subject_id, want, now))), None)
         return _On()
 
+    def _methods_problem(self, project_id: str) -> str | None:
+        """Why no test may rest on the verification methods of the current design yet (None: a person has signed them)."""
+        with self.store.read() as u:
+            return methods_problem(ReadView(u), project_id, phase=self.deployed_phase, timing=self.timing_of(project_id))
+
     def _obligation(self, project_id: str, obligation_id: str) -> Mapping[str, Any] | None:
         """A test obligation of the project's CURRENT, valid design compilation (None: unknown, refused by D)."""
         with self.store.read() as u:
@@ -4821,7 +4826,8 @@ class ControlPlane:
                     raise PolicyDenied(f"the verification controller's session is not {project_id}'s")
                 before = None
                 if self.verification_service is not None:
-                    before = self.verification_service.before = Presenter(self.verification_service, self.store.read, project_id)
+                    before = self.verification_service.before = Presenter(
+                        self.verification_service, self.store.read, project_id, calibrations_of=self.calibration_ports.get)
                 self._persistent_stores[project_id] = SerializedStore(self.verification_service.store(
                     operator=operator) if self.verification_service is not None else persistent_protected_store(
                     self.protected_root, project_id, self.clock.iso, human_roles=self.directory.human_roles,

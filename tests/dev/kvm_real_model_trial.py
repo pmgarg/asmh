@@ -1156,8 +1156,10 @@ def drive_trial(*, ledger_run: str, budget: float, state: Path, report_path: Pat
     process = {"ledger_run": ledger_run, **dict(process or {}), "dispatch_budget_usd": budget}
     lock = TR.lock_state(state, wait_s=STANDING_JOB_WAIT_S)
     try:
-        age = job_age_s()
-        report["orderly_stop"] = {"job_age_s": None if age is None else round(age), "read_from": job_clock()[1]}
+        age, read_from = job_clock()
+        report["orderly_stop"] = {"job_age_s": None if age is None else round(age), "read_from": read_from}
+        if read_from == "assumed":           # reviewer, 1 Jan 2027: the run itself checks it, before the trial opens and anything is spent
+            require_job_clock()
         with OrderlyStop(None if age is None else STOP_AFTER_JOB_START_S - age) as stop:
             g = _open_generation(state, ledger_run=ledger_run, budget=budget, environment=environment, process=process,
                                  anchor_witness=anchor_witness)
@@ -1211,7 +1213,7 @@ def job_clock(proc: Path = Path("/proc")) -> tuple[float | None, str]:
     return (None, "no job") if os.environ.get("GITHUB_ACTIONS") != "true" else (900.0 + (up - own if own is not None else 0.0), "assumed")
 
 
-def require_job_clock() -> dict[str, Any]:
+def require_job_clock() -> dict:
     """The start check of the orderly stop: on this runner the job's real start is seen, not assumed (reviewer, 1 Jan 2027)."""
     age, source = job_clock()
     if source != "Runner.Worker":

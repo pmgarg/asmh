@@ -27,7 +27,7 @@ from asmh.core.api import PolicyDenied, ValidationError, bytes_digest, extract_t
 from asmh.thread.api import EvidenceProducer, TraceBaseline, TraceValidator, trace_builder
 from asmh.verify import gate_checks as G
 from asmh.verify import trace_facts as T
-from asmh.verify.controller_approved import approved
+from asmh.verify.controller_approved import verifiable
 from asmh.verify.controller_constraints import git, merged_tree, person_decided
 from asmh.verify.controller_orders import REVOCATION
 from asmh.verify.controller_reviews import scope_problems
@@ -359,7 +359,7 @@ def gate_evidence(session: Any, job: Any, *, gate: str, repository: str, commit:
     about = _named(about, row.about)
     if problems := scope_problems(session, policy_bundle):
         raise PolicyDenied(f"no evidence for the gate {gate}: " + "; ".join(problems), issues=problems)
-    what = approved(session, design=True)
+    what = verifiable(session)
     if not isinstance(tasks, Mapping) or task not in tasks:
         raise PolicyDenied(f"task {str(task)[:80]} is none of the build tasks that were shown")
     if (env := record_digest(session.verification_identity(phase, native))) != environment_digest:

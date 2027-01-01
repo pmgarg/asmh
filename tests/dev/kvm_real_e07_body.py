@@ -28,5 +28,6 @@ def test_one_protected_real_model_trial(producer, verifier, policy_trust, signed
                                         monkeypatch):
     monkeypatch.setattr(K, "CONDUCTOR_OPTS", CONDUCTOR_OPTS)       # read by the environment's identity and by drive_trial
     acceptance = acceptance_for(K.base_reservation(os.environ["ASMH_LEDGER_RUN"]))
+    print(f"E07 JOB: {K.require_job_clock()}", flush=True)     # the real start of this job, seen by this run itself, before anything is opened or spent
     report = K._drive(producer, verifier, policy_trust, signed_base, tmp_path, monkeypatch, pi_image, acceptance=acceptance)
     print(f"E07 GATE: {e05_gate(report)}", flush=True)

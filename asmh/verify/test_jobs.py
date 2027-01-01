@@ -446,6 +446,11 @@ class ProtectedTestJobs:
             return out
         if not self._design_reviewed(project_id):              # CORE2-07: no paid author run for a design nobody accepted
             return out + [{"action": "WAITING", "design": rec.entity_id, "reason": UNREVIEWED}]
+        from asmh.verify.methods import methods_problem
+        with self.engine.store.read() as u:                    # no paid author run on a way of verifying nobody has signed
+            unsigned = methods_problem(ReadView(u), project_id, phase=self.engine.deployed_phase, timing=self.timing_of(project_id))
+        if unsigned:
+            return out + [{"action": "WAITING", "design": rec.entity_id, "reason": unsigned}]
         store = self.protected_store_of(project_id)
         if store is None:
             return out + [{"action": "NO_STORE", "reason": "no protected test store composed for the project (fail closed)"}]

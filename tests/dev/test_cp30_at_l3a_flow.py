@@ -221,6 +221,7 @@ def test_at_fr_sm_14_phase_1_fallback_paths_finish_with_their_approval_and_are_r
     phase 2 (MANUAL_DESIGN_RECORD with a REVIEW approval). Each path is refused while its review is only requested,
     and completes once the reviewer GRANTS the review bound to exactly that plan / record."""
     import json as _json
+    from tests.dev.methods_signed import sign_methods
     from tests.dev.test_integration_flow import (DESIGNER, REVIEWER, ROOT, DS, approved_requirement, compilation,
                                                  design_record_digest, fire_project, manual_design, to_requirements)
     p = Platform(InMemoryStateStore(), deployed_phase=1)
@@ -254,6 +255,7 @@ def test_at_fr_sm_14_phase_1_fallback_paths_finish_with_their_approval_and_are_r
         fire_project(p.eng, p.prj, "P07", actor=SVC, key="p07-early")
     assert "capability_available" in str(exc.value.extensions["failed"]) and p.state("project", p.prj) == "DESIGN"
     p.grant(pending, REVIEWER)
+    sign_methods(p.store, p.approvals, p.prj)
     fire_project(p.eng, p.prj, "P07", actor=SVC, key="p07")
     assert p.state("project", p.prj) == "IMPLEMENTATION"  # AT-FR-SM-14: POSITIVE manual-design-record-completes-with-its-review
 

@@ -28,6 +28,8 @@ from asmh.verify.capabilities import (BLACK_BOX_TEST, CAPABILITIES, HUMAN_REVIEW
 FORMAT = "asmh-verification-methods/1"
 SUBJECT = RECORD = "verification_methods"       # the subject type of the approval, and the type of the record that holds the table
 
+SIGNED = "signed_verification_methods"           # the record that keeps a person's signed yes with its packet, for the verification service
+
 # What a check does, in words for the person who signs.
 WAYS: Mapping[str, str] = {
     BLACK_BOX_TEST: "the controller starts the product fresh, calls it over the network and compares its answer, and the files it wrote when the "
@@ -47,6 +49,11 @@ LIMITS: Mapping[str, tuple[str, str | None]] = {
     "MESSAGES": ("see messages or events that the product sends to others", "events"),
     "RESTART": ("stop the product and start it again", "restart"),
 }
+# How the controller measures a requirement's target itself (asmh.verify.quality_route), in words for the person.
+MEASURED: Mapping[str, str] = {
+    "TREE": "counted in the files that are merged", "RESPONSE_TIME": "from the answer times of these checks, one request after the other",
+    "MEMORY": "from the memory that the product's sandbox used during these checks",
+    "THROUGHPUT": "from the pace of these checks, which send one request after the other"}
 
 
 def _also(route: str, obligation: Mapping, criteria_texts: Mapping, phase: int = 1, timing: Any = None) -> dict[str, str]:
@@ -95,7 +102,7 @@ def table(compilation: Mapping, design_digest: str, requirement_versions: Mappin
         requirements[str(req["id"])] = {"id": str(req["id"]), "version": int(req["version"]), "kind": req.get("kind"),
                                         **{k: req.get(k) for k in REQUIREMENT_TEXT_FIELDS}}
         rows.append({"criterion": str(cid), "requirement": f"{req['id']}@{int(req['version'])}", **{k: t.get(k) for k in ("given", "when", "then")},
-                     "ways": ways[str(cid)]})
+                     **({"target": {"measured": req["measured"], "text": req.get("target")}} if req.get("measured") else {}), "ways": ways[str(cid)]})
     in_force = {str(k): int(v) for k, v in requirement_versions.items()}
     other = sorted({r for r, v in in_force.items() if (requirements.get(r) or {}).get("version") != v} | (set(requirements) - set(in_force)))
     if other:                                                # a requirement in force without a criterion too: it would stand in no row
@@ -186,9 +193,12 @@ def shown(t: Mapping[str, Any]) -> list[dict[str, str]]:
             lines += [f"  Checked by {w['obligation']}: {WAYS.get(str(w['route']), w['route'])}",
                       *(f"    and {x}" for _, x in sorted((w.get("also") or {}).items())), "  This check cannot:"]
             lines += [f"    - {LIMITS[k][0] if k in LIMITS else k}" for k in w["cannot"]]
+        if c.get("target"):
+            lines += [f"  Beside these checks the controller itself measures, before every merge, this target and no other: {c['target']['text']} "
+                      f"({MEASURED.get(c['target']['measured'], c['target']['measured'])})"]
         out.append({"criterion": str(c["criterion"]), "text": "\n".join(lines)})
     return out
 
 
-__all__ = ["FORMAT", "LIMITS", "RECORD", "SUBJECT", "WAYS", "acknowledgements", "cannot", "granted", "problem", "problems", "record", "shown", "table",
+__all__ = ["FORMAT", "LIMITS", "RECORD", "SIGNED", "SUBJECT", "WAYS", "acknowledgements", "cannot", "granted", "problem", "problems", "record", "shown", "table",
            "table_digest", "without_way"]

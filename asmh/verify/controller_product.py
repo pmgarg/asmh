@@ -155,9 +155,9 @@ def _newest(entries: list[dict], tree: str, manifest: str) -> dict | None:
 
 def _not_approved(session: Any, record: Mapping, requirement: Mapping, crit: str, obligation_id: str, use: str | None) -> list[str]:
     """What the caller says of the criterion and the approved requirements and design do not."""
-    from asmh.verify.controller_approved import PHASE, approved
+    from asmh.verify.controller_approved import PHASE, verifiable
     try:
-        what = approved(session, design=True)
+        what = verifiable(session)
         obligation = what.obligation(obligation_id)
     except PolicyDenied as e:
         return [e.detail]

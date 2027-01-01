@@ -31,6 +31,7 @@ from typing import Any, Callable, Mapping
 from asmh.arch.api import current_design_record
 from asmh.core.api import AsmhError, record_digest, thaw
 from asmh.verify.capabilities import obligation_route
+from asmh.verify.methods import methods_problem
 from asmh.verify.jobs import CONTROLLER
 from asmh.verify.product_loop import criteria_texts
 from asmh.verify.system import (BASELINE_RECORD, SYSTEM_RECORD, in_scope_criteria, system_scope,
@@ -86,6 +87,8 @@ def product_qualification(*, evidence_store_of: Callable[[str], Any], protected_
                                     "tier": o.get("tier"), "route": route})
                 if route is None:
                     problems.append(f"obligation {e['id']} has no verification route: {rwhy}")
+            if unsigned := methods_problem(view, project_id, phase=phase, timing=timing):
+                problems.append(unsigned)
             if sc["uncovered"]:
                 problems.append(f"in-scope criteria no test obligation covers: {list(sc['uncovered'])}")
             if not obligations and not cli:

@@ -48,6 +48,7 @@ from asmh.verify.api import observation
 PACKET_FORMAT, DECISION_FORMAT = "asmh-approval-review-packet/1", "asmh-approval-review/1"
 PACKET_FILE, DECISION_FILE, REFUSAL_FILE = "packet.json", "decision.json", "refused.txt"
 METHODS = observation.SUBJECT
+METHODS_SIGNERS = (INDEPENDENT_VERIFIER, OWNER_APPROVER)
 VERDICTS = ("APPROVE", "DENY")
 BODY_AT = "body_at"                      # on the runner's computer; the person reads it with asmh.verify.controller_reading
 SIGNERS = {"reviewer": (INDEPENDENT_VERIFIER, OWNER_APPROVER), "owner": (OWNER_APPROVER,), "security_approver": (SECURITY_APPROVER,)}
@@ -316,6 +317,8 @@ def content_of(store: Any, protected_store_of: Callable[[str], Any] | None, appr
                 if subj.get("type") == METHODS and p.entity_type != f"record:{observation.RECORD}":
                     continue                                 # the table names the design by its digest; the person judges the table
                 out[f"{p.entity_type}/{p.entity_id}"] = data
+            elif p.entity_type == f"record:{observation.SIGNED}":    # an answer to it that was kept (`_keep`) is no fact that the person judges
+                continue
             elif data.get("project_id") == pid and str(approval["id"]) in json.dumps(data, default=str):
                 related[f"{p.entity_type}/{p.entity_id}"] = data
     if subj.get("type") == "protected_test" and protected_store_of is not None:
@@ -498,6 +501,8 @@ class RunnerApprovalReviewer:
             of = a.get("subject") or {}
             if f"record:{SHOWN_ELSEWHERE.get(of.get('type'))}/{of.get('id')}" in (packet.get("content") or {}):
                 self.p.cp.approvals.keep_signed(packet, signed)
+            if body["verdict"] == "APPROVE" and methods_of(packet) is not None:
+                self._keep(a, packet, signed)
             apply(a, body, {"packet": dict(packet), "decision": signed})
         except (AsmhError, KeyError, TypeError) as exc:
             with self.p.store.read() as u:
@@ -531,6 +536,15 @@ class RunnerApprovalReviewer:
             if self._take(a, self._packet(a, content), apply, content):
                 out.append(f"{q['kind']} {q['id']} answered: {self.decided[-1]['verdict']} by {self.decided[-1]['reviewer']}")
         return out
+
+    def _keep(self, a: Mapping[str, Any], packet: Mapping[str, Any], signed: Mapping[str, Any]) -> None:
+        """The signed yes itself, for the verification service, which takes nobody's word for it (asmh.verify.controller_approved.approve_methods)."""
+        with self.p.store.read() as u:
+            had = u.projections.get(f"record:{observation.SIGNED}", a["id"])
+        body = {"project_id": packet["project_id"], "packet": dict(packet), "signed": dict(signed)}
+        if had is None or thaw(had.data) != body:
+            self.p.cp.engine.put_record("signed_verification_methods", a["id"], body, project_id=packet["project_id"], actor={"kind": "service", "id": "approval-review"},
+                                        idempotency_key=f"signed-methods:{a['id']}:{record_digest(body)}", expected_version=0 if had is None else had.version)
 
     def _apply(self, a: Mapping[str, Any], body: Mapping[str, Any], proof: Mapping[str, Any]) -> None:
         who = {"kind": "human", "id": str(body["reviewer"]["identity"])}
@@ -618,5 +632,5 @@ class RunnerApprovalReviewer:
         return packet
 
 
-__all__ = ["ApprovalReviewPort", "BODY_AT", "DECISION_FORMAT", "PACKET_FORMAT", "RunnerApprovalReviewer", "confirmation_phrase", "no_defect_decision",
+__all__ = ["ApprovalReviewPort", "BODY_AT", "DECISION_FORMAT", "METHODS_SIGNERS", "PACKET_FORMAT", "RunnerApprovalReviewer", "confirmation_phrase", "no_defect_decision",
            "content_of", "decision_body", "methods_of", "design_decision", "designs_shown", "nobody_signs", "packet_digest", "sign_decision", "signer_roles", "verdicts_of", "verify_decision"]

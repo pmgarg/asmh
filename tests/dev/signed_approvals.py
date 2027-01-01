@@ -50,7 +50,7 @@ def decision(shown: Mapping[str, Any], *, day: int = 0, key: tuple | None = None
     return SR.sign_decision(body, cred, lambda _shown: SR.confirmation_phrase(body))
 
 
-def design(project: str, obligations: Mapping[str, Sequence[str]], requirements: Mapping[str, int], *, operation: str = "add", mode: str = "LIBRARY_API",
+def design(project: str, obligations: Mapping[str, Sequence[str]], requirements: Mapping[str, int], *, operation: str = "GET /add", mode: str = "API_OPERATION",
            cli: Mapping[str, Sequence[str]] = MappingProxyType({}), **over: Any) -> dict[str, Any]:
     """A compilation with one interface that realises every criterion, and the given tier 2 obligations; `cli`: those that only a product session shows."""
     c = json.loads(EXAMPLE.read_text())
@@ -65,9 +65,49 @@ def design(project: str, obligations: Mapping[str, Sequence[str]], requirements:
         c["interfaces"].append(dict(c["interfaces"][0], id="IF-CLI", kind="CLI_COMMAND", realises=sorted({x for cs in cli.values() for x in cs}),
                                     signature={"operation": "install"}))
         c["implementation_order"][0]["interfaces"].append("IF-CLI")
-        c["test_obligations"] += [{**copy.deepcopy(first), "id": o, "interfaces": ["IF-CLI"], "criteria": list(cs), "tier": 1} for o, cs in cli.items()]
+        c["test_obligations"] += [{**copy.deepcopy(first), "id": o, "interfaces": ["IF-CLI"], "criteria": list(cs), "tier": 1,
+                                 "contract": {**first["contract"], "trigger": {"kind": "CLI", "ref": "install"}}} for o, cs in cli.items()]
     c["requirement_versions"] = [{"id": r, "version": v} for r, v in sorted(requirements.items())]
     return {**c, **over}
+
+
+def methods(compilation: Mapping[str, Any], *requirements: Mapping[str, Any], key: tuple | None = None, verdict: str = "APPROVE", leave_out: Sequence[str] = (),
+            edit: Any = None) -> dict[str, Any]:
+    """{packet, signed}: a person's signed answer to how each criterion of `requirements` (all in force) is verified under this design."""
+    from asmh.evals import approval_review as AR
+    from asmh.verify.api import observation as OB
+    from asmh.verify.capabilities import criterion_text_entry
+    texts = {c["id"]: criterion_text_entry(c, r["id"], r["version"], r) for r in requirements for c in r["acceptance_criteria"]}
+    table = OB.table(compilation, record_digest(compilation), {r["id"]: r["version"] for r in requirements}, texts)
+    if edit:
+        edit(table)
+    binds = {"artifact_digests": [OB.table_digest(table)]}
+    project, acks = compilation["project_id"], [c["criterion"] for c in table["criteria"]]
+    asked = {"id": "apr_methods", "kind": "REVIEW", "project_id": project, "subject": {"type": OB.SUBJECT, "id": "art_design"}, "binds": binds,
+             "binds_digest": record_digest(binds), "required_role": "reviewer", "required_acknowledgements": acks}
+    shown = {"format": AR.PACKET_FORMAT, "project_id": project, "approval_id": "apr_methods", "binds_digest": asked["binds_digest"], "approval": asked,
+             "content": {f"record:{OB.RECORD}/art_design": OB.record(project, "art_design", table)}, "related": {}}
+    entry, cred, _path = key or owner_key()
+    body = AR.decision_body(shown, verdict, identity=cred.identity, role=entry["role"], key_id=cred.key_id, acknowledged=acks)
+    body["acknowledged_assumptions"] = [a for a in body["acknowledged_assumptions"] if a not in leave_out]
+    return {"packet": shown, "signed": AR.sign_decision(body, cred, lambda _shown: AR.confirmation_phrase(body))}
+
+
+def kept_yes(compilation: Mapping[str, Any], *requirements: Mapping[str, Any]) -> dict[str, Any]:
+    """That yes as a session of the service keeps it once it has taken it (asmh.verify.controller_approved.Approved.methods)."""
+    m = methods(compilation, *requirements)
+    return {"table": m["packet"]["approval"]["binds"]["artifact_digests"][0], "criteria": m["signed"]["body"]["acknowledged_assumptions"],
+            "key": m["signed"]["body"]["reviewer"]["key_id"], "decision": record_digest(m["signed"])}
+
+
+SHOWN: dict[str, list[Mapping[str, Any]]] = {}                   # project -> the requirements that :func:`show` showed last
+
+
+def accept(service: Any, compilation: Mapping[str, Any], *requirements: Mapping[str, Any], key: tuple | None = None) -> dict[str, Any]:
+    """Show the service a design for `requirements` (none named: those shown last), and a person's signed yes to how each criterion is verified under it."""
+    got = service.ask("approve_design", compilation=compilation)
+    service.ask("approve_methods", **methods(compilation, *(requirements or SHOWN[service.project]), key=key))
+    return got
 
 
 def show(service: Any, *requirements: Mapping[str, Any], obligations: Mapping[str, Sequence[str]] | None = None, day: int = 0, derived: Sequence[Mapping] = (),
@@ -75,8 +115,9 @@ def show(service: Any, *requirements: Mapping[str, Any], obligations: Mapping[st
     """Show the service a signed review of `requirements` and, with `obligations`, a design for them: what the control plane's Presenter does."""
     shown = packet(service.project, *requirements)
     got = service.ask("approve_requirements", packet=shown, signed=decision(shown, day=day, key=key), derived=list(derived))
+    SHOWN[service.project] = [*requirements, *derived]
     if obligations is not None:
-        got["design"] = service.ask("approve_design", compilation=design(service.project, obligations, {r["id"]: r["version"] for r in requirements}, **over))
+        got["design"] = accept(service, design(service.project, obligations, {r["id"]: r["version"] for r in requirements}, **over), key=key)
     return got
 
 
