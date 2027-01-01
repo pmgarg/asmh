@@ -1157,6 +1157,7 @@ def drive_trial(*, ledger_run: str, budget: float, state: Path, report_path: Pat
     lock = TR.lock_state(state, wait_s=STANDING_JOB_WAIT_S)
     try:
         age = job_age_s()
+        report["orderly_stop"] = {"job_age_s": None if age is None else round(age), "read_from": job_clock()[1]}
         with OrderlyStop(None if age is None else STOP_AFTER_JOB_START_S - age) as stop:
             g = _open_generation(state, ledger_run=ledger_run, budget=budget, environment=environment, process=process,
                                  anchor_witness=anchor_witness)
@@ -1186,7 +1187,12 @@ STOP_AFTER_JOB_START_S = 165 * 60.0      # reviewer, 31 Dec 2026: an orderly sto
 
 
 def job_age_s(proc: Path = Path("/proc")) -> float | None:
-    """How long the workflow job this process belongs to has been running: the age of the runner's worker process (one per job) among this
+    """job_clock's first value."""
+    return job_clock(proc)[0]
+
+
+def job_clock(proc: Path = Path("/proc")) -> tuple[float | None, str]:
+    """(age, where it was read: "Runner.Worker", "assumed" or "no job"). How long the workflow job this process belongs to has been running: the age of the runner's worker process (one per job) among this
     process's ancestors. None: no job (a drill on a developer's machine). A job whose worker cannot be seen counts as 15 minutes old at the start
     of this process, more than its steps before the trial take."""
     def stat(pid: str) -> tuple[str, int, float]:
@@ -1198,11 +1204,19 @@ def job_age_s(proc: Path = Path("/proc")) -> float | None:
             name, parent, started = stat(pid)
             own = started if own is None else own
             if name.startswith("Runner.Worker"):
-                return up - started
+                return up - started, "Runner.Worker"
             pid = str(parent)
     except (OSError, ValueError, IndexError):        # an ancestor this user cannot read
         pass
-    return None if os.environ.get("GITHUB_ACTIONS") != "true" else 900.0 + (up - own if own is not None else 0.0)
+    return (None, "no job") if os.environ.get("GITHUB_ACTIONS") != "true" else (900.0 + (up - own if own is not None else 0.0), "assumed")
+
+
+def require_job_clock() -> dict[str, Any]:
+    """The start check of the orderly stop: on this runner the job's real start is seen, not assumed (reviewer, 1 Jan 2027)."""
+    age, source = job_clock()
+    if source != "Runner.Worker":
+        raise RuntimeError(f"the start of this job cannot be read here ({source}): the orderly stop would count from a guess")
+    return {"job_age_s": round(age), "read_from": source, "stops_itself_at_s": STOP_AFTER_JOB_START_S}
 
 
 class OrderlyStop:

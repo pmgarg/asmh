@@ -188,7 +188,9 @@ def ask_about_words(svc: Any, project_id: str, refusal_id: str, body: Mapping[st
                           + ". If the request asks for less than that, say only what the product answers or writes, in other words, and send the "
                           "draft again. A time that the product only computes with is read as an amount in these forms: `the price per hour is 2.00`, "
                           "`each started hour costs 2.00`, `the first 30 minutes are free`, `the price for 2 hours is 4.00`, `90 minutes = 2 hours`, "
-                          "or as the value of a field (`minutes=1441 answers HTTP 400`). If the request really asks for it, send the same draft again unchanged: it is taken, and the owner is asked "
+                          "`the due date is 30 days after the invoice date`, `the total for each month`, `the booking is from 09:00 to 10:00`, "
+                          "or as the value of a field (`minutes=1441 answers HTTP 400`). A name that is the product's own, not another program's, is "
+                          "written with what it is: `the setting RATES`, `the state WIP`, `the constant HASWELL`, `the user Alice`. If the request really asks for it, send the same draft again unchanged: it is taken, and the owner is asked "
                           "at the design. Never leave out what the request asks for (nothing was recorded).")
 
 
