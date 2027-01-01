@@ -279,14 +279,12 @@ hours are charged per started hour
 TIMES_TO_ASK_ABOUT = """
 the course takes 6 weeks
 a weekly rate applies from seven days
-the maximum stay is one day
 Express delivery takes 2 days and standard delivery takes 5 days
 Given principal 1200, rate 0 and 12 months, then the payment is 100.00
 every started hour after the free 30 minutes costs 2.00
 the response is HTTP 200 with the price for 120 minutes
 a client asks for the price of 45 minutes
 the daily maximum is 18.00 for 24 hours
-a stay longer than 24 hours is refused with HTTP 400
 the stay is at most 1440 minutes
 up to 30 minutes the price is 0.00
 between 31 and 90 minutes the price is 2.00
@@ -671,6 +669,49 @@ the price rises from Monday on
 the token dies soon
 the answer comes at once
 the list is always up to date to the minute
+the alarm rings at dawn
+the shop shuts at six
+the sale is over on Sunday
+the sale runs from Friday to Sunday
+the discount is for early birds who book the day before
+a member who has not come for a year is struck off
+a dormant account is closed
+the offer has lapsed when it is a week old
+the code has expired
+a new code comes when the old one has run out
+the price is frozen for now and rises later
+the price rises later in the evening
+the clock in the corner shows the time
+the age of the member is right today
+today's date is on the invoice
+the invoice carries the date of the day it is made
+the list shows the bookings of today
+yesterday's orders are in the report
+the report of last month is there
+the daily report is made
+the nightly job clears the table
+the monthly fee is taken automatically
+the subscription renews itself
+the quarterly figures are sent
+the timer counts down to zero
+the countdown shows what is left
+the page reloads on its own
+the counter is set back at the turn of the year
+the token lives 10 minutes
+the seat is held for ten minutes
+ten minutes without a click and the user is out
+the user is logged out when idle
+the reply is instant
+the service does not keep the caller waiting
+the export is ready before lunch
+the day before the due date a reminder comes
+the seat is unlocked the following day
+the backup runs Sunday night
+the voucher is good through Friday
+the offer ends on 2027-01-31
+the offer ends on 31 January 2027
+the order is cancelled if it is not paid by then
+the list is refreshed every now and then
 """.strip().splitlines()
 TIME_COUNTED = """
 the price per hour is 2.00
@@ -737,6 +778,75 @@ interest is 1 percent per month on the balance
 the interest for 12 months is 12.00
 the rest period is shown in days
 the tool prints the day of the week for a date
+the price for a stay of 61 minutes is 4.00
+61 minutes cost the same as 120 minutes
+a stay of 0 minutes is refused with HTTP 400
+a stay longer than 24 hours is refused with HTTP 400
+the longest stay is 24 hours
+the daily maximum is 18.00
+the most that is charged for a day is 18.00
+after the free 30 minutes each started hour costs 2.00
+the 31st minute starts the first paid hour
+1440 minutes cost 18.00
+minutes must be a whole number from 0 to 1440
+the field minutes is missing
+the answer names the minutes and the price
+the quote for minutes=31 is 2.00
+the quote for 31 minutes is 2.00
+the price of 25 hours is 20.00
+the weekend rate is 1.50 per hour
+the night rate is 1.00 per hour
+the rate for Saturday is 3.00
+the rental lasts from 2026-05-01 to 2026-05-04 and costs 54.00
+the number of nights between 2026-05-01 and 2026-05-04 is 3
+a year has 365 days
+2024 is a leap year
+the age on 2026-05-01 of somebody born on 2000-05-02 is 25
+the sum of the hours of the week is 38.5
+each day's hours are added up
+the shift from 22:00 to 06:00 is 8 hours long
+the shift from 09:00 to 17:00 counts 8 hours
+the time 25:00 is refused
+the duration 1:30 is read as 90 minutes
+the meeting from 10:00 to 11:00 clashes with the one from 10:30 to 11:30
+the late fee for 3 days is 0.60
+the late fee is 0.20 for each day late
+a loan of 21 days is 7 days late when 14 are allowed
+the due date of a loan made on 2026-05-01 is 2026-05-15
+the monthly payment for 12 months is 85.61
+the interest for 30 days is 4.11
+the yearly interest rate is 5 percent
+the film is 120 minutes long
+the calendar shows the month of May 2026
+the lap time of 61 seconds is shown as 1:01
+install.sh ARTIFACT TARGET installs server.py into the directory TARGET from ARTIFACT
+Which server class of the Python standard library answers each request
+POST /quote with minutes 61 answers 4.00
+GET /quote?minutes=1441 answers HTTP 400
+GET /quote?minutes=0 answers 200 and fee 0.00
+the fee is 2.00 per started hour and at most 18.00 per day
+the first 30 minutes are free, every started hour after that costs 2.00
+minutes above 1440 are refused
+a parking time of 1440 minutes costs 18.00
+parking for 31 minutes costs 2.00
+31 minutes cost 2.00
+up to 30 minutes are free
+for 90 minutes the fee is 4.00
+the fee for 90 minutes is 4.00
+each further started hour costs 1.50
+the price of a day is at most 18.00
+after the first hour each started hour costs 1.50
+more than 24 hours are refused
+a stay of 30 minutes or less is free
+stays up to 30 minutes are free
+the product answers in JSON with the key fee
+started hours are rounded up
+the time parked is given in minutes
+the daily cap is 18.00
+the hourly rate is 2.00
+the rate per hour is 2.00
+the rate is 2.00 per started hour
+the maximum stay is one day
 """.strip().splitlines()
 OUTSIDE_SAID = """
 the order is posted to SAP
@@ -789,6 +899,49 @@ the time is taken from an NTP server
 the price feed of the supplier is read
 the other team's service answers with the stock
 the old system gets a copy of each order
+the order lands in Navision
+the stock number is asked of Oracle
+the postcode is looked up with PostNL
+the seat map is obtained from Amadeus
+the credit score is supplied by Experian
+the identity is proven through BankID
+the login goes over Auth0
+the photo is scanned by Cloudinary
+the file is checked for viruses by ClamAV
+the map shows the tile of OpenStreetMap
+the route is computed by OSRM
+the video is hosted at Vimeo
+the survey is taken over from Typeform
+the numbers are synchronised with Zoho
+the change is announced on Mattermost
+the backup lands in Backblaze
+the record is replicated to CouchDB
+the cache lives in Memcached
+the job is queued in Celery
+the secret is unwrapped by CyberArk
+the model answer is computed by Mistral
+the rate is that of Reuters
+the police are told of each theft
+the landlord receives a letter
+the supplier confirms the order
+the warehouse is told to pack the order
+the accountant gets the list by mail
+the printer in the office prints the label
+the customer's bank confirms the payment
+the payment provider answers with a receipt
+the currency rate of today is used
+the browser of the user shows a push message
+the phone of the driver rings
+the neighbour system is asked for the stock
+the same figure stands in the accounting program
+the result is the same as on the company's website
+the article is on the intranet
+the customer is looked up in SALESFORCE
+the job is started in Jenkins
+the customer is read from hubspot
+the constant KEYCLOAK is used for login
+the setting KEYCLOAK_URL names the login server
+the data is exported to DATA_LAKE
 """.strip().splitlines()
 
 

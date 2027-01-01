@@ -261,7 +261,7 @@ def test_another_effect_beside_or_instead_of_the_file_keeps_its_class(effect, cl
     ('The job is delayed by 10 minutes', 'NEED_TIMING'),
     ('The list is refreshed every 10 minutes', 'NEED_TIMING'),
     ('The result equals 5 seconds of waiting', 'NEED_TIMING'),
-    ('Until the user confirms, a reminder is sent each hour', 'NEED_CLARIFICATION'),
+    ('Until the user confirms, a reminder is sent each hour', 'NEED_TIMING'),
     ('The server is updated without losing notes', 'NEED_RESTART'),
     ('Data is there after the machine is switched off and on', 'NEED_RESTART'),
     ('If the process dies, no note is lost', 'NEED_RESTART'),

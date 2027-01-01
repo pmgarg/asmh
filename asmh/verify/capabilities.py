@@ -286,8 +286,8 @@ _NUMWORD = (r"(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|tw
             r"sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundreds?|"
             r"thousands?|millions?|dozens?|half|quarter|several|few|couple|a|an)")
 _NUM = rf"(?:\d+(?:[.,]\d+)?|{_NUMWORD})"
-_NUMS = rf"{_NUM}(?:(?:[\s-]+|\s+(?:and|of)\s+){_NUM})*"
-_NUMS1 = rf"(?:\d+(?:[.,]\d+)?|(?!(?:a|an)(?![\w-])){_NUMWORD})(?:(?:[\s-]+|\s+(?:and|of)\s+){_NUM})*"  # not "a second"
+_NUMS = rf"{_NUM}(?:(?:[\s-]+|\s+(?:and|of)\s+){_NUM}){{0,7}}"
+_NUMS1 = rf"(?:\d+(?:[.,]\d+)?|(?!(?:a|an)(?![\w-])){_NUMWORD})(?:(?:[\s-]+|\s+(?:and|of)\s+){_NUM}){{0,7}}"  # not "a second"
 # "second" is also an ordinal ("a second client"): the singular unit only before an end, a stop or a function word
 _SECOND = (r"(?:seconds|second(?=\s*(?:$|[^\w\s]|(?:later|ago|of|and|or|then|after|before|the|a|an|to|in|for|from|is|"
            r"are|was|were|it|its|each|every|per|max|maximum|at|on|when|while|since|until)(?![\w-]))))")
@@ -311,9 +311,9 @@ _POINT = (r"(?:midnight|noon|midday|dawn|dusk|sunrise|sunset|night|weekends?|onc
           r"(?:the|that|this|each|every)\s+(?:very\s+|same\s+)?(?:moment|instant))")
 _TIME_LEFT = (
     rf"(?<![\w.-]){_NUMS1}(?:\s+of)?[\s-]*(?:[a-z][\w-]*\s+)?{_UNIT_DAY}(?![\w-])|"
-    rf"(?<!per )(?<!in )(?<![\w-])(?:an?|one|another|half\s+an?)\s+(?:(?:whole|full|further|single|free|started)\s+)?(?:minute|hour|day|night|week|month|year|fortnight)(?![\w-])(?!\s+(?:view|page|list|plan|number|name|is\s+an?|has|of\s+\d))|"
+    rf"(?<!per )(?<!in )(?<!of )(?<![\w-])(?:an?|one|another|half\s+an?)\s+(?:(?:whole|full|further|single|free|started)\s+)?(?:minute|hour|day|night|week|month|year|fortnight)(?![\w-])(?!\s+(?:view|page|list|plan|number|name|is\s+an?|has|of\s+\d))|"
     rf"(?<![\w-])the\s+first\s+{_UNIT_DAY}(?![\w-])(?!\s+of)|"
-    rf"(?<!for )(?<!of )(?<![\w-])(?:each|every)\s+(?:(?:other|second|third|single|working|business|new|started|begun|full|whole|further|additional|extra|calendar)\s+)?{_SPAN}(?![\w-])(?!\s+(?:has|have|is\s+(?:shown|listed|returned))(?![\w-]))|"
+    rf"(?<!for )(?<!of )(?<![\w-])(?:each|every)\s+(?:(?:other|second|third|single|working|business|new|started|begun|full|whole|further|additional|extra|calendar)\s+)?{_SPAN}(?![\w-])(?!'s\s+(?:hours|total|sum|entries|bookings|list|average)(?![\w-]))(?!\s+(?:has|have|is\s+(?:shown|listed|returned))(?![\w-]))|"
     rf"(?<![\w-])per\s+(?:(?:started|begun|full|whole|further|additional|extra|working|calendar)\s+)?{_SPAN}(?![\w-])|"
     rf"(?<![\w-])(?:once|twice|thrice|{_NUMS1}\s+times)\s+(?:an?|each|every|per)\s+{_SPAN}(?![\w-])|"
     rf"(?<![\w-])(?:at|by|until|till|from|since|before|after|past|around|on|come)\s+{_POINT}(?![\w-])|"
@@ -321,7 +321,11 @@ _TIME_LEFT = (
     r"(?<![\w-])(?:by|until|till|from|since|after|before|come)\s+(?:next\s+)?(?:mon|tues|wednes|thurs|fri|satur|sun)day(?![\w-])(?!\s+(?:to|until|till|through)\s)|"
     rf"(?<![\w-])(?:in|within|during|on)\s+the\s+same\s+{_SPAN}(?![\w-])|(?<![\w-])(?:after|before|from|until|by|on|since)\s+the\s+(?:\w+(?:st|nd|rd|th)|first|second|third)\s+{_SPAN}(?![\w-])|"
     r"(?<![\w-])on\s+(?:the\s+)?(?:day\s+\d+|\d+(?:st|nd|rd|th)\s+day|(?:mon|tues|wednes|thurs|fri|satur|sun)days)(?![\w-])|"
-    r"(?<![\w-])(?:overnight|tomorrow|tonight|annually|fortnightly)(?![\w-])|"
+    r"(?<![\w-])(?:overnight|tomorrow|tonight|annually|fortnightly|dormant|countdown|(?:today|yesterday)(?:'s)?(?!=))(?![\w-])|"
+    r"(?<![\w-])(?:counts?\s+down|renews?\s+(?:itself|automatically)|on\s+its\s+own|by\s+itself|(?:has|have|had|is)\s+run\s+out|runs?\s+out|for\s+now|the\s+day\s+(?:before|after)|(?:the|on\s+the)\s+following\s+(?:hour|day|night|week|month|year)|(?:mon|tues|wednes|thurs|fri|satur|sun)day\s+(?:night|morning|evening|afternoon|noon)|(?<!day )through\s+(?:mon|tues|wednes|thurs|fri|satur|sun)day|(?:offer|sale|voucher|discount|coupon|trial|code|link|token|quote|campaign|price|rate|subscription|plan|licen[cs]e|membership|access)s?\s+(?:ends?|starts?|stops?|closes?|opens?|begins?)\s+on\s+(?:\d{4}-\d\d-\d\d|(?:the\s+)?\d{1,2}(?:st|nd|rd|th)?\s+[a-z]+|[a-z]+\s+\d{1,2})|by\s+then|all\s+the\s+time|now\s+and\s+(?:then|again)|from\s+time\s+to\s+time|(?:has|have|had|is)\s+gone\s+by|waits?\s+a\s+(?:bit|moment|while|little)|(?:when|once|after|before)\s+(?:january|february|march|april|may|june|july|august|september|october|november|december)\s+(?:ends|starts|begins|comes|is\s+over)|before\s+(?:lunch|dinner|breakfast)|"
+    r"(?:when|while|if)\s+(?:[\w-]+\s+)?idle|(?:current|present)\s+(?:time|date|day|hour|month|year)|the\s+clock|time\s+of\s+day|day\s+it\s+is\s+\w+ed|day\s+it\s+is\s+made|keeps?\s+(?:[\w-]+\s+){0,3}waiting|"
+    rf"(?:shuts?|opens?|closes?|starts?|ends?|begins?|stops?)\s+at\s+(?:half\s+past\s+)?{_NUMWORD}|(?<!week )(?:over|ends?|starts?|begins?|closes?|opens?|runs?\s+from)\s+(?:on\s+)?(?:mon|tues|wednes|thurs|fri|satur|sun)day|"
+    r"(?:daily|weekly|monthly|quarterly|yearly|annual|nightly)\s+[\w-]+\s+(?:is|are|gets?)\s+(?:automatically\s+)?(?:made|sent|taken|created|written|run|drawn|due|generated|produced|charged|collected|printed|emptied|deleted))(?![\w-])|"
     r"(?<![\w-])(?:daily|weekly|monthly|yearly)(?=\s*(?:$|[.,;:]|(?:at|on|in|by|and|from|until|when|while)(?![\w-])))")
 _PASSED_RE = re.compile(rf"(?<![\w-]){_PASSED}")
 _TIMING_CLASS_RE = re.compile(
@@ -377,7 +381,7 @@ _SVC_STRICT = (r"(?:services?|apis?|systems?|servers?|providers?|endpoints?|host
                r"microservices?|vendors?|suppliers?|integrations?|gateways?)")
 _SVC_NOUNS = rf"(?:{_SVC_STRICT[3:-1]}|apps?|applications?|partners?|accounts?|stores?|storage|feeds?)"
 _DEPENDENCY_CLASS_RE = re.compile(
-    r"(?<![a-z0-9-])(?:databases?|dbs?|datastores?|data\s+stores?|data\s+warehouses?|data\s+lakes?|sql\s+server|nosql|"
+    r"(?<![a-z0-9-])(?:databases?|dbs?|datastores?|data\s+stores?|data[\s_]+warehouses?|data[\s_]+lakes?|sql\s+server|nosql|"
     r"key[- ]value\s+stores?|object\s+stor(?:e|es|age)|blob\s+stor(?:e|es|age)|buckets?|queues?|brokers?|"
     r"message\s+bus|event\s+bus|service\s+bus|webhooks?|web\s+hooks?|callback\s+urls?|upstream|smtp|imap|pop3|"
     r"mail\s+servers?|(?:e-?mail|mail|sms|push|payment|identity|oauth|auth|sso|storage|cloud|hosting|dns|cdn)\s+"
@@ -407,9 +411,13 @@ _DEPENDENCY_CLASS_RE = re.compile(
     # E07-IR01: somebody else's office or system, said without a name: "made by the bank", "the tax office receives", "the old system gets a copy"
     r"(?<![\w-])(?:made|done|handled|checked|approved|confirmed|processed|paid|sent|charged|refunded|transferred|reported|given)\s+(?:by|to|with|at)\s+(?:the|a|an|their|our|its)\s+"
     r"(?:[\w']+\s+)?(?:banks?|tax\s+office|couriers?|carriers?|insurers?|post\s+office|card\s+issuers?)(?![\w-])|"
-    r"(?<![\w-])(?:the|a|an|their|our|its)\s+(?:bank|tax\s+office|courier|carrier|insurer|post\s+office|card\s+issuer)\s+(?:receives?|gets?|sends?|confirms?|answers?|pays?|refunds?|approves?|rejects?|says|tells)(?![\w-])|"
+    r"(?<![\w-])(?:the|a|an|their|our|its)\s+(?:[\w]+'s\s+)?(?:supplier|bank|tax\s+office|courier|carrier|insurer|post\s+office|card\s+issuer)\s+(?:receives?|gets?|sends?|confirms?|answers?|pays?|refunds?|approves?|rejects?|says|tells)(?![\w-])|"
+    r"(?<![\w-])(?:police|warehouse|supplier|authorit(?:y|ies)|accountant|insurer|courier|bank)\s+(?:is|are|gets?)\s+(?:told|informed|asked|notified)(?![\w-])|"
+    r"(?<![\w-])(?:phone|telephone|pager)(?:\s+of\s+the\s+[\w-]+)?\s+(?:rings?|buzzes|shows?)(?![\w-])|(?<![\w-])s/4\s?hana(?![\w-])|(?<![\w-])push\s+messages?(?![\w-])|(?<![\w-])(?:the|an|our)\s+intranet(?![\w-])|"
+    r"(?<![\w-])(?:gets?|receives?|sent|sends?|goes|go|told|informed|delivered)\s+(?:[\w-]+\s+){0,3}by\s+(?:e-?mail|mail|post|letter|phone|telephone|fax)(?![\w-])|"
+    r"(?<![\w-])(?:neighbour(?:ing)?|accounting|payroll|billing)\s+(?:system|program|software|application)s?(?![\w-])|"
     rf"(?<![\w-])(?:other\s+teams?'?s?'?|another\s+team's|(?:the|an|our|their)\s+(?:old|legacy|former|previous|central|national))\s+{_SVC_STRICT}(?![\w-])|"
-    r"(?<![\w-])(?:company|corporate|staff|employee|active)(?:'s)?\s+directory(?![\w-])|(?<![\w-])(?:network|shared)\s+(?:drives?|shares?)(?![\w-])|"
+    r"(?<![\w-])(?:(?:company|corporate|staff|employee)'s|active)\s+directory(?![\w-])|(?<![\w-])(?:network|shared)\s+(?:drives?|shares?)(?![\w-])|"
     r"(?<![\w-])(?:price|data|news|rates?|rss|live|stock)\s+feeds?(?![\w-])|"
     # infrastructure the candidate would hand data to: replication, a pipeline, a topic, a chat channel
     r"(?<![\w-])(?:replicat\w*|standby|fail[- ]?over|replicas?)(?![\w-])|"
@@ -531,11 +539,12 @@ _SERVICE_NAMES = frozenset((
     "Telegram Whatsapp WhatsApp Signal Zoom Outlook Gmail Google Dropbox OneDrive Sharepoint SharePoint Box Github GitHub Gitlab GitLab Bitbucket "
     "Nominatim Openstreetmap OpenStreetMap Mapbox Paypal PayPal Klarna Adyen Mollie Braintree Xero Datev Lexoffice Quickbooks QuickBooks "
     "Mailchimp Intercom Calendly Eventbrite Datadog Sentry Splunk Grafana Pagerduty PagerDuty Okta Keycloak Entra Azure Facebook Instagram "
-    "Microsoft Algolia DeepL Bloomberg Reuters FedEx DHL UPS Jenkins ServiceNow DocuSign Navision MuleSoft Workday "
+    "Microsoft Algolia DeepL Bloomberg Reuters FedEx DHL UPS SAP ECB HANA DATEV Jenkins BankID Oracle ServiceNow DocuSign Navision MuleSoft Workday "
     "Linkedin LinkedIn Twitter Youtube YouTube Spotify Amazon Ebay eBay Wikipedia Openai OpenAI Anthropic").split())
 # names that are ordinary words, persons' employers or subjects of a text too: these need a verb that hands over or fetches
 _WORD_NAMES = frozenset("Asana Notion Confluence Slack Discord Telegram Signal Zoom Outlook Google Box Sentry Entra Facebook Instagram "
-                        "Twitter Youtube YouTube Spotify Amazon Wikipedia".split())
+                        "Twitter Youtube YouTube Spotify Amazon Wikipedia Oracle Workday".split())
+_WORD_NAMES_LOWER = frozenset(n.lower() for n in _WORD_NAMES)
 _KNOWN_SERVICES = frozenset(n.lower() for n in _SERVICE_NAMES)
 _AT_NAME = re.compile(r"(?<![\w-])(?:in|into|to|from|via|at|with|by|on|through|using|over|against|of)\s+(?:(?:the|a|an|our|their|its)\s+)?"
                       r"(?:[\w-]+'s\s+)?$", re.I)
@@ -550,9 +559,15 @@ _AT_SERVICE = re.compile(
 _DATA_AFTER = re.compile(r"\s+(?:no\.?\s*)?(?:#?\d|[A-Z]\d*(?![\w-]))")
 
 
+_ITS_ADDRESS = re.compile(r"(?:_(?:URL|URI|HOST|ADDRESS|ENDPOINT|SERVER|TOKEN|API|KEY|USER|PASSWORD|REALM|CLIENT)\w*)?(?![\w-])", re.I)
+_SAID_TO_BE = re.compile(r"(?<![\w-])(?:constant|setting|state|value|variable|option)\s+$", re.I)
+
+
 def _at_named_service(name: str, before: str, after: str) -> bool:
     """Whether a product name stands where something is handed to it, fetched from it or asked of it, not as a label with a
     number ("Box 7") or a value ("the river Amazon", "the name is Signal")."""
+    if name not in _WORD_NAMES and _SAID_TO_BE.search(before) and _ITS_ADDRESS.match(after):                            # "the constant KEYCLOAK": a known program stays one
+        return True
     if name not in _WORD_NAMES and (_AT_NAME.search(before) or _THING_AT_SERVICE.match(after) or _PROGRAM_ACTS.match(after)):
         return True
     return _AT_SERVICE.search(before) is not None and _DATA_AFTER.match(after) is None
@@ -563,12 +578,17 @@ def _at_named_service(name: str, before: str, after: str) -> bool:
 _KIND_OF_PROGRAM = re.compile(r"(?<![\w-])(?:the|an?|our|their|its|external|other)\s+(?:system|program|application|platform|provider|supplier|vendor|tool|software|service|server|api)\s+$", re.I)
 _FETCHED_FROM = re.compile(r"(?<![\w-])(?:comes?|came|coming|tak(?:en|es?)|obtain\w*|provid\w*|suppl(?:y|ied)|look(?:ed|s)?\s+up|done|made|handled|runs?)\s+(?:[\w-]+\s+)?"
                            r"(?:from|via|through|in)\s+(?:(?:the|a|an)\s+)?$", re.I)
+# what only a program does: a Capitalised name after it is no person ("scanned by Cloudinary", "hosted at Vimeo"); "the user Carol" says who it is
+_TECHNICAL = re.compile(r"(?<![\w-])(?:(?:scan(?:s|ned)?|host(?:s|ed)?|synchroni[sz]e[sd]?|sync(?:s|ed)?|announced?|comput\w*|calculat\w*|suppl(?:y|ied|ies)|provid\w*|unwrap\w*|(?:de|en)crypt\w*|translat\w*|render\w*|"
+                        r"process(?:es|ed)?|validat\w*|verif\w*|deliver(?:s|ed)?|prove[nd]?|authenticat\w*|stream(?:s|ed)?|index(?:es|ed)?|transcod\w*|convert\w*|deploy\w*|trac(?:k|ked|ed)|back(?:s|ed)\s+up|monitor\w*|integrat\w*|connect(?:s|ed)?)\s+"
+                        r"(?:[\w-]+\s+){0,2}?(?:by|at|with|on|in|over|through|via|to)|(?:lands?|ends?\s+up|landed)\s+(?:in|at|on)|(?:goes|runs?|works?)\s+(?:over|through|via)|(?:asked|requested|demanded)\s+of)\s+(?:the\s+)?$", re.I)
+_DOMAIN = re.compile(r"\.(?:com|net|org|io|ai|co|app|dev|cloud|eu|de|uk|in|ae)(?![\w-])")
 _DONE_BY = re.compile(r"(?<![\w-])(?:giv\w*|translat\w*|synchroni[sz]\w*|comput\w*|calculat\w*|convert\w*|process\w*|charg\w*|deliver\w*|provid\w*|suppl\w*|host\w*|issu\w*|handl\w*|done|made|sent|sign\w*)\s+"
                       r"(?:by|with|via|through)\s+(?:the\s+)?$", re.I)
 _CALLED = re.compile(r"(?<![\w-])(?:calls?|asks?|quer(?:y|ies)|contacts?|notif(?:y|ies)|informs?)\s+(?:the\s+|an?\s+)?$", re.I)
 _CHECKED_WITH = re.compile(r"(?<![\w-])(?:check|validat|verif|authenticat|authori[sz])\w*\s+(?:[\w-]+\s+)?(?:with|against|by)\s+(?:the\s+)?$", re.I)
 _PROGRAM_ACTS = re.compile(r"\s+(?:(?:receives?|provides?|delivers?|supplies|sends?|confirms?|approves?|forwards?|stores?|rejects?)|(?:is|gets)\s+(?:notified|informed|called|asked|told))(?![\w-])")
-_SORTED_BY = re.compile(r"(?<![\w-])(?:sort|order|group|filter|identif|key|search|look)\w*\s+(?:up\s+)?by\s+(?:the\s+)?$", re.I)
+_SORTED_BY = re.compile(r"(?<![\w-])(?:find|found|sort|order|group|filter|identif|key|search|look)\w*\s+(?:up\s+)?by\s+(?:the\s+)?$", re.I)
 _MODALS = frozenset("MUST SHALL SHOULD WILL CAN CANNOT MAY".split())
 
 
@@ -576,7 +596,7 @@ def _at_unknown_program(name: str, before: str, after: str, titled: bool) -> boo
     """Whether a name of no ordinary word stands where another program is handed something, asked, or named as one."""
     if name in _MODALS or _SORTED_BY.search(before):
         return False
-    if _KIND_OF_PROGRAM.search(before):
+    if _KIND_OF_PROGRAM.search(before) or _DOMAIN.match(after) or _TECHNICAL.search(before):
         return True
     if titled:
         return _FETCHED_FROM.search(before) is not None or (m := _CALLED.search(before)) is not None and _product_acts(before[:m.start()].lower())
@@ -753,6 +773,9 @@ _WORK_RE = re.compile(
 _CONTENT_RULES: tuple[tuple[re.Pattern, str], ...] = (
     (_QUOTED_RE, r"\1its text"), (_SAYS_RE, r"\1its text"), (_REQUEST_LINE_RE, r"\1/path"))
 _DATA_RULES: tuple[tuple[re.Pattern, str], ...] = (
+    # today as a value that the caller sends
+    (re.compile(r"(?<![\w-])((?:field|parameter|argument|option|variable|setting)s?\s+)today(?![\w-])|(?<![\w-])(the\s+)today(?=\s+(?:field|parameter|argument|option|value))|(?<![\w-])()today(?=\s+(?:(?:is|are)\s+)?(?:in|given\s+in|sent\s+with|part\s+of)\s+the\s+request(?![\w-]))"), r"\1\2value"),
+    (re.compile(r"(?<![\w-])((?:due_date|date|\w+_date)\s+and\s+)today(?=\s+are\s+(?:in|given\s+in|sent\s+with|part\s+of)\s+the\s+request(?![\w-]))"), r"\1value"),
     # one word as the value of a field: "the label is fresh", "marked as pending"
     (re.compile(r"(?<![\w-])((?:label|status|state|flag|tag|badge|category|type|field\s+\w+|column\s+\w+)\s+(?:is|reads|shows|equals|=)\s+|"
                 r"marked\s+(?:as\s+)?)(?:fresh|stale|pending|running|delayed|expired|scheduled|overlapping|queued|cached|remote|"
@@ -770,7 +793,7 @@ _DATA_RULES: tuple[tuple[re.Pattern, str], ...] = (
     # a price, a wage or a speed per unit of time
     (re.compile(rf"(?<![\w-])(?<!\d\s(?=prices))((?:eur|usd|gbp|chf|euros?|dollars?|km|kilomet\w+|miles?|metres?|meters?|prices?|cost|fee|wage|salary|rent)"
                 rf"(?:\s+(?:is|of)\s+[\d.,]+(?:\s+\w+)?)?\s+)per\s+(?:{_UNIT}|{_UNIT_DAY})(?![\w-])"), r"\1each"),
-    (re.compile(rf"(?<![\w-])((?:percent|%)\s+|(?<!most )(?<!than )(?<!only )(?:one|a)\s+(?:row|line|entry|payment|instal+ment|column)\s+)per\s+{_UNIT_DAY}"
+    (re.compile(rf"(?<![\w-])((?:percent|%)\s+|(?<!most )(?<!than )(?<!only )(?:one|a)\s+(?:total|sum|figure|amount|row|line|entry|payment|instal+ment|column)\s+)per\s+{_UNIT_DAY}"
                 r"(?![\w-])"), r"\1each"),
     (re.compile(r"(?<![\w-])(?:hourly|nightly)\s+(?=(?:rates?|wages?|prices?|fees?|costs?|forecasts?|pay)(?![\w-]))"), "own "),
     # a queue of people or things, and a place in it
@@ -818,7 +841,7 @@ _CLOCK_MOVES_RE = re.compile(r"(?<![\w-])(?:the\s+)?(?:date|day|clock|time|calen
                              r"(?<![\w-])(?:days?|weeks?|months?|years?|hours?|minutes?)\s+later(?![\w-])|"
                              r"(?<![\w-])(?:has|have|had)\s+(?:passed|elapsed|gone\s+by|run|come)(?![\w-])|"
                              r"(?<![\w-])(?:the\s+)?(?:\w+day|midnight|night|deadline|month|week|year)\s+(?:comes|passes|begins|starts|ends|arrives)(?![\w-])", re.I)
-_CALENDAR_RE = re.compile(rf"(?<![\w-])(?:(?:expir(?:e|es|ed|y)|{_BOUND})\s+)*(?:{_BOUND}\s+)(?:{_NUMS}\s+)?{_UNIT_DAY}(?![\w-])|"
+_CALENDAR_RE = re.compile(rf"(?<![\w-])(?:(?:expir(?:e|es|ed|y)|{_BOUND})\s+)*(?:{_BOUND}\s+)(?:{_NUMS}\s+)?{_UNIT_DAY}(?![\w-])|(?<![\w.-]){_NUMS1}\s+{_UNIT_DAY}(?=\s+(?:after|before|from|past)(?![\w-]))|"
                           r"(?<![\w-])expir(?:e|es|y)\s+on(?![\w-])")
 
 
@@ -843,17 +866,41 @@ def _durations_as_data(text: str) -> str:
 # an amount in an equation only.
 _LONG = r"(?:minutes?|mins|hours?|hrs|days?|nights?|weeks?|months?|years?)"
 _PART = r"(?:started|begun|full|whole|further|additional|extra|single)"
-_MONEY = r"(?:\d+(?:\.\d+)?|nothing)(?:\s+(?:eur|usd|gbp|chf|inr|aed|euros?|dollars?|cents?|percent))?"
-_PRICE = r"(?:interest|maximum|minimum|prices?|costs?|fees?|charges?|tariffs?|rents?|wages?|surcharges?|discounts?)"
+_MONEY = r"(?:(?:at\s+(?:most|least)|exactly|up\s+to)\s+)?(?:\d+(?:\.\d+)?|nothing)(?:\s+(?:eur|usd|gbp|chf|inr|aed|euros?|dollars?|cents?|percent))?"
+_PRICE = r"(?:interest|payments?|instal+ments?|maximum|minimum|prices?|costs?|fees?|charges?|tariffs?|rents?|wages?|surcharges?|discounts?)"
 _TIMES = rf"{_NUMS1}\s*(?:{_UNIT}|{_UNIT_DAY})(?:\s*(?:,|and|,\s*and|)\s+{_NUMS1}\s*(?:{_UNIT}|{_UNIT_DAY}))*"
 _LONGS = rf"{_NUMS1}\s+(?:{_PART}\s+)*{_LONG}(?:\s+(?:and\s+)?{_NUMS1}\s+{_LONG})?"
 _START = r"((?:^|[.;:,]\s+|(?<![\w-])(?:and|but|then|that)\s+)(?:(?:the|a|an)\s+)?(?:(?:stay|parking|rental|ticket|trip|booking|loan|visit|course|tour|hire|pass|flight)\s+(?:of|for)\s+)?)"
+_THING = r"(?:parking\s+time|stay|parking|rental|ticket|trip|booking|loan|visit|course|tour|hire|pass|flight|shift|lesson|lease|contract|meeting|film|movie|song|track|recording)"
+_TAKEN_AS = (rf"(?=\s+(?:costs?|ha(?:s|ve)|earns?|answers?|returns?|gives?|takes?\s+(?:one|\d+)\s+(?!{_LONG})|(?:is|are)\s+(?:refused|rejected|free|charged(?!\s+(?:as|like|for))|allowed|accepted|priced|invalid|too\s+(?:long|short)|"
+             rf"value))(?![\w-]))")
 _AMOUNT_RULES: tuple[tuple[re.Pattern, str], ...] = (
+    # "after the free 30 minutes each started hour costs 2.00": the clause after it is read on its own
+    (re.compile(rf"((?:^|[.;:,]\s+))after\s+the\s+(?:free|first)\s+(?:{_LONGS}|{_LONG}),?\s+(?=(?:each|every)\s+(?:{_PART}\s+)*{_LONG}\s+costs?\s)"), r"\1"),
+    # "a loan of 21 days is 7 days late", "a stay of 0 minutes is refused with HTTP 400", "a stay longer than 24 hours costs 18.00", "the longest stay is 24 hours"
+    (re.compile(rf"(?<![\w-])({_THING}\s+of)\s+{_LONGS}\s+is\s+{_LONGS}\s+(?:late|long|short)(?![\w-])"), r"\1 value is value"),
+    (re.compile(rf"(?<![\w-])({_THING}s?)\s+(?:of|over|above|under|up\s+to|(?:longer|shorter|more|less)\s+than)\s+{_LONGS}(?:\s+or\s+(?:longer|more|less|shorter))?{_TAKEN_AS}"), r"\1 of value"),
+    (re.compile(rf"(?<![\w-])((?:longest|shortest|maximum|minimum)\s+{_THING}\s+is)\s+{_LONGS}(?=\s*(?:$|[.,;]))"), r"\1 value"),
+    (re.compile(rf"{_START}{_LONGS}(?=\s+(?:is|are)\s+(?:refused|rejected)\s+with\s+(?:http|a\s+\d|\d)|\s+answers?\s+http)"), r"\1value"),
+    (re.compile(rf"((?:^|[.;:,]\s+)for\s+)(?:a\s+{_THING}\s+of\s+)?{_LONGS}(?=,?\s+the\s+(?:{_PRICE}|totals?|quotes?|sums?|amounts?)\s+(?:is|=)\s+{_MONEY}\s*(?:$|[.,;]|and\s))"), r"\1value"),
+    (re.compile(rf"(?<![\w-])((?:loan|mortgage|lease|contract)\s+runs)\s+(?:for|over)\s+{_LONGS}(?=\s*(?:$|[.,;]|and\s))"), r"\1 value"),
+    (re.compile(rf"(?<![\w-])(if\s+the\s+{_THING}\s+is)\s+{_LONGS}(?:\s+or\s+(?:longer|more|less|shorter))?(?=\s*,)"), r"\1 value"),
+    (re.compile(rf"(?<![\w-])({_THING}\s+(?:is|has))\s+{_LONGS}\s+long(?=\s*(?:$|[.,;]))"), r"\1 value"),
+    (re.compile(rf"(?<![\w-])(overtime\s+(?:is\s+)?)(?:above|beyond|over|after)\s+{_LONGS}(?=\s+(?:is|costs)\s)"), r"\1of value"),
+    (re.compile(rf"(?<![\w-])((?:costs?|prices?|fees?|quotes?)\s+(?:for|of)|){_LONGS}\s+(?:costs?\s+the\s+same\s+as|equals?\s+the\s+(?:price|cost|fee|quote)\s+(?:for|of))\s+{_LONGS}(?=\s*(?:$|[.,;]))"), r"\1value"),
+    (re.compile(rf"(?<![\w-])((?:price|cost|fee|quote)\s+for)\s+{_LONGS}\s+(?:equals|is)\s+(?:the\s+same\s+as\s+)?(?:the\s+)?(?:price|cost|fee|quote)\s+for\s+{_LONGS}(?=\s*(?:$|[.,;]))"), r"\1 value"),
+    # "the night rate is 1.00 per hour", "the most that is charged for a day is 18.00"
+    (re.compile(rf"(?<![\w-])(rate\s+is\s+\d+\.\d\d(?:\s+\w+)?)\s+per\s+(?:{_PART}\s+)*{_LONG}(?=\s*(?:$|[.,;]|and\s))"), r"\1 each"),
+    (re.compile(rf"(?<![\w-])((?:charged|paid|billed))\s+for\s+(?:a|an|one|each|every)\s+(?:{_PART}\s+)*{_LONG}(?=\s+is\s+{_MONEY})"), r"\1"),
+    # "the shift from 22:00 to 06:00 is 8 hours long", "the duration 1:30 is read as 90 minutes", "61 seconds is shown as 1:01"
+    (re.compile(rf"(?<![\w-])(from\s+\d{{1,2}}:\d\d\s+to\s+\d{{1,2}}:\d\d\s+(?:is|are|has|counts?|makes?))\s+{_LONGS}(?:\s+long)?(?=\s*(?:$|[.,;]))"), r"\1 value"),
+    (re.compile(rf"(?<![\w-])(\d+:\d\d(?::\d\d)?)\s+(?:is|=|equals|means|is\s+(?:read|shown|counted|taken)\s+as)\s+{_TIMES}(?=\s*(?:$|[.,;]))"), r"\1 is value"),
+    (re.compile(rf"(?<![\w.-]){_TIMES}\s+(?:is|are)\s+(?:shown|written|printed|displayed|read)\s+as\s+(?:\d+:\d\d(?::\d\d)?|{_TIMES})(?=\s*(?:$|[.,;]))"), "value is shown"),
     # "the price per hour", "the price is 2.00 per started hour", "costs 2.00 EUR per day", "18.00 EUR per day"
     (re.compile(rf"(?<![\w-])(?<!\d\s)((?:{_PRICE}|billing)(?:\s+(?:is|are|of|at))?(?:\s+{_MONEY})?|\d+(?:\.\d+)?\s+(?:eur|usd|gbp|chf|inr|aed|euros?|dollars?|cents?))\s+"
                 rf"(?:per|for\s+(?:each|every))\s+(?:{_PART}\s+)*(?:{_NUMS1}\s+)?{_LONG}(?![\w-])"), r"\1 each"),
     # "each started hour costs 2.00", "every further hour is charged in full"
-    (re.compile(rf"{_START}(?:each|every)\s+(?:{_PART}\s+)*{_LONG}(?=\s+(?:costs?\s+{_MONEY}|(?:is|are)\s+(?:free|(?:charged|billed)\s+(?:in\s+full|(?:at\s+)?{_MONEY}|as)))"
+    (re.compile(rf"{_START}(?:each|every)\s+(?:{_PART}\s+)*{_LONG}(?:\s+after\s+that)?(?=\s+(?:costs?\s+{_MONEY}|(?:is|are)\s+(?:free|(?:charged|billed)\s+(?:in\s+full|(?:at\s+)?{_MONEY}|as)))"
                 r"\s*(?:$|[.,;]|and\s))"), r"\1value"),
     # "the first 30 minutes are free", "2 hours cost 4.00", "a stay of 95 minutes costs 4.00"
     (re.compile(rf"{_START}(?:(?:first|next|last|free|further)\s+)*(?:{_LONGS}|(?:{_PART}\s+)*{_LONG})(?:\s+of\s+(?:parking|a\s+stay))?"
@@ -866,8 +913,11 @@ _AMOUNT_RULES: tuple[tuple[re.Pattern, str], ...] = (
     # "the due date is 30 days after the invoice date", "the end date is 2026-01-10, 9 days after the start date"
     (re.compile(rf"(?<![\w-])(dates?|days?)\s+(is|are|=)\s+(?:{_DATED},\s*)?{_NUMS1}\s+(?:[\w-]+\s+)?{_UNIT_DAY}\s+(?:after|before|from|past)\s+"
                 rf"(?=(?:(?:the|a|an|its)\s+)?(?:(?!(?:is|was|has)\s)[\w-]+\s+){{0,2}}?(?:dates?|days?|{_DATED})(?![\w-]))"), r"\1 \2 value from "),
+    (re.compile(rf"((?:^|[.;:,]\s+|(?<![\w-])and\s+)(?:at\s+(?:most|least)\s+)?\d+\.\d\d)\s+per\s+(?:{_PART}\s+)*{_LONG}(?=\s*(?:$|[.,;]|and\s))"), r"\1 each"),
+    (re.compile(rf"{_START}(?:up\s+to|more\s+than|less\s+than|over)\s+{_LONGS}(?=\s+(?:costs?\s+{_MONEY}|(?:is|are)\s+(?:free|refused|rejected)))"), r"\1value"),
+    (re.compile(rf"(?<![\w-])(rate)\s+per\s+(?:{_PART}\s+)*{_LONG}(?=\s+is\s+\d+\.\d\d)"), r"\1 each"),
     # "18.00 is charged per day", "a month has 30 days", "February 2024 has 29 days"
-    (re.compile(rf"(?<![\w-])({_MONEY}\s+(?:is|are)\s+(?:charged|billed|paid|due|added))\s+(?:per|for\s+(?:each|every))\s+(?:{_PART}\s+)*{_LONG}(?![\w-])"), r"\1 each"),
+    (re.compile(rf"(?<![\w-])({_MONEY}\s+(?:is|are)\s+(?:charged|billed|paid|due|added))\s+(?:(?:per|for\s+(?:each|every))\s+(?:{_PART}\s+)*{_LONG}|for\s+{_LONGS})(?![\w-])"), r"\1 each"),
     (re.compile(rf"(?<![\w-])((?:months?|years?|weeks?|days?|january|february|march|april|may|june|july|august|september|october|november|december)(?:\s+\d{{4}})?\s+(?:has|have))\s+"
                 rf"{_NUMS1}\s+(?:{_UNIT}|{_UNIT_DAY})(?![\w-])(?!\s+(?:left|to|until|before|after|from))"), r"\1 value"),
     # "2.00 per started hour", "hours are charged per started hour", "a loan of 12 months has a rate of 5 percent", "the term is between 1 and 360 months"
@@ -976,6 +1026,8 @@ _ORDINARY_WORDS = frozenset((
     "trial trip true type types under unit units unknown unlocked up update updated upload upper urgent usage use used user username users valid "
     "value values variable version versions view viewer visible visit visitor waiting wallet warning week weekly weeks weight weights width window "
     "wing wish wishlist won word words work worker working write writer wrong yard year yearly years yellow yes zero zone zones quit "
+    "pro plus lite mini tariff tariffs grace vehicle plate garage lot bay hourly nightly cap entrance barrier payer payee principal installment instalment accrued compound amortized deposit withdrawal transfer closing membership isbn borrower genre ingredient serving kitchen cook workout rep habit streak mood budget saving goal birthday poll ballot candidate vote flashcard swimlane sprint epic bug feature "
+    "artifact target directory path folder archive repository "
     "array basket builder cache catalog catalogue controller dictionary engine exception factory formatter handler heap inventory iterator ledger "
     "overflow padding registry repository stack tokenizer tokeniser validator vector "
     "sub multi non pre post get api url uri json csv xml html http sql id uuid io std ascii utf alpha beta gamma delta epsilon sigma lambda pi"
@@ -994,7 +1046,9 @@ _ORDINARY_WORDS = frozenset((
     "twin two undo unpaid unwell vacant vacation van vegan vegetarian village void voucher wage warehouse warm warn water wednesday weekday weekend west "
     "wet white whole wide win wind wine winner winter wood worse worst "
 ).split())
-_SERIES_RE = re.compile(r"(?<![\w-])(?:from\s+|between\s+)?([A-Z]+)\d+\s+(?:to|and|through|until)\s+\1\d+(?![\w-])")          # "from A1 to A9", "from V1 to V2"
+_SERIES_RE = re.compile(r"(?<![\w-])(?:from\s+|between\s+)?(?!S3|R2)[A-Z]\d{1,2}\s+(?:to|and)\s+(?!S3|R2)[A-Z]\d{1,2}(?![\w-])|"
+                        r"(?<![\w-])(?:from\s+|between\s+)?([A-Z]+)\d+\s+(?:to|and|through|until)\s+\1\d+(?![\w-])")          # "from A1 to A9", "from V1 to V2"
+_ARGUMENTS = re.compile(r"(?<![\w-])[\w./-]+\.(?:sh|py)((?:\s+[A-Z][A-Z0-9_]+)+)(?![\w-])")
 _WORD_FORM = re.compile(r"[a-z]{4,}(?:ed|ing|tions?|able|ments?)")          # AUTHENTICATED, PROCESSING, CONFIRMATION
 _NAME_PART = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+")
 
@@ -1137,7 +1191,7 @@ _PY_NAMES = frozenset(n.upper() for n in dir(builtins) if n[:1].isupper())
 # an UpperCamelCase name with one of these endings is a product wherever it stands (DynamoDB, RabbitMQ, PostgreSQL)
 _PRODUCT_SUFFIX = re.compile(r".*(?:DB|Db|MQ|SQL|Sql|Cache|Queue|Bus|Store|Search|Base|Cloud|Grid|Lake|Stream|Hub|Mail|"
                              r"Storage|Bucket|Kafka|Redis|Broker|Pay|SMS|Auth|Identity|Analytics|Insights|Watch)s?")
-_STOP = frozenset("the a an each every any this that its our their your no all some given when then only one another "
+_STOP = frozenset("which what whose whom who how why where whether both the a an each every any this that its our their your no all some given when then only one another "
                   "other both if after before and or but while once as on in at for with by to from".split())
 
 
@@ -1191,27 +1245,46 @@ def _product_dependency(segments: list[str], vocabulary: frozenset[str], values:
         if name not in guesses:
             guesses.append(name)
         return False
+    arguments = {a for seg in segments for m in _ARGUMENTS.finditer(seg) for a in m.group(1).split()}        # `install.sh ARTIFACT TARGET`
     for seg in segments:
         toks = [(m.group(0), m.start(), m.end()) for m in _TOKEN.finditer(seg)]
         series = [m.span() for m in _SERIES_RE.finditer(seg)]
-        whole = {start: m.group(0) for m in re.finditer(r"\w+", seg) for _, start, _ in toks if m.start() <= start < m.end()}
+        word = iter(re.finditer(r"\w+", seg))                          # the whole name each token stands in: SAP_ORDERS for SAP and for ORDERS
+        at, whole, begin = next(word, None), {}, {}
+        for _, start, _ in toks:
+            while at is not None and at.end() <= start:
+                at = next(word, None)
+            whole[start], begin[start] = at.group(0), at.start()
         for n, (tok, start, end) in enumerate(toks):
             ordinary = _ordinary(whole[start])                          # all of SAP_ORDERS, not its second part alone
+            if tok[0].isupper() and _DOMAIN.match(seg, end):            # "Booking.com"
+                return tok
             if _benign_name(tok, (vocabulary if ordinary else frozenset()) | cited) or seg[max(0, start - 2):start].endswith(("$", "${", "%")) or \
                     any(a <= start < b for a, b in series):
                 continue                        # a format, unit or design name, a launch setting ($PORT, ${PORT}) or a row of labels (A1 to A9)
             if (tok in _SERVICE_NAMES or tok.isupper() and tok.lower() in _KNOWN_SERVICES and tok.capitalize() not in _WORD_NAMES) and _at_named_service(tok, seg[:start], seg[end:]):
                 return tok
+            if ordinary and whole[start] in arguments:
+                continue
+            near = seg[:start] if start < 400 else seg[start - 400:start].partition(" ")[2]              # the words before it; a text may be very long
+            if tok.islower() and (len(tok) > 3 or tok == "sap") and tok in _KNOWN_SERVICES and tok not in _WORD_NAMES_LOWER and _AT_NAME.search(near):       # "read from hubspot"
+                return tok
             camel = _CAMEL.fullmatch(tok) is not None
             bare = tok[:-1] if len(tok) > 2 and tok.endswith("s") and tok[:-1].isupper() else tok
             acronym = not camel and _ACRONYM.fullmatch(bare) is not None
-            before = seg[:start].rstrip()
+            # HEAD_OFFICE: HEAD alone is an HTTP method, the name begins there all the same
+            lead = begin[start] if all(_benign_name(t, frozenset()) for t in _TOKEN.findall(seg[begin[start]:start].replace("_", " "))) else start
+            before = near[:len(near) - (start - lead)].rstrip()
             sentence_start = not before or before[-1] in ".!?:;"
             titled = (not camel and not acronym and _TITLED.fullmatch(tok) is not None
                       and not (sentence_start and tok.lower() in _STOP))
+            numbered = re.fullmatch(r"[A-Z][a-z]+\d+", tok) is not None and not ordinary                     # "Auth0"
+            titled = titled or numbered
             if not (camel or acronym or titled):
                 continue
-            if camel and _PRODUCT_SUFFIX.fullmatch(tok) or not ordinary and _at_unknown_program(whole[start], seg[:start], seg[end:], titled):
+            if camel and not ordinary and not tok.startswith(("Mc", "Mac")) and re.search(r"(?<![\w-])(?:by|through|via|over)\s+(?:the\s+)?$", near, re.I) and not _SORTED_BY.search(near):
+                return tok
+            if camel and _PRODUCT_SUFFIX.fullmatch(tok) or not ordinary and _at_unknown_program(whole[start], near, seg[end:end + 400], titled):
                 return tok
             after = [t.lower() for t, *_ in toks[n + 1:n + 3]]
             if after and (after[0] in _INFRA_NOUNS or (len(after) > 1 and after[1] in _INFRA_NOUNS
