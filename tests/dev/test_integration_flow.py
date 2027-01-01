@@ -3909,7 +3909,8 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
     # the synthetic reviewer never decides for a real run: there the person reviews on the runner (`source_review`:
     # fn(p, op) -> asmh.evals.source_review.RunnerSourceReviewer) or nobody does (the operator leaves it open)
     real = getattr(runtime, "real_model", None) is not None
-    reviewer = source_review(p, op) if source_review else op if real else TrialSourceReviewer(p, op)
+    attended = real or getattr(source_review, "decides_approvals", False)      # there the person also signs how each criterion is verified
+    reviewer = source_review(p, op if attended else MethodsSigned(p, op)) if source_review else op if real else TrialSourceReviewer(p, op)
     p.source_reviewer = reviewer if source_review else None
     extra = SOURCE_REVIEW_WAIT_S if p.source_reviewer is not None else 0.0
     port = human(op if real else MethodsSigned(p, op)) if human else reviewer

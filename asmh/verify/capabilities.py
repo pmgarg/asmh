@@ -40,9 +40,11 @@ from __future__ import annotations
 
 import builtins
 import re
+import threading
+from collections import OrderedDict
 from typing import Any, Mapping
 
-from asmh.core.api import says_none
+from asmh.core.api import record_digest, says_none, thaw
 from asmh.verify.disk import FILE_EFFECT_FORM, OTHER_EFFECTS, file_effect, side_effect_problems, side_effects, unsaid_effects
 from asmh.verify.reason import Reason
 from asmh.verify.obligations import HTTP_VERBS, _path_of, cli_only_criteria, http_paths, served_over_network
@@ -2032,11 +2034,28 @@ def requirement_needs(requirement: Mapping) -> list[Reason]:
     return out
 
 
+_KEPT: OrderedDict[str, dict[str, tuple[str | None, str | None]]] = OrderedDict()     # design_routes' last answers, by the digest of all they rest on
+_KEPT_LOCK = threading.Lock()
+
+
 def design_routes(compilation: Mapping, *, criteria_texts: Mapping) -> dict[str, tuple[str | None, str | None]]:
     """{obligation id: obligation_route(...)} for every test obligation of a design compilation (``criteria_texts``:
     the approved criteria's given/when/then, asmh.verify.api.criteria_texts(view, project))."""
-    return {o["id"]: obligation_route(o, compilation, criteria_texts=criteria_texts) for o in compilation.get("test_obligations") or ()
-            if isinstance(o, Mapping) and o.get("id")}
+    try:            # all that the answer is read from: every gate asks again from the committed state, inside the store's read, where others wait
+        key = record_digest({"design": thaw(compilation), "criteria": thaw(criteria_texts), "register": register()})
+    except Exception:  # noqa: BLE001 - what has no digest is read each time
+        key = None
+    with _KEPT_LOCK:
+        kept = _KEPT.get(key) if key else None
+    if kept is None:
+        kept = {o["id"]: obligation_route(o, compilation, criteria_texts=criteria_texts) for o in compilation.get("test_obligations") or ()
+                if isinstance(o, Mapping) and o.get("id")}
+        if key:
+            with _KEPT_LOCK:
+                _KEPT[key] = kept
+                while len(_KEPT) > 8:
+                    _KEPT.popitem(last=False)
+    return dict(kept)
 
 
 def unroutable(compilation: Mapping, *, criteria_texts: Mapping) -> list[str]:
@@ -2053,13 +2072,13 @@ def unrouted_obligations(compilation: Mapping, obligation_ids: Any, *, criteria_
     well (there is no route, whatever its kind)."""
     _require_texts(criteria_texts)
     by_id = {o.get("id"): o for o in compilation.get("test_obligations") or () if isinstance(o, Mapping)}
+    routes = design_routes(compilation, criteria_texts=criteria_texts)
     out = []
     for oid in sorted(set(obligation_ids)):
-        o = by_id.get(oid)
-        if o is None:
+        if oid not in by_id or oid not in routes:
             out.append(f"{oid}: not an obligation of the current design compilation")
             continue
-        route, why = obligation_route(o, compilation, criteria_texts=criteria_texts)
+        route, why = routes[oid]
         if route is None:
             out.append(str(why))
     return out

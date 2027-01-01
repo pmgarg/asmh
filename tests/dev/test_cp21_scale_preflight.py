@@ -41,6 +41,7 @@ from asmh.core.interfaces import bytes_digest
 from tests.dev import test_integration_flow as F
 from tests.dev.test_pi_adapter import Env, pi_image  # noqa: F401 (fixture)
 from tests.dev.k5_fixtures import k5_project
+from tests.dev.methods_signed import sign_methods
 
 N_REQUIREMENTS = 32
 N_CRITERIA = 3
@@ -218,6 +219,7 @@ def build_project() -> dict[str, Any]:
                                 subject=("artifact", rec_id), requested_by=F.SVC, required_role="reviewer"),
             F.REVIEWER)
     F.DS.register_arch_checks(p.eng, p.prj, idempotency_key="arch-1")
+    sign_methods(p.store, p.approvals, p.prj)            # how each criterion is verified: confirmed by the same person
     # D's protected-test orders: one TEST_AUTHORING verification job per tier-2 obligation (SR-15)
     orders = p.cp.protected_test_jobs({"tokens": 100000, "cost_usd": 1.0, "wall_seconds": 600}).order_missing(p.prj)
     assert sum(o.get("action") == "ORDERED" for o in orders) == N_REQUIREMENTS, orders[:3]

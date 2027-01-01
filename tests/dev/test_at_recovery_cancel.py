@@ -313,6 +313,8 @@ def test_at_fr_sm_07_a_requirement_version_change_stales_exactly_the_approvals_b
         before = {a.entity_id: (a.state, thaw(a.data)) for a in u.projections.list("approval")}
         reviewed = {r.entity_id: {x.get("id") for x in thaw(r.data).get("set") or []}
                     for r in u.projections.list("record:requirement_review")}
+        methods = {r.entity_id: {x["id"] for x in thaw(r.data)["content"]["requirement_versions"]}      # how the criteria are verified: asked per design
+                   for r in u.projections.list("record:design_compilation")}
     mid = {aid: st for aid, (st, _) in before.items()}
 
     def linked(d):
@@ -321,7 +323,8 @@ def test_at_fr_sm_07_a_requirement_version_change_stales_exactly_the_approvals_b
         subj = d.get("subject") or {}
         return (subj.get("id") == rid
                 or any(b.get("id") == rid for b in (d.get("binds") or {}).get("requirement_versions") or [])
-                or (subj.get("type") == "requirement_review" and rid in reviewed.get(subj.get("id"), set())))
+                or (subj.get("type") == "requirement_review" and rid in reviewed.get(subj.get("id"), set()))
+                or (subj.get("type") == "verification_methods" and rid in methods.get(subj.get("id"), set())))
     bound = {aid for aid, (st, d) in before.items() if st in ("GRANTED", "REQUESTED") and linked(d)}
     assert bound and any((d.get("subject") or {}).get("id") == rid for aid, (_, d) in before.items() if aid in bound)
     assert all(d.get("binds_digest") for _, d in before.values())          # real binds recorded by B

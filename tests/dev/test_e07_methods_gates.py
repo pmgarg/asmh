@@ -197,3 +197,30 @@ def test_a_product_is_not_verified_or_qualified_on_methods_nobody_has_signed(pro
         assert first["outcome"] == "PASS" and again["outcome"] != "PASS" and "no person has confirmed" in str(again), (first, again)
     finally:
         q.evidence.close()
+
+
+def test_a_gate_that_asks_again_reads_the_words_once_and_any_change_reads_them_anew(monkeypatch):
+    """CI 53076514789: every gate read all words of the design anew inside the store's read (1.4 s for 32 obligations), where the decisions of
+    the running agents wait."""
+    from asmh.verify import capabilities as CAP
+    read, real = [], CAP.obligation_route
+    monkeypatch.setattr(CAP, "obligation_route", lambda o, c, **kw: read.append(o["id"]) or real(o, c, **kw))
+    monkeypatch.setattr(CAP, "_KEPT", type(CAP._KEPT)())
+    pl = _in_design(_plane())
+    _sign(pl)
+    read.clear()
+    _open(pl)
+    _open(pl)
+    assert read == []
+    with pl.p.store.read() as u:
+        from asmh.verify.methods import _now
+        _, (comp, _, _, texts) = _now(ReadView(u), pl.p.prj)
+    want = CAP.design_routes(comp, criteria_texts=texts)
+    assert read == [] and want["TO-1"][0]
+    want["TO-1"] = (None, "changed by the caller")
+    assert CAP.design_routes(comp, criteria_texts=texts)["TO-1"][0] and read == []
+    other = {c: {**t, "then": "the order is posted to SAP"} for c, t in texts.items()}
+    assert CAP.design_routes(comp, criteria_texts=other)["TO-1"][0] is None and read == ["TO-1"]
+    monkeypatch.setitem(CAP.CAPABILITIES["BLACK_BOX_TEST"], "concurrency", True)
+    CAP.design_routes(comp, criteria_texts=texts)
+    assert read == ["TO-1", "TO-1"]
