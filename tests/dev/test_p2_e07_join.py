@@ -22,8 +22,8 @@ def _named(then):
 
 
 def test_a_name_no_one_can_place_is_asked_of_the_designs_author_and_other_names_again_at_most_three_times():
-    names = ["ALPHA", "BRAVO", "CHARLIE", "DELTA"]
-    p, criterion, declaring = _named("the response is 200; the limit is read from ALPHA, the fee from BRAVO, the tax from CHARLIE and the rate from DELTA")
+    names = ["MAXIMUM", "FEES", "TAXES", "RATES"]
+    p, criterion, declaring = _named("the response is 200; the limit is read from MAXIMUM, the fee from FEES, the tax from TAXES and the rate from RATES")
     for i in range(3):
         for _ in range(2):                                                         # the same submission, its answer lost
             with pytest.raises(ValidationError, match=f"(?s){criterion}.*{names[i]}.*correct this in your design"):
@@ -31,20 +31,20 @@ def test_a_name_no_one_can_place_is_asked_of_the_designs_author_and_other_names_
     assert current(p) is None and len(p.listing(f"record:{PD.GAP_ATTEMPT}")) == 3 == PD.MAX_WORD_QUESTIONS
     submit(p, declaring(*names[:3]), "taken")                                      # the fourth one is the owner's question
     (gap, *_) = DS.capability_gaps(thaw(current(p).data)["content"], criteria_texts=texts_of(p), phase=2)
-    assert "DELTA" in gap
+    assert "RATES" in gap
 
 
 def test_the_same_name_again_is_taken_and_is_the_owners_question():
-    p, _, declaring = _named("the response is 200 and the limit is read from ALPHA")
-    with pytest.raises(ValidationError, match="ALPHA"):
+    p, _, declaring = _named("the response is 200 and the limit is read from MAXIMUM")
+    with pytest.raises(ValidationError, match="MAXIMUM"):
         submit(p, declaring(), "n0")
     submit(p, declaring(), "n1")
     assert current(p) is not None and len(p.listing(f"record:{PD.GAP_ATTEMPT}")) == 1
 
 
 def test_a_name_the_design_declares_is_no_question():
-    p, _, declaring = _named("the response is 200 and the limit is read from ALPHA")
-    submit(p, declaring("ALPHA"), "n0")
+    p, _, declaring = _named("the response is 200 and the limit is read from MAXIMUM")
+    submit(p, declaring("MAXIMUM"), "n0")
     assert current(p) is not None and not p.listing(f"record:{PD.GAP_ATTEMPT}")
 
 
