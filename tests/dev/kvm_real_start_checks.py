@@ -17,6 +17,22 @@ from tests.dev import protected_composition as PC
 from tests.dev.test_pi_composed import pi_image  # noqa: F401 (fixture)
 
 PROGRAM = "tests/dev/kvm_real_protected_e05.py"
+CANDIDATE = "7bb5c6921005bcd2959ad36048ca0844477ecfd7"      # this commit differs from it in this file and in kvm_real_e07_start_checks.py only: a look beside the frozen candidate
+
+
+def candidate_checkout() -> Path:
+    """The frozen candidate itself, in a folder of its own."""
+    import subprocess
+    import tempfile
+    to = Path(tempfile.mkdtemp(prefix="candidate-")) / "src"
+
+    def git(*a):
+        subprocess.run(["git", *a], check=True, capture_output=True, timeout=120)
+    git("init", "-q", str(to))
+    url = subprocess.run(["git", "-C", str(K.ROOT), "remote", "get-url", "origin"], check=True, capture_output=True, text=True, timeout=30).stdout.strip()
+    git("-C", str(to), "fetch", "-q", "--depth=1", url, CANDIDATE)
+    git("-C", str(to), "checkout", "-q", "--detach", "FETCH_HEAD")
+    return to
 
 
 def checks(reservation: str, allowance: float, identity_keys, program: str = PROGRAM, model: str = "none",
@@ -29,7 +45,7 @@ def checks(reservation: str, allowance: float, identity_keys, program: str = PRO
     from asmh.core.api import thaw
     from asmh.evals.api import load_protocol, protocol_digest
     from tests.dev.owner_policy import owner_signed_policy, protected_register
-    from tests.dev.owner_protocol import PaidRun, owner_signed_protocol, review_path
+    from tests.dev.owner_protocol import REGISTER_PATH, PaidRun, owner_signed_protocol, review_path
     base = K.base_reservation(reservation)
     whole = K.whole_budget(reservation, allowance)
     kept: dict = {}
@@ -37,11 +53,10 @@ def checks(reservation: str, allowance: float, identity_keys, program: str = PRO
     def protocol():
         # the broker is asked with the record as it is, also when it was signed for another commit: the services check it for their own
         kept["record"] = json.loads(protected_register(K.ROOT, review_path(protocol_digest(thaw(load_protocol())), base)))
-        owner_signed_protocol(PaidRun(base, whole, program, model, settings={"request": K.request_variant()}))
+        # the run's own question, asked of the candidate's files and commit, which this checkout is not
+        owner_signed_protocol(PaidRun(base, whole, program, model, settings={"request": K.request_variant()}), root=candidate_checkout(),
+                              record=json.dumps(kept["record"]).encode(), register=protected_register(K.ROOT, REGISTER_PATH))
 
-    def commit():
-        import subprocess
-        return subprocess.run(["git", "rev-parse", "HEAD"], cwd=K.ROOT, capture_output=True, text=True, check=True, timeout=30).stdout.strip()
     suite = ("the acceptance suite and its record", lambda: acceptance_for(base) and None) if independent_suite else \
         ("no independent suite recorded for this run", lambda: refuse_recorded_suite(base))
     asked = [
@@ -57,7 +72,7 @@ def checks(reservation: str, allowance: float, identity_keys, program: str = PRO
                                                                   protocol_review=kept.get("record"))),
         ("where the controller runs candidates", lambda: PC.ServiceExecutor().identity() and None),
         ("the verifier's qualification", lambda: verifier_qualification(PC.ServiceExecutor())),
-        ("the role sandboxes for this commit", lambda: PC.require_sandbox_proof(commit())),
+        ("the role sandboxes for this commit", lambda: PC.require_sandbox_proof(CANDIDATE)),
         ("the security boundaries", PC.demonstrate_boundaries),
         ("the data protection drill", lambda: data_protection_drill.run(identity_keys, checkout=K.ROOT)),
     ]
