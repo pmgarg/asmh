@@ -205,6 +205,7 @@ class ScientificReplays:
         rubric = [{**x, "score": scores[x["id"]]} if x["scoring_rule"] == "EXPERT" else dict(x) for x in rec["rubric"]]
         return with_verdict({**rec, "rubric": rubric, "expert_review": dict(review)}, contract=contract, phase=self.phase)
 
+    @quotas.one_act
     def review(self, *, project_id: str, replay_id: str, expected_digest: str, principal: Mapping[str, str], decision: str, tolerances_approved: bool,
                scores: Mapping[str, float] | None = None, comments: str = "", signed: Mapping[str, Any] | None = None) -> dict[str, Any]:
         """The expert's decision on exactly the record they read (`expected_digest` is its digest). The verdict is computed from it, not given.

@@ -191,6 +191,7 @@ from asmh.security.signer_deploy import TRUST_FILE, kept_records, keys_after_a_l
 from asmh.security.zone_calls import CallClient, CallServer  # noqa: F401,E402
 from asmh.security.zone_calls import raised as call_raised, refusal as call_refusal  # noqa: F401,E402
 from asmh.security.register_source import RegisterNow  # noqa: F401,E402
+from asmh.security.governance_head import GovernanceHead  # noqa: F401,E402
 from asmh.security.zones import (DEPLOYMENT, Credential, ServiceSession, SessionDesk, code_facts, deployment, refuse_foreign_code_as_root, refuse_watched_terminal,  # noqa: F401,E402
                                  RESTORING, lost_limits, own_state, register_now, revocations, withdrawn)
 
@@ -200,4 +201,4 @@ __all__ += ["PROJECT_ID", "SignerCa", "CallClient", "CallServer", "call_raised",
 __all__ += ["RemoteWrappingKeys", "WrappingKeys", "copy_database", "key_file_facts", "key_fingerprint", "keys_of_files",
             "wrapping_service", "wrapping_summary", "open_recovery_copy", "seal_recovery_copy", "signers_copy"]
 from asmh.security.personal import LEFT_OUT, has_personal, without_personal  # noqa: F401,E402
-__all__ += ["LEFT_OUT", "has_personal", "without_personal", "RegisterNow"]
+__all__ += ["LEFT_OUT", "has_personal", "without_personal", "RegisterNow", "GovernanceHead"]

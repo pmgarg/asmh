@@ -5,6 +5,7 @@ The control plane, its engine, approvals, budget ledger, run identity, both APIs
 the runs are scripted. `ASMH_TEST_STORE=postgres` runs the same on PostgreSQL."""
 from __future__ import annotations
 
+import contextlib
 import threading
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
@@ -21,7 +22,7 @@ from asmh.thread.api import ProjectMemory
 from tests.dev import test_integration_flow as IF
 from tests.dev.test_at_project_memory_context import _Plane, _Project
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B's synthetic-key fixtures)
-from tests.dev.test_p7_organisation import ADA, OLA, ORG, OTHER, PEOPLE, POLICY, PRJ, PRJ2, SAM, SVC, Plane, p  # noqa: F401 (fixture)
+from tests.dev.test_p7_organisation import ADA, OLA, ORG, OTHER, PEOPLE, POLICY, PRJ, PRJ2, SAM, SVC, TIA, Plane, p  # noqa: F401 (fixture)
 
 ORGS, PER_ORG, RUNS = 3, 10, 12
 SECURITY = {"id": "sam", "kind": "human"}                 # runs the plane (platform grant), of no organisation
@@ -453,10 +454,10 @@ def _acts(p, x):  # noqa: F811
         "a data set": lambda who: DatasetBook(cp.engine, human_roles=cp.people, clock=cp.clock.iso).declare(
             prj, name=fresh(), fields={"a": {"personal": False}}, actor=who, source_commit="c" * 40, table="t"),
         "a risk's rating": lambda who: (risk.get("r1")["residual"] == "HIGH" or risk.update("r1", actor=SVC, residual="HIGH")) and risk.update("r1", actor=who, residual="LOW"),
-        "research sources": lambda who: OwnerOperations(cp)._role(prj, who, frozenset({"owner"}), "research sources"),
+        "research sources": lambda who: OwnerOperations(cp).set_sources(prj, {}, who, None),
         "research depth": lambda who: OwnerOperations(cp).set_depth(x.impl, 1, who),
         "a regression scenario": lambda who: OwnerOperations(cp).review(prj, "none", {}, who),
-        "regression suite": lambda who: RegressionSuite(prj, cp.clock.iso, human_roles=cp.people.of(prj))._human(who),
+        "regression suite": lambda who: RegressionSuite(prj, cp.clock.iso, human_roles=cp.people.of(prj)).withdraw("none", who, reason="r", defect=None),
         "a budget raise": lambda who: cp.budget_raises.apply(prj, {"task": x.impl, "digest": "d", "reason": "r", "tokens": 1}, who),
         "a claim check": lambda who: research.decide_claim_check(project_id=prj, check_id="none", decision="YES", principal=who, idempotency_key="k"),
         "a research route": lambda who: research.choose_expert_route(project_id=prj, task_id="none", principal=who, why="w", idempotency_key="k"),
@@ -496,6 +497,76 @@ def test_no_service_lets_a_former_owner_do_an_owners_act_and_every_one_lets_the_
     with p.store.read() as u:
         assert {"recorded_by": nxt}.items() <= thaw(max(u.projections.list("record:architecture_rule_spec"), key=lambda r: r.last_seq).data).items()
     assert p.cp.directory.human_roles("own0") == {"owner"}                                  # nothing was taken from them in the directory
+
+
+class Between:
+    """Runs `change` once, after the act asked who the person is and before the first transaction in which it writes."""
+
+    def __init__(self, store, change):
+        self.store, self.change, self.ran = store, change, False
+
+    def __enter__(self):
+        self.real = self.store.transaction
+        self.store.transaction = self
+        return self
+
+    def __call__(self, *a, **k):
+        self.store.transaction = self.real
+        self.ran = True
+        with ThreadPoolExecutor(1) as other:                                                # somebody else, in a thread of their own
+            other.submit(self.change).result(60)
+        return self.real(*a, **k)
+
+    def __exit__(self, *_):
+        self.store.transaction = self.real
+
+
+def test_an_owner_who_loses_the_project_during_the_act_writes_nothing(estate, monkeypatch):
+    """P7-IR07, fourth review, finding 1: the owner is asked, the project gets another owner, the service goes on. Refused in the transaction that would write."""
+    w, p, x = estate, estate.p, estate.runs[0]
+    w.change(w.orgs[0], "PERSON", {"person": "next0", "member": True})
+    now, then = person("own", 0), {"id": "next0", "kind": "human"}
+    wrote, acts = set(), _acts(p, x)
+    for name in acts:
+        with Between(p.store, lambda to=then: w.change(w.orgs[0], "MEMBER", {"project": x.prj, "owner": to["id"]})) as b:
+            try:
+                acts[name](now)
+                said = None
+            except AsmhError as e:
+                said = e.detail
+        if b.ran:
+            now, then = then, now
+            wrote.add(name)
+            assert said and "lost a right in project" in said, (name, said)
+    assert wrote == {"architecture rule spec", "environments", "a data set", "a risk's rating"}
+    with p.store.read() as u:                                                               # nothing of it is there, not even in part
+        assert not [r for r in u.projections.list("record:architecture_rule_spec") if r.data["project_id"] == x.prj]
+    # the acts that find nothing to do here: their question is part of one act too, so the engine holds them to it in the same way
+    asked, real = {}, quotas.rely
+    monkeypatch.setattr(quotas, "rely", lambda v, prj, who: (asked.setdefault(name, set()).add(quotas._ACT.get() is not None), real(v, prj, who))[1])
+    for name in acts:
+        with contextlib.suppress(AsmhError):
+            acts[name](now)
+    assert asked == {k: {k != "a rubric score"} for k in acts}                               # that one the test asks itself
+
+
+def test_a_signed_file_and_a_request_hold_the_signer_to_what_they_were_at_the_door(estate):
+    """The other two doors: `require_of_organisation` with a service that writes, and the API. The person leaves, or the project goes, on the way."""
+    w, p, x = estate, estate.p, estate.runs[0]
+    w.change(w.orgs[0], "PERSON", {"person": "next0", "member": True})
+
+    @quotas.one_act
+    def signed_file():
+        p.cp.require_project_owner(x.prj, "own0", "owner operation")
+        p.eng.put_record("note_of_a_file", new_id("art"), {"by": "own0"}, project_id=x.prj, actor=SVC, idempotency_key="k")
+    with Between(p.store, lambda: w.change(w.orgs[0], "MEMBER", {"project": x.prj, "owner": "next0"})) as b, pytest.raises(PolicyDenied, match="lost a right"):
+        signed_file()
+    assert b.ran
+    rid, d = w.question(x)
+    with Between(p.store, lambda: w.change(w.orgs[0], "MEMBER", {"project": x.prj, "owner": "own0"})) as b:
+        got = w.call("next0", "POST", f"/v1/projects/{x.prj}/approvals/{rid}:grant", {"expected_binds_digest": d})
+    assert b.ran and got.status == 412, got.body                                                 # here the approval's own guard says it first
+    assert p.proj("approval", rid).state == "REQUESTED"
 
 
 def test_a_port_asked_without_a_project_knows_no_owner_once_there_are_organisations(p):  # noqa: F811
@@ -558,3 +629,42 @@ def test_a_project_is_transferred_to_a_person_of_the_receiving_organisation_and_
     assert may(p, PRJ, ADA) and not may(p, PRJ, OLA)
     d = thaw(p.get(f"record:{quotas.MEMBER}", quotas.member_id(PRJ)).data)
     assert d["owner"] == ADA["id"] and d["organisation"] == OTHER
+
+
+HAPPENS = {"its owner is another": lambda p: p.do("MEMBER", {"project": PRJ, "owner": SAM["id"]}), "a person left": lambda p: p.people(TIA, member=False),
+           "it joined an organisation": lambda p: p.do("MEMBER", {"project": PRJ2, "owner": SAM["id"]})}
+
+
+@pytest.mark.parametrize("what", HAPPENS)
+def test_every_way_to_write_holds_the_act_to_the_answer_it_relies_on(p, what):
+    """Whatever a service writes with: a record, a new entity, its data or a transition. The question and the write are of one act; outside it the same writes go through."""
+    p.join(PRJ)
+    p.people(SAM)
+    asked = p.ask("QUOTA", {"scope": "organisation", "owner_id": ORG, "limits": {"tokens": 9}, "period": "MONTH", "max_live_runs": None})
+    about = PRJ2 if what.startswith("it joined") else PRJ
+
+    def put_in(k):
+        with p.store.transaction() as u:
+            p.eng.put_record_in(u, "a_note", k, {"k": k}, project_id=PRJ2, actor=SVC)
+    doors = {"put_record": lambda k: p.eng.put_record("a_note", k, {"k": k}, project_id=PRJ2, actor=SVC, idempotency_key=k), "put_record_in": put_in,
+             "record_data": lambda k: p.eng.record_data("project", PRJ2, {"note": k}, expected_version=p.get("project", PRJ2).version, project_id=PRJ2, actor=SVC, note="n"),
+             "create": lambda k: p.ask("QUOTA", {"scope": "organisation", "owner_id": ORG, "limits": {"tokens": 8}, "period": "MONTH", "max_live_runs": None}),
+             "transition": lambda k: p.say(asked["approval"])}
+
+    who = TIA if "left" in what else OLA
+    p.people(*[TIA] * ("left" in what))
+
+    @quotas.one_act
+    def act():
+        with p.store.read() as u:
+            quotas.rely(ReadView(u), about, who["id"])
+        doors["put_record"](new_id("art"))                                                  # nothing changed yet: it writes
+        with ThreadPoolExecutor(1) as other:
+            other.submit(HAPPENS[what], p).result(60)
+        for door, write in doors.items():
+            with pytest.raises(PolicyDenied, match="while this was being done"):
+                write(new_id("art"))
+    act()
+    assert p.get("approval", asked["approval"]).state == "REQUESTED"
+    for write in doors.values():
+        write(new_id("art"))

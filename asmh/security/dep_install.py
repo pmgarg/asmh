@@ -38,7 +38,7 @@ from email.parser import Parser
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
-from asmh.core.api import workdirs
+from asmh.core.api import quotas, workdirs
 from asmh.core.api import PolicyDenied, ValidationError, new_id, record_digest, thaw
 
 _SHA = re.compile(r"^sha256:[0-9a-f]{64}\Z")
@@ -326,6 +326,7 @@ class EngineDependencyAdmissions:
         return ca
 
 
+    @quotas.one_act
     def revoke(self, admission_id: str, *, reason: str, by: Mapping[str, Any]) -> None:
         """Revoke an admission for good (a separate immutable record; the admission itself is never rewritten).
         `by`: a human owner or security_approver, or the admission service itself (a policy or fact change)."""

@@ -17,6 +17,8 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from contextvars import ContextVar
+from functools import wraps
+from types import FunctionType
 from typing import Any, Callable, Iterable, Iterator, Mapping
 
 from asmh.core.frozen import thaw
@@ -73,17 +75,17 @@ def is_administration(view: Any, project_id: Any) -> bool:
     return isinstance(project_id, str) and view.projection(f"record:{ADMINISTRATION}", administration_id(project_id)) is not None
 
 
-def stranger(view: Any, project_id: Any, person: Any, *, platform: bool) -> str | None:
+def stranger(view: Any, project_id: Any, person: Any, *, platform: bool | Callable[[], bool]) -> str | None:
     """Why the person has no business in the project; None: as far as organisations go, they have.
 
     Only a record that is there now says yes (planning review P7-IR06): a project of an organisation is for the people recorded for that
     organisation, and no role of the plane stands in for it, org_admin and the platform grant included. An administration project is for its
-    people and for a holder of the platform grant (`platform`: the directory names them `platform_admin`), who begins an organisation.
+    people and for a holder of the platform grant (`platform`: the directory names them `platform_admin`; a call is asked only where it counts), who begins an organisation.
     Being of no organisation, or of none any more, gives nothing. A project of no organisation is no organisation's business: there the
     plane's own rules decide, the same before and after somebody joins or leaves an organisation."""
     org = organisation_of(view, project_id)
     if org is None:
-        if not is_administration(view, project_id) or platform is True or is_person(view, project_id, person):
+        if not is_administration(view, project_id) or is_person(view, project_id, person) or (platform() if callable(platform) else platform) is True:
             return None
     elif is_person(view, org, person):
         return None
@@ -117,6 +119,65 @@ def withheld(person: Any) -> frozenset[str]:
     return now[1] if now is not None and now[1] and isinstance(person, str) and one_person(person) == now[0] else frozenset()
 
 
+# ------------------------------------------------------------------------------------- one act of a person, from the question to the commit
+_ACT: ContextVar[dict[tuple[str, str], tuple[frozenset[str], bool]] | None] = ContextVar("asmh_one_act", default=None)
+
+
+def _standing(view: Any, project_id: str, person: str) -> tuple[frozenset[str], bool]:
+    org = organisation_of(view, project_id)
+    return withheld_roles(view, project_id, person), org is None or is_person(view, org, person)
+
+
+def rely(view: Any, project_id: Any, person: Any) -> None:
+    """Keep what the records say about the person in the project, when they are asked for the present act (`one_act`); the first answer counts."""
+    act = _ACT.get()
+    if act is not None and isinstance(project_id, str) and isinstance(person, str) and (project_id, person) not in act:
+        act[project_id, person] = _standing(view, project_id, person)
+
+
+def lost(view: Any) -> str | None:
+    """Asked by the engine in the transaction that writes (P7-IR07, fourth review): who the present act relies on and has lost since what it
+    relied on, because the project was transferred, got another owner or joined an organisation, or the person left theirs."""
+    for (project_id, person), (without, inside) in (_ACT.get() or {}).items():
+        now, still = _standing(view, project_id, person)
+        if now - without or (inside and not still):
+            return (f"{person} lost a right in project {project_id} while this was being done: {'its owner' if still else 'the people of its organisation'} "
+                    "changed. Nothing was written; who has the right now does it again")
+    return None
+
+
+def one_act(of: Any) -> Any:
+    """For a function, or for every public method of a class: from its first line to its last write it is one act. Whose roles are asked in it must
+    still have them in each transaction that it commits (`lost`). Inside another act it is part of that one."""
+    if isinstance(of, type):
+        for name, member in list(vars(of).items()):
+            if isinstance(member, FunctionType) and not name.startswith("_"):
+                setattr(of, name, one_act(member))
+        return of
+
+    @wraps(of)
+    def act(*a: Any, **k: Any) -> Any:
+        if _ACT.get() is not None:
+            return of(*a, **k)
+        mark = _ACT.set({})
+        try:
+            return of(*a, **k)
+        finally:
+            _ACT.reset(mark)
+    act.one_act = True
+    return act
+
+
+@contextmanager
+def decided() -> Iterator[None]:
+    """What follows a step that cannot be undone and was checked (`lost`) in its own transaction: it only records that step."""
+    mark = _ACT.set(None)
+    try:
+        yield
+    finally:
+        _ACT.reset(mark)
+
+
 def owned_before(view: Any, project_id: Any, person: Any) -> bool:
     """Whether the organisation records the person as an owner of the project who is none any more."""
     m = view.projection(f"record:{MEMBER}", member_id(project_id)) if isinstance(project_id, str) else None
@@ -126,6 +187,7 @@ def owned_before(view: Any, project_id: Any, person: Any) -> bool:
 def roles_there(view: Any, project_id: Any, person: Any, held: Iterable[str]) -> frozenset[str]:
     """Of the roles the person holds in the directory (`held`), those that count in this project: of a project of an organisation none for
     who is not its person, and the owner's only for the recorded owner."""
+    rely(view, project_id, person)
     org = organisation_of(view, project_id)
     if org is not None and not is_person(view, org, person):
         return frozenset()
@@ -253,6 +315,7 @@ def settle(ctx: Any, accounts: Any, held: Mapping[str, float], spent: Mapping[st
         _put(ctx, account, acc)
 
 
-__all__ = ["ADMINISTRATION", "ALWAYS", "MEMBER", "MONTH", "PERSON", "PLATFORM_ADMIN", "QUOTA", "QUOTA_ACCOUNT", "SCOPES", "acting", "administration_id",
-           "hold", "is_administration", "is_person", "live_runs", "member_id", "members", "organisation_of", "organisations_of_person", "period_of",
-           "person_id", "quota_id", "quotas_of", "record_id", "refusals", "settle", "stranger", "withheld", "withheld_roles"]
+__all__ = ["ADMINISTRATION", "ALWAYS", "MEMBER", "MONTH", "PERSON", "PLATFORM_ADMIN", "QUOTA", "QUOTA_ACCOUNT", "SCOPES", "acting", "administration_id", "decided",
+           "hold", "is_administration", "is_person", "live_runs", "lost", "member_id", "members", "one_act", "organisation_of",
+           "organisations_of_person", "period_of", "person_id", "quota_id", "quotas_of", "record_id", "refusals", "rely", "settle", "stranger",
+           "withheld", "withheld_roles"]

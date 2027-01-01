@@ -41,7 +41,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Callable, Iterable, Mapping
 
-from asmh.core.api import AsmhError, Conflict, PolicyDenied, ReadView, ValidationError, bytes_digest, canonical_json, new_id, thaw
+from asmh.core.api import AsmhError, Conflict, PolicyDenied, ReadView, ValidationError, bytes_digest, canonical_json, new_id, quotas, thaw
 from asmh.verify.explorer_job import BOUNDARY, CONFIRMABLE, Recorder, _ack_id, _code, _Index, ask_complete_views, confirm, gives_input, plain_name, still_there
 from asmh.verify.journeys import effect_of, synth, synth_alt
 from asmh.verify.jcs_values import decode, encode
@@ -441,6 +441,7 @@ class _Entry:
     lapsed: list = field(default_factory=list)   # the acceptances whose criterion or obligation left before the test was admitted, each with why
 
 
+@quotas.one_act
 @dataclass
 class RegressionSuite:
     """Regression scenarios of one project's defect tickets, from derivation to admission in the protected suite."""

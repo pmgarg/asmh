@@ -39,7 +39,7 @@ import math
 from dataclasses import dataclass, field
 from typing import Callable, Iterable, Mapping
 
-from asmh.core.api import PolicyDenied, ValidationError, bytes_digest, canonical_json, named_in, new_id, same_json, thaw
+from asmh.core.api import PolicyDenied, ValidationError, bytes_digest, canonical_json, named_in, new_id, quotas, same_json, thaw
 from asmh.schemas import k5
 
 OBSERVED_KINDS = frozenset({"TEST_RESULT", "METRIC", "LOG", "HTTP_TRACE", "SCREENSHOT"})
@@ -184,6 +184,7 @@ class ScoreRecord:
     rationale: str | None = None      # the human reviewer's stated reason (K4 human-review-decision), with the decision
 
 
+@quotas.one_act
 @dataclass
 class RubricScorer:
     """The controller's rubric scoring for one project."""

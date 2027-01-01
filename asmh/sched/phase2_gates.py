@@ -37,7 +37,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 from asmh.arch.api import ARC1_KINDS, current_design_record, quality_gate, rule_spec_problems, set_before_coding
-from asmh.core.api import PolicyDenied, ReadView, ValidationError, bytes_digest, record_digest, thaw, workdirs
+from asmh.core.api import PolicyDenied, ReadView, ValidationError, bytes_digest, quotas, record_digest, thaw, workdirs
 from asmh.gates.api import ApplicabilityContext, GateInputs
 from asmh.sched import phase2_adaptation as AD
 from asmh.sched.design_stage import ADR, ADR_ACCEPTANCE, MAX_REWORK, acceptance_id, adr_refusal, compilation_of, content_digest
@@ -89,6 +89,7 @@ class GateControl:
         self.composed[project_id] = ports
 
     # ------------------------------------------------------------------------------------------- rules in force
+    @quotas.one_act
     def register_rule_spec(self, project_id: str, ref: str, kind: str, spec: Mapping[str, Any], *,
                            actor: Mapping[str, str]) -> dict[str, Any]:
         if actor.get("kind") != "human" or not self.cp.roles_in(project_id, actor.get("id")) & {"owner", "reviewer"}:

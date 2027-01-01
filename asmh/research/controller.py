@@ -594,6 +594,7 @@ class ResearchController:
             out.append(w)
         return out
 
+    @quotas.one_act
     def decide_claim_check(self, *, project_id: str, check_id: str, decision: str, principal: Mapping,
                            idempotency_key: str, rationale: str | None = None):
         """A human QA decision on an AWAITING_HUMAN claim check (uncalibrated judge fallback)."""
@@ -1057,6 +1058,7 @@ class ResearchController:
                 out.append((str(p.data.get("task_id")), plan, led))
         return out
 
+    @quotas.one_act
     def choose_expert_route(self, *, project_id: str, task_id: str, principal: Mapping, why: str, idempotency_key: str, withdraw: bool = False) -> None:
         """S5.3.6 (FR-SM-14): a person sends a level 2 or 3 research to an expert although the automated route is there. No further round is run;
         when the work at hand has ended its outcome is EXPERT_REVIEW_REQUIRED, whatever the evidence says, and only a GRANTED REVIEW of

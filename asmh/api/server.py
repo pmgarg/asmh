@@ -252,6 +252,7 @@ class ApiApp:
             self.telemetry.end_api_span(span, resp.status)
         return resp
 
+    @quotas.one_act
     def _handle(self, method, path, headers, body, query) -> Response:
         raw = headers.get("authorization", "")
         bearer = raw[7:].strip() if raw.lower().startswith("bearer ") else None

@@ -210,6 +210,7 @@ class ThreatModelRecord:
     reviewed_by: str | None
 
 
+@quotas.one_act
 @dataclass
 class ThreatModelRegistry:
     project_id: str
@@ -299,6 +300,7 @@ class ThreatModelRegistry:
         return r, ""
 
 
+@quotas.one_act
 class ThreatModelDesk:
     """The K4 threat-model operations' component (checkpoint 30, owner decision 5 of 2026-12-23, FR-VR-28; operations
     from the CR-0040 K4 overlay): a human sends in and reviews a project's threat model through the API instead of

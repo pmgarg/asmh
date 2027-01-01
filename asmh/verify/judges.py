@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
-from asmh.core.api import RUNTIME_PHASE, PolicyDenied, ValidationError, bytes_digest, canonical_json, new_id, thaw
+from asmh.core.api import PolicyDenied, RUNTIME_PHASE, ValidationError, bytes_digest, canonical_json, new_id, quotas, thaw
 from asmh.schemas import k5
 from asmh.verify import policy as _P
 from asmh.verify.policy import policy_threshold
@@ -228,6 +228,7 @@ def _who(principal: Mapping) -> str:
     return f"{principal.get('kind')}:{principal.get('id')}"
 
 
+@quotas.one_act
 @dataclass
 class JudgeRegistry:
     """The controller's calibration item store, calibration reports and revocations for one project (C13.9, C13.22)."""

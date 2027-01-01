@@ -150,6 +150,7 @@ class ReleaseMachine:
                     why.append(f"{name}: {ok[1]}")
         return bool(why), "; ".join(why) or "every authorisation of the release is current"
 
+    @quotas.one_act
     def abandon(self, ctx: GuardContext) -> tuple[bool, str]:
         """L16: a person who may (owner, release manager), or the rule: the deployment verifier refused this manifest, or a newer release
         serves, so that this one can never go to production."""

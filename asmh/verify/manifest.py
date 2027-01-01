@@ -27,7 +27,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Mapping
 
-from asmh.core.api import PolicyDenied, ValidationError, bytes_digest, canonical_json, named_in, new_id, record_digest, thaw
+from asmh.core.api import PolicyDenied, ValidationError, bytes_digest, canonical_json, named_in, new_id, quotas, record_digest, thaw
 from asmh.schemas import k5
 from asmh.verify import oracles as OR
 
@@ -489,6 +489,7 @@ def _who(principal: Mapping) -> str:
     return f"{principal.get('kind')}:{principal.get('id')}"
 
 
+@quotas.one_act
 @dataclass
 class RuntimeManifestRegistry:
     project_id: str

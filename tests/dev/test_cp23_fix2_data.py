@@ -468,3 +468,36 @@ def test_p2_05_a_genesis_shaped_record_with_content_is_not_exempt(tmp_path, iden
     probs = p.cp.data_protection_problems()
     assert any("not sealed" in x for x in probs), probs
     s.close()
+
+
+def test_p7_ir07_a_project_that_changes_hands_during_its_shred_keeps_its_keys(w, monkeypatch):
+    """Fourth review of phase 7: the signer is its owner in the transaction in which the keys go. What was destroyed is recorded, whoever owns it next."""
+    from asmh.core.api import quotas
+    w.dp.store.write(w.a, "SPEC", b"A protected")
+    lost, real = [], w.p.cp._ordered_there
+    monkeypatch.setattr(quotas, "_standing", lambda v, p, who: (frozenset({"owner"} if lost else ()), True))
+    monkeypatch.setattr(w.p.cp, "_ordered_there", lambda *a, **k: (lost.append(1), real(*a, **k))[1])
+    with pytest.raises(PolicyDenied, match="lost a right"):
+        w.p.cp.shred_project(w.a, reason="erasure", authorization=key_authorization(w, "shred", w.a))
+    assert w.dp.kms.project_status(w.a) == "ACTIVE" and _status(w, w.a) == ["SHRED_PENDING"]
+    lost.clear()
+    monkeypatch.setattr(w.p.cp, "_ordered_there", real)
+    gone = w.dp.kms.shred_project
+    monkeypatch.setattr(w.dp.kms, "shred_project", lambda *a, **k: (gone(*a, **k), lost.append(1))[0])
+    assert [o["status"] for o in w.p.cp.complete_project_shreds()] == ["SHREDDED"]
+
+
+@pytest.mark.parametrize("operation, before, now", [("revoke", "ACTIVE", "REVOKED"), ("reinstate", "REVOKED", "ACTIVE")])
+def test_p7_ir07_a_project_that_changes_hands_during_a_key_order_keeps_its_key_as_it_was(w, monkeypatch, operation, before, now):
+    from asmh.core.api import quotas
+    order = {"revoke": w.p.cp.revoke_project_key, "reinstate": w.p.cp.reinstate_project_key}[operation]
+    if before == "REVOKED":
+        w.p.cp.revoke_project_key(w.a, reason="r", authorization=key_authorization(w, "revoke", w.a))
+    signed, said, asked = key_authorization(w, operation, w.a), _status(w, w.a), []
+    with monkeypatch.context() as m:
+        m.setattr(quotas, "_standing", lambda v, p, who: (asked.append(1), (frozenset({"owner"} if len(asked) > 1 else ()), True))[1])
+        with pytest.raises(PolicyDenied, match="lost a right"):
+            order(w.a, reason="r", authorization=signed)
+    assert w.dp.kms.project_status(w.a) == before and _status(w, w.a) == said
+    order(w.a, reason="r", authorization=key_authorization(w, operation, w.a))
+    assert w.dp.kms.project_status(w.a) == now and _status(w, w.a)[-1] == now

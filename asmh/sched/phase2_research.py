@@ -34,7 +34,7 @@ from typing import Any, Callable, Iterable, Mapping
 from asmh.adapters.api import run_result_of
 from asmh.arch.api import CapabilityRegister
 from asmh.context.api import CONSUMES, contains_secret
-from asmh.core.api import (Command, Conflict, GuardContext, NotFound, PolicyDenied, PreconditionFailed, ReadView,
+from asmh.core.api import (quotas, Command, Conflict, GuardContext, NotFound, PolicyDenied, PreconditionFailed, ReadView,
                            ValidationError, new_id, record_digest, reserve_separate, separate_refused,
                            settle_separate, thaw)
 from asmh.research import api as R
@@ -538,6 +538,7 @@ class ResearchPlane:
                         cli(f"claim-check --job {job} --verdict PASS|FAIL --rationale TEXT", "claim-check.json")})
         return out if self.paper is None else out + self.paper.human_needs(project_id)
 
+    @quotas.one_act
     def set_depth(self, task_id: str, level: int, actor: Mapping[str, Any]) -> dict[str, Any]:
         """C09.1 override by an authenticated human. Raising applies at once. Lowering below the rule result needs a
         GRANTED REVIEW bound to the current depth record AND the level asked for (`record:research_depth_request`): the first call

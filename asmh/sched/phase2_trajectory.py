@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from typing import Any, Mapping, Sequence
 
-from asmh.core.api import PolicyDenied, ReadView, ValidationError, record_digest, thaw
+from asmh.core.api import PolicyDenied, ReadView, ValidationError, quotas, record_digest, thaw
 from asmh.req.api import trajectory_failures
 from asmh.sched.accepted_work import accepted_work
 from asmh.sched.phase2_constraints import derived
@@ -74,6 +74,7 @@ class TrajectoryControl:
         self.cp = cp
 
     # ------------------------------------------------------------------------------------------- registry
+    @quotas.one_act
     def register_environments(self, project_id: str, environments: Sequence[Mapping[str, Any]], *,
                               actor: Mapping[str, str]) -> dict[str, Any]:
         if actor.get("kind") != "human" or not self.cp.roles_in(project_id, actor.get("id")) & WRITERS:

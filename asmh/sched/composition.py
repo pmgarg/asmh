@@ -1657,7 +1657,8 @@ class ControlPlane:
         """NFR-MT-03 (phase 7): a signed file is a person's act that the plane writes down as its own, so the engine's rule for what a person
         writes does not see it. Asked where a file is taken in, before anything else about the signer."""
         with self.store.read() as u:
-            if why := quotas.stranger(ReadView(u), project_id, who, platform=self.directory.is_platform_person(who)):
+            quotas.rely(ReadView(u), project_id, who)
+            if why := quotas.stranger(ReadView(u), project_id, who, platform=lambda: self.directory.is_platform_person(who)):
                 raise PolicyDenied(f"{what}: {why}")
 
     def acting(self, project_id: str, who: Any) -> Any:
@@ -1710,7 +1711,7 @@ class ControlPlane:
         return list(kept or ()) if kept is not None or not rows else None
 
     def _record_key_status(self, project_id: str, status: str, reason: str, decision: Mapping[str, Any],
-                           extra: Mapping[str, Any] | None = None, *, owners: list[str] | None = None) -> str:
+                           extra: Mapping[str, Any] | None = None, *, owners: list[str] | None = None, then: Any = None) -> str:
         dp = self._data_protection
         rid, owners = new_id("art"), self._recorded_owners(project_id) if owners is None else owners
         self.engine.put_record("project_key_status", rid,
@@ -1719,7 +1720,7 @@ class ControlPlane:
                                 "authorization": decision.get("authorization"), "nonce": decision.get("nonce"),
                                 **dict(extra or {})},
                                project_id=dp.project, actor={"id": CONTROL_PLANE, "kind": "service"},
-                               idempotency_key=rid)
+                               idempotency_key=rid, then=then)
         return rid
 
     def _require_dp(self) -> Any:
@@ -1821,6 +1822,7 @@ class ControlPlane:
         except NotFound:
             return bool(dp.expiry.scopes_of(project_id, item))
 
+    @quotas.one_act
     def place_legal_hold(self, project_id: str, scope: str, *, reason: str, authorization: Any) -> str:
         """Hold the project's data (NFR-PR-03) on the owner's signed authorization: `scope` is `project`, `class:<DATA_CLASS>` or
         the id of a record: of the protected store, an event, an entity, an evidence record, a protected test, or an artifact's
@@ -1828,6 +1830,7 @@ class ControlPlane:
         crypto-shred until the owner releases the same scope. Returns the id of its record in the log."""
         return self._legal_hold("place", project_id, scope, reason, authorization)
 
+    @quotas.one_act
     def release_legal_hold(self, project_id: str, scope: str, *, reason: str, authorization: Any) -> str:
         return self._legal_hold("release", project_id, scope, reason, authorization)
 
@@ -1853,6 +1856,7 @@ class ControlPlane:
         ops = self.owner_operations
         return ops.other_person(who, author) if ops is not None else f"no register says whether {who} is another person than {author}"
 
+    @quotas.one_act
     def revoke_project_key(self, project_id: str, *, reason: str, authorization: Any = None,
                            actor: Mapping[str, str] | None = None) -> str:
         """Key revocation (NFR-PR-04): every read and write of the project's sealed content is refused (state store,
@@ -1863,10 +1867,12 @@ class ControlPlane:
             raise PolicyDenied("the operations project's key is never revoked (its records hold the key status)")
         decision = self._owner_key_decision("revoke", project_id, authorization, actor)
         owners = self._recorded_owners(project_id)         # while its record can still be read
-        dp.kms.revoke_project(project_id, reason=reason)
-        dp.cipher.block(project_id, "REVOKED")
+
+        def withhold(_ctx: Any) -> None:                   # in the transaction that finds the signer still the owner (P7-IR07)
+            dp.kms.revoke_project(project_id, reason=reason)
+            dp.cipher.block(project_id, "REVOKED")
         rid = self._record_key_status(project_id, "REVOKED", reason, decision, {k: decision[k] for k in ("envelope", "prior", "verified_at")},
-                                      owners=owners)
+                                      owners=owners, then=withhold)
         self.finish_key_status(project_id)
         return rid
 
@@ -1943,6 +1949,7 @@ class ControlPlane:
             raise failed[0]
         return out
 
+    @quotas.one_act
     def reinstate_project_key(self, project_id: str, *, reason: str, authorization: Any = None,
                               actor: Mapping[str, str] | None = None) -> str:
         """Reinstate a revoked key on the owner's signed authorization. Checkpoint 23 fix Fpolicy-03: the chain is
@@ -1971,10 +1978,20 @@ class ControlPlane:
             if here == "REVOKED":
                 dp.cipher.block(project_id, "REVOKED")
             raise
-        if here == "REVOKED":
-            dp.kms.reinstate_project(project_id, reason=reason)
-        return self._record_key_status(project_id, "ACTIVE", reason, decision)
+        try:
+            with self.store.transaction() as u:    # P7-IR07: the signer is still the owner when the key comes back
+                if why := quotas.lost(ReadView(u)):
+                    raise PolicyDenied(f"reinstate of {project_id}: {why}")
+                if here == "REVOKED":
+                    dp.kms.reinstate_project(project_id, reason=reason)
+        except BaseException:
+            if here == "REVOKED":
+                dp.cipher.block(project_id, "REVOKED")
+            raise
+        with quotas.decided():                     # the record names the owners, whom only the project's own content says: it opens again now
+            return self._record_key_status(project_id, "ACTIVE", reason, decision)
 
+    @quotas.one_act
     def shred_project(self, project_id: str, *, reason: str, authorization: Any = None,
                       actor: Mapping[str, str] | None = None) -> dict[str, Any]:
         """Crypto-shredding of a whole project (NFR-PR-02/03/04, LLD C19.4): its KMS key and every data key it wraps
@@ -2050,6 +2067,7 @@ class ControlPlane:
               "decision_ref": str(grant.get("decision_ref"))}
         return rec, by
 
+    @quotas.one_act
     def _complete_shred(self, project_id: str, intent: str) -> dict[str, Any]:
         dp = self._data_protection
         rec, by = self._verified_shred_intent(project_id, intent)
@@ -2057,7 +2075,15 @@ class ControlPlane:
         dp.cipher.block(project_id, "SHREDDED")
         # DEC28-05: there first. While that fails nothing opens the content here, no key is destroyed yet, the intent stays and is finished later
         there = self._ordered_there(project_id, "shred", rec)
-        out = dp.kms.shred_project(project_id, reason=rec["reason"])            # idempotent
+        with self.store.transaction() as u:                 # P7-IR07: the signer is its owner at the moment the keys go, not only when asked
+            if why := quotas.lost(ReadView(u)):
+                raise PolicyDenied(f"shred intent {intent}: {why}")
+            out = dp.kms.shred_project(project_id, reason=rec["reason"])        # idempotent
+        with quotas.decided():                              # nothing left to decide: what was destroyed is recorded whoever owns it next
+            return self._shredded(project_id, intent, rec, there, out)
+
+    def _shredded(self, project_id: str, intent: str, rec: dict[str, Any], there: Any, out: dict[str, Any]) -> dict[str, Any]:
+        dp = self._data_protection
         out["protected_records_shredded"] = dp.store.mark_project_shredded(project_id)
         if there is not None:
             out["verification_controller"] = there
@@ -3495,6 +3521,7 @@ class ControlPlane:
                                f"this project (CR-0029)")
         return body, {"id": sid, "kind": "human"}
 
+    @quotas.one_act
     def admit_project_data(self, project_id: str, signed: Any = None, **unsigned: Any) -> dict[str, Any]:
         """CR-0025 (owner decision 2026-12-20: "Maintain the synthetic/public-data-only restriction throughout Phase
         1"), CR-0029 (owner decision 2026-12-21: "You sign a data statement per project with your owner key"): the
@@ -3518,6 +3545,8 @@ class ControlPlane:
         if project is None:
             raise PolicyDenied(f"no committed project {project_id}: nothing to admit")
         body, who = self._verified_statement(project, signed)
+        with self.store.read() as u:
+            quotas.rely(ReadView(u), project_id, who["id"])
         if who["id"] not in self._project_owner_ids(project):
             raise PolicyDenied(f"project {project_id}: {who['id']!r} owned this project and does not any more: its present owner signs (P7-IR07)")
         with self.store.read() as u:
@@ -5490,6 +5519,7 @@ class ControlPlane:
                     if p.data.get("on_hold") and project_id in (None, p.entity_id)]
         return asked + [k for pid in held for k in self.waits.release_holds(pid)]
 
+    @quotas.one_act
     def reopen_wait(self, project_id: str, key: str, *, actor: Mapping[str, str]) -> dict:
         """Checkpoint 23 pass 2 P3-RV-07: the human owner re-opens a wait whose escalation they DENIED (a DENY is a
         durable disposition: nothing re-asks it by itself). Only an authenticated human with the owner role of the
@@ -5500,6 +5530,7 @@ class ControlPlane:
             raise PolicyDenied("only a human owner re-opens an escalation they denied (P3-RV-07)")
         return self.waits.reopen(project_id, key, by={"id": aid, "kind": "human"})
 
+    @quotas.one_act
     def set_architecture_basis(self, project_id: str, *, weights: Mapping[str, float] | None = None,
                                constraints: Any = (), actor: Mapping[str, str]) -> str:
         """SR-25 (S2.7.9): the owner's weights and further feasibility constraints of the project's architecture basis. A
@@ -5514,6 +5545,7 @@ class ControlPlane:
         return self.design_compiler.architecture.owner_basis(project_id, weights, list(constraints),
                                                              {"id": aid, "kind": "human"})
 
+    @quotas.one_act
     def exclude_from_increment(self, project_id: str, task_id: str, *, reason: str, actor: Mapping[str, str],
                                candidate: str | None = None) -> str:
         """Cold review N2-16: a human owner's explicit exclusion of a SUCCEEDED build task's verified candidate from the

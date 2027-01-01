@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
-from asmh.core.api import NotFound, PolicyDenied, PreconditionFailed, Unavailable, ValidationError, thaw
+from asmh.core.api import NotFound, PolicyDenied, PreconditionFailed, Unavailable, ValidationError, quotas, thaw
 from asmh.sched.phase2_product import ProductDefects
 from asmh.sched.phase2_statements import Statements
 from asmh.sched.research_decisions import (CATALOG, CATALOG_RECORD, SOURCES_PATH, STACK_CATALOGUE, api_operation_in_force, catalog_content,
@@ -25,6 +25,7 @@ def etag(state: Mapping[str, Any]) -> str:
     return f'"{state["version"]}"' if state["digest"] is None else f'"{state["version"]}-{state["digest"]}"'
 
 
+@quotas.one_act
 class OwnerOperations:
     def __init__(self, cp: Any):
         self.cp = cp

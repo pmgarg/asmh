@@ -24,7 +24,7 @@ from __future__ import annotations
 import json
 from typing import Any, Mapping
 
-from asmh.core.api import AsmhError, ReadView, ValidationError, record_digest, thaw
+from asmh.core.api import AsmhError, ReadView, ValidationError, quotas, record_digest, thaw
 from asmh.arch.api import design_record_digest
 from asmh.evals.api import designs_shown
 from asmh.ops.api import REPORTED_TEST_WAIT
@@ -98,6 +98,7 @@ class Statements:
         return state or "REQUESTED", by
 
     # ------------------------------------------------------------------------------------------- one round
+    @quotas.one_act
     def step(self, pid: str) -> list[dict]:
         out = []
         with self.cp.store.read() as u:
@@ -227,6 +228,7 @@ class Statements:
             p = u.projections.get(f"record:{WAIT_SUBJECT}", str(subj.get("id")))
         return p is not None and p.data.get("key") in STATED
 
+    @quotas.one_act
     def answer(self, pid: str, question: Mapping[str, Any], said: Mapping[str, Any], by: Mapping[str, str], signed: str | None = None,
                proof: Mapping[str, Any] | None = None) -> None:
         """Apply the person's answer with the same call, and so the same checks, as a statement made through the API. ``signed``: the digest of the
@@ -272,6 +274,7 @@ class Statements:
             "(or REJECT or SPEC_GAP with a reason)"), details={"scenarios": ids}, hold=False)
         return [{"action": "SCENARIO_REVIEW_NEEDED", "scenarios": ids}]
 
+    @quotas.one_act
     def scenario(self, pid: str, sid: str, actor: Mapping[str, str]) -> dict | None:
         """What a reviewer reads before deciding: the scenario, its defect and the bindings it can take. None for anybody
         without a review role in the plane's directory (an accepted scenario becomes a protected test)."""

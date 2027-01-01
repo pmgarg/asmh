@@ -137,6 +137,7 @@ class BudgetRaise:
         return {k: max(floor[k], need[k]) for k in floor}
 
     # -------------------------------------------------------------------------------------------- the owner's decision
+    @quotas.one_act
     def apply(self, project_id: str, target: Mapping[str, Any], principal: Mapping[str, str]) -> dict[str, Any]:
         """Raise the budget the signed ``target`` names. Safe to repeat after a crash: a raise already recorded is returned."""
         who = (principal or {}).get("id")

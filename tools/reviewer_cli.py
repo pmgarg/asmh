@@ -148,6 +148,8 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
                              --register GOVERNANCE-REGISTER.json --credential-file PATH --out FILE
         CR-0191: OWNER_APPROVER only. Give another person the grant to set up organisations on the plane, at most 366 days, or take it back, as the
         next signed order of governance/reviewers/platform-administrators.json (asmh.evals.platform_grants). FILE is that file with the order added
+        and has to go into the branch. The register of keys must say which person you are and which person NAME is, by any name it knows for
+        them; it refuses a grant to yourself under another name. WHO is the person as the register writes it
   reviewer_cli.py heldout-approve --request REQUEST.json --days N --reason TEXT --ref REF --credential-file PATH --out FILE
   reviewer_cli.py heldout-revoke --approval APPROVAL.json --reason TEXT --ref REF --credential-file PATH --out FILE
   reviewer_cli.py heldout-result --aggregate AGGREGATE.json --approval APPROVAL.json --credential-file PATH --out FILE

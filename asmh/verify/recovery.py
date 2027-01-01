@@ -26,7 +26,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Callable, Iterable, Mapping
 
-from asmh.core.api import PolicyDenied, ValidationError, record_digest, thaw
+from asmh.core.api import PolicyDenied, ValidationError, quotas, record_digest, thaw
 from asmh.schemas import k5
 from asmh.verify.diagnosis import build_diagnosis, map_diagnosis, valid_confidence
 
@@ -171,6 +171,7 @@ class DiagnosisBook:
     _history: list[RecordedDiagnosis] = field(default_factory=list)
     _unknowns: dict[str, int] = field(default_factory=dict)
 
+    @quotas.one_act
     def record(self, facts: FailureFacts, *, submitted: Iterable = (), submitter: Mapping | None = None,
                classifier_calibrated: bool = False, contract_unmeetable: bool = False,
                verifier_missed: bool = False) -> RecordedDiagnosis:

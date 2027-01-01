@@ -30,7 +30,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
-from asmh.core.api import AsmhError, NotFound, PolicyDenied, ReadView, ValidationError, record_digest, thaw
+from asmh.core.api import AsmhError, NotFound, PolicyDenied, ReadView, ValidationError, quotas, record_digest, thaw
 from asmh.knowledge.api import snapshot as stack_snapshot
 from asmh.policy.api import enforced_openapi
 from asmh.research import api as R
@@ -300,6 +300,7 @@ class ResearchDecisions:
                 "verdicts": d.get("verdicts"), "relevance": d.get("relevance"), "report_statements": d.get("report_statements")}
 
     # ------------------------------------------------------------------ applying one signed decision
+    @quotas.one_act
     def apply(self, project_id: str, signed: Any) -> str:
         """APPLIED, or REVIEW_REQUESTED: a depth below the rule result waits for a GRANTED REVIEW (LLD C09.1)."""
         body = verify_decision(signed, self.cp.reviewer_trust, self.cp.directory.human_roles, project_id=project_id)

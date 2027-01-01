@@ -1211,6 +1211,7 @@ def _derived_id(prefix: str, *parts: Any) -> str:
     return new_id(prefix, ms=int.from_bytes(d[:6], "big") % (2 ** 48), rand=d[6:16])
 
 
+@quotas.one_act
 class ConstraintRegister:
     """FR-RQ-04 / FR-RQ-09 constraint lifecycle over the core engine. One `constraint` record per constraint id holds
     every version with its status (PROPOSED, ACCEPTED, SUPERSEDED); one `constraint_check` record per

@@ -14,7 +14,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import Any, Callable, Mapping, Sequence
 
-from asmh.core.api import NotFound, PolicyDenied, PreconditionFailed, ValidationError, record_digest, thaw
+from asmh.core.api import NotFound, PolicyDenied, PreconditionFailed, ValidationError, quotas, record_digest, thaw
 from asmh.ops.interface import HEALTH_FAILURE, OpsPolicy, ReleaseFacts, Scan
 from asmh.ops.records import (ACTOR, CLASS, TURN, Records, bounded, bounded_repair, derived, grant_in_force, iso, live, operations_task,
                               repair_lost, repairs_by, told, when)
@@ -374,6 +374,7 @@ class Maintenance:
         self._write(project_id, iid, "risk", change)
 
     # ------------------------------------------------------------------------------------------------------------ the test of a reported one
+    @quotas.one_act
     def state_test(self, project_id: str, item_id: str, said: Any, by: Mapping[str, Any]) -> None:
         """A person in the role qa states which test shows that a reported vulnerability is gone. The last statement counts."""
         def change(view: Any, cur: dict[str, Any] | None) -> dict[str, Any] | None:

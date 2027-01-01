@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Mapping
 
 from asmh.context.api import contains_secret
-from asmh.core.api import Conflict, NotFound, PolicyDenied, PreconditionFailed, ReadView, Unavailable, ValidationError, new_id, record_digest, thaw
+from asmh.core.api import Conflict, NotFound, PolicyDenied, PreconditionFailed, ReadView, Unavailable, ValidationError, new_id, quotas, record_digest, thaw
 from asmh.security.api import has_personal
 
 FEEDBACK = "engineer_feedback"
@@ -31,6 +31,7 @@ CLASS = "PROJECT_MEMORY"                          # a person's words: they end w
 ACTOR = {"id": "asmh-control-plane", "kind": "service"}
 
 
+@quotas.one_act
 class FeedbackBook:
     def __init__(self, engine: Any, roles: Callable[[str, str], frozenset[str]], clock: Callable[[], datetime]):
         """`roles(project_id, who)`: the roles that this human holds in the project; empty for anybody else."""

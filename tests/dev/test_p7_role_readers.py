@@ -166,3 +166,107 @@ def test_asking_the_project_needs_no_decision(tmp_path, line):
     f.parent.mkdir(parents=True)
     f.write_text(f"def act(self, who, p, project, view):\n    {line}\n")
     assert readers(tmp_path / "asmh") == {}
+
+
+# ---------------------------------------------------------------------------------- the question and the write are one act (P7-IR07, fourth review)
+ASKS = {"roles_in", "roles_for", "roles_there", "withheld_roles", "require_project_owner", "require_of_organisation", "human_roles", "roles", "_project_owner_ids"}
+INSIDE = "asked with the view of the transaction that writes: nothing can come between"
+NOBODY = "no act of a person: the plane looks who can be asked; their answer is asked again when it is given"
+READS = "reads only"
+NOT_ONE_ACT = {
+    "asmh/core/intents.py::intent_guards.mismatch_resolution_recorded": INSIDE, "asmh/core/transitions.py::TransitionEngine._failed_guards": INSIDE,
+    "asmh/policy/approvals.py::ApprovalGuards._roles_there": INSIDE, "asmh/policy/approvals.py::ApprovalGuards.owner_resolution_current": INSIDE,
+    "asmh/policy/approvals.py::ApprovalGuards.test_review_semantic": INSIDE, "asmh/sched/predicates.py::ControlPredicates._roles_there": INSIDE,
+    "asmh/gates/standards.py::_waiver_trusted": INSIDE,
+    "asmh/api/compose.py::_withheld.roles": "a port of the API's door; the request is one act (`ApiApp._handle`)",
+    "asmh/core/quotas.py::ProjectRoles.of.roles": "the port itself", "asmh/core/quotas.py::roles_there": "the port itself", "asmh/core/quotas.py::_standing": "the port itself",
+    "asmh/policy/approvals.py::Directory.is_platform_person": "the platform grant is of no project; the engine asks it in the transaction that writes",
+    "asmh/discovery/acceptance.py::ProductValidation._role_of": NOBODY, "asmh/discovery/acceptance.py::ProductValidation._evaluates": NOBODY,
+    "asmh/evals/cross_project.py::cross_project_report": READS, "asmh/verify/product_store.py::ProductEvidenceStore._role": READS + ": only the controller writes there",
+    "asmh/verify/protected_store.py::ProtectedTestStore._role": READS + ": only the controller writes there, and a review counts by its approval",
+    "asmh/evals/test_review_packet.py::QualificationTestReview.decide": "a trial's people are its register of keys; its projects are of no organisation",
+    "asmh/verify/judged_review.py::HumanJudgedReview.bind": "hands the port on", "asmh/verify/phase2_product.py::Phase2Product.suite": "hands the port on",
+    "asmh/sched/phase2_constraints.py::ConstraintControl.step": "what an approval said, counted in its own transaction", "asmh/sched/phase2_reviews.py::standing_approval": READS,
+    "asmh/sched/research_decisions.py::verify_decision": "checks a file; `ResearchDecisions.apply` is the act", "asmh/sched/research_decisions.py::verify_api_catalog": READS,
+    "asmh/verify/recovery.py::canonical_labels": "a step of `DiagnosisBook.record`, which is the act", "asmh/sched/composition.py::ControlPlane.acting": "a step of the two doors for signed files",
+    "asmh/sched/composition.py::ControlPlane.require_project_owner": "the question itself: a step of the doors for signed files, which are acts",
+    **dict.fromkeys(("asmh/sched/owner_operations.py::OwnerOperations._owner", "asmh/sched/owner_operations.py::OwnerOperations._expert",
+                     "asmh/sched/owner_operations.py::OwnerOperations._labeller", "asmh/sched/owner_operations.py::OwnerOperations._change_requirement"),
+                    "a step of `OwnerOperations.apply`, which is the act (the handlers are kept in a table); elsewhere it reads"),
+    "asmh/sched/composition.py::ControlPlane._verified_statement": "reads a statement; who gives a new one: `admit_project_data`",
+    "asmh/sched/composition.py::ControlPlane._recorded_owners": READS, "asmh/ops/reported.py::ShownByTest.statement": "a step of `MaintenanceQueue.state_test`, which is the act",
+}
+
+
+def outside_of_one_act(root: Path) -> set[str]:
+    """Every function that asks for a person's roles in a project and is neither one act nor only reached from one in its class."""
+    out = set()
+    for f in sorted(root.rglob("*.py")):
+        rel = str(f.relative_to(root.parent))
+
+        def one(n: ast.AST) -> bool:
+            return any(ast.unparse(d).endswith("one_act") for d in n.decorator_list)
+
+        def asks(n: ast.AST) -> bool:
+            todo, found = list(ast.iter_child_nodes(n)), False
+            while todo:
+                c = todo.pop()
+                if isinstance(c, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    continue
+                found |= isinstance(c, ast.Call) and (getattr(c.func, "attr", None) or getattr(c.func, "id", None)) in ASKS
+                todo += ast.iter_child_nodes(c)
+            return found
+
+        def walk(n: ast.AST, where: str, held: set[str]) -> None:
+            for c in ast.iter_child_nodes(n):
+                if isinstance(c, ast.ClassDef):
+                    own = {m.name: m for m in c.body if isinstance(m, ast.FunctionDef)}
+                    acts = {k for k, m in own.items() if one(m) or (one(c) and not k.startswith("_") and not m.decorator_list)}
+                    callers = {k: {j for j, m in own.items() for x in ast.walk(m) if isinstance(x, ast.Attribute) and x.attr == k and getattr(x.value, "id", "") == "self"} for k in own}
+                    while more := {k for k in own if k not in acts and k.startswith("_") and callers[k] and callers[k] <= acts}:
+                        acts |= more
+                    walk(c, f"{where}.{c.name}".lstrip("."), acts)
+                elif isinstance(c, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    name = f"{where}.{c.name}".lstrip(".")
+                    mine = one(c) or c.name in held
+                    if asks(c) and not mine:
+                        out.add(f"{rel}::{name}")
+                    walk(c, name, {m.name for m in ast.walk(c) if isinstance(m, ast.FunctionDef)} if mine else set())
+                else:
+                    walk(c, where, held)
+        walk(ast.parse(f.read_text(encoding="utf-8")), "", set())
+    return out
+
+
+def test_every_service_that_asks_who_a_person_is_writes_in_the_same_act():
+    """What is not in the list is held to its question by the engine (`quotas.lost`). A new service method that asks without `quotas.one_act` is named here."""
+    found = outside_of_one_act(Path(asmh.__file__).parent)
+    assert found - set(NOT_ONE_ACT) == set(), "make it one act (quotas.one_act), or say in NOT_ONE_ACT why nothing can come between"
+    assert set(NOT_ONE_ACT) - found == set()
+
+
+def test_a_new_service_that_asks_and_writes_apart_is_seen(tmp_path):
+    (tmp_path / "asmh").mkdir()
+    (tmp_path / "asmh" / "new.py").write_text("""
+class Service:
+    def change(self, project, who):
+        if self._may(project, who):
+            self.engine.put_record()
+
+    def _may(self, project, who):
+        return "owner" in self.cp.roles_in(project, who)
+
+    @quotas.one_act
+    def other(self, project, who):
+        return self.cp.roles_in(project, who)
+
+
+@quotas.one_act
+class Good:
+    def change(self, project, who):
+        return self._may(project, who)
+
+    def _may(self, project, who):
+        return self.cp.roles_in(project, who)
+""")
+    assert outside_of_one_act(tmp_path / "asmh") == {"asmh/new.py::Service._may"}

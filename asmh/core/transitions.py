@@ -544,12 +544,18 @@ class TransitionEngine:
         """NFR-MT-03 (phase 7): whatever a person writes in a project of an organisation, they are one of its people, whichever service asks
         and whatever role it found. Of a project of no organisation nothing is asked. What the plane itself does is not a person's act."""
         if isinstance(cmd.actor, Mapping) and cmd.actor.get("kind") == "human" \
-                and (why := quotas.stranger(ReadView(u), project_id, cmd.actor.get("id"), platform=self.platform_person(cmd.actor.get("id")))):
+                and (why := quotas.stranger(ReadView(u), project_id, cmd.actor.get("id"), platform=lambda: self.platform_person(cmd.actor.get("id")))):
+            raise PolicyDenied(why, entity_type=entity_type, entity_id=entity_id)
+
+    def _still_theirs(self, u, entity_type: str, entity_id: str) -> None:
+        """P7-IR07: the service asked who the person is before this transaction. Here, where nothing else can write, it must still be so."""
+        if why := quotas.lost(ReadView(u)):
             raise PolicyDenied(why, entity_type=entity_type, entity_id=entity_id)
 
     def _write_entity(self, u, cmd: Command, entity_type: str, entity_id: str, state: str, data: Mapping[str, Any],
                       expected_version: int, *, causation_id: str | None, note: str,
                       idempotency_key: str | None = None) -> tuple[Projection, str]:
+        self._still_theirs(u, entity_type, entity_id)
         cur = u.projections.get(entity_type, entity_id)
         self._of_the_organisation(u, cmd, cmd.project_id if cur is None else cur.data.get("project_id") or cmd.project_id, entity_type, entity_id)
         before = cur.data if cur is not None else None      # cold review D1: what the write adds is what is checked
@@ -765,6 +771,7 @@ class TransitionEngine:
 
     def _apply(self, u, cmd: Command, machine: str, cur: Projection, tr: Transition, causation: str | None
                ) -> tuple[Projection, str]:
+        self._still_theirs(u, machine, cur.entity_id)
         data = thaw(cur.data)
         written: set[str] = set()       # checkpoint 30: the fields THIS transition's machinery writes (data rule scope)
         if cmd.data_patch and machine == cmd.machine and cur.entity_id == cmd.subject_id \

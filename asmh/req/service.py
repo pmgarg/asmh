@@ -93,6 +93,7 @@ class JobPort(Protocol):
     def order_review(self, subject: Mapping[str, Any], *, rubric_family: str, project_id: str) -> str: ...
 
 
+@quotas.one_act
 class RequirementsService:
     def __init__(self, engine: TransitionEngine, *, approvals: ApprovalPort, jobs: JobPort,
                  clock: Callable[[], str], operator_allowed: Callable[[str], bool] = lambda project_id: False,
@@ -431,6 +432,7 @@ class RequirementsService:
         if project_id is None:
             return frozenset(self.human_roles(pid) or ())
         with self.engine.store.read() as u:
+            quotas.rely(ReadView(u), project_id, pid)
             without = quotas.withheld_roles(ReadView(u), project_id, pid)
         return frozenset(self.human_roles(pid) or ()) - without
 
@@ -445,7 +447,7 @@ class RequirementsService:
                                "refused (C06.7; cp22 F-runtime-02)")
         if project_id is not None:
             with self.engine.store.read() as u:
-                if why := quotas.stranger(ReadView(u), project_id, pid, platform=self.engine.platform_person(pid)):
+                if why := quotas.stranger(ReadView(u), project_id, pid, platform=lambda: self.engine.platform_person(pid)):
                     raise PolicyDenied(f"{what}: {why}")
         held = self._held(pid, project_id)
         if not held & roles:

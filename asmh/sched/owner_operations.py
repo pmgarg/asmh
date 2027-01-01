@@ -126,7 +126,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
-from asmh.core.api import AsmhError, NotFound, PolicyDenied, Unavailable, ValidationError, listing, new_id, record_digest, thaw
+from asmh.core.api import AsmhError, NotFound, PolicyDenied, Unavailable, ValidationError, listing, new_id, quotas, record_digest, thaw
 from asmh.policy.api import REPLAY_ROLE, REPLAY_SUBJECT, binds_digest
 
 RECORD = "owner_operation"
@@ -342,6 +342,7 @@ class OwnerOperations:
             write_text_atomic(f, text)
 
     # ------------------------------------------------------------------------------------------------ one operation
+    @quotas.one_act
     def apply(self, project_id: str, envelope: Mapping[str, Any]) -> str:
         """Verify and apply one owner operation on `project_id`. Returns the id of its record in the log."""
         from asmh.policy.api import PLANE_OPERATIONS, owner_operation_authorizer

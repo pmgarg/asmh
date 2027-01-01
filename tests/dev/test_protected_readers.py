@@ -954,6 +954,8 @@ SCREEN = "for the owner's listing only; what counts is read by a function with a
 DEVELOPMENT_SET = "a set of the repository, compared with the digests of its list: every case is loaded by CI (tests/dev/test_p2_design_eval.py, test_p2_domain_projects.py)"
 LOCK = "None is refused by every caller (no lock, no identity): tests/dev/test_cp23_trusted_manifest.py"
 ELSEWHERE = {
+    "evals/platform_grants:PlatformAdministrators._not_older": "the last order the plane saw; damaged, nobody holds the platform grant "
+                                                               "(test_p7_platform_grants.py, test_an_older_valid_register_brings_no_revoked_grant_back)",
     "release/build_service:source_proof": "the trust policy: the shared reader, and verified_trust_policy holds it against its approved digest",
     "release/source_proof:SourceProof._kept": "the shared reader; test_a_state_that_cannot_be_read_builds_nothing (test_source_proof.py): empty, a list, senseless",
     "release/deploy_service:DeployDesk.apply": "the shared reader: from which commit a release file was built; without it nothing is deployed (test_deploy_service.py)",

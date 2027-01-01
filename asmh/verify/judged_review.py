@@ -168,6 +168,7 @@ class HumanJudgedReview:
         return None
 
     # ------------------------------------------------------------------ the human's decision
+    @quotas.one_act
     def decide(self, project_id: str, record_id: str, principal: Mapping, items: Mapping[str, str], *,
                notes: str = "", signed: Mapping[str, Any] | None = None) -> dict:
         """`signed`: the person's signed decision and the packet it answers (asmh.evals.source_review). It is kept with the verdict, for the

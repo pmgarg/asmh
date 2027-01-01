@@ -42,7 +42,8 @@ def _record_role(engine) -> Callable[[str, str, str], Any]:
 def _stranger(engine) -> Callable[[str, str], str | None]:
     def why(project_id: str, subject: str) -> str | None:
         with engine.store.read() as u:
-            return quotas.stranger(ReadView(u), project_id, subject, platform=engine.platform_person(subject))
+            quotas.rely(ReadView(u), project_id, subject)                   # before the answer: it holds until the request's last write
+            return quotas.stranger(ReadView(u), project_id, subject, platform=lambda: engine.platform_person(subject))
     return why
 
 

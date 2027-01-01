@@ -39,7 +39,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import (AsmhError, Command, Conflict, PolicyDenied, Unavailable, ValidationError, new_id,
+from asmh.core.api import (quotas, AsmhError, Command, Conflict, PolicyDenied, Unavailable, ValidationError, new_id,
                            record_digest, thaw)
 
 PIN_RECORD = "verification_environment_pin"
@@ -216,6 +216,7 @@ class EnvironmentCurrency:
         return ident
 
     # ------------------------------------------------------------------ owner re-pin
+    @quotas.one_act
     def repin(self, principal: Mapping, reason: str, *, human_roles: Callable[[str], Any]) -> dict:
         """The owner approves the live environment as the project's pin (bounded by MAX_REPINS; a reason is required)."""
         pid = str((principal or {}).get("id") or "")

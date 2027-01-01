@@ -29,7 +29,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Callable, Iterable, Mapping
 
-from asmh.core.api import PolicyDenied, ValidationError, canonical_json, holes, new_id, refusal, thaw
+from asmh.core.api import PolicyDenied, ValidationError, canonical_json, holes, new_id, quotas, refusal, thaw
 from asmh.schemas import k5
 from asmh.verify import journeys as J
 from asmh.verify.attempts import ETYPE as ATTEMPT, finish_attempt, start_attempt
@@ -605,6 +605,7 @@ class ProductValidationService:
         return [(t, later[-1]) for t in self.tickets.values() if t.status == "OPEN" and t.record.get("mandatory", True)
                 for later in [self._not_recurred(t)] if later]
 
+    @quotas.one_act
     def close_ticket(self, ticket_id: str, principal: Mapping, reason: str) -> Ticket:
         t = self.tickets.get(ticket_id)
         if t is None or t.status != "OPEN":
@@ -618,9 +619,16 @@ class ProductValidationService:
         if not CLOSE_ROLES & roles or not str(reason or "").strip():
             raise PolicyDenied("FR-VR-38: closing a defect ticket on the same artifact needs a QA, reviewer or owner decision with a "
                                "reason; a fixed build is a new subject")
+        before = dict(r)
         t.status = "CLOSED"
         r.update(closed_by=later[-1].id, closed_by_human={"kind": "human", "id": str(principal["id"])}, close_reason=str(reason))
-        self._save_ticket(t)
+        try:
+            self._save_ticket(t)
+        except BaseException:                                                # what was not recorded did not happen
+            t.status = "OPEN"
+            r.clear()
+            r.update(before)
+            raise
         return t
 
     # ------------------------------------------------------------------ gate items and guards (FR-VR-37)

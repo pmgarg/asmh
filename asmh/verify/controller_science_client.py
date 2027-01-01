@@ -75,6 +75,7 @@ class RemoteReplays(ScientificReplays):
         self._put(project_id, rid, data, version, **who)
         return data
 
+    @quotas.one_act
     def review(self, *, project_id: str, replay_id: str, expected_digest: str, principal: Mapping[str, str], signed: Mapping[str, Any] | None = None,
                **decision: Any) -> dict[str, Any]:
         """The service reads the decision from the signed file. What is given beside it must be the same."""

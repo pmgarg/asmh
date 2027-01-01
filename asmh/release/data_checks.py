@@ -86,6 +86,7 @@ class DatasetBook:
     def __init__(self, engine: Any, *, human_roles: Callable[[str], Iterable[str]], clock: Callable[[], str]):
         self.engine, self.human_roles, self.clock = engine, human_roles, clock
 
+    @quotas.one_act
     def declare(self, project_id: str, *, name: str, fields: Mapping[str, Mapping[str, Any]], actor: Mapping[str, str], source_commit: str,
                 table: str | None = None, made_by: str = "", derived_from: Sequence[str] = ()) -> str:
         """States a data set, or states it anew; its id. `table`: the table of the product's store it is; None: a derived set, and `made_by`

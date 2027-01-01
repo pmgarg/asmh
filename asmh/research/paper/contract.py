@@ -264,6 +264,7 @@ def questions(contract: Mapping[str, Any], licence_of: Callable[[str, str], str 
 
 
 # ------------------------------------------------------------------------------------------------ the controller's side
+@quotas.one_act
 class PaperContracts:
     """The paper contracts of a plane. Ports: `approvals` (GRANTED and DENIED, current and bound: composed over the approval store),
     `clock` (the plane's), `human_roles` (trusted role records), `licence_of(repo, commit)`: the licence the controller read itself, None = nobody

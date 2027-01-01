@@ -186,6 +186,7 @@ class Organisations:
         if self.engine.enabled_phase < PHASE:
             raise PolicyDenied(f"organisations are disabled until phase {PHASE} (runtime phase {self.engine.enabled_phase})")
 
+    @quotas.one_act
     def propose(self, organisation: str, what: str, body: Mapping[str, Any], *, by: Mapping[str, str], reason: str) -> dict[str, str]:
         """Record the change and ask for its approval: {"change", "approval"}. A transfer to another organisation asks that one too
         ("acceptance"): the releasing organisation lets the project go, the receiving one takes it, and neither decides for the other."""
@@ -244,6 +245,8 @@ class Organisations:
             raise PolicyDenied(f"{who} has no platform grant: a person whom the directory names {quotas.PLATFORM_ADMIN} begins an organisation"
                                + (f". {why}" if why else ""))
         project = body.get("project")
+        quotas.rely(view, org, who)
+        quotas.rely(view, project, who)
         if what == "MEMBER" and quotas.organisation_of(view, project) is None and not platform:
             if who not in project_owners(view, project):
                 raise PolicyDenied(f"{who} does not own {project}, which is of no organisation yet: one of its owners, or a person whom the "

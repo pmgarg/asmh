@@ -133,6 +133,7 @@ def acceptance_grant_problem(view: Any, entry: Mapping[str, Any], approval_ref: 
     return ""
 
 
+@quotas.one_act
 class RiskRegister(_Records):
     """`directory`: the plane's owner-maintained principals. Without one nobody can be recognised as a registered
     human, so a risk cannot be lowered or given another owner (fail closed). `requirements_of(view, project)`: the digest of

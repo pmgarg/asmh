@@ -53,6 +53,7 @@ class Step:
     ticket: Mapping[str, Any] | None = None
 
 
+@quotas.one_act
 class PaperBuilds:
     """Ports: `files_of(project_id, commit)`: the committed text files {path: text}; `judge_route(family, judge)`: JUDGE or HUMAN_REVIEW
     (JudgeRegistry.route)."""
