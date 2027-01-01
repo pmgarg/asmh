@@ -41,6 +41,7 @@ from tests.dev import trust_v4
 from tests.dev.k5_fixtures import synthetic_owner_key
 from tests.dev.later_phase_data import use_phase1_data_profile_for_later_phases
 from tests.dev.owner_signing import owner_key
+from tests.dev.methods_signed import OwnerSignsMethods
 from tests.dev.path_world import PathWorld
 from tests.dev.release_files import data_statement
 from tests.dev.test_controller_service import PRJ
@@ -90,7 +91,10 @@ class ServiceWorld(PathWorld):
         _a_person_of_qa_signs(monkeypatch)
         monkeypatch.setattr(owner_signing, "signed_source_review", partial(owner_signing.signed_source_review, key=VERIFIER))
         _a_person_signs(monkeypatch, IF, self.at / "approvals", self.answered)
-        return super().product(verification_service=self.service_zone.service, requirement_review=SA.owner_signs(monkeypatch, self.at / "requirement-review"))
+        review = SA.owner_signs(monkeypatch, self.at / "requirement-review")
+        for who in review.principals.values():                             # as the attended port names them: the same person signs how each criterion is verified
+            who["roles"] = sorted({*who["roles"], "reviewer"})
+        return super().product(verification_service=self.service_zone.service, requirement_review=review, human=lambda op: OwnerSignsMethods(op, self.at / "methods"))
 
     def releases(self):
         """As a deployment composes it whose root file names the deployer: the release path gets the way to it in the place of the target."""
