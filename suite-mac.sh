@@ -1,6 +1,6 @@
 set -Eeuo pipefail
 trap 'echo "NOT DONE: stopped at line $LINENO. Send me all lines above."' ERR
-C=5995bd199195f79d256c5cac9741f6589e4f9509; K=~/.asmh-owner/owner-approver.cred
+C=7aabba0d4eb986b5a0c677ddb530caa39d752424; K=~/.asmh-owner/owner-approver.cred
 [ -f "$K" ] || { echo "STOP: your approval key is not on this computer"; exit 1; }
 cd ~/asmh-sign; git fetch -q origin; git fetch -q origin $C; git checkout -q --detach $C; [ "$(git rev-parse HEAD)" = $C ]
 D=~/Downloads/asmh-suite-$(date +%H%M%S); mkdir "$D"
