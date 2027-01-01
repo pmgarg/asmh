@@ -259,10 +259,9 @@ def test_a_proposal_that_touches_anything_else_is_rejected_and_never_run(w, chan
     assert len(w.agents.calls) == n
 
 
-@pytest.mark.parametrize("patch", [{"entries": []}, {"trials": 1}, {"models": ["m-1"]}, {"models": ["m-2", "m-1"]}, {"token_cap": 0}, {"budget_usd": -1.0}, {"validation_tasks": ["tr-careless-1"]},
-                                   {"validation_tasks": []}, {"task_classes": {}}, {"entries": [{"id": "E1", "file": CONFIG_FILE, "predicted_fixes": ["elsewhere"], "predicted_regressions": []}]}])
+@pytest.mark.parametrize("patch", [{"entries": []}, {"entries": [{"id": "E1", "file": CONFIG_FILE, "predicted_fixes": ["elsewhere"], "predicted_regressions": []}]}])
 def test_an_incomplete_plan_is_not_evaluated(w, patch):
-    """AT-FR-EV-14: no manifest, no cap, one rollout, no second model: nothing is run."""
+    """AT-FR-EV-14: no manifest: nothing is run. The cap, the rollouts and the second model stand in the owner's registration (test_phase8_registration.py)."""
     b = base(**OFF)
     w.adopt(b, "release-1")
     rec = w.propose(b, **patch)
@@ -270,13 +269,13 @@ def test_an_incomplete_plan_is_not_evaluated(w, patch):
 
 
 def test_a_completed_plan_may_come_again(w):
-    """A refusal before any trial leaves a way on, and a number that no record can hold is refused by name."""
+    """A refusal before any trial leaves a way on, and a value that no record can hold is refused by name."""
     b = base(**OFF)
     w.adopt(b, "release-1")
     d = w.diagnosis(b)
     with pytest.raises(ValidationError, match="cannot be recorded"):
-        w.propose(b, d, budget_usd=float("nan"))
-    assert w.propose(b, d, trials=1)["state"] == "REJECTED"
+        w.propose(b, d, change=(f"{CONFIG_FILE}#context.reminders/budget", float("nan")))
+    assert w.propose(b, d, entries=[])["state"] == "REJECTED"
     assert w.propose(b, d)["state"] == "PROPOSED"
 
 
@@ -294,7 +293,7 @@ def test_the_service_runs_only_what_the_plan_says(w):
     with pytest.raises(PolicyDenied, match="only a VALIDATION task"):
         w.rounds.validate(b, cid, swapped)
     with pytest.raises(PolicyDenied, match="only a TRAINING task"):
-        w.rounds.observe_training(b, "m-1", ADMISSIONS, [VALIDATION[0]], trials=2, budget_usd=1.0)
+        w.rounds.observe_training(b, [admit(t, "VALIDATION") for t in TRAINING])
 
 
 def test_a_round_is_not_repeated_until_it_passes_and_every_try_is_paid_for(w):
@@ -623,7 +622,7 @@ def test_a_change_that_helps_one_model_becomes_a_variant_of_it(w, tmp_path, svc)
     with pytest.raises(PreconditionFailed, match="registry of variants"):
         w.opt.install(cid, b, **go, installer=print)
     done = w.opt.install(cid, b, **go, installer=lambda *a: pytest.fail("a variant is not installed as the default"), variants=w.variants)
-    assert done["state"] == "INSTALLED" and done["disposition"] == {"disposition": "ROUTE", "task_classes": ["greenfield"], "model": "m-1"}
+    assert done["state"] == "INSTALLED" and done["disposition"] == {"disposition": "ROUTE", "task_classes": ["greenfield"], "models": ["m-1"]}
     assert w.opt.installed()["digest"] == b.digest() and done["manifest"]["model_specific"] is True
     got = w.variants.route("greenfield", "m-1")
     assert got["context_config"] == {"context.strategy": "compact", "context.reminders": True} and got["variant_id"] and got["stale"] == []
@@ -658,7 +657,7 @@ def test_a_change_that_helps_one_class_is_routed_to_it(w, tmp_path, svc):  # noq
     classes = {t: "brownfield" if "careless" in t else "research" for t in (*TRAINING, *VALIDATION)}
     b, cid, go = variant_world(w, tmp_path, svc, other_model_helps=True, classes=classes)
     done = w.opt.install(cid, b, **go, installer=print, variants=w.variants)
-    assert done["disposition"] == {"disposition": "ROUTE", "task_classes": ["brownfield"], "model": None}
+    assert done["disposition"] == {"disposition": "ROUTE", "task_classes": ["brownfield"], "models": ["m-1", "m-2"]}
     assert w.variants.route("brownfield", "m-2")["variant_id"] and w.variants.route("research", "m-2")["variant_id"] is None
 
 

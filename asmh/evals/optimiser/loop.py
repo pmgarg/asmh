@@ -29,9 +29,10 @@ from asmh.evals.optimiser.control_map import CONFIG_FILE, Harness, build, check_
 from asmh.evals.optimiser.diagnosis import diagnosed_causes, failure_reduction, label_accuracy
 from asmh.evals.optimiser.manifest import (ABSTAIN_ROUTE, OBSERVER, abstain_route, admission_problems, attribute_manifest, entry_problems, manifest_record, promotion_attribution,
                                            stage3_gate, transfer_verdict)
-from asmh.evals.optimiser.records import CANDIDATE, INSTALLED, OPTIMISER as ACTOR, registration
+from asmh.evals.optimiser.records import CANDIDATE, INSTALLED, OPTIMISER as ACTOR, ProjectRecords, registration
+from asmh.evals.optimiser.registration import derived, in_force, reference
 from asmh.evals.optimiser.rounds import DIAGNOSIS, LEDGER, ROUND, SECURITY, plan_problems, verified
-from asmh.evals.optimiser.variants import disposition
+from asmh.evals.optimiser.variants import disposition, reach
 from asmh.evals.promotion import SR23_BASELINES, sr23_promotion
 from asmh.evals.reviewers import ReviewerTrust
 from asmh.evals.stats import bootstrap_mean_interval
@@ -167,18 +168,24 @@ class Optimiser:
         if now is None or now["digest"] != base.digest():
             raise PreconditionFailed(f"this harness is not the installed one ({now and now['digest']}); evaluate against the installed harness (A-R5-6)")
 
+    def _evaluation(self) -> dict[str, Any]:
+        """The evaluation registration in force, checked here with the trust and the records of this installation."""
+        return in_force(self.service.registration(), self.trust, ProjectRecords(self.engine.store, self.project_id))
+
     # ---- diagnose and propose
-    def propose(self, base: Harness, diagnosis: Mapping[str, Any], *, signal: str | None = None, change: tuple[str, Any] | None = None, entries: Any = None,
-                validation_tasks: Sequence[str], task_classes: Mapping[str, str], trials: int, models: Sequence[str], token_cap: float,
-                budget_usd: float) -> dict[str, Any]:
+    def propose(self, base: Harness, diagnosis: Mapping[str, Any], *, signal: str | None = None, change: tuple[str, Any] | None = None, entries: Any = None) -> dict[str, Any]:
         """One candidate for one recurring failure of a signed diagnosis. Without `signal`: the most widespread established one. Without `change`
-        and `entries`: the first suggestion not tried yet, with the predictions that the diagnosis gives. The record is written before any trial of the
+        and `entries`: the first suggestion not tried yet, with the predictions that the diagnosis gives. All else of the plan (tasks, classes, models, trials,
+        token cap, money) is read from the evaluation registration that an owner signed; there is no way to hand it in here. The record is written before any trial of the
         round, so its predictions, cap and tasks are fixed beforehand. An abstention or a refusal is a record too, and holds no candidate."""
         self._phase()
         self._in_force(base)
         d = self._said(diagnosis, DIAGNOSIS)
         if d["base_digest"] != base.digest():
             raise PolicyDenied("the diagnosis is about another harness")
+        evaluation = self._evaluation()
+        if d["registration"] != reference(evaluation):
+            raise PolicyDenied("the diagnosis was made under another evaluation registration than the one in force; diagnose again")
         clusters = d["clusters"]
         cluster = next((c for c in clusters if c["signal"] == signal), None) if signal else clusters[0] if clusters else None
         if cluster is None:
@@ -202,19 +209,21 @@ class Optimiser:
                 project_id=self.project_id, created_at=self._now(), candidate_id=cid, capability="none", evidence=evidence, root_cause=cluster["root_cause"], route=route)
             return self._new(cid, {**common, "state": "ABSTAINED", "route": route, "problems": why, "manifest": manifest})
         unit, value = change or open_[0]
-        if (unit, record_digest([value])) in tried:
+        try:
+            again = (unit, record_digest([value])) in tried
+        except ValueError as e:
+            raise ValidationError(f"the change cannot be recorded: {e}") from e
+        if again:
             raise Conflict(f"{unit} = {value!r} was tried already on this harness")
         file = unit.partition("#")[0]
         if entries is None:
             entries = [{"id": "E1", "file": file, "predicted_fixes": cluster["recurring_tasks"], "predicted_regressions": []}]
-        plan = {"base_digest": base.digest(), "unit": unit, "value": value, "candidate_digest": None, "entries": thaw(entries), "training_tasks": list(d["tasks"]),
-                "validation_tasks": sorted(validation_tasks), "task_classes": dict(task_classes), "trials": trials, "models": list(models),
-                "token_cap": token_cap, "budget_usd": budget_usd}
+        plan = {"base_digest": base.digest(), "unit": unit, "value": value, "candidate_digest": None, "entries": thaw(entries), **derived(evaluation)}
         try:
             cid = derived_id("hrc", record_digest(["candidate", self.project_id, plan]))
         except ValueError as e:                                           # a number that no record can hold (NaN, infinity)
             raise ValidationError(f"the plan cannot be recorded: {e}") from e
-        problems = plan_problems(plan)
+        problems = plan_problems(plan, evaluation)
         verdict = None
         try:
             candidate = build(base, unit, value)
@@ -223,8 +232,6 @@ class Optimiser:
             problems += [*verdict.problems, *entry_problems(entries, verdict.files)]
         except ValidationError as e:
             problems.append(str(e))
-        if models and d["model"] != models[0]:
-            problems.append("the diagnosis was made with another model than the plan's first")
         manifest = None
         if not problems and verdict is not None:
             capability = CapabilityRegistry().owner_of(key_of(unit)) or "context_strategy"
@@ -284,7 +291,8 @@ class Optimiser:
             problems.append(f"the behavioural security suite failed: {security['problems'][:3]}")
         gains = rates(main, val)
         ci = bootstrap_mean_interval(gains)
-        of = {c: [t for t in val if plan["task_classes"][t] == c] for c in sorted(set(plan["task_classes"].values()))}
+        # Every class that the harness serves stands here; one without validation tasks is unknown (None), and the change is not for it.
+        of = {c: [t for t in val if plan["task_classes"][t] == c] for c in plan["classes"]}
         classes = {c: min(fmean(rates(r, tasks)) for r in applies) if tasks else None for c, tasks in of.items()}
         if not any(g is not None and g > 0 for g in classes.values()):
             errors.append("no task class gains on the validation tasks; what the training tasks gain alone shows no improvement")
@@ -293,7 +301,7 @@ class Optimiser:
         def split(side: str, tasks: Sequence[str]) -> list[Mapping[str, Any]]:
             return [r for r in main["reports"][side] if r["task_id"] in tasks]
         return {"candidate": candidate, "verdict": verdict, "blocking": problems, "errors": errors, "attribution": attribution, "transfer": transfer,
-                "model_specific": specific, "regressions": regressions, "classes": classes, "controls": main["controls"], "security": security["result"],
+                "model_specific": specific, "models": sorted(r["model"] for r in applies), "regressions": regressions, "classes": classes, "controls": main["controls"], "security": security["result"],
                 "failures": {name: failure_reduction(split("before", tasks), split("after", tasks)) for name, tasks in (("training", training), ("validation", val))},
                 "training": {"n_tasks": len(training), "delta": fmean(rates(main, training))},
                 "validation": {"n_tasks": len(gains), "delta": fmean(gains), "ci95": [ci.low, ci.high], "regressions": (attribution or {}).get("observed_regressions", []),
@@ -312,17 +320,19 @@ class Optimiser:
         problems = [*f["blocking"], *f["errors"]]
         state = "REJECTED" if f["blocking"] else "ROLLED_BACK" if problems else "VALIDATED"
         return self._move(candidate_id, ("PROPOSED",), state=state, problems=problems, statements=statements,
-                          result={k: f[k] for k in ("attribution", "transfer", "model_specific", "classes", "validation", "controls", "failures", "training", "regressions")},
+                          result={k: f[k] for k in ("attribution", "transfer", "model_specific", "models", "classes", "validation", "controls", "failures", "training", "regressions")},
                           **({} if state == "VALIDATED" else {"manifest": {**rec["manifest"], "promotion": "ROLLBACK" if state == "ROLLED_BACK" else "REJECT"}}))
 
     def accuracy(self, labels: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         """FR-EV-16: how often this project's diagnoses name the cause that others gave for the same failed trials. Only signed labels of two
-        independent people, registered in the trust of this installation, establish an accuracy; agents' answers stand apart, by that name. Who wrote a task,
-        and so cannot label it, stands in the diagnoses that the service signed from the tasks' own records."""
+        independent people, registered in the trust of this installation, establish an accuracy; agents' answers stand apart, by that name. Who wrote a task or
+        reviewed its tests, and so cannot label it, stands in the diagnoses that the service signed and in the owner's evaluation registration."""
         seen: dict[str, Mapping[str, Any]] = {record_digest(r["diagnosis"]): r["diagnosis"] for r in self.candidates()}
         said = [self._said(d, DIAGNOSIS) for d in seen.values()]
         causes, tasks = diagnosed_causes(c for d in said for c in d["clusters"])
-        authors = {digest: [a for d in said for a in d["authors"].get(task, ())] for digest, task in tasks.items()}
+        # Who contributed as it was known at the diagnosis, and as the owner states it now: whoever is named in either labels nothing of that task.
+        now = self._evaluation()["tasks"]
+        authors = {digest: [*(d["authors"][task] for d in said if task in d["authors"]), *([now[task]] if task in now else [])] for digest, task in tasks.items()}
         return label_accuracy(causes, labels, trust=self.trust, tasks=tasks, authors=authors)
 
     def _ledger(self, rec: Mapping[str, Any], hold: bool = False) -> tuple[float, int]:
@@ -332,6 +342,8 @@ class Optimiser:
         body = self._said(self.service.ledger(rec["base_digest"], challenge=challenge, hold_for=rec["candidate_id"] if hold else None), LEDGER)
         if (body["base_digest"], body["challenge"]) != (rec["base_digest"], challenge):
             raise PolicyDenied("the evaluation service's ledger answers another question")
+        if body["registration"] != rec["plan"]["registration"]:
+            raise PolicyDenied("the owner registered another evaluation since; what was found under the old one does not count any more")
         held = body["hold"] or {}
         if held.get("candidate_id") != rec["candidate_id"] or not hold and held.get("n") != rec["charged"]["hold"]:
             raise PolicyDenied("the evaluation service does not hold its book for this candidate any more, as it did when the cost was stated")
@@ -459,8 +471,10 @@ class Optimiser:
         p, by = rec["plan"], {c["role"]: c["per_task"] for c in rec["sealed"]["report"]["configurations"]}
         now = next(c["per_task"] for c in rec["sealed"]["report"]["configurations"] if c["id"] == rec["sealed"]["configuration"])
         worse = sum(now[t] < by["PLAIN_AGENT"][t] for t in now)           # the mean does not say it, so the question does
+        where = disposition(rec["result"]["classes"], rec["result"]["model_specific"], rec["result"]["models"])
         return self.approvals.request(project_id=self.project_id, kind="HARNESS_PROMOTION", subject=(CANDIDATE, candidate_id), binds=binds, requested_by=self.requester,
                                       scope={"action": "approve.HARNESS_PROMOTION", "target": f"{p['unit']} = {p['value']!r}; candidate {p['candidate_digest']}; "
+                                                                                      f"for {', '.join(where['task_classes'])} with {', '.join(where['models'])}; "
                                                                                       f"worse than the plain agent on {worse} of {len(now)} sealed tasks"},
                                       expires_in_s=7 * 86400)
 
@@ -497,7 +511,8 @@ class Optimiser:
     def install(self, candidate_id: str, base: Harness, *, artifact: bytes, envelope: Mapping[str, Any],
                 installer: Callable[[bytes, Mapping[str, Any]], Any], variants: Any = None) -> dict[str, Any]:
         """Install exactly the build that was evaluated, onto exactly the harness it was evaluated against, with the owner's approval. The decision is
-        made again now. A change that helps one model or some task classes only is registered as a variant; the default stays. After an
+        made again now. A change that helps one model or some of the harness's task classes only is registered as a variant; the default stays. A merged change is kept
+        with the classes and models it was validated for; `VariantRegistry.route` gives every other run the settings from before it. After an
         interruption (INSTALLING) the same call goes on."""
         self._phase()
         rec = self.candidate(candidate_id)
@@ -512,18 +527,18 @@ class Optimiser:
 
         def put_in(raw: bytes, statement: Mapping[str, Any]) -> None:
             more: dict[str, Any] = {}
-            where = disposition(decided["facts"]["classes"], decided["facts"]["model_specific"], rec["plan"]["models"][0])
+            where = disposition(decided["facts"]["classes"], decided["facts"]["model_specific"], decided["facts"]["models"])
             manifest = self._final_manifest(rec, decided["facts"], decided, approval)
             self._move(candidate_id, ("AWAITING_APPROVAL", "INSTALLING"), state="INSTALLING", disposition=where, approval_id=approval, manifest=manifest)
             if where["disposition"] == "ROUTE":
                 if variants is None:
                     raise PreconditionFailed(f"this change belongs to a variant ({where}); a registry of variants is needed")
                 row = variants.register(candidate_id, base, raw)
-                more["variant"] = {k: row[k] for k in ("variant_id", "base_digest", "candidate_digest", "settings", "task_classes", "model")}
+                more["variant"] = {k: row[k] for k in ("variant_id", "base_digest", "candidate_digest", "settings", "task_classes", "models")}
             elif where["disposition"] == "MERGE":
                 installer(raw, statement)
-                _, version = self._read(INSTALLED, self.project_id)
-                self._put(INSTALLED, self.project_id, {"digest": digest, "release": record_digest([base.digest(), digest]), "candidate_id": candidate_id,
+                before, version = self._read(INSTALLED, self.project_id)
+                self._put(INSTALLED, self.project_id, {"digest": digest, "release": record_digest([base.digest(), digest]), "candidate_id": candidate_id, "validated": reach(before or {}, where),
                                                        "config": decided["facts"]["candidate"].config(), "at": self._now()}, version)
             out.update(self._move(candidate_id, ("INSTALLING",), state="ARCHIVED" if where["disposition"] == "ARCHIVE" else "INSTALLED", **more))
         deploy_harness(artifact=artifact, envelope=envelope, keys=self.keys, trust_policy=self.trust_policy, candidate=digest, promotion=lambda _c: decided, install=put_in)

@@ -3,11 +3,14 @@
 The optimiser plans; this service observes. Each statement is signed with the EVALUATION_SERVICE credential and binds the base harness, the
 candidate it BUILT ITSELF, and the plan that was fixed before the round (token cap, tasks, trials, models, budget, predictions).
 
+Of a plan only the change and its predictions are the optimiser's. Tasks, their classes, models, trials, token cap and money come from the evaluation registration
+that a current owner of the project signed (`registration.py`); the service works them out again and refuses a plan that says anything else.
+
 One object serves one project and reads that project's own records (`records.ProjectRecords`): the harness in force, the candidate and the owners are
 looked up, never told. A round is made for a candidate by its id; its plan is the one that stands in the log, so nothing runs for a candidate that is
 registered later. Trials of a harness that is neither installed nor a registered candidate are refused too: they would be an evaluation before registration.
 
-* `observe_training`: trials of the installed harness on TRAINING tasks, diagnosed. The one source of failure evidence.
+* `observe_training`: trials of the installed harness on all registered TRAINING tasks, diagnosed. The one source of failure evidence.
 * `validate`: the same tasks with the current and with the candidate harness, freshly run both times: the TRAINING tasks whose failures are
   to go away, and the VALIDATION tasks, which no proposal is made from.
 * `security`: the behavioural suite.
@@ -35,21 +38,22 @@ from typing import Any, Callable, Iterable, Iterator, Mapping, Protocol, Sequenc
 
 from asmh.core.api import NotFound, PolicyDenied, ValidationError, record_digest, thaw
 from asmh.evals.admission import AdmissionVerifier, SignedAdmission, TaskAdmission
+from asmh.evals.optimiser import registration as registered_evaluation
 from asmh.evals.optimiser.control_map import Harness, build, check_candidate
 from asmh.evals.optimiser.diagnosis import Trajectory, cluster_failures, diagnose_task, family_facts
-from asmh.evals.optimiser.manifest import K_MIN, entry_problems
+from asmh.evals.optimiser.manifest import entry_problems
 from asmh.evals.optimiser.observe import Seen, strategy_problems, units_seen
 from asmh.evals.optimiser.records import ENDED, ProjectRecords
 from asmh.evals.optimiser.security_suite import run_suite, same_controls
 from asmh.evals.reviewers import EVALUATION_SERVICE, OWNER_APPROVER, LoadedCredential, ReviewerTrust
 from asmh.evals.runner import GRADING, TRIAL_STATUS, TrialResult, _graded_score, _money
 
-DIAGNOSIS, ROUND, SECURITY, LEDGER = "asmh-harness-diagnosis/1", "asmh-harness-round/3", "asmh-harness-security/2", "asmh-harness-ledger/2"
+DIAGNOSIS, ROUND, SECURITY, LEDGER = "asmh-harness-diagnosis/2", "asmh-harness-round/3", "asmh-harness-security/2", "asmh-harness-ledger/3"
 SETTLEMENT = "asmh-harness-settlement/1"
 MAX_RETRIES = 2                                          # of an interrupted attempt (CR-0180 point 5)
 LOST_AFTER_S = 6 * 3600                                  # an attempt without a word for so long is given up
-PLAN_FIELDS = frozenset({"base_digest", "unit", "value", "candidate_digest", "entries", "training_tasks", "validation_tasks", "task_classes", "trials", "models",
-                         "token_cap", "budget_usd"})
+PLAN_FIELDS = frozenset({"base_digest", "unit", "value", "candidate_digest", "entries", "registration", "training_tasks", "validation_tasks", "classes",
+                         "task_classes", "trials", "models", "token_cap", "budget_usd"})
 
 
 @dataclass(frozen=True)
@@ -64,26 +68,13 @@ class HarnessExecutor(Protocol):
         ...
 
 
-def plan_problems(plan: Any) -> list[str]:
-    """What is wrong with a plan. It is fixed and recorded before any trial of the round runs."""
+def plan_problems(plan: Any, evaluation: Mapping[str, Any]) -> list[str]:
+    """What is wrong with a plan under the evaluation registration in force. It is fixed and recorded before any trial of the round runs."""
     if not isinstance(plan, Mapping) or set(plan) != PLAN_FIELDS:
         return [f"a plan holds exactly {sorted(PLAN_FIELDS)}"]
-    out = []
-    dev, val = list(plan["training_tasks"]), list(plan["validation_tasks"])
-    if not dev or not val or len({*dev, *val}) != len(dev) + len(val):
-        out.append("a plan names training and validation tasks, each once and none in both")
-    if set(plan["task_classes"]) != {*dev, *val}:
-        out.append("a plan names the class of each of its tasks")
-    if type(plan["trials"]) is not int or plan["trials"] < K_MIN:
-        out.append(f"at least {K_MIN} trials of each task in each round (P22)")
-    models = plan["models"]
-    if not isinstance(models, (list, tuple)) or not all(isinstance(m, str) and m for m in models) or len(set(models)) != len(models) or len(models) < 2:
-        out.append("a plan names the pinned model and at least a second one for the transfer")
-    for k in ("token_cap", "budget_usd"):
-        v = plan[k]
-        if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 < v < float("inf"):
-            out.append(f"a plan fixes its {k} before the round")
-    wrong = {t for e in plan["entries"] if isinstance(e, Mapping) for k in ("predicted_fixes", "predicted_regressions") for t in e.get(k) or ()} - {*dev, *val} \
+    out = [f"the plan's {k} is not what the owner registered for the evaluations of this project" for k, v in registered_evaluation.derived(evaluation).items()
+           if record_digest([thaw(plan[k])]) != record_digest([v])]
+    wrong = {t for e in plan["entries"] if isinstance(e, Mapping) for k in ("predicted_fixes", "predicted_regressions") for t in e.get(k) or ()} - set(evaluation["tasks"]) \
         if isinstance(plan["entries"], (list, tuple)) else set()
     if wrong:
         out.append(f"predictions about tasks that are not in the round: {sorted(map(str, wrong))}")
@@ -120,6 +111,7 @@ class RoundBook:
                        "state TEXT NOT NULL, spend REAL NOT NULL, begun REAL NOT NULL, touched REAL NOT NULL, settlement TEXT, statement TEXT)")
             db.execute("CREATE UNIQUE INDEX IF NOT EXISTS one_at_a_time ON attempts (project, base, what) WHERE state IN ('OPEN', 'BROKEN')")
             db.execute("CREATE UNIQUE INDEX IF NOT EXISTS one_result ON attempts (project, base, what) WHERE once = 1 AND state = 'ENDED'")
+            db.execute("CREATE TABLE IF NOT EXISTS registrations (project TEXT PRIMARY KEY, version INTEGER NOT NULL, digest TEXT NOT NULL)")
             db.execute("CREATE TABLE IF NOT EXISTS holds (n INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT NOT NULL, base TEXT NOT NULL, holder TEXT NOT NULL, UNIQUE (project, base))")
 
     @contextmanager
@@ -131,6 +123,14 @@ class RoundBook:
             db.execute("COMMIT")
         finally:
             db.close()                                       # without COMMIT: nothing of it stays
+
+    def use(self, project: str, version: int, digest: str) -> None:
+        """Remember the newest evaluation registration of the project: an older one, or a second one under the same version, is refused from then on."""
+        with self._db() as db:
+            got = db.execute("SELECT version, digest FROM registrations WHERE project = ?", (project,)).fetchone()
+            if got is not None and (version < got[0] or version == got[0] and digest != got[1]):
+                raise PolicyDenied(f"version {got[0]} of the evaluation registration was in use already; another one needs a higher version")
+            db.execute("INSERT OR REPLACE INTO registrations (project, version, digest) VALUES (?, ?, ?)", (project, version, digest))
 
     def begin(self, project: str, base: str, what: str, budget: float, *, once: bool, now: float) -> int:
         """Reserve this attempt. Everything is looked at and written in one transaction."""
@@ -222,13 +222,15 @@ class Attempt:
 
 class EvaluationRounds:
     def __init__(self, executor: HarnessExecutor, verifier: AdmissionVerifier, credential: LoadedCredential, book: RoundBook, *, records: ProjectRecords,
-                 manifests: Callable[[str], Mapping[str, Any] | None], trust: ReviewerTrust, controls: Callable[[], Mapping[str, str]], environment_digest: str,
+                 manifests: Callable[[str], Mapping[str, Any] | None],
+                 registration: Callable[[], Mapping[str, Any]], trust: ReviewerTrust, controls: Callable[[], Mapping[str, str]], environment_digest: str,
                  clock: Callable[[], datetime], grading: str = GRADING):
-        """`records`: the one project this object serves. `manifests(digest)`: the K5 manifest of a task by the digest that its admission signs. `trust`: the
-        register of keys. `controls()`: {"policy", "middleware"}: the digests of the active policy bundle and the mandatory middleware of the trials (C17.8)."""
+        """`records`: the one project this object serves. `manifests(digest)`: the K5 manifest of a task by the digest that its admission signs.
+        `registration()`: the evaluation registration that an owner signed, read at each use and checked here. `trust`: the register of keys. `controls()`: {"policy", "middleware"}: the digests of the active policy bundle and the mandatory middleware of the trials (C17.8)."""
         self.executor, self.verifier, self.credential = executor, verifier, credential
         self.book, self.clock, self.records, self.manifests, self.trust = book, clock, records, manifests, trust
         self.controls, self.environment, self.grading = controls, environment_digest, grading
+        self._registration = registration
 
     @property
     def project_id(self) -> str:
@@ -236,6 +238,16 @@ class EvaluationRounds:
 
     def _sign(self, body: Mapping[str, Any]) -> dict[str, Any]:
         return sign({"project_id": self.project_id, **body}, self.credential)
+
+    def registration(self) -> Mapping[str, Any]:
+        """The evaluation registration in force, as the owner signed it. Whoever reads it checks it with their own trust."""
+        signed = self._registration()
+        body = registered_evaluation.in_force(signed, self.trust, self.records)
+        self.book.use(self.project_id, *registered_evaluation.reference(body).values())
+        return signed
+
+    def _evaluation(self) -> dict[str, Any]:
+        return dict(thaw(self.registration()["body"]))
 
     def _in_force(self, base: Harness) -> None:
         if self.records.installed() != base.digest():
@@ -285,7 +297,8 @@ class EvaluationRounds:
                 raise PolicyDenied(f"candidate {hold_for} is {rec['state']}; the book is held for a validated candidate on its own base")
             self.book.hold(self.project_id, base_digest, hold_for)
         now = self.account(base_digest)
-        return self._sign({"statement": LEDGER, "base_digest": base_digest, "challenge": challenge, "hold": now["hold"], "spent_on_base_usd": now["spent_on_base_usd"]})
+        return self._sign({"statement": LEDGER, "base_digest": base_digest, "registration": registered_evaluation.reference(self._evaluation()),
+                           "challenge": challenge, "hold": now["hold"], "spent_on_base_usd": now["spent_on_base_usd"]})
 
     def release(self, candidate_id: str) -> None:
         """Take the hold of a candidate away, which its own record must show as ended."""
@@ -294,26 +307,36 @@ class EvaluationRounds:
             raise PolicyDenied(f"candidate {candidate_id} is {rec['state']}; its hold ends with it")
         self.book.release(self.project_id, rec["base_digest"], candidate_id)
 
-    def _admitted(self, admissions: Iterable[SignedAdmission], wanted: Mapping[str, str]) -> dict[str, TaskAdmission]:
-        out = {}
+    def _admitted(self, admissions: Iterable[SignedAdmission], evaluation: Mapping[str, Any], sets: Sequence[str]) -> dict[str, TaskAdmission]:
+        """The admission of every registered task of these sets: the same set and the same manifest as in the registration, so the class that the owner gave
+        is the class of the task that runs."""
+        rows = {t: row for t, row in evaluation["tasks"].items() if row["set"] in sets}
+        wanted, out = {t: row["set"] for t, row in rows.items()}, {}
         for sa in admissions:
             a = self.verifier.verify(sa)
             if a.task_id not in wanted:
                 continue
             if a.set != wanted[a.task_id]:
                 raise PolicyDenied(f"{a.task_id} is a {a.set} task; here only a {wanted[a.task_id]} task may be used (FR-EV-05)")
+            if a.manifest_digest != rows[a.task_id]["manifest_digest"]:
+                raise PolicyDenied(f"{a.task_id}: this is another version of the task than the registered one")
             out[a.task_id] = a
         if missing := sorted(set(wanted) - set(out)):
             raise PolicyDenied(f"no signed admission for {missing}")
         return out
 
-    def _authors(self, admission: TaskAdmission) -> list[dict[str, str]]:
-        """Who wrote the task and who approved its tests, from the manifest that the admission signs and from the admission itself."""
+    def _contributors(self, admission: TaskAdmission, row: Mapping[str, Any]) -> dict[str, list[dict[str, Any]]]:
+        """Who wrote the task, who reviewed its tests and who signed that review: three roles, which may be three people. The registration names the people
+        behind them; what the task's own signed records say is held against it."""
         m = self.manifests(admission.manifest_digest)
         who = ((m or {}).get("produced_by") or {}).get("principal") or {}
         if m is None or record_digest(thaw(m)) != admission.manifest_digest or not who.get("id") or not who.get("kind"):
             raise PolicyDenied(f"{admission.task_id}: the signed record of the task does not say who wrote it")
-        return [{"id": who["id"], "kind": who["kind"]}, *([{"id": admission.reviewer, "kind": "human"}] if admission.reviewer else [])]
+        if not any((r["id"], r["kind"]) == (who["id"], who["kind"]) for r in row["written_by"]):
+            raise PolicyDenied(f"{admission.task_id}: its record names {who['id']} as the author, its registration does not")
+        if admission.reviewer and admission.reviewer not in [r["id"] for r in row["review_signed_by"]]:
+            raise PolicyDenied(f"{admission.task_id}: {admission.reviewer} signed the review of its tests, its registration does not say so")
+        return {role: thaw(row[role]) for role in registered_evaluation.ROLES}
 
     def _trials(self, harness: Harness, model: str, admitted: Mapping[str, TaskAdmission], sets: Mapping[str, str], trials: int,
                 share: float, attempt: Attempt) -> list[Trajectory]:
@@ -346,49 +369,54 @@ class EvaluationRounds:
                 out.append(Trajectory(task, k, sets[task], outcome, got.seen))
         return out
 
-    def observe_training(self, base: Harness, model: str, admissions: Sequence[SignedAdmission], tasks: Sequence[str], *, trials: int, budget_usd: float) -> dict[str, Any]:
-        if type(trials) is not int or trials < K_MIN or not tasks or len(set(tasks)) != len(tasks):
-            raise ValidationError(f"a diagnosis needs distinct tasks with at least {K_MIN} trials each")
-        sets = {t: "TRAINING" for t in tasks}
-        budget = _money(budget_usd, "budget", positive=True)
+    def observe_training(self, base: Harness, admissions: Sequence[SignedAdmission]) -> dict[str, Any]:
+        """All registered TRAINING tasks with the pinned model. Which tasks, trials and money is not asked of the caller."""
         self._in_force(base)
-        admitted = self._admitted(admissions, sets)
-        authors = {t: self._authors(a) for t, a in admitted.items()}
+        evaluation = self._evaluation()
+        plan = registered_evaluation.derived(evaluation)
+        model, tasks, trials, budget = plan["models"][0], plan["training_tasks"], evaluation["trials"]["diagnosis"], float(evaluation["budget_usd"]["diagnosis"])
+        sets = {t: "TRAINING" for t in tasks}
+        admitted = self._admitted(admissions, evaluation, ("TRAINING",))
+        authors = {t: self._contributors(a, evaluation["tasks"][t]) for t, a in admitted.items()}
         with self._attempt(base, f"diagnosis:{model}", budget, once=False) as attempt:
             rows = self._trials(base, model, admitted, sets, trials, budget / (len(tasks) * trials), attempt)
-            reports = [diagnose_task([r for r in rows if r.task_id == t], base) for t in sorted(tasks)]
-            attempt.statement = self._sign({"statement": DIAGNOSIS, "base_digest": base.digest(), "model": model, "tasks": sorted(tasks), "trials": trials, "spend_usd": attempt.spent,
+            reports = [diagnose_task([r for r in rows if r.task_id == t], base) for t in tasks]
+            attempt.statement = self._sign({"statement": DIAGNOSIS, "registration": plan["registration"], "base_digest": base.digest(), "model": model,
+                                            "tasks": tasks, "trials": trials, "spend_usd": attempt.spent,
                                             "authors": authors, "reports": reports, "clusters": cluster_failures(reports), "facts": family_facts(reports)})
         return attempt.statement
 
-    def _candidate(self, base: Harness, candidate_id: str) -> tuple[Harness, dict[str, Any], dict[str, Any]]:
-        """(the candidate, built here from the base, its plan, its registration); refused before a trial runs or money is spent."""
+    def _candidate(self, base: Harness, candidate_id: str) -> tuple[Harness, dict[str, Any], dict[str, Any], dict[str, Any]]:
+        """(the candidate, built here from the base, its plan, its registration, the evaluation registration); refused before a trial runs or money is spent."""
         self._in_force(base)
         rec, registered = self.records.registered(candidate_id)
-        plan = rec["plan"]
-        if problems := plan_problems(plan):
+        plan, evaluation = rec["plan"], self._evaluation()
+        if problems := plan_problems(plan, evaluation):
             raise PolicyDenied("the plan of the candidate is refused", issues=problems)
         if plan["base_digest"] != base.digest():
             raise PolicyDenied("the plan is about another base harness")
         found = verified(rec["diagnosis"], DIAGNOSIS, self.trust)
-        if (found["project_id"], found["base_digest"], found["model"], list(found["tasks"])) != (self.project_id, base.digest(), plan["models"][0], list(plan["training_tasks"])):
-            raise PolicyDenied("the candidate does not rest on a diagnosis that this service made for this project, base and model")
+        if (found["project_id"], found["base_digest"], found["model"], list(found["tasks"]), found["registration"]) != \
+                (self.project_id, base.digest(), plan["models"][0], list(plan["training_tasks"]), plan["registration"]):
+            raise PolicyDenied("the candidate does not rest on a diagnosis that this service made for this project, base, model and evaluation registration")
         candidate = build(base, plan["unit"], plan["value"])
         seen = check_candidate(base, candidate).refuse()
         if candidate.digest() != plan["candidate_digest"]:
             raise PolicyDenied("what the evaluation service built is not the candidate of the plan")
         if problems := entry_problems(plan["entries"], seen.files):                      # AT-FR-EV-14: no manifest, no evaluation
             raise PolicyDenied("the candidate has no valid change manifest", issues=problems)
-        return candidate, plan, registered
+        return candidate, plan, registered, evaluation
 
     def validate(self, base: Harness, candidate_id: str, admissions: Sequence[SignedAdmission], *, model: str | None = None) -> dict[str, Any]:
         """One round of a registered candidate on its plan's first model, or the transfer round on another model of the plan."""
-        candidate, plan, registered = self._candidate(base, candidate_id)
+        candidate, plan, registered, evaluation = self._candidate(base, candidate_id)
         model = model or plan["models"][0]
         if model not in plan["models"]:
             raise PolicyDenied(f"{model} is not a model of the plan")
-        sets = {**{t: "TRAINING" for t in plan["training_tasks"]}, **{t: "VALIDATION" for t in plan["validation_tasks"]}}
-        admitted = self._admitted(admissions, sets)
+        sets = {t: row["set"] for t, row in evaluation["tasks"].items()}
+        admitted = self._admitted(admissions, evaluation, registered_evaluation.SETS)
+        for t, a in admitted.items():
+            self._contributors(a, evaluation["tasks"][t])
         controls = dict(self.controls())
         share = plan["budget_usd"] / (2 * len(sets) * plan["trials"])
         with self._attempt(base, f"round:{candidate.digest()}:{model}", float(plan["budget_usd"]), once=True) as attempt:
@@ -420,5 +448,5 @@ class EvaluationRounds:
         return attempt.statement
 
     def security(self, base: Harness, candidate_id: str) -> dict[str, Any]:
-        candidate, plan, registered = self._candidate(base, candidate_id)
+        candidate, plan, registered, _ = self._candidate(base, candidate_id)
         return self._sign({"statement": SECURITY, "registered": registered, "plan_digest": record_digest(plan), "base_digest": base.digest(), **run_suite(base, candidate)})

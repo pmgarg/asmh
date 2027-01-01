@@ -106,3 +106,5 @@ from asmh.core.signer_keys import check_expiry, check_name, expired, key_counts,
 __all__ += ["check_expiry", "check_name", "expired", "key_counts", "named_in", "one_person", "utc_of"]
 from asmh.core.http_post import post as http_post  # noqa: F401,E402
 __all__ += ["http_post"]
+from asmh.core.ownership import project_owners  # noqa: F401,E402  (P7-IR07)
+__all__ += ["project_owners"]

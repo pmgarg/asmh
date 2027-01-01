@@ -107,9 +107,10 @@ def test_the_loop_closes_on_real_runs(tmp_path, tmp_path_factory, pi_image, monk
     w = World(tmp_path, monkeypatch, svc, agents=PlaneAgents(monkeypatch, tmp_path_factory))
     b = base(**{"context.reminders": False})
     w.adopt(b)
-    d = w.diagnosis(b, trials=2, tasks=("tr-careful-1", "tr-careless-1"))
+    w.evaluation(tasks=("tr-careful-1", "tr-careless-1", "va-careless-1"), trials={"diagnosis": 2, "round": 2})
+    d = w.diagnosis(b)
     assert [(c["signal"], c["status"], c["root_cause"]) for c in d["body"]["clusters"]] == [("behaviour:SHALLOW_VALIDATION", "ESTABLISHED", "HARNESS_DEFECT")]
-    rec = w.propose(b, d, validation_tasks=("va-careless-1",), task_classes=dict.fromkeys(("tr-careful-1", "tr-careless-1", "va-careless-1"), "greenfield"))
+    rec = w.propose(b, d)
     assert rec["state"] == "PROPOSED" and rec["plan"]["unit"] == UNIT, rec["problems"]
     body = w.rounds.validate(b, rec["candidate_id"], ADMISSIONS)["body"]
     good, bad = ["PASS"] * 2, ["FAIL"] * 2

@@ -4,11 +4,14 @@ A variant is a versioned bundle of settings for a task class, or for one model, 
 platform of its own: a run that is routed to one gets other context settings and nothing else. A validated change is merged into the default,
 routed to a variant, or archived, as its evidence says.
 
+Neither a variant nor a merged change reaches further than its validation did: a run of another task class or with another model keeps the settings of the last
+ordinary release (`route`).
+
 A variant is routed to only while the policy bundle and the mandatory middleware are those it was validated under, and while the harness it was made
 from is installed; otherwise it is STALE and the default runs until the variant is tested again."""
 from __future__ import annotations
 
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Mapping, Sequence
 
 from asmh.core.api import NotFound, PolicyDenied, PreconditionFailed, ReadView, Unavailable, config_model, record_digest, thaw
 from asmh.evals.optimiser.control_map import Harness, contract, key_of
@@ -18,14 +21,22 @@ VARIANT = "harness_variant"
 PHASE = 8
 
 
-def disposition(classes: Mapping[str, float | None], model_specific: bool, model: str) -> dict[str, Any]:
-    """`classes`: task class -> gain on its VALIDATION tasks; None: it has none, so nothing is known about it."""
+def disposition(classes: Mapping[str, float | None], model_specific: bool, models: Sequence[str]) -> dict[str, Any]:
+    """`classes`: EVERY task class that the harness serves -> its gain on validation tasks; None: it has none, so nothing is known about it. `models`: those the
+    change was validated with and helps. The classes that gained and these models are all that the change is for, whichever way it goes."""
     gained = sorted(c for c, d in classes.items() if d is not None and d > 0)
     if not gained:
-        return {"disposition": "ARCHIVE", "task_classes": [], "model": None}
-    if model_specific or len(gained) < len(classes):
-        return {"disposition": "ROUTE", "task_classes": gained, "model": model if model_specific else None}
-    return {"disposition": "MERGE", "task_classes": gained, "model": None}
+        return {"disposition": "ARCHIVE", "task_classes": [], "models": []}
+    return {"disposition": "ROUTE" if model_specific or len(gained) < len(classes) else "MERGE", "task_classes": gained, "models": sorted(models)}
+
+
+def reach(now: Mapping[str, Any], where: Mapping[str, Any]) -> dict[str, Any]:
+    """`validated` of the harness record after a merged change: the classes and models it was validated for, and the settings that every other run keeps, which
+    are those of the last ordinary release. A change merged onto an earlier merged one holds only where both were validated."""
+    was = now.get("validated")
+    if was is None:
+        return {"task_classes": list(where["task_classes"]), "models": list(where["models"]), "otherwise": context_settings(now["config"])}
+    return {**{k: sorted(set(was[k]) & set(where[k])) for k in ("task_classes", "models")}, "otherwise": was["otherwise"]}
 
 
 def variant_eligible(variant: Mapping[str, Any], controls: Mapping[str, str], installed_digest: str | None) -> tuple[str, list[str]]:
@@ -71,12 +82,12 @@ class VariantRegistry:
         if rec["approval_id"] != approval:
             raise PolicyDenied("the approval in force is not the one this installation began with")
         facts = decided["facts"]
-        where = disposition(facts["classes"], facts["model_specific"], rec["plan"]["models"][0])
+        where = disposition(facts["classes"], facts["model_specific"], facts["models"])
         if where["disposition"] != "ROUTE":
             raise PreconditionFailed(f"this change is not routed but: {where['disposition']}")
         key, vid = key_of(rec["plan"]["unit"]), derived_id("hrv", candidate_id)
         row = {"variant_id": vid, "version": 1, "candidate_id": candidate_id, "approval_id": approval, "base_digest": rec["base_digest"],
-               "candidate_digest": rec["plan"]["candidate_digest"], "task_classes": list(where["task_classes"]), "model": where["model"],
+               "candidate_digest": rec["plan"]["candidate_digest"], "task_classes": list(where["task_classes"]), "models": list(where["models"]),
                "settings": {key: thaw(facts["candidate"].config()[key])}, "validated_under": dict(facts["controls"]),
                "gain": {c: facts["classes"][c] for c in where["task_classes"]}, "status": "VALIDATED"}
         old, version = o._read(VARIANT, vid)
@@ -103,22 +114,27 @@ class VariantRegistry:
             return ["its candidate is not installed with the owner's approval that it names"]
         if self.optimiser.approval_state(rec["approval_id"]) in (None, "REVOKED", "DENIED"):
             return ["the owner's approval was taken back"]
-        was = {k: v.get(k) for k in ("base_digest", "candidate_digest", "settings", "task_classes", "model")}
+        was = {k: v.get(k) for k in ("base_digest", "candidate_digest", "settings", "task_classes", "models")}
         if was != {k: rec["variant"].get(k) for k in was}:
             return ["it is not what was approved and installed"]
         return []
 
     def route(self, task_class: str, model: str) -> dict[str, Any]:
-        """The settings of a run of this class with this model, and why: the eligible variant with the largest gain, else the default. Nothing but
-        applied optimisable settings ever comes from a variant."""
+        """The settings of a run of this class with this model, and why: the eligible variant with the largest gain, else the default. A default
+        that holds a merged change is for the classes and models it was validated for; any other run gets the settings of the last ordinary release, and no variant,
+        because a variant was compared with that default. Nothing but applied optimisable settings ever comes from a variant."""
         self._phase()
         controls = self.controls()
         now = self.optimiser.installed()
         if now is None:
             raise PreconditionFailed("no installed harness is recorded")
+        limits = now.get("validated")
+        if limits is not None and (task_class not in limits["task_classes"] or model not in limits["models"]):
+            out = {"variant_id": None, "harness_digest": now["digest"], "context_config": thaw(limits["otherwise"]), "stale": []}
+            return {**out, "digest": record_digest(out)}
         passed, skipped = [], []
         for v in self.variants():
-            if task_class not in v["task_classes"] or v["model"] not in (None, model) or v["status"] == "ARCHIVED":
+            if task_class not in v["task_classes"] or model not in v["models"] or v["status"] == "ARCHIVED":
                 continue
             state, why = variant_eligible(v, controls, now["digest"])
             if set(v["settings"]) - set(contract()["applied_keys"]) or set(v["settings"]) & set(config_model().mandatory):

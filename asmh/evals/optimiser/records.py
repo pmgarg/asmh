@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
-from asmh.core.api import NotFound, PolicyDenied, ReadView, record_digest, thaw
+from asmh.core.api import NotFound, PolicyDenied, ReadView, project_owners, record_digest, thaw
 
 CANDIDATE, INSTALLED = "harness_candidate", "harness_installed"
 OPTIMISER = {"id": "asmh-optimiser", "kind": "service"}
@@ -55,8 +55,6 @@ class ProjectRecords:
         return rec, {"candidate_id": candidate_id, "version": rec["registered"]["version"], "event": env["id"], "digest": registration(self.project_id, rec)}
 
     def owners(self) -> set[str]:
-        """The human owners in the project's own record."""
+        """Who owns the project at this moment; asked at each use, never kept."""
         with self.store.read() as u:
-            p = ReadView(u).projection("project", self.project_id)
-        rows = () if p is None else p.data.get("owners") or ()
-        return {o["id"] for o in rows if isinstance(o, Mapping) and o.get("kind") == "human" and isinstance(o.get("id"), str)}
+            return project_owners(ReadView(u), self.project_id)

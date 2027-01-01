@@ -29,6 +29,7 @@ from asmh.evals.api import GRADING, TrialResult  # noqa: E402
 from asmh.evals.optimiser.loop import CANDIDATE, Optimiser, artifact_of  # noqa: E402
 from asmh.evals.optimiser.observe import RunSeen, Seen  # noqa: E402
 from asmh.evals.optimiser.records import ProjectRecords  # noqa: E402
+from asmh.evals.optimiser.registration import STATEMENT  # noqa: E402
 from asmh.evals.optimiser.rounds import EvaluationRounds, Rollout, RoundBook, settlement_body  # noqa: E402
 from asmh.evals.optimiser.variants import VariantRegistry  # noqa: E402
 from asmh.core.api import record_digest  # noqa: E402
@@ -46,7 +47,7 @@ from tests.dev.test_sr23_promotion import cred  # noqa: E402
 OWNER = {"id": "olivia", "kind": "human"}
 TRAINING = ("tr-careless-1", "tr-careless-2", "tr-careful-1")
 VALIDATION = ("va-careless-1", "va-careful-1", "va-hard-1")
-CLASSES = {t: "greenfield" for t in (*TRAINING, *VALIDATION)}
+TASKS = (*TRAINING, *VALIDATION)
 CONTROLS = {"policy": "sha256:" + "a" * 64, "middleware": "sha256:" + "b" * 64}
 
 
@@ -61,7 +62,19 @@ def admit(task, set_=None, author=("asmh-task-writer", "service")):
     return PUBLIC.issue(task_id=task, task_digest="sha256:" + "d" * 64, set_=set_, validity_status="VALID", admitted_tests=_tests_of(task), manifest=m)
 
 
-ADMISSIONS = [admit(t) for t in (*TRAINING, *VALIDATION)]
+ADMISSIONS = [admit(t) for t in TASKS]
+WRITER = {"id": "asmh-task-writer", "kind": "service", "people": ["Wanda Weiss"]}
+TESTER = {"id": "tess", "kind": "human", "people": ["Tess Thal"]}
+
+
+def registration_body(prj, version=1, *, tasks=TASKS, task_classes=None, admissions=None, written_by=(WRITER,), tests_reviewed_by=(TESTER,), review_signed_by=(), **changes):
+    """What an owner registers. `task_classes`: task -> class, else "greenfield"."""
+    digest = {a.admission.task_id: a.admission.manifest_digest for a in (*ADMISSIONS, *(admissions or ()))}
+    of = {t: (task_classes or {}).get(t, "greenfield") for t in tasks}
+    rows = {t: {"set": "TRAINING" if t.startswith("tr-") else "VALIDATION", "manifest_digest": digest[t], "task_class": of[t], "written_by": [dict(x) for x in written_by],
+                "tests_reviewed_by": [dict(x) for x in tests_reviewed_by], "review_signed_by": [dict(x) for x in review_signed_by]} for t in tasks}
+    return {"statement": STATEMENT, "project_id": prj, "version": version, "classes": sorted(set(of.values())), "models": ["m-1", "m-2"], "trials": {"diagnosis": 3, "round": 2},
+            "token_cap": 5000, "budget_usd": {"diagnosis": 5.0, "round": 4.0}, "tasks": rows, **changes}
 
 
 class ScriptedAgents:
@@ -139,12 +152,13 @@ class World:
         self.owner = cred("olivia", OWNER_APPROVER)
         self.trust = self.register()
         self.agents, self.controls = agents or ScriptedAgents(), dict(CONTROLS)
+        self.registered = {self.prj: signed_by(self.owner, registration_body(self.prj))}
         self.rounds = EvaluationRounds(self.agents, VERIFIER, self.service, RoundBook(tmp_path / "rounds.sqlite"), **self._service(self.prj))
         self.opt = Optimiser(self.eng, self.approvals, trust=self.trust, clock=self.clock.dt, project_id=self.prj, service=self.rounds, keys=signing[1], trust_policy=TRUST)
         self.variants, self.signing = VariantRegistry(self.opt, controls=lambda: self.controls), signing
 
     def _service(self, prj):
-        return dict(records=ProjectRecords(self.eng.store, prj), manifests=MANIFESTS.get, trust=self.trust, controls=lambda: self.controls, environment_digest=ENV, clock=self.clock.dt)
+        return dict(records=ProjectRecords(self.eng.store, prj), manifests=MANIFESTS.get, registration=lambda: self.registered[prj], trust=self.trust, controls=lambda: self.controls, environment_digest=ENV, clock=self.clock.dt)
 
     def register(self, *more):
         """The register of keys: the service, the owner and `more` (credential, person)."""
@@ -152,16 +166,34 @@ class World:
         reg = ReviewerRegister([{"identity": c.identity, "role": c.role, "key_id": c.key_id, "algorithm": c.algorithm, "status": "ACTIVE", **({"person": p} if p else {})} for c, p in rows])
         return ReviewerTrust(reg, [c for c, _ in rows])
 
+    def evaluation(self, *, by=None, prj=None, **changes):
+        """The owner registers the next version of what an evaluation is made of."""
+        prj = prj or self.prj
+        version = changes.pop("version", self.registered[prj]["body"]["version"] + 1 if prj in self.registered else 1)
+        self.registered[prj] = signed_by(by or self.owner, registration_body(prj, version, **changes))
+        return self.registered[prj]
+
+    def transfer(self, owner, prj=None, former=("olivia",)):
+        """The organisation records another owner of the project: the record of phase 7, which its approved change MEMBER writes (policy/organisation.py)."""
+        from asmh.core.budget import _stable_id
+        prj = prj or self.prj
+        rid = _stable_id("art", "organisation", "member", prj)
+        with self.eng.store.read() as u:
+            p = u.projections.get("record:organisation_member", rid)
+        self.eng.put_record("organisation_member", rid, {"project": prj, "organisation": "prj_org", "owner": owner, "former_owners": list(former)}, project_id=prj, actor=SVC,
+                            idempotency_key=f"{rid}:{owner}", expected_version=0 if p is None else p.version)
+
     def settle(self, base, why="the machine was lost", by=None, rounds=None):
         """The owner settles the one interrupted attempt on this base."""
         rounds, by = rounds or self.rounds, by or self.owner
         (a,) = [a for a in rounds.account(base.digest())["attempts"] if a["state"] in ("OPEN", "BROKEN")]
         rounds.settle(signed_by(by, settlement_body(rounds.project_id, a, why)))
 
-    def other_project(self, owner="olivia"):
+    def other_project(self, owner="olivia", by=None):
         """(rounds, optimiser, variants) of another project on the same engine, with the same evaluation service and the same book."""
         prj = new_id("prj")
         self.eng.create("project", prj, project_id=prj, actor=SVC, idempotency_key="c2", data=k5_project(request_accepted=True, owner=owner, risk_class="LOW"))
+        self.evaluation(prj=prj, by=by)
         rounds = EvaluationRounds(self.agents, VERIFIER, self.service, self.rounds.book, **self._service(prj))
         opt = Optimiser(self.eng, self.approvals, trust=self.trust, clock=self.clock.dt, project_id=prj, service=rounds, keys=self.signing[1], trust_policy=TRUST)
         return rounds, opt, VariantRegistry(opt, controls=lambda: self.controls)
@@ -169,14 +201,16 @@ class World:
     def adopt(self, harness, release="release-1", opt=None):
         return (opt or self.opt).adopt(**signed_build(self.signing, harness, release=release))
 
-    def diagnosis(self, base, trials=3, tasks=TRAINING, admissions=None):
+    def diagnosis(self, base, admissions=None):
         if self.opt.installed() is None:
             self.adopt(base)
-        return self.rounds.observe_training(base, "m-1", admissions or ADMISSIONS, tasks, trials=trials, budget_usd=5.0)
+        return self.rounds.observe_training(base, admissions or ADMISSIONS)
 
-    def propose(self, base, diagnosis=None, **kw):
-        args = {"validation_tasks": VALIDATION, "task_classes": CLASSES, "trials": 2, "models": ["m-1", "m-2"], "token_cap": 5000, "budget_usd": 4.0, **kw}
-        return self.opt.propose(base, self.diagnosis(base) if diagnosis is None else diagnosis, **args)
+    def propose(self, base, diagnosis=None, *, signal=None, change=None, entries=None, **registered):
+        """`registered`: what the owner registers otherwise before the diagnosis."""
+        if registered:
+            self.evaluation(**registered)
+        return self.opt.propose(base, self.diagnosis(base) if diagnosis is None else diagnosis, signal=signal, change=change, entries=entries)
 
     def statements(self, base, rec):
         return {"round_": self.rounds.validate(base, rec["candidate_id"], ADMISSIONS), "transfer": [self.rounds.validate(base, rec["candidate_id"], ADMISSIONS, model="m-2")],

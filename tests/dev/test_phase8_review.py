@@ -12,7 +12,7 @@ from asmh.evals.optimiser.control_map import build
 from asmh.evals.optimiser.diagnosis import label_body
 from asmh.evals.optimiser.rounds import LOST_AFTER_S, MAX_RETRIES, LEDGER, RoundBook, settlement_body, sign
 from asmh.evals.optimiser.variants import VARIANT, disposition
-from tests.dev.phase8_world import ADMISSIONS, OWNER, TRAINING, VALIDATION, World, artifact_of, base, signed_build, signed_by
+from tests.dev.phase8_world import ADMISSIONS, MANIFESTS, OWNER, TRAINING, VALIDATION, World, admit, artifact_of, base, signed_build, signed_by
 from tests.dev.test_harness_release import svc  # noqa: F401  (fixture)
 from tests.dev.test_sr23_promotion import cred
 from tests.dev.test_phase8_loop import OFF, REMINDERS, grant, release, result, sealed, to_validated, variant_world
@@ -176,7 +176,7 @@ def test_a_class_that_gains_in_training_only_gets_no_variant(w, tmp_path, svc): 
 def test_a_class_without_validation_tasks_is_unknown_and_training_alone_validates_nothing(w):
     rec = verdict(w, lambda side, key, out: out, task_classes={**dict.fromkeys(VALIDATION, "a"), **dict.fromkeys(TRAINING, "b")})
     assert rec["state"] == "VALIDATED" and rec["result"]["classes"]["b"] is None and rec["result"]["classes"]["a"] > 0
-    assert disposition({"a": 0.3, "b": None}, False, "m-1") == {"disposition": "ROUTE", "task_classes": ["a"], "model": None} and disposition({"b": None}, False, "m-1")["disposition"] == "ARCHIVE"
+    assert disposition({"a": 0.3, "b": None}, False, ["m-1"]) == {"disposition": "ROUTE", "task_classes": ["a"], "models": ["m-1"]} and disposition({"b": None}, False, ["m-1"])["disposition"] == "ARCHIVE"
 
 
 def test_a_gain_on_training_tasks_alone_is_rolled_back(w):
@@ -196,7 +196,7 @@ def dear_try(w, b, usd=5.0):
     """Another try on the base, cut short before anybody kept a statement of it."""
     spend, w.agents.spend = w.agents.spend, usd
     with pytest.raises(PolicyDenied, match="above its share"):
-        w.rounds.observe_training(b, "m-9", ADMISSIONS, TRAINING, trials=2, budget_usd=6.0)
+        w.rounds.observe_training(b, ADMISSIONS)
     w.agents.spend = spend
     w.settle(b)
 
@@ -376,10 +376,18 @@ def test_a_lost_attempt_is_settled_keeps_its_cost_and_signs_nothing_later(tmp_pa
 
 
 # ------------------------------------------------------------------------------------------------ second review: the book belongs to one project (IR02, IR04, IR05)
+def labelled_by_two(w, d, *more):
+    """The same right label of every failure by two people, Lea Lang and Max Moll."""
+    lea, max_ = cred("lea", "LABELLER"), cred("max", "LABELLER")
+    w.opt.trust = w.rounds.trust = w.register((lea, "Lea Lang"), (max_, "Max Moll"), *more)
+    return [{"trace_digest": s["trace_digest"], "root_cause": "HARNESS_DEFECT", "by": c.identity, "kind": "HUMAN", "key_id": c.key_id,
+             "signature": c.sign(label_body(s["task_id"], s["trace_digest"], "HARNESS_DEFECT"))} for s in d["body"]["clusters"][0]["spans"] for c in (lea, max_)], (lea, max_)
+
+
 def broken_try(w, b):
     w.agents.spend = 9.0
     with pytest.raises(PolicyDenied, match="above its share"):
-        w.rounds.observe_training(b, "m-9", ADMISSIONS, TRAINING, trials=2, budget_usd=6.0)
+        w.rounds.observe_training(b, ADMISSIONS)
     w.agents.spend = 0.01
     return w.rounds.account(b.digest())["attempts"][-1]
 
@@ -388,7 +396,7 @@ def test_another_project_learns_nothing_of_the_book_and_changes_nothing_in_it(w)
     b = base(**OFF)
     rec = to_validated(w, b)
     w.opt.charge(rec["candidate_id"], b)
-    rounds, opt, _ = w.other_project(owner="mia")
+    rounds, opt, _ = w.other_project()
     w.adopt(b, opt=opt)
     mine = w.rounds.account(b.digest())
     assert mine["spent_on_base_usd"] > 0 and mine["hold"]["candidate_id"] == rec["candidate_id"]
@@ -398,7 +406,7 @@ def test_another_project_learns_nothing_of_the_book_and_changes_nothing_in_it(w)
                  lambda: rounds.validate(b, rec["candidate_id"], ADMISSIONS), lambda: rounds.security(b, rec["candidate_id"])):
         with pytest.raises(NotFound):
             call()
-    assert rounds.observe_training(b, "m-1", ADMISSIONS, TRAINING, trials=2, budget_usd=1.0)                 # nor does the hold of one stop the other
+    assert rounds.observe_training(b, ADMISSIONS)                 # nor does the hold of one stop the other
     assert w.rounds.account(b.digest()) == mine
 
 
@@ -427,18 +435,15 @@ def test_only_an_owner_settles_and_only_with_a_signature(w):
 
 
 # ------------------------------------------------------------------------------------------------ second review: who wrote a task stands in its record (IR08)
-@pytest.mark.parametrize("author,counts", [(("asmh-task-writer", "service"), True), (("ann", "human"), True), (("max", "human"), False), (("max-private", "human"), False),
-                                           (("unknown-person", "human"), False)])
+@pytest.mark.parametrize("author,counts", [(("ann", "human"), True), (("max", "human"), False), (("max-private", "human"), False), (("unknown-person", "human"), False)])
 def test_an_author_is_excluded_by_the_records(w, author, counts):
     """`accuracy` takes no list of authors. The author is known by any key they ever had; one whose person nobody knows lets no label count."""
-    from tests.dev.phase8_world import admit
     b = base(**OFF)
-    d = w.diagnosis(b, admissions=[admit(t, author=author) for t in TRAINING])
+    adm = [admit(t, author=author) for t in TRAINING]
+    w.evaluation(admissions=adm, written_by=[{"id": author[0], "kind": author[1], "people": []}])
+    d = w.diagnosis(b, admissions=adm)
     w.propose(b, d)
-    lea, max_ = cred("lea", "LABELLER"), cred("max", "LABELLER")
-    w.opt.trust = w.register((lea, "Lea Lang"), (max_, "Max Moll"), (cred("max-private", "HELDOUT_TASK_AUTHOR"), "Max Moll"), (cred("ann", "HELDOUT_TASK_AUTHOR"), "Ann Aal"))
-    labels = [{"trace_digest": s["trace_digest"], "root_cause": "HARNESS_DEFECT", "by": c.identity, "kind": "HUMAN", "key_id": c.key_id,
-               "signature": c.sign(label_body(s["task_id"], s["trace_digest"], "HARNESS_DEFECT"))} for s in d["body"]["clusters"][0]["spans"] for c in (lea, max_)]
+    labels, _ = labelled_by_two(w, d, (cred("max-private", "HELDOUT_TASK_AUTHOR"), "Max Moll"), (cred("ann", "HELDOUT_TASK_AUTHOR"), "Ann Aal"))
     got = w.opt.accuracy(labels)
     assert got["against_people"]["status"] == ("MEASURED" if counts else "NOT_ESTABLISHED") and bool(got["refused"]) is not counts
     with pytest.raises(TypeError):
@@ -446,11 +451,15 @@ def test_an_author_is_excluded_by_the_records(w, author, counts):
 
 
 def test_a_task_whose_record_names_no_author_is_not_diagnosed(w):
-    from tests.dev.phase8_world import MANIFESTS, admit
     b = base(**OFF)
+    adm = [admit(t, author=None) for t in TRAINING]
+    w.evaluation(admissions=adm)
     with pytest.raises(PolicyDenied, match="does not say who wrote it"):
-        w.diagnosis(b, admissions=[admit(t, author=None) for t in TRAINING])
+        w.diagnosis(b, admissions=adm)
     adm = [admit(t, author=("zoe", "human")) for t in TRAINING]
+    w.evaluation(admissions=adm)
+    with pytest.raises(PolicyDenied, match="names zoe as the author, its registration does not"):
+        w.diagnosis(b, admissions=adm)
     digest = adm[0].admission.manifest_digest
     MANIFESTS[digest] = {**MANIFESTS[digest], "produced_by": {"principal": {"id": "somebody-else", "kind": "human"}}}
     with pytest.raises(PolicyDenied, match="does not say who wrote it"):                                       # not the manifest that was signed
@@ -501,7 +510,7 @@ def test_nothing_is_evaluated_before_the_candidate_is_registered(w):
     n, cand = len(w.agents.calls), build(b, REMINDERS, True)
     with pytest.raises(NotFound):
         w.rounds.validate(b, "hrc_01J00000000000000000000001", ADMISSIONS)
-    for call in (lambda: w.rounds.observe_training(cand, "m-1", ADMISSIONS, TRAINING, trials=2, budget_usd=1.0),):          # the candidate tried out as if it were installed
+    for call in (lambda: w.rounds.observe_training(cand, ADMISSIONS),):          # the candidate tried out as if it were installed
         with pytest.raises(PolicyDenied, match="not the harness installed in the project"):
             call()
     rec = w.propose(b, d)
@@ -512,8 +521,6 @@ def test_nothing_is_evaluated_before_the_candidate_is_registered(w):
                                             (new({"manifest": {**rec["manifest"], "predicted_fixes": ["va-hard-1"]}}), None, "no manifest as it was registered"),
                                             (new({"plan": {**plan, "candidate_digest": "sha256:" + "0" * 64}}), None, "not the candidate of the plan"),
                                             (new({"plan": {**plan, "base_digest": base().digest()}}), None, "another base"), (new({"plan": {**plan, "trials": 1}}), None, "plan of the candidate is refused"),
-                                            (new({"plan": {**plan, "training_tasks": ["tr-careless-1"], "task_classes": {t: c for t, c in plan["task_classes"].items() if t not in TRAINING[1:]},
-                                                           "entries": [{**plan["entries"][0], "predicted_fixes": ["tr-careless-1"]}]}}), None, "does not rest on a diagnosis"),
                                             (new({"diagnosis": {**d, "body": {**d["body"], "model": "m-2"}}}), None, "signature"))):
         cid = f"hrc_01J0000000000000000000001{i}"
         write(w, cid, {**row, "candidate_id": cid}, actor)
