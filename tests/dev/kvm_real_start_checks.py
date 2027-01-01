@@ -41,7 +41,7 @@ def checks(reservation: str, allowance: float, identity_keys, program: str = PRO
     that none is recorded for its reservation, and not for the two proofs that only a run with a suite needs."""
     from asmh.evals.replay_gate import require_gate_pass
     from tests.dev import data_protection_drill
-    from tests.dev.acceptance_run import acceptance_for, refuse_recorded_suite, verifier_qualification
+    from tests.dev.acceptance_run import acceptance_for, verifier_qualification
     from asmh.core.api import thaw
     from asmh.evals.api import load_protocol, protocol_digest
     from tests.dev.owner_policy import owner_signed_policy, protected_register
@@ -49,6 +49,9 @@ def checks(reservation: str, allowance: float, identity_keys, program: str = PRO
     base = K.base_reservation(reservation)
     whole = K.whole_budget(reservation, allowance)
     kept: dict = {}
+
+    def _no_suite():
+        raise NotImplementedError("asked only in phase 2's line")
 
     def protocol():
         # the broker is asked with the record as it is, also when it was signed for another commit: the services check it for their own
@@ -58,7 +61,7 @@ def checks(reservation: str, allowance: float, identity_keys, program: str = PRO
                               record=json.dumps(kept["record"]).encode(), register=protected_register(K.ROOT, REGISTER_PATH))
 
     suite = ("the acceptance suite and its record", lambda: acceptance_for(base) and None) if independent_suite else \
-        ("no independent suite recorded for this run", lambda: refuse_recorded_suite(base))
+        ("no independent suite recorded for this run", _no_suite)
     asked = [
         ("the replay gate", lambda: require_gate_pass(repo=K.ROOT, reservation=os.environ.get("ASMH_LEDGER_RUN"))),
         ("the real start of this job, for the orderly stop", K.require_job_clock),

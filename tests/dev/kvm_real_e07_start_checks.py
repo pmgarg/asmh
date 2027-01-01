@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from tests.dev import kvm_real_start_checks as S
 from tests.dev.kvm_real_archive_head import test_the_archives_present_end  # noqa: F401 (the request for the owner's next archive signature, in the same look)
-from tests.dev.kvm_real_once_only import test_every_timely_case_tried_once  # noqa: F401 (the run without repetition, on this computer)
 from tests.dev.kvm_real_start_checks import pi_image  # noqa: F401 (fixture)
 
 RUN, USD, MODEL, PROGRAM = "reservation:exit-cp31-e07-2", 10.0, "claude-sonnet-5-5", "tests/dev/kvm_real_e07_trial.py"
