@@ -1526,8 +1526,7 @@ class ControlPlane:
         kms.before_destroy, store.away_elsewhere = expiry.record_end, expiry.away_there
         store.recorded_holds = self._recorded_holds          # SEC-04: a hold is the owner's signed, logged decision
         store.of_this_log = self._of_this_log                # V-SB-01: the volume is shared, the holds are in each log
-        from asmh.core.api import SqliteStateStore
-        if isinstance(self.store, SqliteStateStore):
+        if self.store.seals_content:
             self.store.content_cipher = cipher              # cp23 B1: new events and projections sealed per project
         boundary = {"state store": getattr(self.store, "path", None), "data root (KMS, protected store)": root,
                     "evidence": evidence_root, "artifacts": artifacts_root,
@@ -3148,11 +3147,12 @@ class ControlPlane:
         or containing a sandbox root, group/world writable, owned by a sandbox identity: refused). Without roots the
         audit cannot run; recovery_problems() then names it and a qualified trial refuses the plane."""
         path = getattr(self.store, "path", None)
-        if path is None or not self.sandbox_roots:
+        if not self.sandbox_roots or (path is None and not getattr(self.store, "access_checked", False)):
             return
         from asmh.core.api import is_under_any, require_safe_store
         roots = (self.sandbox_roots,) if isinstance(self.sandbox_roots, (str, os.PathLike)) else self.sandbox_roots
-        require_safe_store(path, sandbox_roots=tuple(roots))
+        if path is not None:                      # a database checked who can reach it when it was opened (phase 7)
+            require_safe_store(path, sandbox_roots=tuple(roots))
         anchor = getattr(self.log_anchor, "path", None)
         if anchor is not None:                    # the anchor file is the control plane's too (LLD C02.1)
             if is_under_any(anchor, tuple(roots)):

@@ -257,6 +257,8 @@ def _phase_class_gate(draft: EventDraft, current: Callable[[str, str], Any] | No
 
 class StateStore(ABC):
     """Common behaviour: id/clock injection, read-only mode, chain verification."""
+    seals_content = False             # can hold sealed content (`content_cipher`)
+    access_checked = False            # who can reach the store was checked when it was opened (a store without a file)
 
     def __init__(self, *, ids: Callable[[], str] | None = None, clock: Callable[[], datetime] | None = None,
                  max_outbox_attempts: int = MAX_OUTBOX_ATTEMPTS):
@@ -1314,6 +1316,7 @@ _CHECKPOINTER = _WalCheckpointer()
 class SqliteStateStore(StateStore):
     """v1 store on one SQLite file. Use one instance per process; instances in several processes on the same file
     are serialised by SQLite (`BEGIN IMMEDIATE`)."""
+    seals_content = True
     CHECKPOINT_EVERY = 8              # commits between background checkpoint requests (_WalCheckpointer)
     WAL_BOUND_FRAMES = 4000           # automatic checkpoint while the background pass runs (16 MiB of 4 KiB pages)
     DEFAULT_AUTOCHECKPOINT = 1000     # SQLite's default, restored when the background pass stops

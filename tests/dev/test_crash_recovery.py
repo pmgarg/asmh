@@ -302,7 +302,7 @@ def _spawn(tmp: Path, name: str, kind: str, kill_at: int, ids: dict) -> dict:
     d.mkdir(parents=True)
     paths = {"db": d / "state.db", "ws": _git_workspace(d / "ws"), "ext": d / "external.log", "ack": d / "ack.jsonl",
              "trace": d / "trace.json"}
-    env = {**os.environ, "PYTHONPATH": str(ROOT), "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(ROOT), os.environ.get("PYTHONPATH", "")]), "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
     proc = subprocess.run([sys.executable, str(Path(__file__).resolve()), *map(str, (
         paths["db"], paths["ws"], paths["ext"], paths["ack"], paths["trace"], kind, kill_at, json.dumps(ids)))],
         cwd=str(ROOT), env=env, capture_output=True, text=True, timeout=300)

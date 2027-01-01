@@ -1,6 +1,7 @@
 """Builder-test fixtures. The approved-policy register is replaced by two development fixture policies for every
 test, except tests that request `real_policy_register` and the files of the real runs, `PAID_RUNS` (which see the real register)."""
 import gc
+import os
 
 import pytest
 
@@ -12,6 +13,9 @@ PAID_RUNS = ("kvm_real_", "kvm_rm_", "kvm_explorer_model_run.py", "research_leve
 
 def pytest_configure(config):
     config.addinivalue_line("markers", "needs_root: only root can run it; for another user it is run with sudo (tests/dev/as_root.py)")
+    if os.environ.get("ASMH_TEST_STORE") == "postgres":            # phase 7: the same suites on the other store (tests/dev/pg_support.py)
+        from tests.dev.pg_support import use_everywhere
+        use_everywhere()
 
 
 @pytest.hookimpl(tryfirst=True)
