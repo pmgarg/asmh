@@ -43,9 +43,11 @@ from asmh.evals.reviewers import INDEPENDENT_VERIFIER, OWNER_APPROVER, SECURITY_
 from asmh.evals.source_review import RunnerSourceReviewer, SourceReviewPort
 from asmh.policy.api import binds_digest
 from asmh.security.api import VIEW_RECORD
+from asmh.verify.api import observation
 
 PACKET_FORMAT, DECISION_FORMAT = "asmh-approval-review-packet/1", "asmh-approval-review/1"
 PACKET_FILE, DECISION_FILE, REFUSAL_FILE = "packet.json", "decision.json", "refused.txt"
+METHODS = observation.SUBJECT
 VERDICTS = ("APPROVE", "DENY")
 BODY_AT = "body_at"                      # on the runner's computer; the person reads it with asmh.verify.controller_reading
 SIGNERS = {"reviewer": (INDEPENDENT_VERIFIER, OWNER_APPROVER), "owner": (OWNER_APPROVER,), "security_approver": (SECURITY_APPROVER,)}
@@ -89,7 +91,10 @@ EFFECTS = {("ESCALATION", "task"): "APPROVE lets the stopped task go on, as you:
            ("ENVIRONMENT_REGISTRY", "environment_registry"): "STATE records the project's environments; with no production environment: "
            '[{"name": "production", "kind": "PRODUCTION", "production": "NONE"}]',
            ("DENIED_ESCALATION", "denied_escalation"): "you denied this escalation, so the run stays held; REOPEN lets it try again from the "
-           "start. Leave it unsigned to keep it held"}
+           "start. Leave it unsigned to keep it held",
+           ("REVIEW", METHODS): "APPROVE confirms, criterion by criterion, that the check named for it can show what the criterion means, without "
+           "anything that this check cannot do. Not sure about one is DENY: nothing is built, and the design (or the requirement) is revised with "
+           "your words. An APPROVE gives the verifier no ability that it does not have"}
 BUDGET_STOPS = ("BUDGET_EXHAUSTED", "budget.exhausted")
 BOUND = ("project_id", "approval_id", "binds_digest")
 
@@ -174,10 +179,24 @@ def _problem(packet: Mapping[str, Any], body: Mapping[str, Any]) -> str | None:
     return None
 
 
+def methods_of(packet: Mapping[str, Any]) -> dict | None:
+    """The table of a question how each criterion is verified (None: another question), checked against what the approval binds and asks."""
+    a = packet.get("approval") or {}
+    subj = a.get("subject") or {}
+    if subj.get("type") != METHODS:
+        return None
+    t = ((packet.get("content") or {}).get(f"record:{observation.RECORD}/{subj.get('id')}") or {}).get("table")
+    if not isinstance(t, Mapping) or (a.get("binds") or {}).get("artifact_digests") != [observation.table_digest(t)] \
+            or sorted(a.get("required_acknowledgements") or ()) != sorted(observation.acknowledgements(t)):
+        raise ValidationError("the packet does not hold the table that its approval binds: nothing to sign; the run has to ask again")
+    return dict(t)
+
+
 def decision_body(packet: Mapping[str, Any], verdict: str, *, identity: str, role: str, key_id: str, notes: str = "",
                   acknowledged: Any = (), reviewed_at: str | None = None, statement: Mapping[str, Any] | None = None) -> dict:
     if packet.get("format") != PACKET_FORMAT:
         raise ValidationError("not an approval review packet")
+    methods_of(packet)
     if role not in signer_roles(packet):
         raise PolicyDenied(f"this approval is signed with a key in one of {list(signer_roles(packet))}, not {role}")
     body = {"format": DECISION_FORMAT, "packet_digest": packet_digest(packet), **{k: packet[k] for k in BOUND},
@@ -294,6 +313,8 @@ def content_of(store: Any, protected_store_of: Callable[[str], Any] | None, appr
             named = p.entity_id == subj.get("id") or (           # a dependency view: the approval names its digest
                 p.entity_type == VIEW_RECORD and record_digest(data.get("view") or {}) == subj.get("id"))
             if named and data.get("project_id") in (None, pid):
+                if subj.get("type") == METHODS and p.entity_type != f"record:{observation.RECORD}":
+                    continue                                 # the table names the design by its digest; the person judges the table
                 out[f"{p.entity_type}/{p.entity_id}"] = data
             elif data.get("project_id") == pid and str(approval["id"]) in json.dumps(data, default=str):
                 related[f"{p.entity_type}/{p.entity_id}"] = data
@@ -598,4 +619,4 @@ class RunnerApprovalReviewer:
 
 
 __all__ = ["ApprovalReviewPort", "BODY_AT", "DECISION_FORMAT", "PACKET_FORMAT", "RunnerApprovalReviewer", "confirmation_phrase", "no_defect_decision",
-           "content_of", "decision_body", "design_decision", "designs_shown", "nobody_signs", "packet_digest", "sign_decision", "signer_roles", "verdicts_of", "verify_decision"]
+           "content_of", "decision_body", "methods_of", "design_decision", "designs_shown", "nobody_signs", "packet_digest", "sign_decision", "signer_roles", "verdicts_of", "verify_decision"]

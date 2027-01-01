@@ -345,3 +345,8 @@ __all__ += ["ENDED_BY_SERVICE", "deletion_records_of", "end_restored", "kept_tes
 from asmh.verify.controller_orders import SHRED_DAYS  # noqa: E402
 
 __all__ += ["SHRED_DAYS"]
+
+# which way verifies each criterion, as one table that a person signs (review of 48bfbd9f)
+from asmh.verify import observation  # noqa: E402
+
+__all__ += ["observation"]

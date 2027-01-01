@@ -92,6 +92,7 @@ from asmh.sched.run_admission import RunAdmission
 from asmh.sched.phase2_design import DesignCompiler
 from asmh.sched.phase2_repo import RepositoryUnderstanding, accepted_repository, brownfield_index_verified, intake_index, intake_index_problem
 from asmh.sched.proposals import ProposalPipeline, committed_profiles, design_committers, planner_committers
+from asmh.sched import verification_methods
 from asmh.sched.trace_nodes import trace_node_versions
 from asmh.sched.triggers import TriggerRouter
 from asmh.sched.turns import LockOrderViolation
@@ -975,6 +976,7 @@ class ControlPlane:
                               RESOLUTION_SUBJECT: request_resolution_binds,   # C: owner resolution (CR-0021)
                               # C: the human REQUIREMENT_REVIEW verdict record (cp22 F-runtime-02, C06.7)
                               QUALITY_SUBJECT: requirement_review_binds,
+                              verification_methods.observation.SUBJECT: verification_methods.binds,   # how each criterion is verified
                               RISK_SUBJECT: risk_binds,     # B: RISK_ACCEPTANCE of a registered risk (FR-POL-13)
                               WAIT_SUBJECT: wait_binds,     # A: escalated persistent wait (checkpoint 23 B7)
                               **phase2_compat.subject_binds(self),      # S2.7.4: K06 architect review (from phase 2)
