@@ -50,7 +50,7 @@ cat > "$D/heldout-request.json" <<'HELDOUT_END'
    }
   }
  },
- "verifier_version": "asmh-verifier@sha256:763ea8a0d1e0a9b3eeb7b80c8789e0fae5be27ec5c353b8f006b2512d63e2d01"
+ "verifier_version": "asmh-verifier@sha256:e9cd5b0e5a5a7b7ff468176dd5d2df4aff073f10868f82d88fdd1075fba31d3f"
 }
 HELDOUT_END
 echo; echo "=== The hidden suite for the verifier check, 30 days ==="
