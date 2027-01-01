@@ -3,6 +3,10 @@
 The reviewer released 56e85a82 with conditions (31 December, 18:51 UTC). It is withdrawn: E07 (phase 1's paid run on 2dc6be74) was stopped after USD 5.31 for a fault
 that 56e85a82 has too. This commit joins phase 1's correction, written once for both phases. Nothing was merged to main and no paid run was started.
 
+The reviewer closed E07-IR01 and E07-IR02 on phase 1's 7aabba0d4eb986b5a0c677ddb530caa39d752424 and approved its freeze (1 January, 06:20 UTC). Phase 1 is frozen at
+7bb5c6921005bcd2959ad36048ca0844477ecfd7, which adds only the owner's two signed approvals in `governance/heldout-suite-approvals.json`; that commit is joined here, with the suites list of the governance line (request 132). This is phase 2's final version for its paid run; its product code (`asmh/`, `tools/`) is that of d10c9b6a, one test file differs. Phase 2's own part still
+needs the reviewer's targeted review.
+
 ## What was wrong
 
 1. Ordinary names were read as outside services ("read from PORT", "from OPEN to DONE"), and amounts of time as time limits ("30 minutes are free").
