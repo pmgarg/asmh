@@ -26,6 +26,16 @@ def suite():
     return None
 
 
+def put_away(folder):
+    """The signing files of earlier runs have the same names: they go into a folder of their own. A file of this run is younger than six hours."""
+    for p in [*folder.glob(f"{NAME}-sign-*.json"), *folder.glob(f"{NAME}-answers-*.json")]:
+        if time.time() - p.stat().st_mtime > 6 * 3600:
+            old = folder / "earlier-runs"
+            old.mkdir(mode=0o700, exist_ok=True)
+            os.replace(p, old / f"{int(p.stat().st_mtime)}-{p.name}")
+            print(f"put away: {p.name} of an earlier run", flush=True)
+
+
 def qa_key():
     for folder in (H / ".asmh-owner", H / "asmh-keys", H / ".ssh", H, *H.glob(".asmh*"), *H.glob("asmh*")):
         for pub in sorted(folder.glob("*.pub")) if folder.is_dir() else ():
@@ -43,6 +53,7 @@ help_ = subprocess.run([sys.executable, "tools/owner_round.py", "sign", "--help"
 wrong += [f"the tool does not start: {help_.stderr[-1500:]}"] if help_.returncode else []
 if wrong:
     sys.exit("NOT READY: " + "; ".join(wrong))
+put_away(DOWN)
 print(f"MAC READY. Leave this window open. It waits for {NAME}-sign-1.json in Downloads.", flush=True)
 done = set()
 while True:

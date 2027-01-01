@@ -17,6 +17,16 @@ KEEP.mkdir(mode=0o700, parents=True, exist_ok=True)
 seen = {"at": 0.0, "run": None, "status": None}
 
 
+def put_away(folder):
+    """The signing files of earlier runs have the same names: they go into a folder of their own. A file of this run is younger than six hours."""
+    for p in [*folder.glob(f"{NAME}-sign-*.json"), *folder.glob(f"{NAME}-answers-*.json")]:
+        if time.time() - p.stat().st_mtime > 6 * 3600:
+            old = folder / "earlier-runs"
+            old.mkdir(mode=0o700, exist_ok=True)
+            os.replace(p, old / f"{int(p.stat().st_mtime)}-{p.name}")
+            print(f"put away: {p.name} of an earlier run", flush=True)
+
+
 def say(text): print(time.strftime("%H:%M:%S"), text, flush=True)
 
 
@@ -75,6 +85,7 @@ else:
 ready = tool("collect", "--help")
 if ready.returncode:
     sys.exit("NOT READY, send me this:\n" + ready.stdout[-3000:])
+put_away(X)
 say("PAID COMPUTER READY. Leave this window open until I say that the run is over.")
 
 stop, told = KEEP / "first-run", None
