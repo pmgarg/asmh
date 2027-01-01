@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from asmh.core.api import PolicyDenied, PreconditionFailed, ReadView, thaw
+from asmh.core.api import RUNTIME_PHASE, PolicyDenied, PreconditionFailed, ReadView, thaw
 from asmh.verify.api import methods_problem, methods_question, observation as OB
 from asmh.verify.build_jobs import current_unrouted
 from tests.dev import test_integration_flow as F
@@ -52,7 +52,7 @@ def _closed(pl) -> None:
     assert why
     acts = pl.jobs.order_missing(pl.p.prj)
     assert [a["action"] for a in acts] == ["WAITING"] and not pl.authoring_tasks(), acts
-    assert why in current_unrouted(pl.p.eng, pl.p.prj, ["TO-1"])
+    assert why in current_unrouted(pl.p.eng, pl.p.prj, ["TO-1"], phase=RUNTIME_PHASE)
     with pytest.raises(PreconditionFailed) as e:
         F.fire_project(pl.p.eng, pl.p.prj, "P07", actor=F.SVC, key=F.new_id("evt"))
     # P07 of phase 2 takes the design compiler's records only and says that first; of such a record: test_p2_verification_methods.py
@@ -60,7 +60,7 @@ def _closed(pl) -> None:
 
 
 def _open(pl) -> None:
-    assert _why(pl) is None and current_unrouted(pl.p.eng, pl.p.prj, ["TO-1"]) == []
+    assert _why(pl) is None and current_unrouted(pl.p.eng, pl.p.prj, ["TO-1"], phase=RUNTIME_PHASE) == []
     assert pl.jobs.order_missing(pl.p.prj)[0]["action"] in ("ORDERED", "JOB_OPEN")
 
 
@@ -81,7 +81,7 @@ def test_what_the_word_rules_miss_reaches_no_test_and_no_plan_without_the_person
     pl = _in_design(_plane(then))
     acts = pl.jobs.order_missing(pl.p.prj)
     assert not pl.authoring_tasks() and all(a["action"] != "ORDERED" for a in acts), acts
-    assert _why(pl) and current_unrouted(pl.p.eng, pl.p.prj, ["TO-1"])
+    assert _why(pl) and current_unrouted(pl.p.eng, pl.p.prj, ["TO-1"], phase=RUNTIME_PHASE)
 
 
 def test_the_yes_of_the_evaluation_program_or_of_another_design_opens_nothing():
@@ -124,7 +124,7 @@ def test_every_gate_closes_again_when_what_was_signed_has_changed(change, monkey
         assert pl.p.state("requirement", new) == "APPROVED"
     else:
         monkeypatch.setitem(OB.LIMITS, "OTHER_PROGRAM", ("use another program of any kind", None))
-    assert _why(pl) and _why(pl) in current_unrouted(pl.p.eng, pl.p.prj, ["TO-1"])
+    assert _why(pl) and _why(pl) in current_unrouted(pl.p.eng, pl.p.prj, ["TO-1"], phase=RUNTIME_PHASE)
     assert all(a["action"] not in ("ORDERED",) for a in pl.jobs.order_missing(pl.p.prj))
     if change != "requirement":                                                  # (a changed requirement needs a new design first)
         _sign(pl)
@@ -140,7 +140,7 @@ def test_a_yes_never_gives_a_route_to_a_criterion_that_has_none(monkeypatch):
     assert _sign(pl) is None
     pl.p.cp.design_stage.step(pl.p.prj)
     assert not [a for a in pl.p.listing("approval") if a.data["subject"]["type"] == OB.SUBJECT]
-    assert current_unrouted(pl.p.eng, pl.p.prj, ["TO-1"]) and not pl.authoring_tasks()
+    assert current_unrouted(pl.p.eng, pl.p.prj, ["TO-1"], phase=RUNTIME_PHASE) and not pl.authoring_tasks()
     # a forged or old yes over the same table changes nothing: the route is computed first, whatever anybody signed
     with pl.p.store.read() as u:
         from asmh.verify.methods import _now
@@ -198,3 +198,30 @@ def test_a_product_is_not_verified_or_qualified_on_methods_nobody_has_signed(pro
         assert first["outcome"] == "PASS" and again["outcome"] != "PASS" and "no person has confirmed" in str(again), (first, again)
     finally:
         q.evidence.close()
+
+
+def test_a_gate_that_asks_again_reads_the_words_once_and_any_change_reads_them_anew(monkeypatch):
+    """CI 53076514789: every gate read all words of the design anew inside the store's read (1.4 s for 32 obligations), where the decisions of
+    the running agents wait."""
+    from asmh.verify import capabilities as CAP
+    read, real = [], CAP.obligation_route
+    monkeypatch.setattr(CAP, "obligation_route", lambda o, c, **kw: read.append(o["id"]) or real(o, c, **kw))
+    monkeypatch.setattr(CAP, "_KEPT", type(CAP._KEPT)())
+    pl = _in_design(_plane())
+    _sign(pl)
+    read.clear()
+    _open(pl)
+    _open(pl)
+    assert read == []
+    with pl.p.store.read() as u:
+        from asmh.verify.methods import _now
+        _, (comp, _, _, texts) = _now(ReadView(u), pl.p.prj)
+    want = CAP.design_routes(comp, criteria_texts=texts, phase=RUNTIME_PHASE)
+    assert read == [] and want["TO-1"][0]
+    want["TO-1"] = (None, "changed by the caller")
+    assert CAP.design_routes(comp, criteria_texts=texts, phase=RUNTIME_PHASE)["TO-1"][0] and read == []
+    other = {c: {**t, "then": "the order is posted to SAP"} for c, t in texts.items()}
+    assert CAP.design_routes(comp, criteria_texts=other, phase=RUNTIME_PHASE)["TO-1"][0] is None and read == ["TO-1"]
+    monkeypatch.setitem(CAP.CAPABILITIES["BLACK_BOX_TEST"], "concurrency", True)
+    CAP.design_routes(comp, criteria_texts=texts, phase=RUNTIME_PHASE)
+    assert read == ["TO-1", "TO-1"]

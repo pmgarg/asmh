@@ -503,7 +503,11 @@ def test_no_author_run_is_ordered_for_an_obligation_whose_test_is_always_refused
     monkeypatch.setattr(TJ, "compilation", with_queue)
     rid = pl.design([("TO-APPROVE", 2, [c]), ("TO-REJECT", 2, [c])])
     pl.stores[pl.p.prj] = protected_store()
-    acts = {a["obligation"]: a for a in pl.jobs.order_missing(pl.p.prj)}
+    (act,) = pl.jobs.order_missing(pl.p.prj)                                       # nobody can sign how this design is verified: no order at all
+    assert act["action"] == "WAITING" and act["reason"] and not pl.authoring_tasks(), act
+    with monkeypatch.context() as m:                                               # and by itself the route decides too, also behind a signature
+        m.setattr("asmh.verify.methods.methods_problem", lambda *_a, **_kw: "")
+        acts = {a["obligation"]: a for a in pl.jobs.order_missing(pl.p.prj)}
     assert acts["TO-APPROVE"]["action"] == "NO_ROUTE" and "queue" in acts["TO-APPROVE"]["reason"] and acts["TO-REJECT"]["action"] == "ORDERED", acts
     assert [thaw(t.data)["test_order"]["obligation_id"] for t in pl.authoring_tasks()] == ["TO-REJECT"]
     monkeypatch.setattr(TJ, "compilation", usual)                                 # the design says it another way: ordered now

@@ -4059,9 +4059,10 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
     # fn(p, op) -> asmh.evals.source_review.RunnerSourceReviewer) or nobody does (the operator leaves it open)
     real = getattr(runtime, "real_model", None) is not None
     # phase 2: decisions the operator leaves to a person (ApprovalReviewPort: a real one, by signed files)
-    if not real and not getattr(source_review, "decides_approvals", False):
+    attended = real or getattr(source_review, "decides_approvals", False)      # there the person also signs how each criterion is verified
+    if not attended:
         op = _Phase2Reviewer(p, op)
-    reviewer = source_review(p, op) if source_review else op if real else TrialSourceReviewer(p, op)
+    reviewer = source_review(p, op if attended else MethodsSigned(p, op)) if source_review else op if real else TrialSourceReviewer(p, op)
     p.source_reviewer = reviewer if source_review else None
     extra = SOURCE_REVIEW_WAIT_S if p.source_reviewer is not None else 0.0
     port = human(op if real else MethodsSigned(p, op)) if human else reviewer

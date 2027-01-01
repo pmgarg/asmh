@@ -98,7 +98,7 @@ class World:
         from asmh.verify.api import methods_question
         q = methods_question(self.view(), self.prj)
         aid = self.grant("REVIEW", q["subject"][1], q["digest"], state="REQUESTED")
-        self.patch("approval", aid, state=state, subject=dict(zip(("type", "id"), q["subject"])), approver={"kind": "human", "id": "rita"},
+        self.patch("approval", aid, state=state, subject=dict(zip(("type", "id"), q["subject"])), approver={"id": "rita", "kind": "human"},
                    required_acknowledgements=q["acknowledgements"], acknowledged_assumptions=q["acknowledgements"])
         return aid
 
@@ -395,16 +395,16 @@ def test_design_coverage_is_derived_from_the_current_manual_record_never_claimed
     ok, why = g(w.ctx())
     assert not ok and "not a K5 design-compilation" in why
     rid, p = w.design(w.compilation())
-    assert not g(w.ctx())[0] and "no person has confirmed" in g(w.ctx())[1]
+    assert g(w.ctx()) == (
+        False, "no person has confirmed how the criteria in force are verified, for this design and these requirement versions")
     w.sign_methods()
     assert g(w.ctx()) == (True, "coverage INCOMPLETE: ")
     half = w.compilation()
     half["test_obligations"][0]["criteria"] = [w.crit[0]]
     w.design(half, rid=rid, version=p.version)                       # AC2 lost its tier-2 obligation
-    ok, why = g(w.ctx())                                             # nobody is asked about it: no yes could help
-    assert not ok and f"{w.crit[1]}: no obligation of the design verifies it" in why
-    comp, _ = DS.compilation_of(DS.current_design_record(w.view(), w.prj))
-    assert DS.derive_coverage(comp, sorted(w.crit))["criteria_without_test_obligation"] == [w.crit[1]]
+    ok, why = g(w.ctx())
+    assert not ok and f"{w.crit[1]}: no obligation of the design verifies it" in why      # said before the coverage, which has it too
+    assert DS.derive_coverage(half, w.crit)["criteria_without_test_obligation"] == [w.crit[1]]
     w.patch("requirement", w.rid, state="PROPOSED")
     assert g(w.ctx()) == (False, "no APPROVED requirement criteria")
 

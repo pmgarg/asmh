@@ -35,7 +35,7 @@ def designed(tmp_path):
     p.grant(spec, OWNER)
     p.fire("requirement", req, "Q02")
     to_design(p)
-    rid = manual_design(p)
+    rid = manual_design(p, signed=False)                                # the design's review alone is looked at here
     (apr,) = [a for a in p.listing("approval") if a.data.get("kind") == "REVIEW"
               and thaw(a.data).get("subject", {}).get("id") == rid]
     yield p, rid, apr.entity_id
@@ -57,7 +57,7 @@ def test_at_fr_gt_05_a_new_version_of_a_bound_artifact_marks_its_approval_stale_
     cur = p.proj("record:design_compilation", rid)
     same = _put(p, rid, thaw(cur.data)["content"], cur.version)         # ALTERNATE PATH: same content, new version
     assert p.state("approval", apr) == "GRANTED"  # AT-FR-GT-05: POSITIVE unchanged-content-new-version-stays-granted
-    manual_design(p, review=False)                                      # another record of the project
+    manual_design(p, review=False, signed=False)                                   # another record of the project
     assert p.state("approval", apr) == "GRANTED"
     old_content = thaw(same.data)["content"]
     changed = compilation(p, ("IF-APPROVE", "IF-AUDIT"))

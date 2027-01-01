@@ -32,7 +32,11 @@ def test_superseding_a_requirement_marks_its_spec_approval_stale_in_the_same_tra
     # (each checked below); every other approval keeps its GRANTED state
     def set_review(a):
         return thaw(a.data).get("subject", {}).get("type") == "requirement_review"
-    others = [a for a in p.listing("approval") if a.data.get("kind") != "SPEC" and not set_review(a)]
+    def methods(a):                                                   # how each criterion is verified: signed for these requirement versions
+        return thaw(a.data).get("subject", {}).get("type") == "verification_methods"
+    (signed,) = [a for a in p.listing("approval") if methods(a)]
+    assert signed.state == "STALE", signed.state
+    others = [a for a in p.listing("approval") if a.data.get("kind") != "SPEC" and not set_review(a) and not methods(a)]
     assert others and all(a.state == "GRANTED" for a in others), [(a.data.get("kind"), a.state) for a in others]  # AT-FR-GT-05: POSITIVE approvals-not-binding-the-requirement-stay-granted
     reviews = [a for a in p.listing("approval") if set_review(a)]
     assert reviews, "the SPEC approvals were granted without a requirement review"
@@ -49,6 +53,6 @@ def test_superseding_a_requirement_marks_its_spec_approval_stale_in_the_same_tra
     assert len(stale) == 1 and stale[0].envelope.get("causation_id") in set(res.event_ids)  # AT-FR-GT-05: NEGATIVE stale-in-the-q04-transaction
     with store.read() as u:
         review_stale = [e for e in u.events.since(0) if e.envelope.get("transition_id") == "A04"
-                        and e.envelope["subject"]["id"] in {a.entity_id for a in reviews}]
-    assert len(review_stale) == len(reviews)
+                        and e.envelope["subject"]["id"] in {a.entity_id for a in [*reviews, signed]}]
+    assert len(review_stale) == len(reviews) + 1
     assert all(e.envelope.get("causation_id") in set(res.event_ids) for e in review_stale)
