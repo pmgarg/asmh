@@ -990,13 +990,14 @@ def _debugfs_cat(image: Path, path: str) -> str | None:
 
 def _copy_back(image: Path, host_dir: Path, scratch: Path) -> None:
     """Replace the contents of `host_dir` with the drive's tree. VM-06: the whole tree is copied and compared with the drive's own
-    listing first, and brought onto the host folder's disk; only then does the folder's old content go. On any fault nothing of
-    it is touched and the run fails. The checkpoints the plane wrote into a work tree while the VM ran on its copy are kept."""
+    listing first, and brought beside the host folder (on its disk); only then does the folder's old content go. On any fault nothing of
+    it is touched and the run fails. The checkpoints the plane wrote into a work tree while the VM ran on its copy are kept. What is on
+    its way is never inside the folder (E07-IR04): the plane may write a checkpoint of the folder at any moment until the swap."""
     dump_tree(image, "/", scratch)
     if (scratch / "lost+found").is_dir():
         shutil.rmtree(scratch / "lost+found")
-    incoming = host_dir / f".asmh-incoming-{os.urandom(6).hex()}"
-    incoming.mkdir()
+    incoming = host_dir.parent / f".asmh-incoming-{os.urandom(6).hex()}"
+    incoming.mkdir(mode=0o700)
     try:
         for p in scratch.iterdir():
             shutil.move(p, incoming / p.name, copy_function=holes.copy_file)
@@ -1010,8 +1011,6 @@ def _copy_back(image: Path, host_dir: Path, scratch: Path) -> None:
             except (Conflict, OSError, subprocess.SubprocessError) as e:      # the run's work still counts; a RESTART would be refused, never wrong
                 sys.stderr.write(f"asmh agent_vm: the plane's checkpoints in {host_dir} were not kept: {e}\n")
         for p in list(host_dir.iterdir()):
-            if p == incoming:
-                continue
             if p.is_dir() and not p.is_symlink():
                 if not workdirs.remove_tree(p):                          # also what a run closed against its owner
                     raise OSError(f"the workspace's old folder {p.name!r} could not be removed; its new content is in {incoming}")
