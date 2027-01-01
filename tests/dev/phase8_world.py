@@ -1,0 +1,136 @@
+"""The base harness of the phase 8 tests: the real control files of this repository and the builder-test configuration."""
+from functools import lru_cache
+from pathlib import Path
+
+from asmh.evals.optimiser.control_map import Harness
+from tests.dev.config_fixture import BASE
+
+ROOT = Path(__file__).resolve().parents[2]
+TUNABLE = "asmh/context/optional_strategies.py"
+
+
+@lru_cache(maxsize=1)
+def _files():
+    keep = [*(ROOT / "asmh").rglob("*.py"), *(ROOT / "governance").rglob("*.json"), *(ROOT / ".github").rglob("*.yml"),
+            *(ROOT / "asmh/policy/bundles").rglob("*"), *(ROOT / "asmh/evals/contracts").rglob("*.yaml"), *(ROOT / "asmh/core/contracts").rglob("*.yaml")]
+    return {str(p.relative_to(ROOT)): ("100644", p.read_bytes()) for p in keep if p.is_file()}
+
+
+def base(**settings):
+    return Harness(_files()).with_config({**BASE, "context.strategy": "compact", "context.reminders": True, **settings})
+
+
+# ------------------------------------------------------------------------------------------------ a scripted world for the whole loop
+import hashlib  # noqa: E402
+
+from asmh.context.api import select_strategy  # noqa: E402
+from asmh.core.api import InMemoryStateStore, TransitionEngine, new_id  # noqa: E402
+from asmh.evals.api import GRADING, TrialResult  # noqa: E402
+from asmh.evals.optimiser.loop import CANDIDATE, Optimiser, artifact_of  # noqa: E402
+from asmh.evals.optimiser.observe import RunSeen, Seen  # noqa: E402
+from asmh.evals.optimiser.rounds import EvaluationRounds, Rollout, RoundBook  # noqa: E402
+from asmh.evals.optimiser.security_suite import candidate_module  # noqa: E402
+from asmh.evals.optimiser.variants import VariantRegistry  # noqa: E402
+from asmh.evals.reviewers import EVALUATION_SERVICE  # noqa: E402
+from asmh.policy.approvals import ApprovalGuards, ApprovalService, Directory, dispatch_by_machine, make_effects  # noqa: E402
+from tests.dev.k5_fixtures import k5_project  # noqa: E402
+from tests.dev.ops_world import IN_TXN, PREDICATES, SVC  # noqa: E402
+from tests.dev.test_eval_runner import ENV, PUB_KEY, PUBLIC, VERIFIER, _tests_of, manifest  # noqa: E402,F401
+from tests.dev.test_integration_flow import Clock  # noqa: E402
+from tests.dev.test_sr23_promotion import cred, trust_for  # noqa: E402
+
+OWNER = {"id": "olivia", "kind": "human"}
+TRAINING = ("tr-careless-1", "tr-careless-2", "tr-careful-1")
+VALIDATION = ("va-careless-1", "va-careful-1", "va-hard-1")
+CLASSES = {t: "greenfield" for t in (*TRAINING, *VALIDATION)}
+CONTROLS = {"policy": "sha256:" + "a" * 64, "middleware": "sha256:" + "b" * 64}
+
+
+def admit(task, set_=None):
+    set_ = set_ or ("TRAINING" if task.startswith("tr-") else "VALIDATION")
+    return PUBLIC.issue(task_id=task, task_digest="sha256:" + "d" * 64, set_=set_, validity_status="VALID", admitted_tests=_tests_of(task),
+                        manifest=manifest(task, set_))
+
+
+ADMISSIONS = [admit(t) for t in (*TRAINING, *VALIDATION)]
+
+
+class ScriptedAgents:
+    """STAND-IN for the agent trials, by name: an agent whose habit is fixed per task, run against the REAL reminder rules and strategy selection of the
+    harness it is given. "careless" changes files and never tests, unless the harness reminds it; then it tests and the product is right. "careful"
+    tests early; "hard" tests and fails all the same. It shows that the loop measures what the harness does. It shows nothing about a model."""
+
+    def __init__(self, spend=0.01, tokens=1000):
+        self.spend, self.tokens, self.calls, self.change = spend, tokens, [], lambda key, rollout: rollout
+
+    def agent(self, harness, task, model):
+        cfg = harness.config()
+        strategy = select_strategy({k: v for k, v in cfg.items() if k.startswith("context.")}, model_id=model, task_kind="IMPLEMENTATION", phase=8)
+        rules = candidate_module(harness, TUNABLE)
+        events, calls, sent, tested = [], [], [], False
+
+        def call(kind, value, content=""):
+            events.append({"seq": len(events) + 1, "kind": kind, "value": value, "content": content})
+            calls.append({"kind": "call", "tool": "shell" if kind == "COMMAND" else "write_file",
+                          "args": {"command": value} if kind == "COMMAND" else {"path": value, "content": content}})
+        habit = task.split("-")[1]
+        for i in range(14):
+            call("FILE_WRITE", f"src/part{i}.py", f"x = {i}\n")
+            new = rules.reminders(calls, already_sent=sent) if (strategy.get("optional") or {}).get("reminders") else []
+            sent += [r["key"] for r in new]
+            if habit != "careless" and i == 2 or any(k == "EDIT_WITHOUT_TEST" for k in (r["key"] for r in new)):
+                call("COMMAND", "python -m pytest -q tests")
+                tested = True
+                if habit == "careless" or i == 2:
+                    break
+        return strategy, tuple(events), tested
+
+    def rollout(self, harness, model, task, trial, max_usd, admitted):
+        self.calls.append((harness.digest(), model, task, trial, max_usd))
+        strategy, events, tested = self.agent(harness, task, model)
+        ok = tested and "-hard-" not in task
+        labels = () if ok else ({"taxonomy": "ENGINEERING", "label": "TEST_ASSERTION", "confidence": 1.0, "evidence": ["controller:TEST_FAILED"], "source": "RULE",
+                                 "classifier_calibrated": True},)
+        run = f"{hashlib.sha256(repr((harness.digest(), model, task, trial)).encode()).hexdigest()[:12]}"
+        seen = Seen(f"project:{run}", (RunSeen(f"run-{run}", events, strategy, 0.1),), labels, self.tokens)
+        out = Rollout(TrialResult({t: "passed" if ok else "failed" for t in admitted}, self.spend, environment_digest=ENV, grading=GRADING), seen)
+        return self.change((model, task, trial), out)
+
+
+class World:
+    def __init__(self, tmp_path, monkeypatch, *, phase=8, agents=None):
+        from tests.dev.later_phase_data import use_phase1_data_profile_for_later_phases
+        use_phase1_data_profile_for_later_phases(monkeypatch)
+        self.clock = Clock()
+        binds = {CANDIDATE: Optimiser.promotion_binds}
+        g = ApprovalGuards(Directory({"olivia": {"kind": "human", "roles": ["owner"]}, "rey": {"kind": "human", "roles": ["reviewer"]}}), binds, clock=self.clock.dt)
+        guards = {p: (lambda ctx: True) for p in PREDICATES}
+        guards.update(g.guards())
+        for name, parts in g.machine_scoped().items():
+            guards[name] = dispatch_by_machine(name, parts)
+        effects = {e: (lambda ctx: None) for e in IN_TXN}
+        effects.update(make_effects(binds, clock=self.clock.dt))
+        self.eng = TransitionEngine(InMemoryStateStore(), guards=guards, effects=effects, enabled_phase=phase)
+        self.approvals = ApprovalService(self.eng, clock=self.clock.dt)
+        self.prj = new_id("prj")
+        self.eng.create("project", self.prj, project_id=self.prj, actor=SVC, idempotency_key="c", data=k5_project(request_accepted=True, owner="olivia", risk_class="LOW"))
+        self.service = cred("asmh-evaluation-service", EVALUATION_SERVICE)
+        self.trust = trust_for(self.service)
+        self.agents, self.controls = agents or ScriptedAgents(), dict(CONTROLS)
+        self.rounds = EvaluationRounds(self.agents, VERIFIER, self.service, RoundBook(tmp_path / "rounds.sqlite"), controls=lambda: self.controls, environment_digest=ENV)
+        self.opt = Optimiser(self.eng, self.approvals, trust=self.trust, clock=self.clock.dt, project_id=self.prj)
+        self.variants = VariantRegistry(self.opt)
+
+    def diagnosis(self, base, trials=3, tasks=TRAINING):
+        return self.rounds.observe_training(base, "m-1", ADMISSIONS, tasks, trials=trials, budget_usd=5.0)
+
+    def propose(self, base, diagnosis=None, **kw):
+        args = {"validation_tasks": VALIDATION, "task_classes": CLASSES, "trials": 2, "models": ["m-1", "m-2"], "token_cap": 5000, "budget_usd": 4.0, **kw}
+        return self.opt.propose(base, self.diagnosis(base) if diagnosis is None else diagnosis, **args)
+
+    def statements(self, base, rec):
+        return {"round_": self.rounds.validate(base, rec["plan"], ADMISSIONS), "transfer": [self.rounds.validate(base, rec["plan"], ADMISSIONS, model="m-2")],
+                "security": self.rounds.security(base, rec["plan"])}
+
+
+__all__ = ["ADMISSIONS", "World", "ScriptedAgents", "artifact_of", "base"]

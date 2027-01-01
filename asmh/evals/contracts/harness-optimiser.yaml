@@ -1,0 +1,38 @@
+# What the harness optimiser may change (LLD C17.6; FR-EV-08; change text CR-0180, proposed). Everything that is not named here is a
+# mandatory control for the optimiser: every file of the harness, every configuration key and every constant. Extending a list is a
+# reviewed change of this file, which the optimiser itself may never make.
+version: "1"
+config_file: harness/config.json
+# Optimisable keys that the product really reads on its run path. A key of the registry that nothing reads yet is refused by name: a
+# candidate for it would be measured without having any effect.
+applied_keys:
+  context.strategy: {read_by: asmh/context/strategy.py, values: [continue, compact], seen_as: STRATEGY}
+  context.reminders: {read_by: asmh/context/optional_strategies.py, values: [true, false], seen_as: REMINDER}
+  context.error_recovery_hints: {read_by: asmh/context/optional_strategies.py, values: [true, false], seen_as: HINT}
+# Keys with a way of their own.
+other_route:
+  router.table: FR-MR-03
+  router.fallbacks: FR-MR-03
+  router.escalation_after_failures: FR-MR-03
+  adapters.default_runtime: FR-AD-04
+# Numbers in the code that may be tuned within bounds. All else in the file stays byte for byte. Only a number whose effect the controller's
+# own records show is listed: SAME_ERROR, for one, rests on tool results that only the run itself sees.
+tunable_constants:
+  asmh/context/optional_strategies.py:
+    EDITS_WITHOUT_TEST: {min: 3, max: 40, seen_as: REMINDER/EDIT_WITHOUT_TEST, needs: context.reminders}
+    SHALLOW: {min: 1, max: 10, seen_as: REMINDER/SHALLOW_VALIDATION, needs: context.reminders}
+    BUDGET: {min: 0.5, max: 0.95, seen_as: REMINDER/BUDGET_80, needs: context.reminders}
+# The names a refusal uses. It decides nothing: a path that no row names is refused just the same.
+controls:
+  asmh/policy/: policy bundles and the deny floor
+  asmh/gates/: gates
+  asmh/verify/: independent verification
+  asmh/security/: sandbox, egress, identity, secrets and signing
+  asmh/core/: workflow engine, event chain, budget and contracts
+  asmh/adapters/: the run's sandbox, permission shim and mandatory middleware
+  asmh/evals/: the evaluation service, which judges the candidate
+  asmh/release/: release path
+  asmh/schemas/: contracts
+  governance/: governance records and approved policies
+  .github/: repository checks
+  design/: frozen design

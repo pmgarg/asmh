@@ -201,3 +201,5 @@ __all__ += ["RemoteWrappingKeys", "WrappingKeys", "copy_database", "key_file_fac
             "wrapping_service", "wrapping_summary", "open_recovery_copy", "seal_recovery_copy", "signers_copy"]
 from asmh.security.personal import LEFT_OUT, has_personal, without_personal  # noqa: F401,E402
 __all__ += ["LEFT_OUT", "has_personal", "without_personal", "RegisterNow"]
+from asmh.security.egress import EgressPolicy  # noqa: F401,E402  (the optimiser's security suite, C17.6)
+__all__ += ["EgressPolicy"]

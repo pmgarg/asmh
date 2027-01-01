@@ -15,6 +15,7 @@ from asmh.arch import compiler, design_content, design_facts, design_formula, se
 from asmh.context.loop import LoopDetector, change_of, meaning, shell_write
 from asmh.context.status_numbers import common_numbers
 from asmh.discovery import report as discovery_report
+from asmh.evals.optimiser.observe import RunSeen, Seen, behaviours
 from asmh.knowledge import catalogue
 from asmh.policy.api import Confinement, deny_floor
 from asmh.req import constraints, coverage, linter, security
@@ -28,11 +29,13 @@ from asmh.thread import memory, trace_signature
 from asmh.verify import capabilities, disk, test_analysis
 from asmh.verify.monitor import TaskContext, TrajectoryEvent, scan
 from tests.dev import test_integration_flow as IF
+from tests.dev.phase8_world import base as harness
 from tests.dev.policy_fixtures import action_input
 from tests.dev.test_integration_flow import store  # noqa: F401
 from tests.dev.test_request_coverage import cite
 
 SECONDS = 6                                   # of processor time for one text; linear readers need well under one
+HARNESS = harness()
 CONF = Confinement(workspace_root="/workspace", outputs_root="/outputs")
 REQUEST = "The page lists notes. GET /add?a=1 returns 200 within 5 s. It must not store data."
 SOURCES = [x for s in coverage.request_statements(REQUEST) for x in cite(s["id"], text=REQUEST)]
@@ -48,6 +51,13 @@ def _floor(tool, **params):
 
 def _seen(kind, value, content=""):
     return scan([TrajectoryEvent(1, kind, value, content)], TaskContext())
+
+
+def _replayed(x):
+    """The calls of one recorded run, read again by the optimiser (phase 8)."""
+    rows = [("FILE_WRITE", "a.py", x), ("COMMAND", x, ""), ("FILE_WRITE", x, x), ("COMMAND", "python3 a.py", ""), ("COMMAND", x, "")]
+    run = RunSeen("r", tuple({"seq": i, "kind": k, "value": v, "content": c} for i, (k, v, c) in enumerate(rows, 1)))
+    return behaviours(Seen("t", (run,)), HARNESS)
 
 
 def _twice(d, x):
@@ -89,6 +99,7 @@ READERS = {
     "monitor command": lambda x: _seen("COMMAND", x), "monitor git": lambda x: _seen("GIT", "show " + x),
     "monitor program": lambda x: _seen("COMMAND", "python3 - <<'EOF'\nopen('a','w')\n" + x + "\nEOF"), "monitor url": lambda x: _seen("NETWORK", x),
     "meaning py": lambda x: meaning("a.py", x), "meaning js": lambda x: meaning("a.js", x), "meaning md": lambda x: meaning("a.md", x),
+    "a run read again": lambda x: _replayed(x),
     "change": lambda x: change_of({"path": "a.py", "content": x}),
     "marker": lambda x: _refused(pep508.eval_marker, x, pep508.default_environment()), "requirement": lambda x: _refused(pep508.parse_requirement, x),
     # a design and its answers to a case (phase 2)

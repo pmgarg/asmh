@@ -981,7 +981,7 @@ ELSEWHERE = {
     "security/broker_zone:SpendBook._names_all": "test_the_books_name_every_reservation_that_had_a_session (test_zones.py): the log can only "
                                                  "add a refusal, and an unreadable line of it is for people",
     **dict.fromkeys(("adapters/middleware:baseline", "core/proposal_kinds:proposal_kinds", "core/proposal_kinds:_overlay", "core/proposal_kinds:added_body_schema", "core/intents:operations", "core/statemachines:guard_predicates",
-                     "core/statemachines:k2", "evals/operator:load_rule", "evals/protocol:load_protocol", "gates/catalogue:_overlay_items",
+                     "core/statemachines:k2", "evals/operator:load_rule", "evals/optimiser/control_map:contract", "evals/protocol:load_protocol", "gates/catalogue:_overlay_items",
                      "gates/catalogue:core_catalogue", "policy/approvals:gate_items", "policy/authz:openapi",
                      "sched/scheduler:_k2_doc", "security/sandbox:trust_zones", "thread/trace:edge_rules",
                      "verify/jobs:trust_zones", "research/experiment:trust_zones", "release/build_service:workflow"), PACKAGED),

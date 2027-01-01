@@ -389,3 +389,5 @@ from asmh.verify.controller_science_client import RemoteScience, remote_calibrat
 from asmh.verify.scientific.replay import decision_of  # noqa: E402
 
 __all__ += ["RemoteScience", "decision_of", "remote_calibration", "run_calibration"]
+from asmh.verify.judges import wilson_upper  # noqa: E402  (the accuracy of the optimiser's diagnoses, C17.8)
+__all__ += ["wilson_upper"]
