@@ -24,7 +24,8 @@ from functools import lru_cache
 from importlib import resources
 from typing import Any, Callable, Mapping, Sequence
 
-from asmh.core.api import thaw
+from asmh.core.api import RUNTIME_PHASE, thaw
+from asmh.core.api import authority_violations as violations
 
 ACK_RECORD = "proposal_ack"          # = runflow.ACK_RECORD (C's sink writes one per proposal)
 COMPLETION_GATE = "completion_gate"
@@ -73,6 +74,20 @@ STAGE_OBLIGATIONS: dict[str, StageObligation] = {o.kind: o for o in (
         ("k5_body", "id_refs", "derived_fields", "research_plan"), IN_RUN,
         "the REVIEW of the current research plan digest is DENIED", BOUND,
         "REVIEW of the plan (P05 research_resolved)"),
+    # phase 2 (C09): a task whose depth the controller selected as level 1 (K5: a research plan starts at level 2), and the
+    # control plane's experiment task of a plan (asmh.sched.phase2_research)
+    StageObligation(
+        "RESEARCH/LEVEL1", ("research_evidence.add",),
+        "a research_evidence.add of this run is ACCEPTED",
+        ("k5_body", "id_refs", "derived_fields"), IN_RUN,
+        "none in the stage: the independent claim check decides each claim", RUN_BOUND,
+        "the independent CLAIM_CHECK job; the controller derives the outcome (SR-12, C09.10)"),
+    StageObligation(
+        "RESEARCH/EXPERIMENT", ("spike_report.submit", "research_plan.update"),
+        "a spike_report.submit or research_plan.update of this run is ACCEPTED",
+        ("k5_body", "id_refs", "derived_fields", "research_plan"), IN_RUN,
+        "none in the stage: the controller replays each spike", RUN_BOUND,
+        "the controller's spike replay (SR-16) and the expert review of the plan"),
     StageObligation(
         "DESIGN", ("design_compilation.submit",),
         "a design_compilation.submit of this run is ACCEPTED",
@@ -126,6 +141,10 @@ STAGE_OBLIGATIONS: dict[str, StageObligation] = {o.kind: o for o in (
 
 def stage_key(task: Mapping[str, Any]) -> str:
     kind = str(task.get("kind"))
+    if kind == "RESEARCH" and task.get("research_of"):
+        return "RESEARCH/EXPERIMENT"
+    if kind == "RESEARCH" and task.get("research_level") == 1:          # written by the controller only (C09.1)
+        return "RESEARCH/LEVEL1"
     return f"{kind}/{task.get('assurance_type')}" if kind == "VERIFICATION_JOB" else kind
 
 
@@ -157,6 +176,18 @@ def completion_problem(view: Any, task: Any, run_id: str) -> str | None:
         if problems:
             return f"{COMPLETION_GATE}: {key}: " + "; ".join(problems[:8])
     return None
+
+
+def refused_deliverable(view: Any, task: Any) -> list[str] | None:
+    """Why the task's last deliverable was refused, from the committed acks of all its runs (None: one was accepted). Empty: none came
+    in a form that could be judged at all."""
+    ob = obligation_of(thaw(task.data))
+    acks = sorted((p for p in view.projections(f"record:{ACK_RECORD}") if p.data.get("task_id") == task.entity_id
+                   and p.data.get("kind") in (ob.deliverables if ob is not None else ())), key=lambda p: p.last_seq)
+    if any(p.data.get("status") == "ACCEPTED" for p in acks):
+        return None
+    last = thaw(acks[-1].data).get("ack") or {} if acks else {}
+    return [str(e.get("message") if isinstance(e, Mapping) else e)[:1000] for e in last.get("errors") or ()][:5]
 
 
 # ------------------------------------------------------------------------------------------- completion extras
@@ -212,38 +243,18 @@ def _resolve(rel: str, ref: str) -> tuple[str, dict[str, Any]]:
 
 
 def derived_field_findings(schema_rel: str, instance: Any) -> list[str]:
-    """Values an agent may not set: a field marked `x-asmh-derived` with `agent_may_set` holds another value (the
-    controller derives it, e.g. SR-09 research outcome, SR-08 interface status)."""
-    found: list[str] = []
-
-    def walk(rel: str, sch: Any, inst: Any, path: str, depth: int) -> None:
-        if depth > 40 or not isinstance(sch, Mapping):
-            return
-        if "$ref" in sch:
-            rel, sch = _resolve(rel, sch["$ref"])
-        der = sch.get("x-asmh-derived")
-        if isinstance(der, Mapping) and "agent_may_set" in der and inst is not None \
-                and inst not in der["agent_may_set"]:
-            found.append(f"{path or '/'}: {inst!r} is derived by the controller ({der.get('rule')}); an agent may "
-                         f"set only {der['agent_may_set']}")
-        if isinstance(inst, Mapping):
-            for k, v in inst.items():
-                sub = (sch.get("properties") or {}).get(k)
-                if sub is not None:
-                    walk(rel, sub, v, f"{path}/{k}", depth + 1)
-        elif isinstance(inst, list) and isinstance(sch.get("items"), Mapping):
-            for i, v in enumerate(inst):
-                walk(rel, sch["items"], v, f"{path}/{i}", depth + 1)
-
-    walk(schema_rel, _schema(schema_rel), instance, "", 0)
-    return found
+    """Values an agent may not set (SR-00, asmh.core.authority: the rule the proposal pipeline applies too): every
+    field the controller derives, unless the value is one the field's `agent_may_set` lists."""
+    return [v.message() + "; it is derived by the controller: " +
+            ("leave it out" if v.allowed is None else f"send one of {list(v.allowed)}")
+            for v in violations(schema_rel, instance)]
 
 
 def _body_schema_rel(kind: str) -> str:
     return "proposals/" + kind.replace(".", "-").replace("_", "-") + ".schema.json"
 
 
-def _derived(view, task, kind, body) -> list[str]:
+def _derived(view, task, kind, body, phase=RUNTIME_PHASE) -> list[str]:
     try:
         return derived_field_findings(_body_schema_rel(kind), thaw(body))
     except (OSError, KeyError, IndexError):
@@ -253,7 +264,7 @@ def _derived(view, task, kind, body) -> list[str]:
 MAX_PLAN_DEPTH = 3                  # LLD C09.2 rule 2 (d(v) <= 3)
 
 
-def _research_plan(view, task, kind, body) -> list[str]:
+def _research_plan(view, task, kind, body, phase=RUNTIME_PHASE) -> list[str]:
     plan = thaw(body).get("plan") if isinstance(body, Mapping) else None
     if not isinstance(plan, Mapping):
         return []
@@ -310,11 +321,12 @@ def _research_plan(view, task, kind, body) -> list[str]:
     return out
 
 
-def _design_coverage(view, task, kind, body) -> list[str]:
+def _design_coverage(view, task, kind, body, phase=RUNTIME_PHASE) -> list[str]:
     """SR-01 coverage (A's derive_coverage, the function P07 and the rework controller use) of the submitted
     compilation against the project's APPROVED criteria. An ALTERNATIVE realisation is counted as approved here (it
-    needs a comparison approval the run cannot give); P07 stays the strict check."""
-    from asmh.sched.api import approved_criteria, derive_coverage
+    needs a comparison approval the run cannot give); P07 stays the strict check. A criterion an ancestor adaptation leaves out is
+    kept by the committer (FR-AC-08), so it is not missing here."""
+    from asmh.sched.api import approved_criteria, derive_coverage, kept_criteria
     comp = thaw(body).get("compilation") if isinstance(body, Mapping) else None
     if not isinstance(comp, Mapping):
         return []
@@ -323,15 +335,17 @@ def _design_coverage(view, task, kind, body) -> list[str]:
         out.append(f"compilation.project_id {comp.get('project_id')!r} is not this project ({task.get('project_id')})")
     crit = approved_criteria(view, str(task.get("project_id")))
     if crit:
+        kept = kept_criteria(view, str(task.get("project_id")), task.get("id"), comp)
+        crit = [c for c in crit if c not in kept]
         try:
-            cov = derive_coverage(comp, crit, alternatives_approved=True)
+            cov = derive_coverage(comp, crit, alternatives_approved=True, phase=phase)
         except (KeyError, TypeError) as e:
             return out + [f"coverage cannot be derived: {e!r}"]
         out += [f"{k}: {v}" for k, v in cov.items() if k != "verdict" and v]
     return out
 
 
-def _report_review(view, task, kind, body) -> list[str]:
+def _report_review(view, task, kind, body, phase=RUNTIME_PHASE) -> list[str]:
     """What the automated specification review finds once this elicitation report is the linked one, beyond what
     it finds on the requirements alone: OPEN BLOCKING/MAJOR ambiguities, OPEN conflicts, UNANSWERED questions."""
     from asmh.req.api import check_set, review_sets
@@ -344,7 +358,7 @@ def _report_review(view, task, kind, body) -> list[str]:
     return [f for f in check_set(reqs, rep)["findings"] if f not in before]
 
 
-def _draft_review(view, task, kind, body) -> list[str]:
+def _draft_review(view, task, kind, body, phase=RUNTIME_PHASE) -> list[str]:
     """requirement.draft: what the review newly finds with this draft added (or replacing the draft it revises),
     against the other drafts AND the requirements already submitted (run 10: the SPEC can be submitted mid-run)."""
     from asmh.req.api import added_findings, review_sets, revisable_draft
@@ -356,14 +370,16 @@ def _draft_review(view, task, kind, body) -> list[str]:
     return added_findings(submitted + drafts, [{**thaw(body), "id": "this draft"}])
 
 
-def _constraint_entity(view, task, kind, body) -> list[str]:
-    """constraint.add: refused while no evaluator for its check is registered (CR-0023: none in phase 1); then the
+def _constraint_entity(view, task, kind, body, phase=RUNTIME_PHASE) -> list[str]:
+    """constraint.add: a constraint whose check has no registered evaluator (CR-0023: none in phase 1) goes on to its
+    committer, which refuses it AND keeps it for its one rewrite (CR-0024). V-SDD-01: refused here, it was never kept, so no
+    real run could rewrite it and the owner was never asked. For the others the
     checker name must be one the K5 constraint entity allows (the proposal body schema does not carry the enum)."""
     from asmh.req.api import constraint_refusal
-    why = constraint_refusal(body)                       # CR-0023: refused while no evaluator is registered
-    if why:
-        return [why]
+    why = constraint_refusal(body, phase=phase)          # CR-0023: refused while no evaluator is registered
     b = thaw(body) if isinstance(body, Mapping) else {}
+    if why:
+        return [] if str(b.get("statement") or "").strip() else [why]       # nothing stated: nothing to keep
     name = (b.get("checker") or {}).get("name") if isinstance(b.get("checker"), Mapping) else None
     allowed = CONSTRAINT_CHECKERS()
     if name is not None and name not in allowed:
@@ -377,15 +393,15 @@ def CONSTRAINT_CHECKERS() -> tuple[str, ...]:                            # noqa:
     return tuple(ent["properties"]["checker"]["properties"]["name"]["enum"])
 
 
-# check name -> (proposal kind it applies to or "*", function(view, task, kind, body) -> findings). Names without an
+# check name -> (proposal kind it applies to or "*", function(view, task, kind, body, phase) -> findings). Names without an
 # entry here are owners' committer checks (listed in the table for the inventory; they already refuse in-run).
-def _id_refs(view, task, kind, body) -> list[str]:
+def _id_refs(view, task, kind, body, phase=RUNTIME_PHASE) -> list[str]:
     """Real-model run 9: every id-pattern field (body and committed schema), naming the allowed ids."""
     from asmh.adapters.id_refs import id_findings
     return id_findings(view, task, task.get("current_run_id"), kind, body)
 
 
-CHECKS: dict[str, tuple[str, Callable[[Any, Mapping[str, Any], str, Any], list[str]]]] = {
+CHECKS: dict[str, tuple[str, Callable[[Any, Mapping[str, Any], str, Any, int], list[str]]]] = {
     "id_refs": ("*", _id_refs),
     "derived_fields": ("*", _derived),
     "research_plan": ("research_plan.update", _research_plan),
@@ -414,7 +430,8 @@ CHECK_TEXT = {
     "discovery_intake": "the discovery rules above (the accepted request, personas, seed references)",
     "draft_review": "the specification review rules above for each draft",
     "report_review": "the report adds no specification-review finding (open ambiguity, conflict or question)",
-    "constraint_entity": "no constraint.add in phase 1 (CR-0023): rules go in criteria or prohibitions",
+    "constraint_entity": ("no constraint.add in phase 1 (CR-0023): rules go in criteria or prohibitions",         # below phase 2, from phase 2
+                          "a constraint.add whose check this deployment evaluates (CR-0023)"),
     "research_plan": "the plan check above",
     "design_coverage": "the coverage check above",
     "planner_admission": "the task-graph admission checks (objectives, links, acyclic graph, risk, priorities)",
@@ -428,31 +445,35 @@ CHECK_TEXT = {
 }
 
 
-def submission_findings(view: Any, task: Mapping[str, Any], kind: str, body: Any, run_id: str | None = None
-                        ) -> list[str]:
+def submission_findings(view: Any, task: Mapping[str, Any], kind: str, body: Any, run_id: str | None = None,
+                        *, phase: int = RUNTIME_PHASE) -> list[str]:
     """Deterministic findings for a proposal of `kind` from a run of `task`, before the pipeline commits it. A task
     with no (enabled) row gets one finding: its proposals are refused."""
     ob = obligation_of(task)
     if ob is None or not ob.enabled:
         return [f"no stage obligation for task kind {stage_key(task)}: its proposals are refused"]
+    from asmh.sched.api import too_long
+    if long := too_long(kind, body):
+        return [long]
     out: list[str] = []
     if run_id:
         task = {**task, "current_run_id": run_id}
     for name in ob.submission_checks:
         applies, fn = CHECKS.get(name, (None, None))
         if fn is not None and applies in ("*", kind):
-            out += fn(view, task, kind, body)
+            out += fn(view, task, kind, body, phase)
     return out
 
 
-def instruction_lines(task: Mapping[str, Any]) -> list[str]:
+def instruction_lines(task: Mapping[str, Any], *, phase: int = RUNTIME_PHASE) -> list[str]:
     """The generated part of a task's instruction: what completes the run and how it is checked (from the table)."""
     ob = obligation_of(task)
     if ob is None or not ob.enabled:
         return [f"This task kind ({stage_key(task)}) has no stage obligation: its runs are refused."]
     lines = [f"Completion: {ob.completion}. The harness refuses to complete the run before that; after 2 refused "
-             "completions the run fails."]
-    named = [CHECK_TEXT.get(c, c.replace("_", " ")) for c in ob.submission_checks]
+             "completions the run fails."
+             + (" Once it is ACCEPTED, end with one short sentence." if ob.completion.endswith("ACCEPTED") else "")]
+    named = [t if isinstance(t, str) else t[phase >= 2] for t in (CHECK_TEXT.get(c, c.replace("_", " ")) for c in ob.submission_checks)]
     lines.append("Checked when you submit (a REJECTED answer lists every finding; fix and resend): "
                  + "; ".join(named) + ".")
     lines.append(f"Then: {ob.independent_decision}.")
@@ -474,4 +495,4 @@ def all_deliverables() -> Sequence[str]:
 
 __all__ = ["CHECKS", "COMPLETION_GATE", "CONSTRAINT_CHECKERS", "OWNER_CHECKS", "STAGE_OBLIGATIONS",
            "StageObligation", "all_deliverables", "completion_problem", "derived_field_findings",
-           "instruction_lines", "obligation_of", "stage_key", "submission_findings", "table_rows"]
+           "instruction_lines", "obligation_of", "refused_deliverable", "stage_key", "submission_findings", "table_rows"]

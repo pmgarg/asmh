@@ -40,12 +40,13 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Callable, Iterable, Mapping
 
-from asmh.core.api import Command, Conflict, ReadView, ValidationError, record_digest, thaw
+from asmh.core.api import Command, Conflict, ReadView, ValidationError, closed_items, record_digest, thaw
 from asmh.gates.applicability import ApplicabilityContext
 from asmh.gates.catalogue import GateCatalogue
+from asmh.gates.waivers import tighten_waivability
 from asmh.thread.api import gate_use_problems
 from asmh.gates.evaluator import (DEFAULT_TRUSTED_VERIFIERS, CheckResult, GateEvaluation, GateRecords, ItemEvidence, WaiverView,
-                                  evaluate_gate, parse_time, transition_for)
+                                  evaluate_gate, parse_time, transition_for, valid_waivers)
 
 RECORD = "gate_status"
 EFFECT = "gate.evaluate"
@@ -97,7 +98,7 @@ class StoreEvidence:
                     continue                         # not gate evidence at all (project, artifact coverage)
                 items.append(ItemEvidence(rec["id"], gate, item, rec["result"]["outcome"],
                                           self.evidence_status(rec, current, revoked), True,
-                                          rec["verifier"]["identity"]))
+                                          rec["verifier"]["identity"], rec["created_at"], rec["test_suite"]["suite_id"]))
                 req = rec["subject"].get("requirement")
                 if req:
                     nodes.append({"type": "REQUIREMENT", "id": req["id"]})
@@ -123,15 +124,17 @@ class GateService:
     # gate-item overlays (owner decision 6): controller check name -> fn(ReadView, project id, now) -> (PASS|FAIL,
     # detail), computed from committed records. A check item whose check is not composed here has no result (PENDING).
     checks: Mapping[str, Callable[[ReadView, str, datetime], "tuple[str, str]"]] = field(default_factory=dict)
+    closed_by_plane: frozenset[str] = frozenset()          # DEC28-06: what the plane's configuration closes to waivers
 
     def _catalogue(self) -> GateCatalogue:
-        if self.catalogue_of is None:
-            return self.catalogue
+        """The catalogue in force now, with every item that the project's configuration closes to waivers non-waivable (DEC28-06)."""
         with self.engine.store.read() as u:
-            cat = self.catalogue_of(ReadView(u))
+            view = ReadView(u)
+            cat = self.catalogue if self.catalogue_of is None else self.catalogue_of(view)
+            closed = self.closed_by_plane | closed_items(view, self.project_id)
         if not isinstance(cat, GateCatalogue):
             raise ValidationError("the catalogue provider must return a GateCatalogue (fail closed)")
-        return cat
+        return tighten_waivability(cat, closed) if closed else cat
 
     # ------------------------------------------------------------------ trusted reads
     def waivers(self, subject_id: str, gate: str) -> list[WaiverView]:
@@ -146,6 +149,16 @@ class GateService:
                 cur = self.current_binds(view, (subj.get("type"), subject_id))
                 out.append(WaiverView(p.entity_id, gate, tuple(w.get("items") or ()), p.state, d["expires_at"],
                                       cur is not None and cur == d.get("binds_digest")))
+        return out
+
+    def waived(self, subject_id: str, gate: str) -> dict[str, list[str]]:
+        """{item: waiver ids} the waivers in force NOW cover for exactly this subject and gate, by the evaluator's own rule: ACTIVE, not
+        expired, bound to the subject's current digest, every item it names waivable. It says nothing of the items' results, and records nothing."""
+        by_id = {i.id: i for i in self._catalogue().items_of(gate)}
+        out: dict[str, list[str]] = {}
+        for w in valid_waivers(self.waivers(subject_id, gate), gate, by_id, self.clock())[0]:
+            for i in w.items:
+                out.setdefault(i, []).append(w.waiver_id)
         return out
 
     def _snapshot(self, subject_id: str, gate: str) -> tuple[GateEvaluation, list[tuple[str, str]]]:

@@ -68,6 +68,8 @@ def test_without_a_checkpoint_the_suspension_is_refused_and_the_call_stays_refus
         assert exc.value.extensions["suspended"] is False
         assert "checkpoint_current" in " ".join(exc.value.extensions["suspension_failed"])
     assert p.state("task", impl) == "RUNNING" and p.state("execution_run", run) == "RUNNING"
+    asked = [w.data for w in p.listing("record:persistent_wait") if impl in str(w.data)]                       # the owner is told, once
+    assert len(asked) == 1 and asked[0]["status"] == "ESCALATED" and "could not be suspended" in str(asked[0]["escalation"]), asked
 
 
 def test_a_run_that_cannot_be_suspended_is_reaped_by_the_projects_maintenance_when_its_lease_runs_out(store, tmp_path):  # noqa: F811

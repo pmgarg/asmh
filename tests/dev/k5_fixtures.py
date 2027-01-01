@@ -11,6 +11,8 @@ REQUEST_REF = {"artifact_id": "art_" + "0" * 26, "digest": "sha256:" + "0" * 64}
 BUDGET = {"tokens": 1_000_000, "cost_usd": 10.0, "wall_seconds": 36_000}
 ROLE_OF = {"DISCOVERY": "planner", "ELICITATION": "planner", "PLANNING": "planner", "RESEARCH": "research",
            "VERIFICATION_JOB": "verifier"}
+# V-VD-01: a signed owner operation counts only from an owner the project was created with; this is owner_signing.owner_key's
+SIGNING_OWNER = {"id": "olivia-owner", "kind": "human"}
 PRE_SPEC = ("DISCOVERY", "ELICITATION", "PLANNING", "RESEARCH")
 FILLER_REQ = "req_" + "0" * 26
 KIND_OF = {"builder": "IMPLEMENTATION", "planner": "PLANNING", "research": "RESEARCH", "verifier": "VERIFICATION_JOB"}
@@ -22,7 +24,8 @@ def k5_project(**data: Any) -> dict[str, Any]:
     owner = data.get("owner")
     out = {"name": "test project", "scope": "test scope", "kind": "GREENFIELD", "risk_class": "LOW",
            "on_hold": False,
-           "owners": [{"id": owner if isinstance(owner, str) and owner else "owner", "kind": "human"}]}
+           "owners": [{"id": owner if isinstance(owner, str) and owner else "owner", "kind": "human"},
+                      dict(SIGNING_OWNER)]}
     if data.get("request_accepted") is True:
         out["request_ref"] = dict(REQUEST_REF)      # an accepted request is always recorded with its reference
     out.update(data)
@@ -180,20 +183,29 @@ _SYNTHETIC_KEY_DIR: list[Any] = []
 
 def synthetic_owner_key(identity: str) -> tuple[dict, Any]:
     """CR-0029: a SYNTHETIC OWNER_APPROVER SSH-ED25519 key for `identity`, made once per test process by ssh-keygen in
-    a private temporary directory (removed at exit). Never the owner's key: the owner's key is never generated, read or
-    used by any test. Returns (public register entry, loaded credential)."""
-    import atexit
-    import shutil
-    import tempfile
+    a private temporary directory (removed at exit), or kept with the trial's other synthetic keys in $ASMH_DEV_KEY_ROOT:
+    the next process of a persistent trial verifies the admission this one signed. Never the owner's key: the owner's key
+    is never generated, read or used by any test. Returns (public register entry, loaded credential)."""
+    import json
+    import os
     from pathlib import Path
+    from asmh.core.api import workdirs
     from asmh.evals.reviewers import OWNER_APPROVER, _provision_ssh, load_credential
     if identity not in _SYNTHETIC_OWNER_KEYS:
+        if not _SYNTHETIC_KEY_DIR and os.environ.get("ASMH_DEV_KEY_ROOT"):
+            d = Path(os.environ["ASMH_DEV_KEY_ROOT"]) / "synthetic-owners"
+            d.mkdir(mode=0o700, parents=True, exist_ok=True)
+            _SYNTHETIC_KEY_DIR.append(d)
         if not _SYNTHETIC_KEY_DIR:
-            d = Path(tempfile.mkdtemp(prefix="asmh-synthetic-owner-keys-"))     # mode 0700
-            atexit.register(shutil.rmtree, d, True)
+            d = workdirs.make("synthetic-owner-keys")     # mode 0700, removed at exit; owned: a sweep never takes it
             _SYNTHETIC_KEY_DIR.append(d)
         path = _SYNTHETIC_KEY_DIR[0] / f"{identity}.json"
-        entry = _provision_ssh(path, identity, OWNER_APPROVER, now=None, passphrase="")
+        public = path.with_suffix(".entry")
+        if public.is_file():
+            entry = json.loads(public.read_text())
+        else:
+            entry = _provision_ssh(path, identity, OWNER_APPROVER, now=None, passphrase="")
+            public.write_text(json.dumps(entry))
         _SYNTHETIC_OWNER_KEYS[identity] = (entry, load_credential(path))
     return _SYNTHETIC_OWNER_KEYS[identity]
 
@@ -261,4 +273,8 @@ def admit_synthetic(cp: Any, project_id: str, *, by: Any = None, provenance: str
         by = dict(proj.data["owners"][0])
     cred = trust_synthetic_owner(cp, by["id"])
     packet = cp.data_admission_packet(project_id, provenance=provenance, dataset=SYNTHETIC_DATASET)
-    return cp.admit_project_data(project_id, sign_data_statement(packet, cred, typed_phrase))
+    out = cp.admit_project_data(project_id, sign_data_statement(packet, cred, typed_phrase))
+    if getattr(cp, "phase2", None) is not None:       # phase 2 (S2.7.2): the owner states where production is, or that
+        cp.phase2.trajectory.register_environments(   # there is none; without it no task can leave verification
+            project_id, [{"name": "production", "kind": "PRODUCTION", "production": "NONE"}], actor=by)
+    return out

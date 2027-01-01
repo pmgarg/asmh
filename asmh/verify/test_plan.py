@@ -39,7 +39,8 @@ import re
 from dataclasses import dataclass
 from typing import Any, Iterable, Mapping
 
-from asmh.core.api import AsmhError, ValidationError, record_digest, thaw
+from asmh.core.api import AsmhError, ReadView, ValidationError, record_digest, thaw
+from asmh.verify import cxx_profile
 
 LEVELS3 = ("LOW", "MEDIUM", "HIGH")
 ISO25010 = ("FUNCTIONAL_SUITABILITY", "PERFORMANCE_EFFICIENCY", "COMPATIBILITY", "INTERACTION_CAPABILITY", "RELIABILITY",
@@ -62,8 +63,13 @@ WEB_SAAS_CHECK_ENV = {"browser-e2e": "browser", "accessibility-scan-wcag-2.2-aa"
 WEB_SAAS_CHECK_ITEMS = {"browser-e2e": "WEB-FUN-1", "api-contract-tests": "WEB-FUN-1",
                         "accessibility-scan-wcag-2.2-aa": "WEB-QLT-1", "load-and-resilience": "WEB-QLT-2",
                         "asvs-derived-security-requirements": "WEB-SEC-1", "multi-tenancy-isolation": "WEB-SEC-2"}
-CHECK_ENV = {"web-saas": WEB_SAAS_CHECK_ENV}
-CHECK_ITEMS = {"web-saas": WEB_SAAS_CHECK_ITEMS}
+CHECK_ENV = {"web-saas": WEB_SAAS_CHECK_ENV}                 # the one profile of phase 1 (CR-0046)
+CHECK_ITEMS = {"web-saas": WEB_SAAS_CHECK_ITEMS, cxx_profile.PROFILE: cxx_profile.CHECK_ITEMS}
+PHASE2_CHECK_ENV = {**CHECK_ENV, cxx_profile.PROFILE: cxx_profile.CHECK_ENV}       # owner decision 7: from phase 2 only
+# parts of a profile whose check is not defined yet: named in every plan record, never with an outcome (owner decision 7)
+NOT_YET_DEFINED = {cxx_profile.PROFILE: cxx_profile.NOT_YET_DEFINED}
+# profiles whose mandatory check without a result FAILS (owner decision 7); Web/SaaS keeps UNVERIFIABLE (phase 1)
+NO_RESULT_FAILS = frozenset({cxx_profile.PROFILE})
 OUTCOME_RANK = {"PASS": 0, "UNVERIFIABLE": 1, "FAIL": 2}
 
 
@@ -160,9 +166,9 @@ def derive_test_plan(project_id: str, risks: Iterable[Mapping], nfrs: Iterable[M
     pid = None
     if profile_definition is not None:
         pid = str(profile_definition.get("profile_id", "")).strip().lower()
-        env_of, item_of = CHECK_ENV.get(pid), CHECK_ITEMS.get(pid)
+        env_of, item_of = PHASE2_CHECK_ENV.get(pid), CHECK_ITEMS.get(pid)
         if env_of is None:
-            raise ValidationError(f"no executable domain profile {pid!r} (phase 1 has web-saas)")
+            raise ValidationError(f"no executable domain profile {pid!r} (there are {sorted(PHASE2_CHECK_ENV)})")
         checks = list(profile_definition.get("extra_checks") or [])
         unknown = [c for c in checks if c not in env_of]
         if unknown or set(env_of) - set(checks):
@@ -184,7 +190,7 @@ def plan_current(plan: TestPlan, risks, nfrs, profile_definition) -> bool:
 def profile_check_outcomes(plan: TestPlan, environments: Mapping[str, bool],
                            results: Mapping[str, str]) -> dict[str, tuple[str, str | None]]:
     """check -> (outcome, failure class). Environment unavailable (or not reported) -> FAIL ENVIRONMENT_UNAVAILABLE;
-    no controller result -> UNVERIFIABLE; only an explicit PASS is PASS."""
+    no controller result -> UNVERIFIABLE, or FAIL for a profile of ``NO_RESULT_FAILS``; only an explicit PASS is PASS."""
     out = {}
     for o in plan.mandatory_checks():
         if environments.get(o.environment) is not True:
@@ -192,7 +198,7 @@ def profile_check_outcomes(plan: TestPlan, environments: Mapping[str, bool],
             continue
         r = results.get(o.ref)
         out[o.ref] = ("PASS", None) if r == "PASS" else ("FAIL", "CHECK_FAILED") if r in ("FAIL", "ERROR") \
-            else ("UNVERIFIABLE", "NO_RESULT")
+            else ("FAIL" if plan.profile in NO_RESULT_FAILS else "UNVERIFIABLE", "NO_RESULT")
     return out
 
 
@@ -212,6 +218,27 @@ _TARGET = re.compile(r"^\s*(?P<metric>[A-Za-z][\w .%/-]*?)\s*(?P<cmp><=|>=|<|>)\
                      r"(?P<unit>[A-Za-z%/][\w%/ .-]*)\s*$")
 
 
+_NUM_NEXT = r"(?=\s*\d)"
+# usual wordings of a bound -> the one form _TARGET reads; a word counts only right before the number ("latency under load" is a metric)
+_WORDS = tuple((re.compile(p, re.I), r) for p, r in (
+    (r"\u2264", "<="), (r"\u2265", ">="),
+    (rf"\s(?:(?:is|of|stays|must be|to be)\s+)?(?:at most|no more than|not more than|not over|not above|up to|within){_NUM_NEXT}", " <= "),
+    (rf"\s(?:(?:is|of|stays|must be|to be)\s+)?(?:at least|no less than|not less than|not below|not under){_NUM_NEXT}", " >= "),
+    (rf"\s(?:(?:is|of|stays|must be|to be)\s+)?(?:under|below|less than|lower than|faster than){_NUM_NEXT}", " < "),
+    (rf"\s(?:(?:is|of|stays|must be|to be)\s+)?(?:over|above|more than|higher than){_NUM_NEXT}", " > "),
+    (r"^\s*(\d\d)\s*%\s+of\s+(?:all\s+)?(?:the\s+)?(?:requests|answers|responses)\s*(?=<)", r"p\1 response time "),
+    (r"^\s*(\d+(?:\.\d+)?)\s*%\s+(?:uptime|availability)\s*$", r"availability >= \1 %"),
+    (r"^\s*(latency|response time)\s*\((p\d\d)\)", r"\2 \1")))
+
+
+def target_text(text: Any) -> str:
+    """A requirement's target with its bound written as an operator."""
+    out = str(text or "")
+    for pattern, form in _WORDS:
+        out = pattern.sub(form, out)
+    return out
+
+
 def characteristic_of(text: Any) -> str | None:
     """The ISO/IEC 25010 characteristic a requirement's ``quality_characteristic`` names (case, spaces and hyphens
     ignored; e.g. "performance efficiency"); None when it names none."""
@@ -225,7 +252,7 @@ def nfr_of_requirement(req_id: str, data: Mapping) -> dict:
     """The test-plan NFR of one NON_FUNCTIONAL requirement (asmh.req record data). Fields that cannot be read stay
     absent, so ``nfr_problems`` names them and the plan is refused."""
     out: dict[str, Any] = {"id": req_id, "characteristic": characteristic_of(data.get("quality_characteristic"))}
-    m = _TARGET.match(str(data.get("target") or ""))
+    m = _TARGET.match(target_text(data.get("target")))
     if m:
         out.update(metric=m["metric"].strip(), comparator=m["cmp"], target=float(m["num"]), unit=m["unit"].strip())
     return out
@@ -247,11 +274,12 @@ def risks_of(engine: Any, project_id: str) -> list[dict]:
     return sorted(RiskRegister(engine, project_id=project_id, now=lambda: "").entries(), key=lambda r: r["risk_key"])
 
 
-def profile_definition_of(profiles: Iterable[str]) -> Mapping | None:
+def profile_definition_of(profiles: Iterable[str], phase: int = 1) -> Mapping | None:
     """The definition of the active executable domain profile from its packaged, digest-checked bundle (None: no
-    profile active). More than one executable profile is refused (phase 1 has web-saas only)."""
+    profile active). More than one executable profile is refused; so is one whose bundle is not packaged or was altered."""
     from asmh.gates.api import builtin_bundle_path, read_bundle
-    names = sorted({str(p).strip().lower() for p in profiles or () if str(p).strip().lower() in CHECK_ENV})
+    executable = PHASE2_CHECK_ENV if phase >= 2 else CHECK_ENV
+    names = sorted({str(p).strip().lower() for p in profiles or () if str(p).strip().lower() in executable})
     if not names:
         return None
     if len(names) > 1:
@@ -259,12 +287,21 @@ def profile_definition_of(profiles: Iterable[str]) -> Mapping | None:
     return thaw(read_bundle(builtin_bundle_path(names[0])).definition)
 
 
-def runner_environments(executor: Any) -> dict[str, bool]:
+def safety_critical_components(engine: Any, project_id: str, profiles_of: Any, phase: int) -> tuple[str, ...]:
+    """The components the project's active profile marks safety-critical (CR-0062, LLD C08.3), read from its packaged bundle."""
+    with engine.store.read() as u:
+        profiles = profiles_of(ReadView(u), project_id)
+    return tuple((profile_definition_of(profiles, phase) or {}).get("safety_critical_components") or ())
+
+
+def runner_environments(executor: Any, native: Any = None) -> dict[str, bool]:
     """The environments the verification runner reports (``executor.environments()`` -> {name: bool}); a runner that
-    reports none has none: every domain environment is then unavailable (only an explicit True counts)."""
+    reports none has none: every domain environment is then unavailable (only an explicit True counts). ``native`` (phase 2):
+    the C++ toolchain, whose environment is there when its pinned image is."""
     fn = getattr(executor, "environments", None)
     env = fn() if callable(fn) else {}
-    return {str(k): v is True for k, v in dict(env or {}).items()}
+    out = {str(k): v is True for k, v in dict(env or {}).items()}
+    return out if native is None else {**out, **cxx_profile.environments(native)}
 
 
 @dataclass(frozen=True)
@@ -274,11 +311,19 @@ class ProjectPlan:
     profile: str | None
 
 
-def project_test_plan(engine: Any, view: Any, project_id: str, profiles: Iterable[str]) -> ProjectPlan:
+def project_test_plan(engine: Any, view: Any, project_id: str, profiles: Iterable[str], phase: int = 1, *,
+                      native: bool = False) -> ProjectPlan:
     """The test plan in force for a project now, from committed state only (module doc). ``problem`` when the inputs
-    refuse a plan (an unmeasurable NFR, two profiles, an unknown profile)."""
+    refuse a plan (an unmeasurable NFR, two profiles, an unknown profile). ``native``: the trusted product configuration makes
+    the product a C or C++ one; from phase 2 on its project must have the C++ profile, or none of that profile's mandatory checks
+    would run (owner decision 7). A product of any other kind still needs no profile (FR-AD-01)."""
+    profiles = tuple(profiles or ())
+    if native and phase >= 2 and cxx_profile.PROFILE not in {str(p).strip().lower() for p in profiles}:
+        return ProjectPlan(None, f"the product is built with the C and C++ toolchain, but project {project_id} names no "
+                                 f"{cxx_profile.PROFILE} profile (it names {sorted(map(str, profiles)) or 'none'}): the mandatory C++ "
+                                 "checks would not run", None)
     try:
-        definition = profile_definition_of(profiles)
+        definition = profile_definition_of(profiles, phase)
         risks, nfrs = risks_of(engine, project_id), nfrs_of(view, project_id)
         if definition is None and not risks and not nfrs:
             return ProjectPlan(None, None, None)          # nothing to plan from: no plan obligation is added
@@ -309,5 +354,6 @@ def plan_problems(pp: ProjectPlan, environments: Mapping[str, bool], results: Ma
     rec = {"digest": pp.plan.digest(), "inputs_digest": pp.plan.inputs_digest, "profile": pp.profile,
            "obligations": [o.id for o in pp.plan.obligations],
            "checks": {c: {"outcome": o, "failure_class": cls} for c, (o, cls) in sorted(checks.items())},
-           "environments": dict(sorted(environments.items()))}
+           "environments": dict(sorted(environments.items())),
+           **({"not_defined": dict(NOT_YET_DEFINED[pp.profile])} if pp.profile in NOT_YET_DEFINED else {})}
     return worst, probs, fails, rec

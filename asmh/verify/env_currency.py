@@ -25,6 +25,10 @@ so a change of the verifier never made evidence STALE. Here:
   the same frozen candidate; SUCCEEDED build tasks whose evidence was produced elsewhere and that are not merged go back
   to planning by K2 T20 (dependency.new_version: the verification environment); and a project in VERIFICATION whose
   latest system verification ran elsewhere gets a new system verification request. Nothing is ever marked current.
+* :class:`EnvironmentChange` (internal review SW3-10) is the way there from a running project: the plane's workers ask the
+  owner ONE question per change (pinned digest to live digest) and verify nothing meanwhile; the owner's GRANT of exactly
+  that question runs :func:`recover_environment` with that owner, a DENY keeps the pin (the pinned environment must come
+  back). At MAX_REPINS the question says that a change request is needed; no decision of it re-pins.
 """
 from __future__ import annotations
 
@@ -239,6 +243,83 @@ class EnvironmentCurrency:
         return pinned(self.engine, self.project_id)[0]
 
 
+class EnvironmentChange:
+    """SW3-10 (module doc). ``waits``: A's WaitBounds. Trusts: the owner's decision of this change's own escalation
+    (WaitBounds.owner_decision: its key and digest name both environments), the approver's owner role in the trusted
+    directory (``repin`` checks it) and the live identity, read fresh: a third environment is another question."""
+
+    def __init__(self, currency: EnvironmentCurrency, waits: Any, *, human_roles: Callable[[str], Any]):
+        self.currency, self.waits, self.human_roles = currency, waits, human_roles
+
+    @staticmethod
+    def key(old: str, new: str) -> str:
+        return f"environment-change:{old.split(':', 1)[-1][:16]}:{new.split(':', 1)[-1][:16]}"
+
+    def blocked(self) -> str | None:
+        """Why nothing is verified now: the live environment is not the pinned one. None too while it cannot be read (the
+        verification itself then meets the outage)."""
+        why = self.currency.problem(unavailable=False)
+        return why if why and why.startswith("ENVIRONMENT_CHANGED") else None
+
+    def step(self) -> list[dict]:
+        """Ask, or use the owner's decision; [] when nothing is asked and nothing was recovered."""
+        pid = self.currency.project_id
+        try:
+            pin = self.currency.pin()
+            if pin is None:
+                return []
+            if self.blocked() is None:
+                return self._finish(pin)
+            live = self.currency.digest(fresh=True)
+        except Unavailable:
+            return []
+        if live == pin["digest"]:
+            return []
+        key, spent = self.key(pin["digest"], live), int(pin.get("repins", 0)) >= MAX_REPINS
+        dec = self.waits.owner_decision(pid, key)
+        if dec is not None and dec[0] == "GRANTED" and not spent:
+            return self._recover(key, dec)
+        base = {"action": "WAITING", "environment": live, "pinned": pin["digest"]}
+        if dec is not None:
+            return [dict(base, reason=f"the owner decided ({dec[0]}): the pinned environment stays, or a change request")]
+        b = self.waits.escalate(
+            pid, key, f"the verification environment changed from {pin['digest']} to {live} (verifier image, its lockfile or "
+            "its settings); nothing is verified in it. " + (
+                f"It was re-pinned {MAX_REPINS} times already: a further change needs a change request, or bring the pinned "
+                "environment back" if spent else
+                "GRANT: verify in the new environment from now on (evidence made in the old one is made again). DENY: keep "
+                "the pinned environment, which must then be brought back"),
+            details={"pinned": pin["digest"], "live": live, "repins": int(pin.get("repins", 0))}, hold=False)
+        return [dict(base, reason="ENVIRONMENT_CHANGED: the owner decides", escalation=b.get("escalation"),
+                     bound=b["action"])]
+
+    def _finish(self, pin: Mapping) -> list[dict]:
+        """The live environment is the pinned one. A change that was undone is settled, refused or still open (the owner has
+        nothing left to do), and a re-pin whose recovery a crash cut short is completed: its GRANT is still unused."""
+        pid, asked = self.currency.project_id, "environment-change:"       # also one about an environment before a re-pin
+        for w in self.waits.denied(pid):
+            if str(w["key"]).startswith(asked):
+                self.waits.dispose(pid, w["key"], approval=w["escalation"])
+        for key in self.waits.escalated(pid, asked):       # V-SDD-03: still asked, or lapsed: there is nothing left to answer
+            self.waits.settle(pid, key)
+        old = (pin.get("history") or [{}])[-1].get("digest")
+        if not old:
+            return []
+        key = self.key(old, pin["digest"])
+        dec = self.waits.owner_decision(pid, key)
+        return self._recover(key, dec) if dec is not None and dec[0] == "GRANTED" else []
+
+    def _recover(self, key: str, dec: tuple) -> list[dict]:
+        _, approval, by = dec
+        out = recover_environment(self.currency, {"id": (by or {}).get("id"), "kind": (by or {}).get("kind")},
+                                  f"escalation {approval} granted", human_roles=self.human_roles)
+        # FR-05-5: a task that was being changed all the time is left for the next turn (`_finish`), so the grant stays; a refusal would
+        # only be repeated
+        if not any(e["busy"] for e in out["errors"]):
+            self.waits.dispose(self.currency.project_id, key, approval=approval)
+        return [{"action": "ENVIRONMENT_REPINNED", **out}]
+
+
 def _merged_tasks(view: Any, project_id: str) -> set[str]:
     return {str(p.data.get("task")) for p in view.projections("record:merge_request")
             if p.data.get("project_id") == project_id and p.data.get("status") == "MERGED"}
@@ -255,32 +336,43 @@ def recover_environment(currency: EnvironmentCurrency, principal: Mapping, reaso
     out: dict[str, Any] = {"pin": digest, "reverify": [], "returned": [], "system_request": None, "errors": []}
     with eng.store.read() as u:
         view = ReadView(u)
-        tasks = [(t.entity_id, t.state, t.version, thaw(t.data)) for t in view.projections("task")
+        tasks = [t.entity_id for t in view.projections("task")
                  if t.data.get("project_id") == pid and t.data.get("kind") in BUILD_TASK_KINDS]
         merged = _merged_tasks(view, pid)
         prj = view.projection("project", pid)
         sys_recs = [thaw(p.data) for p in view.projections(f"record:{SYSTEM_RECORD}")
                     if p.data.get("project_id") == pid and p.data.get("by") == CONTROLLER["id"]]
-    for tid, state, version, d in tasks:
+
+    def recover(tid: str) -> None:
+        with eng.store.read() as u:
+            t = u.projections.get("task", tid)
+        state, version, d = t.state, t.version, thaw(t.data)
         job = d.get("verification_job") or {}
         obs = d.get("obligation_set")
         run_id = d.get("current_run_id")
         elsewhere = job.get("by") == CONTROLLER["id"] and job.get("environment_digest") not in (None, digest)
-        try:
-            if (state == "VERIFYING" and elsewhere and isinstance(obs, Mapping) and obs.get("run_id") == run_id
-                    and job.get("run_id") == run_id):
-                prior = [x for x in d.get("superseded_obligation_sets") or [] if isinstance(x, Mapping)]
-                entry = dict(obs, superseded_at=currency.clock(), environment_changed=job.get("environment_digest"))
-                eng.record_data("task", tid, {"obligation_set": None, "superseded_obligation_sets": prior + [entry]},
-                                expected_version=version, project_id=pid, actor=dict(CONTROLLER),
-                                note="verification controller: environment re-pinned by the owner; verify again")
-                out["reverify"].append(tid)
-            elif state == "SUCCEEDED" and elsewhere and tid not in merged:
-                eng.transition(Command("task", tid, "T20", version, dict(CONTROLLER), f"T20:env:{tid}:{digest}", pid,
-                                       guard_inputs={"changed": [tid], "dependency": ENVIRONMENT_DEP}))
-                out["returned"].append(tid)
-        except AsmhError as e:
-            out["errors"].append({"task": tid, "error": f"{type(e).__name__}: {e}"})
+        if (state == "VERIFYING" and elsewhere and isinstance(obs, Mapping) and obs.get("run_id") == run_id
+                and job.get("run_id") == run_id):
+            prior = [x for x in d.get("superseded_obligation_sets") or [] if isinstance(x, Mapping)]
+            entry = dict(obs, superseded_at=currency.clock(), environment_changed=job.get("environment_digest"))
+            eng.record_data("task", tid, {"obligation_set": None, "superseded_obligation_sets": prior + [entry]},
+                            expected_version=version, project_id=pid, actor=dict(CONTROLLER),
+                            note="verification controller: environment re-pinned by the owner; verify again")
+            out["reverify"].append(tid)
+        elif state == "SUCCEEDED" and elsewhere and tid not in merged:
+            eng.transition(Command("task", tid, "T20", version, dict(CONTROLLER), f"T20:env:{tid}:{digest}", pid,
+                                   guard_inputs={"changed": [tid], "dependency": ENVIRONMENT_DEP}))
+            out["returned"].append(tid)
+
+    for tid in tasks:
+        for last in (False, False, True):              # FR-05-5: a task that another writer changed in between is read again
+            try:
+                recover(tid)
+                break
+            except AsmhError as e:
+                if last or not isinstance(e, Conflict):
+                    out["errors"].append({"task": tid, "error": f"{type(e).__name__}: {e}", "busy": isinstance(e, Conflict)})
+                    break
     latest = max(sys_recs, key=lambda r: (r.get("verified_at") or "", r.get("request_id") or ""), default=None)
     if (prj is not None and prj.state == "VERIFICATION" and latest is not None
             and latest.get("environment_digest") != digest):
@@ -294,6 +386,6 @@ def recover_environment(currency: EnvironmentCurrency, principal: Mapping, reaso
     return out
 
 
-__all__ = ["DEFAULT_LOCKFILE", "DEFAULT_TTL_S", "ENVIRONMENT_DEP", "EnvironmentCurrency", "MAX_REPINS", "MAX_TTL_S",
+__all__ = ["DEFAULT_LOCKFILE", "DEFAULT_TTL_S", "ENVIRONMENT_DEP", "EnvironmentChange", "EnvironmentCurrency", "MAX_REPINS", "MAX_TTL_S",
            "PIN_RECORD", "environment_identity", "file_digest", "pin_record_id", "pinned", "recover_environment",
            "verification_config"]

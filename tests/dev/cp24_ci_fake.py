@@ -30,9 +30,12 @@ REPO_ID = 1492097193
 
 
 def zip_of(member: str, data: bytes) -> bytes:
+    """The artifact GitHub serves for a report: the same report gives the same bytes. The member carries a fixed
+    timestamp (writestr with a bare name stamps the current time at 2 s resolution, so two uploads of one report
+    straddling an even second differed: CI 51800779707 shard 15, test_attempt_inventory_older_copy)."""
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-        z.writestr(member, data)
+        z.writestr(zipfile.ZipInfo(member, date_time=(2026, 12, 20, 10, 0, 0)), data, compress_type=zipfile.ZIP_DEFLATED)
     return buf.getvalue()
 
 

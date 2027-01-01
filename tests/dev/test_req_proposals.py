@@ -172,9 +172,18 @@ def test_discovery_is_judged_brownfield_from_committed_project_data(p):
         assert out["entity"] == "project" and thaw(p.proj("project", p.prj).data)["discovery_report_digest"]
 
 
-def test_phase1_refuses_constraint_add_and_records_nothing(p):
+@pytest.fixture
+def p1(store, tmp_path):
+    """The phase 1 plane: no constraint register evaluates anything on it."""
+    plat = Platform(store, workspace_of=lambda run: _workspace(tmp_path), deployed_phase=1)
+    plat.c = proposal_committers(plat.req)
+    return plat
+
+
+def test_phase1_refuses_constraint_add_and_records_nothing(p1):
     """CR-0023: the committer refuses every constraint in phase 1 (author-fixable ValidationError, so the ack is
     REJECTED with the message), and nothing is recorded."""
+    p = p1
     elic = to_requirements(p).entity_id
     body = {"statement": "No authentication.", "priority": "MANDATORY", "check_kind": "MANUAL",
             "evidence_type": "DIFF"}
@@ -185,9 +194,10 @@ def test_phase1_refuses_constraint_add_and_records_nothing(p):
         assert not list(u.projections.list("record:constraint"))
 
 
-def test_constraint_add_is_a_valid_k5_constraint_bound_to_the_task(p, monkeypatch):
+def test_constraint_add_is_a_valid_k5_constraint_bound_to_the_task(p1, monkeypatch):
     """With an evaluator registered for its check (a later phase), the committer records a valid K5 constraint."""
     import asmh.req.records as R
+    p = p1
     monkeypatch.setattr(R, "CONSTRAINT_EVALUATORS", frozenset({("RULE", "command_presence"), ("RULE", None)}))
     elic = to_requirements(p).entity_id
     body = {"statement": "Never call the payment provider from tests.", "priority": "MANDATORY",
@@ -376,3 +386,53 @@ def test_an_elicitation_run_whose_spec_was_submitted_mid_run_may_complete(p):
     review = thaw(p.proj("requirement", a).data)["review"]
     assert p.req.submit_spec(a, review=review, elicitation_report=rep, idempotency_key="s-a") == "PROPOSED"
     assert gate() is None                                                    # before the fix: "no DRAFT requirement"
+
+
+def test_a_refused_draft_sent_again_after_its_cause_was_put_right_is_checked_again(p, tmp_path):  # noqa: F811
+    """FR-13-4: the refusal named a conflict with another draft. That one was corrected; the same call got the stored refusal."""
+    from datetime import timedelta
+
+    from asmh.adapters.endpoints import RunEndpoints, RunView
+    from asmh.adapters.pi.runtime import Runtime
+    from asmh.adapters.runflow import EngineRunSink
+    from asmh.adapters.sdk import utcnow
+    from asmh.adapters.shim import Shim
+    from asmh.core.interfaces import AsmhError
+    elic = to_requirements(p).entity_id
+    rid = p.proj("task", elic).data["current_run_id"]
+    view = RunView(rid, elic, p.prj, "l", 1, utcnow() + timedelta(hours=1), False, {})
+    keys, lost = [], []
+
+    class Pipe:                                            # the pipeline's committer, with its refusal as the ack
+        def accept(self, run, prop):
+            ack = {"proposal_id": prop["proposal_id"]}
+            try:
+                done = p.c[prop["kind"]](ctx(p, elic, prop["kind"], prop["body"], key=prop["idempotency_key"]))
+            except AsmhError as e:
+                return {**ack, "status": "REJECTED", "errors": [{"message": str(e)}]}
+            return {**ack, "status": "ACCEPTED", "committed": done}
+    ep = RunEndpoints(store=p.req.engine.store, runs=SimpleNamespace(authenticate=lambda t: rid, view=lambda r: view), policy=None,
+                      sink=EngineRunSink(p.req.engine, pipeline=Pipe(), admission=lambda r: None))
+
+    def wire(endpoint, key, body, timeout):
+        keys.append(key)
+        r = ep.handle(endpoint, rid, token="t", idempotency_key=key, body=body)
+        if lost:                                           # the answer does not arrive: the shim delivers the same message again
+            raise lost.pop()
+        return r.status, r.body
+    kind = "requirement.draft"
+    rt = Runtime({"run_id": rid, "task_id": elic, "project_id": p.prj, "lease_id": "l", "fencing_token": 1, "token": "t",
+                  "workspace": str(tmp_path), "control_sock": "", "proposal_kinds": [kind], "proposal_schemas": {kind: {}}})
+    rt.shim = Shim(rt.shim.cfg, wire, stop_runtime=lambda: None)
+
+    def propose(**over):
+        return json.loads(rt.proposal_tool("propose", {"kind": kind, "body": draft_body(**over)}, "sha256:" + "0" * 64)["text"])
+    other = {"title": "Refuse an expense twice", "acceptance_criteria": [{**crit(), "then": "the answer is 409 and nothing changes"}]}
+    assert propose()["status"] == "ACCEPTED"
+    lost.append(OSError("the answer is lost"))
+    first = propose(**other)
+    assert "different Then" in first["errors"][0]["message"] and len(keys) == 3 and keys[1] == keys[2]      # one message, delivered twice
+    assert propose(**other)["errors"] == first["errors"] and keys[3] != keys[2]                             # another message, checked again
+    corrected = [{**crit(), "when": "the manager rejects expense E1", "then": "E1 is REJECTED"}]
+    assert propose(acceptance_criteria=corrected)["status"] == "ACCEPTED"
+    assert propose(**other)["status"] == "ACCEPTED"

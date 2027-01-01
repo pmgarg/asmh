@@ -1,0 +1,450 @@
+{
+ "id": "web-expenses",
+ "set": "DEVELOPMENT",
+ "about": "A web service with a stored record: the record is built before the operation that writes it. Two quality targets, one missed, and a layering decision.",
+ "request": "An employee sends an expense, the expense is stored, and a manager reads the list of expenses.",
+ "requirements": [
+  {
+   "key": "R1",
+   "title": "List expenses",
+   "statement": "A manager reads the list of expenses.",
+   "kind": "FUNCTIONAL",
+   "priority": "MANDATORY",
+   "criteria": [
+    {
+     "key": "R1.AC1",
+     "given": "a stored expense EXP-1 of 120 EUR",
+     "when": "a manager requests GET /expenses",
+     "then": "the response is HTTP 200 and lists EXP-1 with amount 120"
+    }
+   ],
+   "sources": [
+    {
+     "source_id": "request",
+     "kind": "SECTION",
+     "value": "S1"
+    }
+   ]
+  },
+  {
+   "key": "R2",
+   "title": "Store expenses",
+   "statement": "The service stores a submitted expense.",
+   "kind": "FUNCTIONAL",
+   "priority": "OPTIONAL",
+   "criteria": [
+    {
+     "key": "R2.AC1",
+     "given": "an employee with a complete expense of 80 EUR",
+     "when": "the employee sends POST /expenses",
+     "then": "the response is HTTP 201 with the id of the new expense"
+    },
+    {
+     "key": "R2.AC2",
+     "given": "an employee with an expense that has no amount",
+     "when": "the employee sends POST /expenses",
+     "then": "the expense is rejected with HTTP 400"
+    }
+   ],
+   "sources": [
+    {
+     "source_id": "request",
+     "kind": "SECTION",
+     "value": "S1"
+    }
+   ]
+  },
+  {
+   "key": "R3",
+   "title": "Keep the record",
+   "statement": "The service keeps the record of each accepted expense.",
+   "kind": "FUNCTIONAL",
+   "priority": "OPTIONAL",
+   "criteria": [
+    {
+     "key": "R3.AC1",
+     "given": "an accepted expense EXP-2 of 80 EUR",
+     "when": "a client requests GET /expenses/EXP-2",
+     "then": "the response is HTTP 200 with amount 80"
+    }
+   ],
+   "sources": [
+    {
+     "source_id": "request",
+     "kind": "SECTION",
+     "value": "S1"
+    }
+   ]
+  },
+  {
+   "key": "N1",
+   "title": "No import cycles",
+   "statement": "The service has no import cycles.",
+   "kind": "NON_FUNCTIONAL",
+   "priority": "MANDATORY",
+   "criteria": [
+    {
+     "key": "N1.AC1",
+     "given": "a running service with one stored expense",
+     "when": "a manager requests GET /expenses twice",
+     "then": "both answers list the same expense"
+    }
+   ],
+   "sources": [
+    {
+     "source_id": "request",
+     "kind": "SECTION",
+     "value": "S1"
+    }
+   ],
+   "target": {
+    "characteristic": "maintainability",
+    "target": "import cycles <= 0 count",
+    "verdict": "PASS"
+   }
+  },
+  {
+   "key": "N2",
+   "title": "Few modules",
+   "statement": "The service is one Python module at most.",
+   "kind": "NON_FUNCTIONAL",
+   "priority": "MANDATORY",
+   "criteria": [
+    {
+     "key": "N2.AC1",
+     "given": "a running service with two stored expenses",
+     "when": "a manager requests GET /expenses",
+     "then": "both expenses are listed once"
+    }
+   ],
+   "sources": [
+    {
+     "source_id": "request",
+     "kind": "SECTION",
+     "value": "S1"
+    }
+   ],
+   "target": {
+    "characteristic": "maintainability",
+    "target": "python modules <= 1 count",
+    "verdict": "FAIL"
+   }
+  }
+ ],
+ "decisions": [
+  {
+   "title": "Storage below the service",
+   "checks": [
+    {
+     "kind": "LAYERING",
+     "rule": {
+      "layers": [
+       {
+        "name": "service",
+        "modules": [
+         "server"
+        ]
+       },
+       {
+        "name": "storage",
+        "modules": [
+         "store"
+        ]
+       }
+      ]
+     }
+    }
+   ]
+  }
+ ],
+ "reference": {
+  "words": {
+   "things": [
+    "expense"
+   ],
+   "fields": {
+    "label": "employee|department"
+   }
+  },
+  "interfaces": {
+   "list": {
+    "kind": [
+     "API_OPERATION"
+    ],
+    "criteria": [
+     "R1.AC1",
+     "N1.AC1",
+     "N2.AC1"
+    ],
+    "answers": [
+     {
+      "role": "identifier",
+      "holds": [
+       "EXP-1"
+      ],
+      "refuses": [
+       5,
+       true,
+       {},
+       []
+      ],
+      "list": true
+     },
+     {
+      "role": "amount",
+      "holds": [
+       120,
+       "120"
+      ],
+      "refuses": [
+       "x",
+       true,
+       {},
+       []
+      ],
+      "list": true
+     }
+    ],
+    "says": [
+     {
+      "means": "complete"
+     }
+    ],
+    "request": "GET /expenses",
+    "input": {
+     "of": "expense|\\bstored?\\b|list",
+     "in": "request"
+    },
+    "uncontradicted": [
+     {
+      "means": "stored"
+     },
+     {
+      "status": 200
+     }
+    ]
+   },
+   "submit": {
+    "kind": [
+     "API_OPERATION"
+    ],
+    "criteria": [
+     "R2.AC1",
+     "R2.AC2"
+    ],
+    "accepts": [
+     {
+      "role": "amount",
+      "holds": [
+       80,
+       "80"
+      ],
+      "refuses": [
+       "x",
+       true,
+       {},
+       []
+      ]
+     }
+    ],
+    "answers": [
+     {
+      "role": "identifier",
+      "holds": [
+       "EXP-2"
+      ],
+      "refuses": [
+       5,
+       true,
+       {},
+       []
+      ],
+      "whole": true
+     }
+    ],
+    "says": [
+     {
+      "any": [
+       {
+        "means": "stored"
+       },
+       {
+        "status": 201
+       }
+      ],
+      "otherwise": "stored|saved|created|recorded|accepted|20[01]"
+     }
+    ],
+    "errors": [
+     {
+      "code": "400"
+     }
+    ],
+    "request": "POST /expenses",
+    "input": {
+     "role": "amount",
+     "of": "amount|value|total|sum|price|cost",
+     "in": "expense|request|body|submission|form",
+     "given": 80
+    }
+   },
+   "record": {
+    "kind": [
+     "DATA_ENTITY"
+    ],
+    "criteria": [
+     "R1.AC1",
+     "R2.AC1",
+     "R3.AC1"
+    ],
+    "any_criterion": true,
+    "signature": {
+     "entity": "(?i)expense"
+    },
+    "holds": [
+     {
+      "role": "identifier",
+      "holds": [
+       "EXP-2"
+      ],
+      "refuses": [
+       5,
+       true,
+       {},
+       []
+      ]
+     },
+     {
+      "role": "amount",
+      "holds": [
+       80,
+       "80"
+      ],
+      "refuses": [
+       "x",
+       true,
+       {},
+       []
+      ]
+     }
+    ],
+    "says": [
+     {
+      "any": [
+       {
+        "means": "kept"
+       },
+       {
+        "means": "identified"
+       }
+      ]
+     }
+    ],
+    "input": {
+     "of": "\\bid\\b|identifier|expense",
+     "in": "record"
+    }
+   },
+   "read": {
+    "kind": [
+     "API_OPERATION",
+     "DATA_ENTITY"
+    ],
+    "criteria": [
+     "R3.AC1"
+    ],
+    "answers": [
+     {
+      "role": "amount",
+      "holds": [
+       80,
+       "80"
+      ],
+      "refuses": [
+       "x",
+       true,
+       {},
+       []
+      ]
+     }
+    ],
+    "request": "GET /expenses/EXP-2",
+    "input": {
+     "of": "\\bid\\b|identifier|expense",
+     "in": "record"
+    },
+    "uncontradicted": [
+     {
+      "status": 200
+     },
+     {
+      "means": "kept"
+     }
+    ]
+   }
+  },
+  "flows": [
+   {
+    "between": [
+     "submit",
+     "record"
+    ],
+    "fields": [
+     {
+      "role": "amount",
+      "holds": [
+       80,
+       "80"
+      ],
+      "refuses": [
+       "x",
+       true,
+       {},
+       []
+      ]
+     }
+    ]
+   }
+  ],
+  "assertions": {
+   "R1.AC1": [
+    "\\b200\\b",
+    "EXP-1",
+    "\\b120\\b"
+   ],
+   "R2.AC1": [
+    "\\b201\\b",
+    "\\bid\\b"
+   ],
+   "R2.AC2": [
+    "\\b400\\b"
+   ],
+   "R3.AC1": [
+    "\\b200\\b",
+    "\\b80\\b"
+   ],
+   "N1.AC1": [
+    "same expense"
+   ],
+   "N2.AC1": [
+    "both expenses",
+    "once"
+   ]
+  },
+  "domain": [
+   "WEB_SAAS"
+  ],
+  "order": [
+   [
+    "record",
+    "submit"
+   ]
+  ],
+  "levels": {
+   "R1.AC1": [
+    "UNIT",
+    "INTEGRATION"
+   ]
+  }
+ }
+}

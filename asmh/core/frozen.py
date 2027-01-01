@@ -3,8 +3,11 @@ nested lists and dicts cannot be changed afterwards, and later changes to the or
 snapshot. `thaw` returns a fresh mutable copy (for digests, schema validation and serialisation)."""
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 from typing import Any, Iterator
+
+from asmh.core.interfaces import canonical_json
 
 
 class FrozenDict(Mapping):
@@ -69,3 +72,18 @@ def thaw(value: Any) -> Any:
     if isinstance(value, tuple):
         return [thaw(v) for v in value]
     return value
+
+
+def same_json(a: Any, b: Any) -> bool:
+    """Whether two values are the same JSON (DEC28-07). Python's == takes true for 1 and false for 0, at any depth, so a signed or approved
+    value could be exchanged for one of another type. Compared as the digests compare: 1 and 1.0 are one number in JSON (RFC 8785), and a
+    list and a tuple one array. What is no JSON equals nothing."""
+    a, b = thaw(a), thaw(b)
+    try:
+        return canonical_json(a) == canonical_json(b)
+    except (ValueError, TypeError, RecursionError):
+        pass
+    try:                                                             # a whole number beyond a double's exact range: compared as written
+        return json.dumps(a, sort_keys=True, allow_nan=False) == json.dumps(b, sort_keys=True, allow_nan=False)
+    except (ValueError, TypeError, RecursionError):
+        return False

@@ -82,7 +82,7 @@ def test_the_archive_is_sealed_with_a_private_runner_key_that_is_never_written_o
     assert seal_key.is_file() and stat.S_IMODE(os.stat(seal_key).st_mode) == 0o600
     assert stat.S_IMODE(os.stat(seal_key.parent).st_mode) == 0o700 and len(_key_bytes(seal_key)) == 32
     s = json.loads((d / "seal.json").read_text())
-    assert set(s["files"]) == set(RA.FILES) and s["run"] == "seal" and s["mac"].startswith("hmac-sha256:")
+    assert set(s["files"]) == {*RA.FILES, RA.EVENT_LOG} and s["run"] == "seal" and s["mac"].startswith("hmac-sha256:")
     assert seal_status(d) == {"status": "SEALED", "problems": []} and archive_problems(d) == []
     assert _case(d)["evidence_authority"] == "PASS"
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))

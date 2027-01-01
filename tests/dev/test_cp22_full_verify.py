@@ -307,7 +307,7 @@ def test_an_undecided_merge_tree_is_verified_again_bounded_then_refused(w, monke
     runs = []
 
     def fake_verify(host, service, *, project_id, version, created_at, merge_request, task_id, candidate,
-                    target_branch, plan, builder, candidate_run, verifying_run, expected=None):
+                    target_branch, plan, builder, candidate_run, verifying_run, expected=None, **_scope):
         runs.append(version)
         rec = {"artifact_type": "IntegrationVerification", "project_id": project_id, "version": version,
                "created_at": created_at, "produced_by": {"principal": dict(CONTROLLER)},

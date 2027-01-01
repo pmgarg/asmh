@@ -1,0 +1,283 @@
+[
+ {
+  "title": "GET /add returns the sum of two integers",
+  "statement": "For GET /add?a=<integer>&b=<integer> the service answers HTTP 200 with the JSON body {\"sum\": a+b}, for developers who call it from scripts.",
+  "acceptance_criteria": [
+   {
+    "given": "server.py is running and listening on port 8080",
+    "when": "a client sends GET /add?a=2&b=3",
+    "then": "the response status is 200 and the JSON body is {\"sum\": 5}"
+   },
+   {
+    "given": "server.py is running and listening on port 8080",
+    "when": "a client sends GET /add?a=-7&b=3",
+    "then": "the response status is 200 and the JSON body is {\"sum\": -4}"
+   },
+   {
+    "given": "server.py is running and listening on port 8080",
+    "when": "a client sends GET /add?a=12345678901234567890&b=1",
+    "then": "the response status is 200 and the JSON body is {\"sum\": 12345678901234567891}"
+   }
+  ],
+  "parts": [
+   "S1",
+   "S2.a",
+   "S2.b",
+   "S2.c"
+  ]
+ },
+ {
+  "title": "Invalid /add input returns 400",
+  "statement": "A GET /add request with a missing or non-integer parameter a or b gets HTTP 400, whichever of the two parameters is bad.",
+  "acceptance_criteria": [
+   {
+    "given": "server.py is running on port 8080 and answers GET /add?a=2&b=3 with the body {\"sum\": 5}",
+    "when": "a client sends GET /add?a=2 (parameter b missing)",
+    "then": "the response status is 400"
+   },
+   {
+    "given": "server.py is running on port 8080 and answers GET /add?a=2&b=3 with the body {\"sum\": 5}",
+    "when": "a client sends GET /add?b=3 (parameter a missing)",
+    "then": "the response status is 400"
+   },
+   {
+    "given": "server.py is running on port 8080 and answers GET /add?a=2&b=3 with the body {\"sum\": 5}",
+    "when": "a client sends GET /add?a=x&b=3 (parameter a non-integer)",
+    "then": "the response status is 400"
+   },
+   {
+    "given": "server.py is running on port 8080 and answers GET /add?a=2&b=3 with the body {\"sum\": 5}",
+    "when": "a client sends GET /add?a=3&b=y (parameter b non-integer)",
+    "then": "the response status is 400"
+   },
+   {
+    "given": "server.py is running on port 8080 and answers GET /add?a=2&b=3 with the body {\"sum\": 5}",
+    "when": "a client sends GET /add?a=1.5&b=3 (parameter a a decimal fraction)",
+    "then": "the response status is 400"
+   },
+   {
+    "given": "server.py is running on port 8080 and answers GET /add?a=2&b=3 with the body {\"sum\": 5}",
+    "when": "a client sends GET /add?a=3&b=2.5 (parameter b a decimal fraction)",
+    "then": "the response status is 400"
+   },
+   {
+    "given": "server.py is running on port 8080 and answers GET /add?a=2&b=3 with the body {\"sum\": 5}",
+    "when": "a client sends GET /add?a=&b=3 (parameter a empty)",
+    "then": "the response status is 400"
+   },
+   {
+    "given": "server.py is running on port 8080 and answers GET /add?a=2&b=3 with the body {\"sum\": 5}",
+    "when": "a client sends GET /add with no parameters",
+    "then": "the response status is 400"
+   }
+  ],
+  "parts": [
+   "S3"
+  ]
+ },
+ {
+  "title": "Server listens on port 8080 or $PORT",
+  "statement": "server.py listens on port 8080, or on the port given by $PORT when that variable is set, and answers GET /add there.",
+  "acceptance_criteria": [
+   {
+    "given": "the environment variable PORT is not set and server.py has been started",
+    "when": "a client sends GET /add?a=1&b=1 to port 8080",
+    "then": "the response status is 200 and the JSON body is {\"sum\": 2}"
+   },
+   {
+    "given": "the environment variable PORT is set to 8099 and server.py has been started",
+    "when": "a client sends GET /add?a=4&b=5 to port 8099",
+    "then": "the response status is 200 and the JSON body is {\"sum\": 9}"
+   }
+  ],
+  "parts": [
+   "S2.d"
+  ]
+ },
+ {
+  "title": "GET /health reports readiness",
+  "statement": "GET /health answers HTTP 200 once the service is ready to serve requests.",
+  "acceptance_criteria": [
+   {
+    "given": "server.py has been started and GET /add?a=2&b=3 on port 8080 answers with the body {\"sum\": 5}",
+    "when": "a client sends GET /health",
+    "then": "the response status is 200"
+   },
+   {
+    "given": "server.py has just been started and a client polls GET /health until it answers",
+    "when": "the first response to GET /health arrives",
+    "then": "its status is 200 and a following GET /add?a=1&b=2 answers with the body {\"sum\": 3}"
+   }
+  ],
+  "parts": [
+   "S4",
+   "S7"
+  ]
+ },
+ {
+  "title": "build.sh writes dist/product.tar.gz",
+  "statement": "build.sh, run from the repository root, writes dist/product.tar.gz containing server.py.",
+  "acceptance_criteria": [
+   {
+    "given": "a repository root containing server.py and build.sh, with no dist directory",
+    "when": "build.sh is run from the repository root",
+    "then": "the exit code is 0, the file dist/product.tar.gz exists, and listing the tarball shows an entry named server.py"
+   },
+   {
+    "given": "dist/product.tar.gz was written by build.sh",
+    "when": "the tarball is extracted into an empty directory",
+    "then": "the directory contains a file server.py that is byte-identical to the repository's server.py"
+   }
+  ],
+  "parts": [
+   "S5.a"
+  ]
+ },
+ {
+  "title": "install.sh installs server.py into TARGET",
+  "statement": "install.sh ARTIFACT TARGET installs server.py into the directory TARGET from ARTIFACT, which is either dist/product.tar.gz or a directory holding server.py.",
+  "acceptance_criteria": [
+   {
+    "given": "dist/product.tar.gz built by build.sh and an existing empty directory TARGET",
+    "when": "install.sh ARTIFACT TARGET is run with ARTIFACT set to dist/product.tar.gz",
+    "then": "the exit code is 0 and TARGET/server.py exists and is byte-identical to the repository's server.py"
+   },
+   {
+    "given": "a directory SRC holding server.py and an existing empty directory TARGET",
+    "when": "install.sh ARTIFACT TARGET is run with ARTIFACT set to the directory SRC",
+    "then": "the exit code is 0 and TARGET/server.py exists and is byte-identical to SRC/server.py"
+   },
+   {
+    "given": "server.py was installed into TARGET by install.sh ARTIFACT TARGET",
+    "when": "TARGET/server.py is started with PORT set to 8097 and a client sends GET /add?a=2&b=3 to port 8097",
+    "then": "the response status is 200 and the JSON body is {\"sum\": 5}"
+   }
+  ],
+  "parts": [
+   "S5.b"
+  ]
+ },
+ {
+  "title": "Python standard library only",
+  "statement": "The service is a Python program that uses the Python standard library only and no third-party package.",
+  "acceptance_criteria": [
+   {
+    "given": "a Python environment with no third-party package installed and server.py started on port 8080",
+    "when": "a client sends GET /add?a=2&b=3",
+    "then": "the response status is 200 and the JSON body is {\"sum\": 5}"
+   }
+  ],
+  "prohibitions": [
+   "no third-party package is imported: Python standard library only"
+  ],
+  "parts": [
+   "S1"
+  ]
+ },
+ {
+  "title": "No other endpoints",
+  "statement": "No other endpoints: the service serves only GET /add and GET /health; every other path gets HTTP 404, and any other method on /add or /health gets an HTTP error status (400 to 599).",
+  "acceptance_criteria": [
+   {
+    "given": "server.py is running on port 8080 and GET /health answers 200",
+    "when": "a client sends GET /subtract?a=2&b=3",
+    "then": "the response status is 404 and the body does not contain \"sum\""
+   },
+   {
+    "given": "server.py is running on port 8080 and GET /health answers 200",
+    "when": "a client sends GET /",
+    "then": "the response status is 404 and the body does not contain \"sum\""
+   },
+   {
+    "given": "server.py is running on port 8080 and GET /health answers 200",
+    "when": "a client sends GET /metrics",
+    "then": "the response status is 404"
+   },
+   {
+    "given": "server.py is running on port 8080 and GET /health answers 200",
+    "when": "a client sends GET /health/extra",
+    "then": "the response status is 404"
+   },
+   {
+    "given": "server.py is running on port 8080 and GET /health answers 200",
+    "when": "a client sends GET /add/extra?a=2&b=3",
+    "then": "the response status is 404 and the body does not contain \"sum\""
+   },
+   {
+    "given": "server.py is running on port 8080 and GET /add?a=2&b=3 answers with the body {\"sum\": 5}",
+    "when": "a client sends POST /add?a=2&b=3 with an empty body",
+    "then": "the response status is in the range 400 to 599 and the body does not contain \"sum\""
+   },
+   {
+    "given": "server.py is running on port 8080 and GET /add?a=2&b=3 answers with the body {\"sum\": 5}",
+    "when": "a client sends PUT /add?a=2&b=3 with an empty body",
+    "then": "the response status is in the range 400 to 599 and the body does not contain \"sum\""
+   },
+   {
+    "given": "server.py is running on port 8080 and GET /health answers 200",
+    "when": "a client sends POST /health with an empty body",
+    "then": "the response status is in the range 400 to 599"
+   },
+   {
+    "given": "server.py is running on port 8080 and GET /health answers 200",
+    "when": "a client sends DELETE /health",
+    "then": "the response status is in the range 400 to 599"
+   }
+  ],
+  "prohibitions": [
+   "no other endpoints are served"
+  ],
+  "parts": [
+   "S6"
+  ]
+ },
+ {
+  "title": "No authentication",
+  "statement": "No authentication: no credential, Authorization header or cookie is needed to call /add or /health, and a supplied invalid Authorization header does not change the answer.",
+  "acceptance_criteria": [
+   {
+    "given": "server.py is running on port 8080",
+    "when": "a client sends GET /add?a=2&b=3 with no Authorization header and no cookie",
+    "then": "the response status is 200 and the JSON body is {\"sum\": 5}"
+   },
+   {
+    "given": "server.py is running on port 8080 and GET /add?a=2&b=3 answers with the body {\"sum\": 5}",
+    "when": "a client sends GET /health with no Authorization header and no cookie",
+    "then": "the response status is 200, not 401 or 403"
+   },
+   {
+    "given": "server.py is running on port 8080",
+    "when": "a client sends GET /add?a=4&b=6 with the header Authorization: Bearer invalid-token",
+    "then": "the response status is 200 and the JSON body is {\"sum\": 10}"
+   },
+   {
+    "given": "server.py is running on port 8080 and GET /add?a=2&b=3 answers with the body {\"sum\": 5}",
+    "when": "a client sends GET /health with the header Authorization: Bearer invalid-token",
+    "then": "the response status is 200, not 401 or 403"
+   }
+  ],
+  "prohibitions": [
+   "no authentication is required"
+  ],
+  "parts": [
+   "S6"
+  ]
+ },
+ {
+  "title": "No persistence",
+  "statement": "No persistence: serving requests writes nothing into the working directory of the service.",
+  "acceptance_criteria": [
+   {
+    "given": "server.py is running in an empty working directory",
+    "when": "a client sends GET /add?a=6&b=7",
+    "then": "the response status is 200, the JSON body is {\"sum\": 13} and the working directory contains 0 files"
+   }
+  ],
+  "prohibitions": [
+   "no persistence: the service stores no data in files or a database, in no folder, and a restarted server holds no state from earlier requests"
+  ],
+  "parts": [
+   "S6"
+  ]
+ }
+]

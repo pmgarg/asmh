@@ -262,6 +262,7 @@ def test_the_frozen_grader_runs_once_after_best_of_n_selection_on_the_selected_c
     def watching(task, commit, suite):
         at_call.update(provider_calls=len(w.provider.calls))
         return grader(task, commit, suite)
+    watching.grading, watching.own_report = grader.grading, ()
     w.controls.grader = watching
     r = w.run("C", BestOfN(samples=2, max_samples=3))
     assert len(grader.calls) == 1 and at_call["provider_calls"] == len(w.provider.calls)   # after every session
@@ -671,6 +672,7 @@ def test_a_grader_port_failure_after_the_mechanism_finishes_the_trial_as_an_infr
         if grader_fault == "raises":
             raise RuntimeError("grader worker crashed")
         return {"suite_digest": "sha256:" + "0" * 64, "task": task, "candidate": commit, "criteria": {}}
+    faulty.grading, faulty.own_report = real.grading, ()
     w.controls.grader = faulty
     r = w.run("A", StandaloneAgent())
     infra(w, r, "RuntimeError" if grader_fault == "raises" else "PolicyDenied", graded=True)

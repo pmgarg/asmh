@@ -13,7 +13,8 @@ names):
   suspended run's own account (under the task's current budget) can take a first call again (budget raised), and
   at least the reservation that was refused (`suspension_need`, real-model run 13).
   CONSULTATION / ASK: a GRANTED, current ASK approval bound to the task. Any other reason (loop detected, verification limitation, ...): the K2 trigger is `human.resume`, so an
-  authenticated human holding owner or operator (K4 tasks:resume). Unknown / unrecorded reason: refused.
+  authenticated human holding owner or operator (K4 tasks:resume), or the owner's current GRANT of the ESCALATION that
+  this suspension raised (trigger approval.granted, SW3-02). Unknown / unrecorded reason: refused.
 * new_version_approved (Q04): an APPROVED requirement whose `supersedes` names this one.
 * research_required / no_research_required (P03, P04, P08): the C09.1 depth selector, derived from controller-held
   records only (`research_depth`).
@@ -83,11 +84,13 @@ def _human_session(ctx: GuardContext, directory: Any) -> tuple[str | None, str]:
 
 # ------------------------------------------------------------------------------------------------ depth selector
 def research_depth(view: ReadView, project_id: str, *, discovery_approved: Callable[[], bool],
-                   brownfield_verified: Callable[[Mapping[str, Any]], bool] | None = None) -> tuple[int, str]:
+                   brownfield_verified: Callable[[Mapping[str, Any]], bool] | None = None,
+                   owner_tags: frozenset[str] = frozenset()) -> tuple[int, str]:
     """C09.1, first matching rule wins, from controller-held records only (never an agent field):
-    3: an APPROVED requirement is paper-based (a source locator of kind EQUATION or ALGORITHM);
+    3: an APPROVED requirement is paper-based (a source locator of kind EQUATION or ALGORITHM) or
+       the owner tagged one NOVEL_ALGORITHM (`owner_tags`: the tags of the owner's signed research decision);
     2: new product (no verified brownfield baseline in the DISCOVERY-approved report), technical feasibility RISKY or
-       UNKNOWN, or research_needed non-empty;
+       UNKNOWN, research_needed non-empty, or the owner tagged one MAJOR;
     1: an APPROVED requirement depends on an approved-stack gap (not modelled by the reference kernel either);
     0: otherwise.
     The discovery report counts only while the owner's DISCOVERY approval of it is current; without one, the
@@ -98,6 +101,8 @@ def research_depth(view: ReadView, project_id: str, *, discovery_approved: Calla
         for sr in r.data.get("source_refs") or ():
             if isinstance(sr, Mapping) and sr.get("kind") in ("EQUATION", "ALGORITHM"):
                 return 3, "paper_based_requirement"
+    if "NOVEL_ALGORITHM" in owner_tags:
+        return 3, "novel_algorithm"
     pj = view.projection("project", project_id)
     report = thaw(pj.data.get("discovery_report")) if pj is not None else None
     if not isinstance(report, Mapping) or not discovery_approved():
@@ -109,6 +114,8 @@ def research_depth(view: ReadView, project_id: str, *, discovery_approved: Calla
     feas = report.get("feasibility") or {}
     if feas.get("technical") in ("RISKY", "UNKNOWN") or feas.get("research_needed"):
         return 2, "feasibility"
+    if "MAJOR" in owner_tags:
+        return 2, "major_decision"
     return 0, "otherwise"
 
 
@@ -120,6 +127,7 @@ class ControlPredicates:
     system_evidence      (view, project_id) -> list of outcomes of CURRENT system-level evidence
     runtime_manifest     (view, project_id) -> bool | (bool, why): an ACTIVE manifest bound to current requirements
     retirement_evidence  (view, project_id, task_ids) -> set of steps with CURRENT signed PASS evidence
+    research_tags        (view, project_id) -> the owner's tags {requirement id: tags} on the project's APPROVED requirements
     system_failure       (view, project_id) -> D's system_failure: the latest FAIL of the current system request with
                          its diagnosed repairable class, or None (P11, CP20-02 residual)"""
 
@@ -128,7 +136,9 @@ class ControlPredicates:
                  system_evidence: Callable[[ReadView, str], Iterable[str]] | None = None,
                  runtime_manifest: Callable[[ReadView, str], Any] | None = None,
                  retirement_evidence: Callable[[ReadView, str, set], Iterable[str]] | None = None,
-                 system_failure: Callable[[ReadView, str], Mapping[str, Any] | None] | None = None):
+                 system_failure: Callable[[ReadView, str], Mapping[str, Any] | None] | None = None,
+                 research_tags: Callable[[ReadView, str], Mapping[str, Iterable[str]]] | None = None):
+        self.research_tags = research_tags or (lambda view, project_id: {})
         self.directory, self.approval_ok, self.brownfield_verified = directory, approval_ok, brownfield_verified
         self.system_evidence, self.runtime_manifest = system_evidence, runtime_manifest
         self.retirement_evidence = retirement_evidence
@@ -171,11 +181,21 @@ class ControlPredicates:
             why = resume_headroom(ctx.view, ctx.entity, {d: max(floor[d], need[d]) for d in floor})
             return (not why), "budget not raised: " + "; ".join(why)
         if reason in APPROVAL_REASONS:
+            asked = sorted(c for c, r in (thaw(ctx.entity.data).get("consultations") or {}).items() if r.get("blocking")
+                           and r.get("status") == "OPEN" and not r.get("recovery"))
+            if asked:                  # RUN-05: a grant alone says yes to nothing: the question needs one of its options
+                return False, (f"the owner has not answered the question {asked[0]} the run is suspended for (owner operation "
+                               "CONSULTATION / answer)")
             ok, why = self._approval(ctx, "ASK")
             return ok, why or "ASK approval not granted"
         who, why = _human_session(ctx, self.directory)
         if who is None:
-            return False, f"suspension {reason} is resolved by a human resume: {why}"
+            # SW3-02: every T07 asks the owner (escalation.create); their GRANT of exactly THIS suspension's escalation
+            # is the resume (K2 T11/T22 trigger approval.granted). B's approval_current: a grant of an earlier stop, of
+            # changed task facts, denied, revoked or run out does not count.
+            ok, _ = self._approval(ctx, "ESCALATION")
+            return ok, "" if ok else (f"suspension {reason} is resolved by a human resume ({why}) or the owner's grant "
+                                      "of its escalation")
         roles = self.directory.human_roles(who)
         return _r(bool(RESUME_ROLES & roles), f"{who} may not resume a task (needs owner or operator)")
 
@@ -196,8 +216,15 @@ class ControlPredicates:
             if pj is None:
                 return False
             return self._approval(replace(ctx, machine="project", entity=pj, arg="DISCOVERY"), "DISCOVERY")[0]
-        return research_depth(ctx.view, pid, discovery_approved=approved,
-                              brownfield_verified=self.brownfield_verified)
+        verified = self.brownfield_verified
+        if getattr(verified, "needs_view", False):       # phase 2: the repository index record, read in this view
+            verified = (lambda bb, port=verified: port(ctx.view, pid, bb))
+        return research_depth(ctx.view, pid, discovery_approved=approved, brownfield_verified=verified,
+                              owner_tags=frozenset(t for ts in self.research_tags(ctx.view, pid).values() for t in ts))
+
+    def depth(self, ctx: GuardContext) -> tuple[int, str]:
+        """The project-level depth P03/P04 decide with, for the phase 2 task-level selector (asmh.sched.phase2_research)."""
+        return self._depth(ctx)
 
     def research_required(self, ctx: GuardContext):
         lvl, rule = self._depth(ctx)
@@ -218,6 +245,10 @@ class ControlPredicates:
         facts, why = self._trigger_facts(ctx)
         if facts is None:
             return False, why
+        if "design_gap" in facts:                       # CR-0066: read from the committed record, never from the stated fact
+            from asmh.sched.phase2_adaptation import design_gap_problem
+            why = design_gap_problem(ctx.view, ctx.entity.entity_id, facts["design_gap"])
+            return why is None, why or ""
         return _r(facts.get("failure_class") == "ARCHITECTURAL_LIMIT" or facts.get("unimplementable_interface") is True,
                   "no architectural limit reported")
 

@@ -62,8 +62,8 @@ def test_every_registered_site_exists():
     """Proves AT-FR-SM-16: every register entry names a real site (registers complete)."""
     missing = []
     for entry in list(RG.COMPARATORS) + list(RG.NOT_DECISIONS) + list(RG.PROVENANCE_STORES):
-        if entry.endswith("apv_items.item"):
-            continue                                             # nested helper, listed only so the scan can name it
+        if entry.endswith(("apv_items.item", "merge_checks.quality_targets", "reference_runs.of")):
+            continue                                             # nested helpers, listed only so the scan can name them
         try:
             resolve(entry)
         except (ImportError, AttributeError):
@@ -248,6 +248,15 @@ def _probe_derive_product_verdict():
         if J.derive_product_verdict(obs, m)["verdict"] == "PASS":
             bad.append(obs)
     return bad
+
+
+def _probe_recurrence():
+    """A replaced obligation's defect is NOT_RECURRED only where the replacement and the replaced obligation both PASS (decision 13)."""
+    from itertools import product
+
+    from asmh.verify.product_validation import _recurrence
+    return [f"{r}/{o} counted as gone" for r, o in product(("PASS", "FAIL", "NOT_RUN"), repeat=2)
+            if (_recurrence({"replacement": r, "original": o}) == "NOT_RECURRED") != (r == o == "PASS")]
 
 
 def _probe_exercised_regressions():
@@ -630,12 +639,14 @@ def _probe_validation():
     bad = []
     good_rows = [{"level": 1, "detected": 3, "missed": 0, "false_alarms": 0}, {"level": 2, "detected": 3, "missed": 0, "false_alarms": 0}]
     for rows, kg in ((good_rows, 0), (good_rows, None), (good_rows, NAN), (good_rows[:1], 3), ([], 3),
-                     ([dict(good_rows[0], detected=NAN), good_rows[1]], 3), ([dict(good_rows[0], level="1"), good_rows[1]], 3)):
+                     ([dict(good_rows[0], detected=NAN), good_rows[1]], 3), ([dict(good_rows[0], level="1"), good_rows[1]], 3),
+                     ([dict(good_rows[0], incomplete=1), good_rows[1]], 3), ([dict(good_rows[0], incomplete=None), good_rows[1]], 3)):
         if not non_positive(lambda: VA.derive_verifier_validation(rows, kg), lambda v: v[2] == "VALID"):
             bad.append((rows, kg))
-    for res in ([], [CheckResult(1, "c", "OK", None)], [CheckResult(1, "c", "PASS", None), CheckResult(1, "d", "UNVERIFIABLE", None)]):
-        if VA._level_ok(res, 1):
-            bad.append(("_level_ok", res))
+    for res in ([], [CheckResult(1, "c", "OK", None)], [CheckResult(1, "c", "PASS", None), CheckResult(1, "d", "UNVERIFIABLE", None)],
+                [CheckResult(1, "c", "ERROR", None)], [CheckResult(2, "c", "FAIL", None)]):
+        if VA._detected(res, 1):
+            bad.append(("_detected", res))
     vv = VA.VerifierValidation(TPV.PROJECT, TPV.CLOCK)
     for ver in ("never", None, NAN):
         if vv.promotable(ver)[0] or vv.level_usable(ver, 1) == "READY":
@@ -738,7 +749,234 @@ def _probe_test_plan():
     return bad
 
 
+def _probe_phase2_verdict():
+    from asmh.verify.phase2_product import EXPLORATION_FORMAT, session_verdict
+    started = {"phases": {"START": "PASS"}}
+    done = {**started, "exploration": {"job": {"format": EXPLORATION_FORMAT}}}
+    cases = {"no exploration": started, "empty exploration": {**started, "exploration": {}},
+             "another format": {**started, "exploration": {"job": {"format": "asmh-phase2-exploration/0"}}},
+             "a replay that did not run": {**done, "replays": {"rs": {"problem": "not run"}}}}
+    bad = [n for n, obs in cases.items() if session_verdict(obs, {"verdict": "PASS", "reasons": []})["verdict"] != "UNVERIFIABLE"]
+    return bad + ([] if session_verdict(done, {"verdict": "FAIL", "reasons": []})["verdict"] == "FAIL" else ["FAIL softened"])
+
+
+def _probe_replay_native():
+    from asmh.verify import regression_scenarios as RS
+    sc = {"id": "rs-1", "form": "NATIVE_REPLAY", "class": "CRASH", "where": "c", "steps": [{"op": "cli", "name": "c", "args": []}]}
+    sc["digest"] = RS._digest(sc)
+    bad = [n for n, obs in {"nothing observed": {}, "refused": {"status": "REFUSED"},
+                            "unknown": {"status": "UNKNOWN", "exit_code": 0}}.items()
+           if not non_positive(lambda: RS.replay_native(sc, lambda a: dict(obs)), lambda v: v["outcome"] == "NOT_RECURRED")]
+    if not non_positive(lambda: RS.replay_native({**sc, "class": "HANG"}, lambda a: {"exit_code": 0}),
+                        lambda v: v["outcome"] == "NOT_RECURRED"):
+        bad.append("altered scenario")
+    return bad
+
+
+def _probe_classify_abidiff():
+    from asmh.verify.abi_analyzer import classify_abidiff
+    cases = {"no debug info": (0, "", False), "tool error": (1, "", True), "killed": (-1, "", True), "unreadable": (4, "", True),
+             "removed": (4, "Functions changes summary: 1 Removed, 0 Changed, 0 Added function\n", True)}
+    return [n for n, a in cases.items() if classify_abidiff(*a)[0] == "COMPATIBLE"]
+
+
+def _probe_behaviour_judge():
+    """S2.7.5: nothing observed, a broken record, or an order the design does not state is never a pass."""
+    from asmh.verify import behaviour as BH
+    contract = {"expected": {"state_changes": ["NEW -> PAID"]}, "sequence": ["POST /a -> 201", "GET /a"], "timing": {"max_ms": 100}}
+    assert set(BH.expectations(contract)) == {"TRANSITION_SEQUENCE", "MESSAGE_SEQUENCE", "TIMING_BOUND"}
+    bad = []
+    for seen in (None, [], [{}], [{"test": "t", "method": "GET", "path": "/a", "status": None, "ms": None}],
+                 [{"test": "t", "method": "GET", "path": "/a", "status": 200, "ms": NAN, "body": {"id": "1", "s": "PAID"}},
+                  {"test": "t", "method": "POST", "path": "/a", "status": 500, "ms": INF, "body": {"id": "1", "s": "NEW"}}]):
+        if not non_positive(lambda: BH.judge(contract, seen), lambda v: any(c["verdict"] == "PASS" for c in v["checks"].values())):
+            bad.append(seen)
+    return bad
+
+
+def _probe_testhost_judge():
+    """S2.7.4: a call that was not observed, crashed, hung, threw, or returned something else is never a pass."""
+    from asmh.verify import testhost_tests as TT
+    spec = {"checks": [{"id": "c", "actions": [{"op": "call"}], "oracle": {"type": "EXPECTED_OUTPUT", "field": "result", "expected": 1}}]}
+    seen = ({}, {"outcome": None}, {"outcome": "CRASH", "result": 1}, {"outcome": "TIMEOUT", "result": 1},
+            {"outcome": "EXITED", "result": 1}, {"outcome": "EXCEPTION", "result": 1}, {"outcome": "RETURNED"},
+            {"outcome": "RETURNED", "result": NAN}, {"outcome": "RETURNED", "result": "1"}, {"outcome": "OK", "result": 1})
+    return [o for o in seen if not non_positive(lambda: TT.judge(spec, lambda a: o), lambda v: v[0] == "PASS")]
+
+
+def _probe_native_own_tests():
+    """S2.7.4: the own suite passes only on a report this run wrote, with every case run and passed and exit status 0."""
+    import subprocess
+    import tempfile
+    from asmh.verify.native_verify import REPORT, NativeSession
+    case = '<testsuite><testcase classname="s" name="a">{}</testcase></testsuite>'
+    ok, bad = case.format(""), []
+
+    def outcome(text, code=0, native=None, stale=None):
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d) / Path(REPORT).name
+
+            class Box:
+                def output(self, name):
+                    return out
+
+                def run_on_source(self, cmd, timeout, data=None):
+                    if text is not None:
+                        out.write_text(text)
+                    return subprocess.CompletedProcess(cmd, code, b"", b"")
+            if stale is not None:
+                out.write_text(stale)
+            ses = NativeSession(type("Tool", (), {"stop": None, "protected_tests": tuple, "mandatory": staticmethod(lambda planned: planned or {})})(), None, {"test_command": ["t"]} if native is None else native)
+            ses._sb = Box()
+            return ses.own_tests()[0]
+    assert outcome(ok) == "PASS"
+    for name, args in {"no command": (ok, 0, {}), "no report": (None,), "a report of the build": (None, 0, None, ok), "not XML": ("PASS",),
+                       "no case": ("<testsuite/>",), "failed": (case.format("<failure/>"),), "skipped": (case.format("<skipped/>"),),
+                       "exit status": (ok, 1), "time limit": (ok, 124)}.items():
+        if outcome(*args) == "PASS":
+            bad.append(name)
+    return bad
+
+
+def _probe_performance_calibration():
+    """Owner decision 9: a candidate passes only on enough timed returns within the bound of a current calibration bound to it."""
+    from asmh.verify.performance_calibration import PerformanceCalibrations
+    env = {"body_digest": "d", "body": {"runs": [[10.0] * 20] * 3, "median_ms": 10.0, "bound": {"max_ms": 8.0}}}
+
+    def outcome(ms=7.0, out="RETURNED", current=(env, ""), bound=True):
+        cal = PerformanceCalibrations(None, "prj", None, None, None)
+        cal.current, cal._bind = (lambda w: current), (lambda *a: bound)
+        n = iter(range(1000))
+        return cal.judge("c", {}, {}, lambda a: {"outcome": out, "process_ms": ms(next(n)) if callable(ms) else ms})[0]
+    assert outcome() == "PASS"
+    cases = {"no calibration": {"current": (None, "none")}, "bound to another": {"bound": False}, "slow": {"ms": 8.1}, "no time": {"ms": None},
+             "NaN": {"ms": float("nan")}, "zero": {"ms": 0}, "noisy": {"ms": lambda i: 1.0 if i % 2 else 7.9},
+             **{o: {"out": o} for o in ("CRASH", "TIMEOUT", "EXITED", "EXCEPTION", "SETUP_EXCEPTION", "NOT_RUN", None)}}
+    return [n for n, kw in cases.items() if outcome(**kw) == "PASS"]
+
+
+def _probe_http_timing():
+    """CR-0022: a web service's time limit is met only by enough whole answers within it, under a current calibration."""
+    from asmh.verify.http_timing import HttpTimingCalibrations
+    env = {"body_digest": "d", "body": {"worst_ms": 3.0, "min_limit_ms": 12.0}}
+    limit = {"timing": {"max_ms": 100}, "sequence": ["GET /a"]}
+
+    def outcome(n=20, current=(env, ""), contract=limit, last=None):
+        cal = HttpTimingCalibrations(None, "prj", None, None, None)
+        cal.current = lambda w: current
+        rows = [{"n": i, "method": "GET", "path": "/a", "status": 200, "ms": 5.0, "whole": True} for i in range(n)]
+        return cal.judge_answers(contract, [*rows[:-1], {**rows[-1], **(last or {})}] if rows else None)[0]
+    assert outcome() == "PASS"
+    cases = {"no calibration": {"current": (None, "none")}, "nothing seen": {"n": 0}, "few": {"n": 19}, "no message": {"contract": {
+        "timing": {"max_ms": 100}}}, "limit too small": {"contract": {**limit, "timing": {"max_ms": 11}}}, "slow": {"last": {"ms": 104.0}},
+        "in the noise": {"last": {"ms": 101.0}}, "no time": {"last": {"ms": None}}, "NaN": {"last": {"ms": float("nan")}},
+        "not whole": {"last": {"whole": False}}, "never answered": {"last": {"status": None}}}
+    return [n for n, kw in cases.items() if outcome(**kw) == "PASS"]
+
+
+def _probe_product_answers():
+    """CR-0105: a web product's time limit is met only by enough whole answers within it, under a current calibration of the product sandbox."""
+    from asmh.verify.product_timing import ProductAnswers
+    env = {"body_digest": "d", "body": {"worst_ms": 3.0, "min_limit_ms": 12.0}}
+
+    def outcome(n=20, current=(env, ""), limit=100, last=None):
+        cal = ProductAnswers(None, "prj", None, None, None)
+        cal.current = lambda w: current
+        rows = [{"observation": {"code": 200, "body": {}}, "latency_ms": 5.0} for _ in range(n)]
+        for k, v in (last or {}).items():
+            rows[-1] = {**rows[-1], "latency_ms": v} if k == "ms" else {**rows[-1], "observation": {**rows[-1]["observation"], k: v}}
+        return cal.judge_requests(limit, rows)[0]
+    assert outcome() == "PASS"
+    cases = {"no calibration": {"current": (None, "none")}, "nothing seen": {"n": 0}, "few": {"n": 19}, "limit too small": {"limit": 11},
+             "slow": {"last": {"ms": 104.0}}, "in the noise": {"last": {"ms": 101.0}}, "no time": {"last": {"ms": None}},
+             "NaN": {"last": {"ms": float("nan")}}, "not whole": {"last": {"truncated": True}}, "server error": {"last": {"code": 503}},
+             "refused": {"last": {"code": 404}}, "never answered": {"last": {"code": None}}}
+    return [n for n, kw in cases.items() if outcome(**kw) == "PASS"]
+
+
+def _probe_cxx_profile_check():
+    """Owner decision 7: a mandatory C++ check passes only when the build, the own suite and every protected test ran under the check,
+    nothing was reported, every compiled unit and installed file shows it, and the recorded preprocessor output of every compilation
+    shows the same code with and without the check's switches (review 4, FV2)."""
+    import gzip
+    import shutil
+    import tempfile
+    from contextlib import contextmanager
+    from pathlib import Path
+    from types import SimpleNamespace as NS
+    from asmh.verify import cxx_profile as X
+    flag = X.INSTRUMENT[X.ASAN]["flag"]
+
+    def outcome(built=True, own="PASS", protected="PASS", reports=(), units=f"DW_AT_producer : GNU C++ {flag}", bare=b"", code=0,
+                check=X.ASAN, record=None, again=None):
+        top = Path(tempfile.mkdtemp(prefix="asmh-probe-"))
+        (top / "src").mkdir()
+        (top / "src/a.cpp").write_text("int a;\n")
+        taken = []
+
+        def take_records(last=False):
+            """The first call gives the build's one compilation, as the recorder writes it; the suite then compiles nothing."""
+            taken.append(top / f"cc-{len(taken)}")
+            taken[-1].mkdir()
+            if len(taken) > 1:
+                return taken[-1]
+            text = '# 0 "/src/a.cpp"\n# 1 "/src/a.cpp"\nint a;\n'
+            rec = {"cwd": b"/out\n", "args": b"/usr/libexec/gcc/x86_64-linux-gnu/13/cc1plus\0/src/a.cpp\0", "status": b"0\n", "read": b"0\n0\n",
+                   "names": b"", "real": b"", "files": b"", "on.gz": gzip.compress(text.encode()), "off.gz": gzip.compress(text.encode()),
+                   **(record or {})}
+            if any(v is not None for v in rec.values()):
+                (taken[-1] / "r.1").mkdir()
+            for n, v in rec.items():
+                if v is not None:
+                    (taken[-1] / "r.1" / n).write_bytes(v)
+            return taken[-1]
+        text = f"<1> {units}\n<1> DW_AT_name : /src/a.cpp\n<1> DW_AT_comp_dir : /out\n" if units else ""
+
+        def folder(name):
+            (top / name).mkdir()
+            return top / name
+
+        def run(cmd, mounts, timeout, trees=None):
+            if trees:                                             # the verifier's own preprocessing of the recorded compilations
+                shutil.copytree(top / mounts[0][0], top / mounts[1][0], dirs_exist_ok=True)
+                for n, v in (again or {}).items() if (made := top / mounts[1][0] / "r.1").is_dir() else ():
+                    (made / n).write_bytes(v)
+                return NS(returncode=0, stdout=b"", stderr=b"")
+            return NS(returncode=code, stdout=text.encode() if cmd[-1] == X._UNITS else bare)
+        files = [NS(name=r) for r in reports]
+        ses = NS(build=lambda: (built, "why", None), own_tests=lambda: (own, None, "", {}), protected=lambda _b: (protected, None, ""),
+                 _sb=NS(_run=run, folder=folder, take_records=take_records, log=[{"observation": {}}], _work=NS(__truediv__=None)))
+        ses._sb._work = type("Work", (), {"__truediv__": lambda _s, _n: NS(iterdir=lambda: list(files))})()
+
+        @contextmanager
+        def opened(*_a, **_k):
+            yield ses
+        try:
+            return X.run_check(check, NS(open=opened), NS(files={"a.cpp": b"int a;\n"}, root=str(top / "src")), NS(native={}, timeout_s=1), {"t_1": b""})["outcome"]
+        finally:
+            shutil.rmtree(top)
+
+    assert outcome() == "PASS"
+    other = gzip.compress(b'# 0 "/src/a.cpp"\n# 1 "/src/a.cpp"\nint b;\n')
+    fields = ("cwd", "args", "status", "read", "names", "real", "files", "on.gz", "off.gz")
+    cases = {"no record": {"record": dict.fromkeys(fields)}, "the check changes the code": {"record": {"off.gz": other}},
+             "the verifier's own preprocessing shows what the record hides": {"again": {"off.gz": other}},
+             "a record without its text": {"record": {"on.gz": None}}, "a compilation that did not end": {"record": {"status": None}},
+             "another compiler": {"record": {"args": b"/src/cc1plus\0"}}, "not built": {"built": False}, "own suite failed": {"own": "FAIL"}, "own suite without a result": {"own": None},
+             "protected failed": {"protected": "FAIL"}, "protected without a result": {"protected": "UNVERIFIABLE"}, "a report": {"reports": ("r.1",)},
+             "no compiled unit": {"units": ""}, "compiled without the check": {"units": "DW_AT_producer : GNU C++"},
+             "a bare installed file": {"bare": b"/opt/product/lib.so"}, "the reader failed": {"code": 1}}
+    return [n for n, kw in cases.items() if outcome(**kw) == "PASS"]
+
+
 PROBES = {
+    "verify.cxx_profile:run_check": _probe_cxx_profile_check,
+    "verify.performance_calibration:PerformanceCalibrations.judge": _probe_performance_calibration,
+    "verify.http_timing:HttpTimingCalibrations.judge_answers": _probe_http_timing,
+    "verify.product_timing:ProductAnswers.judge_requests": _probe_product_answers,
+    "verify.behaviour:judge": _probe_behaviour_judge,
+    "verify.testhost_tests:judge": _probe_testhost_judge,
+    "verify.native_verify:NativeSession.own_tests": _probe_native_own_tests,
     "verify.recovery_qualification:accuracy_report": _probe_accuracy_report,
     "verify.test_plan:profile_check_outcomes": _probe_test_plan,
     "verify.test_plan:profile_gate_evidence_outcomes": _probe_test_plan,
@@ -752,7 +990,7 @@ PROBES = {
     "verify.rubrics:RubricScorer.recheck": _probe_rubrics,
     "verify.mutation:mutation_outcome": _probe_mutation_outcome,
     "verify.validation:derive_verifier_validation": _probe_validation,
-    "verify.validation:_level_ok": _probe_validation,
+    "verify.validation:_detected": _probe_validation,
     "verify.validation:VerifierValidation.promotable": _probe_validation,
     "verify.validation:VerifierValidation.level_usable": _probe_validation,
     "verify.oracles:evaluate": _probe_oracles_evaluate,
@@ -768,6 +1006,7 @@ PROBES = {
     "verify.journeys:journey_restart_ops": _probe_journey_restart_ops,
     "verify.product_runtime:runtime_verdict": _probe_runtime_verdict,
     "verify.product_runtime:sandbox_isolated": _probe_sandbox_isolated,
+    "verify.product_validation:_recurrence": _probe_recurrence,
     "verify.product_validation:ProductValidationService.validation_ok": _probe_validation_ok_and_apv,
     "verify.product_validation:ProductValidationService.apv_items": _probe_validation_ok_and_apv,
     "verify.manifest:runtime_manifest_current": _probe_runtime_manifest_current,
@@ -783,6 +1022,9 @@ PROBES = {
     "verify.service:VerifierService._level4": _probe_level4,
     "verify.service:level_gaps": _probe_level_gaps,
     "verify.integration:integration_current": _probe_integration_current,
+    "verify.phase2_product:session_verdict": _probe_phase2_verdict,
+    "verify.regression_scenarios:replay_native": _probe_replay_native,
+    "verify.abi_analyzer:classify_abidiff": _probe_classify_abidiff,
     "verify.integration:merge_tree_passes": _probe_merge_tree_passes,
     "verify.system:SystemVerification._judge": _probe_system_judge,
     "verify.recovery:recovery_allows_retry": _probe_recovery_allows_retry,

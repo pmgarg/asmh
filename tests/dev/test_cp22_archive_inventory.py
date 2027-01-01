@@ -115,7 +115,8 @@ def test_composed_trial_format4_pass_is_inventory_bound_and_a_replay_regression_
             assert rec_["obligation_id"] == t["obligation"] and rec_["result"]["outcome"] == "PASS"
             assert rec_["subject"]["source_commit"] == t["candidate"]
             assert b["problems"] == [] and b["attempt_id"] == t["attempt"]
-            assert {"handle": t["handle"], "test_digest": t["test_digest"], "outcome": "PASS"} in b["tests"]
+            assert {"handle": t["handle"], "test_digest": t["test_digest"], "outcome": "PASS"} in [
+                {k: v for k, v in x.items() if k != "behaviour"} for x in b["tests"]]      # phase 2: what the verifier observed
     # ... and the archive is the one the runner's inventory committed, outside the archive tree
     inv = RA.inventory_path()
     assert not inv.resolve().is_relative_to(root.resolve()) and inv.parent == seal_key.parent

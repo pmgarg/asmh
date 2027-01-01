@@ -1,4 +1,4 @@
-"""Dependency admission (S1.13.5; FR-RL-01; LLD C19.5; owner-approved policy asmh-dependency-admission-v4).
+"""Dependency admission (S1.13.5; FR-RL-01; LLD C19.5; owner-approved policy asmh-dependency-admission-v5).
 
 Deterministic and pure over FACTS the controller fetched itself from approved sources (never from the agent's
 proposal). Decision order DENY > ASK > ALLOW; every rule id is the policy's (deny: NONEXISTENT, UNAPPROVED_SOURCE,
@@ -27,8 +27,9 @@ from asmh.core.api import PolicyDenied, ValidationError, record_digest
 POLICY_KEY = "dependencies.admission_policy"
 NA = "NOT_APPLICABLE"
 RANK = {"PERMITTED": 4, "ASSESSMENT_REQUIRED": 3, "UNKNOWN": 2, "PROHIBITED": 1, "NO_PERMISSION": 1}
-_EXACT = {"pypi": re.compile(r"^[0-9]+(\.[0-9]+)*([a-z]+[0-9]*)?(\.post[0-9]+)?(\.dev[0-9]+)?$", re.I),
-          "npm": re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$")}
+_EXACT = {"pypi": re.compile(r"^[0-9]+(\.[0-9]+)*([a-z]+[0-9]*)?(\.post[0-9]+)?(\.dev[0-9]+)?\Z", re.I),
+          "other": re.compile(r"^[0-9a-f]{40}\.[0-9a-f]{40}\Z"),       # a source archive: "<commit>.<tree>" (owner decision 6)
+          "npm": re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?\Z")}
 _SPDX_TOKEN = re.compile(r"\(|\)|[A-Za-z0-9.+:-]+")
 
 
@@ -40,6 +41,8 @@ def verified_policy(document: Mapping[str, Any]) -> dict[str, Any]:
     if len(act) != 1:
         raise PolicyDenied(f"exactly one ACTIVE {POLICY_KEY} required in the approved-policy register")
     entry = act[0]
+    if not entry.get("approved_by") or not entry.get("decision_ref"):
+        raise PolicyDenied(f"the register names no owner decision for {entry['policy_id']}")
     if not isinstance(document, Mapping) or document.get("policy_id") != entry["policy_id"]:
         raise PolicyDenied(f"admission policy must be the ACTIVE {entry['policy_id']}")
     if record_digest(dict(document)) != entry["digest"]:
@@ -63,6 +66,42 @@ def _dist1(a: str, b: str) -> bool:
 
 
 # ---- SPDX licence expressions (policy section licences) ------------------------------------------------------
+# What registries and authors write for the licences a profile may prohibit, beside the policy's own identifier (V-WDD-03): "AGPL-3.0",
+# "GNU AGPLv3" and the classifier are the AGPL. They only ever prohibit; nothing is permitted because it looks like a permitted licence.
+_FAMILIES = tuple(re.compile(p, re.I) for p in (
+    r"agpl|affero", r"sspl|server[\W_]*side[\W_]*public", r"busl|bsl[\W_]*v?1\.1|business[\W_]*source", r"commons[\W_]*clause"))
+_LATER = re.compile(r"\(?\bor[\W_]+(?:\(?at your option\)?[\W_]+)?(?:any[\W_]+)?(?:later|newer|greater|higher)\b", re.I)
+
+
+def licence_families(text: str) -> frozenset[str]:
+    """Which of the licences above a text names."""
+    return frozenset(f.pattern for f in _FAMILIES if f.search(text))
+
+
+def _names_prohibited(text: str, profile: Mapping[str, Any]) -> bool:
+    """Whether ``text`` names a licence of a prohibited family in any of its usual spellings."""
+    for p in profile.get("prohibited", ()):
+        stem = re.escape(re.sub(r"(-only|-or-later|\+)\Z", "", p)).replace(r"\-", r"[\W_]*")
+        if re.search(rf"(?<![a-z]){stem}(?![0-9])", text, re.I) or licence_families(p) & licence_families(text):
+            return True
+    return False
+
+
+# what the name of a restricted licence is made of: a part of a text that says anything else beside it is no plain alternative
+_ITS_NAME = re.compile(r"(?:agpl|affero|gnu|general|public|gpl|sspl|server|side|busl|bsl|business|source|commons|clause|licen[cs]e|version|only|the|osi|approved|v?[\d.]+)*", re.I)
+
+
+def _offers_permitted(text: str, profile: Mapping[str, Any], doc: Mapping[str, Any]) -> bool:
+    """CR-0079 clause 4: whether a free text that names a prohibited licence is a plain list of alternatives ("or", a stroke) of which one is, as a
+    whole, a licence that the policy permits. Every alternative is a name and nothing else, so no word can say that both hold."""
+    said = _LATER.sub(" ", text)
+    parts = [re.sub(r"\A\s*(?:License :: (?:OSI Approved :: )?)?(?:the\s+)?|(?:\s+licen[cs]e)?\s*\Z", "", p, flags=re.I) for p in re.split(r"\bor\b|[/|]", said, flags=re.I)]
+    permitted = {x.lower() for x in doc["licences"]["permitted_everywhere"]} - {x.lower() for k in ("prohibited", "assessment_required") for x in profile.get(k, ())}
+    plain = all(re.fullmatch(r"[\w.+-]+(?: [\w.+-]+)*", p) and not re.search(r"\b(?:and|with|plus|not|but|for|parts?|portions?|some|except|see)\b", p, re.I)
+                and (not _names_prohibited(p, profile) or _ITS_NAME.fullmatch(re.sub(r"[\s+-]", "", p))) for p in parts)
+    return plain and any(p.lower() in permitted for p in parts)
+
+
 def _term(lic: str, profile: Mapping[str, Any], doc: Mapping[str, Any]) -> str:
     L = doc["licences"]
     if lic in profile.get("prohibited", ()):
@@ -74,7 +113,9 @@ def _term(lic: str, profile: Mapping[str, Any], doc: Mapping[str, Any]) -> str:
     if lic in L["permitted_everywhere"]:
         return "PERMITTED"
     if lic.startswith("LicenseRef-"):
-        return "ASSESSMENT_REQUIRED" if lic in profile.get("_recorded_texts", ()) else "UNKNOWN"
+        return "ASSESSMENT_REQUIRED" if lic in profile.get("_recorded_texts", ()) else "PROHIBITED" if _names_prohibited(lic, profile) else "UNKNOWN"
+    if _names_prohibited(lic, profile):
+        return "PROHIBITED"
     if re.fullmatch(r"[A-Za-z0-9.+-]+", lic):
         return "ASSESSMENT_REQUIRED"                      # another known SPDX id: assessment, never automatic
     return "UNKNOWN"
@@ -82,11 +123,20 @@ def _term(lic: str, profile: Mapping[str, Any], doc: Mapping[str, Any]) -> str:
 
 def licence_outcome(expr: str | None, profile: Mapping[str, Any], doc: Mapping[str, Any] | None = None) -> str:
     """PERMITTED | ASSESSMENT_REQUIRED | UNKNOWN | PROHIBITED | NO_PERMISSION. WITH binds tightest, then AND, then OR;
-    OR takes the best operand, AND the worst; an unparsable expression is UNKNOWN."""
+    OR takes the best operand, AND the worst; an expression that cannot be decided is UNKNOWN, or
+    PROHIBITED when it names a prohibited licence and does not plainly offer a permitted one beside it (CR-0079 clause 4)."""
     if doc is None:
         raise ValidationError("licence evaluation needs the verified policy document")
     if not isinstance(expr, str) or not expr.strip():
         return "UNKNOWN"
+    got = _evaluated(expr, profile, doc)
+    if got == "UNKNOWN" and _names_prohibited(expr, profile) and not _offers_permitted(expr, profile, doc) and _evaluated(
+            re.sub(r"\b(?:and|or|with)\b", lambda m: m[0].upper(), expr, flags=re.I), profile, doc) != "PERMITTED":
+        return "PROHIBITED"
+    return got
+
+
+def _evaluated(expr: str, profile: Mapping[str, Any], doc: Mapping[str, Any]) -> str:
     toks = _SPDX_TOKEN.findall(expr)
     if "".join(toks) != re.sub(r"\s+", "", expr):
         return "UNKNOWN"
@@ -119,7 +169,7 @@ def licence_outcome(expr: str | None, profile: Mapping[str, Any], doc: Mapping[s
             if e in exc["restricting"]:
                 r = _term(e, profile, doc)
                 return min((base, r), key=lambda x: RANK[x])
-            return "UNKNOWN"
+            return min((base, "UNKNOWN"), key=lambda x: RANK[x])
         return base
 
     def conj() -> str:
@@ -169,6 +219,8 @@ class OrgContext:
     # pins ("github:owner/repo:workflow"), checked against verified provenance.
     registry_sources: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
     trusted_publishers: Mapping[str, str] = field(default_factory=dict)
+    # owner decision 6 (2026-12-24): the only repositories a source archive may come from, "owner/name" exactly
+    source_repositories: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)

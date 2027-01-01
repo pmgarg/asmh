@@ -273,6 +273,8 @@ def _phase1_configuration() -> dict[str, list[str]]:
     from asmh.verify.test_plan import CHECK_ENV
     runtimes, hosts = set(), set()
     for m in pkgutil.walk_packages(asmh.__path__, "asmh."):
+        if m.name == "asmh.evals.separate_grader":       # a program of the grader container: it runs there as a file, nothing imports it
+            continue
         mod = importlib.import_module(m.name)
         for _n, c in inspect.getmembers(mod, inspect.isclass):
             if not c.__module__.startswith("asmh."):

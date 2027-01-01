@@ -1,0 +1,89 @@
+{
+ "openapi": "3.0.0",
+ "info": {
+  "title": "orders",
+  "version": "1.0"
+ },
+ "paths": {
+  "/orders/{id}": {
+   "get": {
+    "operationId": "getOrder",
+    "summary": "the answer holds the stored order with its id and total",
+    "responses": {
+     "200": {
+      "description": "ok",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "id": {
+           "type": "integer"
+          },
+          "total": {
+           "type": "integer"
+          }
+         },
+         "required": [
+          "id",
+          "total"
+         ]
+        }
+       }
+      }
+     },
+     "404": {
+      "description": "no order has this id"
+     }
+    }
+   }
+  },
+  "/orders": {
+   "post": {
+    "operationId": "createOrder",
+    "summary": "the order is stored and the answer holds its new id",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "total": {
+          "type": "integer"
+         }
+        },
+        "required": [
+         "total"
+        ]
+       }
+      }
+     }
+    },
+    "responses": {
+     "201": {
+      "description": "stored",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "id": {
+           "type": "integer"
+          },
+          "total": {
+           "type": "integer"
+          }
+         },
+         "required": [
+          "id",
+          "total"
+         ]
+        }
+       }
+      }
+     }
+    }
+   }
+  }
+ }
+}

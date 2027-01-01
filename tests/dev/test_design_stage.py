@@ -15,12 +15,13 @@ from pathlib import Path
 import pytest
 
 from asmh.arch.api import design_record_digest
-from asmh.core.api import InMemoryStateStore, PolicyDenied, ValidationError, new_id
+from asmh.core.api import InMemoryStateStore, PolicyDenied, ValidationError, new_id, thaw
 from asmh.core.statemachines import k2
 from asmh.core.transitions import Command, GuardContext, ReadView, TransitionEngine
 from asmh.policy.api import binds_digest
 from asmh.sched import design_stage as DS
-from asmh.sched import schema_compat
+from asmh.arch import api as schema_compat
+from asmh.verify.api import observation
 from tests.dev.k5_fixtures import REQUEST_REF, k5_approval, k5_project, k5_requirement
 
 
@@ -59,6 +60,7 @@ class World:
 
     def __post_init__(self):
         self.engine = TransitionEngine(self.store, guards={}, effects={})
+        self.engine.confirmed_methods = CONFIRMED
         self.engine.create("project", self.prj, project_id=self.prj, actor=SVC, idempotency_key="c",
                            # a project past INTAKE was accepted on a recorded request (K5 AUTH-1 cites it)
                            data=k5_project(**{"project_id": self.prj, "owner": "olivia", "risk_class": self.risk,
@@ -91,6 +93,27 @@ class World:
                                                "binds": binds, "binds_digest": binds_digest(binds),
                                                "expires_at": expires.isoformat().replace("+00:00", "Z")}))
         self.patch("approval", aid, state=state)
+        return aid
+
+    def sign_methods(self, state="GRANTED", signed=True):
+        """A person's signed answer to how each criterion of the current design is verified (asmh.verify.methods), without an approval service:
+        the packet is the runner's own, the key the synthetic reviewer's (`CONFIRMED` trusts it)."""
+        from types import SimpleNamespace
+        from asmh.evals.approval_review import RunnerApprovalReviewer
+        from asmh.verify.api import methods_question
+        from tests.dev.methods_signed import signed_answer
+        q = methods_question(self.view(), self.prj)
+        had = self.view().projection("record:verification_methods", q["subject"][1])
+        self.engine.put_record("verification_methods", q["subject"][1], q["record"], project_id=self.prj, actor=SVC, idempotency_key=new_id("evt"),
+                               expected_version=0 if had is None else had.version)
+        aid = self.grant("REVIEW", q["subject"][1], q["digest"], state="REQUESTED")
+        self.patch("approval", aid, subject=dict(zip(("type", "id"), q["subject"])), required_role="reviewer", required_acknowledgements=q["acknowledgements"])
+        if signed:
+            port = RunnerApprovalReviewer(SimpleNamespace(store=self.store, cp=None), None, "unused", _trust())
+            shown = port._shown({**thaw(self.view().projection("approval", aid).data), "id": aid})
+            self.engine.put_record("signed_verification_methods", aid, {"project_id": self.prj, "packet": shown, "signed": signed_answer(shown)},
+                                   project_id=self.prj, actor=SVC, idempotency_key=new_id("evt"), expected_version=0)
+        self.patch("approval", aid, state=state, approver={"id": "rita", "kind": "human"}, acknowledged_assumptions=q["acknowledgements"])
         return aid
 
     def view(self):
@@ -128,8 +151,18 @@ class World:
         return rid, p
 
 
+def _trust():
+    from asmh.evals.reviewers import ReviewerRegister, ReviewerTrust
+    from tests.dev.methods_signed import rita_key
+    return ReviewerTrust(ReviewerRegister([rita_key()[0]]))
+
+
+CONFIRMED = observation.confirmed_by_signature(_trust, lambda: NOW)      # as the control plane composes it
+
+
 def preds(**kw):
-    return DS.DesignStagePredicates(clock=lambda: NOW, **kw)
+    # the phase 1 fallbacks (reviewed manual records); the phase 2 route is tests/dev/test_phase2_design.py's
+    return DS.DesignStagePredicates(**{"clock": lambda: NOW, "confirmed_methods": CONFIRMED, "phase": 1, **kw})
 
 
 # ------------------------------------------------------------------------------------------------ differential
@@ -239,7 +272,7 @@ def test_schema_comparator_matches_the_reference_kernel():
     for a in SCHEMAS:
         for b in SCHEMAS:
             for d in ("INPUT", "OUTPUT"):
-                mine, ref = schema_compat.compare(a, b, d), RC.compare(a, b, d)
+                mine, ref = schema_compat.schema_compare(a, b, d), RC.compare(a, b, d)
                 assert mine == ref, (a, b, d)
                 seen.add(mine[0])
     assert seen == {"COMPATIBLE", "BREAKING", "UNKNOWN"}
@@ -339,6 +372,24 @@ def test_an_adr_is_accepted_only_by_the_controller_against_reviewed_supported_cl
     assert not g(w.ctx())[0]                                         # an edit after acceptance
 
 
+def test_a_contradicted_claim_is_not_read_as_another_research_tasks_supported_claim_of_the_same_id():
+    """Claim ids are unique in one ledger only: the ledger the ADR names decides, and without one the worst status
+    (SR-04 itself lets an ADR cite a CONTESTED claim)."""
+    w = World()
+    leds, other = {}, DS.put_artifact(w.engine, DS.RESEARCH_PLAN, plan(w), project_id=w.prj, actor=EXPERT, idempotency_key="p")
+    for status in ("SUPPORTED", "CONTRADICTED"):
+        leds[status] = DS.put_artifact(w.engine, DS.CLAIM_LEDGER, ledger(w, status), project_id=w.prj, actor=EXPERT, idempotency_key=status)
+        w.grant("REVIEW", leds[status].entity_id, DS.content_digest(leds[status].data))
+    refs = lambda *names: [{"id": leds[n].entity_id, "version": 1} for n in names] or [{"id": other.entity_id, "version": 1}]     # noqa: E731
+    for i, (names, ok) in enumerate((((), False), (("CONTRADICTED",), False), (("SUPPORTED", "CONTRADICTED"), False), (("SUPPORTED",), True))):
+        a = DS.submit_adr(w.engine, adr(w, evidence_refs=refs(*names)), project_id=w.prj, actor=EXPERT, idempotency_key=f"a{i}")
+        if ok:
+            DS.accept_adr(w.engine, a.entity_id, now=NOW, idempotency_key=f"acc{i}")
+            continue
+        with pytest.raises(PolicyDenied, match="not SUPPORTED"):
+            DS.accept_adr(w.engine, a.entity_id, now=NOW, idempotency_key=f"acc{i}")
+
+
 def test_unresolved_limitations_at_level_2_need_a_risk_acceptance_bound_to_the_adr():
     w = World()
     DS.put_artifact(w.engine, DS.RESEARCH_PLAN, plan(w), project_id=w.prj, actor=EXPERT, idempotency_key="p")
@@ -367,12 +418,16 @@ def test_design_coverage_is_derived_from_the_current_manual_record_never_claimed
     ok, why = g(w.ctx())
     assert not ok and "not a K5 design-compilation" in why
     rid, p = w.design(w.compilation())
+    assert g(w.ctx()) == (
+        False, "no person has confirmed how the criteria in force are verified, for this design and these requirement versions")
+    w.sign_methods()
     assert g(w.ctx()) == (True, "coverage INCOMPLETE: ")
     half = w.compilation()
     half["test_obligations"][0]["criteria"] = [w.crit[0]]
     w.design(half, rid=rid, version=p.version)                       # AC2 lost its tier-2 obligation
     ok, why = g(w.ctx())
-    assert not ok and "criteria_without_test_obligation" in why
+    assert not ok and f"{w.crit[1]}: no obligation of the design verifies it" in why      # said before the coverage, which has it too
+    assert DS.derive_coverage(half, w.crit)["criteria_without_test_obligation"] == [w.crit[1]]
     w.patch("requirement", w.rid, state="PROPOSED")
     assert g(w.ctx()) == (False, "no APPROVED requirement criteria")
 
@@ -459,6 +514,24 @@ def test_only_the_latest_contract_of_an_interface_is_in_force():
     assert not g(w.ctx())[0]
 
 
+def test_a_design_written_after_a_contract_replaces_it():
+    """FR-02-6: the revised design is the only source of its interfaces; the contract sent with the design before it asks for no
+    REVIEW (nobody was asked for one: the project stopped at P07 for good)."""
+    w = World()
+    g = preds().interface_reviews_resolved
+    first = w.compilation()
+    rid, rec = w.design(first)
+    contract = dict(copy.deepcopy(example("artifacts", "interface-contract")), project_id=w.prj, interface=first["interfaces"][0])
+    DS.put_artifact(w.engine, DS.INTERFACE_CONTRACT, contract, project_id=w.prj, actor=EXPERT, idempotency_key="a")
+    revised = copy.deepcopy(first)
+    revised["interfaces"][0]["signature"] = {"key0": "z"}
+    w.design(revised, rid, rec.version)
+    assert g(w.ctx())[0]
+    c = DS.put_artifact(w.engine, DS.INTERFACE_CONTRACT, contract, project_id=w.prj, actor=EXPERT, idempotency_key="b")
+    ok, why = g(w.ctx())                                      # the same words sent after the revision are a change of it
+    assert not ok and c.entity_id in why
+
+
 def comparison(w, alternatives, selected=None):
     cmp_ = copy.deepcopy(example("artifacts", "architecture-comparison"))
     cmp_.update(project_id=w.prj, alternatives=alternatives)
@@ -533,6 +606,7 @@ def test_p07_refuses_a_design_compiled_against_another_requirement_version():
     ok, why = g(w.ctx())
     assert not ok and "other requirement versions" in why and rid
     w.design(good, rid=rid, version=p.version)
+    w.sign_methods()
     assert g(w.ctx())[0]
 
 

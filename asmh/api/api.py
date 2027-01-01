@@ -14,8 +14,8 @@ from asmh.api.usage import (EXACT_USD, GAP_RECORD, SETTLEMENT_RECORD, UNRECORDED
                             migrate_usage_record, paid_accounting_problems, record_problems, run_cost_report,
                             settlement_problems, settlements_of, structural_problems)
 # CR-0028 rule 2 for readers (checkpoint 27 cold review 2): the pinned profile resolved from the plane's store
-from asmh.api.usage import pricing_problems, resolve_profile  # noqa: F401
-from asmh.api.server import (ApiApp, IdempotencyCache, Request, Response, Unauthenticated,  # noqa: F401
+from asmh.api.usage import RESOLUTION as USAGE_RESOLUTION, owner_resolved, record_unproven_charges, pricing_problems, resolution_problem, resolve_profile, uncertain_charges  # noqa: F401
+from asmh.api.server import (ApiApp, ArtifactType, IdempotencyCache, Request, Response, Unauthenticated,  # noqa: F401
                              human_operations, operation_key, phase_refusal)
 from asmh.api.http import make_server, serve_in_thread  # noqa: F401
 from asmh.api.cli import COMMANDS  # noqa: F401
@@ -24,10 +24,10 @@ from asmh.api.telemetry import (CONTROL_SPANS, OVERHEAD_LIMIT, REQUIRED, RUNTIME
                                 Redactor, Span, completeness, overhead, root_span_id, trace_id_for)
 
 __all__ = ["RunUsageRecorder", "USAGE_RECORD", "ledger_model_spend", "reconcile_run", "usage_records_of", "build_api", "ACCOUNTS", "POSITIONS", "RECONCILE_TOLERANCE", "TOKEN_KEYS", "Reconciliation", "call_cost_usd",
-           "cost_report", "input_breakdown", "pareto_frontier", "reconcile", "usage_record", "ApiApp",
+           "cost_report", "input_breakdown", "pareto_frontier", "reconcile", "usage_record", "ApiApp", "ArtifactType",
            "IdempotencyCache", "Request", "Response", "Unauthenticated", "human_operations", "operation_key",
            "phase_refusal", "make_server", "serve_in_thread", "COMMANDS", "CONTROL_SPANS", "OVERHEAD_LIMIT",
            "REQUIRED", "RUNTIME_SPANS", "Collector", "Redactor", "Span", "completeness", "overhead", "root_span_id",
            "trace_id_for", "EXACT_USD", "GAP_RECORD", "SETTLEMENT_RECORD", "UNRECORDED", "k5_usage_schemas",
-           "migrate_usage_record", "paid_accounting_problems", "record_problems", "run_cost_report",
+           "USAGE_RESOLUTION", "owner_resolved", "record_unproven_charges", "uncertain_charges", "resolution_problem", "migrate_usage_record", "paid_accounting_problems", "record_problems", "run_cost_report",
            "settlement_problems", "settlements_of", "structural_problems", "pricing_problems", "resolve_profile"]

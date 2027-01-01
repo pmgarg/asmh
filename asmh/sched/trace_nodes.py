@@ -8,7 +8,7 @@ control plane answers from the SAME transaction view the guard runs in (INV-16):
 |---|---|---|
 | REQUIREMENT | a requirement of the project | its data `version` (1 when unset) |
 | CRITERION (`<req>.AC<n>`) | listed in that requirement's criteria | the requirement's version |
-| INTERFACE, TEST_OBLIGATION | in the CURRENT design compilation (manual record before phase 2) | digest of its definition |
+| INTERFACE, TEST_OBLIGATION | in the CURRENT design compilation (manual record before phase 2) | digest of its definition (an interface: without its reuse decision) |
 | DECISION | a record:architecture_decision of the project | the record version |
 | COMMIT | named by a record:verified_baseline of the project (commit or verified_commit) | the commit id itself |
 | TASK, RUN | a task / execution_run of the project | "1" (identity: a task has no content version) |
@@ -23,9 +23,11 @@ from typing import Any, Callable
 
 from asmh.arch.api import current_design_record
 from asmh.core.api import record_digest, thaw
+from asmh.verify.api import trace_facts
 
 BASELINE = "record:verified_baseline"
 ADR = "record:architecture_decision"
+interface_version = trace_facts.interface_version
 
 
 def trace_node_versions(view: Any, project_id: str, *,
@@ -49,7 +51,7 @@ def trace_node_versions(view: Any, project_id: str, *,
             d = reqs.get(rid)
             return str(d.get("version", 1)) if d is not None and node_id in (d.get("criteria") or []) else None
         if node_type == "INTERFACE":
-            return record_digest(ifaces[node_id]) if node_id in ifaces else None
+            return interface_version(ifaces[node_id]) if node_id in ifaces else None
         if node_type == "TEST_OBLIGATION":
             return record_digest(obls[node_id]) if node_id in obls else None
         if node_type == "DECISION":
@@ -74,4 +76,4 @@ def trace_node_versions(view: Any, project_id: str, *,
     return current
 
 
-__all__ = ["trace_node_versions"]
+__all__ = ["interface_version", "trace_node_versions"]

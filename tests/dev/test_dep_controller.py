@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import json
 import socket
+import sys
 import threading
 from datetime import timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -130,7 +131,7 @@ class Registry:
         r = p.get(parts[2])
         if r is None:
             return None
-        return json.dumps({"info": {"name": parts[1], "version": parts[2], "license_expression": r["licence"]},
+        return json.dumps({"info": {"name": parts[1], "version": parts[2], "license_expression": r["licence"], **r.get("info", {})},
                            "urls": [r["file"]], "vulnerabilities": r["vulns"]}).encode()
 
     def close(self):
@@ -169,6 +170,36 @@ def publish(reg, **kw):
     reg.add("asmhdemo", "1.0.0", "X = 'demo'\n", requires=["asmhdep>=2,<3", 'asmhold==0.1; python_version < "3.8"',
                                                          'asmhextra; extra == "fast"'], **kw)
     reg.add("asmhdep", "2.0.0", "X = 'dep'\n")
+
+
+def test_the_wheels_this_python_can_import_are_supported():
+    """FR-10-2: a stable-ABI wheel (psutil, bcrypt, cryptography) runs on every later Python 3, and so does py3N-none; both copies of
+    the rule say so (the second may import nothing)."""
+    from asmh.evals.trusted_manifest import _compatible
+    from asmh.security.dep_controller import wheel_supported
+    m = sys.version_info[1]
+    linux = "manylinux_2_17_x86_64.manylinux2014_x86_64"
+    for tags, ok in (("cp36-abi3", True), (f"cp3{m}-abi3", True), (f"cp3{m + 1}-abi3", False), (f"cp3{m}-cp3{m}", True),
+                     (f"cp3{m - 1}-cp3{m - 1}", False), (f"cp3{m - 1}-none", False), (f"cp3{m}-none", True), ("py3-none", True),
+                     ("py2.py3-none", True), ("py30-none", True), (f"py3{m + 1}-none", False), ("py2-none", False), ("cp27-abi3", False),
+                     ("pp310-none", False), (f"cp39.cp3{m + 1}-abi3", True), (f"cp3{m}-cp3{m}t", False)):
+        name = f"some_pkg-1.0-{tags}-{linux}.whl"
+        env_ = {**default_environment(), "python_version": f"3.{m}", "platform_machine": "x86_64"}
+        assert wheel_supported(name, env_) is ok, tags
+        assert _compatible(f"some_pkg-1.0-{tags}-any.whl") is ok, tags
+
+
+def test_a_closure_with_a_stable_abi_wheel_is_admitted_and_installed(env, tmp_path):
+    ctl, reg, _, _ = env
+    publish(reg)
+    f = reg.projects["asmhdep"]["2.0.0"]["file"]
+    old, new = f["filename"], f["filename"].replace("py3-none-any", "cp39-abi3-manylinux_2_17_x86_64")
+    f.update(filename=new, url=f["url"].replace(old, new))
+    reg.blobs[new] = reg.blobs[old]
+    out = ctl.request(LOCK, root="asmhdemo", subject=AGENT)
+    assert out.status == "ADMITTED"
+    rep = ctl.install(out.admission_id, tmp_path / "t", subject=AGENT)
+    assert {n for n, _, _ in rep.installed} == {"asmhdemo", "asmhdep"} and run_import(tmp_path / "t", "asmhdep") == "dep"
 
 
 def test_allow_path_controller_to_installed_files(env, tmp_path):

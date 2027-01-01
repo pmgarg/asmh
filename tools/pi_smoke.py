@@ -114,6 +114,13 @@ def main(argv=None) -> int:
     except ReplayGateError as exc:
         print(str(exc), file=sys.stderr)
         return 2
+    # V-VA-04 (owner decisions 4 and 21): the owner's own signatures of the protocol and of the data it sends, for this reservation
+    from tests.dev.owner_paid_tool import OwnerProtocolRefused, require_owner
+    try:
+        signed = require_owner("pi_smoke", str(a.ledger_run or ""), budget_usd=a.budget_usd, model=a.model)
+    except OwnerProtocolRefused as exc:
+        print(f"refused: {exc}", file=sys.stderr)
+        return 2
     key_file = Path(a.key_file)
     if not key_file.is_file():
         print("model key file missing: the smoke runs only on the self-hosted runner", file=sys.stderr)
@@ -134,7 +141,7 @@ def main(argv=None) -> int:
                                                   a.budget_usd, lambda: key_file.read_text().strip()),
                        frozenset({"SOURCE_CODE", "SPEC", "PROMPT_TRACE", "TEST_DATA", "PROJECT_MEMORY"}), "US", True, 30)
     clock, store = Clock(), None
-    report: dict = {"model": a.model, "budget_usd": a.budget_usd, "ledger_run": ledger_run, "harness": harness,
+    report: dict = {"model": a.model, "budget_usd": a.budget_usd, "ledger_run": ledger_run, "harness": harness, "owner_signed": signed,
                     "interpreter": {k: v for k, v in interpreter.items() if k != "unexpected"}}
     with tempfile.TemporaryDirectory(prefix="asmh-pi-smoke-") as tmp:
         store = InMemoryStateStore(clock=clock.dt)

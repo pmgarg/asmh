@@ -20,8 +20,8 @@ def engine(phase=RUNTIME_PHASE):
     return TransitionEngine(InMemoryStateStore(), guards={}, effects={}, enabled_phase=phase)
 
 
-def test_runtime_phase_is_one_and_every_capability_is_later():
-    assert RUNTIME_PHASE == 1
+def test_runtime_phase_is_two_and_every_capability_is_later():
+    assert RUNTIME_PHASE == 2
     assert all(phase > RUNTIME_PHASE for phase, _ in DISABLED.values())
     kinds = set(__import__("yaml").safe_load((ROOT / "asmh/core/contracts/state-machines.yaml").read_text())
                 ["side_effect_intent"]["kinds"])

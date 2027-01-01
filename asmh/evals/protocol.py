@@ -14,17 +14,21 @@ and false-alarm variants. This module
 """
 from __future__ import annotations
 
+import hashlib
 import math
 import re
+import subprocess
 from dataclasses import dataclass, field, fields
+from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from importlib import resources
+from pathlib import Path
 from statistics import fmean
 from typing import Any, Callable, Mapping, Sequence
 
 import yaml
 
-from asmh.core.api import AsmhError, FrozenDict, PolicyDenied, ValidationError, freeze, record_digest, thaw
+from asmh.core.api import SEPARATE_GRADING, AsmhError, FrozenDict, PolicyDenied, Unavailable, ValidationError, freeze, named_in, new_id, record_digest, same_json, thaw
 from asmh.evals.capabilities import CapabilityRegistry
 from asmh.evals.trials import HUMAN_COST_PARTS, QA_PREPARATION_METHOD, REQUIRED_LABELS as RUN_LABELS, require_parts
 from asmh.evals.stats import (ACCEPTANCE_MIN_TASKS, DEFAULT_MMI, MIN_TRIALS, bootstrap_mean_interval,
@@ -45,6 +49,20 @@ REQUIRED_LABELS = ["PLANNED", "SIMULATED", "IMPLEMENTED", "RUNTIME_VERIFIED"]
 ENDPOINT_ANALYSES = ("PAIRED", "DESCRIPTIVE", "PIPELINE")
 REQUIRED_QUALIFICATION_ITEMS = ("benchmark-environment", "hidden-variants-frozen", "ablation-control-equivalence")
 RATE_PLACEHOLDER = "OWNER_TO_SET"
+
+
+def require_separated_grader(grader: Any) -> None:
+    """A trial's grader port says by which method it grades (its attribute `grading`), or its answer is not taken (P0EV-01). The harness's
+    own composition says it, never the candidate; that the method is what it says is the grader's own tests' business, not this check's."""
+    how = getattr(grader, "grading", None)
+    if how != SEPARATE_GRADING:
+        raise PolicyDenied(f"the composed grader names the method {how!r}, not {SEPARATE_GRADING}: the candidate may be able to write its result")
+    # CR-0097 clause 2: necessary, not sufficient. `own_report`: the hidden tests whose result rests only on what the candidate says of itself,
+    # as measured for the tasks of this grader before the run
+    own = getattr(grader, "own_report", None)
+    if not isinstance(own, (list, tuple)) or own:
+        raise PolicyDenied("the composed grader does not say that no hidden test rests only on the candidate's own report "
+                           f"({'not measured' if not isinstance(own, (list, tuple)) else list(own)[:5]}): its result would not be established")
 
 
 def _positive_number(x) -> bool:
@@ -99,7 +117,7 @@ def check_protocol(p: Mapping[str, Any], registry: CapabilityRegistry | None = N
         out.append("budget.tolerance must be a number in [0, 0.05]")
     if sorted(b.get("matched_spend_kinds") or []) != sorted(MATCHED_SPEND_KINDS):
         out.append(f"budget.matched_spend_kinds must be {list(MATCHED_SPEND_KINDS)} (owner decision CP15-04)")
-    if isinstance(tol, (int, float)) and thaw(b.get("spend_bounds")) != spend_bounds_for(tol):
+    if isinstance(tol, (int, float)) and not same_json(b.get("spend_bounds"), spend_bounds_for(tol)):
         out.append(f"budget.spend_bounds must be {spend_bounds_for(tol)}: spend is measured against "
                    f"{b.get('matched_to')}'s preregistered budget only, never compounded (owner decision CP15-04)")
     missing = REQUIRED_BUDGET_PARTS - set(b.get("includes") or [])
@@ -211,7 +229,7 @@ def check_protocol(p: Mapping[str, Any], registry: CapabilityRegistry | None = N
     return out
 
 
-_SHA = re.compile(r"^sha256:[0-9a-f]{64}$")
+_SHA = re.compile(r"^sha256:[0-9a-f]{64}\Z")
 MATCHED_SPEND_KINDS = ("BEST_OF_N", "REFINEMENT")   # arms whose spend (not only allocation) is matched (CP15-04)
 QA_MANIFEST_STATES = ("AWAITING_QA_ATTESTATION", "QA_ATTESTED")
 
@@ -339,6 +357,7 @@ class ProtocolReview:
     reviewed_at: str
     closed_items: tuple[str, ...] = ()
     signer_key_id: str = ""
+    scope: tuple[Mapping[str, Any], ...] = ()    # the runs the owner approved it for, each a `paid_run_scope` ((): none)
     digest: str = ""
     _seal: Any = field(default=None, repr=False, compare=False)
 
@@ -399,12 +418,76 @@ def _signed_parts(record: Any, fmt: str, what: str) -> tuple[dict, dict, Any]:
     return body, signer, r["signature"]
 
 
+def project_of(reservation: str) -> str:
+    """The one project of a base reservation (CR-0098, DEC28-18). It follows from the reservation, so no run chooses it, no two signatures can
+    name different ones, and whoever checks an approval needs no list that could be lost or put back."""
+    return new_id("prj", ms=0, rand=hashlib.sha256(f"asmh-reservation-project\x00{reservation}".encode()).digest()[:10])
+
+
+def paid_run_scope(*, reservation: str, commit: str, tree: str, policy_digest: str, budget_usd: float, program: str, model: str,
+                   settings: Mapping[str, str] | None = None) -> dict:
+    """One run as the owner's approval names it (owner's condition on CR-0098, 2026-12-27): the base reservation, its project, the candidate, the
+    policy bundle in force, the budget of the whole trial and what is executed: the program, the model ("none": no provider call) and every
+    choice of the program that is made outside the candidate (`settings`: which request, which tasks, how many trials)."""
+    return {"reservation": reservation, "project_id": project_of(reservation), "candidate": {"commit": commit, "tree": tree}, "policy_digest": policy_digest,
+            "budget_usd": float(budget_usd), "execution": {"program": program, "model": model, "settings": dict(settings or {})}}
+
+
+def checkout_scope(root: Path, *, reservation: str, budget_usd: float, program: str, model: str,
+                   settings: Mapping[str, str] | None = None) -> dict:
+    """The `paid_run_scope` of a run started from this checkout: its commit and tree and the policy bundle it packages. A tracked file that
+    differs from the commit is refused: the owner would sign, or a run would claim, something the commit does not hold."""
+    from asmh.policy.api import BASE_BUNDLE, bundle_digest, read_bundle_files
+    root = Path(root)
+
+    def git(*args: str) -> str:
+        r = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, timeout=60)
+        if r.returncode != 0:
+            raise Unavailable(f"git {args[0]} does not answer for {root}: {r.stderr.strip()[-200:]}")
+        return r.stdout.strip()
+    if changed := git("status", "--porcelain", "--untracked-files=no"):
+        raise PolicyDenied(f"{root} is not the committed candidate: {changed.splitlines()[:5]}")
+    return paid_run_scope(reservation=reservation, commit=git("rev-parse", "HEAD"), tree=git("rev-parse", "HEAD^{tree}"),
+                          policy_digest=bundle_digest(read_bundle_files(BASE_BUNDLE)), budget_usd=budget_usd, program=program, model=model,
+                          settings=settings)
+
+
+def _scope_entry(e: Any) -> bool:
+    if not isinstance(e, Mapping) or set(e) != {"reservation", "project_id", "candidate", "policy_digest", "budget_usd", "execution"}:
+        return False
+    c, x, usd = e["candidate"], e["execution"], e["budget_usd"]
+    if not isinstance(x, Mapping) or set(x) != {"program", "model", "settings"} or not isinstance(x["settings"], Mapping):
+        return False
+    named = [e["reservation"], x["program"], x["model"], *x["settings"], *x["settings"].values()]
+    return (isinstance(c, Mapping) and set(c) == {"commit", "tree"} and all(_COMMIT.match(str(v)) for v in c.values()) and
+            all(isinstance(v, str) and v and v == v.strip() for v in named) and e["project_id"] == project_of(e["reservation"]) and
+            bool(_SHA.match(str(e["policy_digest"]))) and type(usd) in (int, float) and 0 < usd < float("inf"))
+
+
+def scope_problems(review: "ProtocolReview", run: Mapping[str, Any]) -> list[str]:
+    """Why the owner's verified approval does not cover `run`: a `paid_run_scope` with what is true now, or the part of one that its asker
+    can know (`protocol_review_problems`). The budget is a ceiling: a trial may be dispatched with less, never with more; everything else
+    is equal or refused."""
+    signed = [e for e in review.scope if e["reservation"] == run["reservation"]]
+    if len(signed) != 1:
+        return [f"the owner's approval of the evaluation protocol is not for {run['reservation']} but for "
+                f"{sorted(e['reservation'] for e in review.scope) or 'no paid run'}"]
+    e, what = signed[0], {"project_id": "another project", "candidate": "another candidate", "policy_digest": "another policy bundle", "execution": "another execution"}
+    out = [f"the owner approved {run['reservation']} for {text} ({thaw(e[k])}), not for {thaw(run[k])}"
+           for k, text in what.items() if k in run and not same_json(e[k], run[k])]
+    if not 0 < run["budget_usd"] <= e["budget_usd"]:
+        out.append(f"the owner approved {run['reservation']} for at most USD {e['budget_usd']}, not for USD {run['budget_usd']}")
+    return out
+
+
 def protocol_review_body(protocol: Mapping[str, Any], *, reviewer: str, decision: str, reviewed_at: str,
-                         decision_ref: str, closed_items: Sequence[str] = ()) -> dict:
-    """The exact body the owner signs to approve (or reject) one protocol digest."""
+                         decision_ref: str, closed_items: Sequence[str] = (), scope: Sequence[Mapping[str, Any]] = ()) -> dict:
+    """The exact body the owner signs to approve (or reject) one protocol digest. ``scope``: the runs the approval is for, each a
+    `paid_run_scope` (owner decision EV2-09 of 2026-12-27 and the condition on CR-0098); without one it covers no paid run."""
     return {"format_body": PROTOCOL_REVIEW_FORMAT, "protocol_digest": protocol_digest(protocol),
             "protocol_version": protocol.get("version"), "reviewer": reviewer, "decision": decision,
-            "reviewed_at": reviewed_at, "decision_ref": decision_ref, "closed_items": sorted(closed_items)}
+            "reviewed_at": reviewed_at, "decision_ref": decision_ref, "closed_items": sorted(closed_items),
+            **({"scope": sorted((thaw(e) for e in scope), key=lambda e: e["reservation"])} if scope else {})}
 
 
 def verify_protocol_review(record: Mapping[str, Any], trust: Any) -> ProtocolReview:
@@ -423,13 +506,61 @@ def verify_protocol_review(record: Mapping[str, Any], trust: Any) -> ProtocolRev
     closed = body.get("closed_items") or []
     if not isinstance(closed, list) or not all(isinstance(x, str) for x in closed):
         raise PolicyDenied("protocol review: closed_items is a list of item ids")
+    scope = body.get("scope") or []
+    if not isinstance(scope, list) or not all(map(_scope_entry, scope)) or len({e["reservation"] for e in scope}) != len(scope):
+        raise PolicyDenied("protocol review: scope is a list of runs, each with its reservation, that reservation's project, candidate, policy digest, budget and execution")
     return seal_snapshot(ProtocolReview(body["protocol_digest"], body["reviewer"], body["decision"],
-                                        body["reviewed_at"], tuple(closed), signer_key_id=str(signer.get("key_id"))),
+                                        body["reviewed_at"], tuple(closed), signer_key_id=str(signer.get("key_id")),
+                                        scope=tuple(freeze(e) for e in scope)),
                          _VERIFIED)
 
 
-_COMMIT = re.compile(r"^[0-9a-f]{40}$")
-_REPO = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+CLOCK_SKEW = timedelta(minutes=10)              # between the owner's machine and the one that asks
+
+
+def review_problems(review: Any, protocol: Mapping[str, Any], run: Mapping[str, Any], trust: Any) -> list[str]:
+    """Why this verified review does not cover `run` (what `scope_problems` takes) now (owner decision EV2-09 of 2026-12-27); `trust`: a
+    ReviewerTrust over the governance reviewer register."""
+    from asmh.core.api import utc_of
+    from asmh.evals.reviewers import OWNER_APPROVER
+    if not getattr(review, "verified", False):
+        return ["the review of the evaluation protocol is not a verified owner-signed record"]
+    out = []
+    if review.decision != "APPROVED":
+        out.append(f"the owner's decision on the evaluation protocol is {review.decision}")
+    if review.protocol_digest != protocol_digest(protocol):
+        out.append("the owner approved another version of the evaluation protocol")
+    when, key = utc_of(review.reviewed_at), trust.register.find(review.reviewer, OWNER_APPROVER, review.signer_key_id) or {}
+    made = utc_of(key.get("provisioned_at"))
+    if when is None or when > datetime.now(timezone.utc) + CLOCK_SKEW or (made is not None and when < made - CLOCK_SKEW):
+        out.append(f"the owner's approval is dated {review.reviewed_at}: in the future, or before the key that signed it was made")
+    return out + scope_problems(review, run) + review.authority_problems(trust)
+
+
+def protocol_review_problems(record: Any, entries: Sequence[Mapping[str, Any]], *, reservation: str, project: str, commit: str,
+                             budget_usd: float, models: Sequence[str] | None) -> list[str]:
+    """The same of a record that somebody else brings, for the protocol packaged here, as far as a service can know the run: its reservation,
+    the project it is for, the `commit` that is installed, its budget and the models it wants to call (None: it only looks). The policy and the
+    program are the caller's to ask.
+    `entries`: the register entries that count."""
+    from asmh.core.api import AsmhError
+    from asmh.evals.reviewers import ReviewerRegister, ReviewerTrust
+    try:
+        trust = ReviewerTrust(ReviewerRegister(list(entries)))
+        review = verify_protocol_review(record, trust)
+        out = review_problems(review, load_protocol(), {"reservation": reservation, "project_id": project, "budget_usd": budget_usd}, trust)
+        signed = [e["execution"]["model"] for e in review.scope if e["reservation"] == reservation]
+        out += [f"the owner approved {reservation} for candidate {e['candidate']['commit'][:12]}, and {str(commit)[:12] or 'no commit'} is installed here"
+                for e in review.scope if e["reservation"] == reservation and e["candidate"]["commit"] != commit]
+        if models is not None and signed and sorted(models) != signed:
+            out.append(f"the owner approved {reservation} for the model {signed[0]}, not for {sorted(models)}")
+        return out
+    except (AsmhError, KeyError, TypeError, ValueError, RecursionError) as e:
+        return [f"the review of the evaluation protocol is refused: {type(e).__name__}: {e}"]
+
+
+_COMMIT = re.compile(r"^[0-9a-f]{40}\Z")
+_REPO = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
 QUALIFICATION_REPORT_FORMAT = "asmh-qualification-report/3"   # CP17-03: binds the preregistered arm configurations
 PRODUCER_REPORT = "PRODUCER_REPORT"          # the only evidence source kind that resolves (CP16-02)
 
@@ -892,7 +1023,7 @@ def run_authorised(p: Mapping[str, Any], review: ProtocolReview | None, slice_id
         raise PolicyDenied("review is bound to a different protocol digest (protocol changed after review)")
     if review.decision != "APPROVED":
         raise PolicyDenied(f"review decision is {review.decision}")
-    if not review.reviewer or review.reviewer == p.get("author"):
+    if not review.reviewer or named_in(review.reviewer, [p.get("author")]):
         raise PolicyDenied("the author cannot review their own protocol")
     if not _positive_number((p.get("budget") or {}).get("human_review_rate")):
         raise PolicyDenied("budget.human_review_rate must be set to a positive number before any run")
@@ -1077,7 +1208,7 @@ def analyse(p: Mapping[str, Any], scores: Mapping[str, Mapping[str, Sequence[flo
         if not getattr(resolved, "verified", False):
             raise PolicyDenied("analysis refused: the resolved batch was not built by asmh.evals.results.resolve_batch "
                                "or changed after it was (M05)")
-        if scores is not None and thaw(scores) != thaw(resolved.scores):
+        if scores is not None and not same_json(scores, resolved.scores):
             raise PolicyDenied("analysis refused: the scores differ from the resolved trial executions (N03)")
         check_records_match(resolved, records)
         if register is not None and register.digest != resolved.register_digest:
@@ -1089,7 +1220,7 @@ def analyse(p: Mapping[str, Any], scores: Mapping[str, Mapping[str, Sequence[flo
         res_problems = resolved_problems(p, resolved, list(slice_ids or REQUIRED_SLICES))
     if register is not None:
         derived = register.scores()
-        if scores is not None and thaw(scores) != derived:
+        if scores is not None and not same_json(scores, derived):
             raise PolicyDenied("analysis refused: the scores differ from the trial register (no silent discards)")
         scores = derived
     if scores is None:
@@ -1134,7 +1265,11 @@ def analyse(p: Mapping[str, Any], scores: Mapping[str, Mapping[str, Sequence[flo
         groups.append((a["candidate"], cand, {ab_id: _task_means(p, ab_id, scores[ab_id], st)}, q))
     # FEVALS-02 (FR-EV-13, LLD C17.3): one family, the main comparisons and every REGISTERED ablation of the protocol
     # (an ablation of a slice not analysed here counts as never rejected), never one uncorrected family per ablation
-    family = compare_family(groups, mmi=a["mmi"], family_size=correction_family_size(p))
+    # V-WAA-02: a claim must not rest on the zeros of trials that the infrastructure lost (None)
+    lost = {x: _task_means(p, x, {t: [1.0 if v is None else v for v in vs] for t, vs in scores[x].items()},
+                           tasks if x in arms else list(abl[x]["tasks"]))
+            for x in [*arms, *abl] if any(v is None for vs in scores[x].values() for v in vs)}
+    family = compare_family(groups, mmi=a["mmi"], family_size=correction_family_size(p), if_passed=lost)
     main, ablations = family[0], [c for g in family[1:] for c in g]
     return {"qualification": qual, "qualification_reason": why, "protocol_digest": protocol_digest(p),
             "endpoint": a["primary_endpoint"], "comparisons": main, "ablations": ablations,

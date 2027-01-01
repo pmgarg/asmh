@@ -18,16 +18,17 @@ and the policy decision and version.
 """
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import AsmhError, Conflict, PolicyDenied, ValidationError, new_id, record_digest, submit_intent, thaw
+from asmh.core.api import AsmhError, Conflict, Outage, PolicyDenied, TreeRefused, ValidationError, new_id, record_digest, submit_intent, thaw
 from asmh.schemas import k5
+from asmh.security.api import FOREIGN_MANIFESTS, foreign_manifest
 from asmh.security.api import INTEGRATION_CONTROLLER as SOURCE_CONTROLLER
 from asmh.verify.api import CONTROLLER as VERIFY_CONTROLLER
 from asmh.verify.api import IntegrationVerification, Reason, Reconciliation, integration_status, reconcile
+from asmh.core.api import workdirs
 
 # One identity for the controller everywhere: the actor of its records and intents is the identity B's protected
 # branch guard accepts as the writer of source provenance.
@@ -38,20 +39,13 @@ REQUIRED_CHECKS = ("task", "obligations", "evidence", "trajectory_open", "undecl
 
 DEPS_FILE = "asmh.deps.json"           # B's product dependency declaration (asmh-deps/1)
 # review CP16-04: any of these in a merge tree declares product dependencies that need admission (the fallback when no
-# dependency controller is composed refuses them all; B's controller decides otherwise). Covers B's FOREIGN_MANIFESTS.
-DEPENDENCY_MANIFESTS = (DEPS_FILE, "requirements", "pyproject.toml", "setup.py", "setup.cfg", "Pipfile", "Pipfile.lock",
-                        "poetry.lock", "uv.lock", "pdm.lock", "environment.yml", "environment.yaml", "conda-lock.yml",
-                        "package.json", "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml",
-                        "bun.lockb", "go.mod", "go.sum", "Cargo.toml", "Cargo.lock", "Gemfile", "Gemfile.lock",
-                        "composer.json", "composer.lock", "pom.xml", "build.gradle", "build.gradle.kts",
-                        "packages.config", "mix.exs", "pubspec.yaml", "Podfile", "vcpkg.json", "conanfile.txt",
-                        "conanfile.py", "deno.json", "deno.lock")
-_MANIFEST_RE = re.compile(r"^(requirements|constraints)[^/]*\.(txt|in)$|\.(csproj|fsproj|vbproj)$")
+# dependency controller is composed refuses them all; B's controller decides otherwise). One list, B's (SEC-12: this
+# module kept its own copy of the names and the pattern).
+DEPENDENCY_MANIFESTS = (DEPS_FILE, "pyproject.toml", *sorted(FOREIGN_MANIFESTS))
 
 
-def is_dependency_manifest(path: str) -> bool:
-    name = path.rsplit("/", 1)[-1]
-    return name in DEPENDENCY_MANIFESTS or bool(_MANIFEST_RE.search(name))
+def is_dependency_manifest(path: str, read: Callable[[str], bytes | None] | None = None) -> bool:
+    return path.rsplit("/", 1)[-1] in (DEPS_FILE, "pyproject.toml") or foreign_manifest(path, read)
 
 
 @dataclass
@@ -61,7 +55,8 @@ class MergeChecks:
     evidence: Callable[[str], list]                       # -> [{"id", "outcome", "current", "candidate", ...}]
     trajectory_open: Callable[[str], list]                # -> open MANDATORY trajectory violations
     undeclared_dependencies: Callable[[str], list]        # -> imports never admitted
-    constraint_graph: Callable[[str, str], str | None]    # (task, tree) -> "PASS" | other | None (no constraints)
+    # (task, tree, candidate commit, target revision) -> "PASS" | other | None (no constraints)
+    constraint_graph: Callable[[str, str, str, str], str | None]
     product_validation: Callable[[str, str], tuple]       # (task, tree) -> (ok: bool, reason, session ref | None)
     policy_allows: Callable[[str, str], bool]             # (kind, target branch)
     policy_version: Callable[[], str]
@@ -73,6 +68,8 @@ class MergeChecks:
     # composed: then only a merge tree that declares no dependency at all (no asmh.deps.json, no package manifest)
     # may merge, since it has nothing to admit; any declaration is refused (fail closed)
     dependencies: Callable[[str, str], list] | None = None
+    # S2.2.3 (FR-AC-03): (task, tree, merge request) -> coded Reasons why a target the QUALITY gate measures is not met on the tree
+    quality_targets: Callable[..., list] | None = None
 
     def missing(self) -> list[str]:
         return [n for n in REQUIRED_CHECKS if not callable(getattr(self, n, None))]
@@ -95,6 +92,7 @@ class MergeRequest:
     reconciliation: Any = None
     version: int = 0                          # version of the stored record (0: not stored yet)
     fetched: dict | None = None               # the candidate commit brought into the host {branch, commit, created, source}
+    owner_rounds: int = 0                     # SW3-04: how often the owner's GRANT opened this stopped request again
 
     def as_data(self) -> dict:
         rc = self.reconciliation
@@ -111,7 +109,7 @@ class MergeRequest:
                                                            "merged_tree": rc.merged_tree,
                                                            "merge_commit": rc.merge_commit,
                                                            "problems": list(rc.problems)},
-                "fetched": self.fetched}
+                "fetched": self.fetched, **({"owner_rounds": self.owner_rounds} if self.owner_rounds else {})}
 
     @classmethod
     def from_record(cls, rid: str, version: int, d: Mapping) -> "MergeRequest":
@@ -124,7 +122,7 @@ class MergeRequest:
                                            commit=iv.get("commit")) if iv else None,
                    Reconciliation(**dict(thaw(rc), problems=tuple((rc or {}).get("problems") or ())))
                    if rc else None, version,
-                   thaw(d["fetched"]) if d.get("fetched") else None)
+                   thaw(d["fetched"]) if d.get("fetched") else None, int(d.get("owner_rounds") or 0))
 
 
 BASELINE_RECORD = "verified_baseline"
@@ -159,10 +157,18 @@ REASON_KINDS: Mapping[str, str] = {
     "NO_DEPENDENCY_CONTROLLER": WAIT,
     "CONSTRAINT_GRAPH_FAIL": PLAN,
     "CONSTRAINT_GRAPH_NOT_PASS": WAIT,
+    "CONSTRAINT_TREE_UNREADABLE": PLAN,      # a rule covers what the merge tree only points at (a dangling link, a submodule)
     "PV_SESSION_FAILED": PLAN,
     "PV_NOT_PASS": WAIT, "PV_NO_SESSION": WAIT, "PV_NO_MANIFEST": WAIT, "PV_MANIFEST_NOT_CURRENT": WAIT,
+    "PV_SIGNERS_UNAVAILABLE": WAIT,          # EV2-01: the protected QA signer register cannot be read now
     "PV_ENVIRONMENT_UNAVAILABLE": WAIT,      # checkpoint 23 Fverify-04: an image of the PV environment cannot be inspected
     "PV_NO_TREE": WAIT,
+    "QUALITY_TARGET_MISSED": PLAN,
+    "ARCHITECTURE_RULE_BROKEN": PLAN,        # CR-0078: by this change, not what the target branch already broke
+    "ARCHITECTURE_NOT_CHECKED": WAIT,
+    "QUALITY_NOT_MEASURED": WAIT,
+    "QUALITY_TREE_NOT_MEASURABLE": PLAN,     # S2.2.3: this tree has no value for the target, whoever counts it again
+    "GATE_NOT_SIGNED": WAIT,                 # the verification controller's service signed no evaluation of the merge tree yet
     "EVIDENCE_NOT_PASS": PLAN,
     "NO_EVIDENCE": WAIT,
     "INTENTS_UNRECONCILED": WAIT,
@@ -298,6 +304,9 @@ class IntegrationController:
         if cur is not None and cur != sha:
             return [f"branch {src!r} already exists on the repository host at {cur[:12]}, not the requested commit "
                     f"{str(sha)[:12]}: use a new branch name"]
+        head = self.host.head(tgt)
+        if head is not None and self.host.is_commit(sha) and self.host.is_ancestor(sha, head):
+            return [f"commit {str(sha)[:12]} is in {tgt!r} already, so there is nothing to merge: commit the change of this task first"]
         return []
 
     # ------------------------------------------------------------------ candidate commit into the host
@@ -339,21 +348,24 @@ class IntegrationController:
     # ------------------------------------------------------------------ the decision (authorise and I01)
     def _declarations(self, tree: str) -> list[str]:
         """Dependency declarations (asmh.deps.json, package manifests) anywhere in the exact merge tree."""
-        return [p for p in self.host.tree_paths(tree) if is_dependency_manifest(p)]
+        read = self.host.file_reader(tree)
+        return [p for p in self.host.tree_paths(tree) if is_dependency_manifest(p, read)]
 
     def _dependency_problems(self, c: MergeChecks, task_id: str, tree: str) -> tuple[list, bool]:
         """The composed dependency check on a fresh export of the exact merge tree: (problems, whether the check itself
         failed to run); any failure is a problem (a failed check waits, it says nothing about the candidate)."""
-        import shutil
-        import tempfile
-        d = Path(tempfile.mkdtemp(prefix="asmh-merge-tree-"))
+        d = Path(workdirs.make("merge-tree"))
         try:
             self.host.export_tree(tree, d / "tree")
             return list(c.dependencies(task_id, d / "tree")), False
+        except Outage:              # SW2-04: the package index is down: no decision on this request is taken now
+            raise
+        except TreeRefused as e:    # V-RD-04: what the tree holds, so a finding about the candidate and no failed check
+            return [f"the merge tree is refused: {e}"], False
         except (AsmhError, OSError) as e:
             return [f"the dependency check of the merge tree failed ({type(e).__name__}: {e}) (fail closed)"], True
         finally:
-            shutil.rmtree(d, ignore_errors=True)
+            workdirs.remove_tree(d)
 
     def merge_decision(self, mr_id: str) -> tuple[list[str], dict]:
         mr = self._get(mr_id)
@@ -410,10 +422,13 @@ class IntegrationController:
             E += [Reason("NO_DEPENDENCY_CONTROLLER", f"C19.5/FR-RL-01: {p} declares dependencies but no dependency "
                                                      "controller is composed (fail closed)")
                   for p in self._declarations(tree)]
-        cg = c.constraint_graph(mr.task, tree) if tree else None
+        cg = c.constraint_graph(mr.task, tree, mr.requested_commit, mr.integration.record["target_revision"]) if tree else None
         if cg is not None and cg != "PASS":
-            E.append(Reason("CONSTRAINT_GRAPH_FAIL" if cg == "FAIL" else "CONSTRAINT_GRAPH_NOT_PASS",
+            E.append(Reason("CONSTRAINT_GRAPH_FAIL" if cg == "FAIL" else "CONSTRAINT_GRAPH_NOT_PASS" if not str(cg).startswith("UNREADABLE")
+                            else "CONSTRAINT_TREE_UNREADABLE",
                             f"P13/FR-RQ-09: constraint graph over the merge tree is {cg}"))
+        if tree and c.quality_targets is not None:
+            E += c.quality_targets(mr.task, tree, mr_id)
         pv_ok, pv_why, pv_ref = c.product_validation(mr.task, tree) if tree else (False, "no tested tree", None)
         if tree and not pv_ok:
             E.append(Reason(getattr(pv_why, "code", None) or "PV_NOT_PASS", f"FR-VR-37/K04: {pv_why}"))
@@ -529,8 +544,9 @@ class IntegrationController:
         if mr is None or mr.status != "AUTHORISED":
             raise Conflict(f"merge request {mr_id} is not AUTHORISED")
         n = len(self.aborted_intents(mr_id))
-        why = f"MERGE intent {mr.intent} ABORTED: nothing merged ({n} of {MAX_ABORTED_INTENTS} aborted intents)"
-        if n >= MAX_ABORTED_INTENTS:
+        why = (f"MERGE intent {mr.intent} ABORTED: nothing merged ({n} of "
+               f"{MAX_ABORTED_INTENTS * (1 + mr.owner_rounds)} aborted intents)")
+        if n >= MAX_ABORTED_INTENTS * (1 + mr.owner_rounds):       # SW3-04: each owner GRANT allows one more round
             self.open_incident({"kind": "MERGE_INTENT_ABORTED", "target_branch": mr.target_branch,
                                 "merge_request": mr_id, "intent": mr.intent, "aborted_intents": n})
             mr.status, mr.refusal = "INTENT_ABORTED", [why, "the bound of aborted MERGE intents is spent; the owner "
@@ -542,6 +558,35 @@ class IntegrationController:
         self._put(mr, f"reauthorise-{n}")
         return {"action": "REAUTHORISE", "intent": prior, "reason": why}
 
+    def reopen(self, mr_id: str, *, approval: str) -> None:
+        """SW3-04, V-H2-02: the owner GRANTED the escalation (``approval``) of a stopped request: it goes back to
+        AWAITING_VERIFICATION without intent, binding or integration verification, so the worker integrates, verifies and
+        authorises it from the start on the current target. Every check of the merge decision is made again; the grant
+        only allows the round, it never stands in for one."""
+        mr = self._get(mr_id)
+        if mr is None or mr.status not in ("REFUSED", "INTENT_ABORTED", "MISMATCH", "EVIDENCE_NOT_CURRENT"):
+            raise Conflict(f"merge request {mr_id} is not stopped")
+        mr.refusal = [f"opened again by the owner's decision {approval}", *mr.refusal][:10]
+        mr.status, mr.intent, mr.binding, mr.integration = "AWAITING_VERIFICATION", None, None, None
+        mr.owner_rounds += 1
+        self._put(mr, f"owner-round-{approval}")
+
+    def outside_commit(self, mr: "MergeRequest") -> str | None:
+        """CORE2-10: the head of the target branch when it is a commit this controller did not put there (neither a
+        verified baseline, the accepted intake state included, nor a merge it reconciled), else None. No baseline
+        recorded: nothing to compare with, None."""
+        if self.engine is None:
+            return None
+        with self.engine.store.read() as u:
+            known = {p.data.get("commit") for p in u.projections.list(f"record:{BASELINE_RECORD}")
+                     if p.data.get("project_id") == self.project_id
+                     and p.data.get("target_branch", mr.target_branch) == mr.target_branch}
+        if not known:
+            return None
+        known |= {r.reconciliation.merge_commit for r in self.project_requests().values() if r.reconciliation is not None}
+        head = self.host.head(mr.target_branch)
+        return head if head is not None and head not in known else None
+
     def recheck(self, binding: Mapping) -> list[str]:
         """I01 intent_authorization_current for MERGE: the whole decision again, and the same binding."""
         mr_id = binding.get("merge_request")
@@ -550,7 +595,10 @@ class IntegrationController:
             return ["MERGE intent not created by the integration controller for an authorised merge request"]
         if record_digest(thaw(binding)) != record_digest(mr.binding):
             return ["MERGE intent parameters differ from the controller's authorisation"]
-        E, now = self.merge_decision(mr_id)
+        try:
+            E, now = self.merge_decision(mr_id)
+        except Outage as e:
+            return [f"the merge decision cannot be taken again now: {e.detail}"]
         changed = [k for k in mr.binding if k != "merge_request" and record_digest(thaw(now.get(k))) !=
                    record_digest(mr.binding[k])]
         return E + [f"binding changed since authorisation: {changed}"] * bool(changed)
@@ -697,6 +745,17 @@ class IntegrationController:
                                    idempotency_key=f"baseline0:{approval_id}")
         return thaw(p.data) | {"id": rid}
 
+    def baseline_missing(self, mr: MergeRequest) -> bool:
+        """FR-02-1: the merge is reconciled and its baseline was not written (a stop, or a failed write, between the two): still to do."""
+        if mr.reconciliation is None or mr.binding is None or self.baseline is None or self.engine is None:
+            return False
+        with self.engine.store.read() as u:
+            return u.projections.get(f"record:{BASELINE_RECORD}", self._baseline_id(mr)) is None
+
+    @staticmethod
+    def _baseline_id(mr: MergeRequest) -> str:
+        return "art_" + str(mr.intent).split("_", 1)[-1]
+
     def record_baseline(self, mr: MergeRequest) -> dict:
         """After a reconciled (MATCH) merge onto the protected branch: the project's verified baseline for the next
         increment's warm start (FR-CX-05, C's S1.17.8), written as the integration controller. One record per merge
@@ -713,7 +772,7 @@ class IntegrationController:
         if mr.status != "MERGED" or mr.reconciliation is None or mr.binding is None:
             raise ValidationError(f"merge request {mr.id} is not a reconciled merge")
         rc, b = mr.reconciliation, mr.binding
-        rid = "art_" + str(mr.intent).split("_", 1)[-1]
+        rid = self._baseline_id(mr)
         with self.engine.store.read() as u:
             prior = u.projections.get(f"record:{BASELINE_RECORD}", rid)
         if prior is not None:

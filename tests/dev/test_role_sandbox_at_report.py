@@ -123,7 +123,8 @@ def offline_extra() -> dict[str, dict]:
     ok = {"ok": True, "detail": ""}
     cancel = {n for n in _exercise_cell_names("agent_vm_exercise", "_cell")
               if n in ("busy_vm_started", "vmm_running_before", "destroy_returned", "vmm_reaped_when_destroy_returned",
-                       "isolation_record_failed_not_booting", "vm_forgotten", "forced_without_grace")}
+                       "isolation_record_failed_not_booting", "killed_run_still_shown_isolated",
+                       "vm_forgotten", "forced_without_grace")}
     scan = _exercise_cell_names("agent_vm_exercise", "_cell") - cancel
     return {"agent_vm": {n: ok for n in guest}, "agent_vm_cancel": {n: ok for n in cancel},
             "agent_vm_scan": {n: ok for n in scan}, "signer": {"sign_a_mtls": ok}}

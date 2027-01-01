@@ -91,6 +91,7 @@ def test_the_operator_decides_a_draft_again_when_its_attached_review_changes(sto
                              "assumption_ids": []}, idempotency_key="d1")
     p.req.attach_review(p.prj)
     op = EvaluationOperator(store, rc, operator_allowed=p.cp.operator_allowed, record=p.eng.put_record)
+    monkeypatch.setattr(EvaluationOperator, "_whole_set", staticmethod(lambda *a: True))     # only the re-decision is under test: the task here never runs
     verdicts = iter([{"requirement_review_all_pass": "review not PASS: ['completeness']"}])
     real_checks = EvaluationOperator._spec_checks
     monkeypatch.setattr(EvaluationOperator, "_spec_checks",
@@ -126,6 +127,7 @@ def test_the_operator_never_decides_a_draft_on_a_state_older_than_its_attached_r
                              "assumption_ids": []}, idempotency_key="d1")
     p.req.attach_review(p.prj)
     op = EvaluationOperator(store, rc, operator_allowed=p.cp.operator_allowed, record=p.eng.put_record)
+    monkeypatch.setattr(EvaluationOperator, "_whole_set", staticmethod(lambda *a: True))     # only the re-decision is under test: the task here never runs
 
     def current():
         with store.read() as u:

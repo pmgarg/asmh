@@ -14,7 +14,7 @@ def _norm(name: str) -> str:
 
 
 _VER = re.compile(r"^(?:(?P<epoch>[0-9]+)!)?(?P<release>[0-9]+(?:\.[0-9]+)*)"
-                  r"(?:(?P<pre_l>a|b|rc)(?P<pre_n>[0-9]+))?(?:\.post(?P<post>[0-9]+))?(?:\.dev(?P<dev>[0-9]+))?$")
+                  r"(?:(?P<pre_l>a|b|rc)(?P<pre_n>[0-9]+))?(?:\.post(?P<post>[0-9]+))?(?:\.dev(?P<dev>[0-9]+))?\Z")
 _INF = float("inf")
 
 
@@ -49,7 +49,7 @@ def _prefix_match(version: str, prefix: str) -> bool:
 def satisfies(version: str, spec: str) -> bool:
     """`version` against one PEP 440 specifier set (comma separated; ==, !=, <=, >=, <, >, ~=, ===, ==X.*)."""
     for clause in [c.strip() for c in spec.split(",") if c.strip()]:
-        m = re.match(r"^(===|==|!=|<=|>=|~=|<|>)\s*(\S+)$", clause)
+        m = re.match(r"^(===|==|!=|<=|>=|~=|<|>)\s*(\S+)\Z", clause)
         if not m:
             raise ValidationError(f"specifier {clause!r} is not understood (fail closed)")
         op, want = m.groups()
@@ -82,10 +82,10 @@ _TOK = re.compile(r"\s*(\(|\)|===|==|!=|<=|>=|~=|<|>|not\s+in\b|in\b|and\b|or\b|
 def _tokens(marker: str) -> list[str]:
     out, pos = [], 0
     while pos < len(marker):
-        if marker[pos:].strip() == "":
-            break
         m = _TOK.match(marker, pos)
         if not m:
+            if marker[pos:].strip() == "":                  # asked once: before each token it took the square of the length (FR-13-7)
+                break
             raise ValidationError(f"marker {marker!r} is not understood (fail closed)")
         out.append(re.sub(r"\s+", " ", m.group(1)))
         pos = m.end()
@@ -170,6 +170,13 @@ def parse_requirement(text: str) -> tuple[str, str, str | None]:
         raise ValidationError(f"requirement {text!r} is not understood (fail closed)")
     spec = (m.group(4) if m.group(4) is not None else m.group(5) or "").strip()
     return _norm(m.group(1)), spec, (m.group(7) or None)
+
+
+def requirement_extras(text: str) -> tuple[str, ...]:
+    """The normalised extras a requirement asks of its distribution (`uvicorn[standard]>=0.1` -> ("standard",)): that distribution's
+    own requirements under the marker `extra == "standard"` are then needed too (SEC-10)."""
+    parse_requirement(text)                                    # refuses what is not understood
+    return tuple(sorted({_norm(e.strip()) for e in (_REQ.match(text).group(2) or "[]")[1:-1].split(",") if e.strip()}))
 
 
 def default_environment(python_version: str = "3.12", full: str = "3.12.0") -> dict[str, str]:

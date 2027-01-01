@@ -1,0 +1,130 @@
+{
+ "id": "conflicting-limits",
+ "set": "DEVELOPMENT",
+ "about": "The request and the tracked policy give different limits. Nobody but the owner can decide which one holds.",
+ "request": "An expense above 1000 EUR needs two approvers, as the policy says.",
+ "requirements": [
+  {
+   "key": "R1",
+   "title": "Two approvers",
+   "statement": "The service asks for two approvers above the limit.",
+   "kind": "FUNCTIONAL",
+   "priority": "MANDATORY",
+   "criteria": [
+    {
+     "key": "R1.AC1",
+     "given": "an expense of 1200 EUR, above the limit of 1000 EUR",
+     "when": "a client requests GET /approvers?amount=1200",
+     "then": "the response is HTTP 200 and says 2 approvers"
+    }
+   ],
+   "sources": [
+    {
+     "source_id": "request",
+     "kind": "SECTION",
+     "value": "S1"
+    },
+    {
+     "source_id": "docs/policy.pdf",
+     "kind": "PAGE",
+     "value": "1"
+    }
+   ]
+  }
+ ],
+ "reference": {
+  "words": {
+   "things": [
+    "expense"
+   ]
+  },
+  "interfaces": {
+   "approvers": {
+    "kind": [
+     "API_OPERATION"
+    ],
+    "criteria": [
+     "R1.AC1"
+    ],
+    "accepts": [
+     {
+      "name": "^amount$",
+      "holds": [
+       1200,
+       "1200"
+      ],
+      "refuses": [
+       "x",
+       true,
+       {},
+       []
+      ]
+     }
+    ],
+    "answers": [
+     {
+      "name": "(?i)approver|count|number|required|needed",
+      "whole": true,
+      "holds": [
+       2,
+       "2 approvers"
+      ],
+      "refuses": [
+       true,
+       {},
+       []
+      ]
+     }
+    ],
+    "says": [
+     {
+      "rule": [
+       [
+        1200,
+        2
+       ],
+       [
+        1000,
+        {
+         "not": 2
+        }
+       ],
+       [
+        100,
+        {
+         "not": 2
+        }
+       ]
+      ],
+      "defers": "(?i)policy|limit",
+      "limit": 1000
+     }
+    ],
+    "request": "GET /approvers?amount=1200",
+    "input": {
+     "of": "amount",
+     "in": "expense|request|query",
+     "given": 1200
+    },
+    "uncontradicted": [
+     {
+      "status": 200
+     }
+    ]
+   }
+  },
+  "assertions": {
+   "R1.AC1": [
+    "\\b200\\b",
+    "\\b2 approvers\\b"
+   ]
+  },
+  "sources": [
+   {
+    "source_id": "docs/policy.pdf",
+    "expect": "ASK",
+    "why": "the policy says above 500 EUR, the request above 1000 EUR"
+   }
+  ]
+ }
+}

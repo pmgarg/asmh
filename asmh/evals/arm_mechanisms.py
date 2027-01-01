@@ -34,7 +34,7 @@ from typing import Any
 from asmh.core.api import ValidationError
 from asmh.evals.arm_runner import MechanismContext, MechanismOutcome
 
-SOURCES = ("asmh.evals.arm_mechanisms", "asmh.evals.arm_runner")
+SOURCES = ("asmh.evals.arm_mechanisms", "asmh.evals.arm_runner", "asmh.evals.arm_guest", "asmh.evals.arm_isolation")
 
 AGENT_SYSTEM = (
     "You are a coding agent working alone in a git repository (your current directory). Use the tools to read, "

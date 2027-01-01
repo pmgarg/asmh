@@ -18,11 +18,61 @@ import hashlib
 import json
 import os
 import secrets
+import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
+
+from asmh.core.api import same_json
 
 DECISION_SETTLE_S = 5.0     # a decision file that is still not complete JSON this long after its last change: refused
+
+
+_SEEN: dict[str, tuple[bytes, float]] = {}
+
+
+def settling(path: Any, raw: bytes, mtime: float) -> bool:
+    """Whether a decision file that is no complete JSON may still be being written: it changed within DECISION_SETTLE_S. A date after now
+    (V-XE-05: a copy that keeps the date of a machine whose clock is ahead) says nothing about that: then the time counts since this
+    process first saw these bytes."""
+    age = time.time() - mtime
+    if age >= 0:
+        return age < DECISION_SETTLE_S
+    seen = _SEEN.get(str(path))
+    if seen is None or seen[0] != raw:
+        _SEEN[str(path)] = seen = (raw, time.monotonic())
+    return time.monotonic() - seen[1] < DECISION_SETTLE_S
+
+
+_SAID: dict[str, str] = {}
+
+
+def placed(path: Any, log: Callable[[str], None]) -> tuple[bytes, float] | None:
+    """(bytes, date) of a file that a person puts here, or None: nothing there yet, or it is there and cannot be read (another account's
+    file, a folder of that name). The second is said once to `log`, and the file is asked for again at the next round: it neither stops the
+    trial nor looks like an answer that never came."""
+    f = Path(path)
+    try:
+        raw, mtime = f.read_bytes(), f.stat().st_mtime
+    except FileNotFoundError:
+        _SAID.pop(str(f), None)
+        return None
+    except OSError as e:
+        why = f"{f} is there but cannot be read ({type(e).__name__}): make it a file that the account of this process may read; until then it waits"
+        if _SAID.get(str(f)) != why:
+            _SAID[str(f)] = why
+            log(why)
+        return None
+    _SAID.pop(str(f), None)
+    return raw, mtime
+
+
+def holds(path: Any, document: Mapping[str, Any]) -> bool:
+    """Whether the file holds exactly this JSON document. One that is not there, cut off or not readable does not: it is written again."""
+    try:
+        return same_json(json.loads(Path(path).read_bytes().decode("utf-8")), json.loads(json.dumps(dict(document))))
+    except (OSError, ValueError, RecursionError):
+        return False
 
 
 def _fsync_dir(d: Path) -> None:
@@ -60,13 +110,14 @@ def install_file(tmp: Any, path: Any) -> None:
     _fsync_dir(path.parent)
 
 
-def write_text_atomic(path: Any, text: str) -> None:
-    """Write text so a reader sees the old file or the whole new one, durably (tmp + fsync + rename + dir fsync)."""
+def write_text_atomic(path: Any, text: str, *, private: bool = False) -> None:
+    """Write text so a reader sees the old file or the whole new one, durably (tmp + fsync + rename + dir fsync). ``private``: no other
+    account can read it, from its first byte on."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = temp_name(path)
     try:
-        with open(tmp, "w", encoding="utf-8") as fh:
+        with open(tmp, "w", encoding="utf-8", opener=(lambda p, flags: os.open(p, flags, 0o600)) if private else None) as fh:
             fh.write(text)
             fh.flush()
             os.fsync(fh.fileno())
@@ -80,9 +131,9 @@ def write_text_atomic(path: Any, text: str) -> None:
     _fsync_dir(path.parent)
 
 
-def write_json_atomic(path: Any, data: Mapping[str, Any]) -> None:
+def write_json_atomic(path: Any, data: Mapping[str, Any], *, private: bool = False) -> None:
     """Write JSON so a reader sees the old file or the whole new one, durably (:func:`write_text_atomic`)."""
-    write_text_atomic(path, json.dumps(dict(data), indent=1, sort_keys=True) + "\n")
+    write_text_atomic(path, json.dumps(dict(data), indent=1, sort_keys=True) + "\n", private=private)
 
 
 def _stamp() -> str:
@@ -121,5 +172,5 @@ def refuse_aside(f: Any, raw: bytes, msg: str, refusal_file: Any) -> Path | None
     return dest
 
 
-__all__ = ["DECISION_SETTLE_S", "install_file", "move_aside", "refuse_aside", "temp_name", "write_json_atomic",
+__all__ = ["DECISION_SETTLE_S", "install_file", "move_aside", "refuse_aside", "settling", "temp_name", "write_json_atomic",
            "write_text_atomic"]

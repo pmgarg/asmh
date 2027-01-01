@@ -26,7 +26,7 @@ import re
 
 import pytest
 
-from asmh.core.api import PolicyDenied, SqliteStateStore, new_id, thaw
+from asmh.core.api import RUNTIME_PHASE, PolicyDenied, SqliteStateStore, new_id, thaw
 from asmh.core.store import projection
 from asmh.security.api import RunRequirements
 from tests.dev import test_integration_flow as IF
@@ -125,7 +125,7 @@ def test_an_admission_record_written_in_process_without_a_signed_statement_is_re
     from asmh.core.api import record_digest
     p, task, run, _ = _world(tmp_path, identity_keys)
     proj = p.proj("project", p.prj)
-    body = {"phase": 1, "provenance": "SYNTHETIC_FIXTURE", "dataset": FIXTURE, "attested_by": dict(OWNER),
+    body = {"phase": RUNTIME_PHASE, "provenance": "SYNTHETIC_FIXTURE", "dataset": FIXTURE, "attested_by": dict(OWNER),
             "subject": {"project_id": p.prj, "request_ref": thaw(proj.data.get("request_ref")),
                         "repository": proj.data.get("repository")}}
     body["binding_digest"] = record_digest(body)
@@ -143,21 +143,21 @@ def test_stores_refuse_customer_data_writes_in_phase1_whatever_the_protection(tm
     from asmh.security.privacy import Kms, ProtectedStore
     from asmh.thread.api import ArtifactStore
     p, task, run, _ = _world(tmp_path, identity_keys, protection)
-    with pytest.raises(PolicyDenied, match="phase 1"):  # AT-NFR-PR-06: NEGATIVE store-refuses-customer-data-in-phase1
+    with pytest.raises(PolicyDenied, match="runtime phase 2"):  # AT-NFR-PR-06: NEGATIVE store-refuses-customer-data-in-phase1
         p.eng.put_record("note", new_id("art"), {"project_id": p.prj, "data_class": "CUSTOMER_DATA",
                                                  "text": "customer row (synthetic)"},
                          project_id=p.prj, actor=IF.SVC, idempotency_key="cust")
-    with pytest.raises(PolicyDenied, match="phase 1"):
+    with pytest.raises(PolicyDenied, match="runtime phase 2"):
         ArtifactStore(tmp_path / "arts").put(b"customer row (synthetic)", data_class="CUSTOMER_DATA")
     kms = Kms(tmp_path / "kms.sqlite")
-    with pytest.raises(PolicyDenied, match="phase 1"):
+    with pytest.raises(PolicyDenied, match="runtime phase 2"):
         ProtectedStore(tmp_path / "data.sqlite", kms).write(p.prj, "CUSTOMER_DATA", b"customer row (synthetic)")
     if protection == "proved":
         dp = p.cp._data_protection
         assert p.cp.data_protection_problems() == []
-        with pytest.raises(PolicyDenied, match="phase 1"):
+        with pytest.raises(PolicyDenied, match="runtime phase 2"):
             dp.store.write(p.prj, "CUSTOMER_DATA", b"customer row (synthetic)")
-        with pytest.raises(PolicyDenied, match="phase 1"):
+        with pytest.raises(PolicyDenied, match="runtime phase 2"):
             dp.artifact_store(p.prj).put(b"customer row (synthetic)", data_class="CUSTOMER_DATA")
         rid = dp.store.write(p.prj, "TEST_DATA", b"synthetic row")          # an admitted class goes on
         assert dp.store.read(p.prj, rid) == b"synthetic row"
@@ -169,7 +169,7 @@ def test_an_owner_signed_statement_admits_and_its_signature_is_stored(tmp_path, 
     """POSITIVE: the owner signs the plane's packet with their OWNER_APPROVER SSH-ED25519 key (synthetic here); the
     plane verifies it against the register and stores the signed statement in the write-once record; a run proceeds."""
     p, task, run, entry, cred, rec = _admitted(tmp_path, identity_keys)
-    assert rec["provenance"] == "SYNTHETIC_FIXTURE" and rec["phase"] == 1
+    assert rec["provenance"] == "SYNTHETIC_FIXTURE" and rec["phase"] == RUNTIME_PHASE
     data = thaw(p.proj("record:data_admission", p.prj).data)
     st = data["statement"]
     assert st["body"]["attested_by"]["key_id"] == entry["key_id"] and "BEGIN SSH SIGNATURE" in st["signature"]
@@ -188,7 +188,7 @@ def test_wrong_role_and_wrong_identity_are_refused(tmp_path, identity_keys):
     m_entry, mallory = _key(tmp_path, "mallory")
     pat_entry, pat = _key(tmp_path, "pat")                        # in the directory, but product_owner only
     o_entry, owner = _key(tmp_path, OWNER["id"])
-    _trust(p, iv_entry, m_entry, pat_entry, o_entry)
+    _trust(p, m_entry, pat_entry, o_entry)
     from asmh.evals.reviewers import OWNER_APPROVER
     for cred in (mallory, pat):
         with pytest.raises(PolicyDenied):  # AT-NFR-PR-06: NEGATIVE wrong-signer-identity-refused
@@ -197,8 +197,10 @@ def test_wrong_role_and_wrong_identity_are_refused(tmp_path, identity_keys):
     as_iv = {"body": {**good["body"], "attested_by": {"identity": OWNER["id"], "role": "INDEPENDENT_VERIFIER",
                                                       "key_id": iv_entry["key_id"]}}}
     as_iv["signature"] = iv.sign(as_iv["body"])                   # a valid signature of the owner's verifier key
+    _trust(p, m_entry, pat_entry, iv_entry)                        # one identity never holds both roles in one register (decision H)
     with pytest.raises(PolicyDenied, match="OWNER_APPROVER"):  # AT-NFR-PR-06: NEGATIVE wrong-signer-role-refused
         p.cp.admit_project_data(p.prj, as_iv)
+    _trust(p, m_entry, pat_entry, o_entry)
     forged = {"body": {**good["body"], "attested_by": {"identity": OWNER["id"], "role": OWNER_APPROVER,
                                                        "key_id": m_entry["key_id"]}}}
     forged["signature"] = mallory.sign(forged["body"])
@@ -282,7 +284,7 @@ def test_a_statement_for_another_project_or_repository_is_refused(tmp_path, iden
     with pytest.raises(PolicyDenied, match="repository"):  # AT-NFR-PR-06: NEGATIVE statement-for-another-repository-refused
         b.cp.admit_project_data(b.prj, st_b)
     packet = b.cp.data_admission_packet(b.prj, provenance="SYNTHETIC_FIXTURE", dataset=FIXTURE)
-    for field, value in (("phase", 2), ("phase_profile_digest", "sha256:" + "0" * 64)):
+    for field, value in (("phase", RUNTIME_PHASE + 1), ("phase_profile_digest", "sha256:" + "0" * 64)):
         other = json.loads(json.dumps(packet))
         other["statement"][field] = value
         from asmh.core.api import record_digest
@@ -351,7 +353,7 @@ def test_the_phase_profile_file_absent_or_altered_refuses_every_admission_and_us
 
 
 def test_the_governance_profile_is_the_pinned_one_and_names_its_cr():
-    """The file in force: its sha256 equals the code's pin, it is the CR-0029 phase 1 profile (synthetic or public data;
+    """The file in force: its sha256 equals the code's pin, it is the CR-0029 profile (phases 1 and 2: synthetic or public data;
     CUSTOMER_DATA not admitted) and the CR record names it."""
     import hashlib
     from asmh.core import data_admission as DA
@@ -365,7 +367,9 @@ def test_the_governance_profile_is_the_pinned_one_and_names_its_cr():
     assert prof.problem is None and "CUSTOMER_DATA" in prof.refused_classes
     cr = (DA.PHASE_PROFILE_PATH.parents[1] / "governance/change-requests/CR-0029.md").read_text(encoding="utf-8")
     assert cr.splitlines()[0].startswith("# CR-0029 ") and "(APPROVED)" in cr.splitlines()[0]
-    assert "governance/phase-profile.json" in cr and DA.PHASE_PROFILE_DIGEST in cr
+    now = (DA.PHASE_PROFILE_PATH.parents[1] / "governance/change-requests/CR-0048.md").read_text(encoding="utf-8")
+    assert "governance/phase-profile.json" in cr and "(APPROVED)" in now.splitlines()[0]
+    assert DA.PHASE_PROFILE_DIGEST in now and doc["phases"]["2"] == doc["phases"]["1"]      # CR-0048: phase 2 as phase 1
     overlay = "CR-0029.nfr-pr-06-phase1-data-admission.md"
     assert overlay in cr and "Owner-signed attestation" in cr and "2026-12-21 11:07:43 UTC" in cr
     text = (DA.PHASE_PROFILE_PATH.parents[1] / "governance/change-requests" / overlay).read_text(encoding="utf-8")
@@ -378,7 +382,7 @@ def test_a_class_the_profile_does_not_admit_is_refused_by_the_stores(tmp_path, m
     from asmh.core import data_admission as DA
     from asmh.thread.api import ArtifactStore
     real = json.loads(DA.PHASE_PROFILE_PATH.read_bytes())
-    real["phases"]["1"]["admitted_classes"].remove("TEST_DATA")
+    real["phases"][str(RUNTIME_PHASE)]["admitted_classes"].remove("TEST_DATA")
     alt = tmp_path / "phase-profile.json"
     alt.write_text(json.dumps(real))
     import hashlib
@@ -387,7 +391,7 @@ def test_a_class_the_profile_does_not_admit_is_refused_by_the_stores(tmp_path, m
     with pytest.raises(PolicyDenied, match="TEST_DATA"):
         ArtifactStore(tmp_path / "arts").put(b"synthetic", data_class="TEST_DATA")
     assert ArtifactStore(tmp_path / "arts").put(b"spec", data_class="SPEC")
-    real["phases"]["1"]["admitted_classes"].append("CUSTOMER_DATA")
+    real["phases"][str(RUNTIME_PHASE)]["admitted_classes"].append("CUSTOMER_DATA")
     alt.write_text(json.dumps(real))
     monkeypatch.setattr(DA, "PHASE_PROFILE_DIGEST", "sha256:" + hashlib.sha256(alt.read_bytes()).hexdigest())
     with pytest.raises(PolicyDenied, match="CUSTOMER_DATA"):

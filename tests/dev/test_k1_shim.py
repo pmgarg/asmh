@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from asmh.adapters import shim as SHIM
 from asmh.adapters.api import RunEndpoints, RunRevoked, Shim, ShimConfig
 from asmh.core.api import InMemoryStateStore
 from asmh.core.interfaces import Conflict, new_id
@@ -176,6 +177,45 @@ def test_output_above_the_cap_is_offloaded_with_a_preview(env):
     assert len(out.output) < 700 and "full output in .asmh/outputs/1.txt" in out.output  # AT-FR-RT-11: POSITIVE large-output-capped-preview-with-file-path
     small = shim.run_command([sys.executable, "-c", "print('ok')"])
     assert small.output == "ok\n" and small.offloaded_to is None
+
+
+def test_a_command_that_prints_without_end_is_stopped_and_held_in_memory_up_to_the_limit_only(env):
+    """FR-13-2: a menu that reads the end of its input for ever filled the sandbox's memory, and the kernel ended the run."""
+    import tracemalloc
+    shim = env["make"]()
+    tracemalloc.start()
+    try:
+        out = shim.run_command(["sh", "-c", "while :; do printf 'Choose 1-3: \\303\\251\\n%.0s' $(seq 2000); done"], absolute_s=60)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert out.killed == "OUTPUT_LIMIT" and out.exit_code is None and out.output_bytes > SHIM.MAX_OUTPUT_BYTES
+    assert peak < 3 * SHIM.MAX_OUTPUT_BYTES and out.duration_s < 50
+    assert out.output.startswith("Choose 1-3: \u00e9\n") and "killed after output limit" in out.output and len(out.output) < 1000
+    full = env["tmp"] / out.offloaded_to
+    assert SHIM.MAX_OUTPUT_BYTES <= full.stat().st_size < SHIM.MAX_OUTPUT_BYTES + 1000
+    assert full.read_text(encoding="utf-8").endswith("process group terminated]")
+
+
+def test_a_command_that_reads_the_whole_workspace_does_not_read_its_own_output(env):
+    """V-F3-1: `grep -rn X .` found the lines that it had just printed in its own output file, printed them again and was stopped at 16 MB."""
+    shim = env["make"]()
+    assert shim.run_command([sys.executable, "-c", "print('y' * 5000)"]).offloaded_to == ".asmh/outputs/1.txt"
+    out = shim.run_command(["sh", "-c", "head -c 200000 /dev/zero | tr '\\0' x; sleep 0.5; ls .asmh/outputs; cat .asmh/outputs/*"])
+    assert out.killed is None and out.exit_code == 0 and out.offloaded_to == ".asmh/outputs/2.txt"
+    assert (env["tmp"] / out.offloaded_to).read_text() == "x" * 200_000 + "1.txt\n" + "y" * 5000 + "\n"
+
+
+def test_a_command_that_ended_with_too_much_output_is_told_so_too(env, monkeypatch):
+    monkeypatch.setattr(SHIM, "MAX_OUTPUT_BYTES", 20_000)
+    out = env["make"]().run_command([sys.executable, "-c", "print('x' * 60_000)"])
+    assert out.killed == "OUTPUT_LIMIT" and "output limit" in out.output
+
+
+def test_output_of_any_bytes_is_shown_whole_up_to_the_cap_in_characters(env):
+    shim = env["make"]()
+    out = shim.run_command([sys.executable, "-c", "import sys; sys.stdout.buffer.write('\u00e9'.encode() * 150 + b'\\xff\\r\\n')"])
+    assert out.output == "\u00e9" * 150 + "\ufffd\r\n" and out.offloaded_to is None and out.output_bytes == 303
 
 
 def test_empty_output_gets_an_explicit_message(env):

@@ -1,0 +1,4 @@
+# Back end versions that cannot stand beside requirements.txt in one environment (flit-scm needs flit-core below 4). They are only
+# wheels in the image: `python -m build` gives each project an isolated environment with the version it asks for.
+flit-core==4.2.0 \
+    --hash=sha256:2bee22dc8ba89c2e35b4e1ad575e596aac945c85672dd8f3cad21b629036e044

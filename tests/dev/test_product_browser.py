@@ -5,7 +5,10 @@ Playwright, headless Chromium, built offline). Never skipped in CI (ASMH_REQUIRE
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
+import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -77,7 +80,7 @@ def test_an_unhardened_or_bridged_browser_adapter_breaks_separation():
 
 @needs_grader
 def test_a_missing_browser_image_is_unavailable_not_a_pass(tmp_path):
-    with pytest.raises(ExecutorUnavailable, match="browser adapter image"):
+    with pytest.raises(ExecutorUnavailable, match="browser adapter image|image asmh-no-such-browser:none is not one"):
         with ProductSandbox(None, real_manifest(), SERVICES, browser_image="asmh-no-such-browser:none"):
             pass
 
@@ -130,3 +133,70 @@ def test_browser_image_is_pinned():
     assert BROWSER_IMAGE == "asmh-browser-adapter:dev"
     text = (Path(__file__).resolve().parents[2] / "asmh/verify/images/browser/Dockerfile").read_text()
     assert "@sha256:" in text and "--require-hashes" in text                 # base pinned by digest, driver wheels hash-checked
+
+
+@needs_grader
+def test_a_late_answer_of_the_session_driver_is_never_read_as_the_next_requests():
+    """The controller's drivers live as long as the session (S2.8.4: one process per page took most of its time). Probes: a LATE
+    answer, a MALFORMED one and a driver that ENDED are no observation, and the next request gets its own answer."""
+    from asmh.verify.product_runtime import RUNNER_IMAGE, _GuestProcess
+    from asmh.verify.product_vm import HostEngine
+    on = HostEngine().open([RUNNER_IMAGE])
+    name = f"asmh-pv-late-{os.getpid()}"
+    code = ("import json, sys, time\n"
+            "for line in sys.stdin:\n"
+            "    r = json.loads(line); time.sleep(r.get('sleep', 0))\n"
+            "    if r.get('end'): sys.exit(0)\n"
+            "    print('no json' if r.get('bad') else json.dumps({'n': r['n']}), flush=True)\n")
+    assert on.docker("run", "-d", "--rm", "--network", "none", "--name", name, on.image(RUNNER_IMAGE), "sleep", "60").returncode == 0
+    g = _GuestProcess(on, name, "python", code)
+    try:
+        assert g.ask({"n": 1}, 20) == {"n": 1}
+        assert g.ask({"n": 2, "sleep": 3}, 1) is None and g.why == "the controller's driver gave no answer within 1 s"
+        assert g.ask({"n": 3}, 20) == {"n": 3}
+        assert g.ask({"n": 4, "bad": True}, 20) is None and g.why.endswith("not one whole JSON object") and g.ask({"n": 5}, 20) == {"n": 5}
+        assert g.ask({"n": 6, "end": True}, 20) is None and g.why.endswith("driver ended (exit status 0)") and g.ask({"n": 7}, 20) == {"n": 7}
+    finally:
+        g.close()
+        on.docker("rm", "-f", name)
+
+
+@pytest.mark.parametrize("fails,error,shots", [
+    (0, "", 1), (2, "Protocol error (Page.captureScreenshot): Unable to capture screenshot", 3),
+    (3, "Protocol error (Page.captureScreenshot): Unable to capture screenshot", 3), (1, "Target page has been closed", 1)])
+def test_a_capture_the_browser_refused_is_taken_again_and_any_other_error_stands(monkeypatch, fails, error, shots):
+    """CI run 51738300892: the correct product was not verified because a busy host's browser refused one capture. The same loaded page is
+    captured again, twice at most, and the number is recorded; a page that never gave one still has no screenshot."""
+    import io
+    import types
+    from asmh.verify.product_runtime import _SHOT
+    asked, loads = [], []
+
+    class Page:
+        on = wait_for_timeout = lambda *_a: None
+        eval_on_selector_all = lambda *_a: []
+
+        def goto(self, *_a, **_k):
+            loads.append(1)
+            return types.SimpleNamespace(status=200)
+
+        def screenshot(self, **_k):
+            asked.append(1)
+            if len(asked) <= fails:
+                raise RuntimeError(error)
+            return b"png"
+    browser = types.SimpleNamespace(version="1", close=lambda: None, new_context=lambda **_k: types.SimpleNamespace(new_page=Page, close=lambda: None))
+    api = types.ModuleType("playwright.sync_api")
+    api.sync_playwright = lambda: contextlib.nullcontext(types.SimpleNamespace(chromium=types.SimpleNamespace(launch=lambda **_k: browser)))
+    monkeypatch.setitem(sys.modules, "playwright", types.ModuleType("playwright"))
+    monkeypatch.setitem(sys.modules, "playwright.sync_api", api)
+    out = io.StringIO()
+    monkeypatch.setattr(sys, "stdin", io.StringIO('{"url": "http://product/"}\n'))
+    monkeypatch.setattr(sys, "stdout", out)
+    exec(compile(_SHOT, "shot", "exec"), {"__name__": "shot"})
+    got = json.loads(out.getvalue())
+    assert len(asked) == shots and len(loads) == 1
+    if fails < shots:
+        assert base64.b64decode(got["png"]) == b"png" and got.get("capture_retries", 0) == fails and "error" not in got
+    else:
+        assert error in got["error"] and "png" not in got

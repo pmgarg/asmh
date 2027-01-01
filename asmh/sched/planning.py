@@ -161,18 +161,36 @@ def capability_criteria(view: Any, cap: Mapping[str, Any] | None) -> set[str]:
     supersedes one of them (transitively; a changed requirement stays within its capability)."""
     if cap is None:
         return set()
-    owners = {r["id"] for r in cap.get("requirement_refs", [])}
-    reqs = {p.entity_id: p for p in view.projections("requirement")}
-    grew = True
-    while grew:
-        grew = False
-        for rid, p in reqs.items():
-            if rid not in owners and p.state == "APPROVED" and p.data.get("supersedes") in owners:
-                owners.add(rid)
-                grew = True
-    out: set[str] = set()
-    for rid in owners:
-        p = reqs.get(rid)
-        if p is not None:
-            out |= {k for k in p.data.get("criteria") or [] if isinstance(k, str)}
-    return out
+    refs = cap.get("requirement_refs", [])
+    own = [p for r in refs if (p := view.projection("requirement", r["id"])) is not None]
+    return {k for p in own + current_requirements(view, refs)[0] for k in p.data.get("criteria") or [] if isinstance(k, str)}
+
+
+def current_requirements(view: Any, refs: Iterable[Mapping[str, Any]]) -> tuple[list[Any], list[str]]:
+    """(the APPROVED requirements that `refs` [{id, version}] stand for now, the refs that stand for none). A ref stands for the version it
+    names and for every version that supersedes it, however many came in between. One whose last version the owner withdrew asks for nothing
+    any more: it is in neither list. Any other ref without an approved requirement (unknown, another version, not approved) is missing."""
+    after: dict[str, list[Any]] = {}
+    for p in view.projections("requirement"):
+        s = p.data.get("supersedes")
+        s = s.get("id") if isinstance(s, Mapping) else s
+        if isinstance(s, str):
+            after.setdefault(s, []).append(p)
+    live: dict[str, Any] = {}
+    missing = []
+    for ref in refs:
+        first = view.projection("requirement", ref["id"])
+        if first is not None and str(first.data.get("version", first.version)) != str(ref["version"]):
+            first = None
+        line, todo, seen = ([] if first is None else [first]), [ref["id"]], {ref["id"]}
+        while todo:
+            for p in after.get(todo.pop(), ()):
+                if p.entity_id not in seen:
+                    seen.add(p.entity_id)
+                    line.append(p)
+                    todo.append(p.entity_id)
+        now = {p.entity_id: p for p in line if p.state == "APPROVED"}
+        live.update(now)
+        if not now and not any(p.state == "WITHDRAWN" for p in line):
+            missing.append(f"{ref['id']}@{ref['version']}")
+    return [live[k] for k in sorted(live)], sorted(set(missing))

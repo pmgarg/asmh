@@ -60,6 +60,7 @@ class SignatureLogEntry:
     payload_digest: str
     keyid: str | None
     project_id: str | None = None        # re-review CP16-05: the project whose key signed (project-scoped signer)
+    session: str | None = None           # the session it was signed for (asmh/security/signer_deploy.py SignerSessions)
 
 
 class SigningService:
@@ -84,9 +85,9 @@ class SigningService:
         return [{"keyid": s.keyid, "public_key_pem": s.public_key_pem, "identity": i} for i, s in self._keys.items()]
 
     def _record(self, requester: str, result: str, reason: str, payload_type: str, payload: bytes,
-                keyid: str | None, project_id: str | None = None) -> None:
+                keyid: str | None, project_id: str | None = None, session: str | None = None) -> None:
         e = SignatureLogEntry(self._clock().strftime("%Y-%m-%dT%H:%M:%S.%fZ"), requester, result, reason,
-                              payload_type, bytes_digest(payload), keyid, project_id)
+                              payload_type, bytes_digest(payload), keyid, project_id, session)
         with self._lock:
             self.log.append(e)
         if self._on_log is not None:
@@ -126,7 +127,7 @@ VERIFICATION_EVIDENCE_PREDICATE = "urn:asmh:predicate:verification-evidence:v1"
 TYPED_RECORD_PREDICATE = "urn:asmh:predicate:typed-record:v1"
 VERIFIER_VALIDATION_SCHEMA = "artifacts/verifier-validation-report.schema.json"
 ISOLATION_CLASSES = frozenset({"CONTAINER_NOT_MICROVM", "MICROVM"})
-_DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
+_DIGEST = re.compile(r"^sha256:[0-9a-f]{64}\Z")
 
 
 def _verification_claim_problem(predicate_type: str, predicate: Any) -> str | None:

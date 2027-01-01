@@ -9,7 +9,9 @@ for the task's current run, on the obligation set the controller recorded for th
    else a level 1 check it observed FAIL (``own_test_failures``: the clean rebuild or one of the candidate's own
    regression-selected tests; LLD C13.4 makes level 1 deterministic for every build task, so a failing builder test is
    a candidate failure even when every protected test passed). Its defect report names the task's own first criterion
-   and the failing own test files (the builder's files, nothing protected).
+   and the failing own test files (the builder's files, nothing protected). A native product whose own suite is UNVERIFIABLE only
+   because its tests skipped themselves (``own_tests_skipped``) goes the same way: the verdict stays, nothing passes, and the
+   report names the skipped tests and why that decides nothing, as no other step could ever decide it (P2C-09).
 2. Candidate failure: the failure is diagnosed by rule labels (DiagnosisBook, persisted on the task, bound to the failure
    key task + attempt + candidate + observed classes) and ``last_failure`` / ``last_failure_class`` are recorded, which
    A's T14-T16 guards read. CR-0026: a protected test that passed on the task's last-good verified candidate is observed
@@ -37,17 +39,17 @@ import hashlib
 from asmh.core.api import (AsmhError, Command, Conflict, NotFound, PreconditionFailed, ReadView, ValidationError,
                            new_id, thaw)
 from asmh.thread.api import obligation_set_problem
-from asmh.verify.enforcement import DEFECTS, DefectReportDesk
+from asmh.verify.enforcement import DEFECTS, REPORT_RECORD, DefectReportDesk
 from asmh.verify.jobs import CONTROLLER
 from asmh.verify.obligations import BUILD_TASK_KINDS, derive_obligations
 from asmh.verify.recovery import DiagnosisBook, FailureFacts
 from asmh.verify.regression import (INTEGRATION_BASELINE, START_BASELINE, observe_pass_to_pass,
                                     with_pass_to_pass)
 from asmh.verify.sanitizer import CapReached, Observation, ProtectedMaterial
-from asmh.verify.service import LEVEL4_AWAITING_PREFIX
+from asmh.verify.service import LEVEL4_AWAITING_PREFIX, TREE_REFUSED
 
 DELIVER_EFFECT, DELIVER_OWNER = "defect_report.deliver", "C13.sanitizer"
-REPORT_RECORD, DELIVERY_RECORD = "defect_report", "defect_report_delivery"
+DELIVERY_RECORD = "defect_report_delivery"
 REPAIRABLE_CLASSES = ("LOCAL_DEFECT", "REGRESSION")             # K5 recovery classes T13's repairable_class accepts
 INFRA_CLASSES = ("ENVIRONMENT", "INFRASTRUCTURE")
 
@@ -152,6 +154,19 @@ def dispute_id(project_id: str, obligation_id: str) -> str:
     return new_id("art", ms=int.from_bytes(h[10:16], "big"), rand=h[:10])
 
 
+def _failing_criteria(store: Any, f: Mapping) -> list[str]:
+    """The criteria of the obligation's usable tests that failed (E2E-04: one test per criterion); all of them when the
+    failure names none of theirs."""
+    have = sorted({t["criterion"] for t in store.usable_tests(CONTROLLER, f["obligation_id"], purpose=_PURPOSE)})
+    return [c for c in have if c in (f.get("criteria") or ())] or have
+
+
+def _failing_tests(store: Any, f: Mapping) -> list[str]:
+    crits = _failing_criteria(store, f)
+    return sorted(t["body_digest"] for t in store.usable_tests(CONTROLLER, f["obligation_id"], purpose=_PURPOSE)
+                  if t["criterion"] in crits)
+
+
 def _dispute_tests(engine: Any, p: Any, failed: list[dict], obs: Mapping, store: Any,
                    clock: Callable[[], str]) -> tuple[Any, list[str]]:
     """Run 35: a protected test may not be satisfiable in the verification environment (it needed an environment the
@@ -171,7 +186,7 @@ def _dispute_tests(engine: Any, p: Any, failed: list[dict], obs: Mapping, store:
     for f in failed:
         if f["failure_classes"] != ["TEST_FAILED"] or not cand:
             continue
-        tests = sorted(t["body_digest"] for t in store.usable_tests(CONTROLLER, f["obligation_id"], purpose=_PURPOSE))
+        tests = _failing_tests(store, f)
         if tests and not any(h.get("obligation_id") == f["obligation_id"] and h.get("run_id") == run_id for h in hist):
             new.append({"obligation_id": f["obligation_id"], "tests": tests, "candidate": cand, "run_id": run_id,
                         "attempt": int(p.data.get("attempt", 0) or 0)})
@@ -196,7 +211,7 @@ def _dispute_tests(engine: Any, p: Any, failed: list[dict], obs: Mapping, store:
         runs = sorted({h["run_id"] for h in hist if h.get("obligation_id") == oid and h.get("tests") == now})
         reason = {"type": "FAILED_ON_DISTINCT_CANDIDATES", "dispute": rid, "task": p.entity_id, "candidates": cands,
                   "runs": runs, "tests": list(now)}
-        handles = store.dispute(CONTROLLER, oid, reason=reason)
+        handles = store.dispute(CONTROLLER, oid, reason=reason, criteria=_failing_criteria(store, f))
         body = {"id": rid, "obligation_id": oid, "task": p.entity_id, "candidates": cands, "runs": runs,
                 "tests": list(now), "handles": handles, "criteria": list(f["criteria"]), "status": "DISPUTED",
                 "at": clock(), "by": CONTROLLER["id"]}
@@ -299,6 +314,8 @@ def route_failed_verification(engine: Any, task_id: str, *, desk: DefectReportDe
         own = own_tests_failed(obs)
         if own:     # level 1 (LLD C13.4): a failing rebuild or own test is a candidate failure, repaired like one
             return _repair(engine, p, obs, [], own, desk=desk, clock=clock)
+        if skipped := [dict(f) for f in obs.get("own_tests_skipped") or [] if isinstance(f, Mapping) and f.get("check") and f.get("detail")]:
+            return _repair(engine, p, obs, [], skipped, desk=desk, clock=clock)
         waiting = awaiting_semantic_review(obs)
         if waiting is not None:
             return _await_review(engine, p, obs, waiting, clock)
@@ -348,9 +365,13 @@ def route_failed_verification(engine: Any, task_id: str, *, desk: DefectReportDe
         unconfirmed = p2p.reason[:300]
     failed = with_pass_to_pass(failed, obs, p2p)
     p, _ = _dispute_tests(engine, p, failed, obs, store, clock)
-    # the disputes raised on THIS run (idempotent: a repeated step after a crash finds the committed records)
+    # the disputes raised on THIS run (idempotent: a repeated step after a crash finds the committed records). E2E-06:
+    # each sets the run aside ONCE; the obligation was verified again since (build_jobs waits for its usable test), so
+    # a failure now is the reworked test's and takes the normal route (defect report, T13), never another wait
+    answered = {o for x in d.get("superseded_obligation_sets") or [] if isinstance(x, Mapping) and x.get("run_id") == run_id
+                for o in x.get("disputed") or ()}
     disputed = sorted({r["obligation_id"] for r in _disputed_records(engine, d["project_id"])
-                       if r.get("task") == task_id and run_id in (r.get("runs") or [])})
+                       if r.get("task") == task_id and run_id in (r.get("runs") or [])} - answered)
     if disputed and all(f["obligation_id"] in disputed for f in failed):
         return _set_aside(engine, p, obs, disputed, clock)
     failed = [f for f in failed if f["obligation_id"] not in disputed]
@@ -387,8 +408,10 @@ def _repair(engine: Any, p: Any, obs: Mapping, failed: list[dict], own: list[dic
     d = thaw(p.data)
     run_id = d.get("current_run_id")
     attempt = int(d.get("attempt", 0) or 0)
-    classes = tuple(sorted({c for f in failed for c in f["failure_classes"]} if failed
-                           else {str(f["failure_class"]) for f in own}))
+    # V-RD-04: nothing of a candidate whose tree was refused was built, so that is the failure, not "it did not build"
+    tree = next((f for f in own_tests_failed(obs) if f.get("failure_class") == TREE_REFUSED and f.get("reason")), None)
+    classes = (TREE_REFUSED,) if tree is not None else tuple(sorted(
+        {c for f in failed for c in f["failure_classes"]} if failed else {str(f["failure_class"]) for f in own}))
     facts = FailureFacts(task_id, attempt, obs.get("candidate"), classes, run_id)
     book = DiagnosisBook(project_id=d["project_id"], clock=clock, engine=engine)
     diag = book.current_for(facts) or book.record(facts)
@@ -416,7 +439,7 @@ def _repair(engine: Any, p: Any, obs: Mapping, failed: list[dict], own: list[dic
             "last_failure_class": rclass if rclass != "UNKNOWN" else "UNKNOWN"},
             expected_version=p.version, project_id=d["project_id"], actor=dict(CONTROLLER),
             note=(f"verification controller: candidate failed {len(failed)} obligation(s), {rclass}" if failed else
-                  f"verification controller: candidate failed {len(own)} of its own level 1 check(s), {rclass}"))
+                  f"verification controller: candidate failed or skipped {len(own)} of its own level 1 check(s), {rclass}"))
         p = _task(engine, task_id)
     if baseline and baseline.get("unrestorable"):
         # checkpoint 27 (CP26-05): the verified regression keeps its diagnosis; repairing it from the regressed work
@@ -452,27 +475,30 @@ def _repair(engine: Any, p: Any, obs: Mapping, failed: list[dict], own: list[dic
             # tests, so none of it reaches the builder (the sanitizer would degrade it anyway).
             nr = next((f for f in failed if "SERVICE_NOT_READY" in f["failure_classes"] and f.get("facts")), None)
             try:
-                if nr is not None:
+                if tree is not None:        # the controller's own sentence about the builder's own files
+                    ob = Observation(_requirement_ref(d, crit, obs), crit, rclass, exception_message=tree["reason"])
+                elif nr is not None:
                     crit = nr["criteria"][0] if nr["criteria"] else crit
                     ob = not_ready_observation(_requirement_ref(d, crit, obs), crit, rclass, nr["facts"])
                 elif failed:
                     ob = Observation(_requirement_ref(d, crit, obs), crit, rclass)
                 else:
                     # the builder's OWN failing tests (its files, nothing protected): which ones and how they failed
-                    ob = Observation(_requirement_ref(d, crit, obs), crit, rclass, exception_message="own test(s) "
+                    ob = Observation(_requirement_ref(d, crit, obs), crit, rclass, exception_message=next((
+                        str(f["detail"]) for f in own if f.get("detail")), "") or "own test(s) "
                                      "failed in the clean rebuild: " + ", ".join(
                                          f"{f['check']} {f['outcome']} {f['failure_class']}" for f in own[:5]))
             except ValidationError as e:
                 # run 31: deterministic, so never a ROUTE_ERROR re-tried every round; the task ends with the reason
                 return _t10(engine, p, "UNRECOVERABLE", f"no defect report can be built for the builder: {e}", clock)
-            report = desk.deliver(task_id, ob, ProtectedMaterial.build(()))
+            desk.deliver(task_id, ob, ProtectedMaterial.build(()), {"failing_criteria": sorted({c for f in failed for c in f["criteria"]}),
+                                                                    **({} if failed else {"own_tests": sorted({f["check"] for f in own})})})
         except CapReached:
+            state = _task(engine, task_id).state
+            if state != "FAILED_TERMINAL":               # said only when it happened: else the wait is counted
+                return {"task": task_id, "action": "T10_REFUSED", "reason": f"defect report cap reached, task {state}"}
             return {"task": task_id, "action": "T10", "failure_class": "UNRECOVERABLE",
                     "reason": "defect report cap reached (escalated)"}
-        engine.put_record(REPORT_RECORD, report["id"], dict(report, failing_criteria=sorted(
-            {c for f in failed for c in f["criteria"]}), **({} if failed else {"own_tests": sorted(
-                {f["check"] for f in own})})), project_id=d["project_id"], actor=dict(CONTROLLER),
-            idempotency_key=f"defect_report:{report['id']}")
         p = _task(engine, task_id)
     try:
         engine.transition(Command("task", task_id, "T13", p.version, dict(CONTROLLER),
@@ -533,7 +559,8 @@ def delivered_reports(view: Any, task_id: str) -> list[dict]:
         rep = view.projection(f"record:{REPORT_RECORD}", r.data.get("report_id"))
         if rep is not None:
             out.append(thaw(rep.data))
-    return sorted(out, key=lambda x: (x.get("report_no") or 0, x.get("id")))
+    # by time first: the numbers start again when the owner reopens the task (SW3-07)
+    return sorted(out, key=lambda x: (str(x.get("created_at")), x.get("report_no") or 0, x.get("id")))
 
 
 __all__ = ["DISPUTE_AFTER", "DISPUTE_RECORD", "dispute_id", "not_ready_observation", "DELIVER_EFFECT", "DELIVER_OWNER", "DELIVERY_RECORD", "DefectDelivery", "REPORT_RECORD", "delivered_reports",

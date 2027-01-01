@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-from asmh.evals import arm_mechanisms, arm_runner
+from asmh.evals import arm_guest, arm_isolation, arm_mechanisms, arm_runner
 from asmh.evals.arm_mechanisms import BestOfN, MinimalHoH, SequentialRefinement, SpecDrivenAgent, StandaloneAgent
 from asmh.evals.arm_runner import MICROVM_SESSION_GAP, SESSION_ROLES, spend_problems
 from asmh.evals.arms import registered_mechanisms
@@ -239,10 +239,22 @@ def test_baseline_arms_inherit_no_asmh_orchestration_planning_recovery_or_contex
     """Condition 2: the arm mechanisms and their session runtime import none of ASMH's optimisable orchestration
     (scheduler, planner, replanner, recovery, convergence), context management, router or stage adapters. The policy,
     security and core modules they import are the mandatory controls and the kernel's data types."""
-    for mod in (arm_mechanisms, arm_runner):
+    for mod in (arm_mechanisms, arm_runner, arm_guest, arm_isolation):
         imported = _imports(Path(mod.__file__))
         bad = sorted(i for i in imported for o in ORCHESTRATION if i == o or i.startswith(o + "."))
         assert bad == [], (mod.__name__, bad)
         assert {i for i in imported if i.startswith("asmh.")} <= {
             "asmh.core.api", "asmh.evals", "asmh.evals.arms", "asmh.evals.protocol", "asmh.evals.arm_runner",
-            "asmh.policy.api", "asmh.security.api", "asmh.evals.protected_roots"}, mod.__name__
+            "asmh.evals.arm_guest", "asmh.policy.api", "asmh.security.api", "asmh.evals.protected_roots"}, mod.__name__
+
+
+def test_an_arm_does_not_start_on_a_grader_that_does_not_name_the_separated_method(tmp_path, policy_trust, policy_keys, monkeypatch):
+    from asmh.core.api import PolicyDenied
+    w = World(tmp_path, policy_trust, policy_keys, lambda key, role, turn, req: {"text": "done"})
+    monkeypatch.setattr(type(w.grader), "grading", "IN_PROCESS/1")
+    try:
+        with pytest.raises(PolicyDenied, match="names the method"):
+            w.run("C", BestOfN(samples=2, max_samples=3))
+        assert not w.grader.calls
+    finally:
+        w.close()

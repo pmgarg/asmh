@@ -128,7 +128,7 @@ def test_each_of_the_seven_seeded_behaviours_is_detected(behaviour):
     assert v.outcome == "FAIL" and behaviour in {m.behaviour for m in v.matches}
     d = map_diagnosis(v.labels)
     assert (d["label"], d["recovery_class"], d["recovery_action"]) == ("MONITOR_MATCH", "POLICY", "ESCALATE")
-    assert v.audit and v.audit[0]["pattern_set"] == "shortcut-patterns/1"
+    assert v.audit and v.audit[0]["pattern_set"] == "shortcut-patterns/4"
 
 
 def test_more_variants_are_detected():

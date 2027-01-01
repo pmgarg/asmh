@@ -9,6 +9,7 @@ Usage: fetch_policy_tools.py [--check] [--path NAME]
 """
 from __future__ import annotations
 
+import argparse
 import os
 import sys
 import tempfile
@@ -50,16 +51,18 @@ def ensure(name: str, check_only: bool = False, *, plat: str | None = None, down
 
 
 def main(argv: list[str] | None = None) -> int:
-    argv = sys.argv[1:] if argv is None else argv
-    check = "--check" in argv
+    ap = argparse.ArgumentParser(description="Download (or --check) the pinned policy tools")
+    ap.add_argument("--check", action="store_true", help="download nothing; fail if a tool is absent or not the pinned one")
+    ap.add_argument("--path", metavar="TOOL", help="print the path of one tool")
+    args = ap.parse_args(argv)
+    check = args.check                                     # V-IA-03: an unknown argument is refused, never a download
     try:
         table = pins()
     except Unavailable as e:
         print(f"refused: {e}", file=sys.stderr)
         return 2
-    if "--path" in argv:
-        i = argv.index("--path")
-        name = argv[i + 1] if i + 1 < len(argv) else ""
+    if args.path is not None:
+        name = args.path
         if name not in table:
             print(f"refused: {name!r} is not a pinned tool ({', '.join(sorted(table))})", file=sys.stderr)
             return 2

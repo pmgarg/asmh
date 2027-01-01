@@ -4,8 +4,8 @@
 Composes the current heads of every workstream into one throwaway tree, resolves the shared governance
 records mechanically (never by hand), and runs the checks on the composition:
 
-    python3 tools/integration_checkpoint.py compose --into /tmp/integ [--base origin/governance/phase1-controls]
-                                                    [--head origin/phase1/ws-b-policy ...]
+    python3 tools/integration_checkpoint.py compose --into /tmp/integ [--base refs/remotes/origin/governance/phase1-controls]
+                                                    [--head refs/remotes/origin/phase1/ws-b-policy ...]
     python3 tools/integration_checkpoint.py resolve          # inside a tree with a conflicted merge
 
 Resolution rules (the only files allowed to conflict are the shared governance records):
@@ -28,14 +28,14 @@ from pathlib import Path
 LEDGER = "governance/implementation-ledger.json"
 PLAN = "governance/plans/phase1-workstreams.json"
 UNION_FILES = ("governance/PROGRESS.md",)
-DEFAULT_BASE = "origin/governance/phase1-controls"
+DEFAULT_BASE = "refs/remotes/origin/governance/phase1-controls"
 WS_ORDER = ("a", "b", "c", "d", "exit")
 
 
 def workstream_tips(repo: Path) -> list[str]:
     """Every phase1/ws-<x>-* branch on origin that no other branch of the same workstream contains (stack tops),
     workstream A first; the integration branch itself is never an input."""
-    refs = [r for r in git("for-each-ref", "--format=%(refname:short)", "refs/remotes/origin/phase1/", cwd=repo).split()
+    refs = [r for r in git("for-each-ref", "--format=%(refname)", "refs/remotes/origin/phase1/", cwd=repo).split()
             if r.split("/")[-1].startswith("ws-") and not r.endswith("/ws-exit-integration")]
     tips = []
     for r in refs:
@@ -60,15 +60,17 @@ def _blob(cwd: Path, stage: int, path: str) -> str:
 ORDER = ("NOT_STARTED", "IN_PROGRESS", "IMPLEMENTED", "CANDIDATE_READY", "ACCEPTED")
 
 
-def merge_requirement(o: dict, t: dict) -> dict | None:
-    """Both sides advanced one requirement: union the references, keep the less advanced status."""
+def merge_requirement(o: dict, t: dict, b: dict | None = None) -> dict | None:
+    """Both sides changed one requirement (`b`: as it was before): union the references. The status is that of the side that
+    changed it; when both did, the less advanced one (P0B-09)."""
     if set(o) - {"status", "code_refs", "evidence", "note", "independent_review"} or \
        set(t) - {"status", "code_refs", "evidence", "note", "independent_review"} or \
        o.get("independent_review") != t.get("independent_review") or \
        o.get("status") not in ORDER or t.get("status") not in ORDER:
         return None
-    started = [x["status"] for x in (o, t) if x["status"] != "NOT_STARTED"] or ["NOT_STARTED"]
-    out = {"status": min(started, key=ORDER.index)}
+    was = (b or {}).get("status")
+    changed = [x["status"] for x in (o, t) if x["status"] != was] or [o["status"]]
+    out = {"status": min(changed, key=ORDER.index)}
     for k in ("code_refs", "evidence"):
         out[k] = sorted(set(o.get(k, [])) | set(t.get(k, [])))
     out["independent_review"] = o.get("independent_review")
@@ -96,14 +98,14 @@ def merge_ledger(base: dict, ours: dict, theirs: dict, owner_of, their_ws: str |
             b, o, t = b_entries.get(key), o_entries.get(key), t_entries.get(key)
             if t == o or t == b:
                 continue
-            if o == b:
+            if o == b or section == "stories" and their_ws and owner_of(key) == their_ws:
                 merged[section][key] = t
-            elif section == "stories" and their_ws and owner_of(key) == their_ws:
-                merged[section][key] = t
+                if t is None:
+                    del merged[section][key]               # deleted there: gone, not null
             elif section == "stories" and owner_of(key) not in (None, their_ws):
                 continue                                    # ours belongs to the owner (or an earlier head)
             elif section == "requirements" and isinstance(o, dict) and isinstance(t, dict) \
-                    and (both := merge_requirement(o, t)) is not None:
+                    and (both := merge_requirement(o, t, b if isinstance(b, dict) else None)) is not None:
                 merged[section][key] = both
             else:
                 problems.append(f"{section}.{key}: changed on both sides")
@@ -121,7 +123,7 @@ def _union(cwd: Path, path: str) -> None:
 
 
 def resolve(cwd: Path, their_ws: str | None) -> list[str]:
-    conflicted = [p for p in git("diff", "--name-only", "--diff-filter=U", cwd=cwd).split() if p]
+    conflicted = [p for p in git("diff", "--name-only", "--diff-filter=U", "-z", cwd=cwd).split("\0") if p]
     plan = json.loads((cwd / PLAN).read_text())
     problems: list[str] = []
     for path in conflicted:

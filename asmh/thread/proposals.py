@@ -21,7 +21,7 @@ import hashlib
 from types import SimpleNamespace
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import PolicyDenied, ReadView, ValidationError, new_id, thaw
+from asmh.core.api import PolicyDenied, ValidationError, new_id, thaw
 from asmh.thread.memory import RECORD as MEMORY_RECORD, ProjectMemory
 from asmh.thread.trace import RECORD as TRACE_RECORD, TraceGraph
 
@@ -86,12 +86,9 @@ def proposal_committers(engine: Any, *, current_of: CurrentOf, clock: Callable[[
             raise PolicyDenied("produced_by must be the proposing run (principal {run_id, agent_role} and run_id)")
         if "task_id" in by and by["task_id"] != task_id:
             raise PolicyDenied("produced_by.task_id must be the proposing task")
-        def current(node_type: str, node_id: str):
-            with engine.store.read() as u:                  # the same ReadView API the P10 guard sees
-                return current_of(ReadView(u), run.project_id)(node_type, node_id)
         # put_record is idempotent per (link id, key): a retried proposal replays; another proposal reusing the
         # link id is refused by the create-only version check
-        TraceGraph(engine, current).propose(link, actor=actor, idempotency_key=f"proposal:{key}")
+        TraceGraph.of_project(engine, current_of, run.project_id).propose(link, actor=actor, idempotency_key=f"proposal:{key}")
         p = _ref(engine.store, TRACE_RECORD, link["link_id"])
         return {"entity": f"record:{TRACE_RECORD}", "id": link["link_id"], "version": p.version}
 

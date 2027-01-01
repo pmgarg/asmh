@@ -1,4 +1,4 @@
-"""S1.13.5 dependency policy checks (FR-RL-01) under the owner-approved policy asmh-dependency-admission-v4.
+"""S1.13.5 dependency policy checks (FR-RL-01) under the owner-approved policy asmh-dependency-admission-v5.
 AT-FR-RL-01: hallucinated, typosquatted, unapproved-licence, vulnerable, unpinned or install-script dependencies are
 denied; a new legitimate package under the age threshold produces ASK, not DENY; transitive additions are checked."""
 from __future__ import annotations
@@ -13,7 +13,7 @@ from asmh.core.interfaces import PolicyDenied
 from asmh.security.admission import OrgContext, admit, admit_closure, licence_outcome, verified_policy
 
 ROOT = Path(__file__).resolve().parents[2]
-DOC = verified_policy(json.loads((ROOT / "governance/policies/asmh-dependency-admission-v4.json").read_text()))
+DOC = verified_policy(json.loads((ROOT / "governance/policies/asmh-dependency-admission-v5.json").read_text()))
 H = "sha256:" + "a" * 64
 ORG = OrgContext(approved_registries={"pypi": frozenset({"pypi-proxy"}), "npm": frozenset({"npm-proxy"})},
                  known_hallucinated=frozenset({"flask-gpt-helper"}), popular=frozenset({"requests", "numpy"}),

@@ -33,7 +33,7 @@ def g(request, tmp_path):
     cur = Versions({("REQUIREMENT", "req_1"): "2", ("CRITERION", "req_1.AC1"): "2", ("INTERFACE", "if_pay"): "1",
                     ("COMMIT", COMMIT): COMMIT, ("ARTIFACT", DIGEST): DIGEST, ("APPROVAL", "apr_1"): "1",
                     ("REQUIREMENT", "req_2"): "1", ("TEST", "t_pay"): "1"})
-    graph = TraceGraph(eng, cur)
+    graph = TraceGraph(eng, cur, phase=1)
     graph.cur, graph.eng, graph.store = cur, eng, store
     return graph
 

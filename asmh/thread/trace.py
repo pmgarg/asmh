@@ -20,14 +20,15 @@ Queries (node = (type, id, version)):
 from __future__ import annotations
 
 from collections import deque
+from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import lru_cache
 from importlib import resources
-from typing import Any, Callable, Iterable, Mapping
+from typing import Any, Callable, Iterable, Iterator, Mapping
 
 import yaml
 
-from asmh.core.api import RUNTIME_PHASE, PolicyDenied, ValidationError, is_id, thaw
+from asmh.core.api import RUNTIME_PHASE, PolicyDenied, ReadView, ValidationError, is_id, thaw
 
 RECORD = "trace_link"
 VALIDATOR_ID = "asmh-verification-controller"
@@ -82,6 +83,35 @@ class TraceGraph:
 
     def __init__(self, engine: Any, current: Callable[[str, str], str | None], *, phase: int = RUNTIME_PHASE):
         self.engine, self.current, self.phase = engine, current, phase
+        self._current_of: Callable[[Any], Callable[[str, str], str | None]] | None = None
+
+    @classmethod
+    def of_project(cls, engine: Any, current_of: Callable[[Any, str], Callable[[str, str], "str | None"]], project_id: str, *,
+                   phase: int = RUNTIME_PHASE) -> "TraceGraph":
+        """The graph whose nodes `current_of(view, project)` resolves. Making that resolver reads the project's requirements, design,
+        suites and builds, so everything that looks at many nodes makes it once (`one_view`), never once per node."""
+        def current(node_type: str, node_id: str) -> str | None:
+            with engine.store.read() as u:
+                return current_of(ReadView(u), project_id)(node_type, node_id)
+        graph = cls(engine, current, phase=phase)
+        graph._current_of = lambda view: current_of(view, project_id)
+        return graph
+
+    @contextmanager
+    def one_view(self) -> Iterator[Callable[[str, str], "str | None"]]:
+        """The resolver of one transaction view, for any number of nodes."""
+        if self._current_of is None:
+            yield self.current
+            return
+        with self.engine.store.read() as u:
+            yield self._current_of(ReadView(u))
+
+    def as_of_now(self, links: Iterable[Mapping[str, Any]]) -> "TraceGraph":
+        """This graph with the endpoints of `links` resolved now, in one view; a write that follows does not resolve them again. A node that
+        changes meanwhile makes its link STALE for every later reader (`status`), as it does right after any write."""
+        with self.one_view() as cur:
+            known = {(n["type"], n["id"]): cur(n["type"], n["id"]) for lk in links for n in (lk["from"], lk["to"])}
+        return TraceGraph(self.engine, lambda t, i: known[(t, i)] if (t, i) in known else self.current(t, i), phase=self.phase)
 
     # ---- writes -----------------------------------------------------------------------------------------
     def propose(self, link: Mapping[str, Any], *, actor: Mapping[str, str], idempotency_key: str) -> dict[str, Any]:
@@ -114,16 +144,19 @@ class TraceGraph:
                  evidence: Iterable[Mapping[str, Any]] = (), reason: str = "") -> dict[str, Any]:
         """Validator service or human. `assurance` gives semantic / behavioural / release_bound results
         (PASS | FAIL | ABSTAIN | NOT_ASSESSED); structural is computed here. VALIDATED iff every level the edge
-        requires is PASS and there is evidence; ABSTAIN never counts (it stays PROPOSED for human review)."""
+        requires is PASS and there is evidence; ABSTAIN never counts (it stays PROPOSED for human review). The
+        validator service may LOWER structural (FAIL, NOT_ASSESSED: its signature or coverage check); nobody may
+        supply a structural PASS, and a link whose endpoints are not current is FAIL whatever is supplied."""
         if by.get("kind") != "human" and not _is_validator(by):
             raise PolicyDenied("only the trace validator service or a human validates links (SR-11)")
         p = self._projection(link_id)
         link = thaw(p.data)
-        if "structural" in assurance:
-            raise PolicyDenied("structural assurance is computed by the kernel")
+        lowered = assurance.get("structural")
+        if "structural" in assurance and not (_is_validator(by) and lowered in ("FAIL", "NOT_ASSESSED")):
+            raise PolicyDenied("structural assurance is computed by the kernel (the validator may only lower it)")
         levels = {lvl: "NOT_ASSESSED" for lvl in LEVELS}
         levels.update({k: v for k, v in assurance.items() if k in LEVELS})
-        levels["structural"] = "PASS" if self._endpoints_current(link) else "FAIL"
+        levels["structural"] = (lowered or "PASS") if self._endpoints_current(link) else "FAIL"
         need = required_levels(link["edge"], self.phase)
         assessed = edge_rules()[link["edge"]]["validated_requires"]    # a level assessed anyway still decides
         ev = list(link["evidence"]) + [dict(e) for e in evidence]
@@ -150,23 +183,22 @@ class TraceGraph:
             raise ValidationError(f"no trace link {link_id}")
         return p
 
-    def _endpoints_current(self, link: Mapping[str, Any]) -> bool:
-        return all(self.current(n["type"], n["id"]) == str(n["version"]) for n in (link["from"], link["to"]))
+    def _endpoints_current(self, link: Mapping[str, Any], current: Callable[[str, str], str | None] | None = None) -> bool:
+        cur = current or self.current
+        return all(cur(n["type"], n["id"]) == str(n["version"]) for n in (link["from"], link["to"]))
 
-    def status(self, link: Mapping[str, Any]) -> str:
+    def status(self, link: Mapping[str, Any], current: Callable[[str, str], str | None] | None = None) -> str:
+        """The link's status now; `current`: the resolver of `one_view`, for a caller with many links."""
         s = link["validation"]["status"]
-        return "STALE" if s in ("PROPOSED", "VALIDATED") and not self._endpoints_current(link) else s
+        return "STALE" if s in ("PROPOSED", "VALIDATED") and not self._endpoints_current(link, current) else s
 
     def links(self, project_id: str, *, statuses: Iterable[str] = ("VALIDATED", "PROPOSED")) -> list[dict]:
         want = set(statuses)
         with self.engine.store.read() as u:
             items = u.projections.list(f"record:{RECORD}")
-        out = []
-        for p in items:
-            d = thaw(p.data)
-            if d.get("project_id") == project_id and self.status(d) in want:
-                out.append(d)
-        return out
+        of_project = [d for d in (thaw(p.data) for p in items) if d.get("project_id") == project_id]
+        with self.one_view() as cur:
+            return [d for d in of_project if self.status(d, cur) in want]
 
     def _walk(self, project_id: str, start: Node, step: Callable[[dict, Node], Node | None],
               statuses: Iterable[str]) -> set[Node]:

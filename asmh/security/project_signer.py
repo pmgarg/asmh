@@ -37,11 +37,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping
 
-from asmh.core.api import PolicyDenied, Unavailable, ValidationError
+from asmh.core.api import PolicyDenied, Unavailable, ValidationError, documents
 from asmh.security.dsse import CosignKeySigner, generate_key_pair, sign_envelope
 from asmh.security.signer import SigningService, accepted_identities
 
-PROJECT_ID = re.compile(r"^prj_[0-9A-Z]{26}$")
+PROJECT_ID = re.compile(r"^prj_[0-9A-Z]{26}\Z")
 PROJECT_SAN_PREFIX = "urn:asmh:project:"
 
 
@@ -59,6 +59,7 @@ def _check_project(project_id: str) -> str:
 class Principal:
     identity: str
     projects: frozenset[str]
+    session: str | None = None             # the signer service's session the caller's certificate belongs to
 
 
 class ProjectKms:
@@ -97,36 +98,94 @@ class ProjectKeyring:
         os.chmod(self.dir, 0o700)
         self.register_path = self.dir / "keyring.json"
         self.retired_path = self.dir / "retired-projects.json"
+        self.published_to = self.dir / "published-to"          # names the public copy of the register, for users who cannot open this one
 
     def retired(self, project: str) -> bool:
         """True once the project was retired: no key is ever made or used for it again."""
-        return self.retired_path.exists() and project in json.loads(self.retired_path.read_text())
+        return project in self._retirements()
+
+    def _retirements(self) -> list[str]:
+        """The retired projects. The list lies there from the first key on, so without it nobody knows which projects were retired."""
+        if self.retired_path.exists():
+            return documents.read(self.retired_path, "OWNER: the list of retired projects", shape=list, refuse=Unavailable)
+        if self._entries():
+            raise Unavailable(f"OWNER: the list of retired projects {self.retired_path} is gone but keys are registered: the signer's operator "
+                              "restores it from a backup (or writes [] there if no project was ever retired); no key is used until then")
+        return []
+
+    def _keys_on_disk(self, project: str = "prj_*", identity: str = "*") -> list[Path]:
+        """The version folders with a public key: a complete pair, or what is left of one that was retired or revoked."""
+        return [p.parent for p in self.dir.glob(f"{project}/{identity}/v*/cosign.pub")]
+
+    def _entries(self) -> list[dict[str, Any]]:
+        """The register. Keys without one are a loss for the operator to repair, never "no key history" (V-XE-06): new keys would be made
+        in the place of the old ones, and a revoked key's status forgotten."""
+        if self.register_path.exists():
+            return documents.read(self.register_path, "OWNER: the key register", shape=list, refuse=Unavailable)
+        if self.retired_path.exists() or self._keys_on_disk():
+            raise Unavailable(f"the key register {self.register_path} is gone but keys or retirements are there: the signer's operator "
+                              "restores it from a backup; no key is made or used until then")
+        return []
 
     @contextmanager
     def _locked(self) -> Iterator[list[dict[str, Any]]]:
         with open(self.dir / ".lock", "a") as lk:
             fcntl.flock(lk, fcntl.LOCK_EX)
-            entries = json.loads(self.register_path.read_text()) if self.register_path.exists() else []
+            entries = self._entries()
+            if not self.register_path.exists():                    # before the first key: from now on its absence is a loss
+                self._write([])
+            if not entries and not self.retired_path.exists():
+                self._write_retirements([])
             before = json.dumps(entries, sort_keys=True)
             yield entries
             if json.dumps(entries, sort_keys=True) != before:
-                tmp = self.register_path.with_suffix(".tmp")
-                tmp.write_text(json.dumps(entries, indent=1, sort_keys=True))
-                tmp.replace(self.register_path)
+                self._write(entries)
+                self._publish()
+
+    def _write(self, entries: list[dict[str, Any]]) -> None:
+        self._put(self.register_path, entries)
+
+    def _write_retirements(self, projects: list[str]) -> None:
+        self._put(self.retired_path, projects)
+
+    @staticmethod
+    def _put(path: Path, rows: list[Any]) -> None:
+        tmp = path.with_suffix(".tmp")
+        with open(tmp, "w") as f:
+            f.write(json.dumps(rows, indent=1, sort_keys=True))
+            f.flush()
+            os.fsync(f.fileno())
+        tmp.replace(path)
+
+    def publish(self, path: Path) -> None:
+        """From now on `path` is a copy of the register that every user can read, renewed with every change, also by the operator's
+        commands (`rotate`, `revoke-key`)."""
+        self.published_to.write_text(str(path))
+        with self._locked():
+            self._publish()
+
+    def _publish(self) -> None:
+        if self.published_to.exists():
+            to = Path(self.published_to.read_text())
+            tmp = to.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self.records(), indent=1, sort_keys=True))
+            os.chmod(tmp, 0o644)
+            tmp.replace(to)
 
     def records(self) -> list[dict[str, Any]]:
         """The public key register (every version, with its status) for verifiers."""
-        return json.loads(self.register_path.read_text()) if self.register_path.exists() else []
+        return self._entries()
 
     def _keydir(self, project: str, identity: str, version: int) -> Path:
         return self.dir / project / identity / f"v{version}"
 
     def _new(self, entries: list[dict[str, Any]], project: str, identity: str) -> dict[str, Any]:
-        version = 1 + max([e["version"] for e in entries if (e["project_id"], e["identity"]) == (project, identity)],
-                          default=0)
+        # a key that the register does not name (a crash, or an older register put back) is left where it is
+        version = 1 + max([e["version"] for e in entries if (e["project_id"], e["identity"]) == (project, identity)]
+                          + [int(p.name[1:]) for p in self._keys_on_disk(project, identity)], default=0)
         d = self._keydir(project, identity, version)
         if d.exists():
-            shutil.rmtree(d)          # left by a crash before its register entry was written: never registered, unused
+            shutil.rmtree(d)          # half a key pair, left by a crash: never registered, unused
         d.parent.mkdir(parents=True, exist_ok=True)
         for p in (self.dir / project, self.dir / project / identity):
             os.chmod(p, 0o700)
@@ -253,7 +312,7 @@ class ProjectSigningService(SigningService):
             self._record(who, "REFUSED", "no_active_key", payload_type, payload, None, project_id)
             raise
         env = sign_envelope(payload, payload_type, [signer])
-        self._record(who, "SIGNED", "ok", payload_type, payload, signer.keyid, project_id)
+        self._record(who, "SIGNED", "ok", payload_type, payload, signer.keyid, project_id, principal.session)
         return env
 
 
@@ -281,11 +340,9 @@ def retire_project_keys(keyring: ProjectKeyring, project: str) -> int:
     n = 0
     _check_project(project)
     with keyring._locked() as entries:
-        done = json.loads(keyring.retired_path.read_text()) if keyring.retired_path.exists() else []
+        done = keyring._retirements()
         if project not in done:
-            tmp = keyring.retired_path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(sorted([*done, project]), indent=1))
-            tmp.replace(keyring.retired_path)
+            keyring._write_retirements(sorted([*done, project]))
         for e in entries:
             if e["project_id"] == project and e["status"] == "ACTIVE":
                 e["status"], e["retired_at"] = "RETIRED", keyring.clock()
@@ -301,20 +358,32 @@ class RemoteSigner:
     """The deployed project signer as the verification composition uses it: `EvidenceProducer(RemoteSigner(...))`
     signs each record over mTLS with the caller's client certificate (identity and authorised projects in its SAN
     URIs) for `project_id`, with that project's key. `sign(identity, ...)` refuses an identity other than the
-    certificate's: the signer decides from the certificate, and this check only fails early."""
+    certificate's: the signer decides from the certificate, and this check only fails early.
+    `project_id` None: each record is signed for the project it names (the lifecycle manager proves deletions of every project of a
+    deployment, each with that project's own key); the signer refuses a project the certificate does not name."""
 
-    def __init__(self, address: tuple[str, int], *, client_dir: Path, server_name: str, identity: str,
-                 project_id: str, register: Callable[[], list[dict[str, Any]]] | None = None):
-        self.address, self.dir, self.server_name = tuple(address), Path(client_dir), server_name
-        self.identity, self.project_id, self._register = identity, _check_project(project_id), register
+    def __init__(self, address: tuple[str, int], *, client_dir: Path | None = None, server_name: str, identity: str,
+                 project_id: str | None, register: Callable[[], list[dict[str, Any]]] | None = None, credential: Any = None):
+        """The client certificate from the files of `client_dir`, or a session's `credential` (asmh.security.zones.Credential)."""
+        if (client_dir is None) == (credential is None):
+            raise ValidationError("a client signs with the certificate of a directory or of a session")
+        files = {} if client_dir is None else {k: Path(client_dir) / f for k, f in (("ca_pem", "ca.pem"), ("cert", "cert.pem"), ("key", "key.pem"))}
+        self._tls = files or {"context": credential.context}
+        self.address, self.server_name = tuple(address), server_name
+        self.identity, self._register = identity, register
+        self.project_id = None if project_id is None else _check_project(project_id)
 
     def sign(self, identity: str, payload: bytes, payload_type: str) -> dict[str, Any]:
         if identity != self.identity:
             raise PolicyDenied(f"this client signs as {self.identity}, not {identity}")
         from asmh.security.signer_server import sign_via_mtls
-        return sign_via_mtls(self.address, payload, payload_type, ca_pem=self.dir / "ca.pem",
-                             cert=self.dir / "cert.pem", key=self.dir / "key.pem", server_name=self.server_name,
-                             extra={"project_id": self.project_id})
+        project = self.project_id
+        if project is None:
+            try:
+                project = _check_project(json.loads(payload)["predicate"]["project_id"])
+            except (ValueError, KeyError, TypeError) as e:
+                raise PolicyDenied("the record names no project it is signed for") from e
+        return sign_via_mtls(self.address, payload, payload_type, server_name=self.server_name, extra={"project_id": project}, **self._tls)
 
     def public_keys(self) -> list[dict[str, Any]]:
         if self._register is None:

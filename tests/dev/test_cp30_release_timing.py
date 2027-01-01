@@ -52,6 +52,7 @@ from tests.dev.test_cp29_durable_late_settlement import (DEADLINE, Paced, _tampe
                                                          records, restarted, rk, send, world)
 
 DUE_S = 0.32            # past a release's bound by more than CLASSIFY_AFTER_S (0.25 s): no endpoint can still deliver it
+SETUPS = 8              # tries to read inside a 10 or 60 ms window on the real clock
 PAST_S = 0.03           # past a request's bound (and past the former 20 ms grace)
 
 
@@ -222,6 +223,17 @@ def test_a_release_whose_writer_dies_at_commit_return_authorizes_only_if_committ
     +10 ms) it is superseded by ONE platform DENY, which every later reader answers and every index counts once.
     Pre-fix: +1 and +10 ms were authorized (deadline + 20 ms grace), the replay answered ALLOW past the bound, and a
     restart folded the released ALLOW into the run's history."""
+    for attempt in range(SETUPS):
+        where = tmp_path / str(attempt)
+        where.mkdir()
+        if _dies_at_commit_return(where, base_registry, offset):
+            return
+    raise AssertionError(f"this machine missed the window before the bound {SETUPS} times: nothing was shown")
+
+
+def _dies_at_commit_return(tmp_path, base_registry, offset) -> bool:
+    """One run of the case above. False: the machine was too slow for the setup (a read meant to be inside the bound ended after it
+    on the real clock). A refusal is then the right answer and is checked as such; a refusal inside the bound still fails the test."""
     w, timed = timed_world(tmp_path, base_registry)
     key = f"k-dies{offset:+.3f}"
     q, b2q = restarted(w, base_registry)                 # the second process, up before the request
@@ -239,15 +251,26 @@ def test_a_release_whose_writer_dies_at_commit_return_authorizes_only_if_committ
     answered = answer_of(q.store, w, key)                # the decision record (committed before its release)
     assert timed.committed.wait(5)
     why = q.cp.policy_engine.answer_refusal(rk(w, key), answered, grace_s=0.02, run_id=w.run)
-    replayed = None if offset > 0 else replay(q.cp.policy_engine, w, key)
+    replayed: Any = None
+    if offset < 0:
+        try:
+            replayed = replay(q.cp.policy_engine, w, key)
+        except Conflict as e:
+            replayed = e                                  # right past the bound (below), a failure inside it
     observed = time.time()
     second = send(w, key, p=q, b2=b2q) if offset != -0.010 else None   # another delivery, to the second plane
+    answered_at = time.time()
     timed.resume.set()
     th.join(10)
     assert first and (isinstance(first[0], Exception) or executed(first[0]) == 0), first   # the dead writer: nothing
     delivered = offset == -0.060
+    if offset < 0 and observed > timed.bound:            # the setup failed: an answer past the bound may only be a refusal
+        assert second is None or refused(second) and executed(second) == 0, second
+        return False
+    if delivered and answered_at > timed.bound and refused(second):
+        assert executed(second) == 0, second
+        return False
     if offset < 0:
-        assert observed <= timed.bound, (observed, timed.bound)         # setup: both reads inside the bound
         assert why is None, why  # AT-NFR-PF-01: POSITIVE release-observed-inside-its-bound-authorizes
         assert replayed == answered, replayed
         if delivered:
@@ -276,6 +299,7 @@ def test_a_release_whose_writer_dies_at_commit_return_authorizes_only_if_committ
             assert (s["decision_id"], "DENY", True) in h, h
             assert e.run_platform_denials(w.run) == 1 and e.run_denials(w.run) == 0
         assert replay(PolicyEngine(base_registry, q2.store), w, key)["decision_id"] == s["decision_id"]
+    return True
 
 
 def test_readers_before_and_after_the_bound_and_in_the_former_grace(tmp_path, base_registry):

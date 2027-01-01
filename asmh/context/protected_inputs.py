@@ -283,6 +283,13 @@ def declare_protected_inputs_from_records(engine: Any, project_id: str, *, actor
     return res
 
 
+def started_runs(u: Any, project_id: str) -> set[str]:
+    """The project's runs that a committed transition ever brought to STARTING (K2 R03), read from the event history: the state a run ended in does
+    not say whether it began. One that was rejected, expired, cancelled or failed before that had no context, no sandbox and no model call (FR-13-9)."""
+    seen = (((ev.payload or {}).get("projection") or {}) for ev in u.events.since(0, project_id=project_id))
+    return {str(p.get("entity_id")) for p in seen if p.get("entity_type") == "execution_run" and p.get("state") == "STARTING"}
+
+
 def context_scan_problems(store: Any, project_id: str, *, authorization: Any = None) -> list[str]:
     """Why the project's worker-run context scans are not all bound to its authoritative declaration (empty = they
     are). CP17-05: the declaration itself must pass `declaration_problems` (with `authorization` for a registered
@@ -297,6 +304,7 @@ def context_scan_problems(store: Any, project_id: str, *, authorization: Any = N
         d = thaw(u.projections.get(f"record:{DECLARATION}", project_id).data)
         scans = _history(u, project_id, SCAN_RECORD)
         runs = {r.entity_id: r for r in u.projections.list("execution_run") if r.data.get("project_id") == project_id}
+        started = started_runs(u, project_id)
         workers = {}
         for rid, r in runs.items():
             task = u.projections.get("task", r.data.get("task_id"))
@@ -305,10 +313,10 @@ def context_scan_problems(store: Any, project_id: str, *, authorization: Any = N
     want_auth = (d.get("authorization") or {}).get("digest")
     for rid in sorted(set(scans) - set(workers)):
         out.append(f"context scan {rid}: not a worker run of project {project_id} (foreign or substituted scan)")
-    for rid, r in sorted(workers.items()):
+    for rid in sorted(workers):
         versions = scans.get(rid) or []
         if not versions:
-            if r.state != "REQUESTED":            # no context is built before the start
+            if rid in started:                    # no context is built before the start
                 out.append(f"run {rid}: no context-scan evidence")
             continue
         for v in versions:

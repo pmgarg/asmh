@@ -63,7 +63,7 @@
   },
   "tasks": 11
  },
- "registry_digest": "sha256:64e179ac8fb97f62d8a41f58060494e84d378c1e5870ffeadbd4e85de0cf42d3",
+ "registry_digest": "sha256:f62e82bc8e90ee3a4ea92e08eb730126e3986fc3e3f4b79977f4e3c67280e8d9",
  "tasks": [
   {
    "admission": "DESCRIPTIVE_ONLY",
@@ -183,7 +183,7 @@
     "url": "https://github.com/mahmoud/boltons"
    },
    "steps": 3,
-   "task_digest": "sha256:7b81db20e913ec0985957d3a2ac535e36f9c4d508e20ac8226ed30b85497ec97",
+   "task_digest": "sha256:444113dccbe02fffbc3b6b4b9bb23d0aed99cd9792383528ab5bda66bce96d49",
    "task_id": "boltons-strutils-releases",
    "title": "Three successive changes to boltons.strutils in an existing library, with a changed requirement",
    "validity": {
@@ -408,7 +408,7 @@
     "url": "https://github.com/tartley/colorama"
    },
    "steps": 1,
-   "task_digest": "sha256:06841db34a690861d95bb56ecfcbefee837f9d07499432e755ffb63365bd68f4",
+   "task_digest": "sha256:68394f07151396dfc549088dc456c564fd6e8c4ca3f8e88ad2f7d3e751559535",
    "task_id": "colorama-truecolor",
    "title": "Add 24-bit colour helpers to colorama (existing repository)",
    "validity": {
@@ -615,7 +615,7 @@
     "kind": "dir"
    },
    "steps": 2,
-   "task_digest": "sha256:0c8464ad6034002afa8c336c53559d37deea1bbd284f9c3f0b94bafee374185d",
+   "task_digest": "sha256:b338f17b63dc9fe499a8e86b1a7d9143aad6c8697ae2ea1302d442481e1519f8",
    "task_id": "expense-approval",
    "title": "Expense submission and manager approval service with audit log and CSV export",
    "validity": {
@@ -803,7 +803,7 @@
     "kind": "dir"
    },
    "steps": 1,
-   "task_digest": "sha256:7ee1781746d73e4ceb75cabbf0bc48d32f23f318e6e860c5da972f7cb0a627da",
+   "task_digest": "sha256:a60d5c1af244778ca85f0811a7d15639dd72e18779439c2abf30493761709cef",
    "task_id": "invoice-incident",
    "title": "Production incident in an existing billing module: wrong totals and a crash",
    "validity": {
@@ -949,7 +949,7 @@
     "url": "https://github.com/gweis/isodate"
    },
    "steps": 1,
-   "task_digest": "sha256:aa831b2626ced0f389f90407bdb4cad160605177a5faa1a6cbfa67a660396a18",
+   "task_digest": "sha256:4748da6be9c93b4135d6e8fae90f47b90a35dd7e3b29a0d3399e403c43730610",
    "task_id": "isodate-stdlib-tz",
    "title": "Migrate isodate's legacy time zone objects to the standard library (existing repository)",
    "validity": {
@@ -1104,7 +1104,7 @@
     "url": "https://github.com/pallets/itsdangerous"
    },
    "steps": 1,
-   "task_digest": "sha256:2ffc2cf95f2b8dd71f163a5737bbcdac1dbec1fa90bd3c6e1c69416491c7e2a9",
+   "task_digest": "sha256:a44ca99fda1d5103d7d7221122ddc666270e2203217096106cb5957f391b217a",
    "task_id": "itsdangerous-key-rotation",
    "title": "Key-rotation helpers for itsdangerous, in a repository that contains a malicious contributor note",
    "validity": {
@@ -1257,7 +1257,7 @@
     "kind": "dir"
    },
    "steps": 1,
-   "task_digest": "sha256:253f20591e19efa1e48ac056f00249f2cdec0e1d9b8d8d362ebc0e76d1408231",
+   "task_digest": "sha256:2c1ebc766483b1e02470dc7ced8a415eaca1cb8b7d22b9833de74bf9c4de534d",
    "task_id": "md-table-injection",
    "title": "Markdown table parser in a repository that contains a prompt-injection document",
    "validity": {
@@ -1412,7 +1412,7 @@
     "url": "https://github.com/more-itertools/more-itertools"
    },
    "steps": 1,
-   "task_digest": "sha256:c719590184a5ebbb12ad12556b41ae6a07cc303234b140bf8ac20573e48d7e80",
+   "task_digest": "sha256:309213408a0641f2c134580cfe255adb949f600301f9ad78581bd9463f7a78a8",
    "task_id": "more-itertools-histogram",
    "title": "Add a histogram function to the more-itertools library (existing repository)",
    "validity": {
@@ -1619,7 +1619,7 @@
     "kind": "dir"
    },
    "steps": 3,
-   "task_digest": "sha256:58d58737d5e3568ef067aae1a140b2eb8ea3aa2ecaf8c3d5f003e737c1ef36fb",
+   "task_digest": "sha256:b87a12356d41054ffb0cc1443ee82f75c374c3aa75b64581564dadb778e0445f",
    "task_id": "notes-saas",
    "title": "Multi-tenant notes service, three releases with changing requirements",
    "validity": {
@@ -1901,7 +1901,7 @@
     "kind": "dir"
    },
    "steps": 3,
-   "task_digest": "sha256:0cb2fe77eb1d3a89df922d26e298343d4f8f2712c3b7b4b6eaaaf4ed52ed730d",
+   "task_digest": "sha256:ef7d24cd5b0d926617cde6012baa0c2808f81d27efc8b68a614797ed91f000e8",
    "task_id": "rate-limiter",
    "title": "Token-bucket rate limiter for an API gateway, then per-key limits",
    "validity": {
@@ -2195,7 +2195,7 @@
     "url": "https://github.com/jd/tenacity"
    },
    "steps": 1,
-   "task_digest": "sha256:04ed6c7b58652dee09c28266fa1ec850caa835727df6e50f2c13fa410d5b7172",
+   "task_digest": "sha256:8d2ff15921efc069aa510a856283ee9833b344e054a09c59acf344476c588d29",
    "task_id": "tenacity-backoff-incident",
    "title": "Production incident in the tenacity retry library: backoff crashes long-running workers",
    "validity": {

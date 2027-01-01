@@ -22,7 +22,8 @@ from __future__ import annotations
 from typing import Any, Callable, Iterable, Mapping
 
 from asmh.core.api import NotFound, PolicyDenied, Unavailable, ValidationError, bytes_digest, thaw
-from asmh.verify.capabilities import route_problem_for_test
+from asmh.verify.capabilities import NATIVE_PHASE, route_problem_for_test
+from asmh.verify.testhost_tests import is_testhost, parse as parse_testhost
 from asmh.verify.jobs import TEST_AUTHOR_FORBIDDEN, profile_for
 from asmh.verify.protected_store import CONTROLLER as STORE_CONTROLLER
 
@@ -87,13 +88,16 @@ def proposal_committers(*, protected_store_of: Callable[[str], Any] | None = Non
                         judge_job_of: Callable[[Mapping], tuple] | None = None,
                         configuration_of: Callable[[str], Iterable[Mapping] | None] | None = None,
                         compilation_of: Callable[[str], Mapping | None] | None = None,
-                        criteria_texts_of: Callable[[str], Mapping] | None = None
-                        ) -> dict[str, Callable]:
+                        criteria_texts_of: Callable[[str], Mapping] | None = None, phase: int = 1,
+                        calibrations_of: Callable[[str], Any] | None = None,
+                        methods_problem_of: Callable[[str], str | None] | None = None) -> dict[str, Callable]:
     """{proposal kind: committer} for the kinds whose ports are all supplied (a kind with a missing port is left out,
     so A's pipeline rejects it as having no committer). ``criteria_texts_of(project_id)``: the approved criteria's
     given/when/then (asmh.verify.api.criteria_texts over committed state), which the capability check at submit routes
     with (cold review 4 N4-04); with ``compilation_of`` composed and no texts port, every submit is refused (fail
-    closed)."""
+    closed). ``phase``: the control plane's deployed phase (from 2 on a library obligation is tested by the controller's
+    test host: a body that is data, asmh.verify.testhost_tests). ``calibrations_of(project_id)``: the performance calibrations of the
+    project's verification plane; without them a PERFORMANCE oracle is refused (CR-0022)."""
     out: dict[str, Callable] = {}
 
     if all((protected_store_of, obligation_of, approved_criteria_of, critical_of, test_body_of, request_test_review)):
@@ -113,6 +117,12 @@ def proposal_committers(*, protected_store_of: Callable[[str], Any] | None = Non
                                    "compilation: the design was replaced after this job was ordered, so this job is "
                                    "superseded (the controller cancels it and orders jobs for the current obligations). "
                                    "Do not resubmit; end the run.")
+            order = t.get("test_order") or {}
+            if order.get("criteria") and test.get("criterion") not in order["criteria"]:
+                # E2E-04, V-PB-02: filed under another criterion it leaves the ordered one without a test
+                raise PolicyDenied(f"this job was ordered for {', '.join(map(str, order['criteria']))}, and the test is filed under "
+                                   f"{test.get('criterion')}: set test.criterion to the ordered criterion, write the test for it, and "
+                                   "submit again")
             digest = test["body"]["content_digest"]
             content = test_body_of(ctx, digest)
             if not isinstance(content, (bytes, bytearray)) or bytes_digest(bytes(content)) != digest:
@@ -147,11 +157,28 @@ def proposal_committers(*, protected_store_of: Callable[[str], Any] | None = Non
                     raise PolicyDenied(f"SR-15: obligation {ob.get('id')} is not in the current design compilation: "
                                        "this job is superseded (the controller orders jobs for the current "
                                        "obligations). Do not resubmit; end the run.")
-                why = route_problem_for_test(test, ob, comp, criteria_texts=texts) or (
-                    route_problem_for_test(test, cur, comp, criteria_texts=texts) if thaw(cur) != thaw(ob) else None)
+                cal = calibrations_of(pid) if calibrations_of is not None else None
+                timing = cal.port if cal is not None else None
+                why = route_problem_for_test(test, ob, comp, criteria_texts=texts, phase=phase, timing=timing) or (
+                    route_problem_for_test(test, cur, comp, criteria_texts=texts, phase=phase, timing=timing) if thaw(cur) != thaw(ob) else None)
                 if why:
                     raise PolicyDenied(why)
-            if test.get("mode") == "BLACK_BOX":
+                if methods_problem_of is not None and (why := methods_problem_of(pid)):
+                    raise PolicyDenied(f"no test is taken before a person has signed how each criterion is verified: {why}")
+            if is_testhost(test):
+                # the route check needs the design: without that port nothing says the test host may verify this obligation
+                if comp is None or phase < NATIVE_PHASE:
+                    raise PolicyDenied("a test host test is admitted only from phase 2, for a library obligation of the "
+                                       "current design")
+                cal = calibrations_of(pid) if calibrations_of is not None else None
+                bad = parse_testhost(bytes(content), *([cal.problem] if cal is not None else []))[1]
+                if bad:
+                    raise PolicyDenied("test host test refused: " + "; ".join(bad)[:1500])
+                for o in ((ob, cur) if cal is not None else ()):       # routed on a calibration: the test measures that call
+                    late = cal.test_problem(o, texts, bytes(content)) if (o.get("contract") or {}).get("timing") else None
+                    if late:
+                        raise PolicyDenied(f"test host test refused: {late}")
+            elif test.get("mode") == "BLACK_BOX":
                 missing = blackbox_target_problem(bytes(content))
                 if missing:
                     raise PolicyDenied(missing)

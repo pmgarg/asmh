@@ -11,7 +11,7 @@ import pytest
 from asmh.adapters.api import PiTrial, ScriptedAgent, k1_workspace_of, run_result_of
 from asmh.adapters.scripted_agent import turn_events
 from asmh.adapters.pi.model_channel import unix_transport
-from asmh.core.api import InMemoryStateStore, ReadView, thaw
+from asmh.core.api import InMemoryStateStore, ReadView, SqliteStateStore, thaw
 from asmh.req.api import proposal_committers
 from asmh.sched.proposals import Committed, ProposalPipeline, planner_committers
 from asmh.security.model_routes import ScriptedTransport  # B cp45: a test double declares paid=False
@@ -68,11 +68,11 @@ def trial(tmp_path, pi_image):  # noqa: F811
     yield from _trial(tmp_path, lambda store: AllowAll())
 
 
-def _trial(tmp_path, policy_of, context_config=None, usage_of=None, profiles=None, routing=None, pi_kw=None):
-    """`pi_kw`: extra PiTrial arguments (tests/dev/kvm_eval_trial.py: runtime=MicrovmRuntime(...),
+def _trial(tmp_path, policy_of, context_config=None, usage_of=None, profiles=None, routing=None, pi_kw=None, state_file=None):
+    """`state_file`: the plane's event log and state as a file on the host. `pi_kw`: extra PiTrial arguments (tests/dev/kvm_eval_trial.py: runtime=MicrovmRuntime(...),
     sandbox_backend=MicrovmSandboxBackend, so every run of the composed plane boots in a Firecracker microVM)."""
     clock = Clock()
-    store = InMemoryStateStore(clock=clock.dt)
+    store = SqliteStateStore(state_file, clock=clock.dt) if state_file else InMemoryStateStore(clock=clock.dt)
     (tmp_path / "model").mkdir()
     (tmp_path / "model").chmod(0o777)
     agent = ScriptedAgent(tmp_path / "model" / "model.sock", plan)
@@ -316,6 +316,8 @@ def test_a_propose_ack_and_its_fields_expand_in_later_actions():
     assert nested == {"text": 'art_9 {"id":"art_9"}'}
     later = {"toolu_s0": ack, "toolu_s2": '{"run_id": "run_01", "status": "REJECTED", "errors": ["no"]}'}
     assert a._turn(acts, 3, later) == {"text": "REJECTED"}                    # the latest propose wins
+    both = a._turn([*acts[:3], ("text", "{{dependency.add/ack:committed.id}} {{other.kind/ack:status}}")], 3, later)
+    assert both == {"text": "art_9 REJECTED"}                                 # an earlier kind's ack is still named by its kind
     plain = a._turn(acts, 1, {"toolu_s0": "[asmh: proposal not delivered: X]"})
     assert plain["tools"][0]["input"]["content"] == "{{ack:status}} {{ack:errors}} [[asmh: proposal not delivered: X]]"
 

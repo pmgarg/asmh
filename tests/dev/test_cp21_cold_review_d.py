@@ -50,8 +50,8 @@ def test_every_covered_criterion_needs_its_own_current_pass_record(q, monkeypatc
     extra = q.crit[:-1] + "9"                                    # a second criterion TO-ADD covers
     real_scope, real_crit = PQ.system_scope, PQ.in_scope_criteria
 
-    def scope(comp_, criteria):
-        sc = real_scope(comp_, tuple(c for c in criteria if c != extra))
+    def scope(comp_, criteria, **kw):
+        sc = real_scope(comp_, tuple(c for c in criteria if c != extra), **kw)
         sc["obligation_criteria"]["TO-ADD"] = sc["obligation_criteria"]["TO-ADD"] + [extra]
         return sc
 
@@ -61,6 +61,25 @@ def test_every_covered_criterion_needs_its_own_current_pass_record(q, monkeypatc
     assert not s["qualifying"]
     assert any(f"TO-ADD: no current authenticated PASS evidence for covered criteria ['{extra}']" in p
                for p in s["problems"]), s["problems"]
+
+
+def test_another_obligation_s_evidence_for_a_shared_criterion_does_not_replace_its_own(q, monkeypatch):  # noqa: F811
+    """DEC28B-01: TO-ADD and TO-LIST both cover a second criterion and only TO-LIST has a PASS for it."""
+    extra, real_scope = q.crit[:-1] + "9", PQ.system_scope
+
+    def scope(comp_, criteria, **kw):
+        sc = real_scope(comp_, criteria, **kw)
+        sc["obligation_criteria"] = {o: [*cs, extra] for o, cs in sc["obligation_criteria"].items()}
+        return sc
+
+    q.merge("a" * 40)
+    monkeypatch.setattr(PQ, "system_scope", scope)
+    one = {("TO-ADD", q.crit): "PASS", ("TO-LIST", q.crit): "PASS", ("TO-LIST", extra): "PASS"}
+    for outcomes, lacks in ((one, True), ({**one, ("TO-ADD", extra): "PASS"}, False)):
+        assert q.system(outcomes)["outcome"] == "PASS"
+        s = q.scope()
+        assert s["qualifying"] is not lacks
+        assert s["problems"] == ([f"TO-ADD: no current authenticated PASS evidence for covered criteria ['{extra}']"] if lacks else [])
 
 
 def test_evidence_filed_under_another_obligation_does_not_count(q):  # noqa: F811

@@ -6,6 +6,7 @@ ApprovalService."""
 from __future__ import annotations
 
 from dataclasses import dataclass
+from types import SimpleNamespace
 
 import pytest
 
@@ -80,8 +81,10 @@ def test_a_human_reviewer_decides_pass_and_fail_bound_to_the_exact_snapshot():
     assert r["verdict"] == "PASS"                                      # a non-critical FAIL never decides  # AT-FR-SM-14: POSITIVE judged-check-completes-with-the-human-reviewers-decision
     w2 = W()
     pend = w2.pending(S1)
-    w2.port.decide(w2.p.prj, pend["review"], IF.REVIEWER, {"no in-memory storage": "FAIL", "readable names": "PASS"})
+    w2.port.decide(w2.p.prj, pend["review"], IF.REVIEWER, {"no in-memory storage": "FAIL", "readable names": "PASS"},
+                   notes="The orders live in a dict.")
     assert w2.p.approvals.record(pend["approval"])["state"] == "DENIED"
+    assert w2.p.proj("approval", pend["approval"]).data["decision_notes"] == "The orders live in a dict."
     assert w2.check(S1)["verdict"] == "FAIL"
     # another snapshot (one changed file) or another checklist is a new review: the old verdict does not carry over
     assert w.check(Snap("a" * 40, "c" * 40))["verdict"] == "UNVERIFIABLE"
@@ -153,7 +156,7 @@ def test_product_validation_binds_the_port_to_its_project_and_snapshot(monkeypat
         def separation(self):
             return {}
 
-    def validate(manifest, act_, judge):
+    def validate(manifest, act_, judge, names=None, timing=None):
         seen["judge"] = judge
         return {}
 
@@ -166,5 +169,5 @@ def test_product_validation_binds_the_port_to_its_project_and_snapshot(monkeypat
     svc = PV.ProductValidationService.__new__(PV.ProductValidationService)
     svc.project_id, svc.judge, svc.runner, svc.image, svc.services, svc.browser_image = \
         w.p.prj, w.port, None, None, {}, None
-    svc._run(S1, {}, packaged=False)
+    svc._run(S1, SimpleNamespace(manifest={}), packaged=False)
     assert seen["judge"].project_id == w.p.prj and seen["judge"].snapshot == S1

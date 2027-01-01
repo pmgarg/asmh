@@ -17,7 +17,7 @@ import os
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
-from asmh.core.api import PolicyDenied, ValidationError
+from asmh.core.api import PolicyDenied, ValidationError, documents
 from asmh.security.api import LiveKeyRegister, RemoteSigner
 from asmh.thread.evidence import EvidenceProducer, EvidenceVerifier
 from asmh.thread.stores import EvidenceStore
@@ -28,10 +28,7 @@ def register_file(path: str | os.PathLike) -> Any:
     p = Path(path)
 
     def records() -> list[dict[str, Any]]:
-        data = json.loads(p.read_text())
-        if not isinstance(data, list):
-            raise ValidationError(f"{p}: the key register is a list of key records")
-        return data
+        return documents.read(p, "the signer's key register", shape=list)
     return records
 
 
@@ -82,8 +79,8 @@ def evidence_path_from_client(project_id: str, client_dir: str | os.PathLike, *,
     when the register is mounted or copied elsewhere on this host. Refuses a project the certificate was not issued
     for (the signer would refuse it too) and a client config of another format."""
     d = Path(client_dir)
-    cfg = json.loads((d / "client.json").read_text())
-    if not isinstance(cfg, dict) or cfg.get("format") != CLIENT_FORMAT:
+    cfg = documents.read(d / "client.json", "the signer client's config")
+    if cfg.get("format") != CLIENT_FORMAT:
         raise ValidationError(f"{d}/client.json is not a {CLIENT_FORMAT} signer client config")
     if project_id not in (cfg.get("projects") or []):
         raise ValidationError(f"the signer client {cfg.get('identity')} is not issued for project {project_id}")

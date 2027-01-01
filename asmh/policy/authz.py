@@ -65,6 +65,12 @@ class Operation:
     fencing: bool
     body_schema: str | None
     pattern: re.Pattern[str]
+    query: frozenset[str] = frozenset()             # the names of its query parameters
+
+
+def known_roles() -> frozenset[str]:
+    """Every role a K4 operation asks of a person."""
+    return ORG_WIDE | frozenset().union(*(o.roles for o in operations() if o.principal == "human"))
 
 
 @dataclass(frozen=True)
@@ -101,14 +107,18 @@ def _pattern(path: str) -> re.Pattern[str]:
     for m in re.finditer(r"{(\w+)}", path):
         out += re.escape(path[pos:m.start()]) + f"(?P<{m.group(1)}>[^/:]+)"
         pos = m.end()
-    return re.compile("^" + out + re.escape(path[pos:]) + "$")
+    return re.compile("^" + out + re.escape(path[pos:]) + r"\Z")
 
 
-# ------------------------------------------------------------------ approved K4 overlays (owner decision 5)
-K4_OVERLAYS = ("CR-0040.k4-threat-model-operations.json",)
+# ------------------------------------------------------------------ approved K4 overlays (CR-0040, CR-0054, CR-0068)
+K4_OVERLAYS = ("CR-0040.k4-threat-model-operations.json", "CR-0054.k4-owner-operations.json", "CR-0068.k4-withdraw-regression.json")
 # the approved bytes of each runtime copy: an overlay file edited without this pin (and its review) is refused
 K4_OVERLAY_SHA256 = {"CR-0040.k4-threat-model-operations.json":
-                     "95fba7215d226df3754acddbd7b61ef34b0efb15f3014d48084e084a19803480"}
+                     "95fba7215d226df3754acddbd7b61ef34b0efb15f3014d48084e084a19803480",
+                     "CR-0054.k4-owner-operations.json":
+                     "9a25d8271d3450f33375eb9a95b4113f3221ac32bf297a0fb9b8b5148c9ee997",
+                     "CR-0068.k4-withdraw-regression.json":
+                     "c784527f4fc32af95f188e60329d7c7c889405f9d0a5780949030b47f3b9afb9"}
 _K4_OVERLAY_FIELDS = {"cr", "status", "decision", "contract", "base", "base_version", "base_sha256", "add_paths",
                       "add_request_schemas"}
 
@@ -216,6 +226,7 @@ def _request_schemas():
 
 def operations(doc: Mapping[str, Any] | None = None) -> list[Operation]:
     doc = doc or enforced_openapi()
+    shared = (doc.get("components") or {}).get("parameters") or {}
     ops = []
     for path, items in doc["paths"].items():
         for method, o in items.items():
@@ -226,7 +237,9 @@ def operations(doc: Mapping[str, Any] | None = None) -> list[Operation]:
             ops.append(Operation(method.upper(), path, perm["principal"], frozenset(perm.get("roles", ())),
                                  perm["scope"], bool(perm.get("mutating")), bool(perm.get("separation_of_duties")),
                                  perm.get("role_from_record"), bool(perm.get("fencing")),
-                                 ref["$ref"].replace("schemas/", "", 1) if "$ref" in ref else None, _pattern(path)))
+                                 ref["$ref"].replace("schemas/", "", 1) if "$ref" in ref else None, _pattern(path),
+                                 frozenset(p["name"] for p in (shared[p["$ref"].rsplit("/", 1)[1]] if "$ref" in p else p
+                                                               for p in o.get("parameters") or ()) if p["in"] == "query")))
     return ops
 
 

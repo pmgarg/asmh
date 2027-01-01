@@ -91,12 +91,26 @@ def call(b2, endpoint, run, bearer, lease, body):
     return b2.handle(endpoint, run, token=bearer, idempotency_key=full["idempotency_key"], body=full)
 
 
-def ask(p, b2, run, bearer, call_, lease=None):
+def ask_once(p, b2, run, bearer, call_, lease=None):
+    """One permission request, whatever its answer (for a test of the platform's own fail-closed answers)."""
     tool, params = call_
     body = {"tool": tool, "params": params, "params_digest": record_digest(params)}
-    if lease is None:
-        return _b2_call(p, b2, "permission", run, bearer, body)
-    return call(b2, "permission", run, bearer, lease, body)
+    for last in (False, True):
+        r = _b2_call(p, b2, "permission", run, bearer, body) if lease is None else call(b2, "permission", run, bearer, lease, body)
+        if last or r.status != 503 or "decision" in r.body:            # 503 is no answer: on a loaded machine the decision log was busy past its
+            return r                                                   # bound, nothing was decided or logged, and a real run asks again
+
+
+LATE = ("decision_deadline", "endpoint_timeout")
+
+
+def ask(p, b2, run, bearer, call_, lease=None):
+    """The policy's answer. On a loaded machine the 250 ms deadline can pass first: the answer is then a platform fail-closed DENY,
+    which rightly counts for nothing (CR-0033). Asked once more, as a real run does; a second one stands."""
+    r = ask_once(p, b2, run, bearer, call_, lease)
+    why = r.body.get("reasons") or []
+    late = r.body.get("decision") == "DENY" and why[:1] == ["fail_closed"] and len(why) > 1 and why[1] in LATE
+    return ask_once(p, b2, run, bearer, call_, lease) if late else r
 
 
 def backup(src, dst):
@@ -284,7 +298,9 @@ def test_cp26c1_t07_and_t10_both_refused_the_run_cannot_act_and_the_reaper_does_
     assert res.status == 409 and res.body["reason"] == "REJECTION_LIMIT_REACHED", res.body
     refused = [e.payload for e in p.store.iter_events() if e.type == "request.rejected"
                and e.subject_id == run and e.payload.get("reason") == "REJECTION_LIMIT_REACHED"]
-    assert sorted(x["endpoint"] for x in refused) == ["heartbeat", "permission", "result"]
+    names = [x["endpoint"] for x in refused]                            # `ask` sends a permission once more when its answer came late: each is refused
+    assert sorted(set(names)) == ["heartbeat", "permission", "result"] and names.count("heartbeat") == names.count("result") == 1, names
+    assert names.count("permission") <= 2, names
     _expire_reap_tick(p, clock)
     assert p.state("task", impl) == "RUNNING" and runs_of(p.store, impl) == [run]  # AT-FR-POL-08: NEGATIVE both-refused-run-not-restarted
     with p.store.read() as u:

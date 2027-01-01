@@ -17,6 +17,7 @@ read), UNAVAILABLE (no retained record measures it; a deferral to S1.15.2 needs 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import sys
 import tomllib
@@ -43,7 +44,24 @@ ZERO_WHY = {
 
 
 def _load(rel: str) -> dict:
-    return json.loads((ROOT / rel).read_text())
+    """A retained report whose content is still what its own digest says (P0B-10)."""
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from asmh.evals.api import verify_report_digest
+    rep = json.loads((ROOT / rel).read_text())
+    if not verify_report_digest(rep):
+        raise SystemExit(f"refused: {rel} is not the report its report_digest names (altered)")
+    return rep
+
+
+def _usage(path: Path) -> dict:
+    """A usage summary (tools/usage_summary.py) that is what its digest says, of the source report it names."""
+    u = json.loads(path.read_text())
+    if u.get("digest") != "sha256:" + hashlib.sha256(json.dumps({k: v for k, v in u.items() if k != "digest"}, sort_keys=True).encode()).hexdigest():
+        raise SystemExit(f"refused: {path} is not the usage summary its digest names (altered)")
+    if u.get("source") not in SOURCES or u.get("report_digest") != _load(SOURCES[u["source"]][0])["report_digest"]:
+        raise SystemExit(f"refused: {path} is of another report than source {u.get('source')}")
+    return u
 
 
 def _kinds(task: str) -> dict[str, str]:
@@ -139,7 +157,9 @@ def compute(usage: list[dict]) -> dict:
     def cost_per_verified(c):
         ms_ = c.get("metrics_summary") or {}
         cps = ms_.get("COMPLETE_PRODUCT_SUCCESS") or {}
-        verified = round(cps.get("rate", 0) * cps.get("applicable", 0))
+        if cps.get("not_established"):                # V-UC-01: how many are complete is not known, so no cost of one
+            return {"spend_usd": _r(c["spend_usd"]), "verified": None, "usd_per_verified": None}
+        verified = round((cps.get("rate") or 0) * cps.get("applicable", 0))
         return {"spend_usd": _r(c["spend_usd"]), "verified": verified,
                 "usd_per_verified": _r(c["spend_usd"] / verified) if verified else None}
     put("business.cost_per_verified_project_usd", "RECOVERED",
@@ -207,7 +227,7 @@ def main(argv=None) -> int:
     ap.add_argument("--usage", action="append", default=[])
     ap.add_argument("--out", required=True, type=Path)
     a = ap.parse_args(argv)
-    usage = [json.loads(Path(p).read_text()) for p in a.usage]
+    usage = [_usage(Path(p)) for p in a.usage]
     res = compute(usage)
     want = catalogue_ids()
     missing, extra = sorted(set(want) - set(res)), sorted(set(res) - set(want))
@@ -217,7 +237,10 @@ def main(argv=None) -> int:
     doc = {"requirement": "FR-EV-04", "purpose": "DESCRIPTIVE (CR-0006); sources are never pooled",
            "sources": {k: {"file": v[0], "run": f"https://github.com/pmgarg/asmh/actions/runs/{v[1]}", "what": v[2],
                            "environment_digest": _load(v[0])["environment_digest"],
-                           "report_digest": _load(v[0])["report_digest"]} for k, v in SOURCES.items()},
+                           "report_digest": _load(v[0])["report_digest"],
+                           # P0EV-01, owner decision 31: candidates/cr-0006-baseline/QUARANTINE.md
+                           "grading": _load(v[0]).get("grading") or "in the candidate's process: scores quarantined, descriptive only"}
+                       for k, v in SOURCES.items()},
            "metrics": {m: res[m] for m in want}}
     if usage:
         for u in usage:

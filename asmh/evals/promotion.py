@@ -6,46 +6,42 @@ PROMOTE only when ALL of these hold; anything missing or failing is REJECT with 
    (verified with ReviewerTrust, never on the caller's word), binding the report digest and spec digest (both
    recomputed here), the candidate id and configuration digest, the sealed-set use (state RETIRED, bound to this
    report digest, identical to the report's own sealed_use) and the candidate and baseline source trees.
-2. The report: COMPLETE, ACCEPTANCE purpose, digest verifies.
+2. The report: COMPLETE, ACCEPTANCE purpose, digest verifies, graded where the candidate cannot reach (P0EV-01).
 3. Control changes derived here, not supplied: the candidate's and the plain baseline's configuration documents
    must reproduce the configuration digests in the report (validate_config, which also enforces the mandatory
    floors and ACTIVE policies); the changed keys are computed from the two documents and must all be optimisable
-   keys of the registry contract (asmh/core/contracts/optimisable-capabilities.yaml), never mandatory keys. The
+   keys of the registry in force (optimisable-capabilities.yaml with the approved overlays), never mandatory keys. The
    mandatory-controls digests in the report must be equal. A candidate whose source tree differs from the
    baseline's is REJECTED in phase 0: code-level changes need the mandatory-control path map of the harness
    optimiser (C17.6, a later phase), so they cannot be shown free of mandatory controls here.
 4. The statistical rule: the three matched-budget baselines (BEST_OF_N, SEQUENTIAL_REFINEMENT, HARNESS_SCALING)
    within 5% of the candidate's budget; at least 10 paired tasks; against each, the Bonferroni-corrected 95% lower
-   bound of the mean paired difference >= the minimum meaningful improvement (a policy may raise it, never lower).
+   bound of the mean paired difference >= the minimum meaningful improvement (a policy may raise it, never lower). It holds as well with
+   the trials that the infrastructure lost for that baseline counted as passed (V-WAA-02): their zero is no merit of the candidate.
 
 This module decides; it installs nothing. CR-0006's baseline is DESCRIPTIVE and never promotes."""
 from __future__ import annotations
 
 import hmac
-from functools import lru_cache
-from pathlib import Path
 from typing import Any, Mapping
 
-import yaml
-
-from asmh.core.api import PolicyDenied, ValidationError, record_digest, validate_config
+from asmh.core.api import PolicyDenied, ValidationError, config_model, record_digest, validate_config
 from asmh.evals.admission import _mac
 from asmh.evals.reviewers import EVALUATION_SERVICE, LoadedCredential, ReviewerTrust
-from asmh.evals.runner import verify_report_digest
+from asmh.evals.runner import grading_problem, lost_as_passed, verify_report_digest
 from asmh.evals.stats import ACCEPTANCE_MIN_TASKS, paired_lower_bound_t
 
 SR23_BASELINES = ("BEST_OF_N", "SEQUENTIAL_REFINEMENT", "HARNESS_SCALING")
 BUDGET_TOLERANCE = 0.05
 EVIDENCE_FIELDS = ("report_digest", "spec_digest", "candidate", "candidate_config_digest", "sealed_use",
                    "candidate_tree", "baseline_tree")
-_REGISTRY = Path(__file__).resolve().parents[1] / "core" / "contracts" / "optimisable-capabilities.yaml"
 
 
-@lru_cache(maxsize=1)
 def _registry() -> tuple[frozenset[str], frozenset[str]]:
-    doc = yaml.safe_load(_REGISTRY.read_text())
-    opt = frozenset(k for keys in doc["optimisable"].values() for k in keys)
-    return opt, frozenset(doc["mandatory_config_keys"])
+    """(optimisable keys, mandatory keys) of the registry in force: the frozen contract with the owner's approved overlays, from the one
+    place that merges them (P0A-09: read here from the contract file alone, the five keys of CR-0002 were refused)."""
+    m = config_model()
+    return frozenset(k for keys in m.optimisable.values() for k in keys), frozenset(m.mandatory)
 
 
 def evaluation_evidence(report: Mapping, candidate: str, *, candidate_tree: str, baseline_tree: str) -> dict:
@@ -140,6 +136,8 @@ def sr23_promotion(report: Mapping, candidate: str, *, evidence: Mapping | None 
         errors.append(f"SR-23: report status {report.get('status')!r}, not COMPLETE")
     if report.get("purpose") != "ACCEPTANCE":
         errors.append(f"SR-23: report purpose {report.get('purpose')!r}; only an ACCEPTANCE comparison can promote")
+    if grading_problem(report):
+        errors.append(f"SR-23: {grading_problem(report)}")
     changed, cerr = _config_changes(report, candidate, candidate_config, baseline_config)
     errors += cerr
     by_role: dict[str, list[dict]] = {}
@@ -171,6 +169,12 @@ def sr23_promotion(report: Mapping, candidate: str, *, evidence: Mapping | None 
         if not lo >= mmi:
             errors.append(f"SR-23: paired difference vs {role} has lower bound {lo:.4f}, below the minimum "
                           f"meaningful improvement {mmi}")
+        elif b.get("infra_failures") or any(t["status"] == "INFRA_FAILURE" for t in b.get("trials", ())):
+            high = lost_as_passed(b.get("trials", ()))
+            at = paired_lower_bound_t([per_c[t] - high.get(t, 1.0) for t in sorted(per_c)], comparisons=len(SR23_BASELINES))
+            if not at >= mmi:
+                errors.append(f"SR-23: the difference vs {role} rests on trials of {role} that the infrastructure lost: counted as passed they "
+                              f"give the lower bound {at:.4f}, below {mmi}, so it is not established (measure again)")
     out = _out("REJECT" if errors else "PROMOTE", errors, bounds, mmi)
     out["changed_keys"] = changed
     return out

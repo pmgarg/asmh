@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from asmh.core.api import record_digest
-from asmh.evals.api import UNDIGESTED_KEYS, EvalConfiguration, sr23_promotion, verify_report_digest
+from asmh.evals.api import GRADING, UNDIGESTED_KEYS, EvalConfiguration, sr23_promotion, verify_report_digest
 from asmh.evals.promotion import evaluation_evidence, sign_evaluation
 from asmh.evals.reviewers import (EVALUATION_SERVICE, RELEVANCE_REVIEWER, LoadedCredential, ReviewerRegister,
                                   ReviewerTrust, key_id_of)
@@ -55,7 +55,7 @@ def world(cand=jitter(0.80), baselines=THREE, *, purpose="ACCEPTANCE", change=No
                      "config_digest": plain.config_digest(),
                      "mandatory_controls_digest": record_digest(plain.mandatory_controls()),
                      "per_task": {t: f(t) for t in tasks}})
-    r = {"purpose": purpose, "status": "COMPLETE", "mmi": 0.03, "tasks": list(TASKS), "configurations": cfgs,
+    r = {"purpose": purpose, "status": "COMPLETE", "mmi": 0.03, "tasks": list(TASKS), "configurations": cfgs, "grading": GRADING, "own_report": [],
          "spec_digest": "sha256:" + "2" * 64}
     r["report_digest"] = record_digest({k: v for k, v in r.items() if k not in UNDIGESTED_KEYS})
     r["sealed_use"] = {"set_id": "SEALED-T", "reservation_id": "r1", "state": "RETIRED",
@@ -81,6 +81,39 @@ def test_genuine_positive_fixture_promotes(real_policy_register, svc):
     got = decide(r, cc, bc, evidence(r, svc), trust_for(svc))
     assert got["decision"] == "PROMOTE", got["errors"]
     assert got["changed_keys"] == ["planner.max_objectives"] and set(got["lower_bounds"]) == set(THREE)
+
+
+def _with_lost(r, role, n_tasks, *, of=5):
+    """The report where `role` lost one of its trials in the first `n_tasks` tasks; its scores are what the other trials reached."""
+    (b,) = [c for c in r["configurations"] if c["role"] == role]
+    b["trials"] = [{"task": t, "trial": k, "status": "OK", "score": s} for t, s in b["per_task"].items() for k in range(1, of + 1)]
+    for t in TASKS[:n_tasks]:
+        x = next(x for x in b["trials"] if x["task"] == t)
+        x.update(status="INFRA_FAILURE", score=0.0)
+        b["per_task"][t] *= (of - 1) / of
+    b["infra_failures"] = n_tasks
+    r["report_digest"] = record_digest({k: v for k, v in r.items() if k not in UNDIGESTED_KEYS})
+    r["sealed_use"]["report_digest"] = r["report_digest"]
+    return r
+
+
+def test_a_promotion_does_not_rest_on_lost_trials_of_a_baseline(real_policy_register, svc):
+    """V-WAA-02."""
+    r, cc, bc = world(cand=jitter(0.50), baselines={**THREE, "SEQUENTIAL_REFINEMENT": jitter(0.48)})
+    r = _with_lost(r, "SEQUENTIAL_REFINEMENT", len(TASKS))
+    got = decide(r, cc, bc, evidence(r, svc), trust_for(svc))
+    assert got["decision"] == "REJECT" and got["lower_bounds"]["SEQUENTIAL_REFINEMENT"] >= 0.03
+    assert len(got["errors"]) == 1 and "rests on trials of SEQUENTIAL_REFINEMENT" in got["errors"][0], got["errors"]
+    r, cc, bc = world()                                                     # far enough apart: a lost trial changes nothing
+    r = _with_lost(r, "SEQUENTIAL_REFINEMENT", 1)
+    assert decide(r, cc, bc, evidence(r, svc), trust_for(svc))["decision"] == "PROMOTE"
+    r, cc, bc = world()                                                     # ABSENT: a report that counts losses and shows no trials
+    r["configurations"][2]["infra_failures"] = 1
+    r = _with_lost(r, "SEQUENTIAL_REFINEMENT", 0)
+    r["configurations"][2].pop("trials", None)
+    r["report_digest"] = record_digest({k: v for k, v in r.items() if k not in UNDIGESTED_KEYS})
+    r["sealed_use"]["report_digest"] = r["report_digest"]
+    assert "BEST_OF_N that the infrastructure lost" in " ".join(decide(r, cc, bc, evidence(r, svc), trust_for(svc))["errors"])
 
 
 def test_without_trusted_evidence_it_is_advisory_only(real_policy_register, svc):
@@ -142,3 +175,23 @@ def test_the_cr0006_pipeline_baseline_report_verifies_and_cannot_promote():
     assert verify_report_digest(r) and r["purpose"] == "DESCRIPTIVE"
     got = sr23_promotion(r, "plain_agent")
     assert got["decision"] == "REJECT" and any("advisory only" in e for e in got["errors"])
+
+
+# ---------------------------------------------------------------- internal review P0A-09
+@pytest.mark.parametrize("key", ["middleware.optional", "profiles.extra_checks", "scheduler.policy", "scheduler.retry_budget",
+                                 "verifier.repair_strategy"])
+def test_a_setting_the_owner_added_to_the_optimisable_ones_can_be_promoted(real_policy_register, svc, key):
+    """The approved overlay CR-0002 names these five; the check read the frozen contract file alone and refused them."""
+    r, cc, bc = world(change={key: 3})
+    got = decide(r, cc, bc, evidence(r, svc), trust_for(svc))
+    assert got["decision"] == "PROMOTE" and got["changed_keys"] == sorted(["planner.max_objectives", key]), got["errors"]
+
+
+def test_the_promotion_check_uses_the_registry_in_force_and_nothing_wider(real_policy_register):
+    from asmh.core.api import config_model
+    from asmh.evals import promotion
+    opt, mandatory = promotion._registry()
+    m = config_model()
+    assert opt == {k for v in m.optimisable.values() for k in v} and mandatory == set(m.mandatory) and not opt & mandatory
+    _, errors = promotion._config_changes(*(lambda r, cc, bc: (r, "cand", {**cc, "made.up": 1}, bc))(*world()))
+    assert any("outside the optimisable registry ['made.up']" in e for e in errors)

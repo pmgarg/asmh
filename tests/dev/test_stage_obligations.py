@@ -29,6 +29,9 @@ def _task(key, pid="prj_01ARZ3NDEKTSV4RRFFQ69G5FAV"):
     kind, _, at = key.partition("/")
     role = {"RESEARCH": "research", "IMPLEMENTATION": "builder", "REPAIR": "builder",
             "VERIFICATION_JOB": "verifier"}.get(kind, "planner")
+    if kind == "RESEARCH" and at:                          # keyed by the fields only the controller writes (phase 2, C09)
+        return {"kind": kind, "role": role, "project_id": pid,
+                **({"research_level": 1} if at == "LEVEL1" else {"research_level": 2, "research_of": "tsk_root"})}
     return {"kind": kind, "role": role, "project_id": pid, **({"assurance_type": at} if at else {})}
 
 
@@ -185,22 +188,28 @@ def test_derived_fields_are_found_through_schema_references():
         assert derived_field_findings("proposals/design-compilation-submit.schema.json", comp)
 
 
-def test_phase1_refuses_every_constraint_in_run_and_names_both_forms_the_rule_can_take(monkeypatch):
+def test_phase1_leaves_a_stated_constraint_to_its_committer_and_refuses_an_empty_one(monkeypatch):
     """CR-0023 (owner 2026-12-17 02:35 UTC): nothing evaluates a recorded constraint before merge in phase 1, so
     constraint.add is refused in run whatever its check, with a message naming an acceptance criterion and a
-    requirement prohibition. The stage text no longer offers it."""
+    requirement prohibition. The committer refuses it, because only the committer keeps it for its one rewrite (CR-0024,
+    V-SDD-01; test_ir2_v_sdd_decisions.py drives it through the run endpoint). The stage text no longer offers it."""
     import asmh.req.records as R
+    from asmh.context.task_context import CONSTRAINT_RULE_PHASE1
+    refusal = R.constraint_refusal
+    monkeypatch.setattr("asmh.req.api.constraint_refusal", lambda body, phase=1: refusal(body, phase=1))      # as phase 1 runs it
     t = _task("ELICITATION")
     for body in ({"statement": "x", "priority": "MANDATORY", "check_kind": "RULE",
                   "checker": {"name": "path_filter", "params": {}}},
                  {"statement": "x", "priority": "MANDATORY", "check_kind": "MANUAL", "evidence_type": "DIFF"},
-                 {"statement": "x", "priority": "ADVISORY", "check_kind": "TEST"}, {}, "not an object"):
+                 {"statement": "x", "priority": "ADVISORY", "check_kind": "TEST"}):
+        assert submission_findings(View(), t, "constraint.add", body) == []
+        assert "CR-0023" in refusal(body, phase=1)
+    for body in ({}, {"statement": " "}, "not an object"):
         (f,) = submission_findings(View(), t, "constraint.add", body)
         assert "CR-0023" in f and "acceptance criterion" in f and "`prohibitions`" in f, f
     assert "constraint.add` for" not in DELIVERABLES["ELICITATION"]          # no longer offered
     assert "If a `constraint.add` was refused" in DELIVERABLES["ELICITATION"]   # CR-0024: the one rewrite
-    assert "Do not send `constraint.add`" in DELIVERABLES["ELICITATION"] and "`prohibitions`" in DELIVERABLES[
-        "ELICITATION"]
+    assert "Do not send `constraint.add`" in CONSTRAINT_RULE_PHASE1 and "`prohibitions`" in CONSTRAINT_RULE_PHASE1
     # a later phase that registers an evaluator lifts the refusal for that check only; the checker enum still applies
     monkeypatch.setattr(R, "CONSTRAINT_EVALUATORS", frozenset({("RULE", "path_filter"), ("RULE", "endpoint_surface_test")}))
     assert "path_filter" in CONSTRAINT_CHECKERS()
@@ -210,7 +219,7 @@ def test_phase1_refuses_every_constraint_in_run_and_names_both_forms_the_rule_ca
     body["checker"]["name"] = "endpoint_surface_test"
     assert any("not one of" in f for f in submission_findings(View(), t, "constraint.add", body))
     body["checker"]["name"] = "file_count"
-    assert any("CR-0023" in f for f in submission_findings(View(), t, "constraint.add", body))
+    assert submission_findings(View(), t, "constraint.add", body) == [] and "CR-0023" in R.constraint_refusal(body)
 
 
 def test_stage_key_and_rows_for_verification_jobs():

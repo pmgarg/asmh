@@ -268,3 +268,17 @@ def test_an_installed_tree_with_a_symlink_is_refused(world, tmp_path, monkeypatc
     monkeypatch.undo()
     install_admitted(aid, admissions=world[2], wheelhouse=wh, target=target)
     assert not [p for p in target.rglob("*") if p.is_symlink()]
+
+
+def test_a_wheel_whose_metadata_unpacks_to_more_than_the_limit_is_refused(tmp_path):
+    """Review 4, D-3 (same cause, packages): the size of a member is the archive's own statement; nothing is unpacked beyond the limit."""
+    import zipfile
+    from asmh.security.dep_install import MAX_METADATA, InstallRefused, wheel_metadata
+    for size, ok in ((10, True), (MAX_METADATA + 1, False)):
+        with zipfile.ZipFile(tmp_path / "x.whl", "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("x-1.dist-info/METADATA", b"a" * size)
+        if ok:
+            assert wheel_metadata(tmp_path / "x.whl") == "a" * size
+        else:
+            with pytest.raises(InstallRefused, match="larger than the limit"):
+                wheel_metadata(tmp_path / "x.whl")

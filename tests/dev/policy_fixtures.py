@@ -41,9 +41,27 @@ def trust_for(keys, *, extra=()):
 
 
 def copy_base(dest: Path) -> Path:
+    """The base bundle in force without its owners' signatures (the tests sign with synthetic keys)."""
     from asmh.policy.api import BASE_BUNDLE
-    shutil.copytree(BASE_BUNDLE, dest)
+    shutil.copytree(BASE_BUNDLE, dest, ignore=shutil.ignore_patterns("signatures"))
     return dest
+
+
+PROPOSED = ROOT / "tests/dev/data/proposed"          # drafts for the owner; nothing here is signed or in force
+
+
+OLD_BUNDLE = ROOT / "tests/dev/data/bundle-1.0.0-phase1.3"       # the base bundle before CR-0057 and CR-0059 (serial 1), as it was
+
+
+def copy_old(dest: Path) -> Path:
+    """The base bundle that was in force before owner decisions 6 and 10, unsigned."""
+    shutil.copytree(OLD_BUNDLE, dest)
+    return dest
+
+
+def admission_v5() -> dict:
+    """The admission policy in force (CR-0057)."""
+    return json.loads((ROOT / "governance/policies/asmh-dependency-admission-v5.json").read_text())
 
 
 def sign(bundle: Path, keys, author="alice", reviewer="sam"):
@@ -100,3 +118,9 @@ BROKER = {"principal": "asmh-secret-broker", "kind": "service", "role": "broker"
 MEMORY = {"principal": "asmh-memory-service", "kind": "service", "role": "memory"}
 HUMAN = {"principal": "owner-1", "kind": "human", "role": "owner"}
 
+
+def signed_answer(rid: str, who: str, verdict: str = "APPROVE") -> dict:
+    """The answer of a signed round as `ApprovalService.grant` / `deny` get it, for tests of what follows such an answer (CR-0079: a question to the
+    security approver takes no other one). The round itself, with real keys and refused forgeries: tests/dev/test_p2_security_approver.py."""
+    from asmh.core.api import record_digest
+    return {"decision": record_digest({"approval": rid, "signer": who, "verdict": verdict}), "item": f"approval/{rid}", "verdict": verdict, "signer": who}

@@ -34,7 +34,8 @@ def test_a_disputed_test_is_unusable_and_its_obligation_reads_missing():
     h = admit(s)
     assert s.usable_for_pass(h)
     assert s.obligation_status(CONTROLLER, purpose="t", obligation_ids=["TO-SUBMIT"]) == {"TO-SUBMIT": "READY"}
-    assert s.usable_tests(CONTROLLER, "TO-SUBMIT", purpose="t") == [{"handle": h, "body_digest": bytes_digest(BODY)}]
+    assert s.usable_tests(CONTROLLER, "TO-SUBMIT", purpose="t") == [
+        {"handle": h, "criterion": f"{REQ}.AC1", "body_digest": bytes_digest(BODY)}]
     assert s.dispute(CONTROLLER, "TO-SUBMIT", reason=REASON) == [h]
     assert not s.usable_for_pass(h) and s.status(h) == "DISPUTED"
     assert s.obligation_status(CONTROLLER, purpose="t", obligation_ids=["TO-SUBMIT"]) == {"TO-SUBMIT": "MISSING"}

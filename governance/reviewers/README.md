@@ -15,11 +15,20 @@ Roles (separate credentials, never the same identity):
 | OWNER_APPROVER | the owner's benchmark decisions: protocol approvals (`asmh-protocol-review/2`) and audit-disagreement resolutions (`asmh-audit-resolution/1`) | `verify_protocol_review` / `run_authorised`, `audit_clearance` (checkpoint 12 review E07, E04) |
 
 Separation enforced by `ReviewerRegister`: an identity may not hold RELEVANCE_REVIEWER and HELDOUT_TASK_AUTHOR, nor
-INDEPENDENT_VERIFIER together with HELDOUT_TASK_AUTHOR or EVALUATION_SERVICE; the builder identities listed in `BUILDER_IDENTITIES`
+INDEPENDENT_VERIFIER together with HELDOUT_TASK_AUTHOR, EVALUATION_SERVICE or OWNER_APPROVER (decision H of 2026-12-27; names are
+compared without regard to capitals, spaces, width and characters that cannot be seen; a name that mixes the letters of two scripts is refused); the builder identities listed in `BUILDER_IDENTITIES`
 are refused for every role (a register name check, not proof of who holds a key: that rests on the owner provisioning keys on the separate account).
 
 The technical review author (ChatGPT) is named in each record as `review_author`; the signer is the owner-controlled
-credential. A held-out task author cannot attest relevance of its own package.
+credential. Two key names do not show that two people reviewed: the independent review is the named author's, not the key's. A held-out task author cannot attest relevance of its own package.
+
+An entry here and in `qa-signers.json` may name its `person`: the human who holds the key, in the owner's words, written the same way in
+both files. It is needed wherever an author must not approve (CR-0083, CR-0091): two keys of one person are one person there, and a key whose
+entry names nobody approves no replacement. The register's own rule goes by identity: it does not refuse two identities of one `person` for
+OWNER_APPROVER and INDEPENDENT_VERIFIER, so that arrangement stays the owner's to state and to change. `python3
+tools/reviewer_cli.py person --register FILE --person NAME --identity ID` writes it (also `provision --person`), run in a checkout of the
+phase 1 version; the older tool on this branch does not know the command. The owner puts the changed file on the branch in a request of
+their own, and it counts from its merge.
 
 Owner procedure, on the separate evaluation account (the builder never runs these):
 

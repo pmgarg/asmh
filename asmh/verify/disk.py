@@ -52,7 +52,7 @@ import fnmatch
 from pathlib import Path, PurePosixPath
 from typing import Any, Iterable, Mapping
 
-from asmh.core.api import record_digest
+from asmh.core.api import record_digest, says_none
 
 CR = "CR-0022"
 SCOPES = ("working_directory",)
@@ -78,11 +78,11 @@ DISK_SCHEMA = {
 
 
 def side_effects(obligation: Mapping | None) -> list[str]:
-    """The ``contract.expected.side_effects`` a design obligation declares (empty: none)."""
+    """The ``contract.expected.side_effects`` a design obligation declares (empty: none; an entry that only says "none" is left out)."""
     c = obligation.get("contract") if isinstance(obligation, Mapping) else None
     e = c.get("expected") if isinstance(c, Mapping) else None
     v = e.get("side_effects") if isinstance(e, Mapping) else None
-    return [str(x) for x in v] if isinstance(v, (list, tuple)) else []
+    return [str(x) for x in v if not says_none(x)] if isinstance(v, (list, tuple)) else []
 
 
 # Checkpoint 19 CP19-03: what kind of effect a declared side effect is. Only WORKING_DIRECTORY effects are observed by
@@ -109,7 +109,7 @@ _SE_WORDS = {
 _WD_WORDS = ("working directory", "working dir", "work dir", "workdir", "cwd", "current directory",
              "current working directory", "its directory", "the product directory")
 _REL_PATH = re.compile(r"(?<![/~\w])(?:[\w*<>{}.-]+/)+[\w*<>{}.-]+|(?<![/~\w])[\w*<>{}-]+\.(?:json|csv|txt|log|yaml|yml|"
-                       r"xml|md|ini|toml|cfg|out|dat)\b")
+                       r"xml|md|ini|toml|cfg|out|dat|html?|pdf|png|jpe?g|svg|ics|zip|gz|jsonl|ndjson|bak)\b")
 
 
 _ESCAPES = re.compile(r"(?:^|[\s'\"(/=:])\.\.(?:/|\\|[\s'\")]|$)")
@@ -117,13 +117,55 @@ _OUTSIDE_WORDS = ("parent directory", "parent folder", "sibling directory", "abo
                   "outside the product directory")
 
 
+# SW1-11: what a file is CALLED and what is written INTO it are not where the effect happens. For a named relative file (not a
+# database, lock or temporary file) its name, the thing put into it ("appends the logs of each call to") and the description of its content
+# ("with one row per note") are set aside; whatever else the text says keeps its class.
+_PUTS = r"(?:writ\w+|sav\w+|append\w*|stor(?:e|es|ed|ing)|export\w*|dump\w*|add(?:s|ed|ing)?|cop(?:y|ies|ied|ying)|creat\w+|keep\w*|record\w*)"
+_NEXT = r"(?:(?:and|then|but)\s+(?:(?:then|also|it)\s+)?\w+s\b|[.,;](?:\s|$)|(?:in|into|to|on|at)\s+(?:the|its)\s)"
+_OBJECT = re.compile(rf"\b({_PUTS})\s+(?:(?!{_NEXT})\S+\s+){{1,10}}?(?=(?:to|into|in|as)\s+named-file\b)")
+_CONTENT = re.compile(rf"\bnamed-file\s+(?:with|containing|holding|listing|that\s+(?:lists|holds|contains))\s+(?:(?!{_NEXT})\S+\s+)*")
+
+
+def _file_effect(t: str) -> str:
+    """`t` (lower-cased) with its named files' names, objects and content descriptions replaced by a neutral word."""
+    def neutral(m: re.Match) -> str:
+        return m.group(0) if re.search(r"\.(?:db|db3|sqlite3?|mdb|lock|tmp|temp|part)$", m.group(0)) else "named-file"
+    named = _REL_PATH.sub(neutral, t)
+    return _CONTENT.sub("named-file ", _OBJECT.sub(r"\1 it ", named)) if "named-file" in named else t
+
+
+# V-P1B-03: the two ways to say an effect for certain. A file effect: `creates|changes|removes PATH in the working directory`, whatever the
+# path is called (not a database, lock or temporary file, whose final state shows too little). Any other effect: its class in front
+# (`DATABASE: one row is added to notes`). Every other sentence is judged by its words, and the words alone never ask the owner.
+OTHER_EFFECTS = tuple(c for c in SIDE_EFFECT_CLASSES if c not in ("WORKING_DIRECTORY", "UNCLASSIFIED"))
+_FILE_EFFECT = re.compile(r"(?:creates|changes|removes) (?![/~])(\S+) in the working directory\.?")
+_SHOWS_TOO_LITTLE = re.compile(r"\.(?:db|db3|sqlite3?|mdb|lock|tmp|temp|part)$")
+FILE_EFFECT_FORM = "`creates PATH in the working directory` (or `changes`, `removes`; PATH relative, `<name>` for a part that varies)"
+
+
+def file_effect(text: str) -> bool:
+    """The entry is a file effect in the certain form."""
+    m = _FILE_EFFECT.fullmatch(" ".join(str(text).split()))
+    return m is not None and not _ESCAPES.search(m.group(1)) and "://" not in m.group(1) and not _SHOWS_TOO_LITTLE.search(m.group(1).lower())
+
+
+def declared_class(text: str) -> str | None:
+    """The class an entry names in front of its text (`DATABASE: ...`); None: it names none."""
+    name, colon, what = str(text).strip().partition(":")
+    return name if colon and what.strip() and name in OTHER_EFFECTS else None
+
+
 def side_effect_class(text: str) -> str:
     """The class of one declared side effect (``SIDE_EFFECT_CLASSES``). WORKING_DIRECTORY needs the effect to name the
     working directory or a relative file path, and no word of another class (a "data.db" in the working directory is a
-    DATABASE effect: a final file listing does not observe its rows)."""
+    DATABASE effect: a final file listing does not observe its rows). The words are looked for outside the name and the
+    content of a named file (_file_effect). What an entry says in a certain form (file_effect, declared_class) is taken as it is said."""
+    if said := declared_class(text) or ("WORKING_DIRECTORY" if file_effect(text) else None):
+        return said
     t = " " + " ".join(str(text).lower().split()) + " "
+    about = _file_effect(t)
     for cls in ("DATABASE", "NETWORK", "TRANSIENT", "PROCESS_STATE"):
-        if any(w in t for w in _SE_WORDS[cls]):
+        if any(w in about for w in _SE_WORDS[cls]):
             return cls
     wd = any(w in t for w in _WD_WORDS) or bool(_REL_PATH.search(t))
     absolute = bool(re.search(r"(?:^|\s)(?:/|~)[\w.]", t))
@@ -136,16 +178,22 @@ def side_effect_class(text: str) -> str:
     return "UNCLASSIFIED"
 
 
-def side_effect_problems(obligation: Mapping | None) -> list[str]:
+def side_effect_problems(obligation: Mapping | None, *, declared: bool | None = None) -> list[str]:
     """Why the controller's working-directory view cannot verify each declared side effect (empty: every one is a
-    WORKING_DIRECTORY effect). One entry per unsupported effect, naming its class: the capability gap to escalate."""
+    WORKING_DIRECTORY effect). One entry per unsupported effect, naming its class. `declared`: only the effects whose class the entry names
+    itself (True: the capability gap to escalate), or only those judged by their words (False: the design's author says it for certain)."""
     out = []
     for e in side_effects(obligation):
         c = side_effect_class(e)
-        if c != "WORKING_DIRECTORY":
-            out.append(f"side effect {e[:120]!r} is a {c} effect; phase 1 observes only files in the candidate's working "
+        if c != "WORKING_DIRECTORY" and declared in (None, declared_class(e) is not None):
+            out.append(f"side effect {e[:120]!r} {'is' if declared_class(e) else 'reads as'} a {c} effect; phase 1 observes only files in the candidate's working "
                        "directory (final state, CR-0022), so it needs a verification route phase 1 does not have")
     return out
+
+
+def unsaid_effects(obligation: Mapping | None) -> list[str]:
+    """The entries that `side_effect_problems(declared=False)` is about: only their words say what kind of effect they are."""
+    return [e for e in side_effects(obligation) if side_effect_class(e) != "WORKING_DIRECTORY" and declared_class(e) is None]
 
 
 def disk_expectation(rec: Mapping) -> dict | None:
@@ -271,7 +319,10 @@ def judge(disk: Mapping, start: Mapping | None, end: Mapping | None, *, source: 
     for c in CLASSES:
         seen = [r["path"] for r in ch[c]]
         if not d["allow_other"]:
-            bad += [f"{c} {p}" for p in seen if not any(glob_match(g, p) for g in d[c])]
+            named = [p for p in seen if any(glob_match(g, p) for g in d[c])]
+            # FR-05-2: a file is not created without its folder; a new folder with nothing in it that was expected is a change of its own
+            needed = {str(q) for p in named for q in PurePosixPath(p).parents} if c == "created" else set()
+            bad += [f"{c} {r['path']}" for r in ch[c] if r["path"] not in named and not (r["type"] == "dir" and r["path"] in needed)]
         missing += [f"{c} {g}" for g in d[c] if not any(glob_match(g, p) for p in seen)]
     if bad:
         return "FAIL", f"{CR}: the working directory has unexpected changes: {bad[:8]}", obs

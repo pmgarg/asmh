@@ -28,3 +28,32 @@ npm ci --prefix tools/ajv_check && node tools/ajv_check/check.js .
 uv run python tools/run_contract_validator.py --checks CHK-00,...,CHK-16   # or no --checks for all CHK-00..19
 python3 -I tools/verify_baseline.py && python3 -I implementation/check_inventory.py governance/implementation-ledger.json
 ```
+
+## Starting a control plane from phase 2 on
+The repository ships the control plane as a library; a deployment starts it with one call. From phase 2 on two kinds of signed files
+decide on it: the policy bundle, which its author and a security reviewer signed, and the owner's decisions on the research sources, a
+research depth, a claim check, the requirement review and the stakeholder map, which people sign on their own machine
+(`tools/reviewer_cli.py`). The start needs a file that says whose signatures count (`tools/control_plane_deployment.example.json`):
+```python
+from asmh.evals.deployment_start import start_control_plane
+
+deployment = start_control_plane(
+    store, directory, clock, deployed_phase=2, sandbox_roots=sandbox_roots,
+    checkout=checkout,                            # the dispatched checkout: its own copies of the registers are never trusted
+    config_path="/etc/asmh/control-plane.json",   # default $ASMH_CONTROL_PLANE_CONFIG
+    dependencies="/etc/asmh/dependencies.json")   # default $ASMH_DEPENDENCY_CONFIG (tools/dependency_deployment.example.json)
+cp = deployment.cp                                # recovered, with the signed bundle in force; deployment.problems names what is missing
+jobs = cp.maintenance(project_id)                 # call jobs.run_due() regularly: it writes the packets and applies the signed files
+```
+The start is refused without the signers' register, the reviewer register or a bundle that two registered people signed, and for a bundle
+that is older than one this store already had in force. Without the dependency file it starts, and no package reaches a project. Neither
+register, nor a folder above it, may be writable by another account: a checkout made with umask 002 needs `chmod -R g-w`. Registers held by
+a separate governance account are named with `"register_owners": [uid]` in the file; the plane then only reads them.
+
+`python -m asmh.evals.deployment_start` checks the two files without a real store: it prints the bundle that would be in force and what is
+missing, or why the start is refused. `deployment.qualified_problems()` names what a qualified trial still needs on the running plane:
+the event log's anchor, data protection and the model inventory.
+
+For each project the plane writes `<directory>/<project>/research/packet.json`. The owner copies it, signs (for example
+`reviewer_cli.py research-catalog --packet packet.json --catalog catalog.yaml --out catalog.json --credential-file KEY`) and puts only the
+signed file back beside it. Without the channel nothing opens: no page is fetched and a claim check waits for good.

@@ -17,16 +17,18 @@ so a persisted PASS is never authoritative by itself.
 """
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import os
 import sqlite3
 import stat
 import threading
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Iterable, Iterator, Mapping
 
-from asmh.core.api import Conflict, NotFound, PolicyDenied, ValidationError, canonical_json
+from asmh.core.api import Conflict, NotFound, PolicyDenied, SharedConnection, ValidationError, canonical_json, listing
 
 _HEX = set("0123456789abcdef")
 
@@ -69,7 +71,10 @@ class ArtifactStore:
     def __init__(self, root: str | os.PathLike, *, project_id: str | None = None, cipher: Any = None):
         """cp23 B1 (Fpolicy-05, NFR-PR-04): with `cipher` (asmh.security ProjectCipher) the store is bound to ONE
         project and every object is sealed on disk under that project's content key, its digest and data class bound
-        as associated data (the path stays the plaintext digest: content addressing); `get` opens and re-hashes."""
+        as associated data (the path stays the plaintext digest: content addressing); `get` opens and re-hashes.
+        SEC-01: the key is the one of the object's class and day of writing. `expire` deletes the objects of such a scope at the
+        end of its retention period; the digest and the class stay (`<digest>.class`, `<digest>.expired`), and must be the
+        ones the plane's log lists for that scope."""
         if cipher is not None and not (isinstance(project_id, str) and project_id.startswith("prj_")):
             raise ValidationError("an encrypted artifact store is bound to one project (prj_ id)")
         self.root, self.project_id, self.cipher = Path(root), project_id, cipher
@@ -95,46 +100,141 @@ class ArtifactStore:
         digest = "sha256:" + hashlib.sha256(data).hexdigest()
         p = self._path(digest)
         p.parent.mkdir(exist_ok=True)
-        tag_path = p.with_name(p.name + ".class")
-        try:
-            fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o400)
-        except FileExistsError:
-            self.get(digest)                    # existing object must still match its digest
-            if self.data_class(digest) != tag:
-                raise Conflict(f"artifact {digest} is stored as {self.data_class(digest)}, not {tag}")
+        with self._alone():
+            new = not self._whole(p, digest)
+            if new:
+                self._write(p.with_name(p.name + ".class"), tag.encode())
+                self._write(p, self._stored(digest, tag, bytes(data)))          # last: with it, the object is there
+        if new:
             return digest
         try:
-            tag_path.unlink(missing_ok=True)          # a tag left by an interrupted put of these same bytes
-            tfd = os.open(tag_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o400)
-            with os.fdopen(tfd, "w") as f:
-                f.write(tag)
-        except BaseException:
-            os.close(fd)
-            os.unlink(p)
-            raise
+            return self._put_again(p, digest, tag, data, data_class)
+        except (NotFound, FileNotFoundError):              # its period ended just now, by the job of another trial: a new object
+            if os.path.lexists(p):
+                raise
+            return self.put(data, data_class=data_class)
+
+    def _put_again(self, p: Path, digest: str, tag: str, data: bytes, data_class: str | None) -> str:
+        """`put` of bytes that are there."""
+        if self.cipher is not None and self.cipher.expired(self.project_id, self.cipher.scope_of(p.read_bytes())):
+            # V-UB-09: its key is destroyed and only its deletion is not finished (a crash); written again, it is a new object
+            self._require_listed(str(self.cipher.scope_of(p.read_bytes())))
+            self._remove(p, str(self.cipher.scope_of(p.read_bytes())))
+            return self.put(data, data_class=data_class)
+        self.get(digest)                    # existing object must still match its digest
+        if self.data_class(digest) != tag:
+            raise Conflict(f"artifact {digest} is stored as {self.data_class(digest)}, not {tag}")
+        if self.cipher is not None and self.cipher.scope_of(p.read_bytes()) != self.cipher.day_scope(tag, self.project_id):
+            with self._alone():                # the same bytes on a later day: their retention period starts again, the content stays
+                self._write(p, self._stored(digest, tag, bytes(data)))
+        return digest
+
+    @contextmanager
+    def _alone(self) -> Iterator[None]:
+        """One writer of this store at a time, in whatever process; the lock ends with it."""
+        fd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
         try:
-            body = bytes(data) if self.cipher is None else self.cipher.seal(self.project_id, self._aad(digest, tag),
-                                                                           bytes(data))
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
+        finally:
+            os.close(fd)
+
+    def _whole(self, p: Path, digest: str) -> bool:
+        """Whether an object is there. V-XE-07: an empty file that is no empty object was left by a writer that was killed before it wrote
+        (it opened the final name first): nothing was ever stored there."""
+        try:
+            size = os.lstat(p).st_size
+        except FileNotFoundError:
+            return False
+        return size > 0 or self.cipher is None and digest == "sha256:" + hashlib.sha256(b"").hexdigest()
+
+    @staticmethod
+    def _write(path: Path, data: bytes) -> None:
+        """The whole file or none, read-only. Under `_alone`, so what a killed writer left under the same temporary name is written over."""
+        tmp = path.with_name(f".{path.name}.tmp")
+        tmp.unlink(missing_ok=True)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o400)
+        try:
             with os.fdopen(fd, "wb") as f:
-                f.write(body)
+                f.write(data)
                 f.flush()
                 os.fsync(f.fileno())
+            os.replace(tmp, path)
         except BaseException:
-            os.unlink(p)
-            tag_path.unlink(missing_ok=True)
+            tmp.unlink(missing_ok=True)
             raise
-        return digest
+
+    def _stored(self, digest: str, tag: str, data: bytes) -> bytes:
+        return data if self.cipher is None else self.cipher.seal(self.project_id, self._aad(digest, tag), data,
+                                                                 scope=self.cipher.day_scope(tag, self.project_id))
+
+    def expire(self, scope: str) -> list[str]:
+        """Delete every object sealed under `scope` (its key is destroyed). Returns their digests; safe to repeat."""
+        out = []
+        for tag_path in listing.entries(self.root, "??", "*.class"):
+            p = tag_path.with_suffix("")
+            if p.is_file() and self.cipher.scope_of(p.read_bytes()) == scope:
+                self._remove(p, scope)
+                out.append("sha256:" + p.name)
+        return out
+
+    @staticmethod
+    def _ended(p: Path) -> list[str]:
+        """The scopes `p` was deleted with: one line each in `<digest>.expired`, which stays when the same bytes are written again."""
+        try:
+            return p.with_name(p.name + ".expired").read_text().split()
+        except FileNotFoundError:
+            return []
+
+    def _remove(self, p: Path, scope: str) -> None:
+        ended = self._ended(p)
+        if scope not in ended:
+            note = p.with_name(p.name + ".expired")
+            tmp = note.with_name(f".{p.name}.{os.getpid()}-{threading.get_ident()}.expired")
+            tmp.write_text("\n".join([*ended, scope]))
+            os.replace(tmp, note)
+        p.unlink()
+
+    def named(self) -> dict[str, set[str]]:
+        """Scope -> the digests of every object that is sealed under it or, by its note, was deleted with it."""
+        out: dict[str, set[str]] = {}
+        for tag_path in listing.entries(self.root, "??", "*.class"):
+            p = tag_path.with_suffix("")
+            scopes = set(self._ended(p))
+            if p.is_file():
+                try:
+                    with open(p, "rb") as f:
+                        scopes.add(str(self.cipher.scope_of(f.read(1024))))
+                except FileNotFoundError:
+                    scopes |= set(self._ended(p))           # deleted since the look: its note, which comes first, says with what
+                except PolicyDenied:
+                    pass                                    # not sealed: reported where the boundary is checked, refused where it is read
+            for scope in scopes:
+                out.setdefault(scope, set()).add("sha256:" + p.name)
+        return out
+
+    def _require_listed(self, scope: str) -> None:
+        """V-WB-05: a header or a note that names an expired scope proves nothing by itself; the log lists what was deleted."""
+        self.cipher.require_listed(self.project_id, scope, "artifacts", self.named().get(scope, set()))
 
     def get(self, digest: str) -> bytes:
         p = self._path(digest)
         try:
             st = os.lstat(p)
+            data = p.read_bytes() if stat.S_ISREG(st.st_mode) else b""
         except FileNotFoundError:
-            raise NotFound(f"artifact {digest} not found")
+            ended = [s for s in self._ended(p) if self.cipher is not None and self.cipher.expired(self.project_id, s)]
+            for scope in ended:
+                self._require_listed(scope)
+            if ended:
+                raise NotFound(f"artifact {digest} was deleted at the end of its retention period ({ended[-1]})") from None
+            raise NotFound(f"artifact {digest} not found") from None
         if not stat.S_ISREG(st.st_mode):
             raise Conflict(f"artifact {digest} is not a regular file")
-        data = p.read_bytes()
         if self.cipher is not None:
+            scope = self.cipher.scope_of(data)
+            if self.cipher.expired(self.project_id, scope):
+                self._require_listed(str(scope))
             data = self.cipher.open(self.project_id, self._aad(digest, self.data_class(digest)), data)
         if "sha256:" + hashlib.sha256(data).hexdigest() != digest:
             raise Conflict(f"artifact {digest} was modified on disk (content no longer matches its digest)")
@@ -204,7 +304,7 @@ class EvidenceStore:
         self._listeners: list[Callable[[str], None]] = []
         self.verifier = verifier
         self._lock = threading.Lock()
-        self._conn = sqlite3.connect(os.fspath(path), isolation_level=None, check_same_thread=False)
+        self._conn = SharedConnection(sqlite3.connect(os.fspath(path), isolation_level=None, check_same_thread=False))
         self._conn.execute("PRAGMA busy_timeout=5000")
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA synchronous=FULL")
@@ -230,7 +330,22 @@ class EvidenceStore:
             sealed = None
         return self.cipher.open_json(self.project_id, self._aad(row), sealed)
 
-    def _insert(self, row: tuple) -> None:
+    def require_open(self, record_ids: Iterable[str]) -> None:
+        """Each of these rows opens for its own columns under the key its header names; PolicyDenied for the first that does not."""
+        for rid in record_ids:
+            self._text(self._conn.execute(f"SELECT {self._COLS} FROM evidence WHERE record_id = ?", (rid,)).fetchone())
+
+    def _expired(self, row: tuple) -> bool:
+        """SEC-01: the row's retention period ended and its key was destroyed. The row stays, with its digest and metadata, and is no
+        evidence any more: lists leave it out, `get` says that it expired."""
+        if self.cipher is None:
+            return False
+        try:
+            return self.cipher.expired(self.project_id, self.cipher.scope_of(json.loads(row[7])))
+        except (ValueError, PolicyDenied):
+            return False                                       # not a sealed row: refused where it is read
+
+    def _insert(self, row: tuple, data_class: str = "EVIDENCE_AUDIT") -> None:
         record_id, envelope = row[0], row[-1]
         with self._lock:
             cur = self._conn.execute(f"SELECT {self._COLS} FROM evidence WHERE record_id = ?", (record_id,)).fetchone()
@@ -239,8 +354,8 @@ class EvidenceStore:
                     return                                     # byte-identical repeat: no-op
                 raise Conflict(f"record {record_id} already stored; evidence is append-only (overwrite refused)")
             if self.cipher is not None:
-                row = row[:-1] + (canonical_json(self.cipher.seal_json(self.project_id, self._aad(row), envelope)
-                                                 ).decode("utf-8"),)
+                row = row[:-1] + (canonical_json(self.cipher.seal_json(
+                    self.project_id, self._aad(row), envelope, scope=self.cipher.day_scope(data_class, self.project_id))).decode("utf-8"),)
             self._conn.execute(f"INSERT INTO evidence ({self._COLS}) VALUES (?,?,?,?,?,?,?,?)", row)
 
     def on_revocation(self, listener: Callable[[str], None]) -> None:
@@ -257,7 +372,7 @@ class EvidenceStore:
         _sensitive_gate(self.cipher, rec["data_class"])
         env_text = canonical_json(envelope).decode("utf-8")
         self._insert((rec["id"], "EVIDENCE", rec["id"], subject_key(rec), rec["result"]["outcome"],
-                      v.signer_identity, v.payload_digest, env_text))
+                      v.signer_identity, v.payload_digest, env_text), rec["data_class"])
         return rec["id"]
 
     def append_revocation(self, envelope: Mapping[str, Any]) -> str:
@@ -271,9 +386,16 @@ class EvidenceStore:
         self._insert((rec["revocation_id"], "REVOCATION", rec["evidence_id"], "", None, v.signer_identity,
                       v.payload_digest, canonical_json(envelope).decode("utf-8")))
         if new:
-            for listener in list(self._listeners):
-                listener(rec["evidence_id"])
+            self.notify_revoked(rec["evidence_id"])
         return rec["revocation_id"]
+
+    def notify_revoked(self, evidence_id: str) -> None:
+        """Tell every listener that `evidence_id` is revoked. A caller that finds its revocation already stored (it was ended
+        before the listeners had all run) calls this again; the listeners are safe to repeat (V-IB-01)."""
+        if evidence_id not in self.revoked_ids():
+            raise NotFound(f"evidence {evidence_id} is not revoked")
+        for listener in list(self._listeners):
+            listener(evidence_id)
 
     def _row(self, evidence_id: str, kind: str):
         row = self._conn.execute(f"SELECT {self._COLS} FROM evidence WHERE evidence_id = ? AND kind = ? ORDER BY seq "
@@ -281,8 +403,17 @@ class EvidenceStore:
         return None if row is None else (self._text(row),)
 
     def _envelopes(self, where: str, params: tuple = ()) -> list[str]:
-        return [self._text(r) for r in self._conn.execute(
-            f"SELECT {self._COLS} FROM evidence WHERE {where} ORDER BY seq", params).fetchall()]
+        rows = self._conn.execute(f"SELECT {self._COLS} FROM evidence WHERE {where} ORDER BY seq", params).fetchall()
+        gone = [r for r in rows if self._expired(r)]
+        if gone:                                       # V-UB-03: left out only when the log lists exactly these rows as deleted
+            named: dict[str, list[str]] = {}
+            for rid, envelope in self._conn.execute("SELECT record_id, envelope FROM evidence").fetchall():
+                named.setdefault(str(self.cipher.scope_of(json.loads(envelope))), []).append(rid)
+            for scope in {str(self.cipher.scope_of(json.loads(r[7]))) for r in gone}:
+                self.cipher.require_listed(self.project_id, scope, "evidence", named[scope])
+            gone_ids = {r[0] for r in gone}
+            rows = [r for r in rows if r[0] not in gone_ids]
+        return [self._text(r) for r in rows]
 
     def unsealed_count(self) -> int:
         """cp23 B1: rows whose envelope is not sealed (0 on an encrypted store written only through it)."""

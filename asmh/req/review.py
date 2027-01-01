@@ -17,8 +17,8 @@ from __future__ import annotations
 import hashlib
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
-from asmh.core.api import ValidationError, new_id, record_digest, thaw
-from asmh.req.linter import VAGUE, lint_criteria
+from asmh.core.api import ValidationError, named_in, new_id, record_digest, thaw
+from asmh.req.linter import lint_criteria, vague_words
 
 CHARACTERISTICS_29148 = ("necessary", "unambiguous", "complete", "singular", "feasible", "verifiable", "correct",
                          "conforming")
@@ -27,6 +27,7 @@ STAKEHOLDER_CLASSES = ("end_user", "administrator", "support", "security", "oper
 MAP_STATUSES = ("CONSULTED", "SIMULATED", "NOT_APPLICABLE")
 MAX_ROUNDS = 3
 
+CriterionCheck = Callable[[Mapping[str, Any]], "str | None"]
 Refiner = Callable[[list[dict[str, Any]], list[str]], list[dict[str, Any]]]
 
 
@@ -34,9 +35,10 @@ def _norm(s: str) -> str:
     return " ".join(str(s).lower().split())
 
 
-def check_set(drafts: Sequence[Mapping[str, Any]], report: Mapping[str, Any] | None = None) -> dict[str, Any]:
+def check_set(drafts: Sequence[Mapping[str, Any]], report: Mapping[str, Any] | None = None, *,
+              criterion_check: CriterionCheck | None = None) -> dict[str, Any]:
     """One deterministic review pass over requirement drafts (proposal bodies or entity data) and the elicitation
-    report. Returns the K5 elicitation-report `review` verdicts with findings (without the round count)."""
+    report. `criterion_check`: a further check of each criterion this plane deploys (phase 2: status_only_problem). Returns the K5 elicitation-report `review` verdicts with findings (without the round count)."""
     f = {"unambiguity": [], "completeness": [], "consistency": [], "testability": []}
     seen_titles: dict[str, str] = {}
     by_trigger: dict[tuple[str, str], tuple[str, str]] = {}
@@ -45,8 +47,12 @@ def check_set(drafts: Sequence[Mapping[str, Any]], report: Mapping[str, Any] | N
         crit = r.get("acceptance_criteria") or []
         for e in lint_criteria(crit):
             (f["unambiguity"] if "vague" in e else f["testability"]).append(f"{rid} {e}")
+        for k, c in enumerate(crit, 1):
+            if criterion_check is not None and (why := criterion_check(c)):
+                f["testability"].append(f"{rid} AC{k}: {why}")
         stmt = _norm(r.get("statement", ""))
-        vague = [w for w in VAGUE if f" {w} " in f" {stmt} "]
+        vague = [w for w in vague_words(str(r.get("statement", "")), " ".join(str(v) for c in crit for v in c.values()))
+                 if f" {w} " in f" {stmt} "]
         if vague and not any(ch.isdigit() for ch in stmt):
             f["unambiguity"].append(f"{rid} statement: vague term without a number: {', '.join(vague)}")
         if not crit:
@@ -80,7 +86,8 @@ def check_set(drafts: Sequence[Mapping[str, Any]], report: Mapping[str, Any] | N
 
 
 def review_rounds(drafts: Sequence[Mapping[str, Any]], report: Mapping[str, Any] | None = None, *,
-                  refine: Refiner | None = None, max_rounds: int = MAX_ROUNDS) -> tuple[dict[str, Any], list[dict]]:
+                  refine: Refiner | None = None, max_rounds: int = MAX_ROUNDS,
+                  criterion_check: CriterionCheck | None = None) -> tuple[dict[str, Any], list[dict]]:
     """FR-RQ-07: review, refine, re-review, at most `max_rounds` refinements (default 3, configurable 0..3 per K5).
     Returns (review record for the elicitation report, final drafts). What still fails goes to the human with the
     findings; the review never claims PASS for a check it did not pass."""
@@ -88,11 +95,11 @@ def review_rounds(drafts: Sequence[Mapping[str, Any]], report: Mapping[str, Any]
         raise ValidationError(f"max_rounds must be 0..{MAX_ROUNDS}")
     cur = [thaw(d) for d in drafts]
     rounds = 0
-    res = check_set(cur, report)
+    res = check_set(cur, report, criterion_check=criterion_check)
     while res["findings"] and refine is not None and rounds < max_rounds:
         cur = [thaw(d) for d in refine(cur, list(res["findings"]))]
         rounds += 1
-        res = check_set(cur, report)
+        res = check_set(cur, report, criterion_check=criterion_check)
     return {"rounds": rounds, **res}, cur
 
 
@@ -115,7 +122,7 @@ def apply_quality_review(requirements: Mapping[str, Mapping[str, Any]], result: 
         raise ValidationError("quality review must come from a REQUIREMENT_REVIEW verification job")
     reviewer = result.get("reviewer") or {}
     for rid, d in requirements.items():
-        if (d.get("created_by") or {}).get("id") == reviewer.get("id"):
+        if named_in(reviewer.get("id"), [(d.get("created_by") or {}).get("id")]):
             raise ValidationError(f"the author of {rid} cannot review it (independent review, C06.7)")
     verdicts = result.get("verdicts") or {}
     expected = quality_items(requirements)
@@ -258,15 +265,38 @@ def requirement_authors(data: Mapping[str, Any]) -> list[str]:
     return sorted(a for a in out if isinstance(a, str) and a)
 
 
-def set_entries(members: Iterable[tuple[str, Mapping[str, Any]]], binding: Callable[[Mapping[str, Any]], str]
-                ) -> list[dict[str, Any]]:
-    """The reviewed set: (id, version, spec_binding, authors) of each member, sorted by id."""
-    return [{"id": d["id"], "version": d["version"], "spec_binding": binding(d), "authors": requirement_authors(d)}
+def human_author(data: Mapping[str, Any]) -> str | None:
+    """The owner who wrote this next version of an approved requirement (CR-0083)."""
+    by = data.get("created_by") or {}
+    return str(by.get("id")) if data.get("supersedes") and by.get("kind") == "human" else None
+
+
+def authors_under_review(members: Iterable[tuple[str, Mapping[str, Any]]]) -> list[str]:
+    """Who wrote what the review of this set decides about: its members that nobody approved yet. An APPROVED one was reviewed and
+    approved by another person than its author; it bars nobody from reviewing the next change (V-ZA-01)."""
+    return sorted({a for state, d in members if state != "APPROVED" for a in requirement_authors(d)})
+
+
+def barred(rec: Mapping[str, Any]) -> set[str]:
+    """Who may not decide the recorded review: fixed when it was opened. A record from before that names the authors of the whole set."""
+    if isinstance(rec.get("independent_of"), (list, tuple)):
+        return set(rec["independent_of"])
+    return {a for e in rec.get("set") or () for a in e.get("authors") or ()}
+
+
+def set_entries(members: Iterable[tuple[str, Mapping[str, Any]]], binding: Callable[[Mapping[str, Any]], str],
+                assumptions: Callable[[Mapping[str, Any]], list[dict[str, Any]]]) -> list[dict[str, Any]]:
+    """The reviewed set: (id, version, spec_binding, authors, the assumption records it cites) of each member, by id."""
+    return [{"id": d["id"], "version": d["version"], "spec_binding": binding(d), "authors": requirement_authors(d),
+             "assumptions": assumptions(d)}
             for _, d in sorted(((s, thaw(d)) for s, d in members), key=lambda x: x[1]["id"])]
 
 
-def set_digest(entries: Sequence[Mapping[str, Any]], map_digest: str | None) -> str:
-    return record_digest({"requirements": [thaw(e) for e in entries], "stakeholder_map": map_digest})
+def set_digest(entries: Sequence[Mapping[str, Any]], map_digest: str | None, proposals: Sequence[Mapping[str, Any]] = ()) -> str:
+    """``proposals``: the withdrawals proposed for members as they are now (asmh/req/withdrawal.py), so a decision answers them."""
+    from asmh.req.withdrawal import bound
+    more = {"withdrawal_proposals": bound(proposals)} if proposals else {}
+    return record_digest({"requirements": [thaw(e) for e in entries], "stakeholder_map": map_digest, **more})
 
 
 def verdict_of(v: Any) -> Any:

@@ -195,3 +195,52 @@ test_dependency_needs_exact_version_for_its_ecosystem if {
 	d2.decision == "ALLOW"
 	"install_by_recorded_sha256" in d2.obligations
 }
+
+# ---- owner decision 10: a research run adds a dependency only to the scratch workspace of its experiment
+research_dep(params) := object.union(with_action("dep.add", "requests", object.union({"name": "requests", "version": "2.32.3", "hash": "sha256:0000000000000000000000000000000000000000000000000000000000000000", "registry": "pypi"}, params)), {"subject": {"task_kind": "RESEARCH", "role": "research"}})
+
+test_research_scratch_experiment_dep_allowed if {
+	d := main.decision with input as research_dep({"scope": "SCRATCH", "profile": "research_experiment"})
+	d.decision == "ALLOW"
+	"scratch_workspace_only" in d.obligations
+}
+
+test_research_scratch_experiment_dep_high_risk_asks if {
+	d := main.decision with input as object.union(research_dep({"scope": "SCRATCH", "profile": "research_experiment"}), {"project": {"risk_class": "HIGH"}})
+	d.decision == "ASK"
+	"scratch_workspace_only" in d.obligations
+}
+
+test_research_other_dep_denied if {
+	every p in [{}, {"scope": "SCRATCH"}, {"profile": "research_experiment"}, {"scope": "PRODUCT", "profile": "research_experiment"}, {"scope": "SCRATCH", "profile": "research"}] {
+		d := main.decision with input as research_dep(p)
+		d.decision == "DENY"
+	}
+}
+
+test_builder_dep_has_no_scratch_obligation if {
+	d := main.decision with input as with_action("dep.add", "requests", {"name": "requests", "version": "2.32.3", "hash": "sha256:0000000000000000000000000000000000000000000000000000000000000000", "registry": "pypi"})
+	d.decision == "ALLOW"
+	not "scratch_workspace_only" in d.obligations
+}
+
+# ---- owner decision 6: a source archive is pinned by commit and tree
+archive_dep(version) := with_action("dep.add", "acme/data", {"name": "acme/data", "version": version, "hash": "sha256:0000000000000000000000000000000000000000000000000000000000000000", "registry": "other"})
+
+test_source_archive_with_commit_and_tree_allowed if {
+	d := main.decision with input as archive_dep("0123456789012345678901234567890123456789.abcdefabcdefabcdefabcdefabcdefabcdefabcd")
+	d.decision == "ALLOW"
+	"dependency_admission" in d.obligations
+}
+
+test_source_archive_with_any_other_version_denied if {
+	every v in ["main", "1.2.3", "0123456789012345678901234567890123456789", "0123456789012345678901234567890123456789.abcdef", "0123456789012345678901234567890123456789.ABCDEFABCDEFABCDEFABCDEFABCDEFABCDEFABCD", "main.abcdefabcdefabcdefabcdefabcdefabcdefabcd"] {
+		d := main.decision with input as archive_dep(v)
+		d.decision == "DENY"
+	}
+}
+
+test_research_source_archive_denied if {
+	d := main.decision with input as object.union(archive_dep("0123456789012345678901234567890123456789.abcdefabcdefabcdefabcdefabcdefabcdefabcd"), {"subject": {"task_kind": "RESEARCH", "role": "research"}})
+	d.decision == "DENY"
+}

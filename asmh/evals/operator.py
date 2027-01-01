@@ -21,19 +21,21 @@ It decides nothing a guard decides: the K2 guards of A01/A02 (B), P02/P03/P05/P0
 committing transactions."""
 from __future__ import annotations
 
+import logging
 import math
 import random
 from dataclasses import dataclass, field
 from importlib import resources
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Mapping, Sequence
 
 import yaml
 
-from asmh.core.api import TRIAL_RUNNER, AsmhError, PolicyDenied, evaluation_of, record_digest, thaw
-from asmh.evals.conductor import HumanDecision
-from asmh.evals.protocol import ProtocolReview, protocol_digest
+from asmh.core.api import TRIAL_RUNNER, AsmhError, PolicyDenied, ReadView, evaluation_of, named_in, record_digest, thaw
+from asmh.evals.conductor import HumanDecision, unforeseen
+from asmh.evals.protocol import ProtocolReview, load_protocol, protocol_digest, review_problems, verify_protocol_review
+from asmh.evals.reviewers import ReviewerRegister, ReviewerTrust
 from asmh.schemas.registry import k5
-from asmh.sched.api import RESEARCH_PLAN, approved_criteria, compilation_of, current_design_record, derive_coverage
+from asmh.sched.api import RESEARCH_PLAN, TASK_ENDED, approved_criteria, compilation_of, current_design_record, derive_coverage
 
 OPERATOR = {"id": "asmh-eval-operator", "kind": "service"}
 DESIGN_RECORD = "design_compilation"
@@ -44,11 +46,31 @@ AUDITED_OUTCOMES = ("GRANT", "DENY", "SUBMIT", "REGISTER", "PENDING")   # E03: e
 # before the effect and finalised after it, or by reconciliation against committed state after a crash. A PENDING act
 # is in the audit population; a batch with an unreconciled PENDING act cannot be sampled (fail closed).
 PENDING = "PENDING"
+TIER_CHECK = "obligation_tier2_of_reviewed_current_design"
 
 
-def load_rule() -> dict:
-    return yaml.safe_load(resources.files("asmh.evals").joinpath("contracts", "eval-operator-rule.yaml")
-                          .read_text(encoding="utf-8"))
+PHASE2_TIER_CHECK = "obligation_tier_of_reviewed_current_design"
+RULE_FILES = {1: "eval-operator-rule.yaml", 2: "eval-operator-rule-phase2.yaml"}
+
+
+def load_rule(phase: int = 1) -> dict:
+    """The frozen rule of a phase: version 6, or from phase 2 version 7 (owner decision 1 of 2026-12-24)."""
+    return yaml.safe_load(resources.files("asmh.evals").joinpath("contracts", RULE_FILES[phase]).read_text(encoding="utf-8"))
+
+
+def protocol_rule(protocol: Mapping[str, Any]) -> dict:
+    """The shipped rule a protocol carries by digest. Version 7 applies only when the protocol names exactly its digest, and
+    RuleCheck then needs the owner's signed approval of that protocol; any other digest gets version 6, which RuleCheck
+    refuses as stale unless the protocol carries it."""
+    want = (protocol.get("human_steps") or {}).get("operator_rule_digest")
+    phase2 = load_rule(2)
+    return phase2 if want == rule_digest(phase2) else load_rule()
+
+
+def obligation_tiers(rule: Mapping[str, Any], compiled: bool) -> tuple[int, ...]:
+    """The obligation tiers whose tests the rule admits; tier 2 alone unless the rule says otherwise for this design."""
+    entry = next((d for d in rule["decides"] if d["kind"] == "TEST_REVIEW"), {})
+    return tuple((entry.get("obligation_tiers") or {}).get("compiled_design" if compiled else "other_design") or (2,))
 
 
 def rule_digest(rule: Mapping[str, Any] | None = None) -> str:
@@ -69,7 +91,11 @@ class RuleCheck:
     this as their `operator_rule_current` port; the operator checks it again before each decision."""
     protocol: Mapping[str, Any]
     review: ProtocolReview | None
-    rule: Mapping[str, Any] = field(default_factory=load_rule)
+    rule: Mapping[str, Any] | None = None          # None: the shipped rule the protocol names (protocol_rule)
+
+    def __post_init__(self) -> None:
+        if self.rule is None:
+            object.__setattr__(self, "rule", protocol_rule(self.protocol))
 
     @property
     def rule_digest(self) -> str:
@@ -80,20 +106,47 @@ class RuleCheck:
         ev = evaluation_of(project_data)
         if ev is None:
             return False, "not an evaluation project (CR-0012 C1)"
-        want = protocol_digest(self.protocol)
-        if ev.get("protocol_digest") != want:
+        if ev.get("protocol_digest") != protocol_digest(self.protocol):
             return False, "the project names another protocol digest than the approved protocol"
-        r = self.review
-        if r is None or not r.verified:
-            return False, "the protocol review is not a verified owner-signed record (E07)"
-        if r.decision != "APPROVED" or r.protocol_digest != want:
-            return False, "the protocol digest is not owner-approved (CR-0012 C2)"
-        if not r.reviewer or r.reviewer == self.protocol.get("author"):
-            return False, "the protocol review is not independent of its author"
-        hs = self.protocol.get("human_steps") or {}
-        if hs.get("operator_rule_digest") != rule_digest(self.rule):
-            return False, "the approved protocol carries another operator rule digest (stale rule)"
-        return True, ""
+        why = approved_rule_problem(self.protocol, self.review, self.rule)
+        return not why, why
+
+
+def approved_rule_problem(protocol: Mapping[str, Any], review: ProtocolReview | None, rule: Mapping[str, Any]) -> str:
+    """Why the owner's approval of this protocol does not put this operator rule in force ("": it does)."""
+    if review is None or not review.verified:
+        return "the protocol review is not a verified owner-signed record (E07)"
+    if review.decision != "APPROVED" or review.protocol_digest != protocol_digest(protocol):
+        return "the protocol digest is not owner-approved (CR-0012 C2)"
+    if not review.reviewer or named_in(review.reviewer, [protocol.get("author")]):
+        return "the protocol review is not independent of its author"
+    if (protocol.get("human_steps") or {}).get("operator_rule_digest") != rule_digest(rule):
+        return "the approved protocol carries another operator rule digest (stale rule)"
+    return ""
+
+
+def signed_scope(record: Any, entries: Sequence[Mapping[str, Any]], *, reservation: str, project: str,
+                 commit: str) -> dict[str, Any]:
+    """What an owner signed for the runs of `reservation`, for a service that somebody else brings the signed `record`: the scope entry
+    (candidate, policy digest, budget, execution) with the digest of the protocol and who signed. Refused unless a key of `entries` signed
+    the protocol packaged here, with the operator rule that it names, for this reservation, for its `project` and for the candidate `commit`.
+    `tiers`: the obligations whose tests that rule lets the operator decide."""
+    try:
+        trust, protocol = ReviewerTrust(ReviewerRegister(list(entries))), load_protocol()
+        review = verify_protocol_review(record, trust)
+        mine = next((thaw(e) for e in review.scope if e["reservation"] == reservation), None)
+        problems = review_problems(review, protocol, {"reservation": reservation, "project_id": project, "budget_usd": mine["budget_usd"] if mine else 1.0},
+                                   trust)
+        if why := approved_rule_problem(protocol, review, protocol_rule(protocol)):
+            problems.append(why)
+        if mine is not None and mine["candidate"]["commit"] != commit:
+            problems.append(f"the owner approved {reservation} for candidate {mine['candidate']['commit'][:12]}, and this is {str(commit)[:12] or 'unknown'}")
+    except (AsmhError, KeyError, TypeError, ValueError, RecursionError) as e:
+        problems = [f"the review of the evaluation protocol is refused: {type(e).__name__}: {e}"]
+    if problems:
+        raise PolicyDenied("the owner's signature does not cover this evaluation: " + "; ".join(problems), issues=problems)
+    return {**mine, "protocol_digest": review.protocol_digest, "approved_by": review.reviewer, "reviewed_at": review.reviewed_at,
+            "tiers": obligation_tiers(protocol_rule(protocol), True)}
 
 
 # --------------------------------------------------------------------------------------------- the operator
@@ -143,14 +196,29 @@ class EvaluationOperator:
         self.rule = rule_check.rule
         self.digest = rule_digest(self.rule)
         self.pairs = allowed_pairs(self.rule)
+        self.reviews = tuple(next((d["subjects"] for d in self.rule["decides"] if d["kind"] == "REVIEW"), ()))
+        named = next((d["grant_when"] for d in self.rule["decides"] if d["kind"] == "TEST_REVIEW"), ())
+        self.tier_check = PHASE2_TIER_CHECK if PHASE2_TIER_CHECK in named else TIER_CHECK
+        self.phase = 2 if PHASE2_TIER_CHECK in named else 1          # the phase the approved rule was written for
         self.log: list[OperatorDecision] = []
         self._acted: set[tuple[str, str]] = set()
+        self.left_to_sign: set[str] = set()          # the reviews of tests that its rule leaves to a person, who signs (CR-0093)
 
     def decide(self, approval: Mapping[str, Any]) -> HumanDecision | None:
+        try:
+            return self._decide(approval)
+        except Exception as exc:  # noqa: BLE001
+            if not unforeseen(exc):
+                raise
+            # FR-08-1: a check that broke on this approval says nothing about it: never a yes or a no of the rule, a person decides
+            logging.getLogger("asmh.evals.operator").exception("the checks of approval %s raised", approval.get("id"))
+            return self._leave(approval, f"its checks could not be made ({type(exc).__name__}: {exc}): a person has to decide it"[:2000])
+
+    def _decide(self, approval: Mapping[str, Any]) -> HumanDecision | None:
         a = thaw(approval)
         kind, pid = a.get("kind"), a.get("project_id")
         with self.store.read() as u:
-            why = self._not_mine(a, u.projections.get("project", pid))
+            why = self._not_mine(u, a, u.projections.get("project", pid))
         if why:
             return self._leave(a, why)
         facts = None
@@ -164,14 +232,24 @@ class EvaluationOperator:
             facts = self.test_facts(pid, str(a["subject"].get("id")), a)
         with self.store.read() as u:
             project = u.projections.get("project", pid)
-            why = self._not_mine(a, project)
+            why = self._not_mine(u, a, project)
             if why:
                 return self._leave(a, why)
             checks = (self._test_review(u, a, thaw(project.data), facts=facts) if kind == "TEST_REVIEW"
                       else getattr(self, f"_{kind.lower()}")(u, a, thaw(project.data)))
+            asked = open_test_questions(facts) if kind == "TEST_REVIEW" else {}
+            yes = self._owner_accepted(u, pid, facts, asked) if asked else None
+            if yes is not None:                                    # CR-0024 amendment 1: answered by the owner, not by this rule
+                checks.update({k: "" for k in asked})
             ev = evaluation_of(project.data) or {}
             prior = u.projections.get(f"record:{DECISION_RECORD}", a["id"])
+            compiled = kind == "TEST_REVIEW" and _compiled_tier1(ReadView(u), pid, facts)
         failed = {k: v for k, v in checks.items() if v}
+        if compiled and set(failed) == {TIER_CHECK}:
+            # rule version 6 grants tier 2 only and nothing is wrong with this test: a person decides it. A DENY here
+            # orders a paid rework of a good test, again and again, until its bound escalates to the owner
+            self.left_to_sign.add(a["id"])
+            return self._leave(a, f"{failed[TIER_CHECK]}: the test of a design compiler's tier 1 obligation is a person's")
         d = OperatorDecision(a["id"], kind, "DENY" if failed else "GRANT", checks, self.digest,
                              "; ".join(f"{k}: {v}" for k, v in failed.items()))
         acks = tuple(sorted(set(a.get("required_acknowledgements") or ()))) if kind == "SPEC" and not failed else ()
@@ -179,12 +257,15 @@ class EvaluationOperator:
                                       "protocol_digest": ev.get("protocol_digest"), "trial_id": ev.get("trial_id"),
                                       **({"acknowledged_assumptions": list(acks)} if acks else {}),
                                       # CR-0024 C1/C2: a rule-based test review is never a human semantic review
-                                      **({"semantic_review": "AUTOMATED_RULE"} if kind == "TEST_REVIEW" else {})},
+                                      **({"semantic_review": "AUTOMATED_RULE"} if kind == "TEST_REVIEW" else {}),
+                                      # CR-0024 amendment 1: nothing but these questions speaks against the test, or the owner accepted them
+                                      **({"questions": [q for k in sorted(asked) for q in asked[k]]} if failed and set(failed) <= set(asked) else {}),
+                                      **({"accepted_questions": yes} if yes is not None and not failed else {})},
                     key=f"{a['id']}:{a.get('binds_digest')}", prior=prior)
         self.log.append(d)
         return HumanDecision(grant=not failed, principal=dict(OPERATOR), reason=d.reason, acknowledged_assumptions=acks)
 
-    def _not_mine(self, a: Mapping[str, Any], project: Any) -> str:
+    def _not_mine(self, u: Any, a: Mapping[str, Any], project: Any) -> str:
         """Why the operator leaves this approval open without deciding it ("" when it decides it)."""
         kind = a.get("kind")
         ok, why = self.rule_check(None if project is None else project.data)
@@ -192,17 +273,35 @@ class EvaluationOperator:
             return why
         if a.get("record_type", "APPROVAL") != "APPROVAL" or self.pairs.get(kind) != a.get("required_role"):
             return f"{kind}/{a.get('required_role')} is not an operator decision (CR-0012 item 3)"
-        if kind == "REVIEW" and (a.get("subject") or {}).get("type") != "artifact":
-            # CR-0012 item 3: the operator reviews only research plans and design records. Any other REVIEW (a
-            # CR-0017 judged source review of a prohibition, ...) is a person's: left open, never denied, because
-            # the operator may not decide it either way (B's approver_authorised refuses its grant AND its deny)
-            return (f"a REVIEW of {(a.get('subject') or {}).get('type')} is a human reviewer's, "
-                    "not an operator decision (CR-0012 item 3)")
+        if kind == "REVIEW" and self._reviewed_record(u, a) is None:
+            # CR-0012 item 3: the operator reviews only the record types its rule names (research plans and design records of
+            # this project). Any other REVIEW is a person's: a CR-0017 judged source review, an architecture selection (SR-25),
+            # contested research evidence or a lower research depth (C09.1, FR-RS-11), a constraint review. It is left open,
+            # never denied, because the operator may not decide it either way (B's operator_allowed refuses its grant AND its
+            # deny): a DENY here was refused, and the person was never asked
+            return (f"this REVIEW of {(a.get('subject') or {}).get('type')} {(a.get('subject') or {}).get('id')} is not about a "
+                    f"{' or '.join(self.reviews)} of this project: a person's, not an operator decision (CR-0012 item 3)")
+        if kind == "TEST_REVIEW" and self._scenario(u, a):
+            return "the review of a regression scenario is a person's: the rule judges a test that an author wrote (S2.8.3)"
         if OPERATOR["id"] == (a.get("created_by") or {}).get("id") or OPERATOR["id"] in (a.get("authors") or []):
             return "the operator is the requester or an author (separation of duties)"
         if self.record is None:
             return "no durable decision record composed (fail closed, E01)"
         return ""
+
+    @staticmethod
+    def _scenario(u: Any, a: Mapping[str, Any]) -> bool:
+        from asmh.verify.api import scenario_reviews
+        return a.get("id") in scenario_reviews(ReadView(u), str(a.get("project_id")))
+
+    def _reviewed_record(self, u: Any, a: Mapping[str, Any]) -> Any:
+        """The record a REVIEW is about, when it is of a type the rule lets the operator review and of the approval's project."""
+        subj = a.get("subject") or {}
+        for t in self.reviews if subj.get("type") == "artifact" else ():
+            p = u.projections.get(f"record:{t}", str(subj.get("id")))
+            if p is not None and p.data.get("project_id") == a.get("project_id"):
+                return p
+        return None
 
     def _write(self, record_id: str, project_id: str, d: "OperatorDecision", extra: Mapping[str, Any], *, key: str,
                prior: Any = None) -> None:
@@ -221,6 +320,16 @@ class EvaluationOperator:
             cur = u.projections.get("requirement", requirement_id)
         return cur if cur is not None and cur.state == "DRAFT" and not cur.data.get("derived_from") else None
 
+    @staticmethod
+    def _whole_set(u: Any, project_id: str, drafts: list) -> bool:
+        """May the project's requirements be submitted now? Paid run 51895543022: a SPEC approval binds the coverage report
+        of the whole set, so a member submitted while the requirements agent still writes (its ELICITATION task has not
+        handed over), or while another member still has the defects of its human review, can never be granted once that
+        other one changes. The set is submitted together; until then every submission waits."""
+        writing = any(t.data.get("project_id") == project_id and t.data.get("kind") == "ELICITATION"
+                      and t.state not in (*TASK_ENDED, "VERIFYING") for t in u.projections.list("task"))
+        return not writing and not any(p.data.get("quality_defects") for p in drafts)
+
     def submit_specs(self, project_id: str, requirements: Any) -> list[str]:
         """CR-0012 amendment 1, act SPEC_SUBMIT: on an evaluation project under the rule, submit (Q01) each DRAFT
         requirement whose automated review is attached to its CURRENT version and passes the SPEC checks, through C's
@@ -228,12 +337,15 @@ class EvaluationOperator:
         operator_allowed port says so). A requirement whose checks fail is left for a human; each (requirement,
         reviewed version) is decided and logged once."""
         self.reconcile(project_id, requirements=requirements)
+        if requirements.spec_held(project_id):           # SW3-05: nothing is decided (and logged) while it waits
+            return []
         with self.store.read() as u:
             project = u.projections.get("project", project_id)
             ok, _ = self.rule_check(None if project is None else project.data)
             drafts = [] if not ok else sorted(
                 (p for p in u.projections.list("requirement") if p.data.get("project_id") == project_id
                  and p.state == "DRAFT" and not p.data.get("derived_from")), key=lambda p: p.entity_id)
+            whole = self._whole_set(u, project_id, drafts)
         out = []
         for p in drafts:
             # checkpoint 20 (CP19-01 Pi drill): the checks and the decision key are read from ONE state of the draft.
@@ -276,6 +388,8 @@ class EvaluationOperator:
                 self.log.append(d)
                 out.append(f"left {p.entity_id} for a human: {sorted(failed)}")
                 continue
+            if not whole:
+                continue                                 # its set is not whole yet: wait, decide nothing
             self._write_act(p.entity_id, project_id, d.pending(), extra, key=act)      # N06
             # Fruntime-02 (pass 2): the submit is keyed by the content AND the attached set review, so an unchanged
             # member returned with its set is submitted again once the revised set has a new review (keyed by the
@@ -312,7 +426,6 @@ class EvaluationOperator:
         key = ("REGISTER_MANIFEST", f"{project_id}:{req.digest}")
         if key in self._acted:
             return []
-        self._acted.add(key)
         slice_id = ev.get("slice")
         sl = next((x for x in self.rule_check.protocol.get("slices") or () if x.get("id") == slice_id), None)
         qa = dict((sl or {}).get("qa_manifest") or {})
@@ -347,6 +460,9 @@ class EvaluationOperator:
                              checks, self.digest, "; ".join(f"{k}: {v}" for k, v in failed.items()))
         if self.record is not None:
             self._write_act(project_id, project_id, d, extra, key=f"register:{req.digest}")
+        # P0A-08, as in submit_specs: done only once it took effect and its final record is written. Marked before, an act that a full
+        # disk interrupted stayed PENDING for good in this process
+        self._acted.add(key)
         self.log.append(d)
         if failed:
             return [f"left the runtime manifest of {project_id} for a human QA: {sorted(failed)}"]
@@ -467,7 +583,6 @@ class EvaluationOperator:
         """Amendment 2: a protected test of a critical requirement, as D's store admitted it. `facts`: D's facts of
         the approval's subject test, read by `decide` before the state store was opened (they may run sandboxes)."""
         from asmh.arch.api import manual_design_reviewed
-        from asmh.core.api import ReadView
         pid = project.get("project_id")
         if not facts:
             return {"test_admitted": "no admitted protected test of this project for the approval's subject"}
@@ -476,15 +591,69 @@ class EvaluationOperator:
         ob = next((o for o in (comp or {}).get("test_obligations") or () if o.get("id") == facts.get("obligation_id")),
                   None)
         reviewed = manual_design_reviewed(view, pid)
+        rec = current_design_record(view, pid)
+        tiers = obligation_tiers(self.rule, bool(rec is not None and rec.data.get("compiled")))
         return {
-            "test_admitted": "" if facts.get("status") in ("PROPOSED", "ACCEPTED") else f"test is {facts.get('status')}",
+            **store_rule_checks(facts),
             "test_binds_exact_body_and_current_requirement": "; ".join(facts.get("binding_problems") or ()),
-            "obligation_tier2_of_reviewed_current_design": (
+            self.tier_check: (
                 why or "" if comp is None else "the current design record has no GRANTED REVIEW" if not reviewed else
                 f"obligation {facts.get('obligation_id')} is not in the current design record" if ob is None else
-                "" if ob.get("tier") == 2 else f"obligation {ob.get('id')} is tier {ob.get('tier')}, not 2"),
+                "" if ob.get("tier") in tiers else f"obligation {ob.get('id')} is tier {ob.get('tier')}, not "
+                f"{' or '.join(map(str, tiers))}"),
             "criterion_within_obligation": "" if ob is not None and facts.get("criterion") in (ob.get("criteria") or ())
-            else f"criterion {facts.get('criterion')} is not one of the obligation's criteria (SR-15)",
+            else f"criterion {facts.get('criterion')} is not one of the obligation's criteria (SR-15)"}
+
+    @staticmethod
+    def _owner_accepted(u: Any, project_id: str, facts: Mapping[str, Any], asked: Mapping[str, list[str]]) -> dict | None:
+        """The owner's yes to every question that is open now about exactly this test (asmh.verify: accepted_test); None: ask."""
+        from asmh.core.api import ReadView
+        from asmh.verify.api import accepted_test
+        yes = accepted_test(ReadView(u), project_id, str(facts.get("handle")), str(facts.get("body_digest")), facts.get("requirement") or {})
+        return None if yes is None or {q for qs in asked.values() for q in qs} - set(yes["questions"]) else yes
+
+    def _review(self, u, a, project: Mapping[str, Any]) -> dict[str, str]:
+        rec, pid = self._reviewed_record(u, a), project.get("project_id")       # not None: `_not_mine` left any other open
+        sid = rec.entity_id
+        if rec.entity_type == f"record:{RESEARCH_PLAN}":
+            errs = sorted(e.message for e in k5().validator("artifacts/research-plan.schema.json")
+                          .iter_errors(thaw(rec.data.get("plan"))))[:3]
+            return {"subject_record_current": "", "research_plan_k5_valid": "; ".join(errs)}
+        view = ReadView(u)
+        cur = current_design_record(view, pid)
+        if cur is None or cur.entity_id != sid:
+            return {"subject_record_current": "the design record under review is not the project's current one"}
+        # C10.19: whether an ALTERNATIVE selection is approved is the architecture review's decision; P07 checks both
+        return {"subject_record_current": "", **design_checks(cur, approved_criteria(view, pid), alternatives_approved=True, phase=self.phase)}
+
+
+def design_checks(record: Any, criteria: Sequence[str], *, alternatives_approved: bool, phase: int) -> dict[str, str]:
+    """The checks of the rule on a design record (`record.data["content"]`: its compilation) against the approved criteria: the operator makes
+    them, and the verification controller's service again, against the criteria that a person signed, before it takes a design (DEC28-02)."""
+    comp, why = compilation_of(record)
+    out = {"design_compilation_k5_valid": why}
+    if comp is None:
+        return out
+    cov = derive_coverage(comp, criteria, alternatives_approved=alternatives_approved, phase=phase) if criteria else {"verdict": "NO_CRITERIA"}
+    out["design_coverage_complete"] = "" if cov.get("verdict") == "COMPLETE" else (
+        "no APPROVED criteria" if not criteria else
+        "coverage INCOMPLETE: " + ", ".join(k for k, v in cov.items() if v and k != "verdict"))
+    return out
+
+
+def _compiled_tier1(view: Any, project_id: str, facts: Mapping[str, Any] | None) -> bool:
+    """The test is of a tier 1 obligation of the current design and the phase 2 design compiler wrote that design (its
+    record says so: the compiler is the only writer of `compiled`). A phase 1 design orders no tier 1 test."""
+    rec = current_design_record(view, project_id)
+    comp, _ = compilation_of(rec) if rec is not None and rec.data.get("compiled") else (None, "")
+    return any(o.get("id") == (facts or {}).get("obligation_id") and o.get("tier") == 1
+               for o in (comp or {}).get("test_obligations") or ())
+
+
+def store_rule_checks(facts: Mapping[str, Any]) -> dict[str, str]:
+    """The checks of the rule on a TEST_REVIEW that rest on the protected test store alone: the operator makes them, and the verification
+    controller's service again from its own store before it takes the operator's word (DEC28-01)."""
+    return {"test_admitted": "" if facts.get("status") in ("PROPOSED", "ACCEPTED") else f"test is {facts.get('status')}",
             "authored_without_candidate": "" if facts.get("saw_candidate") is False
             else "the test's author saw the candidate (or did not say)",
             # version 5, CR-0024 C3-C5: the controller's deterministic results for exactly this body (D only returns
@@ -494,34 +663,19 @@ class EvaluationOperator:
             # exemption)
             "vacuity_verified": _vacuity_problem(facts)}
 
-    def _review(self, u, a, project: Mapping[str, Any]) -> dict[str, str]:
-        subj = a.get("subject") or {}
-        sid, pid = subj.get("id", ""), project.get("project_id")
-        plan = u.projections.get(f"record:{RESEARCH_PLAN}", sid) if subj.get("type") == "artifact" else None
-        design = u.projections.get(f"record:{DESIGN_RECORD}", sid) if subj.get("type") == "artifact" else None
-        rec = plan or design
-        if rec is None or rec.data.get("project_id") != pid:
-            return {"subject_record_current": "the REVIEW is not about a research plan or design record of this "
-                                              "project (CR-0012 item 3)"}
-        if plan is not None:
-            errs = sorted(e.message for e in k5().validator("artifacts/research-plan.schema.json")
-                          .iter_errors(thaw(plan.data.get("plan"))))[:3]
-            return {"subject_record_current": "", "research_plan_k5_valid": "; ".join(errs)}
-        from asmh.core.api import ReadView
-        view = ReadView(u)
-        cur = current_design_record(view, pid)
-        if cur is None or cur.entity_id != sid:
-            return {"subject_record_current": "the design record under review is not the project's current one"}
-        comp, why = compilation_of(cur)
-        out = {"subject_record_current": "", "design_compilation_k5_valid": why}
-        if comp is None:
-            return out
-        crit = approved_criteria(view, pid)
-        cov = derive_coverage(comp, crit) if crit else {"verdict": "NO_CRITERIA"}
-        out["design_coverage_complete"] = "" if cov.get("verdict") == "COMPLETE" else (
-            "no APPROVED criteria" if not crit else
-            "coverage INCOMPLETE: " + ", ".join(k for k, v in cov.items() if v and k != "verdict"))
-        return out
+
+def open_test_questions(facts: Mapping[str, Any] | None) -> dict[str, list[str]]:
+    """Check -> the questions it leaves for a person, for a check that found nothing else (CR-0024 amendment 1). A check that failed, did not
+    run or does not say whether it left a question is not in it: no yes covers that."""
+    from asmh.verify.api import vacuity_verdict
+    out: dict[str, list[str]] = {}
+    analysis, ran = (facts or {}).get("analysis"), (facts or {}).get("vacuity")
+    if isinstance(analysis, Mapping) and analysis.get("ok") is True and isinstance(analysis.get("review"), (list, tuple)) and analysis["review"]:
+        out["test_analysis_passes"] = [str(q) for q in analysis["review"]]
+    if isinstance(ran, Mapping) and isinstance(ran.get("review"), (list, tuple)) and ran["review"] \
+            and vacuity_verdict({"mode": (facts or {}).get("mode") or "BLACK_BOX"}, ran, analysis=analysis)[0]:
+        out["vacuity_verified"] = [str(q) for q in ran["review"]]
+    return out
 
 
 def _analysis_problem(analysis: Any) -> str:
@@ -529,7 +683,15 @@ def _analysis_problem(analysis: Any) -> str:
     if not isinstance(analysis, Mapping):
         return "no controller analysis of this test body (CR-0024)"
     if analysis.get("ok") is True:
-        return ""
+        # V-WA-01: a question is for a person. The rule answers none, so the author gets the test back
+        asked = analysis.get("review")
+        if not isinstance(asked, (list, tuple)):
+            return "the analysis does not say whether it left a question for the review of the test"
+        if not asked:
+            return ""
+        # V-YA-01, V-ZD-02: each question says how a test is written that leaves none
+        return f"{'; '.join(map(str, asked))} Nobody but a person can answer that, and this review is a rule: assert each value directly in the " \
+               "test function, `assert answer == value`, not through an object that collects results"
     failed = [f"{k}: {(c or {}).get('detail') or 'failed'}" for k, c in (analysis.get("checks") or {}).items()
               if isinstance(c, Mapping) and c.get("ok") is False]
     return "; ".join(failed) or "the controller analysis did not pass"
@@ -543,8 +705,15 @@ def _vacuity_problem(facts: Mapping[str, Any]) -> str:
     for an IN_PROCESS test that imports no candidate module; a test whose mode the facts do not state is judged as
     BLACK_BOX (fail closed)."""
     from asmh.verify.api import vacuity_verdict
-    ok, why = vacuity_verdict({"mode": facts.get("mode") or "BLACK_BOX"}, facts.get("vacuity"))
-    return "" if ok else (why or "the test's vacuity is not verified")
+    ran = facts.get("vacuity")
+    ok, why = vacuity_verdict({"mode": facts.get("mode") or "BLACK_BOX"}, ran, analysis=facts.get("analysis"))
+    if not ok:
+        return why or "the test's vacuity is not verified"
+    # CR-0024 amendment 1: whether the test sees the bound of its criterion. A question is for a person; the author gets the test back
+    asked = ran.get("review", None if ran.get("capacities") else ())
+    if not isinstance(asked, (list, tuple)):
+        return "the vacuity result does not say whether the test sees the bound of its criterion"
+    return f"{'; '.join(map(str, asked))}. Nobody but a person can answer that, and this review is a rule" if asked else ""
 
 
 def _spec_submit_effects(u: Any, project_id: str) -> list[dict]:
@@ -860,7 +1029,7 @@ def operator_report(population: Any, *, audit: AuditBatch, clearance: AuditClear
                          "judgment: the results do not measure the value of human review."}
 
 
-__all__ = ["AUDIT_VERDICTS", "COMPLETION_FORMAT", "audit_disagreements", "audit_sheet", "completion_problems",
+__all__ = ["approved_rule_problem", "open_test_questions", "signed_scope", "store_rule_checks", "AUDIT_VERDICTS", "COMPLETION_FORMAT", "audit_disagreements", "audit_sheet", "completion_problems",
            "AUDITED_OUTCOMES", "AuditBatch", "AuditClearance", "AuditDisagreement", "DECISION_RECORD", "DESIGN_RECORD",
            "EvaluationOperator", "OPERATOR", "OUTCOMES", "OperatorDecision", "RESOLUTION_FORMAT", "RuleCheck",
            "TRIAL_RUNNER", "allowed_pairs", "audit_clearance", "audit_sample", "decision_population", "load_rule",

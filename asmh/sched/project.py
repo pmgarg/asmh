@@ -18,7 +18,7 @@ cancelled through the run (R09 then T19), the cancellation path of S1.2.6.
 """
 from __future__ import annotations
 
-from typing import Callable, Mapping
+from typing import Any, Callable, Mapping
 
 from asmh.core.api import Command, EffectContext, GuardContext, PolicyDenied, TransitionEngine, new_id, thaw
 from asmh.sched.scheduler import task_kinds
@@ -56,16 +56,20 @@ def _of_project(view, machine: str, project_id: str):
 
 
 def open_planning_task(ctx: EffectContext, pid: str, kind: str | None, *, reason: list | None = None,
-                       dedupe: bool = False) -> str | None:
+                       dedupe: bool = False, like: Mapping[str, Any] | None = None) -> str | None:
     """Create a control-plane task of `kind` for project `pid` in the effect's transaction (C03.planner_queue).
-    With `dedupe`, an existing unstarted control-plane task of the kind is reused (its id is returned)."""
+    With `dedupe`, an existing unstarted control-plane task of the kind is reused (its id is returned), but not one that the
+    scheduler ends without another run (V-SBA-02: its run was lost after its result, which knows nothing of this reason).
+    `like`: the data of an ended task of the kind this one repeats (`repeats`: its id): it asks the same question about the same areas."""
+    from asmh.sched.accepted_work import accepted_work
     kinds = task_kinds()
     if kind not in kinds["pre_specification"] + kinds["specification_bound"]:
         raise PolicyDenied(f"planning_task.create: unknown task kind {kind!r}")
     if dedupe:
         for t in _of_project(ctx.view, "task", pid):
             if (t.data.get("kind") == kind and is_control_plane_task(t.data)
-                    and t.state in ("PENDING", "BLOCKED", "READY") and not t.data.get("cancel_requested")):
+                    and t.state in ("PENDING", "BLOCKED", "READY") and not t.data.get("cancel_requested")
+                    and accepted_work(ctx.view, t) is None):
                 return t.entity_id
     prj = ctx.view.projection("project", pid)                # S1.3.4: a control-plane task runs under a budget
     pdata = {} if prj is None else thaw(prj.data)
@@ -82,6 +86,7 @@ def open_planning_task(ctx: EffectContext, pid: str, kind: str | None, *, reason
         data["risk_class"] = pdata["risk_class"]            # none: the task is not a K5 task and is refused
     if reason:
         data["reason"] = thaw(reason)
+    data.update({k: thaw(like[k]) for k in ("objective", "component_refs", "interface_refs", "repeats") if (like or {}).get(k)})
     budget = pdata.get("planning_budget") or pdata.get("budget")
     # K5 task.budget is required: a project that grants no budget gives its control-plane task a zero budget (nothing
     # granted), which budget_reserved refuses at every lease (fail closed, as a task without a budget always was)
@@ -146,6 +151,8 @@ class ProjectLifecycle:
     def __init__(self, engine: TransitionEngine | None = None,
                  may_hold: Callable[[Mapping[str, str], str], bool] | None = None):
         self.engine = engine
+        self.left_design: Callable[[EffectContext], None] | None = None      # phase 2: DesignCompiler.left_design
+        self.design_waits: Callable[[Any, str], str | None] | None = None      # phase 2: DesignCompiler.review_pending
         kinds = task_kinds()
         self.pre_spec = set(kinds["pre_specification"])
         self.may_hold = may_hold or (lambda actor, action: actor.get("kind") == "service" and
@@ -174,9 +181,14 @@ class ProjectLifecycle:
         found = approved_request_coverage_findings(ctx.view, ctx.entity.entity_id)
         return not found, "request coverage of the APPROVED specification is incomplete (CR-0021): " + "; ".join(found[:8])
 
-    @staticmethod
-    def increment_tasks_succeeded(ctx: GuardContext):
+    def increment_tasks_succeeded(self, ctx: GuardContext):
         tasks = _of_project(ctx.view, "task", ctx.entity.entity_id)
+        if self.design_waits is not None:
+            # phase 2: the build work of a design that is still being changed, or is not accepted yet, is not known, and no DESIGN
+            # task may run after this transition
+            designing = [t.entity_id for t in tasks if t.data.get("kind") == "DESIGN" and t.state not in FINISHED + ("FAILED_TERMINAL",)]
+            if designing or (why := self.design_waits(ctx.view, ctx.entity.entity_id)) is not None:
+                return False, f"design tasks still open: {designing}" if designing else why
         work = [t for t in tasks if t.data.get("kind") in ("IMPLEMENTATION", "REPAIR")]
         bad = [t.entity_id for t in work if t.state not in FINISHED]
         done = any(t.data.get("kind") == "IMPLEMENTATION" and t.state == "SUCCEEDED" for t in work)
@@ -208,7 +220,9 @@ class ProjectLifecycle:
         if missing:
             why = {t: sorted(f"{m.entity_id}:{m.data.get('status')}" for m in requests if m.data.get("task") == t)
                    or ["no merge request"] for t in missing}
-            return False, f"SUCCEEDED build tasks not merged into the product (N2-16): {why}"
+            return False, (f"SUCCEEDED build tasks not merged into the product (N2-16): {why}; candidates "
+                           f"{ {t: built[t] for t in missing} } (the owner leaves one out for good with a signed "
+                           f"INCREMENT_EXCLUSION exclude: task, candidate, reason)")
         return (done and not bad), f"implementation tasks not SUCCEEDED: {bad}"
 
     @staticmethod
@@ -235,7 +249,11 @@ class ProjectLifecycle:
             sysrec = ((ctx.command.guard_inputs or {}).get("system_record")
                       if ctx.command.transition_id == "P11" else None)
             reason = [{"type": SYSTEM_FAILURE_REASON, "id": sysrec}] if isinstance(sysrec, str) else None
+            if ctx.command.transition_id == "P09":      # the feedback record that asked for the redesign (FR-AC-08)
+                reason = thaw((ctx.command.guard_inputs or {}).get("feedback")) or None
             open_planning_task(ctx, ctx.entity_id, ctx.arg, reason=reason)
+            if ctx.command.transition_id == "P07" and self.left_design is not None:
+                self.left_design(ctx)                   # after its PLANNING task, which an invalidated task then reuses
         else:
             me = ctx.view.projection(ctx.machine, ctx.entity_id)
             pid = (me.data.get("project_id") if me is not None else None) or ctx.command.project_id

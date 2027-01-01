@@ -106,6 +106,17 @@ def test_a_proposed_hash_that_is_not_the_registrys_commits_no_admission(built):
     assert not admissions(p) and not decided(p, "dep.add")
 
 
+def test_a_package_the_registry_does_not_serve_commits_no_admission(built):
+    """RX3-07 (AT-FR-RS-08, FR-RL-01): a builder's proposal of a plausible name nobody published."""
+    p, impl, run, _, bearer, reg, _, b2 = built
+    body = {"ecosystem": "pypi", "name": "reqeusts-totally-real", "version": "99.0.0", "registry": "pypi-proxy",
+            "integrity_hash": "sha256:" + "0" * 64, "direct": True, "reason": "needed"}
+    assert "reqeusts-totally-real" not in reg.projects
+    r = propose(p, b2, run, bearer, impl, body)
+    assert r.body["status"] == "REJECTED", r.body
+    assert not admissions(p) and not decided(p, "dep.add")
+
+
 def test_an_ask_closure_opens_one_security_review_and_admits_nothing(built):
     p, impl, run, _, bearer, reg, _, b2 = built
     reg.add("asmhnew", "0.1.0", "X = 'new'\n",

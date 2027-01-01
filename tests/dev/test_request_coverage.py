@@ -47,6 +47,8 @@ PORT = crit("server.py is started with $PORT set to 9090", "a client sends GET /
             'the response is HTTP 200 with JSON body {"sum": 2}')
 BAD = crit("the service is running", "a client sends GET /add?a=x&b=1", "the response is HTTP 400")
 HEALTH = crit("the service is ready", "a client sends GET /health", "the response is HTTP 200")
+# from phase 2 a criterion says more than a status an empty product answers too
+READY = crit("the service is ready", "a client sends GET /health", 'the response is HTTP 200 with JSON body {"status": "UP"}')
 SCOPE = ["no other endpoints are served", "no persistence: nothing is written to disk",
          "no authentication is required"]
 
@@ -299,8 +301,8 @@ def test_composed_gate_review_spec_submit_binds_and_context(p):
     task = {**thaw(elic.data), "id": elic.entity_id}
     a = _draft(p, elic, 1, "add", cite("S1", "S2"), [LISTEN])                    # run 37: $PORT dropped
     _draft(p, elic, 2, "bad input", cite("S3"), [BAD])
-    _draft(p, elic, 3, "health", cite("S4", "S6"), [HEALTH])
-    _draft(p, elic, 4, "scope", cite("S5"), [HEALTH], prohibitions=SCOPE)
+    _draft(p, elic, 3, "health", cite("S4", "S6"), [READY])
+    _draft(p, elic, 4, "scope", cite("S5"), [READY], prohibitions=SCOPE)
 
     def gate():
         with p.store.read() as u:
@@ -369,8 +371,8 @@ def test_composed_owner_resolution_is_requested_once_and_only_the_owner_grant_ex
                      project_id=p.prj, actor=SVC, idempotency_key="er-1")
     for n, (title, refs, crits, pro) in enumerate([("add", cite("S1", "S2.a", "S2.b", "S2.c"), [LISTEN], ()),
                                                    ("bad", cite("S3"), [BAD], ()),
-                                                   ("health", cite("S4", "S6"), [HEALTH], ()),
-                                                   ("scope", cite("S5"), [HEALTH], SCOPE)]):
+                                                   ("health", cite("S4", "S6"), [READY], ()),
+                                                   ("scope", cite("S5"), [READY], SCOPE)]):
         _draft(p, elic, n, title, refs, crits, pro)
     review = p.req.attach_review(p.prj)
     assert [f["kind"] for f in review["coverage"]["findings"]] == ["UNRESOLVED"]

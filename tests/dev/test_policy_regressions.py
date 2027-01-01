@@ -84,10 +84,10 @@ def test_v4_changes_only_the_two_conditions():
     assert V4["deny"] == V3["deny"]
 
 
-def test_v4_active_v3_superseded():
+def test_v5_active_v4_and_v3_superseded():
     reg = json.loads((ROOT / "asmh/core/contracts/approved-policies.json").read_text())["policies"]
     v4 = next(p for p in reg if p["policy_id"] == "asmh-dependency-admission-v4")
-    assert v4["status"] == "ACTIVE" and v4["digest"] == record_digest(V4) == \
+    assert v4["status"] == "SUPERSEDED" and v4["superseded_by"] == "asmh-dependency-admission-v5" and v4["digest"] == record_digest(V4) == \
         "sha256:762fe1aacb56b906f2d5b0999d08e45038f57d74efbae27a498ef784128ad74c"
     v3 = next(p for p in reg if p["policy_id"] == "asmh-dependency-admission-v3")
     assert v3["status"] == "SUPERSEDED" and v3["superseded_by"] == "asmh-dependency-admission-v4"

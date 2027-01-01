@@ -31,6 +31,7 @@ from typing import Any, Callable, Mapping
 from asmh.arch.api import current_design_record
 from asmh.core.api import AsmhError, record_digest, thaw
 from asmh.verify.capabilities import obligation_route
+from asmh.verify.methods import methods_problem
 from asmh.verify.jobs import CONTROLLER
 from asmh.verify.product_loop import criteria_texts
 from asmh.verify.system import (BASELINE_RECORD, SYSTEM_RECORD, in_scope_criteria, system_scope,
@@ -54,10 +55,12 @@ def _system_records(view: Any, project_id: str) -> list[dict]:
 def product_qualification(*, evidence_store_of: Callable[[str], Any], protected_store_of: Callable[[str], Any],
                           evidence_status: Callable[..., str], policy_digest_of: Callable[[str], str | None],
                           environment_digest_of: Callable[[], str | None] | None,
-                          product_suite_of: Callable[[str], tuple[str, str] | None] | None = None
-                          ) -> Callable[[Any, str], dict]:
+                          product_suite_of: Callable[[str], tuple[str, str] | None] | None = None,
+                          phase: int = 1, timing: Any = None,
+                          confirmed_methods: Callable[[Any, str], list] | None = None) -> Callable[[Any, str], dict]:
     """``fn(view, project_id) -> scope`` (see the module docstring). The ports are the ones A composes for
-    ``system_evidence`` (P12), so qualification and system verification judge evidence the same way."""
+    ``system_evidence`` (P12), so qualification and system verification judge evidence the same way. `confirmed_methods`:
+    the engine's (who signed how each criterion is verified); without it nothing is qualified."""
 
     def scope(view: Any, project_id: str) -> dict:
         problems: list[str] = []
@@ -75,17 +78,19 @@ def product_qualification(*, evidence_store_of: Callable[[str], Any], protected_
         if comp is None:
             problems.append(f"no current design compilation: {why}")
         else:
-            sc = system_scope(comp, criteria)
+            sc = system_scope(comp, criteria, phase=phase)
             cli = tuple(sc["cli_criteria"])
             by_id = {o["id"]: o for o in comp.get("test_obligations") or () if isinstance(o, Mapping) and o.get("id")}
             texts = criteria_texts(view, project_id)     # N4-04: routed with the approved criteria texts
             for e in sc["expected"]:
                 o = by_id.get(e["id"], {})
-                route, rwhy = obligation_route(o, comp, criteria_texts=texts)
+                route, rwhy = obligation_route(o, comp, criteria_texts=texts, phase=phase, timing=timing)
                 obligations.append({"id": e["id"], "criteria": list(sc["obligation_criteria"].get(e["id"], [])),
                                     "tier": o.get("tier"), "route": route})
                 if route is None:
                     problems.append(f"obligation {e['id']} has no verification route: {rwhy}")
+            if unsigned := methods_problem(view, project_id, confirmed_methods, phase=phase, timing=timing):
+                problems.append(unsigned)
             if sc["uncovered"]:
                 problems.append(f"in-scope criteria no test obligation covers: {list(sc['uncovered'])}")
             if not obligations and not cli:
@@ -123,8 +128,9 @@ def product_qualification(*, evidence_store_of: Callable[[str], Any], protected_
                                   environment_digest_of() if environment_digest_of is not None else None,
                                   product_suite_of(project_id) if product_suite_of is not None else None)
             revoked = estore.revoked_ids()
-            # cold review P2-10: every covered criterion needs its own current PASS record (one record per criterion,
-            # run 32), not one good key per obligation; a record must name the obligation it is filed under
+            # cold review P2-10: every covered criterion needs its own current PASS record, not one good key per
+            # obligation; a record must name the obligation it is filed under. E2E-04: a record exists only for a
+            # criterion a test exercised, and each obligation needs its own for each of its criteria (DEC28B-01)
             want = [(o["id"], o["id"], set(o["criteria"]), lambda k, oid=o["id"]: k.partition("#")[0] == oid)
                     for o in obligations]
             want += [(f"cli:{c}", None, {c}, lambda k, c=c: k.partition("#")[2] == c) for c in cli]
@@ -155,10 +161,10 @@ def product_qualification(*, evidence_store_of: Callable[[str], Any], protected_
                         covered.add(crit)
                 if not good:
                     problems.append(f"{name}: no current authenticated PASS evidence for the product candidate")
-                elif need - covered:
+                evidence[name] = sorted(good)
+                if good and need - covered:
                     problems.append(f"{name}: no current authenticated PASS evidence for covered criteria "
                                     f"{sorted(need - covered)}")
-                evidence[name] = sorted(good)
 
         body = {"format": FORMAT, "project_id": project_id, "candidate": candidate, "tree": tree,
                 "candidate_digest": rec.get("candidate_digest") if rec else None,

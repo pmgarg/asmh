@@ -122,6 +122,10 @@ def test_a_failing_start_checkpoint_port_holds_the_confirmed_regression(pl):
     assert "checkpoint store unavailable" in base["unrestorable"]
 
 
+class Killed(BaseException):
+    """The process ends here: no `except Exception` of the product may see it (a turn's ordinary errors are kept to their task)."""
+
+
 @needs_grader
 def test_a_crash_while_recording_the_start_checkpoint_never_downgrades_and_converges(pl, monkeypatch):
     """The shadow ref is written, then the process dies before the record commits: the task stays VERIFYING with no
@@ -132,11 +136,11 @@ def test_a_crash_while_recording_the_start_checkpoint_never_downgrades_and_conve
     def put_record(record_type, record_id, data, **kw):
         if record_type == "checkpoint" and str(kw.get("idempotency_key", "")).endswith(":start") and not crashed:
             crashed.append(record_id)
-            raise RuntimeError("control plane killed while recording the start checkpoint")
+            raise Killed("control plane killed while recording the start checkpoint")
         return real(record_type, record_id, data, **kw)
     monkeypatch.setattr(pl.p.eng, "put_record", put_record)
     ra, good, rb, bad = pl.regressed()
-    with pytest.raises(RuntimeError):
+    with pytest.raises(Killed):
         pl.work()
     d = pl.data(pl.b)
     assert crashed and pl.state(pl.b) == "VERIFYING" and "last_failure" not in d and "current_diagnosis" not in d

@@ -355,7 +355,24 @@ class Reconciler:
         self.observe(args.get("intent_id") or args.get("entity_id"))
 
     def reconcile_pending(self) -> dict[str, str]:
-        """Observe every UNKNOWN intent once more (the maintenance slot calls this). Returns intent -> state."""
+        """Observe every UNKNOWN intent once more (the maintenance slot calls this). Returns intent -> state.
+
+        Internal review CORE-04: an EXECUTING intent whose dispatch is over (no `intent.execute` row of it is PENDING any more) is
+        moved to UNKNOWN first (I03). A store write that failed after the claim raised to the outbox, whose next attempt sees an
+        intent that is claimed and ends the row; only a restart's recovery moved such an intent before, so an effect already
+        made stayed undecided and blocked its target."""
+        with self.engine.store.read() as u:
+            intents = u.projections.list(MACHINE)
+            executing = [p for p in intents if p.state == "EXECUTING"]
+            open_rows = {thaw(i.args).get("intent_id") for i in u.outbox.items()
+                         if i.effect == "intent.execute" and i.state == "PENDING"} if executing else set()
+        for it in executing:
+            if it.entity_id not in open_rows:
+                try:
+                    self.engine.transition(Command(MACHINE, it.entity_id, "I03", it.version, RECONCILER,
+                                                   f"dispatch_over:{it.entity_id}:{it.version}", it.data["project_id"]))
+                except Conflict:
+                    continue                              # its executor recorded an outcome meanwhile: that one stands
         with self.engine.store.read() as u:
             pending = [p.entity_id for p in u.projections.list(MACHINE) if p.state == "UNKNOWN"]
         return {i: self.observe(i) for i in pending}
@@ -365,6 +382,12 @@ class Reconciler:
             it = u.projections.get(MACHINE, intent_id)
         if it is None or it.state != "UNKNOWN":
             return None if it is None else it.state
+        if not isinstance(it.data.get("executed_at"), (int, float)):
+            # the executor commits `executed_at` before the external call, so none was made; the settle window is measured from
+            # now, which is no earlier than any call could be. Without a time the absence could never be confirmed (CORE-04)
+            it = self.engine.record_data(MACHINE, intent_id, {"executed_at": self.clock()}, expected_version=it.version,
+                                         project_id=it.data["project_id"], actor=RECONCILER,
+                                         note="no recorded call: the settle window starts now")
         adapter = self.adapters.get(it.data["kind"])
         try:
             observed, detail = adapter.observe(thaw(it.data)) if adapter else ("INDETERMINATE", {"reason": "no adapter"})

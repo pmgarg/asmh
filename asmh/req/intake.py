@@ -49,6 +49,14 @@ def consultation_record(*, consultation_id: str, task: Mapping[str, Any], run_id
             "criterion_ref": b.get("criterion_ref"), "status": "OPEN", "used": False}
 
 
+def question_digest(record: Mapping[str, Any]) -> str:
+    """What a signed answer names (RUN-05): the question exactly as it was asked. The record's later fields (its approval, the
+    answer) are not in it."""
+    r = thaw(record)
+    return record_digest({k: r.get(k) for k in ("id", "task", "question", "options", "blocking", "requirement_ref",
+                                                "criterion_ref")})
+
+
 def answer_consultation(record: Mapping[str, Any], *, choice: str, principal: Mapping[str, str],
                         changes_scope: bool = False, at: str) -> dict[str, Any]:
     """A human owner answers with one of the options (kernel answer_consultation)."""

@@ -1,5 +1,5 @@
 diff --git a/boltons/strutils.py b/boltons/strutils.py
-index 39ef449..8e90d64 100644
+index 39ef449..60e523a 100644
 --- a/boltons/strutils.py
 +++ b/boltons/strutils.py
 @@ -883,7 +883,7 @@ def args2cmd(args, sep=' '):
@@ -26,18 +26,22 @@ index 39ef449..8e90d64 100644
  
      """
      output = []
-@@ -906,8 +911,14 @@ def parse_int_list(range_string, delim=',', range_delim='-'):
+@@ -906,8 +911,17 @@ def parse_int_list(range_string, delim=',', range_delim='-'):
  
          # Range
          if range_delim in x:
+-            range_limits = list(map(int, x.split(range_delim)))
+-            output += list(range(min(range_limits), max(range_limits)+1))
 +            step = 1
-+            if step_delim and step_delim in x:
-+                x, step_text = x.split(step_delim, 1)
++            range_limits = x.split(range_delim)
++            # Only the end of the range is searched for a step, so that a
++            # *range_delim* that contains *step_delim* works as before.
++            if step_delim and step_delim in range_limits[-1]:
++                range_limits[-1], step_text = range_limits[-1].split(step_delim, 1)
 +                step = int(step_text)
 +                if step < 1:
 +                    raise ValueError(f'step must be a positive integer: {step_text!r}')
-             range_limits = list(map(int, x.split(range_delim)))
--            output += list(range(min(range_limits), max(range_limits)+1))
++            range_limits = list(map(int, range_limits))
 +            output += list(range(min(range_limits), max(range_limits)+1, step))
  
          # Empty String

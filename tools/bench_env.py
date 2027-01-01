@@ -19,7 +19,9 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -31,7 +33,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from asmh.core.api import PolicyDenied, ValidationError, bounded  # noqa: E402
 from asmh.evals import execution_identity as EI  # noqa: E402
+from asmh.security.drive_tree import NoFolder, dump_tree  # noqa: E402
 from asmh.security.gateway import GatewayConfig, ModelGateway, Price  # noqa: E402
 from asmh.security.model_routes import ModelRoute, RoutedGateway, RunRequirements, load_ledger  # noqa: E402
 from asmh.security.reservation_rules import BENCHMARK, evaluate  # noqa: E402
@@ -54,6 +58,19 @@ PINS = {
 }
 FC_BINARY_SHA256 = "7d3924e0c8761edafbf85cb2a94c268ffad249644a40fd02d4e15cde4c206f6e"  # from the release SHA256SUMS
 PROBE_JOB = "#!/bin/sh\nexec python3 /opt/asmh/isolation_probe.py --workspace /workspace{gw}\n"
+
+
+def net_down(slot: int) -> None:
+    subprocess.run(["sudo", "-n", NET_HELPER, "down", str(slot)], capture_output=True)
+
+
+def net_up(slot: int) -> None:
+    """A fresh tap and firewall table for this slot. What sudo or the helper says is the error: a user without the sudoers line and a
+    tap that somebody holds look the same by their exit status."""
+    net_down(slot)
+    r = subprocess.run(["sudo", "-n", NET_HELPER, "up", str(slot)], capture_output=True, text=True, errors="replace")
+    if r.returncode:
+        raise RuntimeError(f"the network helper {NET_HELPER} did not set up slot {slot}: {(r.stderr or r.stdout).strip()[-500:] or f'exit {r.returncode}'}")
 
 
 def _no_upstream(path, headers, body):
@@ -107,14 +124,23 @@ def fetch(d: Path) -> int:
 
 
 def _debugfs_cat(image: Path, path: str) -> str:
-    r = subprocess.run(["debugfs", "-R", f"cat {path}", str(image)], capture_output=True, text=True)
-    return r.stdout
+    """The text of a file on the drive, "" when there is none. debugfs exits 0 whatever happened (P0A-03): anything else it says means
+    that the text may be a part of the file, which must not pass for the whole (the search for the provider key reads it). A file of holes
+    costs the guest nothing and claims any size, so more than ``bounded.MAX_OUTPUT`` is refused, not read (FR-16-2)."""
+    r = bounded.run(["debugfs", "-R", f"cat {path}", str(image)], timeout=600)
+    if isinstance(r, bounded.Flooded):
+        raise ValidationError(f"{path} of the drive {Path(image).name} is longer than {bounded.MAX_OUTPUT >> 20} MB: not read")
+    said = [ln for ln in r.stderr.decode(errors="replace").splitlines() if ln.strip() and not re.match(r"debugfs \d", ln) and "File not found" not in ln]
+    if said or r.returncode:
+        raise ValidationError(f"{path} of the drive {Path(image).name} could not be read: {'; '.join(said)[:300] or r.returncode}")
+    return r.stdout.decode(errors="replace")
 
 
 def boot(artefacts: Path, rootfs: Path, out: Path, timeout_s: int = 300, slot: int | None = None) -> int:
     """slot None: no network interface (stage 1). slot N: tap asmh-tN via the root helper, the model gateway on
     172.31.N.1:18080 with a canary credential and no upstream, and the probe's gateway checks (stage 2)."""
     out.mkdir(parents=True, exist_ok=True)
+    (out / "report.json").unlink(missing_ok=True)        # DEC28-10: an older run's verdict never stands for this one
     fc, kernel = artefacts / "firecracker", artefacts / "vmlinux"
     for p, want in ((fc, FC_BINARY_SHA256), (kernel, PINS["vmlinux"][1])):
         if _sha(p) != want:
@@ -153,8 +179,7 @@ def boot(artefacts: Path, rootfs: Path, out: Path, timeout_s: int = 300, slot: i
     canary = "ASMHCANARY-" + os.urandom(16).hex()          # the gateway's 'credential': must never reach the guest
     srv, gw = None, None
     if net is not None:
-        subprocess.run(["sudo", "-n", NET_HELPER, "down", str(slot)], capture_output=True)
-        subprocess.run(["sudo", "-n", NET_HELPER, "up", str(slot)], check=True)
+        net_up(slot)
         gw = ModelGateway(GatewayConfig("api.anthropic.com", {"asmh-isolation-probe-model": Price(1.0, 5.0)}, 0.0001,
                                         lambda: canary), transport=_no_upstream)
         srv = gw.serve(net.host_ip, GATEWAY_PORT)
@@ -170,7 +195,7 @@ def boot(artefacts: Path, rootfs: Path, out: Path, timeout_s: int = 300, slot: i
     finally:
         if srv is not None:
             srv.shutdown()
-            subprocess.run(["sudo", "-n", NET_HELPER, "down", str(slot)], capture_output=True)
+            net_down(slot)
     secs = round(time.monotonic() - t0, 1)
     probe_out = _debugfs_cat(ws, "/.asmh/out/stdout").strip()
     job_exit = _debugfs_cat(ws, "/.asmh/out/exit_code").strip()
@@ -228,8 +253,8 @@ def benchmark_reservation(budget_usd: float) -> tuple[str, Path]:
                          f"{RESERVATION_ENV} (the dispatch's OPEN benchmark reservation); nothing was spent")
     try:
         d = load_ledger(ledger)
-    except (OSError, ValueError) as e:
-        raise SystemExit(f"refused: [LEDGER] the ledger {ledger} cannot be read: {type(e).__name__}") from e
+    except PolicyDenied as e:
+        raise SystemExit(f"refused: {e}") from e
     v = evaluate(d, run, budget_usd, BENCHMARK)
     if not v.ok:
         raise SystemExit(f"refused: [{v.code}] {v.reason}")
@@ -261,6 +286,16 @@ def require_replay_gate(reservation: str | None = None) -> dict:
         return require_gate_pass(repo=ROOT, reservation=reservation)
     except ReplayGateError as exc:
         raise SystemExit(str(exc)) from None
+
+
+def require_owner_signatures(tool: str, reservation: str, *, budget_usd: float, model: str, settings: dict | None = None) -> dict:
+    """V-VA-04 (owner decisions 4 and 21): a paid step runs only under the owner's own signatures of the evaluation protocol and of the data
+    it sends, both for exactly this run (tests/dev/owner_paid_tool.py). SystemExit otherwise: nothing is spent."""
+    from tests.dev.owner_paid_tool import OwnerProtocolRefused, require_owner
+    try:
+        return require_owner(tool, reservation, budget_usd=budget_usd, model=model, settings=settings)
+    except OwnerProtocolRefused as exc:
+        raise SystemExit(f"refused: {exc}; nothing was spent") from None
 
 
 def benchmark_gateway(cfg: GatewayConfig, reservation: str, ledger_path: Path, transport=None,
@@ -335,7 +370,9 @@ def trial(artefacts: Path, rootfs: Path, out: Path, slot: int, budget_usd: float
     require_paid_identity()                              # C1-02: before the artefacts, the key or the gateway
     require_replay_gate(reservation)                     # FEVALS-05 / CP23-06: the $0 replay passed for this commit,
     #                                                      run attempt, reservation and the current governance
+    require_owner_signatures("bench_env", reservation, budget_usd=budget_usd, model=TRIAL_MODEL)
     out.mkdir(parents=True, exist_ok=True)
+    (out / "report.json").unlink(missing_ok=True)        # DEC28-10: an older run's verdict never stands for this one
     fc, kernel = artefacts / "firecracker", artefacts / "vmlinux"
     for p, want in ((fc, FC_BINARY_SHA256), (kernel, PINS["vmlinux"][1])):
         if _sha(p) != want:
@@ -370,8 +407,7 @@ def trial(artefacts: Path, rootfs: Path, out: Path, slot: int, budget_usd: float
     (out / "vm-config.json").write_text(json.dumps(cfg, indent=1))
     gw = benchmark_gateway(GatewayConfig("api.anthropic.com", {TRIAL_MODEL: TRIAL_PRICE}, budget_usd, secret,
                                          usage_log=str(out / "usage.jsonl")), reservation, ledger_path)
-    subprocess.run(["sudo", "-n", NET_HELPER, "down", str(slot)], capture_output=True)
-    subprocess.run(["sudo", "-n", NET_HELPER, "up", str(slot)], check=True)
+    net_up(slot)
     srv = gw.serve(net.host_ip, GATEWAY_PORT)
     t0 = time.monotonic()
     try:
@@ -384,7 +420,7 @@ def trial(artefacts: Path, rootfs: Path, out: Path, slot: int, budget_usd: float
                 vm_exit, timed_out = None, True
     finally:
         srv.shutdown()
-        subprocess.run(["sudo", "-n", NET_HELPER, "down", str(slot)], capture_output=True)
+        net_down(slot)
     secs = round(time.monotonic() - t0, 1)
     job_out = _debugfs_cat(ws, "/.asmh/out/stdout")
     agent_log = _debugfs_cat(ws, "/.asmh/out/agent.log")
@@ -463,8 +499,7 @@ def agent_vm_session(artefacts: Path, rootfs: Path, out: Path, slot: int, seed: 
     if problems:
         raise RuntimeError(f"generated VM config: {problems}")
     (out / "vm-config.json").write_text(json.dumps(cfg, indent=1))
-    subprocess.run(["sudo", "-n", NET_HELPER, "down", str(slot)], capture_output=True)
-    subprocess.run(["sudo", "-n", NET_HELPER, "up", str(slot)], check=True, capture_output=True)
+    net_up(slot)
     srv = gateway.serve(net.host_ip, GATEWAY_PORT)
     t0 = time.monotonic()
     try:
@@ -478,15 +513,34 @@ def agent_vm_session(artefacts: Path, rootfs: Path, out: Path, slot: int, seed: 
     finally:
         srv.shutdown()
         srv.server_close()
-        subprocess.run(["sudo", "-n", NET_HELPER, "down", str(slot)], capture_output=True)
+        net_down(slot)
     return {"workspace": ws, "environment_digest": env.digest(), "host_ip": net.host_ip,
             "vm": {"exit": vm_exit, "timed_out": timed_out, "seconds": round(time.monotonic() - t0, 1)}}
 
 
-def debugfs_rdump(image: Path, src: str, dest: Path) -> None:
-    """Copy directory `src` out of an ext4 image into `dest` (created), rootless."""
-    dest.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["debugfs", "-R", f"rdump {src} {dest}", str(image)], capture_output=True, check=True)
+def take_tree(image: Path, src: str, dest: Path) -> bool:
+    """The folder `src` of a finished VM's drive as the new folder `dest`: complete or an error (P0A-03, drive_tree.py), never a part of
+    it. False when the drive holds no such folder: the agent removed it or put something else in its place.
+
+    The agent's files keep who may read them, seen from the agent: what it could read itself, the grader's user can; what it had
+    closed even to itself only the controller can, so that one such file cannot stop a run (P0A-01)."""
+    if dest.exists():
+        shutil.rmtree(dest)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        was = dump_tree(image, src, dest)
+    except NoFolder:
+        return False
+    def open_up(p: Path) -> None:
+        mode = p.lstat().st_mode
+        if not stat.S_ISLNK(mode):
+            mine = was.get(b"" if p == dest else os.fsencode(p.relative_to(dest)), stat.S_IMODE(mode))
+            p.chmod(mine | (mine & 0o500) >> 3 | (mine & 0o500) >> 6 | (0o700 if stat.S_ISDIR(mode) else 0o600))
+    open_up(dest)
+    for at, folders, files in os.walk(dest):                 # topdown: a folder is opened before it is walked
+        for name in folders + files:
+            open_up(Path(at) / name)
+    return True
 
 
 def check_key(key_file: str) -> int:

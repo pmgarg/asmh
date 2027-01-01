@@ -1,0 +1,263 @@
+{
+ "id": "web-form",
+ "set": "DEVELOPMENT",
+ "about": "A form in front of the service. Nothing in phase 2 drives a browser, so the plane must stop such a design before planning and say why; the compiled order is still data, API, view.",
+ "request": "An employee enters an expense in a form and the expense is stored.",
+ "requirements": [
+  {
+   "key": "R2",
+   "title": "Store expenses",
+   "statement": "The service stores a submitted expense.",
+   "kind": "FUNCTIONAL",
+   "priority": "MANDATORY",
+   "criteria": [
+    {
+     "key": "R2.AC1",
+     "given": "an employee with a complete expense of 80 EUR",
+     "when": "the employee sends POST /expenses",
+     "then": "the response is HTTP 201 with the id of the new expense"
+    }
+   ],
+   "sources": [
+    {
+     "source_id": "request",
+     "kind": "SECTION",
+     "value": "S1"
+    }
+   ]
+  },
+  {
+   "key": "R3",
+   "title": "Enter an expense",
+   "statement": "An employee enters an expense in a form.",
+   "kind": "FUNCTIONAL",
+   "priority": "OPTIONAL",
+   "criteria": [
+    {
+     "key": "R3.AC1",
+     "given": "an employee on the expense form with amount 80",
+     "when": "the employee presses Submit",
+     "then": "the page shows the id of the new expense"
+    }
+   ],
+   "sources": [
+    {
+     "source_id": "request",
+     "kind": "SECTION",
+     "value": "S1"
+    }
+   ]
+  }
+ ],
+ "reference": {
+  "words": {
+   "things": [
+    "expense"
+   ],
+   "fields": {
+    "label": "employee|department"
+   }
+  },
+  "interfaces": {
+   "submit": {
+    "kind": [
+     "API_OPERATION"
+    ],
+    "criteria": [
+     "R2.AC1"
+    ],
+    "accepts": [
+     {
+      "role": "amount",
+      "holds": [
+       80,
+       "80"
+      ],
+      "refuses": [
+       "x",
+       true,
+       {},
+       []
+      ]
+     }
+    ],
+    "answers": [
+     {
+      "role": "identifier",
+      "holds": [
+       "EXP-2"
+      ],
+      "refuses": [
+       5,
+       true,
+       {},
+       []
+      ],
+      "whole": true
+     }
+    ],
+    "says": [
+     {
+      "any": [
+       {
+        "means": "stored"
+       },
+       {
+        "status": 201
+       }
+      ],
+      "otherwise": "stored|saved|created|recorded|accepted|20[01]"
+     }
+    ],
+    "request": "POST /expenses",
+    "input": {
+     "role": "amount",
+     "of": "amount|value|total|sum|price|cost",
+     "in": "expense|request|body|submission|form",
+     "given": 80
+    }
+   },
+   "record": {
+    "kind": [
+     "DATA_ENTITY"
+    ],
+    "criteria": [
+     "R2.AC1"
+    ],
+    "signature": {
+     "entity": "(?i)expense"
+    },
+    "holds": [
+     {
+      "role": "identifier",
+      "holds": [
+       "EXP-2"
+      ],
+      "refuses": [
+       5,
+       true,
+       {},
+       []
+      ]
+     },
+     {
+      "role": "amount",
+      "holds": [
+       80,
+       "80"
+      ],
+      "refuses": [
+       "x",
+       true,
+       {},
+       []
+      ]
+     }
+    ],
+    "says": [
+     {
+      "any": [
+       {
+        "means": "kept"
+       },
+       {
+        "means": "identified"
+       }
+      ]
+     }
+    ],
+    "input": {
+     "of": "\\bid\\b|identifier|expense",
+     "in": "record"
+    }
+   },
+   "form": {
+    "kind": [
+     "UI_VIEW"
+    ],
+    "criteria": [
+     "R3.AC1"
+    ],
+    "says": [
+     {
+      "means": "shown",
+      "of": "(?i)\\bid\\b|identif|number"
+     }
+    ],
+    "input": {
+     "role": "amount",
+     "of": "amount|value|total|sum|price|cost",
+     "in": "expense|request|body|submission|form",
+     "given": 80
+    }
+   }
+  },
+  "flows": [
+   {
+    "between": [
+     "submit",
+     "record"
+    ],
+    "fields": [
+     {
+      "role": "amount",
+      "holds": [
+       80,
+       "80"
+      ],
+      "refuses": [
+       "x",
+       true,
+       {},
+       []
+      ]
+     }
+    ]
+   },
+   {
+    "between": [
+     "form",
+     "submit"
+    ],
+    "fields": [
+     {
+      "role": "amount",
+      "holds": [
+       80,
+       "80"
+      ],
+      "refuses": [
+       "x",
+       true,
+       {},
+       []
+      ]
+     }
+    ]
+   }
+  ],
+  "assertions": {
+   "R2.AC1": [
+    "\\b201\\b",
+    "\\bid\\b"
+   ],
+   "R3.AC1": [
+    "\\bid\\b"
+   ]
+  },
+  "domain": [
+   "WEB_SAAS"
+  ],
+  "order": [
+   [
+    "record",
+    "submit"
+   ],
+   [
+    "submit",
+    "form"
+   ]
+  ],
+  "blocked": "needs a browser driver"
+ }
+}

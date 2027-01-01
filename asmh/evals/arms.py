@@ -29,7 +29,7 @@ import inspect
 from dataclasses import dataclass, field
 from typing import Any, Mapping
 
-from asmh.core.api import record_digest, thaw
+from asmh.core.api import record_digest, same_json, thaw
 
 COMPARISON_KINDS = ("STANDALONE", "SPEC_DRIVEN", "BEST_OF_N", "REFINEMENT", "MINIMAL_HOH")
 ASMH = "ASMH"
@@ -116,7 +116,7 @@ def comparison_mechanism_problems(m: "ArmMechanism") -> list[str]:
                    f"implementations could share one identity (cold review 1 P2-8)")
     live = getattr(m.composed, "settings", None)
     declared = {k: v for k, v in thaw(m.settings).items() if k != "model"}
-    if not callable(live) or thaw(live()) != declared:
+    if not callable(live) or not same_json(live(), declared):
         out.append(f"the declared settings of the {m.kind} mechanism are not the settings it runs with "
                    f"(checkpoint 21)")
     return out
@@ -166,10 +166,10 @@ def mechanism_problems(p: Mapping[str, Any], arm: str, m: ArmMechanism | None,
     if ignored:
         out.append(f"arm {arm}: the composed mechanism does not apply the registered difference {ignored}: it is no "
                    f"ablation (CP18-03)")
-    if any(thaw(m.settings).get(k) != v for k, v in diff.items()):
+    if any(not same_json(thaw(m.settings).get(k), v) for k, v in diff.items()):
         out.append(f"arm {arm}: the composed mechanism's settings do not carry the registered difference (CP18-03)")
     conf = preregistered or {}
-    if conf.get("config_digest") != m.config_digest() or thaw(conf.get("settings")) != m.identity():
+    if conf.get("config_digest") != m.config_digest() or not same_json(conf.get("settings"), m.identity()):
         out.append(f"arm {arm}: the preregistered configuration {conf.get('config_digest')} is not the identity of "
                    f"the composed mechanism {m.config_digest()} (CP18-03)")
     return out

@@ -19,9 +19,9 @@ Controls (the reference kernel's kinds, plus NOT_ADMITTED for the durable engine
   HUMAN_APPROVED    shown to a human who approves the record (the approval binds its digest)
   CONST             the schema allows one value
   UNUSED            no guard or controller decision reads the field
-  NOT_ADMITTED      the proposal kind is not admitted by the phase-1 control plane (the run sink rejects every
-                    proposal kind except task_graph.update, which only the planner's PlannerAdmission commits);
-                    the field must be registered with a real control before its kind is admitted
+  NOT_ADMITTED      no committer of the kind is composed in this phase, so the proposal pipeline rejects every
+                    proposal of it; its fields must be registered with their real controls before its kind is
+                    added to ADMITTED_PROPOSALS (a test holds that list equal to the composed committers' kinds)
   OPEN              no structural control yet (honest gap, not a pass)
 
 Type 4 (approvals not bound to what they authorise). GRANTED_USES lists every function in asmh/ that reads an
@@ -46,7 +46,17 @@ EXPLICIT_FIELDS = frozenset({"task-graph-update.add_tasks[].repairs_incident",
 
 RUNTIME_REQUESTS = ("runtime/heartbeat", "runtime/telemetry-batch", "runtime/permission-request", "events/proposal",
                     "runtime/run-result")
-ADMITTED_PROPOSALS = frozenset({"task-graph-update"})
+# the kinds the composed plane has a committer for (composition.proposal_pipeline: A, B, C, D), as schema names: each claim
+# field of these is named below by hand, so a new one fails the build
+ADMITTED_PROPOSALS = frozenset({
+    "task-graph-update", "research-plan-update", "interface-contract-update", "adr-draft", "design-compilation-submit",
+    "memory-propose", "trace-link-propose", "dependency-add",
+    "requirement-draft", "requirement-derive", "requirement-clarify", "discovery-report-submit", "consultation-request",
+    "elicitation-report-submit", "constraint-add",
+    "protected-test-submit", "merge-request", "rubric-score-submit",
+    # composed from phase 2 on
+    "research-evidence-add", "spike-report-submit", "research-report-submit", "claim-verdict-submit", "experiment-dependency-add",
+    "implementation-provenance-submit"})
 
 
 def _schemas() -> Iterator[tuple[str, dict[str, Any]]]:
@@ -103,6 +113,13 @@ _LEASE = ("MUST_EQUAL", "C's B2 gate (RunEndpoints._lease_problem): must equal t
 _RUN = ("MUST_EQUAL", "must equal the path run, and the bearer's run (EngineRunDirectory.authenticate); a token is "
         "accepted only on its own run's endpoints")
 _TASK = ("MUST_EQUAL", "must equal the run's task (RunEndpoints: proposal/result task_id differs -> refused)")
+_PROJECT = ("MUST_EQUAL", "the kind's committer refuses an artifact that names another project than the proposing run's")
+_AUTHOR = ("UNUSED", "no guard reads it: the committed record names the proposing run or task from the controller's own state")
+_PLAN = ("BOUND_APPROVAL", "no guard reads it: the plan as a whole counts at P05 only with a GRANTED REVIEW bound to its digest "
+         "(DesignStagePredicates.research_resolved)")
+_REPORT = ("RESTRICTS_ONLY", "an open entry stops Q01 (no_blocking_ambiguity, the automated review); any other value only lifts "
+           "that stop: Q02 still needs the owner's SPEC approval of the requirement's content and cited assumptions, and an "
+           "entry that names a part of the request is resolved only by the owner's approval (asmh.req.coverage)")
 
 CLAIM_CONTROLS: dict[str, tuple[str, str]] = {
     # ---- K1 runtime requests (the RUNTIME class; S1.17.11 STR-03 tests the gate)
@@ -121,7 +138,7 @@ CLAIM_CONTROLS: dict[str, tuple[str, str]] = {
     "runtime/run-result.local_tests[].passed": (
         "UNUSED", "no guard reads the builder's local test report; verification re-runs tests in the verifier's "
         "sandbox (D) and only controller-observed evidence counts"),
-    # ---- task_graph.update (the only proposal kind the phase-1 plane admits, through PlannerAdmission)
+    # ---- task_graph.update (A's PlannerAdmission)
     "proposals/task-graph-update.add_tasks[].repairs_incident": (
         "RESTRICTS_ONLY", "PlannerAdmission refuses any task that names an incident (R31: incident repairs are "
         "planned by the incident's OPERATIONS task, phase 6)"),
@@ -129,10 +146,89 @@ CLAIM_CONTROLS: dict[str, tuple[str, str]] = {
         "RESTRICTS_ONLY", "PlannerAdmission stores max(declared, the project's owner-assessed risk class): the "
         "planner can raise a task's risk (deeper verification, stricter gates and routes), never lower it below the "
         "project; a project with no known class admits no task (sched.admission.effective_risk)"),
+    # ---- design stage records (A's design_committers)
+    "proposals/research-plan-update.plan.project_id": _PROJECT,
+    **{f"proposals/research-plan-update.plan.{f}": _PLAN for f in (
+        "reflections[].outcomes[].result", "reflections[].verdict", "subtasks[].status", "subtasks[].waiver",
+        "subtasks[].waiver.approval")},
+    "proposals/interface-contract-update.contract.project_id": _PROJECT,
+    "proposals/interface-contract-update.contract.interface.reuse.decision": (
+        "MUST_EQUAL", "the contract's interface must be the current design's own definition of it "
+        "(design_stage.interface_contract_problems); one that differs counts only with a GRANTED REVIEW of its digest"),
+    "proposals/design-compilation-submit.compilation.project_id": _PROJECT,
+    "proposals/design-compilation-submit.compilation.interfaces[].reuse.decision": (
+        "BOUND_APPROVAL", "no guard reads it: the design as a whole counts only with a GRANTED REVIEW bound to the digest of the "
+        "current record"),
+    "proposals/design-compilation-submit.compilation.test_obligations[].tier": (
+        "RESTRICTS_ONLY", "tier 2 asks for a protected test with controller-observed evidence; any other tier leaves an approved "
+        "criterion uncovered and the design incomplete (derive_coverage), except one that only CLI commands realise, which "
+        "the product validation journey verifies (CR-0018)"),
+    # ---- trace links (B's thread committers)
+    "proposals/trace-link-propose.link.project_id": _PROJECT,
+    "proposals/trace-link-propose.link.produced_by.run_id": ("MUST_EQUAL", "must be the proposing run"),
+    "proposals/trace-link-propose.link.produced_by.task_id": ("MUST_EQUAL", "must be the proposing task"),
+    "proposals/trace-link-propose.link.validation.status": (
+        "MUST_EQUAL", "must be PROPOSED; only the trace validator or a human sets another status (SR-11)"),
+    # ---- requirements (C's committers)
+    "proposals/requirement-draft.priority": (
+        "HUMAN_APPROVED", "part of the requirement's content (records.SPEC_CONTENT), whose digest the owner's SPEC approval binds"),
+    "proposals/requirement-derive.priority": (
+        "RESTRICTS_ONLY", "a derived requirement only adds to its parent, which stays approved with its own priority and criteria; "
+        "`critical` is taken from the parent, and a child outside the parent's scope needs a SPEC approval (SR-14)"),
+    "proposals/constraint-add.priority": (
+        "HUMAN_APPROVED", "phase 1 refuses every constraint.add (CR-0023, records.CONSTRAINT_EVALUATORS); from phase 2 on the owner approves the "
+        "constraint, its priority included, before it binds"),
+    "proposals/discovery-report-submit.report.project_id": (
+        "UNUSED", "no code reads it: the report is stored on the proposing task's own project, and P02 needs the owner's DISCOVERY "
+        "approval of its digest"),
+    "proposals/elicitation-report-submit.report.project_id": _PROJECT,
+    **{f"proposals/elicitation-report-submit.report.{f}": _REPORT for f in (
+        "ambiguities[].severity", "ambiguities[].status", "conflicts[].status", "rounds[].questions[].status")},
+    # ---- phase 2: research (asmh/research/proposals.py, controller.py) and implementation provenance (asmh/sched/phase2_trace.py)
+    "proposals/research-evidence-add.claim_ledger.project_id": _PROJECT,
+    "proposals/research-evidence-add.claim_ledger.claims[].answers[].subtask_id": (
+        "RE_DERIVED", "add_evidence drops the agent's `answers`; the controller writes them from the independent claim check"),
+    "proposals/research-evidence-add.claim_ledger.claims[].materiality": (
+        "RESTRICTS_ONLY", "a question is answered only by a SUPPORTED claim that is DECISIVE, and a DECISIVE claim needs the stronger "
+        "sources (SR-12); one with contradicting evidence cannot be lowered (dropped_contradictions)"),
+    "proposals/research-evidence-add.claim_ledger.claims[].subtask_ids": (
+        "RESTRICTS_ONLY", "names the questions the claim is judged against; it answers one only by the independent check's ANSWERS for it"),
+    **{f"proposals/research-evidence-add.claim_ledger.sources[].{f}": (
+        "RE_DERIVED", "derive_source sets it from the catalog and this run's own fetch log; the agent's word is kept as `declared_...`")
+       for f in ("fresh", "quality")},
+    "proposals/research-evidence-add.claim_ledger.sources[].identity.repository": (
+        "RESTRICTS_ONLY", "gives the source a quality only when the controller has indexed that repository of the project"),
+    "proposals/research-evidence-add.claim_ledger.sources[].origin_experiment": (
+        "RESTRICTS_ONLY", "gives the source a quality only when it is an experiment whose replay the controller made (_replayed_origins)"),
+    "proposals/spike-report-submit.report.subtask_id": ("MUST_EQUAL", "must be a SPIKE subtask of the task's committed plan (SR-16)"),
+    **{f"proposals/research-report-submit.report.{f}": (
+        "RE_DERIVED", "submit_report refuses a report that holds it; the synthesis audit writes it (SR-13)")
+       for f in ("audit.status", "extracted_statements[].verdict")},
+    **{f"proposals/{doc}.report.project_id": (
+        "UNUSED", "no code reads it: the report is stored on the proposing run's own project")
+       for doc in ("spike-report-submit", "research-report-submit")},
+    **{f"proposals/claim-verdict-submit.{f}": (
+        "ROLE_OUTPUT", "the independent checker's own judgement, on its own job, of a ledger and report bound by digest; a relevance "
+        "outside the fixed set is refused, one for a question the claim does not name counts for nothing, and the outcome is derived (derive_claim)")
+       for f in ("relevance[].subtask_id", "relevance[].verdict", "report_statements[].verdict")},
+    "proposals/implementation-provenance-submit.provenance.project_id": _PROJECT,
+    "proposals/implementation-provenance-submit.provenance.run_id": ("MUST_EQUAL", "must be the submitting run"),
+    **{f"proposals/{doc}.produced_by.{f}": ("MUST_EQUAL", "must be the submitting run and its task, or be left out")
+       for f in ("run_id", "task_id") for doc in ("research-evidence-add.claim_ledger", "spike-report-submit.report",
+                                                  "research-report-submit.report", "implementation-provenance-submit.provenance")},
+    # ---- verification jobs (D's committers)
+    "proposals/protected-test-submit.test.project_id": _PROJECT,
+    "proposals/rubric-score-submit.score.project_id": _PROJECT,
+    "proposals/rubric-score-submit.score.verdict": (
+        "RE_DERIVED", "RubricScorer.submit derives it from the item scores the held evidence supports (SR-07)"),
+    **{f"proposals/{doc}.produced_by.{f}": _AUTHOR for f in ("run_id", "task_id") for doc in (
+        "research-plan-update.plan", "interface-contract-update.contract", "design-compilation-submit.compilation",
+        "discovery-report-submit.report", "elicitation-report-submit.report", "protected-test-submit.test",
+        "rubric-score-submit.score")},
 }
 
-_NOT_ADMITTED = ("NOT_ADMITTED", "proposal kind not admitted by the phase-1 run sink (RejectAllProposals; C02.9 "
-                 "pipeline not composed); register a real control before admitting the kind")
+_NOT_ADMITTED = ("NOT_ADMITTED", "no committer of this kind is composed in this phase: the proposal pipeline rejects it "
+                 "(asmh.sched.proposals); register a real control before admitting the kind")
 
 
 def _not_admitted() -> dict[str, tuple[str, str]]:
@@ -147,6 +243,12 @@ def _not_admitted() -> dict[str, tuple[str, str]]:
 CLAIM_CONTROLS.update({k: v for k, v in _not_admitted().items() if k not in CLAIM_CONTROLS})
 
 GRANTED_USES: dict[str, tuple[str, str]] = {
+    "asmh/evals/approval_review.py::settle": (
+        "AUTHORITY", "phase 2 trial runner: fires T17 as the owner whose signed decision granted the task's ESCALATION; T17's "
+        "own guard approval_current(ESCALATION) compares the grant's binds digest with the task's current binds"),
+    "asmh/evals/approval_review.py::_take": (
+        "NON_AUTHORITY", "phase 2 trial runner: an approval already GRANTED or DENIED is not refused or decided twice; the "
+        "grant itself is B's approvals.grant with the current binds digest"),
     "asmh/req/recovery_consultation.py::unanswered": (
         "AUTHORITY", "checkpoint 30 CR-0042 (owner decision 7): T16's replan of a REQUIREMENT_MISUNDERSTANDING waits "
         "for the owner's GRANT of the task's recovery-consultation ASK; GRANTED counts only for an ASK of that task "
@@ -155,6 +257,16 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
         "NON_AUTHORITY", "checkpoint 30 CR-0042: decides only whether the recovery consultation's ASK must be asked "
         "again (LIVE while REQUESTED or GRANTED at the current binds); it grants nothing, T16's guard decides through "
         "recovery_consultation.unanswered"),
+    "asmh/req/service.py::answer_question": (
+        "NON_AUTHORITY", "RUN-05: an ASK already GRANTED is not granted again when the same signed answer is applied twice (a stop "
+        "between the grant and the recorded choice); one in any other state is refused. The answer resumes nothing: T11's guard "
+        "reads the ASK itself, at the task's current binds"),
+    "asmh/policy/risk.py::acceptance_grant_problem": (
+        "AUTHORITY", "EV2-04: a risk is ACCEPTED only by a GRANTED, unexpired RISK_ACCEPTANCE of its owner whose binds "
+        "digest is the digest of exactly this assessment, recomputed from the register's entry"),
+    "asmh/policy/risk.py::accept_signed": (
+        "NON_AUTHORITY", "decision 6: an acceptance of exactly this assessment that is GRANTED already is used again when the same signed "
+        "operation is applied twice; RiskRegister.accept judges the grant itself (acceptance_grant_problem)"),
     "asmh/policy/pep.py::known_ask_outcome": (
         "AUTHORITY", "checkpoint 28 CR-0033 / CP27-03: the known outcome of an ASK's exact scope; GRANTED only from "
         "approvals.find_grant, which requires the grant's binds digest to equal the ASK's current binds digest"),
@@ -177,6 +289,9 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
         "NON_AUTHORITY", "dedupe only (checkpoint 23 B2): a REVIEW approval of this requirement review already "
         "REQUESTED, GRANTED or DENIED is returned instead of asking again; SPEC approval is decided by "
         "records.spec_quality_problem, which re-checks the grant, its approver and its binds"),
+    "asmh/req/service.py::signed_again_for": (
+        "NON_AUTHORITY", "FR-04-8: which file is a recorded decision signed again (its ask is still GRANTED, never one that was revoked or is "
+        "open); record_signed_again then verifies the signature and the content in full, and the grant itself is not changed"),
     "asmh/req/service.py::reopen_quality_review": (
         "NON_AUTHORITY", "checkpoint 23 pass 2 P2-RV-03: refuses to re-open while an ask is REQUESTED, GRANTED or "
         "DENIED; it only asks again (a new ask that only a new decision answers); nothing is authorised by it"),
@@ -188,6 +303,9 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
         "OWN escalation ask (its id kept on the gap record; with WaitBounds, the ask-only wait's own ask via "
         "WaitBounds.owner_decision, checkpoint 23 pass 3 P3-ER-02) picks the disposition, used once per gap record "
         "(optimistic concurrency); a lapsed ask is only asked again; P07 is not relaxed by it"),
+    "asmh/sched/design_stage.py::_noes_before": (
+        "NON_AUTHORITY", "V-UBA-01, V-YAD-02: which earlier gap records hold a no of the owner; one whose decision is GRANTED hands on "
+        "no noes. It only words the next question and picks the kind of task a further no opens; authorises nothing"),
     "asmh/sched/waits.py::dispose": (
         "NON_AUTHORITY", "checkpoint 23 pass 2 P3-RV-07: bookkeeping only: marks a wait whose OWN decided ask "
         "(GRANTED/DENIED, via _own_ask) its controller already used; nothing is authorised by it"),
@@ -206,6 +324,11 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
                      "escalation digest) GRANTED and the project hold released; EXPIRED / REVOKED is asked again, a "
                      "released DENIED ask is a durable disposition (held, never re-asked by itself: pass 2 P3-RV-07; "
                      "only the human owner re-opens it through ControlPlane.reopen_wait), never a release"),
+    "asmh/sched/waits.py::_holder": (
+        "AUTHORITY", "V-SDD-05: the project hold a persistent wait placed ends only when EVERY wait that needs it has its "
+                     "OWN escalation (WaitBounds._own_ask) GRANTED by the owner, or DENIED where the denial is itself the "
+                     "step (deny_ends); decided again in the transaction that ends the hold, which must be exactly the "
+                     "hold of that wait: a person's own hold, or one another wait's question needs, stays"),
     "asmh/sched/waits.py::owner_decision": (
         "AUTHORITY", "checkpoint 23 Fcold-02: the owner's GRANTED/DENIED decision of the wait's OWN escalation (binds = "
                      "the escalation digest, via _own_ask) once the hold is released; the parked-effect disposition "
@@ -213,6 +336,35 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
     "asmh/sched/waits.py::reask_lapsed": (
         "NON_AUTHORITY", "checkpoint 23 F-core-03: trigger only: an escalation whose ask is REQUESTED, GRANTED or DENIED "
                          "is not re-asked by the sweep; nothing is authorised by it"),
+    "asmh/sched/lapsed.py::needless": (
+        "NON_AUTHORITY", "V-SEE-03 report only: a newer escalation of the same stop, REQUESTED or GRANTED on the digest that "
+                         "is current now, makes an older open one nobody's pending work; nothing is authorised by it"),
+    "asmh/sched/lapsed.py::due": (
+        "NON_AUTHORITY", "SW3-01 trigger only: a question that lapsed (EXPIRED, STALE, or GRANTED past expires_at) is asked "
+                         "again as a new REQUESTED approval; the sweep grants nothing"),
+    "asmh/sched/lapsed.py::reopen_granted": (
+        "AUTHORITY", "V-RD-01: a human's GRANT of a FAILED_TERMINAL task's ESCALATION whose binds digest is the task's "
+                     "CURRENT one fires T17 as that human, once per approval; T17's guard approval_current decides again"),
+    "asmh/sched/lapsed.py::_refused_questions": (
+        "NON_AUTHORITY", "V-RD-02: lists the owner's no as their pending item unless a question or a grant for the same "
+                         "content is in force; authorises nothing"),
+    "asmh/verify/test_jobs.py::request_test_review": (
+        "NON_AUTHORITY", "takes up the open or granted request of exactly this test instead of asking a second time after a stop; it returns "
+                         "the request's id, and record_review judges the approval against the test's current binds before it counts"),
+    "asmh/sched/accepted_work.py::_report_approved": (
+        "NON_AUTHORITY", "V-P1C-01: ends a DISCOVERY task that no run holds, because the report whose digest the project names now was "
+                         "GRANTED and another one is not wanted; the project moves on only by P02, whose own guard judges the approval"),
+    "asmh/policy/approvals.py::renew": (
+        "NON_AUTHORITY", "SW3-01: creates a REQUESTED approval with the question of a lapsed one; it grants nothing"),
+    "asmh/sched/composition.py::_discovery_grants": (
+        "NON_AUTHORITY", "candidate selection only: the callers judge each one (intake_baseline_due offers the newest to "
+                         "record_intake_baseline; intake_approval_current: binds digest of baseline 0's basis and approval_problems empty)"),
+    "asmh/sched/composition.py::intake_approval_current": (
+        "AUTHORITY", "its port, below"),
+    "asmh/sched/composition.py::port": (
+        "AUTHORITY", "CR-0010 item 3 warm start: baseline 0 names this approval, still GRANTED (never REVOKED), and that "
+                     "approval, or the owner's grant of the same question asked again (same project, kind and binds "
+                     "digest as the baseline's basis), has no approval_problems"),
     "asmh/sched/composition.py::_dispose_parked": (
         "AUTHORITY", "checkpoint 23 Fcold-02: a PARKED outbox row is requeued (GRANTED) or discarded (DENIED) only by "
                      "WaitBounds.owner_decision (this row's own escalation, binds = its digest, hold released), "
@@ -235,6 +387,9 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
         "AUTHORITY", "B's CR-0021 owner resolution of a request part: GRANTED, unexpired, kind ASK, required_role "
         "owner, subject (request_resolution, id) of this project, approver a human owner, binds_digest == the "
         "subject's CURRENT binds digest (C's request_resolution_binds: resolution record, request and part digests)"),
+    "asmh/policy/approvals.py::_answered_after": (
+        "NON_AUTHORITY", "whether an expired question was answered by a later request of the same scope and binding; it decides whether "
+                         "the question may be asked again and permits no action"),
     "asmh/policy/approvals.py::stale_candidates": (
         "NON_AUTHORITY", "candidate selection only (cp22 Fpolicy-02 restale job): lists live approvals/waivers whose "
         "recorded binds digest differs from the subject's current one; the A04 / W05 guard dependency_new_version "
@@ -247,16 +402,21 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
     "asmh/sched/composition.py::approval_problems": (
         "AUTHORITY", "A's CR-0010 intake check (composed B currency): the stored record, GRANTED, unexpired, "
         "binds_digest == the subject's CURRENT binds digest, no revoked bound evidence"),
-    "asmh/sched/composition.py::intake_baseline_due": (
-        "NON_AUTHORITY", "candidate selection only (checkpoint 29): the newest GRANTED DISCOVERY approval of a project "
-        "with a composed integration controller and no verified baseline is offered to D's record_intake_baseline, "
-        "which decides (human or composed CR-0012 delegate, current report binds, A/B currency); nothing else reads it"),
+    "asmh/sched/integration/worker.py::_stopped": (
+        "AUTHORITY", "SW3-04: a stopped merge request moves on only by WaitBounds.owner_decision (this request's own "
+                     "escalation, binds = its digest, hold released), each decision used once (dispose)"),
     "asmh/sched/integration/controller.py::record_intake_baseline": (
         "AUTHORITY", "D's CR-0010 baseline 0: GRANTED DISCOVERY of this project by a human (or, checkpoint 29, by the "
         "CR-0012 operator only as the delegate the plane passes where operator_allowed holds), binds hold the CURRENT "
         "discovery report digest, binds_digest == digest(binds), and approval_problems (A/B currency) empty"),
     "asmh/gates/approvals.py::approval_current": (
         "AUTHORITY", "D's release-gate readiness: GRANTED, kind, target release, binding_problems(record, current)"),
+    "asmh/verify/observation.py::granted": (
+        "AUTHORITY", "the signed table of how each criterion is verified: GRANTED REVIEW, project, subject type, unexpired, and the "
+        "decision kept beside it: signature by a key that is ACTIVE now over this approval's packet and binds, signer == approver (observation._signed); "
+        "problems() uses it only when its digest is that of the table computed now, and it adds no route"),
+    "asmh/verify/approved_records.py::methods_in_force": (
+        "NON_AUTHORITY", "which approvals of the verification methods the plane shows to the verification service or names as ended; the service checks signature, table and time itself"),
     "asmh/sched/design_stage.py::granted_on": (
         "AUTHORITY", "A's design-stage predicates (P05/P07, ADR acceptance): GRANTED, unexpired, kind, subject = the "
         "artifact, binds artifact_digests hold its CURRENT content digest and binds_digest == digest(binds)"),
@@ -267,6 +427,23 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
         "NON_AUTHORITY", "A's CR-0016 rev 2 rework trigger: a live (REQUESTED or GRANTED) SPEC approval that covers "
         "the requirement's CURRENT binds only suppresses an ELICITATION rework task; authorises nothing (Q02 uses B's "
         "approval_current)"),
+    "asmh/req/service.py::settle_escalated_constraints": (
+        "AUTHORITY", "SW3-05: the owner's decision of an escalated constraint's own wait, read through "
+        "WaitBounds.owner_decision (an ESCALATION whose subject is the wait record and whose binds hold its digest); the "
+        "wait key holds the digest of the constraint record as it was asked about"),
+    "asmh/sched/composition.py::resolve_intent": (
+        "NON_AUTHORITY", "SW3-11: returns the intent's newest ESCALATION as the API's answer; I07 itself is decided by the "
+        "guard (mismatch_resolution_recorded with B's current approval)"),
+    "asmh/sched/composition.py::intent_needs": (
+        "NON_AUTHORITY", "SW3-11: lists a MISMATCH intent as the owner's pending item once its escalation was granted; "
+        "authorises nothing"),
+    "asmh/verify/env_currency.py::step": (
+        "AUTHORITY", "SW3-10: the owner's decision of exactly this environment change (WaitBounds.owner_decision: an "
+        "ESCALATION whose binds hold the wait's digest; the key names the pinned and the live digest); repin checks the "
+        "approver's owner role again"),
+    "asmh/verify/env_currency.py::_finish": (
+        "AUTHORITY", "SW3-10: the same decision, still unused, of the change the committed pin records as made (its history "
+        "digest to its digest): the recovery a crash cut short is completed"),
     "asmh/arch/capabilities.py::manual_design_reviewed": (
         "AUTHORITY", "C's capability check: GRANTED REVIEW whose binds artifact_digests include the CURRENT design "
         "record digest"),
@@ -307,14 +484,19 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
         "(EXPIRED/STALE/REVOKED, missing, or GRANTED/DENIED without or by another reviewer) is reopened and the earlier "
         "verdict superseded; it only invalidates (nothing is granted or denied; a decision counts only through "
         "_decided, which compares the approval's binding)"),
-    "asmh/verify/test_jobs.py::bind_reviews": (
+    "asmh/verify/test_jobs.py::_bind_reviews": (
         "NON_AUTHORITY", "finds GRANTED TEST_REVIEW approvals of the project's critical protected tests and hands each to "
         "ProtectedTestStore.record_review, which re-checks the approver and the binding itself (D 3a4349e)"),
+    "asmh/verify/test_jobs.py::accepted_test": (
+        "AUTHORITY", "CR-0024 amendment 1: the owner's yes to the open questions of ONE protected test: the escalation (kind, project, "
+                     "required role owner, a human approver) is GRANTED and binds the digest of the words it was asked with, which name "
+                     "the test's handle, body digest, requirement version and questions; the evaluation operator (_owner_accepted) then "
+                     "passes exactly these questions and no failed check"),
     "asmh/verify/test_jobs.py::_escalation_wait": (
         "AUTHORITY", "checkpoint 23 pass 3 (escalation class): the owner's GRANT of a spent rework bound's escalation "
         "counts only through WaitBounds.owner_decision (this ask-only wait's OWN ask: subject = the wait record, binds = "
         "the escalation digest) and only for the rework slot the escalation names; used once (the slot RELEASED with "
-        "optimistic concurrency, the wait DISPOSED): one more bounded round of MAX_REWORK rework jobs, nothing else; "
+        "optimistic concurrency, the wait DISPOSED): one more bounded round of MAX_REWORK rework jobs, or, when it asked about a test's open questions, one new review of that test (accepted_test), nothing else; "
         "a decision of an earlier slot is disposed of, never applied"),
     "asmh/security/dep_install.py::granted_problem": (
         "AUTHORITY", "B's dependency install authority (CP15-07): GRANTED, same project, scope exactly (action, target, "
@@ -325,4 +507,46 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
         "AUTHORITY", "a human judged review of the source counts only when its REVIEW approval is GRANTED or DENIED by "
         "the same human named in the record (never the eval operator) and binds_digest == digest of (frozen source "
         "digest, checklist digest) of the session (D 02cc5cc, CR-0017 part 2)"),
+    # ---- phase 2 (CR-0048 branch)
+    "asmh/sched/phase2_reviews.py::standing_approval": (
+        "AUTHORITY", "the one reader of phase 2 REVIEW decisions: same project and subject, the asked role, a registered "
+        "human approver, binds_digest == digest of the subject's current binds and of the recorded binds, unexpired"),
+    "asmh/sched/phase2_statements.py::_decider": (
+        "AUTHORITY", "S2.7.2, S2.8.3: a person's statement counts when its authenticated author has the role in the directory, "
+        "else only on the decision `standing` returns for the statement's current digest, by another person"),
+    "asmh/sched/phase2_statements.py::step": (
+        "AUTHORITY", "S2.7.2, S2.8.3: applies the statement whose decision `_decider` returned in the same round"),
+    "asmh/sched/phase2_constraints.py::step": (
+        "AUTHORITY", "S2.2.1: a PROPOSED constraint is accepted only on the owner's decision `standing` returns (current "
+        "binds digest, human, unexpired); the register re-checks conflicts and records who accepted"),
+    "asmh/sched/phase2_constraints.py::_manual": (
+        "AUTHORITY", "S2.2.5: a MANUAL constraint's check of one tree is the QA human's decision `standing` returns for the "
+        "check request (constraint version, tree and commit in its binds digest)"),
+    "asmh/sched/phase2_trace.py::_validate": (
+        "AUTHORITY", "S2.7.1/FR-TR: compiler-derived mapping links count as confirmed only while `standing` returns a "
+        "reviewer's GRANT for the design, or its mapping, at the design's current binds digest"),
+    "asmh/sched/phase2_trajectory.py::human_wait": (
+        "NON_AUTHORITY", "S2.7.2: decides only whether T12 waits for a person; a decided review ends the wait, the T12 guard "
+        "decides through task_trajectory_reasons"),
+    "asmh/req/trajectory.py::task_trajectory_reasons": (
+        "AUTHORITY", "S2.7.2: a MANDATORY trajectory FAIL is cleared only by an unexpired GRANTED REVIEW of the task whose "
+        "binds.artifact_digests name the digest of that very result"),
+    "asmh/sched/phase2_compat.py::merge_check": (
+        "AUTHORITY", "S2.5.2/K06: an UNKNOWN library compatibility result merges only on an unexpired GRANT whose binds are "
+        "exactly the current result's body digest; BREAKING is never granted"),
+    "asmh/sched/phase2_design.py::_waiting": (
+        "NON_AUTHORITY", "C10.2: whether the owner already has the extraction question; the extraction is confirmed by "
+        "the design stage's own binding check"),
+    "asmh/sched/phase2_research.py::_asked": (
+        "NON_AUTHORITY", "C09.4: asks once per content digest for the decision an unresolved research outcome needs; P05's "
+        "research_resolved guard decides"),
+    "asmh/sched/phase2_research.py::_approval": (
+        "NON_AUTHORITY", "C09.4: the owner's answer that a source can be read now, for exactly this record's content, has the same question "
+        "asked again by a new task; what it finds goes through the same controller and guards"),
+    "asmh/sched/phase2_research.py::depth_review_asked": (
+        "NON_AUTHORITY", "C09.1: whether the owner's signed depth file was used in time (its review was asked for exactly this level and "
+        "depth record), so it does not lapse while it waits; set_depth reads the grant itself (granted_on) before it lowers anything"),
+    "asmh/verify/regression_scenarios.py::bind_review": (
+        "NON_AUTHORITY", "S2.8.3: hands the scenario's own TEST_REVIEW to ProtectedTestStore.record_review, which re-checks "
+        "the approver and the binding itself; without that the scenario stays SUBMITTED"),
 }

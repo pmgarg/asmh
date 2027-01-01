@@ -9,11 +9,13 @@ controller's merge decision (at authorisation and again at the I01 claim) reads 
 * ``evidence``: the signed records the obligation set cites, as {id, outcome, current, candidate, obligation_id};
   unreadable records are reported with ``current`` False and their reason;
 * ``trajectory_open``: non-PASS trajectory-monitor verdicts the controller recorded on the task (``monitor_audit``), and
-  for a builder task a current run without the controller's trusted audit (D's ``monitor_open``; a WAIT);
+  for a builder task a current run without the controller's trusted audit (D's ``monitor_open``; a WAIT),
+  plus, with the port ``platform_trajectory_of(task_id)`` (phase 2 S2.7.2, SR-26: the composition root's
+  ``ControlPlane.trajectory_of``), the unreviewed MANDATORY trajectory-constraint FAILs over the controller event log;
 * ``undeclared_dependencies``: the port ``undeclared_dependencies_of(task_id, candidate)`` (C19.5 dependency admission);
   without it, every dependency manifest the candidate changed against its merge base with the target counts as never
-  admitted (fail closed; nothing changed = nothing undeclared);
-* ``constraint_graph``: the port ``constraint_graph_of(task_id, tree)``; without it, a task whose requirements carry
+  admitted (fail closed; nothing changed = nothing undeclared); ``outside_code_of`` (from phase 2) adds the forms that are no manifest;
+* ``constraint_graph``: the port ``constraint_graph_of(task_id, tree, commit, target)``; without it, a task whose requirements carry
   prohibitions gets "UNEVALUATED" (refused) and a task with none has no constraint graph (None). Phase 1 composes
   ``ProductValidation.prohibition_review`` (CR-0017: the human judged source review of this merge tree);
 * ``product_validation``: the port ``product_validation_of(project_id)`` (D's ProductValidationService.merge_check);
@@ -36,23 +38,30 @@ project one step per round and returns one action per request:
 * AUTHORISED: the MERGE intent is executed by A's side-effect executor; once it is CONFIRMED or RECONCILED, ``reconcile``
   -> MERGED (baseline recorded by the controller) or MISMATCH (incident); an ABORTED or MISMATCH intent is reported;
 * anything else (task not SUCCEEDED, no verification job input yet, intent still in flight): WAITING with the reason;
-  MERGED, MISMATCH and REFUSED requests are settled and produce nothing. Repeating a round changes nothing.
+  MERGED, MISMATCH and REFUSED requests are settled and produce nothing. Repeating a round changes nothing;
+* an unexpected error of one request never keeps the later ones from being driven: a refusal is that request's WAITING reason
+  (counted), and an infrastructure failure or a fault of the plane is raised once every request had its turn.
 """
 from __future__ import annotations
 
+import logging
+import subprocess
 from types import SimpleNamespace
 from typing import Any, Callable, Mapping
 
 from asmh.arch.api import current_design_record
-from asmh.core.api import AsmhError, PolicyDenied, ReadView, Unavailable, new_id, thaw
+from asmh.core.api import AsmhError, Outage, PolicyDenied, ReadView, Unavailable, new_id, thaw
 from asmh.sched.integration.controller import (DEPENDENCY_MANIFESTS, DEPS_FILE, INTEGRATION_CONTROLLER,
                                                IntegrationController, MergeNotReady, MergeSuperseded, MergeChecks, is_dependency_manifest)
+from asmh.sched.waits import integration_incident_wait_key
 from asmh.verify.api import CONTROLLER as VERIFY_CONTROLLER
 from asmh.verify.api import MONITOR_AUDIT as MONITOR
-from asmh.verify.api import (RUNTIME_INTERFACE_KINDS, ProductValidation, resolved_observations, verification_outcome,
+from asmh.verify.api import (RUNTIME_INTERFACE_KINDS, ExecutorUnavailable, ProductValidation, resolved_observations, verification_outcome,
                              verify_merge_tree)
-from asmh.verify.api import Reason, j03_undecided, monitor_open
+from asmh.verify.api import Reason, j03_undecided, measured_by, monitor_open
 from asmh.verify.api import design_compilation as _compilation
+
+log = logging.getLogger("asmh.sched.integration.worker")
 
 CHECK_ERROR = "DEPENDENCY_CHECK_ERROR"      # checkpoint 24: the check could not run (a wait), not an undeclared package
 
@@ -62,6 +71,11 @@ MERGE_SUBJECT = {"principal": INTEGRATION_CONTROLLER["id"], "kind": "service", "
 INTENT_FAILED = ("ABORTED", "MISMATCH")
 RETURN_RECORD = "integration_return"     # a refused merge request whose SUCCEEDED task went back to planning (T20)
 MAX_INTEGRATION_RETURNS = 2              # per project; past it the owner decides (ESCALATION_NEEDED)
+# V-H2-02: a request that stopped after its commit reached the target branch -> the kind of its incident
+AFTER_MERGE = {"MISMATCH": "MERGE_TREE_MISMATCH", "EVIDENCE_NOT_CURRENT": "MERGED_EVIDENCE_NOT_CURRENT"}
+# SW3-04, V-H2-02: only the owner's decision moves such a request on
+STOPPED = frozenset({"REFUSED", "INTENT_ABORTED", *AFTER_MERGE})
+OUTSIDE_COMMIT = "CONFLICT with an outside commit"      # CORE2-10: first words of the refusal reason that names it
 MAX_J03_RUNS = 3                         # cp22 Fverify-05: undecided merge-tree verifications per target revision
 # checkpoint 23 B7: actions of a request that make no progress and are counted as its persistent wait
 COUNTED_WAITS = frozenset({"WAITING", "INTENT_MISMATCH"})
@@ -84,10 +98,13 @@ def merge_checks(engine: Any, *, evidence_store_of: Callable[[str], Any], eviden
                  policy_version: Callable[[], str], protected_store_of: Callable[[str], Any] | None = None,
                  product_validation_of: Callable[[str], Callable[[str, str], tuple] | None] | None = None,
                  undeclared_dependencies_of: Callable[[str, str], list] | None = None,
-                 constraint_graph_of: Callable[[str, str], str | None] | None = None,
+                 constraint_graph_of: Callable[[str, str, str, str], str | None] | None = None,
                  host_of: Callable[[str], Any] | None = None, target_branch: str = "main",
                  dependency_check_of: Callable[[str], Callable[..., list] | None] | None = None,
-                 dependency_subject: Mapping | None = None) -> MergeChecks:
+                 dependency_subject: Mapping | None = None,
+                 platform_trajectory_of: Callable[[str], list] | None = None,
+                 quality_targets_of: Callable[..., list] | None = None,
+                 outside_code_of: Callable[[Any, str, str], list] | None = None) -> MergeChecks:
     """The integration controller's MergeChecks from committed state (see the module docstring). ``protected_store_of``
     is accepted for the composition root's symmetry; the suite in force reaches the checks through
     ``current_versions_of`` (D's verification_versions reads the same store)."""
@@ -176,7 +193,10 @@ def merge_checks(engine: Any, *, evidence_store_of: Callable[[str], Any], eviden
         with engine.store.read() as u:
             view = ReadView(u)
             p = view.projection("task", task_id)
-            return [f"unknown task {task_id}"] if p is None else monitor_open(view, p)
+            if p is None:
+                return [f"unknown task {task_id}"]
+            out = list(monitor_open(view, p))
+        return out + (list(platform_trajectory_of(task_id)) if platform_trajectory_of else [])
 
     def undeclared(task_id: str) -> list:
         t = task(task_id)
@@ -191,6 +211,7 @@ def merge_checks(engine: Any, *, evidence_store_of: Callable[[str], Any], eviden
             return [Reason(CHECK_ERROR, "no dependency admission reader and no repository host composed (fail closed)")]
         try:
             changed = host.changed_paths(host.head(target_branch), cand)
+            outside = list(outside_code_of(host, host.head(target_branch), cand)) if outside_code_of is not None else []
         except AsmhError as e:
             return [Reason(CHECK_ERROR, f"the candidate's changes cannot be read ({type(e).__name__}): fail closed")]
         # B's section 9: the ROOT asmh.deps.json is the one sanctioned declaration of admitted dependencies; when a
@@ -198,7 +219,7 @@ def merge_checks(engine: Any, *, evidence_store_of: Callable[[str], Any], eviden
         # below), so it is not "undeclared". Every other manifest, and any nested asmh.deps.json, is still flagged;
         # without a controller the root declaration is flagged too (nothing could verify it: fail closed)
         checked = dependency_check_of is not None and dependency_check_of(d.get("project_id")) is not None
-        return sorted(p for p in changed if is_dependency_manifest(p) and not (checked and p == DEPS_FILE))
+        return sorted(p for p in changed if is_dependency_manifest(p, host.file_reader(cand)) and not (checked and p == DEPS_FILE)) + outside
 
     def requirements(task_id: str) -> list[dict]:
         d = data(task_id) or {}
@@ -207,9 +228,9 @@ def merge_checks(engine: Any, *, evidence_store_of: Callable[[str], Any], eviden
             return [thaw(p.data) for r in d.get("requirement_refs") or []
                     if (p := v.projection("requirement", r["id"])) is not None]
 
-    def constraint_graph(task_id: str, tree: str) -> str | None:
+    def constraint_graph(task_id: str, tree: str, commit: str, target: str) -> str | None:
         if constraint_graph_of is not None:
-            return constraint_graph_of(task_id, tree)
+            return constraint_graph_of(task_id, tree, commit, target)
         if any(r.get("prohibitions") for r in requirements(task_id)):
             return "UNEVALUATED (the task's requirements carry prohibitions and no constraint-graph evaluator is composed)"
         return None
@@ -241,7 +262,18 @@ def merge_checks(engine: Any, *, evidence_store_of: Callable[[str], Any], eviden
         subject = dict(dependency_subject or MERGE_SUBJECT, task_id=task_id)
         return list(check(tree, subject=subject))
 
-    return MergeChecks(task=task, obligations=obligations, evidence=evidence, trajectory_open=trajectory_open,
+    def quality_targets(task_id: str, tree: str, merge_request: str | None = None) -> list:
+        pid = (data(task_id) or {}).get("project_id")
+        if quality_targets_of is not None:
+            return list(quality_targets_of(pid, tree, task_id, merge_request))
+        with engine.store.read() as u:
+            v = ReadView(u)
+            return [Reason("QUALITY_NOT_MEASURED", f"QLT-1: requirement {p.entity_id} was routed to the QUALITY gate, which "
+                                                   "this plane does not compose (fail closed)")
+                    for p in v.projections("requirement") if p.data.get("project_id") == pid and p.state == "APPROVED"
+                    and measured_by(v, pid, thaw(p.data))]
+
+    return MergeChecks(task=task, quality_targets=quality_targets, obligations=obligations, evidence=evidence, trajectory_open=trajectory_open,
                        undeclared_dependencies=undeclared, constraint_graph=constraint_graph,
                        product_validation=product_validation, policy_allows=policy_allows, policy_version=policy_version,
                        isolation=isolation,
@@ -257,7 +289,12 @@ class IntegrationWorker:
     def __init__(self, controller_of: Callable[[str], IntegrationController | None], verifier: Any, *,
                  job_of: Callable[[str], Mapping | None], clock: Callable[[], str],
                  product: ProductValidation | None = None, candidate_source_of: Callable[[str], Any] | None = None,
-                 waits: Any = None, publisher: Any = None):
+                 waits: Any = None, publisher: Any = None,
+                 mutation_scope_of: Callable[[str, str, Any], Mapping | None] | None = None,
+                 outdated_of: Callable[[str, str], str | None] | None = None):
+        # P2-IR03 (phase 2): why what the request's verification measured counts no more (another environment, design, requirement or protected test)
+        self.outdated_of = outdated_of
+        self.mutation_scope_of = mutation_scope_of        # owner decision 8 of 2026-12-24 (RepositoryUnderstanding.mutation_scope)
         self.controller_of, self.verifier, self.job_of, self.clock = controller_of, verifier, job_of, clock
         self.product, self.candidate_source_of = product, candidate_source_of
         # CR-0030 (FR-VR-09 integration baseline): the verification controller's evidence publisher of the project
@@ -279,7 +316,7 @@ class IntegrationWorker:
             return {}
         return {"engine": ctl.engine, "publisher": self.publisher, "clock": self.clock,
                 "requirement_versions": job["requirement_versions"], "suite": job["suite"],
-                "obligation_criteria": job.get("obligation_criteria")}
+                "obligation_criteria": job.get("obligation_criteria"), "approved_inputs": job.get("approved_inputs")}
 
     @staticmethod
     def _intent_state(engine: Any, intent_id: str) -> str | None:
@@ -296,8 +333,19 @@ class IntegrationWorker:
             # project's one integration worker runs its merge-tree verifications inside work(), so none is live here)
             from asmh.verify.api import recover_attempts
             recover_attempts(ctl.engine, project_id, kind="merge_request", clock=self.clock)
-        out = []
-        for mr_id, mr in sorted(ctl.project_requests().items()):
+        out: list[dict] = []
+        outage: BaseException | None = None
+        # FR-02-1: a merge whose baseline is not written comes first, and while it is not, nothing else is merged: the next merge's
+        # baseline would be older than this one, and work would start from a tree without it
+        requests = ctl.project_requests()
+        unwritten = {i for i, m in requests.items() if m.status == "MERGED" and ctl.baseline_missing(m)}
+        merging = None
+        for mr_id, mr in sorted(requests.items(), key=lambda x: (x[0] not in unwritten, x[0])):
+            if merging is not None and (m := ctl.project_requests()[merging]).status == "MERGED" and ctl.baseline_missing(m):
+                unwritten.add(merging)                  # merged in this round, and the baseline's write failed
+            merging = mr_id if mr.status == "AUTHORISED" else None
+            if unwritten and mr_id not in unwritten:
+                break
             a = {"merge_request": mr_id, "task": mr.task}
             key = f"merge:{mr_id}"
             if self.waits is not None and mr.status in ("AWAITING_VERIFICATION", "AUTHORISED") \
@@ -310,18 +358,94 @@ class IntegrationWorker:
                     a.update(self._integrate(ctl, project_id, mr_id, mr))
                 elif mr.status == "AUTHORISED":
                     a.update(self._settle(ctl, mr_id, mr))
+                elif mr_id in unwritten:
+                    ctl.record_baseline(mr)
+                    unwritten.discard(mr_id)
+                    a.update(action="MERGED", intent=mr.intent, merge_commit=mr.reconciliation.merge_commit)
                 elif mr.status == "REFUSED" and self._return_unfinished(ctl, project_id, mr_id, mr):
                     # cp22 Fverify-08: a counted return whose T20 a crash interrupted is finished (not counted again)
                     a.update(self._refused(ctl, project_id, mr_id, mr, list(mr.refusal)))
+                elif mr.status in STOPPED and (step := self._stopped(ctl, project_id, mr_id, mr, key)) is not None:
+                    a.update(step)                      # SW3-04: the owner's decision on a stopped request
                 else:
                     continue
+            except Outage as e:             # SW2-04: as an outage of the plane's own tooling below
+                outage = outage or e
+                continue
             except Unavailable as e:
                 # cp22 Fverify-07: a dependency of the decision (the verification environment's identity) cannot be
                 # read: this request's decision is not taken this round (fail closed); the other requests and the
                 # control plane go on
                 a.update(action="WAITING", reason=f"Unavailable: {e.detail}")
-            out.append(self._bounded(project_id, key, a))
+            except (ExecutorUnavailable, OSError, subprocess.SubprocessError) as e:
+                # an outage of the plane's own tooling: reported to the caller (the conductor waits it out) once the other
+                # requests had their round; no wait of this request is counted for it
+                outage = outage or e
+                continue
+            except Exception as e:  # noqa: BLE001 - SW2-05: contained to this request, counted, never a success
+                # a refusal or a fault nobody foresaw on ONE request never blocks the others: it is this request's wait,
+                # counted, and at the bound the owner is asked about it
+                log.warning("merge request %s of project %s: %s: %s", mr_id, project_id, type(e).__name__, e,
+                            exc_info=not isinstance(e, AsmhError))
+                a.update(action="WAITING", reason=f"{type(e).__name__}: {e}"[:1000], error=type(e).__name__)
+            try:
+                out.append(self._bounded(project_id, key, a))
+            except AsmhError as e:          # the wait could not be written this round: the next round counts it
+                out.append(dict(a, bound_error=f"{type(e).__name__}: {e}"[:500]))
+        if outage is not None:
+            raise outage
         return out
+
+    def _stopped(self, ctl: IntegrationController, project_id: str, mr_id: str, mr, key: str) -> dict | None:
+        """SW3-04: one round of a request that stopped (REFUSED past its return bound, INTENT_ABORTED, or V-H2-02: MISMATCH
+        or EVIDENCE_NOT_CURRENT after its commit reached the branch) while its task is still SUCCEEDED and unmerged. Nothing else moves such a task, so the owner's decision must reach it:
+
+        * GRANTED (this request's own escalation, its binds digest compared by WaitBounds; the hold released), used once: a
+          refused request gets one more return to planning (T20), a request stopped by an outside commit (CORE2-10) or by
+          aborted intents is integrated again from the start. After the merge call (V-H2-02) the grant never declares the
+          commit on the branch good: the candidate is integrated, verified and reconciled again on the branch as it is
+          now, or, when its evidence is still not current, its task goes back to planning for a new build;
+        * open or DENIED: nothing (the ask is pending, or listed by ``WaitBounds.denied``); a lapsed ask is asked again;
+        * never asked (a stop between the refusal and the ask): asked now.
+
+        None: nothing to do. A request whose task moved on is history, never driven."""
+        if self.waits is None or ctl.engine is None:
+            return None
+        t = ctl.checks.task(mr.task) or {}
+        if t.get("state") != "SUCCEEDED" or ctl.superseded(mr_id) is not None or any(
+                o.status != "SUPERSEDED" and o.task == mr.task and i != mr_id and i > mr_id
+                for i, o in ctl.project_requests().items()):
+            return None
+        aborted, kind = mr.status == "INTENT_ABORTED", AFTER_MERGE.get(mr.status)
+        if aborted or kind:
+            key = integration_incident_wait_key({"kind": kind or "MERGE_INTENT_ABORTED", "target_branch": mr.target_branch,
+                                                 "intent": mr.intent, "merge_request": mr_id})
+        dec = self.waits.owner_decision(project_id, key)
+        if dec is not None and dec[0] == "GRANTED":
+            stale = ctl.evidence_problems(mr) if mr.status == "EVIDENCE_NOT_CURRENT" else []
+            if not stale and (aborted or kind or self._outside_conflict(mr)):
+                ctl.reopen(mr_id, approval=dec[1])
+                self.waits.dispose(project_id, key, approval=dec[1])
+                return {"action": "OPENED_AGAIN", "approval": dec[1],
+                        "reason": "the owner's decision: integrated again on the current target"}
+            out = self._refused(ctl, project_id, mr_id, mr, stale or list(mr.refusal), granted=dec[1])
+            if out["action"] == "RETURNED_TO_PLANNING":
+                self.waits.dispose(project_id, key, approval=dec[1])
+            return out
+        if dec is not None or self.waits.held(project_id, key):
+            return None
+        if aborted:                                     # the incident's own ask: the project's incident port makes it
+            ctl.open_incident({"kind": "MERGE_INTENT_ABORTED", "target_branch": mr.target_branch, "merge_request": mr_id,
+                               "intent": mr.intent, "aborted_intents": len(ctl.aborted_intents(mr_id))})
+            return {"action": "ESCALATED", "intent": mr.intent, "reason": "; ".join(mr.refusal)}
+        if kind:                                        # opened with the finding itself (reconcile): asked there
+            return None
+        return self._refused(ctl, project_id, mr_id, mr, list(mr.refusal))
+
+    @staticmethod
+    def _outside_conflict(mr) -> bool:
+        """The request was stopped by a conflict with a commit from outside (recorded with the refusal)."""
+        return any(str(r).startswith(OUTSIDE_COMMIT) for r in mr.refusal)
 
     @staticmethod
     def _counted(a: Mapping) -> bool:
@@ -335,9 +459,10 @@ class IntegrationWorker:
         """Checkpoint 23 B7: count a silent wait of the request, escalate a spent return bound, clear on progress."""
         if self.waits is None:
             return a
-        if a.get("action") == "ESCALATION_NEEDED":
+        if a.get("action") in ("ESCALATION_NEEDED", "UNDECIDED"):
             b = self.waits.escalate(project_id, key, str(a.get("reason") or "integration return bound spent"),
                                     details={"merge_request": a.get("merge_request"), "task": a.get("task"),
+                                             **({"session": a["session"]} if a.get("session") else {}),
                                              "reasons": [str(r)[:300] for r in a.get("reasons") or ()][:10]})
             return dict(a, bound=b, escalation=b.get("escalation"))
         if self._counted(a) and not a.get("owner_ask") and not a.get("task_bounded"):
@@ -349,6 +474,12 @@ class IntegrationWorker:
             return a
         self.waits.clear(project_id, key)
         return a
+
+    def _run_again(self, project_id: str, key: str) -> str | None:
+        """The undecided product session the owner's GRANTED escalation of this request names: it runs once more."""
+        if self.waits is None or not self.waits.owner_granted(project_id, key):
+            return None
+        return (((self.waits.record(project_id, key) or {}).get("escalation") or {}).get("details") or {}).get("session")
 
     def _integrate(self, ctl: IntegrationController, project_id: str, mr_id: str, mr) -> dict:
         # cold review 4 N4-03: a request that is no longer for its task's current candidate is closed SUPERSEDED (no
@@ -385,9 +516,16 @@ class IntegrationWorker:
             mr.status, mr.refusal = "REFUSED", [why]
             ctl._put(mr, "refused")
             return self._refused(ctl, project_id, mr_id, mr, [why])
+        if self.outdated_of is not None and cur is not None and cur.record["target_revision"] == head and cur.outcome == "PASS" \
+                and (old := self.outdated_of(project_id, mr_id)):
+            if self._j03_runs(ctl, mr_id, head) >= MAX_J03_RUNS:         # nothing against the candidate: a counted wait, then the owner is asked
+                return {"action": "WAITING", "reason": f"QLT-1: the merge tree was verified {MAX_J03_RUNS} times on this target revision, and {old}"}
+            rerun = True
         if cur is None or cur.record["target_revision"] != head or rerun:
             try:
                 job = self.job_of(mr.task)
+            except Outage:
+                raise
             except Unavailable as e:
                 return {"action": "WAITING", "reason": str(e)}
             if not job:
@@ -398,7 +536,8 @@ class IntegrationWorker:
                                    merge_request=mr_id, task_id=mr.task, candidate=mr.requested_commit,
                                    target_branch=mr.target_branch, plan=job["plan"], builder=job["builder"],
                                    candidate_run=job.get("candidate_run"), verifying_run=new_id("run"),
-                                   expected=job.get("expected"), **self._attest(ctl, job))
+                                   expected=job.get("expected"), mutation_scope_of=self.mutation_scope_of,
+                                   **self._attest(ctl, job))
             ctl.record_integration(mr_id, iv)
             cur = iv
         if self.product is not None and cur.outcome == "PASS" and self.product.runtime_interfaces(project_id):
@@ -408,7 +547,8 @@ class IntegrationWorker:
             # a non-PASS session makes authorise refuse below (merge_check reads the same persisted session)
             s = self.product.validate_merge_tree(project_id, ctl.host, tree=cur.record["tree"],
                                                  target_revision=cur.record["target_revision"],
-                                                 candidate=mr.requested_commit)
+                                                 candidate=mr.requested_commit,
+                                                 again=self._run_again(project_id, f"merge:{mr_id}"))
             # run 39 (CR-0017): a session left UNVERIFIABLE by a human source review still REQUESTED waits for the human
             # (authorise would refuse the request for good); once decided, validate_merge_tree runs the session again
             pending = self.product.awaiting_review(project_id, s)
@@ -416,6 +556,10 @@ class IntegrationWorker:
                 return {"action": "WAITING", "reason": f"awaiting the human judged review of the source (approvals "
                                                        f"{pending}) on merge-tree session {s.id}",
                         "owner_ask": list(pending)}          # an explicit human ask is open (bounded by its expiry)
+            if (doubts := self.product.undecided(project_id, s)):      # V-XDD-01: the same session every round, so it is asked now
+                return {"action": "UNDECIDED", "session": s.id, "reasons": doubts,
+                        "reason": f"the product check of the merged tree is undecided (session {s.id}): {'; '.join(doubts)[:600]}. GRANTED runs "
+                                  "it once more; before that QA can sign a runtime manifest that decides it (correction-packet.json)"}
             # run 32 (CR-0018): a PASSing session is the evidence of the task's CLI-only criteria (signed, per criterion)
             ids, why = self.product.publish_cli_evidence(project_id, s, candidate=mr.requested_commit, task_id=mr.task)
             note = {k: v for k, v in (("cli_evidence", ids), ("cli_evidence_missing", why)) if v}
@@ -457,25 +601,47 @@ class IntegrationWorker:
             ctl.supersede(mr_id, why)
         return {"action": "SUPERSEDED", "reasons": [why]}
 
-    def _refused(self, ctl: IntegrationController, project_id: str, mr_id: str, mr, reasons: list) -> dict:
+    def _refused(self, ctl: IntegrationController, project_id: str, mr_id: str, mr, reasons: list,
+                 granted: str | None = None) -> dict:
         """Run 29: a merge request whose candidate commit could not be brought into the host after its task SUCCEEDED
         (the builder's workspace lacks it, or its branch was taken) never waits silently. The refusal is recorded on the
         task (``integration_refusal``: merge request and reasons, which the planner reads) and the task is invalidated by
         K2 T20, whose effect opens a PLANNING task for it (LLD C03.4). Bounded: at most MAX_INTEGRATION_RETURNS such
         returns per project; past that the request stays REFUSED and the action is ESCALATION_NEEDED (the owner
-        decides); nothing is retried automatically."""
+        decides); nothing is retried automatically. ``granted`` (SW3-04): the owner's GRANT of that escalation, which
+        allows this one return (kept on its record, so it never uses up the project's own bound).
+
+        CORE2-10: a CONFLICT with a commit that somebody else put on the target branch is not the builder's to solve: a
+        new build starts from the last verified baseline, which does not hold that commit, and would conflict again. The
+        owner is asked at the first such conflict; the GRANT integrates the same candidate again."""
         from asmh.core.api import Command
         out = {"action": "REFUSED", "reasons": reasons}
         if ctl.engine is None:
             return out
+        mr = ctl._get(mr_id) or mr               # as recorded now (the integration verification of this very round)
         with ctl.engine.store.read() as u:
             view = ReadView(u)
             t = view.projection("task", mr.task)
-            spent = sum(1 for r in view.projections(f"record:{RETURN_RECORD}") if r.data.get("project_id") == project_id)
+            spent = sum(1 for r in view.projections(f"record:{RETURN_RECORD}") if r.data.get("project_id") == project_id
+                        and not r.data.get("owner_approval"))
             done = any(r.data.get("merge_request") == mr_id for r in view.projections(f"record:{RETURN_RECORD}"))
         if t is None or t.state != "SUCCEEDED":
             return out
-        if not done and spent >= MAX_INTEGRATION_RETURNS:
+        if not done and granted is None and self.waits is not None and mr.integration is not None \
+                and mr.integration.record.get("outcome") == "CONFLICT":
+            outside = ctl.outside_commit(mr)
+            if outside is not None and not self._outside_conflict(mr):
+                cur = ctl._get(mr_id)
+                cur.refusal = [f"{OUTSIDE_COMMIT} {outside[:12]} on {mr.target_branch}", *cur.refusal]
+                ctl._put(cur, "outside-conflict")
+                reasons = list(cur.refusal)
+            if outside is not None or self._outside_conflict(mr):
+                return dict(out, reasons=reasons, action="ESCALATION_NEEDED",
+                            reason=f"the candidate conflicts with commit {str(outside)[:12]}, which was put on "
+                                   f"{mr.target_branch} outside this project's merges; a new build cannot solve that. "
+                                   "Take the commit off the branch (or have it changed so that it no longer conflicts), "
+                                   "then GRANT: the same candidate is integrated and verified again")
+        if not done and granted is None and spent >= MAX_INTEGRATION_RETURNS:
             return dict(out, action="ESCALATION_NEEDED",
                         reason=f"{spent} refused merge requests already went back to planning (bound "
                                f"{MAX_INTEGRATION_RETURNS}); the owner decides")
@@ -485,7 +651,8 @@ class IntegrationWorker:
             # (the record's idempotency key and T20's make the replay a no-op)
             if not done:
                 ctl.engine.put_record(RETURN_RECORD, new_id("art"), {"project_id": project_id, "merge_request": mr_id,
-                                                                      "task": mr.task, "reasons": list(reasons)[:10]},
+                                                                      "task": mr.task, "reasons": list(reasons)[:10],
+                                                                      **({"owner_approval": granted} if granted else {})},
                                       project_id=project_id, actor=dict(INTEGRATION_CONTROLLER),
                                       idempotency_key=f"integration-return:{mr_id}")
             ctl.engine.record_data("task", mr.task, {"integration_refusal": {"merge_request": mr_id,

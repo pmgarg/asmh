@@ -61,10 +61,14 @@ def verify_merge_tree(host, service: VerifierService, *, project_id: str, versio
                       expected: Iterable[Mapping] | None = None, engine: Any = None, publisher: Any = None,
                       clock: Callable[[], str] | None = None, requirement_versions: Mapping[str, int] | None = None,
                       suite: Mapping[str, str] | None = None,
-                      obligation_criteria: Mapping[str, Iterable[str]] | None = None) -> IntegrationVerification:
+                      obligation_criteria: Mapping[str, Iterable[str]] | None = None,
+                      mutation_scope_of: Callable[[str, str, Any], Mapping | None] | None = None,
+                      approved_inputs: str | None = None) -> IntegrationVerification:
     """CR-0030: with ``engine``, ``publisher`` (the verification controller's EvidencePublisher of the project), ``clock``,
     ``requirement_versions`` and ``suite`` (the task's verification job inputs) the run is a recorded attempt with
-    signed, per-test evidence (module docstring)."""
+    signed, per-test evidence (module docstring). ``mutation_scope_of(task, commit, repo)`` (owner decision 8 of 2026-12-24):
+    what level 3 mutates in the merge tree of an existing repository; it never narrows the test suite. ``approved_inputs`` (P2-IR03): the digest of what is
+    approved as the job was made; the attempt keeps it, so that a measurement counts only under the same."""
     head = host.head(target_branch)
     if head is None:
         raise ValueError(f"target branch {target_branch!r} does not exist on the host")
@@ -79,13 +83,15 @@ def verify_merge_tree(host, service: VerifierService, *, project_id: str, versio
         return IntegrationVerification(rec, None)
     prospective = host.commit_tree(mt.tree, [head, candidate], f"prospective merge of {candidate[:12]} into "
                                    f"{target_branch} at {head[:12]} (integration verification)\n")
-    full = VerificationPlan(**{**plan.__dict__, "task_kind": "IMPLEMENTATION"})
+    full = VerificationPlan(**{**plan.__dict__, "task_kind": "IMPLEMENTATION", "start_commit": head, "merge_request": merge_request,
+                               "mutation_scope": None if mutation_scope_of is None else
+                               mutation_scope_of(task_id, prospective, host.repo)})
     attest = None not in (engine, publisher, clock, requirement_versions, suite)
     aid = None
     if attest:
         from asmh.verify.attempts import start_attempt
         aid = start_attempt(engine, project_id, subject={"kind": "merge_request", "id": merge_request},
-                            run_id=verifying_run, candidate=prospective, clock=clock)
+                            run_id=verifying_run, candidate=prospective, clock=clock, approved_inputs=approved_inputs)
     try:
         run = service.verify(repo=host.repo, commit=prospective, plan=full, builder=builder,
                              candidate_run=candidate_run, verifying_run=verifying_run,
@@ -111,11 +117,13 @@ def verify_merge_tree(host, service: VerifierService, *, project_id: str, versio
     except BaseException as e:
         _end_attempt(engine, project_id, aid, clock, run, ids, f"{type(e).__name__}: {e}")
         raise
-    from asmh.verify.attempts import attempt_tests, finish_attempt
+    from asmh.verify.attempts import attempt_mutation, attempt_tests, finish_attempt, level_selection
     from asmh.verify.environments import record_environment
+    from asmh.verify.own_coverage import attempt_coverage
     record_environment(engine, project_id, dict(run.executor))
     finish_attempt(engine, project_id, aid, "EXECUTED", clock=clock, executor=dict(run.executor), evidence_ids=ids,
-                   outcome=run.outcome, tests=attempt_tests(run))
+                   outcome=run.outcome, tests=attempt_tests(run), coverage=attempt_coverage(run), mutation=attempt_mutation(run),
+                   levels=level_selection(run))
     return IntegrationVerification(rec, run.outcome, run.results, attempt_id=aid, commit=prospective)
 
 

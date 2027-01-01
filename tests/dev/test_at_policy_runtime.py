@@ -266,7 +266,7 @@ def test_at_fr_pol_04_every_evidence_record_carries_the_bundle_in_force(producer
     carry the version and digest of the signed bundle in force when each record is made, not the `policy` mapping the
     caller passed at composition; after a newer bundle is activated the next record carries the new one; the plane's
     currency readers compare against the same bundle; with no bundle in force no record is made (fail closed)."""
-    from asmh.core.api import Unavailable
+    from asmh.core.api import Unavailable, new_id
     from asmh.sched.integration.plane import verification_plane
     from asmh.thread.api import evidence_status
     from asmh.verify.service import DockerExecutor
@@ -293,7 +293,7 @@ def test_at_fr_pol_04_every_evidence_record_carries_the_bundle_in_force(producer
                                        candidate="a1" * 20, candidate_digest="sha256:" + "c" * 64,
                                        suite={"suite_id": "protected", "digest": "sha256:" + "3" * 64},
                                        environment_digest="sha256:" + "e" * 64, obligation_id=f"OB-{n}",
-                                       logs_digest="sha256:" + "d" * 64, details="journey passed")
+                                       logs_digest="sha256:" + "d" * 64, details="journey passed", attempt_id=new_id("art"))
         first = ev.store(p.prj).get(publish(1))
         assert first["policy_bundle"] == dict(reg.active()[0].ref()) != stale  # AT-FR-POL-04: POSITIVE evidence-record-carries-the-bundle-in-force
         reg.load(_signed(tmp_path, policy_keys, "newer", 8))

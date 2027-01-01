@@ -21,6 +21,8 @@ that sees the failure records `retry_backoff` {attempt, delay_s, not_before (epo
 drawn delay survives restarts and replays; `attempt.increment` (T14) and `attempt.reset` (T17) clear it. The guards of
 T14-T16 (attempts_remaining, recovery_allows_retry, replan_class, attempts_exhausted) still decide; the scheduler only
 chooses when to ask.
+
+A task whose work was accepted before its run was lost is not leased again (`_ends`, asmh.sched.accepted_work).
 """
 from __future__ import annotations
 
@@ -30,12 +32,13 @@ import subprocess
 from datetime import datetime, timezone
 from functools import lru_cache
 from importlib import resources
-from typing import Callable, Iterable, Mapping
+from typing import Any, Callable, Iterable, Mapping
 
 import yaml
 
 from asmh.core.api import (RUNTIME_PHASE, AsmhError, Command, Conflict, GuardContext, PolicyDenied, PreconditionFailed,
-                           TransitionEngine, refusal, thaw)
+                           ReadView, TransitionEngine, budget_account, budget_amounts, refusal, thaw)
+from asmh.sched.accepted_work import accepted_work
 from asmh.sched.task_effects import VERIFICATION_CONTROLLER  # noqa: F401 (re-exported by asmh.sched.api)
 
 _LOG = logging.getLogger(__name__)
@@ -100,8 +103,11 @@ def criterion_requirement(criterion) -> str | None:
 class SchedulerGuards:
     """The C03-owned guard predicates used by T01, T02 and T03."""
 
-    def __init__(self, enabled_phase: int = RUNTIME_PHASE):
+    def __init__(self, enabled_phase: int = RUNTIME_PHASE, design_waits: Callable[[Any, str], str | None] | None = None,
+                 discovery_waits: Callable[[Any, str], str | None] | None = None):
         self.enabled_phase = enabled_phase
+        self.discovery_waits = discovery_waits  # phase 2 (C08): why an existing repository cannot be reported on yet
+        self.design_waits = design_waits        # phase 2 (C10.13): why nothing may be planned on the current design yet
         kinds = task_kinds()
         self.pre_spec = set(kinds["pre_specification"])
         self.spec_bound = set(kinds["specification_bound"])
@@ -121,12 +127,21 @@ class SchedulerGuards:
     def _project(self, ctx: GuardContext):
         return ctx.view.projection("project", self._data(ctx).get("project_id", ""))
 
+    def dependencies(self, ctx: GuardContext) -> list[str]:
+        return list(self._data(ctx).get("depends_on", []))
+
     def deps_succeeded(self, ctx: GuardContext):
         bad = []
-        for dep in self._data(ctx).get("depends_on", []):
+        for dep in self.dependencies(ctx):
             p = ctx.view.projection("task", dep)
             if p is None or p.state != "SUCCEEDED":
                 bad.append(f"{dep}={p.state if p else 'missing'}")
+        if not bad and self.design_waits is not None and self._data(ctx).get("kind") == "PLANNING" and (
+                why := self.design_waits(ctx.view, self._data(ctx).get("project_id", ""))):
+            return False, why
+        if not bad and self.discovery_waits is not None and self._data(ctx).get("kind") == "DISCOVERY" and (
+                why := self.discovery_waits(ctx.view, self._data(ctx).get("project_id", ""))):
+            return False, why
         return (not bad), f"dependencies not SUCCEEDED: {bad}"
 
     def task_authorized(self, ctx: GuardContext):
@@ -342,12 +357,28 @@ class Scheduler:
     CP26-05, FR-VR-09): called for a READY task right before its T03 is tried, and right after a T03 committed. The
     plane composes C02.checkpoints there: the verified restore target of a held regression (``tag_start``) and the
     tree the task was leased on (``record_start_tree``). A port's refusal never breaks the tick and leases nothing by
-    itself: what it could not record stays absent, and the readers of those records fail closed on an absence."""
+    itself: what it could not record stays absent, and the readers of those records fail closed on an absence.
+
+    Room for a run: a phase 2 design orders one test author per criterion, all READY in the same tick. Each run needs a
+    sandbox, and each of its model calls reserves its worst case on the project's budget, so more runs than the budget can
+    hold calls for were leased together, refused at their first call and suspended for an exhausted budget that was nearly
+    unspent. Beside live runs a task is leased only while fewer than ``max_live`` runs of its kind are live (None: no bound;
+    the stages of a project order one another, so what comes in numbers is always of one kind) and what the project has not
+    spent covers one call of every live run and of this one (``call_reservation(task)``: the composed per-call reservation
+    port). With no run live the task is tried as before: T03's own guards decide. While ``hold()`` names something (the
+    plane's model charges that wait for the owner, CR-0074) no task is leased at all. Holding a task is no
+    refusal: it stays READY for a later tick."""
 
     def __init__(self, engine: TransitionEngine, project_id: str, *, clock: Callable[[], float] | None = None,
                  rng: random.Random | None = None, before_lease: Callable[[str], object] | None = None,
-                 on_leased: Callable[[str], object] | None = None):
+                 on_leased: Callable[[str], object] | None = None, max_live: int | None = None,
+                 call_reservation: Callable[[Mapping[str, Any]], Mapping[str, Any] | None] | None = None,
+                 hold: Callable[[], Any] | None = None, run_stands: Callable[[str], bool | None] | None = None,
+                 experiment_over: Callable[[ReadView, Any], str | None] | None = None):
         self.engine, self.project_id = engine, project_id
+        self.experiment_over = experiment_over # phase 2 (asmh.sched.experiments): why a research experiment ends now; None: it goes on
+        self.run_stands = run_stands           # phase 2 (S2.7.2): may what the task's runs did stand; None: a person decides first
+        self.max_live, self.call_reservation, self.hold = max_live, call_reservation, hold
         self._clock = clock or (lambda: datetime.now(timezone.utc).timestamp())
         self._rng = rng or random.SystemRandom()
         self.before_lease, self.on_leased = before_lease, on_leased
@@ -369,7 +400,8 @@ class Scheduler:
 
     def tick(self) -> dict[str, list[str]]:
         """One scheduler pass (LLD C03.2). Returns the task ids moved per transition."""
-        moved: dict[str, list[str]] = {"T01": [], "T02": [], "T03": [], "T14": [], "T15": [], "T16": [], "T18": []}
+        moved: dict[str, list[str]] = {"T01": [], "T02": [], "T03": [], "T14": [], "T15": [], "T16": [], "T18": [],
+                                       "T21": []}
         with self.engine.store.read() as u:
             project = u.projections.get("project", self.project_id)
             tasks = [t for t in u.projections.list("task") if t.data.get("project_id") == self.project_id]
@@ -387,8 +419,10 @@ class Scheduler:
         with self.engine.store.read() as u:
             tasks = [t for t in u.projections.list("task") if t.data.get("project_id") == self.project_id
                      and not t.data.get("cancel_requested")]
+        ended = {t.entity_id for t in tasks if t.state in CANCELLABLE and (
+            t.state not in ("FAILED_RETRYABLE", "SUSPENDED") or t.data.get("research_of")) and self._ends(t, moved)}
         for t in tasks:
-            if t.state not in ("PENDING", "BLOCKED", "READY"):
+            if t.state not in ("PENDING", "BLOCKED", "READY") or t.entity_id in ended:
                 continue
             ready = self._cmd(t, "T01", f"T01:{t.entity_id}:{t.version}")
             if t.state != "READY" and not self.engine.check(ready):
@@ -405,7 +439,7 @@ class Scheduler:
         for t in ready:
             with self.engine.store.read() as u:
                 t = u.projections.get("task", t.entity_id)
-            if t.state != "READY" or t.data.get("cancel_requested"):
+            if t.state != "READY" or t.data.get("cancel_requested") or t.entity_id in ended:
                 continue
             if self.before_lease is not None:
                 self._port(self.before_lease, t.entity_id)
@@ -415,13 +449,38 @@ class Scheduler:
                     continue
             lease = self._cmd(t, "T03", f"T03:{t.entity_id}:{t.version}")
             failed = self.engine.check(lease)
-            if not failed:
+            if not failed and self._room_for(t):
                 self._fire(lease, moved)
                 if t.entity_id in moved["T03"]:
                     self._port(self.on_leased, t.entity_id)
-            else:
+            elif failed:
                 self._log_runtime_rejection(t, failed)
+                # LLD C03.2, K2 T21 (SW3-03): negotiation rejected every registered runtime for this task, so no later
+                # tick can lease it: it ends with the owner's escalation instead of staying READY unasked
+                none_left = self._cmd(t, "T21", f"T21:{t.entity_id}:{t.version}")
+                if t.data.get("rejected_runtimes") and not self.engine.check(none_left):
+                    self._fire(none_left, moved)
         return moved
+
+    def _room_for(self, t) -> bool:
+        """Whether a run of this leasable task has room beside the live ones, and nothing holds every run back (class docstring)."""
+        if self.hold is not None and self.hold():
+            return False
+        with self.engine.store.read() as u:
+            live = [x for x in u.projections.list("task")
+                    if x.data.get("project_id") == self.project_id and x.state in WRITER_STATES]
+            project = u.projections.get("project", self.project_id)
+            acc = budget_account(ReadView(u), "project", self.project_id)       # None before the first reservation
+        if not live:
+            return True
+        if self.max_live is not None and sum(x.data.get("kind") == t.data.get("kind") for x in live) >= self.max_live:
+            return False
+        budget = acc["limits"] if acc is not None else thaw(project.data.get("budget") or {})
+        if self.call_reservation is None or not budget:
+            return True
+        calls = [budget_amounts(self.call_reservation(thaw(x.data)) or {}) for x in (*live, t)]
+        spent = acc["spent"] if acc is not None else {}
+        return all(spent.get(d, 0) + sum(c.get(d, 0) for c in calls) <= limit for d, limit in budget.items())
 
     def _log_runtime_rejection(self, t, failed: list[str]) -> None:
         """FR-RT-02 (checkpoint 30, AT-FR-RT-02 "reject the runtime and log the reason"): T03's runtime_negotiable is
@@ -447,9 +506,43 @@ class Scheduler:
         except Conflict:
             pass                                           # another pass recorded it first; the next tick re-checks
 
+    def _ends(self, t, moved: dict[str, list[str]]) -> bool:
+        """Whether this task needs no further run (asmh.sched.accepted_work); it is cancelled then, with the reason on it. What T12 would
+        have asked about the lost run is asked first: while a person decides it neither ends nor runs, after their no it runs again, but for
+        a planner that a later one has replaced meanwhile (V-UBB-02: two planners could plan the same build twice). For a research experiment
+        `experiment_over` says all of it."""
+        own = self.experiment_over is not None and t.data.get("research_of")
+        with self.engine.store.read() as u:
+            why = self.experiment_over(ReadView(u), t) if own else accepted_work(ReadView(u), t)
+        stands = why is not None and (bool(own) or self.run_stands is None or self.run_stands(t.entity_id))
+        if stands is False and why is not None and (later := self._later_planner(t)):
+            why, stands = f"what its run did may not stand, and planning task {later}, opened after it, plans the project as it is now", True
+        if stands is not True:
+            return stands is None
+        try:
+            t = self.engine.record_data("task", t.entity_id, {"cancel_requested": True, "cancel_reason": why}, expected_version=t.version,
+                                        project_id=self.project_id, actor=SCHEDULER, note=f"no further run: {why}")
+        except Conflict:
+            return True                                    # changed underneath us; the next tick re-evaluates
+        cancel = self._cmd(t, "T18", f"T18:{t.entity_id}:{t.version}")
+        if not self.engine.check(cancel):
+            self._fire(cancel, moved)
+        return True
+
+    def _later_planner(self, t) -> str | None:
+        """The newest planning task opened after ``t`` that still plans or has planned (ids are in order of time)."""
+        if t.data.get("kind") != "PLANNING":
+            return None
+        with self.engine.store.read() as u:
+            return max((x.entity_id for x in u.projections.list("task") if x.data.get("project_id") == self.project_id
+                        and x.data.get("kind") == "PLANNING" and x.entity_id > t.entity_id and not x.data.get("cancel_requested")
+                        and x.state not in ("FAILED_TERMINAL", "CANCELLED", "INVALIDATED")), default=None)
+
     def _recover(self, t, moved: dict[str, list[str]]) -> None:
         """C03.5: replan or escalate at once when the diagnosis says so; retry only after the backoff."""
         for tid in ("T16", "T15"):
+            if tid == "T15" and self._ends(t, moved):      # no question to the owner about repeating work that stands
+                return
             cmd = self._cmd(t, tid, f"{tid}:{t.entity_id}:{t.version}")
             if not self.engine.check(cmd):
                 self._fire(cmd, moved)

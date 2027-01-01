@@ -1,0 +1,21 @@
+# DRAFT, awaiting the owner. Not frozen, not signed, not attested: the public SLICE-2 task texts of the preparation draft, word for
+# word, for DEVELOPMENT runs only (tests/dev/slice2_pair.py). Frozen texts, hidden criteria and seeded variants never live here.
+format: asmh-slice-tasks-draft/1
+slice: SLICE-2
+status: DRAFT_AWAITING_OWNER
+tasks:
+  S2-T1-bug-fix:
+    not_runnable: >-
+      at_path is a member of an on-demand document and its result has no plain type; the phase 2 test host calls free functions of
+      declared parameter types only, so no protected test and no product check can observe the task's criteria
+  S2-T2-compatible-api-extension:
+    statement: >-
+      Add the function simdjson::is_ascii. It takes a buffer (const char *, size_t), and an overload takes std::string. It returns true
+      when every byte is below 128, and true for empty input. Document it next to validate_utf8. Existing source and binaries that use
+      the library must continue to work without change.
+    public_criteria:
+      - {given: the installed library, when: is_ascii is called with "plain", then: it returns true}
+      - {given: the installed library, when: is_ascii is called with "café" in UTF-8, then: it returns false}
+      - {given: the installed library, when: is_ascii is called with an empty string, then: it returns true}
+  S2-T3-performance-improvement:
+    not_runnable: the PERFORMANCE oracle is refused while it is uncalibrated (CR-0022)

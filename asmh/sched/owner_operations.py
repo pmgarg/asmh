@@ -1,0 +1,511 @@
+"""The owner's channel for single operations on a running plane (review finding SW4-02).
+
+Some operations are the owner's alone and are asked for by nobody: revoking signed evidence whose verifier turned out to
+be wrong (FR-VR-11). The owner signs one on their own machine (``tools/reviewer_cli.py owner-operation``) with the
+OWNER_APPROVER key that signs their other records (``asmh.policy.waiver_authority``: an ``asmh-owner-operation/1`` record by an
+ACTIVE key of governance/reviewers/register.json, at most 24 h long, for exactly one project, operation and target, with a
+nonce) and puts the file in
+``<directory>/<project>/``. The project's ``owner_operations`` maintenance job applies it:
+
+* verified against that register at every use, then applied once: its nonce and digest are recorded in the
+  hash-chained log (``record:owner_operation``) and a second file with either is refused;
+* applied: moved aside as ``applied``; refused: moved aside with the reason in ``<name>.reason.txt`` and
+  ``refused.txt``; an operation that fails for another reason (a store or signer that does not answer) stays and is
+  tried again at the next round. Every handler is safe to repeat after a crash.
+
+EVIDENCE_REVOCATION / ``revoke``, target ``{evidence_id, reason}``: the verification controller signs the K3 revocation
+record in the owner's name (``revoked_by``; its service verifies the owner's file itself), it is appended to the project's evidence store, whose listeners move every
+gate that rests on the record to STALE, and the capability register is derived again at once (FR-TG-08).
+
+USAGE_RESOLUTION / ``accept``, target ``{usage_record, digest, reason}`` (CR-0074): one model call whose cost no complete usage
+proves stays booked at its maximum and no longer stops the plane's next paid run (asmh.api.usage.paid_accounting_problems, whose
+refusal names the record and digest to sign). The usage record itself is never changed, and every report keeps naming it.
+
+CONSULTATION / ``answer``, target ``{consultation, digest, choice}`` (review finding RUN-05, FR-RQ-06): the owner's answer to a
+question an agent asked (one of its options). It grants the question's ASK and records the choice; a task suspended for the
+question then resumes, and its next run reads the answer. ``<directory>/<project>/questions.json`` lists the questions still open, with what an
+answer names; the owner's signing round (tools/owner_round.py) shows them from there.
+
+DEFECT_TICKET / ``close``, target ``{ticket, session, reason}`` (review finding VER-04, FR-VR-38): a defect ticket whose own tree
+passes in a later product session (its manifest was corrected) is closed by the owner's decision about exactly that session.
+``questions.json`` lists these tickets too (``tickets``), and the signing round asks for them.
+WAIT_ESCALATION / ``reopen``, target ``{wait, escalation, reason}`` (review finding E2E-09): a wait whose escalation the owner
+DENIED counts from zero again. REQUIREMENT_REVIEW_CONTROL / ``reopen``, target ``{review, approval, reason}`` (SW4-03): the
+requirement review whose grant the owner revoked is asked again; only a new signed decision answers the new ask.
+INCREMENT_EXCLUSION / ``exclude``, target ``{task, candidate, reason}`` (E2E-09): a verified build whose merge is refused for good
+is left out of the product. Each names the one decision or candidate it is about, so a file signed for an earlier one never
+acts on a later one; the plane's own methods check the signer again (a human owner of its directory).
+
+TASK_BUDGET / ``raise``, target ``{task, digest, reason}`` and the new ``cost_usd``, ``tokens`` or ``wall_seconds`` (CR-0082): a task
+its own budget stopped goes on with a higher one, within what the project's budget has left (asmh.sched.budget_raise).
+``questions.json`` lists such tasks too (``budgets``).
+
+REQUIREMENT_CHANGE / ``propose``, target ``{requirement, version, change, reason}`` (CR-0083): the next version of an approved
+requirement is created and submitted; an owner who is another person reviews and approves it like every other requirement, and only
+then does it replace the old one (asmh.req.owner_change). ``withdraw``, target ``{requirement, reason}``, drops one not approved yet.
+``questions.json`` lists the changes that go no further without it (``changes``).
+
+QA_REPLACEMENT / ``approve``, target ``{signed, reason}`` (CR-0091, FR-POL-06): a QA manifest that changes or drops an earlier obligation
+is registered only when another person than its author approved that. The register states who holds the owner's key (``person``).
+``questions.json`` lists what waits (``replacements``).
+
+PROTECTED_TEST / ``accept``, target ``{test, digest, reason}`` (CR-0093, FR-VR-06): the owner's yes to one protected test, or to the questions
+that are open about it. The verification controller's service takes a person's answer about a test in this signed form only.
+``retire``, the same target: the test leaves the suite. Needed only for a test that was set aside without a signed change of its
+requirement (it failed on several candidates, or a new design cannot start it); its criterion gets no evidence until then.
+``questions.json`` lists what waits, with the command (``tests``).
+
+RISK_ASSESSMENT / ``record``, target ``{assessment, reason}`` (CR-0089, FR-POL-13): the project's risks were assessed: ``assessment`` is
+the JSON of asmh.policy.risk.RiskRegister.assess (scope, requirements, outcome, owner, review_date, risks). ``accept``, target
+``{risk, digest, reason}``: the risk's owner accepts what is left of one risk. ``questions.json`` says what is missing (``risks``); the
+SECURITY gate fails until it is there, and nothing else waits for it.
+
+PROJECT_KEY_CONTROL (``revoke``, ``reinstate``, ``shred``; target ``{reason}``) and LEGAL_HOLD (``place``, ``release``;
+target ``{plane, scope, reason}``) are operations of the whole plane (review finding SEC-04): their files go into the
+OPERATIONS project's directory, and the control plane's own methods verify, bind and record them (a project whose key is
+revoked or shredded could not record its own operation). ``<operations project>/status.txt`` there shows the owner what
+to bind: the plane, and per project the key status, its record (``prior``) and the holds. A file whose operation is
+already in the log (a crash before it was moved aside) counts as applied and changes nothing.
+
+What it trusts: the reviewer register it was composed with (a copy of the protected governance ref's, never the
+project's), the hash-chained log for single use, and the plane's evidence store and producer. The files are untrusted.
+"""
+from __future__ import annotations
+
+import json
+import logging
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Callable, Mapping
+
+from asmh.core.api import AsmhError, NotFound, PolicyDenied, Unavailable, ValidationError, listing, new_id, thaw
+
+RECORD = "owner_operation"
+CONTROLLER = {"id": "asmh-control-plane", "kind": "service"}
+REFUSAL_FILE = "refused.txt"
+STATUS_FILE = "status.txt"
+QUESTIONS_FILE = "questions.json"            # not an operation: read by the signing round
+log = logging.getLogger("asmh.owner_operations")
+
+
+def _claims(envelope: Any) -> dict[str, Any]:
+    """The operation the envelope names, not yet verified: only used to build the request it is then checked against."""
+    try:
+        from asmh.policy.api import operation_claims
+        p = operation_claims(envelope)
+        claim = {"capability": p["capability"], "operation": p["operation"], "target": dict(p["target"]),
+                 "projects": list(p["projects"])}
+        if not all(isinstance(x, str) for x in (claim["capability"], claim["operation"], *claim["target"], *claim["projects"])):
+            raise TypeError("a name is not text")
+        return claim
+    except (KeyError, TypeError, ValueError, AttributeError, RecursionError) as e:
+        raise ValidationError(f"not an owner operation file ({type(e).__name__})") from None
+
+
+class OwnerOperations:
+    def __init__(self, cp: Any, directory: Any, *, trust_of: Callable[[], Any],
+                 clock: Callable[[], datetime] | None = None):
+        """`trust_of()`: the owner's reviewer register (ReviewerTrust), read again at every use. `clock`: the time the hours of
+        an authorization are held against, default the plane's. A trial's plane keeps its own time and the owner signs in
+        real time, so a trial passes the machine's clock."""
+        self.now = clock or (lambda: self.cp.clock.dt())
+        self.cp, self.dir, self.trust_of = cp, Path(directory), trust_of
+        self.handlers: dict[tuple[str, str], Callable[[str, dict, dict], dict]] = {
+            ("EVIDENCE_REVOCATION", "revoke"): self._revoke_evidence,
+            ("USAGE_RESOLUTION", "accept"): self._accept_usage,
+            ("CONSULTATION", "answer"): self._answer_question,
+            ("DEFECT_TICKET", "close"): self._close_ticket,
+            ("WAIT_ESCALATION", "reopen"): self._reopen_wait,
+            ("REQUIREMENT_REVIEW_CONTROL", "reopen"): self._reopen_review,
+            ("INCREMENT_EXCLUSION", "exclude"): self._exclude,
+            ("TASK_BUDGET", "raise"): self._raise_budget,
+            ("REQUIREMENT_CHANGE", "propose"): self._change_requirement,
+            ("REQUIREMENT_CHANGE", "withdraw"): self._withdraw_change,
+            ("QA_REPLACEMENT", "approve"): self._approve_replacement,
+            ("PROTECTED_TEST", "accept"): self._accept_test,
+            ("PROTECTED_TEST", "retire"): self._retire_test,
+            ("RISK_ASSESSMENT", "record"): self._assess_risks,
+            ("RISK_ASSESSMENT", "accept"): self._accept_risk}
+
+    # ------------------------------------------------------------------------------------------------ the files
+    def step(self, project_id: str) -> list[str]:
+        """Apply every operation file of the project. Returns one line per file handled."""
+        out: list[str] = []
+        d = self.dir / project_id
+        dp = getattr(self.cp, "data_protection", None)
+        plane = dp is not None and project_id == dp.project
+        if plane:
+            self._show_status(d)
+        for f in listing.entries(d, "*.json"):
+            if f.name != QUESTIONS_FILE:
+                out.append(self._file(project_id, d, f)[1])
+        if plane and out:
+            self._show_status(d)
+        self._show_questions(project_id, d)
+        return out
+
+    def _file(self, project_id: str, d: Path, f: Path) -> tuple[bool, str]:
+        """Handle one operation file of the directory `d`: whether it still lies there, and the line that says what became of it."""
+        from asmh.evals.api import move_aside, refuse_aside
+        if f.is_symlink() or not f.is_file():
+            return True, f"{f.name}: ignored: not a file"
+        try:
+            raw = f.read_bytes()
+        except OSError as e:                                    # one file never stops the owner's other files
+            return True, f"{f.name}: waits: it cannot be read ({type(e).__name__}): make it readable for the account of the plane"
+        if not _whole(raw):
+            return True, f"{f.name}: waits: not JSON, or only a part of it: is it still being copied? Put the whole file there, or take it away"
+        try:
+            rid = self.apply(project_id, _parse(raw))
+        except (PolicyDenied, ValidationError, NotFound) as e:
+            if self._owners_hold(raw):
+                return True, f"{f.name}: waits: you signed this legal hold, but it cannot be applied: {e}. Sign it again, or take the file away"[:500]
+            refuse_aside(f, raw, f"{f.name} refused: {e}", d / REFUSAL_FILE)
+            return False, f"{f.name}: refused: {e}"[:500]
+        except Unavailable as e:
+            log.warning("owner operation %s waits: %s", f.name, e)
+            return True, f"{f.name}: waits: {e}"[:500]
+        except Exception as e:  # noqa: BLE001 - V-SB-02: one file never stops the owner's other files; it stays and is said
+            log.exception("owner operation %s failed", f.name)
+            return True, f"{f.name}: waits: {type(e).__name__}: {e}"[:500]
+        move_aside(f, raw, "applied")
+        return False, f"{f.name}: applied ({rid})"
+
+    def holds(self) -> bool:
+        """Whether something in the inbox may be a legal hold or a release (`take_holds` says what); writes nothing."""
+        files, unread = self._hold_files()
+        return bool(files or unread)
+
+    def take_holds(self) -> list[str]:
+        """V-UB-02: apply every legal hold that lies in the inbox, whichever project's directory it was put into (the signed record
+        names the plane and the project), before content is destroyed. Returns one line per file that may be a hold and is still
+        there unapplied: nothing may be destroyed until it is gone."""
+        dp = self.cp.data_protection
+        files, out = self._hold_files()
+        for f in files:
+            left, said = self._file(dp.project, f.parent, f)
+            if left:
+                out.append(f"{f.parent.name}/{said}")
+        return out
+
+    def _hold_files(self) -> tuple[list[Path], list[str]]:
+        """The files of the inbox that are, or may be, a legal hold or a release, and what of the inbox cannot be read."""
+        found: list[Path] = []
+        files: list[Path] = []
+        out: list[str] = []
+        try:
+            boxes = listing.entries(self.dir, "prj_*")
+        except OSError as e:
+            return [], [f"{self.dir.name}: waits: the inbox cannot be read, so nobody knows what lies there: {e}"]
+        for d in boxes:                                     # V-XE-02: what cannot be read is not empty
+            try:
+                files += listing.entries(d, "*.json")
+            except NotADirectoryError:
+                continue
+            except OSError as e:
+                out.append(f"{d.name}: waits: this directory cannot be read, so nobody knows whether a hold lies there: {e}")
+        for f in files:
+            if f.name == QUESTIONS_FILE:
+                continue
+            try:
+                hold = not _whole(raw := f.read_bytes()) or _claims(_parse(raw))["capability"] == "LEGAL_HOLD"        # V-WB-04: a part of a file may be a hold
+            except ValidationError:
+                hold = False                                # no operation at all: the owner's round refuses it with the reason
+            except OSError:
+                hold = True                                 # cannot be read, so nobody knows
+            if hold:
+                found.append(f)
+        return found, out
+
+    def _owners_hold(self, raw: bytes) -> bool:
+        """Whether a refused file is a legal hold on this plane that the owner did sign and that was never applied: its hours are over
+        (the machine was off) or not begun (the clocks differ), it names a record that is not there, or the owners could not be read. It
+        stays in the inbox: put aside, the content it is for would be destroyed next."""
+        from asmh.policy.api import envelope_digest, operation_claims, owner_operation_authorizer
+        try:
+            envelope = _parse(raw)
+            claim, trust = _claims(envelope), self.trust_of()
+            if (claim["capability"], claim["operation"]) != ("LEGAL_HOLD", "place") or trust is None or len(claim["projects"]) != 1 \
+                    or claim["target"].get("plane") != self.cp.data_protection.project:
+                return False
+            if any(r.get("authorization") == envelope_digest(envelope) for r in self.cp._security_rows("legal_hold", "legal hold")):
+                return False                                # applied before; only its file was left (a crash), or it is a copy
+            begins = datetime.fromisoformat(str(operation_claims(envelope)["granted_at"]).replace("Z", "+00:00"))
+            grant = owner_operation_authorizer(trust, clock=lambda: begins)(
+                envelope, {k: claim[k] for k in ("capability", "operation", "target")} | {"project": claim["projects"][0]})
+            if self.cp._of_this_log(claim["projects"][0]):      # V-VD-01: a stranger's hold holds nothing back
+                self._owner(claim["projects"][0], grant)
+        except (AsmhError, KeyError, TypeError, ValueError):
+            return False
+        return True
+
+    def _show_questions(self, project_id: str, d: Path) -> None:
+        """What waits for an owner operation, for the owner's signing round: the agents' open questions, and the defect tickets a
+        passing session left open (VER-04), and the changes of requirements that wait for an owner's withdrawal (V-WAA-01). Nothing waits and no file: nothing to write."""
+        from asmh.evals.api import write_text_atomic
+        from asmh.req.api import pending_owner_changes
+        port = getattr(self.cp, "requirements", None)
+        rows = port.open_questions(project_id) if port is not None else []
+        pv = (getattr(self.cp, "products", None) or {}).get(project_id)
+        tickets = [{k: n[k] for k in ("ticket", "session", "class", "where", "replacement") if k in n} for n in pv.human_needs(project_id)] if pv is not None else []
+        raises, reviews = getattr(self.cp, "budget_raises", None), getattr(self.cp, "test_reviews", None)
+        asks = {"tickets": tickets, "tests": reviews.needs(project_id) if reviews is not None else [], "replacements": pv.waiting_replacements(project_id) if pv is not None else [], "budgets": raises.needs(project_id) if raises is not None else [],
+                "charges": [{k: v for k, v in n.items() if k not in ("kind", "action")} for n in self.cp.charge_needs(project_id)],
+                "risks": self.cp.risk_register(project_id).needs(), "changes": pending_owner_changes(port, project_id) if port is not None else []}
+        asks = {k: v for k, v in asks.items() if v}
+        doc = {"project": project_id, "questions": rows, **asks}
+        f, text = d / QUESTIONS_FILE, json.dumps(doc, indent=1, sort_keys=True) + "\n"
+        if (rows or asks) and not f.is_file() or f.is_file() and f.read_bytes() != text.encode("utf-8"):
+            d.mkdir(parents=True, exist_ok=True)
+            write_text_atomic(f, text)
+
+    def _show_status(self, d: Path) -> None:
+        """The owner's view of the plane (module doc). A plane whose records are refused shows why instead."""
+        from asmh.evals.api import write_text_atomic
+        try:
+            text = json.dumps(self.cp.data_protection_status(), indent=1, sort_keys=True) + "\n"
+        except PolicyDenied as e:
+            text = f"no status: {e}\n"
+        f = d / STATUS_FILE
+        if not f.is_file() or f.read_text(encoding="utf-8") != text:
+            d.mkdir(parents=True, exist_ok=True)
+            write_text_atomic(f, text)
+
+    # ------------------------------------------------------------------------------------------------ one operation
+    def apply(self, project_id: str, envelope: Mapping[str, Any]) -> str:
+        """Verify and apply one owner operation on `project_id`. Returns the id of its record in the log."""
+        from asmh.policy.api import PLANE_OPERATIONS, owner_operation_authorizer
+        claim = _claims(envelope)
+        if claim["operation"] in PLANE_OPERATIONS.get(claim["capability"], ()):
+            return self._plane_operation(project_id, claim, envelope)
+        handler = self.handlers.get((claim["capability"], claim["operation"]))
+        if handler is None:
+            raise ValidationError(f"no owner operation {claim['capability']} {claim['operation']}")
+        trust = self.trust_of()
+        if trust is None:
+            raise Unavailable("the register of the owner's keys cannot be read")
+        grant = owner_operation_authorizer(trust, clock=self.now)(
+            envelope, {k: claim[k] for k in ("capability", "operation", "target")} | {"project": project_id})
+        self._owner(project_id, grant)                     # P0B-01: for every operation, not only where a handler asks
+        with self.cp.store.read() as u:
+            for p in u.projections.list(f"record:{RECORD}"):
+                if p.data.get("nonce") == grant["nonce"] or p.data.get("authorization") == grant["authorization"]:
+                    raise PolicyDenied(f"this owner authorization (or its nonce) was already used ({p.entity_id}): "
+                                       f"single use")
+        result = handler(project_id, claim["target"], {**grant, "envelope": envelope})
+        rid = new_id("art")
+        self.cp.engine.put_record(
+            RECORD, rid, {"project_id": project_id, "capability": claim["capability"], "operation": claim["operation"],
+                          "target": claim["target"], "at": self.cp.clock.iso(), "result": result,
+                          "by": {"kind": "human", "id": grant["decided_by"], "keyid": grant["keyid"],
+                                 "decision_ref": grant["decision_ref"]},
+                          "nonce": grant["nonce"], "authorization": grant["authorization"],
+                          "envelope": thaw(dict(envelope))},
+            project_id=project_id, actor=CONTROLLER, idempotency_key=rid)
+        return rid
+
+    def _plane_operation(self, project_id: str, claim: dict, envelope: Mapping[str, Any]) -> str:
+        """The control plane's own method verifies the envelope (its composed owner verifier), binds and records it."""
+        from asmh.policy.api import envelope_digest
+        cp = self.cp
+        dp = getattr(cp, "data_protection", None)
+        if dp is None or project_id != dp.project:
+            raise PolicyDenied(f"{claim['capability']} is an operation of the plane: its file goes into the directory of "
+                               f"the operations project{f' {dp.project}' if dp else ' (no data protection is composed)'}")
+        if claim["operation"] == "shred":            # V-UB-02: a hold the owner signed before it is applied first
+            waiting = self.take_holds()
+            if waiting:
+                raise Unavailable("a signed legal hold waits in the inbox: " + "; ".join(waiting))
+        digest = envelope_digest(envelope)
+        for rtype in ("project_key_status", "legal_hold"):
+            for r in cp._security_rows(rtype, "owner operation"):
+                if r.get("authorization") == digest:
+                    if r.get("status") in ("REVOKED", "SHRED_PENDING"):          # recorded, and the rest did not end
+                        cp.finish_key_status(r["subject_project"])
+                    return r["_id"]
+        if len(claim["projects"]) != 1:
+            raise ValidationError("an operation of the plane names exactly one project")
+        subject, target = claim["projects"][0], claim["target"]
+        reason = target.get("reason")
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValidationError(f"{claim['capability']} {claim['operation']} states its reason in the target")
+        if claim["capability"] == "LEGAL_HOLD":
+            method = cp.place_legal_hold if claim["operation"] == "place" else cp.release_legal_hold
+            return method(subject, str(target.get("scope")), reason=reason, authorization=envelope)
+        method = {"revoke": cp.revoke_project_key, "reinstate": cp.reinstate_project_key,
+                  "shred": cp.shred_project}[claim["operation"]]
+        out = method(subject, reason=reason, authorization=envelope)
+        return out["record"] if isinstance(out, Mapping) else out
+
+    def _answer_question(self, project_id: str, target: dict, grant: dict) -> dict:
+        rec = self.cp.requirements.answer_question(project_id, target, {"id": grant["decided_by"], "kind": "human"})
+        return {"consultation": rec["id"], "task": rec["task"], "answer": rec["answer"]}
+
+    def _close_ticket(self, project_id: str, target: dict, grant: dict) -> dict:
+        pv = self.cp.products.get(project_id)
+        if pv is None:
+            raise Unavailable("the project's product validation is not composed on this plane")
+        return pv.close_ticket(project_id, target, {"id": grant["decided_by"], "kind": "human"})
+
+    def _approve_replacement(self, project_id: str, target: dict, grant: dict) -> dict:
+        _exactly(target, "signed", "reason")
+        pv, trust = self.cp.products.get(project_id), self.trust_of()
+        if pv is None or trust is None:
+            raise Unavailable("the project's product validation or the register of the owner's keys cannot be read")
+        entry = trust.register.find(grant["decided_by"], "OWNER_APPROVER", grant["keyid"])
+        return pv.approve_replacement(project_id, target, entry or {})
+
+    def _accept_test(self, project_id: str, target: dict, grant: dict) -> dict:
+        return self.cp.test_reviews.apply(project_id, target, self._owner(project_id, grant))
+
+    def _retire_test(self, project_id: str, target: dict, grant: dict) -> dict:
+        return self.cp.test_reviews.retire(project_id, target)
+
+    def _raise_budget(self, project_id: str, target: dict, grant: dict) -> dict:
+        return self.cp.budget_raises.apply(project_id, target, {"id": grant["decided_by"], "kind": "human"})
+
+    def _change_requirement(self, project_id: str, target: dict, grant: dict) -> dict:
+        from asmh.req.api import propose_owner_change
+        _exactly(target, "requirement", "version", "change", "reason")
+        owner = self._owner(project_id, grant)
+        others = {p: self.other_person(p, owner["id"]) for p in self.cp.directory.principals
+                  if p != owner["id"] and "owner" in self.cp.directory.human_roles(p)}
+        if all(others.values()):
+            raise ValidationError("you would be the author of the new version, and its review and its approval need another person with the "
+                                  "owner role: " + ("; ".join(f"{p}: {why}" for p, why in sorted(others.items()))
+                                                    or "none is in this plane's directory"))
+        return propose_owner_change(self.cp.requirements, project_id, target, owner, authorization=grant["authorization"])
+
+    def other_person(self, who: str, author: str) -> str | None:
+        """Why ``who`` is not shown to be another person than ``author``, by the owner's register as it is now; None if they are two
+        (CR-0083, V-ZA-02: asked at the proposal, at the review and at the approval). An author whose keys ended is still who they were."""
+        from asmh.core.api import key_counts, named_in
+        from asmh.verify.api import persons_problem
+        wrote, checks = self.entries_of(author), [e for e in self.entries_of(who) if key_counts(e)]
+        if not checks and not named_in(who, [author]):
+            return f"{who} has no key in use in the register"
+        return persons_problem(author, wrote, who, checks)
+
+    def entries_of(self, who: str) -> list[Mapping]:
+        """Every entry of the identity in the owner's register as it is now."""
+        from asmh.core.api import named_in
+        trust = self.trust_of()
+        if trust is None:
+            raise Unavailable("the register of the owner's keys cannot be read")
+        return [e for e in trust.register.entries if named_in(who, [e["identity"]])]
+
+    def _withdraw_change(self, project_id: str, target: dict, grant: dict) -> dict:
+        from asmh.req.api import withdraw_owner_change
+        _exactly(target, "requirement", "reason")
+        return withdraw_owner_change(self.cp.requirements, project_id, target, self._owner(project_id, grant))
+
+    def _assess_risks(self, project_id: str, target: dict, grant: dict) -> dict:
+        _exactly(target, "assessment", "reason")
+        try:
+            a = json.loads(target["assessment"], parse_constant=_no_constant)
+            names = {"scope", "requirements", "outcome", "owner", "review_date", "risks"}
+            if not isinstance(a, dict) or set(a) != names or not isinstance(a["risks"], list) or not all(isinstance(r, dict) for r in a["risks"]):
+                raise ValueError(f"it names exactly {', '.join(sorted(names))}")
+            done = self.cp.risk_register(project_id).assess(actor=self._owner(project_id, grant), **a)
+        except (ValueError, TypeError, KeyError, AttributeError, RecursionError) as e:
+            raise ValidationError(f"not a risk assessment: {e}") from None
+        return {k: done[k] for k in ("outcome", "owner", "risks", "requirements")}
+
+    def _accept_risk(self, project_id: str, target: dict, grant: dict) -> dict:
+        _exactly(target, "risk", "digest", "reason")
+        done = self.cp.risk_register(project_id).accept_signed(self.cp.approvals, target["risk"], digest=target["digest"],
+                                                               owner=self._owner(project_id, grant), reason=target["reason"])
+        return {"risk": target["risk"], "approval": done["acceptance"]["approval_ref"]}
+
+    def _owner(self, project_id: str, grant: dict) -> dict[str, str]:
+        self.cp.require_project_owner(project_id, grant["decided_by"], "owner operation")
+        return {"id": grant["decided_by"], "kind": "human"}
+
+    def _reopen_wait(self, project_id: str, target: dict, grant: dict) -> dict:
+        _exactly(target, "wait", "escalation", "reason")
+        cp, key, denied = self.cp, target["wait"], target["escalation"]
+        rec = cp.waits.record(project_id, key) or {}
+        if (rec.get("reopened") or {}).get("denied") == denied:       # a crash after the re-opening: only the record is owed
+            return {"wait": key, "generation": rec.get("generation")}
+        if denied not in [d["escalation"] for d in cp.waits.denied(project_id) if d["key"] == key]:
+            raise ValidationError(f"wait {key!r} of {project_id} is not held by your denial of escalation {denied}")
+        out = cp.reopen_wait(project_id, key, actor={"id": grant["decided_by"], "kind": "human"})
+        return {"wait": key, "generation": out["generation"]}
+
+    def _reopen_review(self, project_id: str, target: dict, grant: dict) -> dict:
+        _exactly(target, "review", "approval", "reason")
+        review, ask = self.cp.requirements.reopen_quality_review(
+            project_id, by={"id": grant["decided_by"], "kind": "human"}, revoked=(target["review"], target["approval"]))
+        return {"review": review, "asked": ask}
+
+    def _exclude(self, project_id: str, target: dict, grant: dict) -> dict:
+        _exactly(target, "task", "candidate", "reason")
+        return {"exclusion": self.cp.exclude_from_increment(
+            project_id, target["task"], candidate=target["candidate"], reason=target["reason"],
+            actor={"id": grant["decided_by"], "kind": "human"})}
+
+    def _accept_usage(self, project_id: str, target: dict, grant: dict) -> dict:
+        from asmh.api.api import resolution_problem
+        from asmh.core.api import ReadView
+        with self.cp.store.read() as u:
+            why = resolution_problem(ReadView(u), project_id, target)
+        if why:
+            raise ValidationError(why)
+        return {"usage_record": target["usage_record"], "booked": "at its maximum"}
+
+    def _revoke_evidence(self, project_id: str, target: dict, grant: dict) -> dict:
+        cp = self.cp
+        store = cp.evidence_store_of(project_id) if cp.evidence_store_of else None
+        producer, service = cp.evidence_producers.get(project_id), cp.verification_service
+        if service is not None and service.project != project_id:
+            service = None
+        if store is None or service is None and producer is None:
+            raise Unavailable(f"no evidence store or producer is composed for {project_id}")
+        if set(target) != {"evidence_id", "reason"}:
+            raise ValidationError("an evidence revocation names exactly its evidence_id and reason")
+        eid = str(target["evidence_id"])
+        store.get(eid)                                           # this project's and verified, else NotFound
+        done = eid in store.revoked_ids()                        # a crash after the append: only the record is owed
+        if not done:
+            store.append_revocation(service.revoke_evidence(grant["envelope"], target) if service is not None else
+                                    producer.revoke(eid, str(target["reason"]),
+                                                    {"id": grant["decided_by"], "kind": "human"},
+                                                    created_at=cp.clock.iso()))
+        else:       # V-IB-01: the store tells its listeners only of a new row: a crash in between left a gate recorded PASS
+            store.notify_revoked(eid)
+        cp.evidence_revoked(project_id, eid)
+        return {"revoked": eid, "already_revoked": done}
+
+
+def _exactly(target: Mapping[str, Any], *names: str) -> None:
+    if set(target) != set(names) or not all(isinstance(v, str) and v.strip() for v in target.values()):
+        raise ValidationError(f"this operation names exactly {', '.join(names)}")
+
+
+def _no_constant(name: str) -> None:
+    raise ValueError(f"{name} is not JSON")
+
+
+def _whole(raw: bytes) -> bool:
+    """Whether the bytes are a whole JSON text. A file that is still being copied is none."""
+    try:
+        json.loads(raw)
+    except ValueError:
+        return False
+    except RecursionError:                                       # refused with its reason
+        return True
+    return True
+
+
+def _parse(raw: bytes) -> Mapping[str, Any]:
+    try:
+        env = json.loads(raw, parse_constant=_no_constant)
+        json.dumps(env, ensure_ascii=False).encode("utf-8")          # a lone surrogate has no digest
+    except (ValueError, RecursionError):
+        raise ValidationError("not JSON") from None
+    if not isinstance(env, dict):
+        raise ValidationError("not a signed envelope")
+    return env
+
+
+__all__ = ["OwnerOperations", "RECORD"]

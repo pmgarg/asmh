@@ -20,7 +20,7 @@ def crit(given, when, then):
 
 
 LIMIT = {"statement": "The service accepts at most 100 requests per minute from one client.", "priority": "MANDATORY",
-         "check_kind": "MANUAL", "evidence_type": "DIFF"}
+         "check_kind": "TEST", "evidence_type": "DIFF"}
 
 
 def refuse(p, elic, body=LIMIT, key="c1"):
@@ -101,14 +101,14 @@ def test_a_rewrite_that_changes_the_meaning_is_refused_and_escalates_never_loopi
 def test_a_reversed_prohibition_is_refused(p):
     elic = to_requirements(p).entity_id
     cid = refuse(p, elic, {"statement": "The service never writes files to disk.", "priority": "MANDATORY",
-                           "check_kind": "MANUAL", "evidence_type": "DIFF"}, key="c2")
+                           "check_kind": "TEST", "evidence_type": "DIFF"}, key="c2")
     body = draft_body(title="Files", statement="The service stores data.", source_refs=cite(cid),
                       acceptance_criteria=[crit(given="the service runs", when="a client posts data",
                                                 then="the service writes files to disk")])
     with pytest.raises(ValidationError, match="REVERSED|MISSING"):
         p.c["requirement.draft"](ctx(p, elic, "requirement.draft", body, key="d1"))
     ok_cid = refuse(p, elic, {"statement": "No authentication is required.", "priority": "MANDATORY",
-                              "check_kind": "MANUAL", "evidence_type": "DIFF"}, key="c3")
+                              "check_kind": "TEST", "evidence_type": "DIFF"}, key="c3")
     body = draft_body(title="No auth", statement="Every endpoint is open.", source_refs=cite(ok_cid),
                       prohibitions=["no authentication is required for any endpoint"])
     p.c["requirement.draft"](ctx(p, elic, "requirement.draft", body, key="d2"))
@@ -142,3 +142,33 @@ def test_criterion_facets_give_test_review_the_values_and_polarity():
     f = criterion_facets({"given": "x", "when": "y", "then": "no file is created"})
     assert f["negative"] and "NEGATED" in f["polarity"]
     assert criterion_facets({"given": "a", "when": "b", "then": 'the body is {"sum": 5}'})["polarity"] == []
+
+
+@pytest.mark.parametrize("then,polarity", [
+    ("it prints 2.500", []), ("it prints 1,500 and 500.25", []), ("the total is $500", []), ("it prints 500", []), ("it prints 4040", []),
+    ("the median 404 is printed", []), ("the output is written within 500 ms", ["LIMIT"]), ("the endpoint returns 500 rows", []),
+    ("the response is 2.500", []), ("the API answers 450%", []),
+    ("the response is HTTP 400", ["ERROR", "REFUSAL"]), ("it answers 404.", ["ERROR", "REFUSAL"]), ("it returns 422, with a reason", ["ERROR", "REFUSAL"]),
+    ("the status is 500", ["ERROR"]), ("503", ["ERROR"]), ("any 4xx status", ["ERROR"]), ("404 Not Found", ["ERROR", "REFUSAL", "NEGATED"]),
+    ("it prints an error", ["ERROR"]), ("the call is rejected", ["REFUSAL"])])
+def test_a_number_is_an_error_only_where_it_is_an_http_status(then, polarity):
+    """A test of an ERROR, REFUSAL or LIMIT criterion needs a negative case. "prints 2.500" was read as the status 500, so a right
+    test of a printed number was refused. A status keeps its meaning wherever the criterion speaks of an answer."""
+    assert criterion_facets({"given": "an input", "when": "the command runs", "then": then})["polarity"] == polarity
+
+
+def test_a_bare_status_after_a_request_is_an_error():
+    assert criterion_facets({"given": "x", "when": "GET /add?a=x", "then": "the client sees 400"})["polarity"] == ["ERROR", "REFUSAL"]
+    assert criterion_facets("POST /orders with an empty name gives 422")["polarity"] == ["ERROR", "REFUSAL"]
+    assert criterion_facets({"given": "x", "when": "the command adds 200 and 222", "then": "it gives 422"})["polarity"] == []
+
+
+@pytest.mark.parametrize("then,values,polarity", [
+    ("the response status is 200, not 401 or 403", ["200"], []), ("HTTP 200 (not 401/403)", ["200"], []),
+    ("the answer is 200, never a 500", ["200"], []),
+    ("the status is not 401", ["401"], ["NEGATED"]), ("the status is 404, not 200", ["404", "200"], ["ERROR", "REFUSAL", "NEGATED"])])
+def test_a_status_the_then_only_excludes_is_no_refusal_to_observe(then, values, polarity):
+    """Paid run 51946599942 wrote "is 200, not 401 or 403" for "no authentication": read as a refusal, so a right test (it asserts
+    200) was denied for want of a negative case. "not 401" alone asks for no refusal: the test compares the status with 401."""
+    f = criterion_facets({"given": "x", "when": "a client sends GET /health", "then": then})
+    assert (f["then_values"], f["polarity"]) == (values, polarity)

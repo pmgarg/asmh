@@ -1,0 +1,177 @@
+{
+ "_doc": "Phase 2 plan. Phase 2 was authorised by the owner on 2026-12-14 16:21 UTC (phase1-workstreams.json, authorised_phases_note). One thread builds all of phase 2 on one integration branch, as the owner decided for phase 1 on 2026-12-18 02:39 UTC, so every story has the one owner A. Checked by tools/check_phase_plan.py --every-phase in CI (internal review P0EV-08).",
+ "phase": 2,
+ "authorised_phases": [
+  0,
+  1,
+  2
+ ],
+ "workstreams": {
+  "A": {
+   "title": "Phase 2, all components",
+   "packages": [
+    "asmh/"
+   ]
+  }
+ },
+ "stories": {
+  "S2.1.1": {
+   "ws": "A"
+  },
+  "S2.1.2": {
+   "ws": "A"
+  },
+  "S2.2.1": {
+   "ws": "A"
+  },
+  "S2.2.2": {
+   "ws": "A"
+  },
+  "S2.2.3": {
+   "ws": "A"
+  },
+  "S2.2.4": {
+   "ws": "A"
+  },
+  "S2.2.5": {
+   "ws": "A"
+  },
+  "S2.3.1": {
+   "ws": "A"
+  },
+  "S2.3.2": {
+   "ws": "A"
+  },
+  "S2.4.1": {
+   "ws": "A"
+  },
+  "S2.4.2": {
+   "ws": "A"
+  },
+  "S2.4.3": {
+   "ws": "A"
+  },
+  "S2.4.4": {
+   "ws": "A"
+  },
+  "S2.5.1": {
+   "ws": "A"
+  },
+  "S2.5.2": {
+   "ws": "A"
+  },
+  "S2.6.1": {
+   "ws": "A"
+  },
+  "S2.6.2": {
+   "ws": "A"
+  },
+  "S2.6.3": {
+   "ws": "A"
+  },
+  "S2.6.4": {
+   "ws": "A"
+  },
+  "S2.6.5": {
+   "ws": "A"
+  },
+  "S2.7.1": {
+   "ws": "A"
+  },
+  "S2.7.2": {
+   "ws": "A"
+  },
+  "S2.7.3": {
+   "ws": "A"
+  },
+  "S2.7.4": {
+   "ws": "A"
+  },
+  "S2.7.5": {
+   "ws": "A"
+  },
+  "S2.7.6": {
+   "ws": "A"
+  },
+  "S2.7.7": {
+   "ws": "A"
+  },
+  "S2.7.8": {
+   "ws": "A"
+  },
+  "S2.7.9": {
+   "ws": "A"
+  },
+  "S2.7.10": {
+   "ws": "A"
+  },
+  "S2.8.1": {
+   "ws": "A"
+  },
+  "S2.8.2": {
+   "ws": "A"
+  },
+  "S2.8.3": {
+   "ws": "A"
+  },
+  "S2.8.4": {
+   "ws": "A"
+  }
+ },
+ "shared_paths": [
+  "tests/",
+  "tools/",
+  "candidates/",
+  "governance/handoffs/",
+  "governance/PROGRESS.md",
+  "governance/implementation-ledger.json"
+ ],
+ "forbidden_paths": {
+  "design/": "frozen baseline",
+  "asmh/core/contracts/": "verbatim baseline contract copies",
+  "asmh/schemas/k5/": "generated from the baseline"
+ },
+ "disabled_until_phase": {
+  "asmh/release/": 4,
+  "asmh/ops/": 6
+ },
+ "disabled_note": "R31: release, deploy and operations paths stay disabled until phase 4 (C15) and phase 6 (C16) work; no phase 1 branch may change them.",
+ "integration_owner": "A",
+ "owned_files": {},
+ "path_owners": {},
+ "protected_paths": [
+  ".github/",
+  "governance/plans/",
+  "governance/change-requests/",
+  "governance/policies/",
+  "governance/reviewers/",
+  "governance/reviews/",
+  "governance/standing-instructions.md",
+  "governance/exit-reports/",
+  "acceptance/",
+  "evidence/",
+  "implementation/",
+  "tools/check_phase_plan.py",
+  "tools/check_protected_paths.py",
+  "asmh/core/contracts/approved-policies.json",
+  "governance/budget/",
+  "tools/run_tests.py",
+  "tests/dev/scenario_hits.py",
+  "tools/requirement_execution.py",
+  "tools/requirement_verdict.py",
+  "tools/requirement_map.py",
+  "tools/requirement_checklist.py",
+  "tools/run_contract_validator.py",
+  "tools/verify_baseline.py"
+ ],
+ "branch_patterns": {
+  "workstream": "^phase2/ws-a-[a-z0-9][a-z0-9.-]*$",
+  "governance": "^governance/[a-z0-9][a-z0-9.-]*$",
+  "candidate": "^(claude/project-thread-[a-z0-9]+|phase2/ws-a-[a-z0-9.-]+)$"
+ },
+ "verbatim_copies": {
+  "asmh/core/contracts/": [
+   "design/baseline/05-contracts/"
+  ]
+ }
+}

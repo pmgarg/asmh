@@ -19,12 +19,16 @@ trust-zones.yaml services.signer / services.kms).
 from __future__ import annotations
 
 import base64
+import fcntl
+import hashlib
 import json
+import logging
 import os
 import socket
 import stat
 import struct
 import threading
+import time
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
@@ -90,53 +94,63 @@ def _closed_dir(path: Path) -> None:
         raise PolicyDenied(f"signer socket directory {path} must be a directory closed to others (mode {st.st_mode:o})")
 
 
-class SignerServer:
-    """One request per connection: {"payload_type": str, "payload_b64": str} -> {"envelope": ...} | {"error": ...}."""
+MAX_CONNECTIONS = 16                    # served at once; more wait in the listen queue
+CONNECTION_S = 30.0                     # for a whole request, handshake included, however slowly it arrives
+_LOG = logging.getLogger("asmh.security.signer")
 
-    def __init__(self, service: SigningService, socket_path: str | os.PathLike, peers: Mapping[int, str], *,
-                 on_request: Callable[[int, str], None] | None = None):
-        self.service, self.path, self.peers = service, Path(socket_path), dict(peers)
-        _closed_dir(self.path.parent)
-        if self.path.exists():
-            raise ValidationError(f"{self.path} exists")
-        self._on_request = on_request
-        self._sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self._sock.bind(str(self.path))
-        os.chmod(self.path, 0o660)
-        self._sock.listen(16)
-        self._stop = threading.Event()
-        self._thread = threading.Thread(target=self._serve, name="asmh-signer", daemon=True)
+
+class _Endpoint:
+    """The accept loop both endpoints share (EV2-03). Each connection has a thread and a deadline of its own, so a client that
+    says nothing, breaks off or sends anything unexpected ends its own connection and never the endpoint. Requests are read
+    side by side and signed one after the other, as before."""
+
+    def _start(self, name: str) -> None:
+        self._stop, self._sign = threading.Event(), threading.Lock()
+        self._slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
+        self._thread = threading.Thread(target=self._serve, name=name, daemon=True)
         self._thread.start()
 
     def _serve(self) -> None:
         while not self._stop.is_set():
+            self._slots.acquire()
             try:
                 conn, _ = self._sock.accept()
-            except OSError:
-                return
-            with conn:
-                try:
-                    reply = self._handle(conn)
-                except (ValidationError, PolicyDenied, Unavailable) as e:
-                    reply = {"error": type(e).__name__, "detail": str(e)}
-                try:
-                    conn.sendall(json.dumps(reply).encode() + b"\n")
-                except OSError:
-                    pass
+                threading.Thread(target=self._connection, args=(conn,), name="asmh-signer-request", daemon=True).start()
+            except Exception as e:                 # noqa: BLE001 - e.g. no file descriptor left: the endpoint stays up
+                self._slots.release()
+                if self._stop.is_set() or self._sock.fileno() < 0:
+                    return
+                _LOG.warning("the signer could not accept a connection: %s", type(e).__name__)
+                self._stop.wait(0.2)
 
-    def _handle(self, conn: socket.socket) -> dict[str, Any]:
-        uid = _peer_uid(conn)
-        scoped = _project_scoped(self.service)
-        payload, payload_type, project = _read_request(conn, project=scoped)
-        who = self.peers.get(uid)
-        requester = getattr(who, "identity", who) or f"uid:{uid}"
-        if self._on_request is not None:
-            self._on_request(uid, requester)
-        if scoped:                 # re-review CP16-05: the uid maps to a principal (identity + authorised projects)
-            if who is None or not hasattr(who, "projects"):
-                raise PolicyDenied(f"uid {uid} is not a signing principal")
-            return {"envelope": self.service.sign_for(who, payload, payload_type, project)}
-        return {"envelope": self.service.sign(requester, payload, payload_type)}
+    def _connection(self, raw: socket.socket) -> None:
+        deadline = time.monotonic() + CONNECTION_S
+        try:
+            with raw:
+                raw.settimeout(CONNECTION_S)
+                conn = self._open(raw)
+                if conn is None:
+                    return
+                with conn:
+                    try:
+                        reply = self._handle(conn, deadline)
+                    except (ValidationError, PolicyDenied, Unavailable) as e:
+                        reply = {"error": type(e).__name__, "detail": str(e)}
+                    except (OSError, EOFError) as e:
+                        _LOG.info("a signing connection ended before its request was read: %s", type(e).__name__)
+                        return
+                    except Exception as e:         # noqa: BLE001 - nothing signed; logged; the endpoint goes on
+                        _LOG.error("a signing request failed: %s", type(e).__name__, exc_info=True)
+                        reply = {"error": "Unavailable", "detail": "the signer failed on this request; nothing was signed"}
+                    conn.settimeout(CONNECTION_S)
+                    conn.sendall(json.dumps(reply).encode() + b"\n")
+        except Exception as e:                     # noqa: BLE001 - this connection only
+            _LOG.info("a signing connection ended early: %s", type(e).__name__)
+        finally:
+            self._slots.release()
+
+    def _open(self, raw: socket.socket) -> Any:
+        return raw
 
     def close(self) -> None:
         self._stop.set()
@@ -146,6 +160,61 @@ class SignerServer:
             pass
         self._sock.close()
         self._thread.join(timeout=5)
+
+
+class SignerServer(_Endpoint):
+    """One request per connection: {"payload_type": str, "payload_b64": str} -> {"envelope": ...} | {"error": ...}."""
+
+    def __init__(self, service: SigningService, socket_path: str | os.PathLike, peers: Mapping[int, str], *,
+                 on_request: Callable[[int, str], None] | None = None):
+        self.service, self.path, self.peers = service, Path(socket_path), dict(peers)
+        _closed_dir(self.path.parent)
+        self._on_request = on_request
+        self._sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        folder = os.open(self.path.parent, os.O_RDONLY)
+        try:
+            fcntl.flock(folder, fcntl.LOCK_EX)                       # two that start side by side: the second finds the first's socket served
+            if os.path.lexists(self.path):
+                self._take_leftover()
+            self._sock.bind(str(self.path))
+            os.chmod(self.path, 0o660)
+            self._sock.listen(16)
+        finally:
+            os.close(folder)
+        self._start("asmh-signer")
+
+    def _take_leftover(self) -> None:
+        """FR-11-6: the socket of a signer that was killed stays in its directory. Nobody answers there, so it is taken away."""
+        if stat.S_ISSOCK(os.lstat(self.path).st_mode):
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+                probe.settimeout(5)
+                try:
+                    probe.connect(str(self.path))
+                except ConnectionRefusedError:
+                    self.path.unlink()
+                    return
+                except OSError:                                      # e.g. its queue is full: somebody is there
+                    pass
+        raise ValidationError(f"{self.path} exists")
+
+    def _handle(self, conn: socket.socket, deadline: float) -> dict[str, Any]:
+        uid = _peer_uid(conn)
+        scoped = _project_scoped(self.service)
+        payload, payload_type, project = _read_request(conn, project=scoped, deadline=deadline)
+        who = self.peers.get(uid)
+        requester = getattr(who, "identity", who) or f"uid:{uid}"
+        if self._on_request is not None:
+            self._on_request(uid, requester)
+        if scoped:                 # re-review CP16-05: the uid maps to a principal (identity + authorised projects)
+            if who is None or not hasattr(who, "projects"):
+                raise PolicyDenied(f"uid {uid} is not a signing principal")
+            with self._sign:
+                return {"envelope": self.service.sign_for(who, payload, payload_type, project)}
+        with self._sign:
+            return {"envelope": self.service.sign(requester, payload, payload_type)}
+
+    def close(self) -> None:
+        super().close()
         try:
             self.path.unlink()
         except FileNotFoundError:
@@ -156,9 +225,14 @@ def _project_scoped(service: Any) -> bool:
     return callable(getattr(service, "sign_for", None))
 
 
-def _read_request(conn: Any, *, project: bool = False) -> tuple[bytes, str, str | None]:
+def _read_request(conn: Any, *, project: bool = False, deadline: float | None = None) -> tuple[bytes, str, str | None]:
     buf = b""
     while not buf.endswith(b"\n"):
+        if deadline is not None:                  # of the whole request: a byte now and then does not extend it
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise TimeoutError("the request did not arrive in time")
+            conn.settimeout(left)
         chunk = conn.recv(65536)
         if not chunk:
             break
@@ -180,6 +254,18 @@ def _read_request(conn: Any, *, project: bool = False) -> tuple[bytes, str, str 
     return payload, str(req["payload_type"]), (str(req["project_id"]) if project else None)
 
 
+def _envelope(answer: bytes) -> dict[str, Any]:
+    """The envelope in the signer's answer, or the refusal it reported; no whole answer is Unavailable, never a refusal."""
+    try:
+        reply = json.loads(answer)
+    except ValueError:
+        raise Unavailable("the signer ended the connection without an answer") from None
+    if "envelope" in reply:
+        return reply["envelope"]
+    err = {"PolicyDenied": PolicyDenied, "ValidationError": ValidationError}.get(reply.get("error"), Unavailable)
+    raise err(reply.get("detail", "signer refused"))
+
+
 def sign_via_socket(socket_path: str | os.PathLike, payload: bytes, payload_type: str, *,
                     extra: Mapping[str, Any] | None = None, timeout: float = 30.0) -> dict[str, Any]:
     """Client: returns the DSSE envelope or raises the refusal the signer reported."""
@@ -197,11 +283,7 @@ def sign_via_socket(socket_path: str | os.PathLike, payload: bytes, payload_type
             buf += chunk
     finally:
         s.close()
-    reply = json.loads(buf)
-    if "envelope" in reply:
-        return reply["envelope"]
-    err = {"PolicyDenied": PolicyDenied, "ValidationError": ValidationError}.get(reply.get("error"), Unavailable)
-    raise err(reply.get("detail", "signer refused"))
+    return _envelope(buf)
 
 
 # ------------------------------------------------------------------------------------------ mTLS endpoint (review 14)
@@ -212,15 +294,19 @@ PROJECT_SAN_PREFIX = "urn:asmh:project:"
 class SignerCa:
     """The signer zone's private certificate authority for its mTLS endpoint (NFR-SE-08, FR-RL-05): it issues the
     signer's server certificate and one client certificate per accepted signing identity, naming the identity only in
-    a SAN URI `spiffe://asmh/<identity>`. Its key never leaves the signer zone."""
+    a SAN URI `spiffe://asmh/<identity>`. Its key never leaves the signer zone. The broker's service has a CA of its own for the identities
+    the broker accepts (`clients`; asmh/security/broker_zone.py).
 
-    def __init__(self, directory: Path):
+    Its own certificate counts for `days`: longer than any process that makes one runs (the key ends with the process). The ones it
+    issues count for 7 days, so a service that runs longer issues its own again for every session (V-XA-01)."""
+
+    def __init__(self, directory: Path, *, clients: Iterable[str] | None = None, days: int = 3650):
         from cryptography import x509
         from cryptography.hazmat.primitives import hashes, serialization
         from cryptography.hazmat.primitives.asymmetric import ec
         from cryptography.x509.oid import NameOID
         import datetime as dt
-        self.dir = Path(directory)
+        self.dir, self.clients = Path(directory), accepted_identities() if clients is None else frozenset(clients)
         self.dir.mkdir(parents=True, exist_ok=True)
         os.chmod(self.dir, 0o700)
         self._x509, self._hashes, self._ser, self._ec, self._oid, self._dt = x509, hashes, serialization, ec, NameOID, dt
@@ -229,7 +315,7 @@ class SignerCa:
         name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "asmh-signer-ca")])
         self._cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name)
                       .public_key(self._key.public_key()).serial_number(x509.random_serial_number())
-                      .not_valid_before(now - dt.timedelta(minutes=5)).not_valid_after(now + dt.timedelta(days=30))
+                      .not_valid_before(now - dt.timedelta(minutes=5)).not_valid_after(now + dt.timedelta(days=days))
                       .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
                       .sign(self._key, hashes.SHA256()))
         self.ca_pem = self.dir / "ca.pem"
@@ -238,7 +324,7 @@ class SignerCa:
     def issue(self, name: str, *, server_host: str | None = None, identity: str | None = None,
               projects: Iterable[str] = ()) -> tuple[Path, Path]:
         x509, ser, dt = self._x509, self._ser, self._dt
-        if identity is not None and identity not in accepted_identities():
+        if identity is not None and identity not in self.clients:
             raise PolicyDenied(f"the signer CA issues client certificates only to signing identities, not {identity!r}")
         projects = sorted(set(projects))
         if projects and identity is None:
@@ -273,6 +359,21 @@ class SignerCa:
         os.chmod(kp, 0o600)
         return cp, kp
 
+    def credential(self, name: str, *, identity: str, projects: Iterable[str] = ()) -> tuple[dict[str, str], str]:
+        """A client certificate for one session, as text, and its fingerprint; nothing of its key stays here."""
+        cp, kp = self.issue(name, identity=identity, projects=projects)
+        try:
+            cert, key = cp.read_text("ascii"), kp.read_text("ascii")
+        finally:
+            cp.unlink()
+            kp.unlink()
+        return {"cert": cert, "key": key}, fingerprint(self._x509.load_pem_x509_certificate(cert.encode()).public_bytes(
+            self._ser.Encoding.DER))
+
+
+def fingerprint(der: bytes) -> str:
+    return hashlib.sha256(der).hexdigest()
+
 
 def _peer_uris(tls_sock: Any) -> list[str]:
     from cryptography import x509
@@ -298,16 +399,18 @@ def _peer_projects(tls_sock: Any) -> frozenset[str]:
     return frozenset(u[len(PROJECT_SAN_PREFIX):] for u in _peer_uris(tls_sock) if u.startswith(PROJECT_SAN_PREFIX))
 
 
-class SignerTlsServer:
+class SignerTlsServer(_Endpoint):
     """The signer over mTLS (NFR-SE-08: "accept signature requests only from the verification-controller,
     build-service and lifecycle-manager identities over mTLS"): TLS 1.3 only, a client certificate from the signer
     CA is required, and the requester is the identity in that certificate. As on the socket endpoint, nothing in the
     request can name or change the identity, and the signing service refuses identities it does not accept."""
 
     def __init__(self, service: SigningService, host: str, port: int, *, ca_pem: Path, cert: Path, key: Path,
-                 on_request: Callable[[str | None], None] | None = None):
+                 on_request: Callable[[str | None], None] | None = None, live: Callable[[str], str | None] | None = None):
+        """`live`: the open session that the certificate with this fingerprint belongs to, None when it has ended; without it every
+        certificate of the CA counts."""
         import ssl
-        self.service, self._on_request = service, on_request
+        self.service, self._on_request, self._live = service, on_request, live
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         ctx.minimum_version = ssl.TLSVersion.TLSv1_3
         ctx.verify_mode = ssl.CERT_REQUIRED
@@ -315,67 +418,50 @@ class SignerTlsServer:
         ctx.load_cert_chain(str(cert), str(key))
         self._ctx = ctx
         self._sock = socket.create_server((host, port))
+        self.renew = ctx.load_cert_chain                           # (cert, key): for the connections from now on
         self.address = self._sock.getsockname()[:2]
-        self._stop = threading.Event()
-        self._thread = threading.Thread(target=self._serve, name="asmh-signer-tls", daemon=True)
-        self._thread.start()
+        self._start("asmh-signer-tls")
 
-    def _serve(self) -> None:
-        import ssl
-        while not self._stop.is_set():
-            try:
-                raw, _ = self._sock.accept()
-            except OSError:
-                return
-            raw.settimeout(30)
-            try:
-                conn = self._ctx.wrap_socket(raw, server_side=True)
-            except (ssl.SSLError, OSError):
-                raw.close()                     # no client certificate, wrong CA, TLS < 1.3: no request is read
-                if self._on_request is not None:
-                    self._on_request(None)
-                continue
-            with conn:
-                try:
-                    scoped = _project_scoped(self.service)
-                    payload, ptype, project = _read_request(conn, project=scoped)
-                    who = _peer_identity(conn)
-                    if self._on_request is not None:
-                        self._on_request(who)
-                    if who is None:
-                        raise PolicyDenied("client certificate names no single signing identity")
-                    if scoped:
-                        from asmh.security.project_signer import Principal
-                        principal = Principal(who, _peer_projects(conn))
-                        reply = {"envelope": self.service.sign_for(principal, payload, ptype, project)}
-                    else:
-                        reply = {"envelope": self.service.sign(who, payload, ptype)}
-                except (ValidationError, PolicyDenied, Unavailable) as e:
-                    reply = {"error": type(e).__name__, "detail": str(e)}
-                try:
-                    conn.sendall(json.dumps(reply).encode() + b"\n")
-                except OSError:
-                    pass
-
-    def close(self) -> None:
-        self._stop.set()
+    def _open(self, raw: socket.socket) -> Any:
         try:
-            self._sock.shutdown(socket.SHUT_RDWR)
-        except OSError:
-            pass
-        self._sock.close()
-        self._thread.join(timeout=5)
+            return self._ctx.wrap_socket(raw, server_side=True)
+        except OSError:                             # no client certificate, wrong CA, TLS < 1.3, nothing sent: no request is read
+            if self._on_request is not None:
+                self._on_request(None)
+            return None
+
+    def _handle(self, conn: Any, deadline: float) -> dict[str, Any]:
+        scoped = _project_scoped(self.service)
+        payload, ptype, project = _read_request(conn, project=scoped, deadline=deadline)
+        who = _peer_identity(conn)
+        if self._on_request is not None:
+            self._on_request(who)
+        if who is None:
+            raise PolicyDenied("client certificate names no single signing identity")
+        session = self._live(fingerprint(conn.getpeercert(binary_form=True))) if self._live is not None else None
+        if self._live is not None and session is None:
+            raise PolicyDenied("the session of this client certificate has ended")
+        if scoped:
+            from asmh.security.project_signer import Principal
+            principal = Principal(who, _peer_projects(conn), session)
+            with self._sign:
+                return {"envelope": self.service.sign_for(principal, payload, ptype, project)}
+        with self._sign:
+            return {"envelope": self.service.sign(who, payload, ptype)}
 
 
-def sign_via_mtls(address: tuple[str, int], payload: bytes, payload_type: str, *, ca_pem: Path, cert: Path,
-                  key: Path, server_name: str, extra: Mapping[str, Any] | None = None,
-                  timeout: float = 30.0) -> dict[str, Any]:
-    """Client: TLS 1.3 with the caller's certificate, verifying the signer's certificate against the signer CA."""
+def sign_via_mtls(address: tuple[str, int], payload: bytes, payload_type: str, *, ca_pem: Path | None = None, cert: Path | None = None,
+                  key: Path | None = None, server_name: str, extra: Mapping[str, Any] | None = None,
+                  timeout: float = 30.0, context: Any = None) -> dict[str, Any]:
+    """Client: TLS 1.3 with the caller's certificate, verifying the signer's certificate against the signer CA; from files, or with a
+    session's `context` (asmh.security.zones.Credential)."""
     import ssl
-    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-    ctx.minimum_version = ssl.TLSVersion.TLSv1_3
-    ctx.load_verify_locations(cafile=str(ca_pem))
-    ctx.load_cert_chain(str(cert), str(key))
+    ctx = context
+    if ctx is None:
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+        ctx.load_verify_locations(cafile=str(ca_pem))
+        ctx.load_cert_chain(str(cert), str(key))
     with socket.create_connection(address, timeout=timeout) as raw, \
             ctx.wrap_socket(raw, server_hostname=server_name) as s:
         s.sendall(json.dumps({"payload_type": payload_type, "payload_b64": base64.b64encode(payload).decode(),
@@ -386,8 +472,4 @@ def sign_via_mtls(address: tuple[str, int], payload: bytes, payload_type: str, *
             if not chunk:
                 break
             buf += chunk
-    reply = json.loads(buf)
-    if "envelope" in reply:
-        return reply["envelope"]
-    err = {"PolicyDenied": PolicyDenied, "ValidationError": ValidationError}.get(reply.get("error"), Unavailable)
-    raise err(reply.get("detail", "signer refused"))
+    return _envelope(buf)

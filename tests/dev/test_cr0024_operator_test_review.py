@@ -12,7 +12,7 @@ import yaml
 from asmh.evals import operator as O
 from asmh.verify.api import ANALYSIS_VERSION
 
-PASSED = {"version": 1, "ok": True, "body_digest": "sha256:x",
+PASSED = {"version": 1, "ok": True, "body_digest": "sha256:x", "review": [],
           "checks": {"assertion": {"ok": True, "detail": ""}, "values": {"ok": None, "detail": "n/a"}}}
 
 
@@ -37,6 +37,16 @@ def test_missing_or_failed_analysis_never_passes():
     assert "assertion: test functions without an assertion" in why and "8080" in why and "negative_case" not in why
     assert O._analysis_problem({"ok": False, "checks": {}}) == "the controller analysis did not pass"
     assert O._analysis_problem({"ok": "yes", "checks": {}})           # only True passes
+    assert "Checks.verify()" in O._analysis_problem({**PASSED, "review": ["values: not read, for the review of the test: Checks.verify() in line 9"]})
+
+
+def test_the_advice_fits_the_question():
+    """V-YA-01: how a value is asserted is no advice for a bound, whose question says itself what to add."""
+    value = "values: not read, for the review of the test: Checks.verify() in line 9: does the test fail there when the answer lacks ['212.0']?"
+    assert "assert each value" in O._analysis_problem({**PASSED, "review": [value]})
+    bound = "capacity: not read, for the review of the test: make more than 20 of them"
+    why = O._vacuity_problem({"vacuity": _vac("OK", capacities=[{"limit": 20}], review=[bound])})
+    assert bound in why and "Nobody but a person" in why and "assert each value" not in why
 
 
 def _vac(status, **kw):

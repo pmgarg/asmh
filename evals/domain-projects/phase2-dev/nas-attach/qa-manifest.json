@@ -1,0 +1,88 @@
+{
+ "build": {
+  "command": [
+   "sh",
+   "build.sh"
+  ],
+  "artifact": "dist/product.tar.gz"
+ },
+ "install": {
+  "script": "install.sh"
+ },
+ "startup": {
+  "command": [
+   "python",
+   "-I",
+   "server.py"
+  ],
+  "env": {
+   "PORT": "8080"
+  }
+ },
+ "dependencies": [],
+ "readiness": {
+  "port": 8080,
+  "transport": "TCP",
+  "timeout_s": 20
+ },
+ "interfaces": {
+  "api": [],
+  "pages": {},
+  "page_views": {},
+  "cli": [],
+  "devices": []
+ },
+ "journeys": [],
+ "checks": [
+  {
+   "id": "attach-detach",
+   "criteria": [],
+   "channel": "API",
+   "mandatory": true,
+   "actions": [
+    {
+     "op": "api",
+     "send": [
+      "DETACH 002",
+      "ATTACH 001",
+      "DETACH 001"
+     ]
+    }
+   ],
+   "oracle": {
+    "type": "PROTOCOL",
+    "field": "message",
+    "initial": "ERROR unknown subscriber 002",
+    "transitions": [
+     [
+      "ERROR unknown subscriber 002",
+      "ACCEPT 001"
+     ],
+     [
+      "ACCEPT 001",
+      "RELEASED 001"
+     ]
+    ],
+    "final": "RELEASED 001",
+    "required": [
+     "ACCEPT 001"
+    ]
+   }
+  }
+ ],
+ "resource_budgets": {},
+ "monitoring": {},
+ "cleanup": {},
+ "environment": {
+  "network": "DENY_EXCEPT_DECLARED"
+ },
+ "profile": {
+  "category": "EMBEDDED_OR_PROTOCOL",
+  "adapters": [
+   "API"
+  ],
+  "oracles": [
+   "PROTOCOL"
+  ]
+ }
+}

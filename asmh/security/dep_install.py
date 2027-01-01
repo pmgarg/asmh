@@ -31,7 +31,6 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 import zipfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -39,15 +38,19 @@ from email.parser import Parser
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
+from asmh.core.api import workdirs
 from asmh.core.api import PolicyDenied, ValidationError, new_id, record_digest, thaw
 
-_SHA = re.compile(r"^sha256:[0-9a-f]{64}$")
+_SHA = re.compile(r"^sha256:[0-9a-f]{64}\Z")
 _EXACT = re.compile(r"^(?:[0-9]+!)?(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*))*(?:(?:a|b|rc)(?:0|[1-9][0-9]*))?"
-                    r"(?:\.post(?:0|[1-9][0-9]*))?(?:\.dev(?:0|[1-9][0-9]*))?$")
+                    r"(?:\.post(?:0|[1-9][0-9]*))?(?:\.dev(?:0|[1-9][0-9]*))?\Z")
 _REQ_NAME = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
 ADMISSION_RECORD = "dependency_admission"
 REVOCATION_RECORD = "dependency_admission_revocation"
-SCOPES = ("product", "scratch_experiment")
+TEST_SCOPE = "test_only"       # owner decision 6: a source archive placed for the test command, never installed into anything
+SCOPES = ("product", "scratch_experiment", TEST_SCOPE)
+SOURCE_ECOSYSTEM = "other"
+SOURCE_PIN = re.compile(r"^[0-9a-f]{40}\.[0-9a-f]{40}\Z")      # "<commit>.<tree>" (git object ids)
 REVOKERS = frozenset({"owner", "security_approver"})
 ADMISSION_ACTOR = {"id": "asmh-dependency-admission", "kind": "service"}
 
@@ -220,6 +223,8 @@ class EngineDependencyAdmissions:
                  str(params.get("registry")))
         if asked not in {(a.name, a.version, a.sha256, a.ecosystem) for a in ca.artifacts}:
             return "the policy decision is not for an artifact of this closure (name, version, hash, registry)"
+        if (params.get("scope") == "SCRATCH") != (ca.scope == "scratch_experiment"):
+            return "the policy decision is for the other scope (a scratch decision never admits a product dependency)"
         if p.get("decision") == "ASK":
             why = granted_problem(u, ca.approval("policy"), project_id=ca.project_id, action="dep.add",
                                   target=str(action.get("target")), params_digest=str(p.get("params_digest")),
@@ -241,6 +246,8 @@ class EngineDependencyAdmissions:
                                   binds_digest=self._admission_binds(u, ca), now=self.clock())
             if why:
                 return f"ASK closure without a current granted review of its exact view: {why}"
+            if ca.scope == TEST_SCOPE and u.projections.get("approval", ca.approval("admission")).data.get("required_role") != "owner":
+                return "a source archive (unknown licence or facts) needs the owner's recorded decision"
         else:
             return f"closure decision {ca.decision} never authorises installation"
         if {k for k, _ in ca.approvals} - {"policy", "admission"} or len(ca.approvals) != len(set(ca.approvals)):
@@ -264,7 +271,7 @@ class EngineDependencyAdmissions:
             raise InstallRefused(f"closure decision {ca.decision}: never installable {list(ca.rules)[:10]}")
         if view is not None and record_digest(dict(view)) != ca.view_digest:
             raise InstallRefused("the dependency view does not match the admission's view digest")
-        _locked_checks(ca.artifacts)
+        _locked_checks(ca.artifacts, ca.scope)
         with self.engine.store.read() as u:
             why = self._authority(u, ca)
         if why:
@@ -314,7 +321,7 @@ class EngineDependencyAdmissions:
             why = self._authority(u, ca)
         if why:
             raise InstallRefused(f"admission {admission_id}: {why}")
-        _locked_checks(ca.artifacts)
+        _locked_checks(ca.artifacts, ca.scope)
         return ca
 
 
@@ -347,8 +354,14 @@ class InstallReport:
     command: tuple[str, ...]
 
 
-def _locked_checks(arts: Iterable[AdmittedArtifact]) -> None:
+def _locked_checks(arts: Iterable[AdmittedArtifact], scope: str = "product") -> None:
     for a in arts:
+        if (a.ecosystem == SOURCE_ECOSYSTEM) != (scope == TEST_SCOPE):
+            raise InstallRefused(f"{a.name}: a source archive is admitted with scope {TEST_SCOPE} only, and nothing else is")
+        if a.ecosystem == SOURCE_ECOSYSTEM:
+            if not a.name or not SOURCE_PIN.match(a.version) or not _SHA.match(a.sha256):
+                raise InstallRefused(f"{a.name or '?'}: a source archive is pinned by commit, tree and sha256")
+            continue
         if a.ecosystem != "pypi":
             raise InstallRefused(f"{a.name}: ecosystem {a.ecosystem!r} has no admission-bound installer in phase 1")
         if not a.name or not _EXACT.match(a.version):
@@ -364,21 +377,22 @@ def _installer() -> list[str]:
     raise InstallRefused("no hash-enforcing installer (uv) is available: refusing to install (fail closed)")
 
 
-def _requires(meta_text: str, env: Mapping[str, str]) -> list[str]:
-    """Distributions the artifact needs in the target environment (markers evaluated; extras are not requested).
-    A requirement or marker the evaluator does not understand counts as needed (fail closed)."""
-    from asmh.security.pep508 import eval_marker, parse_requirement
+def _requires(meta_text: str, env: Mapping[str, str], extras: Iterable[str] = ()) -> list[tuple[str, tuple[str, ...]]]:
+    """(distribution, extras asked of it) for everything the artifact needs in the target environment when `extras` of it are
+    requested (markers evaluated). A requirement or marker the evaluator does not understand counts as needed (fail closed)."""
+    from asmh.security.pep508 import eval_marker, parse_requirement, requirement_extras
     meta = Parser().parsestr(meta_text)
     out = []
     for r in meta.get_all("Requires-Dist") or []:
         try:
             name, _spec, marker = parse_requirement(r)
-            if marker is not None and not eval_marker(marker, env):
+            if marker is not None and not any(eval_marker(marker, {**env, "extra": x}) for x in (tuple(extras) or ("",))):
                 continue
+            asked = requirement_extras(r)
         except ValidationError:
             m = _REQ_NAME.match(r)
-            name = _norm(m.group(1)) if m else r
-        out.append(name)
+            name, asked = _norm(m.group(1)) if m else r, ()
+        out.append((name, asked))
     return out
 
 
@@ -395,32 +409,65 @@ def _target_environment(python: str | None) -> dict[str, str]:
     return default_environment(f"{ma}.{mi}", f"{ma}.{mi}.{mc}")
 
 
-def _wheelhouse_artifacts(wheelhouse: Path, arts: Sequence[AdmittedArtifact],
-                          env: Mapping[str, str] | None = None) -> list[str]:
-    """Problems before anything runs: an admitted artifact missing from the wheelhouse, or one that requires a
-    distribution outside the closure."""
-    env = env if env is not None else _target_environment(None)
+MAX_METADATA = 16 * 1024 * 1024
+
+
+def wheel_metadata(wheel: Path) -> str | None:
+    """The text of the wheel's one METADATA file. None: it does not have exactly one. InstallRefused: it is larger than the limit when
+    unpacked (the size is the archive's own statement, and zipfile unpacks no more than that)."""
+    with zipfile.ZipFile(wheel) as z:
+        metas = [i for i in z.infolist() if i.filename.endswith(".dist-info/METADATA") and i.filename.count("/") == 1]
+        if len(metas) != 1:
+            return None
+        if metas[0].file_size > MAX_METADATA:
+            raise InstallRefused(f"{Path(wheel).name}: its METADATA is larger than the limit")
+        return z.read(metas[0]).decode("utf-8", "replace")
+
+
+def admitted_wheels(wheelhouse: Path, arts: Sequence[AdmittedArtifact]) -> tuple[dict[str, tuple[Path, str]], list[str]]:
+    """({name: (the wheel with the artifact's hash, its METADATA)}, the problems: none has the hash, or it is another package)."""
     by_hash: dict[str, Path] = {}
     for f in sorted(Path(wheelhouse).glob("*.whl")):
         by_hash.setdefault("sha256:" + hashlib.sha256(f.read_bytes()).hexdigest(), f)
-    names, problems = {a.name for a in arts}, []
+    problems, found = [], {}
     for a in arts:
         f = by_hash.get(a.sha256)
         if f is None:
             problems.append(f"{a.name}=={a.version}: no artifact with the admitted hash in the wheelhouse")
             continue
-        with zipfile.ZipFile(f) as z:
-            metas = [n for n in z.namelist() if n.endswith(".dist-info/METADATA") and n.count("/") == 1]
-            if len(metas) != 1:
-                problems.append(f"{f.name}: not one METADATA")
-                continue
-            text = z.read(metas[0]).decode("utf-8", "replace")
+        try:
+            text = wheel_metadata(f)
+        except zipfile.BadZipFile:
+            text = None
+        if text is None:
+            problems.append(f"{f.name}: not one METADATA")
+            continue
         meta = Parser().parsestr(text)
         if (_norm(meta["Name"] or ""), str(meta["Version"])) != (a.name, a.version):
             problems.append(f"{f.name}: is {meta['Name']} {meta['Version']}, not the admitted {a.name} {a.version}")
-        problems += [f"{a.name} requires {r}, which is not in the admitted closure" for r in _requires(text, env)
-                     if r not in names]
-    return problems
+        found[a.name] = (f, text)
+    return found, problems
+
+
+def _wheelhouse_artifacts(wheelhouse: Path, arts: Sequence[AdmittedArtifact],
+                          env: Mapping[str, str] | None = None) -> list[str]:
+    """Problems before anything runs: an admitted artifact missing from the wheelhouse, or one that requires a
+    distribution outside the closure."""
+    env = env if env is not None else _target_environment(None)
+    found, problems = admitted_wheels(wheelhouse, arts)
+    names, texts = {a.name for a in arts}, {n: text for n, (_f, text) in found.items()}
+    # SEC-10: every member's own requirements, and those of each extra another member asks of it
+    todo, seen = [(n, ()) for n in texts], set()
+    while todo:
+        n, extras = todo.pop()
+        if (n, extras) in seen or n not in texts:
+            continue
+        seen.add((n, extras))
+        for r, asked in _requires(texts[n], env, extras):
+            if r not in names:
+                problems.append(f"{n} requires {r}, which is not in the admitted closure")
+            todo.append((r, asked))
+    return list(dict.fromkeys(problems))
 
 
 def install_admitted(admission_id: str, *, admissions: EngineDependencyAdmissions, wheelhouse: Path, target: Path,
@@ -429,6 +476,8 @@ def install_admitted(admission_id: str, *, admissions: EngineDependencyAdmission
     directory) from `wheelhouse`, the directory where the controller downloaded the artifacts it admitted. Raises
     InstallRefused and leaves `target` empty on any refusal."""
     ca = admissions.load(admission_id)
+    if ca.scope == TEST_SCOPE:
+        raise InstallRefused(f"admission {admission_id} is a source archive for tests: it is never installed")
     target = Path(target)
     if target.exists() and any(target.iterdir()):
         raise ValidationError(f"install target {target} is not empty")
@@ -436,7 +485,7 @@ def install_admitted(admission_id: str, *, admissions: EngineDependencyAdmission
     if problems:
         raise InstallRefused("; ".join(problems))
     lines = [f"{a.name}=={a.version} --hash={a.sha256}\n" for a in ca.artifacts]
-    with tempfile.TemporaryDirectory(prefix="asmh-install-") as tmp:
+    with workdirs.held("install") as tmp:
         req = Path(tmp, "requirements.txt")
         req.write_text("".join(lines))
         cmd = [*_installer(), "--require-hashes", "--no-deps", "--no-index", "--only-binary", ":all:",
@@ -462,3 +511,26 @@ def install_admitted(admission_id: str, *, admissions: EngineDependencyAdmission
     return InstallReport(admission_id, ca.digest, str(target),
                          tuple((a.name, a.version, a.sha256) for a in ca.artifacts),
                          tuple(cmd[:-1] + ["<requirements>"]))
+
+
+def hand_over_wheels(admission_id: str, *, admissions: EngineDependencyAdmissions, wheelhouse: Path, target: Path) -> InstallReport:
+    """The wheels of the committed admission themselves in ``target``, for a process that installs them where it runs and checks each against
+    the candidate's commit (the verification controller's service: asmh.security.wheel_files)."""
+    ca = admissions.load(admission_id)
+    if ca.scope == TEST_SCOPE:
+        raise InstallRefused(f"admission {admission_id} is a source archive for tests: it is never installed")
+    found, problems = admitted_wheels(Path(wheelhouse), ca.artifacts)
+    if problems:
+        raise InstallRefused("; ".join(problems))
+    target = Path(target)
+    target.mkdir(parents=True, exist_ok=False)
+    for f, _text in found.values():
+        shutil.copyfile(f, target / f.name)
+    return InstallReport(admission_id, ca.digest, str(target), tuple((a.name, a.version, a.sha256) for a in ca.artifacts), ())
+
+
+def listed_problem(ca: ClosureAdmission, listed: Iterable[Sequence[str]]) -> str | None:
+    """Why the (name, version, sha256) a candidate lists under the admission are not its artifacts, None if they are. Compared, never used."""
+    has, named = {(a.name, a.version, a.sha256) for a in ca.artifacts}, {tuple(e) for e in listed}
+    return None if has == named else (f"the candidate lists other packages than its admission has: missing {sorted(has - named)[:5]}, "
+                                      f"not admitted {sorted(named - has)[:5]}")

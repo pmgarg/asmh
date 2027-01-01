@@ -13,6 +13,7 @@ import pytest
 from asmh.core.api import InMemoryStateStore, PolicyDenied, thaw
 from asmh.verify.api import ProtectedTestJobs, protected_test_binds, review_request_port
 from asmh.verify.jobs import CONTROLLER
+from asmh.verify.test_jobs import UNREVIEWED
 from tests.dev import test_integration_flow as IF
 from tests.dev.test_verify_protected_store import (AGENTS, ALICE, CRIT_B, REQ2, admit, obligation, ptest, review,
                                                    store as protected_store)
@@ -21,10 +22,10 @@ EXAMPLE = Path(__file__).resolve().parents[2] / "asmh/schemas/examples/artifacts
 BUDGET = {"tokens": 1000, "cost_usd": 0.1, "wall_seconds": 600}
 
 
-def compilation(pid, rid, obligations):
+def compilation(pid, rid, obligations, version=1):
     c = json.loads(EXAMPLE.read_text())
     c["project_id"] = pid
-    c["requirement_versions"] = [{"id": rid, "version": 1}]
+    c["requirement_versions"] = [{"id": rid, "version": version}]
     tmpl = copy.deepcopy(c["test_obligations"][0])
     # CP23 (CP22-05) setup: the K5 example's obligation (an EVENT trigger on an unnamed UI_VIEW) has no verification
     # route, and task/system verification now re-route every expected obligation (as P07 and submit always did), so
@@ -40,17 +41,18 @@ def compilation(pid, rid, obligations):
 
 
 class Plane:
-    def __init__(self):
+    def __init__(self, *further):
+        """``further``: criteria of the approved requirement beside its first one."""
         self.p = IF.Platform(InMemoryStateStore())
         elic = IF.to_requirements(self.p)
-        self.rid, apr = IF.approved_requirement(self.p, elic)
+        self.rid, apr = IF.approved_requirement(self.p, elic, None, *further)
         self.p.grant(apr, IF.OWNER)
         self.p.fire("requirement", self.rid, "Q02")
         self.stores = {}
         self.jobs = ProtectedTestJobs(self.p.eng, self.p.clock.iso, BUDGET, lambda pid: self.stores.get(pid))
 
     def design(self, obligations, **kw):
-        return IF.manual_design(self.p, compilation(self.p.prj, self.rid, obligations), review=False, **kw)
+        return IF.manual_design(self.p, compilation(self.p.prj, self.rid, obligations), **kw)
 
     def authoring_tasks(self):
         return [t for t in self.p.tasks("VERIFICATION_JOB") if t.data.get("test_order")]
@@ -120,6 +122,9 @@ def test_awaiting_review_is_reported_and_nothing_is_ordered(pl):
         def obligation_status(self, principal, *, purpose, obligation_ids):
             assert principal == CONTROLLER and purpose
             return {o: "AWAITING_TEST_REVIEW" for o in obligation_ids}
+
+        def design_replaced(self, principal, obligations, configuration):
+            return []
     pl.stores[pl.p.prj] = Waiting()
     (act,) = pl.jobs.order_missing(pl.p.prj)
     assert act["action"] == "AWAITING_TEST_REVIEW" and "TEST_REVIEW" in act["reason"] and pl.authoring_tasks() == []
@@ -148,10 +153,38 @@ def test_only_the_controller_orders_and_agents_cannot_propose_such_jobs():
     assert refuse_job_proposal({"id": "builder", "kind": "agent_role"}, [{"id": "t", "kind": "VERIFICATION_JOB"}])
 
 
+def test_core2_07_no_test_is_ordered_reviewed_or_reworked_for_a_design_its_reviewer_has_not_accepted(pl):
+    ob = [("TO-SUBMIT", 2, [f"{pl.rid}.AC1"])]
+    s = protected_store()
+    pl.p.cp.subject_binds["protected_test"] = protected_test_binds(lambda pid: pl.stores.get(pid))
+    rid = pl.design(ob, review=False)
+    pl.stores[pl.p.prj] = s
+    j = _jobs(pl)
+    acts = lambda: [(a["action"], a.get("reason")) for a in j.order_missing(pl.p.prj)]     # noqa: E731
+    assert acts() == [("WAITING", UNREVIEWED)] and pl.authoring_tasks() == []
+    record = lambda: pl.p.proj("record:design_compilation", rid)                            # noqa: E731
+    IF.review_design(pl.p, record())                                         # the reviewer accepts it: now it is ordered
+    assert [a["action"] for a in j.order_missing(pl.p.prj)] == ["ORDERED"] and len(pl.authoring_tasks()) == 1
+    # a replaced design waits for its own review: the old job ends, no new one, and a denied test gets no rework yet
+    h = admit(s, critical=True)
+    (a,) = j.bind_reviews(pl.p.prj)
+    assert a["action"] == "REQUESTED_NEW"
+    pl.design([*ob, ("TO-UNIT", 1, [f"{pl.rid}.AC1"])], rid=rid, version=record().version, review=False)
+    pl.stores[pl.p.prj] = s
+    pl.p.approvals.deny(a["approval"], IF.REVIEWER)
+    assert [(b["handle"], b["action"], b["reason"]) for b in j.bind_reviews(pl.p.prj)] == [(h, "DENIED", UNREVIEWED)]
+    assert acts()[-1] == ("WAITING", UNREVIEWED)
+    assert [t for t in pl.authoring_tasks() if t.state not in ("CANCELLED", "INVALIDATED")] == []
+    IF.review_design(pl.p, record())                                         # accepted: exactly one rework, for it
+    (b,) = j.bind_reviews(pl.p.prj)
+    assert b["action"] == "REWORK_ORDERED" and b["attempt"] == 1
+
+
 # ------------------------------------------------------------------ TEST_REVIEW: request port and binding step
 def _critical(pl):
     s = protected_store()
     h = admit(s, critical=True)
+    pl.design([])                                                            # reviewed; it names no obligation
     pl.stores[pl.p.prj] = s
     pl.p.cp.subject_binds["protected_test"] = protected_test_binds(lambda pid: pl.stores.get(pid))   # A composes this
     return s, h

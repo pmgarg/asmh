@@ -72,6 +72,7 @@ import os
 import pickle
 import secrets
 import stat
+import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -79,6 +80,7 @@ from typing import Any, Callable, Mapping
 
 from asmh.evals import execution_identity as EI
 
+STANDING_JOB = "standing data-protection job"
 FORMAT = "asmh-trial-state/2"
 UNKEYED_FORMATS = ("asmh-trial-state/1",)          # checkpoint 20: unkeyed digest; never trusted again
 RECONCILIATION_FORMAT = "asmh-trial-reconciliation/2"           # signed by a registered owner key (CP21 N2-08)
@@ -95,10 +97,13 @@ REVIEWER_REGISTER_ENV = "ASMH_REVIEWER_REGISTER"
 RECONCILIATION_REQUEST = "reconciliation-request.json"
 IDENTITY_FILE = "trial-identity.json"
 LOCK_FILE = ".trial.lock"
+WORK_DIR = "w"                             # the trial's work tree in its state directory, and beside it
+PROTECTED_DIR = f"{WORK_DIR}-protected"    # its protected tests (what the trial's plane is composed with)
 KEY_ENV = "ASMH_TRIAL_STATE_KEY_FILE"
 DEFAULT_KEY_FILE = "~/.config/asmh/trial-state-key"
 RESUME_MARK = "-resume"
 
+FORFEITED = "budget given up for a lost process, not measured spending (CR-0094)"
 RUNNING = "RUNNING"
 SUSPENDED = "SUSPENDED_AWAITING_HUMAN"
 STOPPED = "STOPPED"
@@ -119,6 +124,10 @@ _EPS = 1e-9
 
 class TrialStateError(RuntimeError):
     """The kept state cannot be used as asked: nothing was loaded and nothing was changed."""
+
+
+class TrialHeld(TrialStateError):
+    """Another process holds the trial's lock. The only TrialStateError that says nothing is wrong (DEC28-09)."""
 
 
 @dataclass(frozen=True)
@@ -309,9 +318,11 @@ def read_record(state_dir: Path) -> dict:
     except FileNotFoundError:
         raise TrialStateError(f"{path.parent.name}: no identity record ({IDENTITY_FILE}); the kept state cannot be "
                               "attributed to a reservation and is never loaded") from None
+    except OSError as exc:
+        raise TrialStateError(f"{path.parent.name}: the identity record is there but cannot be read ({type(exc).__name__})") from None
     try:
         rec = json.loads(raw)
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:
         raise TrialStateError(f"{path.parent.name}: identity record is not valid JSON (partial or corrupt): "
                               f"{exc}") from None
     if not isinstance(rec, dict):
@@ -426,10 +437,12 @@ def check_state_dirs(state_dir: Path, *, create: bool = False) -> None:
         os.chmod(state_dir, 0o700, follow_symlinks=False)
 
 
-def lock_state(state_dir: Path) -> StateLock:
+def lock_state(state_dir: Path, *, purpose: str = "", wait_s: float = 0.0) -> StateLock:
     """Take the trial's exclusive lock for this process, without waiting: another process holding it (a concurrent
     begin or resume of the same trial) is refused with TrialStateError and nothing is read or written. The state root
-    and directory must be the runner user's own (check_state_dirs, FEVALS-03) before the lock is taken there."""
+    and directory must be the runner user's own (check_state_dirs, FEVALS-03) before the lock is taken there.
+    ``wait_s``: how long to wait for a holder whose ``purpose`` is STANDING_JOB, and for no other (V-RB-07: the hourly job holds
+    the lock of an idle trial for some seconds)."""
     state_dir = Path(state_dir)
     check_state_dirs(state_dir, create=True)
     path = os.path.realpath(state_dir / LOCK_FILE)
@@ -437,20 +450,27 @@ def lock_state(state_dir: Path) -> StateLock:
         _HELD[path][1] += 1
         return StateLock(path)
     fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0), 0o600)
+    until, holder = time.monotonic() + wait_s, None
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                before, holder = holder, os.pread(fd, 64, 0).decode(errors="replace").strip()
+                # a holder names itself just after it took the lock: the name before it is read twice at most
+                if time.monotonic() >= until or STANDING_JOB not in holder and before == holder:
+                    raise
+                time.sleep(0.2)
     except BlockingIOError:
-        try:
-            holder = os.pread(fd, 64, 0).decode(errors="replace").strip()
-        finally:
-            os.close(fd)
-        raise TrialStateError(f"state directory {state_dir.name} is held by another process ({holder or 'unknown'}): "
+        os.close(fd)
+        raise TrialHeld(f"state directory {state_dir.name} is held by another process ({holder or 'unknown'}): "
                               "two processes never drive or resume one trial at once") from None
     except BaseException:
         os.close(fd)
         raise
     os.ftruncate(fd, 0)
-    os.pwrite(fd, f"pid {os.getpid()}\n".encode(), 0)
+    os.pwrite(fd, f"pid {os.getpid()} {purpose}".strip().encode() + b"\n", 0)
     _HELD[path] = [fd, 1]
     return StateLock(path)
 
@@ -718,7 +738,7 @@ def reconciliation_summary(body: Mapping[str, Any]) -> str:
     if held is not None:
         stated = body.get("lost_process_charged_usd")
         lines += [f"  lost process: allowance USD {held}; charged USD "
-                  + (f"{stated} (LOWERED by this signature)" if stated is not None else f"{held} (its full allowance)")]
+                  + (f"{stated} (LOWERED by this signature)" if stated is not None else f"{held} (its full allowance: budget given up, not measured spending)")]
     lines += [f"  reason: {body['reason']}"]
     r = body.get("reviewer") or {}
     lines += [f"Signer {r.get('identity')} ({r.get('role')}, {r.get('key_id')})"]
@@ -736,7 +756,8 @@ def sign_reconciliation(body: Mapping[str, Any], credential: Any, confirm: Calla
         raise TrialStateError(f"a {credential.role} credential cannot sign a trial reconciliation (the owner's "
                               f"{'/'.join(RECONCILIATION_SIGNER_ROLES)} key only)")
     phrase = reconciliation_phrase(body)
-    typed = confirm(reconciliation_summary(body) + f"\n\nType exactly: {phrase}\n")
+    from asmh.core.api import screen
+    typed = confirm(reconciliation_summary(screen.marked(body)) + f"\n\nType exactly: {phrase}\n")
     if not isinstance(typed, str) or typed.strip() != phrase:
         raise TrialStateError("the person did not confirm this exact reconciliation; nothing signed")
     return {"body": dict(body), "confirmation": {"phrase": phrase, "method": "interactive"},
@@ -943,11 +964,13 @@ def status_of(outcome: str | None) -> str:
 
 def finalize(state_dir: Path, *, reservation: str, outcome: str | None, charged_usd: float,
              project_id: str | None = None, carry_bytes: bytes | None = None,
-             carried: Mapping[str, Any] | None = None, store_spent_usd: float | None = None) -> dict:
+             carried: Mapping[str, Any] | None = None, store_spent_usd: float | None = None,
+             now: datetime | None = None) -> dict:
     """The orderly end of the RUNNING process: adds its spend (`charged_usd`, an upper bound including calls still
     in flight) to the cumulative spend, keeps the new carried state (written BEFORE the record that names it) and
     sets the status from the outcome. With no carry_bytes the previous carried state stays the trial's. With
-    `store_spent_usd` (the trial store's project account), the cumulative spend is never less than it."""
+    `store_spent_usd` (the trial store's project account), the cumulative spend is never less than it. The record states the machine's time (`now`) of this end: the
+    trial's own clock stands still between its processes, and a retention period counts from the last real use (V-WB-01)."""
     state_dir = Path(state_dir)
     rec = read_record(state_dir)
     if rec["reservation"] != reservation:
@@ -970,6 +993,7 @@ def finalize(state_dir: Path, *, reservation: str, outcome: str | None, charged_
     if store_spent_usd is not None:
         cumulative = max(cumulative, _amount(store_spent_usd, "the trial store's project spend"))
     new = {**rec, "project_id": project, "status": status, "carry": carry,
+           "ended_at": (now or datetime.now(timezone.utc)).isoformat(),
            "charged_usd": round(cumulative, 6),
            "process": {**rec["process"], "charged_usd": round(spent, 6), "outcome": outcome},
            "carried": {**rec["carried"], **json.loads(canonical(dict(carried or {})))}}
@@ -980,6 +1004,49 @@ def finalize(state_dir: Path, *, reservation: str, outcome: str | None, charged_
         except FileNotFoundError:
             pass
     return written
+
+
+def keep_first_carry(state_dir: Path, *, reservation: str, project_id: str, carry_bytes: bytes) -> dict:
+    """The trial's project and first carried state, kept while its first process still RUNS (CORE-02): a process lost before any
+    orderly end leaves a trial that can be attributed and resumed, not only a store. A record that already carries a state is
+    left alone (the last orderly end's stays the trial's). The status stays RUNNING: a loss is still ABRUPT_PROCESS_LOSS."""
+    state_dir = Path(state_dir)
+    rec = read_record(state_dir)
+    if rec["reservation"] != reservation or rec["status"] != RUNNING:
+        raise TrialStateError(f"only the RUNNING trial of {reservation!r} keeps its first carried state")
+    if rec["carry"]:
+        return rec
+    if not project_id or rec["project_id"] not in (None, "", project_id):
+        raise TrialStateError(f"the trial's project is {rec['project_id']!r}, not {project_id!r}")
+    name = f"carry-{rec['generation']}-first.pickle"          # never the name finalize writes: each record names whole bytes
+    atomic_write(state_dir / name, carry_bytes)
+    return _write_record(state_dir, {**rec, "project_id": project_id,
+                                     "carry": {"file": name, "sha256": sha256_bytes(carry_bytes), "project_id": project_id}})
+
+
+def begin_upkeep(state_dir: Path, summary: Mapping[str, Any] | None) -> None:
+    """Before the standing job writes to the store of a trial that may be resumed (owner choice G): the record keeps the log anchor
+    (run_archive.log_anchor_summary) as the trial left it, so that `end_upkeep` can tell the job's own writes from a generation that
+    was never archived, also when the job was killed in between. Under the state lock."""
+    rec = read_record(state_dir)
+    if "upkeep" not in rec:
+        _write_record(Path(state_dir), {**rec, "upkeep": {"before": None if summary is None else dict(summary)}})
+
+
+def end_upkeep(state_dir: Path, summary: Mapping[str, Any] | None, *, recorded: Callable[[], Any], write: Callable[[Mapping[str, Any]], Any]) -> bool:
+    """After those writes. CR-0070 refuses a resume when the store moved on after its last archive entry. Only where that entry was
+    exactly the anchor the job began with does the store's new anchor get one (`write`): a generation that was killed before its
+    entry stays as impossible to resume as it was (owner decision 20). True: there is a new entry, and the owner signs a new archive
+    checkpoint before a resume. What `recorded` or `write` raises leaves the record as it is, for the next run."""
+    rec = read_record(state_dir)
+    if "upkeep" not in rec:
+        return False
+    before, new = rec["upkeep"]["before"], False
+    if before is not None and summary is not None and dict(summary) != before and recorded() == before:
+        write(summary)
+        new = True
+    _write_record(Path(state_dir), {k: v for k, v in rec.items() if k != "upkeep"})
+    return new
 
 
 def resumable(record: Mapping[str, Any]) -> bool:
@@ -1045,6 +1112,22 @@ def generation_allowance(state_dir: Path | str, *, reservation_id: str, dispatch
     return allowance
 
 
+def whole_budget(state_dir: Path | str, *, reservation_id: str, dispatch_budget_usd: float) -> float:
+    """V-P1B-01, V-P1B-05: the budget of the WHOLE trial that the process dispatched on `reservation_id` belongs to, for what is
+    sized or counted over all generations (the broker's limit, a task's share, the owner's protocol). Its first generation makes it
+    (the dispatch budget); a continuation reads it from the kept identity record. What this process may spend is `generation_allowance`."""
+    reservation, n = continuation_of(reservation_id)
+    if n == 0:
+        return round(_amount(dispatch_budget_usd, "dispatch budget"), 6)
+    state_dir = Path(state_dir)
+    check_state_dirs(state_dir)
+    rec = read_record(state_dir)
+    if rec["reservation"] != reservation:
+        raise TrialStateError(f"state directory {state_dir.name} belongs to reservation {rec['reservation']!r}, not {reservation!r} "
+                              "(the abbreviated state id collides)")
+    return float(rec["budget_usd"])
+
+
 # ------------------------------------------------------------------------------------------------ the trial store
 def store_spend_of(store: Any) -> Callable[[str], float]:
     """What the trial's own state store has counted against a project's budget account (spent + reserved, USD): the
@@ -1067,10 +1150,12 @@ def _parse_ts(ts: str) -> datetime:
     return datetime.strptime(ts, "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=timezone.utc)
 
 
-def latest_event_time(store: Any) -> datetime | None:
-    """The latest time stamped on any event committed in the trial store (None for an empty store)."""
+def latest_event_time(store: Any, project_id: str | None = None) -> datetime | None:
+    """The latest time stamped on any event committed in the trial store, or on any of ``project_id`` (None: there is none)."""
     latest = None
     for e in store.iter_events():
+        if project_id is not None and e.envelope["project_id"] != project_id:
+            continue
         t = _parse_ts(str(e.envelope["ts"]))
         latest = t if latest is None or t > latest else latest
     return latest
@@ -1080,7 +1165,8 @@ def reconcile_carry(carry: Any, store: Any, project_id: str) -> dict:
     """Bring the carried state up to what the trial store has committed since it was kept (P2-2). The carried state
     comes from the last ORDERLY finalization; after an abrupt process loss the store holds later commits stamped by a
     plane clock that moved on. The carried plane clock (an object with a timezone-aware `at`) is moved forward to the
-    latest committed event time, never backwards. The carried project must be the record's. The real-model trial
+    latest committed event time of the trial's project, never backwards. The operations project's events do not count: the
+    standing data-protection job writes them in the machine's time while the trial waits (V-SA-02, owner choice G). The carried project must be the record's. The real-model trial
     carries nothing else that the store supersedes (its agents' repositories come from the runtime, not the carry).
     Returns what changed (reported)."""
     if not isinstance(carry, Mapping) or carry.get("project") != project_id:
@@ -1089,10 +1175,48 @@ def reconcile_carry(carry: Any, store: Any, project_id: str) -> dict:
     at = getattr(clock, "at", None)
     if not isinstance(at, datetime) or at.tzinfo is None:
         raise TrialStateError("the carried state has no plane clock with a timezone-aware time")
-    latest = latest_event_time(store)
+    latest = latest_event_time(store, project_id)
     out = {"clock": {"carried": at.isoformat(), "latest_event": latest.isoformat() if latest else None}}
     if latest is not None and latest > at:
         clock.at = latest
         out["clock"]["moved_forward_s"] = round((latest - at).total_seconds(), 3)
     out["clock"]["now"] = clock.at.isoformat()
     return out
+
+
+def anchor_rollback_problems(local: Mapping[str, Any] | None, checkpointed: Mapping[str, Any] | None) -> list[str]:
+    """CR-0070 (E02 external rollback witness): why a resumed trial store is behind the owner's archive chain
+    checkpoint. ``local``: asmh.evals.run_archive.log_anchor_summary of the trial's anchor now; ``checkpointed``: the
+    latest summary of the same store under the owner's signed head (run_archive.checkpointed_log_anchor). A resume
+    needs both. A lower generation is a rollback of store, anchor and witness together (the local checks cannot see
+    it); the same generation with another digest is a diverged inventory. A higher generation means the store moved on
+    after its last checkpointed archive: a generation ran whose archive was not written or not checkpointed, and CR-0070
+    clause 4 says such a generation cannot be resumed. The trial driver writes the archive last (after the conductor's
+    final anchor) and checks before the next start anchors again, so a resume in order sees the same generation."""
+    if checkpointed is None:
+        return ["NO_CHECKPOINTED_ANCHOR: no archive of this trial store is under the owner's signed archive chain "
+                "checkpoint; the owner checkpoints the chain head after the generation's archive (replay_checks.py "
+                "--checkpoint-request, tools/reviewer_cli.py archive-checkpoint) before a resume"]
+    if local is None:
+        return ["ANCHOR_INVALID: the trial store's log anchor is absent or does not verify"]
+    if local.get("store_id") != checkpointed.get("store_id"):
+        return [f"ANCHOR_FOREIGN: the local anchor is of store {local.get('store_id')!r}, the checkpointed one of "
+                f"{checkpointed.get('store_id')!r}"]
+    lg, cg = local.get("generation"), checkpointed.get("generation")
+    if not isinstance(lg, int) or not isinstance(cg, int):
+        return ["ANCHOR_INVALID: an anchor generation is not an integer"]
+    if lg < cg:
+        return [f"ANCHOR_ROLLBACK: the trial store's log anchor is at generation {lg}, behind generation {cg} under "
+                "the owner's signed archive checkpoint (store, anchor and witness rolled back together)"]
+    if lg > cg:
+        return [f"ANCHOR_UNARCHIVED: the trial store's log anchor is at generation {lg}, after generation {cg} under the "
+                "owner's signed archive checkpoint: a generation ran whose archive was not written or not checkpointed "
+                "(CR-0070 clause 4: it cannot be resumed; a killed one: CR-0094, asmh.evals.late_recovery)"]
+    if lg == cg and local.get("digest") != checkpointed.get("digest"):
+        return [f"ANCHOR_DIVERGED: generation {lg} of the trial store's log anchor differs from the one under the "
+                "owner's signed archive checkpoint"]
+    if checkpointed.get("store_head") and local.get("store_head") != checkpointed["store_head"]:
+        return [f"ANCHOR_LATE_CHANGED: the store's last event is {local.get('store_head')}, not {checkpointed['store_head']} of the owner's "
+                "signed late statement (CR-0094)"]
+    return []
+

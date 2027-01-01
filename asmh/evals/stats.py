@@ -17,7 +17,7 @@ import math
 import random
 from dataclasses import dataclass
 from statistics import NormalDist, fmean
-from typing import Sequence
+from typing import Any, Mapping, Sequence
 
 from asmh.core.api import ValidationError
 
@@ -125,7 +125,8 @@ class PairedComparison:
     p_holm: float
     mmi: float
     qualification: str                 # ACCEPTANCE | DESCRIPTIVE
-    verdict: str                       # BETTER | WORSE | NO_DIFFERENCE | INCONCLUSIVE | NOT_QUALIFIED
+    verdict: str                       # BETTER | WORSE | NO_DIFFERENCE | INCONCLUSIVE | NOT_ESTABLISHED | NOT_QUALIFIED
+    if_lost_passed: Mapping[str, Any] | None = None    # the same analysis with the worse side's lost trials counted as passed (V-SBX-01)
 
 
 def verdict(mean_diff: float, ci: Interval, mmi: float) -> str:
@@ -153,24 +154,38 @@ def qualified_verdict(mean_diff: float, ci: Interval, mmi: float, p_holm: float,
     return v
 
 
+def established(said: str, second: Mapping[str, Any], mmi: float, n_tasks: int, qualification: str) -> str:
+    """The claim ``said``, or NOT_ESTABLISHED when the analysis with the lost trials counted as passed does not say it too (V-WAA-02)."""
+    low, high = second["corrected_interval"]
+    return said if qualified_verdict(second["mean_difference"], Interval(low, high, 0.95), mmi, second["p_holm"], n_tasks,
+                                     qualification) == said else "NOT_ESTABLISHED"
+
+
 def compare_paired(candidate: str, cand_scores: dict[str, float], baselines: dict[str, dict[str, float]],
                    mmi: float = DEFAULT_MMI, level: float = 0.95, seed: int = DEFAULT_SEED,
-                   qualification: str = "DESCRIPTIVE", family_size: int | None = None) -> list[PairedComparison]:
+                   qualification: str = "DESCRIPTIVE", family_size: int | None = None,
+                   if_passed: Mapping[str, Mapping[str, float]] | None = None) -> list[PairedComparison]:
     """Candidate against each baseline on the same tasks (per-task mean scores), corrected as one family of
     `family_size` comparisons (default: these baselines). See :func:`compare_family`."""
     return compare_family([(candidate, cand_scores, baselines, qualification)], mmi=mmi, level=level, seed=seed,
-                          family_size=family_size)[0]
+                          family_size=family_size, if_passed=if_passed)[0]
 
 
 def compare_family(groups: Sequence[tuple[str, dict[str, float], dict[str, dict[str, float]], str]], *,
                    mmi: float = DEFAULT_MMI, level: float = 0.95, seed: int = DEFAULT_SEED,
-                   family_size: int | None = None) -> list[list[PairedComparison]]:
+                   family_size: int | None = None,
+                   if_passed: Mapping[str, Mapping[str, float]] | None = None) -> list[list[PairedComparison]]:
     """FR-EV-13 / LLD C17.3 over ONE family of comparisons made in several groups (checkpoint 22 FEVALS-02: the main
     comparisons and the ablations, each group paired over its own tasks). Every interval is Bonferroni-corrected to
     1 - (1 - level) / m and the p-values are Holm-adjusted together, m = `family_size` (default: the comparisons
     given). A pre-registered family larger than the comparisons given (e.g. ablations of slices not analysed here)
     counts the missing ones as never rejected (p = 1): Holm stays valid and the correction never shrinks with the
-    choice of what is analysed. A family smaller than the comparisons given is refused."""
+    choice of what is analysed. A family smaller than the comparisons given is refused.
+
+    ``if_passed`` (V-WAA-02; owner, 27 December 2026: no claim of superiority from incomplete measurements): name -> task -> the score with
+    the trials that the infrastructure lost counted as passed, for each configuration that lost any. The numbers keep the zeros of C17.3,
+    which are careful for the configuration that lost trials and a gift to the other one. So BETTER or WORSE stands only when the same
+    analysis says it too with the lost trials of the configuration that comes off worse counted as passed; else it is NOT_ESTABLISHED."""
     if not (isinstance(mmi, (int, float)) and math.isfinite(mmi)) or mmi < 0:
         raise ValidationError("minimum meaningful improvement must be a finite number >= 0")
     given = 0
@@ -184,7 +199,7 @@ def compare_family(groups: Sequence[tuple[str, dict[str, float], dict[str, dict[
     if isinstance(m, bool) or not isinstance(m, int) or m < given:
         raise ValidationError(f"the comparison family ({family_size!r}) must count at least the {given} comparisons "
                               "made")
-    raw = []
+    raw, scored = [], []
     for gi, (candidate, cand_scores, baselines, qualification) in enumerate(groups):
         tasks = sorted(cand_scores)
         for name, sc in sorted(baselines.items()):
@@ -194,10 +209,27 @@ def compare_family(groups: Sequence[tuple[str, dict[str, float], dict[str, dict[
             corrected = bootstrap_mean_interval(diffs, level=1 - (1 - level) / m, seed=seed)
             raw.append((gi, candidate, name, len(tasks), diffs, Interval(corrected.low, corrected.high, level),
                         sign_flip_p(diffs, seed), qualification))
+            scored.append((tasks, cand_scores, sc))
     adj = holm([r[6] for r in raw] + [1.0] * (m - given))[:given]
+    careful, seen = [], if_passed or {}
+    for (_gi, candidate, name, n, diffs, _ci, p, _q), (tasks, mine, theirs) in zip(raw, scored):
+        worse = name if fmean(diffs) > 0 else candidate
+        if worse in seen:
+            high = seen[worse]
+            if not all(t in high for t in tasks):
+                raise ValidationError(f"{worse}: no score for every task with its lost trials counted as passed")
+            diffs = [mine[t] - high[t] if worse == name else high[t] - theirs[t] for t in tasks]
+            p = sign_flip_p(diffs, seed)
+        careful.append((diffs, p))
+    careful_p = holm([p for _, p in careful] + [1.0] * (m - given))[:given]
     out: list[list[PairedComparison]] = [[] for _ in groups]
-    for (gi, candidate, name, n, diffs, ci, p, qualification), ph in zip(raw, adj):
+    for (gi, candidate, name, n, diffs, ci, p, qualification), ph, (low, _), low_ph in zip(raw, adj, careful, careful_p):
         md = fmean(diffs)
-        out[gi].append(PairedComparison(candidate, name, n, md, ci, p, ph, mmi, qualification,
-                                        qualified_verdict(md, ci, mmi, ph, n, qualification)))
+        said = qualified_verdict(md, ci, mmi, ph, n, qualification)
+        second = None
+        if said in ("BETTER", "WORSE") and seen:
+            at = bootstrap_mean_interval(low, level=1 - (1 - level) / m, seed=seed)
+            second = {"mean_difference": fmean(low), "corrected_interval": [at.low, at.high], "p_holm": low_ph}
+            said = established(said, second, mmi, n, qualification)
+        out[gi].append(PairedComparison(candidate, name, n, md, ci, p, ph, mmi, qualification, said, second))
     return out

@@ -8,6 +8,7 @@ in the rootfs tests is a scripted `docker` (image inspect/create/export of a tin
 the real tools."""
 from __future__ import annotations
 
+import io
 import json
 import os
 import shutil
@@ -15,7 +16,9 @@ import socket
 import stat
 import subprocess
 import sys
+import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -326,6 +329,45 @@ def test_rw_drive_is_copied_back_and_replaces_the_host_tree(tmp_path):
     assert not stat.S_ISLNK(os.lstat(host / "new.txt").st_mode)
 
 
+@pytest.mark.parametrize("left,why", [("holes", "/ holds files larger than the 64 MB of its drive"), ("depth", "folders inside each other")])
+def test_a_drive_whose_files_claim_more_than_it_holds_is_left_where_it_is(tmp_path, left, why):
+    """V-YB-05, one step further: the copy wrote every hole out and filled the host's disk. The run ended in order and says why its work is missing."""
+    seed, host, d = tmp_path / "seed", tmp_path / "host", tmp_path / "vm"
+    for x in (seed, host, d):
+        x.mkdir()
+    (host / "old.txt").write_text("before the run")
+    (seed / "exit_code").write_text("0")
+    av.make_drive(d / "status.ext4", seed)
+    (seed / "exit_code").unlink()
+    if left == "depth":                                                     # V-YC-03: no host tool goes on that far
+        (seed / "/".join("d" * 210)).mkdir(parents=True)
+    av.make_drive(d / "ws.ext4", seed)
+    (seed / "big").touch()
+    for request in () if left == "depth" else (f"write {seed / 'big'} /big", f"sif /big size {200 << 30}"):
+        subprocess.run(["debugfs", "-w", "-R", request, str(d / "ws.ext4")], check=True, capture_output=True)
+    (d / "rootfs").write_bytes(b"r")
+    vm = av._Vm("n", None, d, proc=SimpleNamespace(wait=lambda: 0, returncode=0))
+    rt = av.MicrovmRuntime.__new__(av.MicrovmRuntime)
+    rt.recorder, rt._lock, rt._vms = None, threading.Lock(), {"n": vm}
+    rt._harvest(vm, {"rootfs": {"sha256": av.sha256_file(d / "rootfs")}}, d / "rootfs",
+                [{"drive_id": "ws", "kind": "dir", "read_only": False, "image": str(d / "ws.ext4"), "host": str(host)}], io.BytesIO())
+    got = rt.status("n")
+    assert got["exit_code"] == 0 and why in got["not_kept"] and "not taken over" in got["error"], got
+    assert [p.name for p in host.iterdir()] == ["old.txt"]                    # what waits for the work gets an error, never half a tree
+
+
+def test_a_folder_the_agent_writes_has_room_for_a_large_environment_and_costs_the_host_only_what_is_written(tmp_path):
+    """VM-08: 512 MiB of room was too little for a large virtual environment or a C++ build."""
+    seed, img = tmp_path / "ws", tmp_path / "ws.ext4"
+    seed.mkdir()
+    (seed / "a.py").write_text("x = 1\n")
+    av.make_drive(img, seed, spare_mib=av.WORK_SPARE_MIB)
+    said = dict(line.split(":", 1) for line in subprocess.run(["dumpe2fs", "-h", str(img)], capture_output=True, text=True,
+                                                              env={"PATH": "/usr/sbin:/sbin:/usr/bin:/bin"}).stdout.splitlines() if ":" in line)
+    assert int(said["Free blocks"]) * int(said["Block size"]) > 3 << 30 and int(said["Free inodes"]) > 200_000
+    assert img.stat().st_blocks * 512 < 200 << 20
+
+
 def test_image_symlinks_are_never_followed_on_the_host(tmp_path):
     tree = tmp_path / "tree"
     (tree / "usr" / "bin").mkdir(parents=True)
@@ -359,14 +401,20 @@ def test_a_runs_root_too_long_for_unix_socket_paths_is_refused_up_front(tmp_path
 # ------------------------------------------------------------------------------------------------ run lifecycle
 def fake_firecracker(tmp_path: Path, mode: str) -> Path:
     """Scripted VMM for the host-side lifecycle (the real boot runs on the KVM runner): `exit` writes the guest's
-    exit code 0 into the status drive (real debugfs) and ends; `hang` runs until killed."""
+    exit code 0 into the status drive (real debugfs) and ends; `hang` says that its guest has started, as the guest init does, and runs
+    until killed; `boots` hangs before its guest has started; `other` says it for another run's specification."""
     script = tmp_path / "firecracker"
     script.write_text(f"""#!{sys.executable}
-import json, subprocess, sys, time
+import hashlib, json, subprocess, sys, time
 cfg = json.load(open(sys.argv[sys.argv.index("--config-file") + 1]))
 status = [d["path_on_host"] for d in cfg["drives"] if d["drive_id"] == "status"][0]
+if {mode!r} in ("hang", "other"):
+    spec = [d["path_on_host"] for d in cfg["drives"] if d["drive_id"] == "spec"][0]
+    raw = subprocess.run([{shutil.which("debugfs")!r}, "-R", "cat /spec.json", spec], check=True, capture_output=True).stdout
+    open("ready", "w").write(hashlib.sha256(raw + (b" " if {mode!r} == "other" else b"")).hexdigest())
+    subprocess.run([{shutil.which("debugfs")!r}, "-w", "-R", "write ready ready", status], check=True, capture_output=True)
 print("fake vmm booted", flush=True)
-if {mode!r} == "hang":
+if {mode!r} in ("hang", "boots", "other"):
     time.sleep(600)
 if {mode!r} == "slow_exit":     # the guest has delivered its result and is still writing /exit_code, then powers off
     time.sleep(2)

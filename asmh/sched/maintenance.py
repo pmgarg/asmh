@@ -15,6 +15,7 @@ so it is in the hash-chained event log and survives a control-plane restart:
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping
@@ -24,7 +25,7 @@ from asmh.core.api import Conflict, TransitionEngine, ValidationError, new_id, t
 RECORD = "maintenance_job"
 SCHEDULER_SERVICE = {"id": "asmh-scheduler", "kind": "service"}
 _CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
-_NAME = re.compile(r"^[a-z][a-z0-9_]{0,62}$")
+_NAME = re.compile(r"^[a-z][a-z0-9_]{0,62}\Z")
 
 
 @dataclass(frozen=True)
@@ -37,9 +38,23 @@ class Job:
     due: Callable[[float], bool] | None = None      # work waiting now: due before `every_s` has passed
 
 
+log = logging.getLogger("asmh.sched.maintenance")
+
+ASK_AFTER_FAILURES = 3      # SW2-06 (TBC, owner-tunable): failures of a job in a row ...
+ASK_AFTER_S = 900.0         # ... over at least this many plane-clock seconds, before the owner is asked
+
+
 class MaintenanceJobs:
-    def __init__(self, engine: TransitionEngine, project_id: str, *, clock: Callable[[], float]):
+    def __init__(self, engine: TransitionEngine, project_id: str, *, clock: Callable[[], float],
+                 on_failing: Callable[[str, Mapping[str, Any]], Any] | None = None,
+                 on_recovered: Callable[[str, Mapping[str, Any]], Any] | None = None):
+        """``on_failing(name, record)`` (SW2-06): called when a job has failed ASK_AFTER_FAILURES times in a row over at
+        least ASK_AFTER_S; the composition asks the owner. The record's ``failing_since`` names the streak.
+        ``on_recovered(name, record)`` (V-RD-03): called with the last record of the streak when the job works again,
+        before the streak is closed; the composition withdraws its question. When it raises it is called again at the
+        job's next good run, after ``retry_s``."""
         self.engine, self.project_id, self.clock = engine, project_id, clock
+        self.on_failing, self.on_recovered = on_failing, on_recovered
         self.jobs: dict[str, Job] = {}
 
     def register(self, name: str, every_s: float, fn: Callable[[], Any], *, retry_s: float | None = None,
@@ -68,10 +83,18 @@ class MaintenanceJobs:
             p = u.projections.get(f"record:{RECORD}", self.record_id(name))
         return (0, {}) if p is None else (p.version, thaw(p.data))
 
+    @staticmethod
+    def ahead(data: Mapping[str, Any], now: float) -> float:
+        """V-XE-03: by how many seconds the record of a job is dated after `now` (0: it is not): the clock was ahead when it ran."""
+        return max(0.0, *(float(data[k]) - now for k in ("started_at", "last_ok_started_at") if data.get(k) is not None), 0.0)
+
     def is_due(self, job: Job, data: Mapping[str, Any], now: float) -> bool:
+        ahead = self.ahead(data, now)
+        if ahead > (job.timeout_s if data.get("status") == "RUNNING" else 0.0):
+            return True                                                       # else the job was silent until that time comes
         if data.get("status") == "RUNNING":
             return now - float(data["started_at"]) >= job.timeout_s          # interrupted run: claim again
-        if data.get("status") == "FAILED":
+        if data.get("status") == "FAILED" or data.get("failing_since") is not None:    # or its question is not withdrawn yet
             return now - float(data["started_at"]) >= job.retry_s
         last_ok = data.get("last_ok_started_at")
         if last_ok is None or now - float(last_ok) >= job.every_s:
@@ -87,6 +110,11 @@ class MaintenanceJobs:
             now = self.clock()
             if not self.is_due(job, data, now):
                 continue
+            if self.ahead(data, now):
+                log.warning("maintenance job %s of project %s last ran %.0f s in the future: the clock was ahead; it runs now", name,
+                            self.project_id, self.ahead(data, now))
+                if data.get("failing_since") is not None:
+                    data = {**data, "failing_since": min(float(data["failing_since"]), now)}
             claim = {**data, "name": name, "status": "RUNNING", "started_at": now,
                      "runs": int(data.get("runs", 0)) + 1}
             try:
@@ -97,14 +125,40 @@ class MaintenanceJobs:
             try:
                 job.fn()
                 done = {**claim, "status": "OK", "finished_at": self.clock(), "last_ok_started_at": now,
-                        "last_error": None}
+                        "last_error": None, "failures": 0,
+                        "failing_since": None if self._recovered(name, data) else data["failing_since"]}
                 out[name] = "RAN"
             except Exception as e:                                          # recorded, never stops other jobs
                 err = f"{type(e).__name__}: {e}"[:500]
-                done = {**claim, "status": "FAILED", "finished_at": self.clock(), "last_error": err}
+                done = {**claim, "status": "FAILED", "finished_at": self.clock(), "last_error": err,
+                        "failures": int(data.get("failures") or 0) + 1,
+                        "failing_since": data.get("failing_since") if data.get("failing_since") is not None else now}
                 out[name] = f"FAILED: {err}"
+                log.warning("maintenance job %s of project %s failed (%d in a row): %s", name, self.project_id,
+                            done["failures"], err)
             self._put(name, done, version, f"finish:{claim['runs']}")
+            if done["status"] == "FAILED":
+                self._report(name, done, now)
         return out
+
+    def _report(self, name: str, done: Mapping[str, Any], now: float) -> None:
+        if self.on_failing is None or done["failures"] < ASK_AFTER_FAILURES or \
+                now - float(done["failing_since"]) < ASK_AFTER_S:
+            return
+        try:
+            self.on_failing(name, done)
+        except Exception:                                   # asked again at the next failure; the other jobs go on
+            log.exception("maintenance job %s of project %s: the owner could not be asked", name, self.project_id)
+
+    def _recovered(self, name: str, data: Mapping[str, Any]) -> bool:
+        if self.on_recovered is None or data.get("failing_since") is None:
+            return True
+        try:
+            self.on_recovered(name, data)
+            return True
+        except Exception:                                   # the job itself worked: tried again at its next good run
+            log.exception("maintenance job %s of project %s: its question could not be withdrawn", name, self.project_id)
+            return False
 
     def _put(self, name: str, data: Mapping[str, Any], version: int, key: str):
         return self.engine.put_record(RECORD, self.record_id(name), dict(data), project_id=self.project_id,

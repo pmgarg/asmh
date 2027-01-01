@@ -22,12 +22,13 @@ import re
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Iterable, Mapping
 
-from asmh.core.api import Conflict, ValidationError, tree_archive
+from asmh.core.api import AGENT_GIT_ENV, Conflict, ValidationError, agent_repository, extract_tree, read_blobs, tree_archive
+from asmh.repo.api import git_text
 from asmh.security.api import INTEGRATION_CONTROLLER, ProtectedBranchGuard, SourceProvenanceLog, guarded_update
 
-SHA = re.compile(r"^[0-9a-f]{40}$")
+SHA = re.compile(r"^[0-9a-f]{40}\Z")
 TRAILER = "ASMH-Merge-Intent"
 IDENT = {"GIT_AUTHOR_NAME": "asmh-integration-controller", "GIT_AUTHOR_EMAIL": "integration@asmh.invalid",
          "GIT_COMMITTER_NAME": "asmh-integration-controller", "GIT_COMMITTER_EMAIL": "integration@asmh.invalid"}
@@ -45,14 +46,20 @@ class MergeTree:
     conflicts: tuple[str, ...]
 
 
+def _names(out: str) -> list[str]:
+    """The names of a -z listing. One that is not UTF-8 reads as its escape (:func:`asmh.repo.sources.git_text`), so a record can hold it."""
+    return sorted(x for x in out.split("\0") if x)
+
+
 @dataclass
 class GitHost:
     repo: Path
 
     def _git(self, *args: str, ok=(0,), env: Mapping[str, str] | None = None, stdin: str | None = None):
         e = {"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "HOME": "/nonexistent", **(env or {})}
-        r = subprocess.run(["git", "-C", str(self.repo), *args], capture_output=True, text=True, timeout=120, env=e,
-                           input=stdin)
+        r = subprocess.run(["git", "-C", str(self.repo), *args], capture_output=True, timeout=120, env=e,
+                           input=None if stdin is None else stdin.encode())
+        r.stdout, r.stderr = git_text(r.stdout), git_text(r.stderr)          # names and messages in the bytes they have
         if r.returncode not in ok:
             raise ValidationError(f"git {args[0]} failed: {r.stderr[:300]}")
         return r
@@ -70,11 +77,11 @@ class GitHost:
 
     def merge_tree(self, target_revision: str, candidate: str) -> MergeTree:
         """Git's own merge of the two commits (no working tree, no refs changed). Conflicts -> tree None."""
-        r = self._git("merge-tree", "--write-tree", "--name-only", "--no-messages",
+        r = self._git("merge-tree", "--write-tree", "--name-only", "--no-messages", "-z",      # -z: names unquoted
                       _sha(target_revision, "target revision"), _sha(candidate, "candidate"), ok=(0, 1))
-        lines = r.stdout.splitlines()
+        lines = r.stdout.split("\0")
         if r.returncode == 1:
-            return MergeTree(None, tuple(sorted(set(lines[1:]))) or ("unknown",))
+            return MergeTree(None, tuple(sorted({x for x in lines[1:] if x})) or ("unknown",))
         return MergeTree(lines[0].strip(), ())
 
     def commit_tree(self, tree: str, parents: list[str], message: str) -> str:
@@ -92,7 +99,7 @@ class GitHost:
     def fetch_commit(self, source: Path | str, sha: str, branch: str) -> dict:
         """Bring exactly the commit ``sha`` from the builder's workspace repository ``source`` into this host as the NEW
         branch ``branch`` (refs/heads/<branch>). Only that object graph is fetched (no tags, no other refs, no
-        FETCH_HEAD); the source repository's own configuration and hooks are neutralised for the upload side. Refused
+        FETCH_HEAD); the source repository's own configuration and hooks never apply (P0A-04). Refused
         when the source does not have the commit, when what arrived is not exactly ``sha``, or when the branch already
         exists at another commit (a branch already at ``sha`` is left as it is). Returns {branch, commit, created}."""
         sha = _sha(sha, "requested commit")
@@ -107,15 +114,12 @@ class GitHost:
         src = Path(source)
         if not src.is_dir():
             raise ValidationError("the candidate source is not a repository path")
-        safe = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"]
-        e = {"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "HOME": "/nonexistent"}
-        has = subprocess.run(["git", *safe, "-C", str(src.resolve()), "cat-file", "-e", f"{sha}^{{commit}}"],
-                             capture_output=True, text=True, timeout=60, env=e)
-        if has.returncode != 0:                 # checked on the source itself: an object the host already holds never counts
-            raise ValidationError(f"the candidate source does not provide commit {sha[:12]}")
-        upload = "git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c uploadpack.allowAnySHA1InWant=false upload-pack"
-        r = self._git("fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--upload-pack", upload,
-                      "--", str(src.resolve()), sha, ok=(0, 1, 128))
+        with agent_repository(src.resolve()) as own:
+            if own.run("cat-file", "-e", f"{sha}^{{commit}}").returncode != 0:    # an object the host already holds never counts
+                raise ValidationError(f"the candidate source does not provide commit {sha[:12]}")
+            upload = "git -c uploadpack.allowAnySHA1InWant=false upload-pack"
+            r = self._git("fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--upload-pack", upload,
+                          "--", str(own.dir), sha, ok=(0, 1, 128), env=AGENT_GIT_ENV)
         if r.returncode != 0 or not self.is_commit(sha):
             raise ValidationError(f"the candidate source does not provide commit {sha[:12]}: {r.stderr[:200]}")
         made = self._git("update-ref", ref, sha, "0" * 40, ok=(0, 1, 128))     # create only: never moves a branch
@@ -136,30 +140,56 @@ class GitHost:
 
     def changed_paths(self, target_revision: str, candidate: str) -> list[str]:
         """Paths the candidate changed since its merge base with the target revision (what a merge would bring in)."""
-        base = self._git("merge-base", _sha(target_revision, "target revision"), _sha(candidate, "candidate")).stdout.strip()
+        base = self.merge_base(target_revision, candidate)
         out = self._git("diff", "--name-only", "--no-renames", "-z", base, candidate).stdout
-        return sorted(x for x in out.split("\0") if x)
+        return _names(out)
+
+    def file_reader(self, treeish: str) -> Callable[[str], bytes | None]:
+        """path -> its content in the commit or tree `treeish` (None: no file there)."""
+        sha = _sha(treeish, "commit or tree")
+
+        def read(path: str) -> bytes | None:
+            r = subprocess.run(["git", "-C", str(self.repo), "cat-file", "blob", f"{sha}:{path}"], capture_output=True, timeout=120,
+                               env={"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "HOME": "/nonexistent"})
+            return r.stdout if r.returncode == 0 else None
+        return read
 
     def tree_paths(self, tree: str) -> list[str]:
         """Every file path in ``tree`` (the exact merge tree), recursively."""
         out = self._git("ls-tree", "-r", "-z", "--name-only", _sha(tree, "tree")).stdout
-        return sorted(x for x in out.split("\0") if x)
+        return _names(out)
 
-    def export_tree(self, tree: str, dest: Path) -> Path:
+    def merge_base(self, target_revision: str, candidate: str) -> str:
+        return self._git("merge-base", _sha(target_revision, "target revision"), _sha(candidate, "candidate")).stdout.strip()
+
+    def entries(self, commit: str) -> dict[str, tuple[str, str]]:
+        """{path: (mode, object id)} of every file, link and submodule of ``commit``."""
+        out = self._git("ls-tree", "-r", "-z", _sha(commit, "commit")).stdout
+        rows = (x.split("\t", 1) for x in out.split("\0") if x)
+        return {path: (meta.split()[0], meta.split()[2]) for meta, path in rows}
+
+    def blobs(self, oids: Iterable[str]) -> dict[str, bytes]:
+        """The content of the blobs, each checked against its id."""
+        return read_blobs(self.repo, oids)
+
+    def regular_files(self, commit: str) -> dict[str, str]:
+        """{path: blob id} of every regular file of ``commit`` (no links, no submodules)."""
+        out = self._git("ls-tree", "-r", "-z", _sha(commit, "commit")).stdout
+        rows = (x.split("\t", 1) for x in out.split("\0") if x)
+        return {path: meta.split()[2] for meta, path in rows if meta.startswith("100")}
+
+    def export_tree(self, tree: str, dest: Path, *, outside: bool = True) -> Path:
         """Write the files of ``tree`` (the exact merge tree) into ``dest`` (new or empty directory) for a check that
         reads a directory, such as B's dependency merge check. Checkpoint 22 FEVALS-01: the exact tree
         (asmh.core.api.tree_archive: ls-tree and hashed blobs), never ``git archive``, which obeys the candidate's
         own .gitattributes (an export-ignored manifest would be missing here while tree_paths lists it); extraction
-        with the tar ``data`` filter (no absolute paths, no links out of ``dest``, no device files)."""
-        import io
-        import tarfile
+        with the tar ``data`` filter (no absolute paths, no device files); a link out of ``dest`` refuses the export, or is left out with ``outside=False``."""
         dest = Path(dest)
         dest.mkdir(parents=True, exist_ok=True)
         if any(dest.iterdir()):
             raise ValidationError(f"export target {dest} is not empty")
         data, _tree, _paths = tree_archive(self.repo, _sha(tree, "tree"))
-        with tarfile.open(fileobj=io.BytesIO(data)) as t:
-            t.extractall(dest, filter="data")
+        extract_tree(data, dest, outside=outside)
         return dest
 
     def is_ancestor(self, a: str, b: str) -> bool:
@@ -167,7 +197,7 @@ class GitHost:
 
     def trailer(self, commit: str) -> str | None:
         msg = self._git("log", "-1", "--format=%B", commit).stdout
-        m = re.search(rf"^{TRAILER}: (\S+)$", msg, re.M)
+        m = re.search(rf"^{TRAILER}: (\S+)\r?$", msg, re.M)
         return m.group(1) if m else None
 
     def merge_commit_for(self, branch: str, intent_id: str, depth: int = 200) -> str | None:
@@ -178,7 +208,7 @@ class GitHost:
         out = self._git("log", "--first-parent", f"-{depth}", "--format=%H%x00%B%x01", h).stdout
         for rec in out.split("\x01"):
             sha, _, body = rec.strip("\n").partition("\x00")
-            if re.search(rf"^{TRAILER}: {re.escape(intent_id)}$", body, re.M):
+            if re.search(rf"^{TRAILER}: {re.escape(intent_id)}\r?$", body, re.M):
                 return sha.strip()
         return None
 

@@ -108,6 +108,7 @@
                       "WORSE",
                       "NO_DIFFERENCE",
                       "INCONCLUSIVE",
+                      "NOT_ESTABLISHED",
                       "NOT_QUALIFIED"
                     ]
                   },
@@ -120,6 +121,53 @@
                       "ACCEPTANCE",
                       "DESCRIPTIVE"
                     ]
+                  },
+                  "lost_trials": {
+                    "description": "Trials that the infrastructure lost, of each side; needed for a claim of BETTER or WORSE (V-SBX-01)",
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "candidate",
+                      "baseline"
+                    ],
+                    "properties": {
+                      "candidate": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "baseline": {
+                        "type": "integer",
+                        "minimum": 0
+                      }
+                    }
+                  },
+                  "if_lost_passed": {
+                    "description": "The same analysis with the lost trials of the side that comes off worse counted as passed",
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "mean_difference",
+                      "corrected_interval",
+                      "p_holm"
+                    ],
+                    "properties": {
+                      "mean_difference": {
+                        "type": "number"
+                      },
+                      "corrected_interval": {
+                        "type": "array",
+                        "items": {
+                          "type": "number"
+                        },
+                        "minItems": 2,
+                        "maxItems": 2
+                      },
+                      "p_holm": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 1
+                      }
+                    }
                   }
                 }
               }

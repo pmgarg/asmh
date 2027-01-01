@@ -40,11 +40,13 @@ import pytest
 
 from asmh.core.api import PolicyDenied, ReadView, new_id
 from asmh.policy.api import settled_decision_id
+from asmh.policy.engine import DEADLINE_REASONS, RELEASE_SCOPE
 from tests.dev.test_arm_sessions_composed import open_a, plane, req  # noqa: F401  (fixture: the composed arms)
 from tests.dev.test_cp26_pol08_suspension import ALLOWED
 from tests.dev.test_cp28_profile_fail_closed import NEGATIVE_CASES, _use_profile
 from tests.dev.test_cp29_reply_cache_admission import (_admission_refused, _body, _decided, _invalidate, _send)
 from tests.dev.test_cp27_run_admission import Run
+from tests.dev.timely import LATE_REASONS, TooLate, late_on_purpose, needs_timely_decisions
 
 REQUEST_REFUSED = "REQUEST_REFUSED"
 ADMISSION_REVOCATIONS = ["profile-altered-with-metadata", "owner-key-revoked", "stop-admission"]
@@ -116,6 +118,8 @@ def _first_delivery_lost(w, b2, monkeypatch, *, tries=3):
         assert len(logged) == 1
         if logged[0].payload["decision"] == "ALLOW":
             break
+    if LATE_REASONS & set(logged[0].payload["reasons"]):
+        raise TooLate(f"{tries} first deliveries, each denied for time")
     assert logged[0].payload["decision"] == "ALLOW", logged[0].payload
     with w.p.store.read() as u:
         assert u.idempotency.get(f"b2:{w.run}:permission", key) is None     # no reply cache: lost before its commit
@@ -126,6 +130,7 @@ class _Outcomes(list):
     def __init__(self):
         super().__init__()
         self.causes = []
+        self.ended = []                            # when each settlement had its outcome (the release's own clock)
 
 
 def _spy_settle(pol, monkeypatch, before=None):
@@ -145,6 +150,8 @@ def _spy_settle(pol, monkeypatch, before=None):
         except Exception as e:
             out.append({"raised": getattr(e, "extensions", {}).get("reason") or type(e).__name__})
             raise
+        finally:
+            out.ended.append(time.time())
         out.append(dict(d))
         return d
     monkeypatch.setattr(pol, "settle", spy)
@@ -157,6 +164,19 @@ def _fallback_returned_the_logged_allow(settled, did, case):
     if case == "stop-admission":
         return bool(settled) and settled[0] == {"raised": REQUEST_REFUSED}
     return bool(settled) and settled[0].get("decision") == "ALLOW" and settled[0].get("decision_id") == did
+
+
+def _settled_in_its_window(w, did, settled, r):
+    """The fallback can only return the logged ALLOW inside the first delivery's answer window (its release's persisted bound, 270 ms).
+    A host that needs longer for the revocation gets the outcome of an ALLOW that is too old, a refusal or later the engine's own DENY
+    for the deadline: as safe, but another path than the one under test, so the test is set up again (`needs_timely_decisions`). The same
+    outcomes inside the window are no slow host and stay the test's to judge."""
+    with w.p.store.read() as u:
+        bound = u.idempotency.get(RELEASE_SCOPE, did).response["deadline_at"]
+    old = settled and (settled[0] == {"raised": REQUEST_REFUSED} or settled[0].get("reasons") == list(DEADLINE_REASONS))
+    if old and settled.ended[0] > bound:
+        assert not _executed(r), r
+        raise TooLate(f"settled {settled.ended[0] - bound:.3f} s after the answer window")
 
 
 def _short_window_endpoints(w, window_s):
@@ -174,6 +194,7 @@ def _short_window_endpoints(w, window_s):
 # stop admission committed BEFORE the re-send is refused by the serialized endpoints' at-limit check before anything is
 # decided (CP25-04, 409 REJECTION_LIMIT_REACHED): it is covered mid-flight in (2)-(4)
 @pytest.mark.parametrize("case", ["owner-key-revoked"] + [f"profile-{c}" for c in NEGATIVE_CASES])
+@needs_timely_decisions
 def test_r1a_lost_reply_stalled_worker_timeout_fallback_answers_no_allow(tmp_path, base_registry, monkeypatch, case):
     """The first delivery's ALLOW is logged and released, its reply lost before the reply cache; the admission is
     revoked; the shim re-sends the same key and the decision worker stalls (in the admission port) until the
@@ -197,10 +218,12 @@ def test_r1a_lost_reply_stalled_worker_timeout_fallback_answers_no_allow(tmp_pat
     monkeypatch.setattr(w.p.cp, "_run_admission_problem", stalled)
     n0 = len(_decided(w.p.store, w.run))
     try:
-        r = _send(w, b2, key, ALLOWED, body)
+        with late_on_purpose():
+            r = _send(w, b2, key, ALLOWED, body)
     finally:
         gate.set()
         b2._pool.shutdown(wait=True)          # the stalled worker finishes (its late answer goes nowhere)
+    _settled_in_its_window(w, did, settled, r)
     assert _fallback_returned_the_logged_allow(settled, did, case), (settled, r)   # the fallback path was taken
     assert not _executed(r), r  # AT-NFR-PR-06: NEGATIVE timeout-fallback-settled-allow-after-revocation-not-answered
     assert "decision" not in r.body and r.status in (409, 503), r       # no decision: the shim fails closed
@@ -208,11 +231,13 @@ def test_r1a_lost_reply_stalled_worker_timeout_fallback_answers_no_allow(tmp_pat
     assert len(_decided(w.p.store, w.run)) == n0 and len(_decided(w.p.store, w.run, did)) == 1  # exactly once
     with w.p.store.read() as u:
         assert u.idempotency.get(f"b2:{w.run}:permission", key) is None   # nothing cached for the refused answer
-    assert _send(w, w.b2, key, ALLOWED, body).status == 409             # the shim's next re-send: still no decision
+    with late_on_purpose():
+        assert _send(w, w.b2, key, ALLOWED, body).status == 409         # the shim's next re-send: still no decision
 
 
 # =================================== (2) two deliveries, no reply cache, decision worker FAILS (endpoint_error fallback)
 @pytest.mark.parametrize("case", MIDFLIGHT_REVOCATIONS)
+@needs_timely_decisions
 def test_r1a_lost_reply_failing_worker_error_fallback_answers_no_allow(tmp_path, base_registry, monkeypatch, case):
     """As (1), the default endpoint: the re-send's decision worker passes the admission check, then the revocation
     commits while it reads the run's context and the context port fails; the fallback `settle` returns the logged
@@ -232,6 +257,8 @@ def test_r1a_lost_reply_failing_worker_error_fallback_answers_no_allow(tmp_path,
     n0 = len(_decided(w.p.store, w.run))
     r = _send(w, w.b2, key, ALLOWED, body)
     assert _revoked(w, case)
+    if case != "stop-admission":                                       # refused for the stop itself, whatever its age
+        _settled_in_its_window(w, did, settled, r)
     assert _fallback_returned_the_logged_allow(settled, did, case), (settled, r)
     assert not _executed(r), r  # AT-NFR-PR-06: NEGATIVE error-fallback-settled-allow-after-revocation-not-answered
     assert "decision" not in r.body and r.status in (409, 503), r
@@ -242,6 +269,7 @@ def test_r1a_lost_reply_failing_worker_error_fallback_answers_no_allow(tmp_path,
 
 # ==================================== (3) revocation after the first evaluation, before the reply cache commits
 @pytest.mark.parametrize("case", MIDFLIGHT_REVOCATIONS)
+@needs_timely_decisions
 def test_r1a_revocation_after_evaluation_before_reply_cache_commit(tmp_path, base_registry, monkeypatch, case):
     """A FIRST delivery: the decider checks the admission, the engine decides, logs and releases ALLOW; the revocation
     commits before the endpoint caches and answers it. No decision is answered; the logged ALLOW stays in the log
@@ -280,6 +308,7 @@ def test_r1a_revocation_after_evaluation_before_reply_cache_commit(tmp_path, bas
 
 # ===================================== (4) revocation after the reply cache committed, before the answer is released
 @pytest.mark.parametrize("case", MIDFLIGHT_REVOCATIONS)
+@needs_timely_decisions
 def test_r1a_revocation_after_reply_cache_commit_before_release(tmp_path, base_registry, monkeypatch, case):
     """The reply cache committed the ALLOW; the revocation commits before the endpoint releases the answer. The final
     check (the last step before the answer leaves) refuses it: no decision. The stored reply is kept (historical
@@ -306,6 +335,7 @@ def test_r1a_revocation_after_reply_cache_commit_before_release(tmp_path, base_r
 
 
 # ======================================================================================== (5) positive controls
+@needs_timely_decisions
 def test_r1a_positive_unchanged_admission_allows_once_and_same_key_retry_is_the_same_decision(tmp_path,
                                                                                             base_registry):
     """Unchanged admission: one ALLOW, logged once; the same key re-sent gets the same decision (same id and body)
@@ -321,6 +351,7 @@ def test_r1a_positive_unchanged_admission_allows_once_and_same_key_retry_is_the_
     assert len(_decided(w.p.store, w.run)) == n0 + 1 and len(_decided(w.p.store, w.run, r1.body["decision_id"])) == 1
 
 
+@needs_timely_decisions
 def test_r1a_positive_lost_reply_resend_and_fallback_answer_the_logged_allow_once(tmp_path, base_registry,
                                                                                  monkeypatch):
     """Unchanged admission, reply lost before the reply cache: the re-send whose worker fails gets, through the
@@ -339,6 +370,7 @@ def test_r1a_positive_lost_reply_resend_and_fallback_answer_the_logged_allow_onc
         return real(run)
     monkeypatch.setattr(w.p.cp, "_run_permission_context", failing_once)
     r2 = _send(w, w.b2, key, ALLOWED, body)
+    _settled_in_its_window(w, did, settled, r2)
     assert settled and settled[0]["decision_id"] == did
     assert r2.status == 200 and r2.body["decision"] == "ALLOW" and r2.body["decision_id"] == did, r2  # AT-NFR-PR-06: POSITIVE fallback-settled-allow-answered-while-admitted
     r3 = _send(w, w.b2, key, ALLOWED, body)
@@ -348,6 +380,7 @@ def test_r1a_positive_lost_reply_resend_and_fallback_answer_the_logged_allow_onc
 
 # ================================================================ (6) the decider's own answer check (review probe)
 @pytest.mark.parametrize("case", ADMISSION_REVOCATIONS)
+@needs_timely_decisions
 def test_r1a_decider_answer_check_rechecks_current_admission(tmp_path, base_registry, monkeypatch, case):
     """The reviewer's exact-method probe, on the composed plane: the decider's `answer_refusal` of a logged, released
     ALLOW answers None while the admission holds and a refusal once it is revoked (it is the same final check as

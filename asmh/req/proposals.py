@@ -8,9 +8,10 @@ raised here becomes the REJECTED ack. The committers re-check what is theirs (th
 project scoping) and never trust agent-supplied identifiers for what they write:
 
 * requirement.draft    -> Requirement in DRAFT (sourcing against the project's submitted elicitation reports); with
-  the title of an agent-made DRAFT of the project it revises that DRAFT in place (same id; rework); a
+  the title of an agent-made DRAFT of the project, or its id in source_refs, it revises that DRAFT in place (rework); a
   draft the automated specification review would fail (criterion lint, vague statement, NON_FUNCTIONAL without
-  quality_characteristic and target, a conflict with the drafts already there) is refused with the findings
+  quality_characteristic and target, a conflict with the drafts already there) is refused with the findings; with
+  {source_id "withdraw", value <requirement id>} in source_refs it proposes that requirement's withdrawal to the owner
 * requirement.derive   -> child Requirement in DRAFT (SR-14; derivation_scope review ordered when within scope)
 * requirement.clarify  -> the requirement updated from an answered, unused consultation of this task
 * discovery_report.submit -> discovery report on the project + DISCOVERY approval request; brownfield is decided
@@ -38,6 +39,7 @@ from asmh.core.api import (
 )
 from asmh.req import constraints as RC
 from asmh.req import records
+from asmh.req.withdrawal import named_withdrawal
 from asmh.schemas import k5
 
 ACTOR = {"id": "asmh-requirements-service", "kind": "service"}
@@ -86,16 +88,38 @@ def is_brownfield(project: Mapping[str, Any]) -> bool:
     return not (project.get("kind") == "GREENFIELD" and not project.get("repository"))
 
 
-def revisable_draft(drafts: Iterable[Any], title: Any) -> str | None:
+DRAFT_SOURCE_ID = "draft"        # source_refs {source_id "draft", kind "SECTION", value <id>}: the DRAFT this proposal revises
+
+
+def named_draft(body: Any) -> tuple[str | None, dict[str, Any]]:
+    """(the DRAFT id a `requirement.draft` names as the one it revises, the body without that reference). The reference is
+    an address, not a source, so it is never recorded and never makes a draft sourced (C06.5)."""
+    b = dict(thaw(body))
+    refs = [r for r in b.get("source_refs") or () if isinstance(r, Mapping) and r.get("source_id") == DRAFT_SOURCE_ID]
+    if not refs:
+        return None, b
+    ids = sorted({str(r.get("value")) for r in refs})
+    if len(ids) > 1:
+        raise ValidationError(f"a requirement.draft revises one draft; source_refs names {ids}")
+    b["source_refs"] = [r for r in b["source_refs"] if r not in refs]
+    return ids[0], b
+
+
+def revisable_draft(drafts: Iterable[Any], title: Any, named: str | None = None) -> str | None:
     """The DRAFT requirement a `requirement.draft` with this title revises (CR-0016 revision 2 rework): an agent-made,
-    non-derived DRAFT of the project with the same (normalised) title. None: the proposal drafts a new requirement.
+    non-derived DRAFT of the project with the same (normalised) title, or the one the proposal names by id (`named`,
+    :func:`named_draft`), which may then get another title: paid run 51946599942's review failed a title that the rework
+    could not correct, since a new title drafted a second requirement. None: the proposal drafts a new requirement.
     PROPOSED and APPROVED requirements are never revised this way (clarify, or a new version through Q01/Q04)."""
     want = " ".join(str(title or "").lower().split())
     for p in drafts:
         d = p.data
         if (p.state == "DRAFT" and not d.get("derived_from") and (d.get("created_by") or {}).get("kind") == "agent_role"
-                and " ".join(str(d.get("title") or "").lower().split()) == want):
+                and (p.entity_id == named if named else " ".join(str(d.get("title") or "").lower().split()) == want)):
             return p.entity_id
+    if named:
+        raise ValidationError(f"source_refs names draft {named!r}, which is not a DRAFT requirement of this project you can "
+                              "revise. Nothing was recorded.")
     return None
 
 
@@ -139,6 +163,37 @@ def draft_review_problems(svc: Any, project_id: str, body: Mapping[str, Any], *,
     return added_findings(submitted + drafts, [{**thaw(body), "id": "this draft"}])
 
 
+WORDS_ASKED_RECORD = "requirement_words_asked"
+
+
+def ask_about_words(svc: Any, project_id: str, refusal_id: str, body: Mapping[str, Any]) -> None:
+    """E07 (31 Dec 2026): words of a criterion that routing reads as a need no verifier of this phase has are told to their author while it still
+    works, not after the design. Asked once for the same words: sent again as they are, the request means them, and the owner decides at
+    the design (the capability gap is as before)."""
+    from asmh.verify.api import requirement_needs
+    needs = {" ".join(w.said).lower(): str(w) for w in requirement_needs(body, phase=svc.engine.deployed_phase,
+                                                                          timing=svc.timing_of(project_id) if svc.timing_of else None)}
+    if not needs:
+        return
+    with svc.engine.store.read() as u:
+        rows = {p.entity_id: thaw(p.data) for p in u.projections.list(f"record:{WORDS_ASKED_RECORD}") if p.data.get("project_id") == project_id}
+    asked = {w for i, r in rows.items() if i != refusal_id for w in r["words"]}
+    new = {w: why for w, why in needs.items() if w not in asked}
+    if not new:
+        return
+    if refusal_id not in rows:
+        svc.engine.put_record(WORDS_ASKED_RECORD, refusal_id, {"project_id": project_id, "title": body.get("title"), "words": sorted(new)},
+                              project_id=project_id, actor=ACTOR, idempotency_key=f"words-asked:{refusal_id}")
+    raise ValidationError("no phase 1 verifier can check what these words say, as they are read: " + "; ".join(list(new.values())[:8])
+                          + ". If the request asks for less than that, say only what the product answers or writes, in other words, and send the "
+                          "draft again. A time that the product only computes with is read as an amount in these forms: `the price per hour is 2.00`, "
+                          "`each started hour costs 2.00`, `the first 30 minutes are free`, `the price for 2 hours is 4.00`, `90 minutes = 2 hours`, "
+                          "`the due date is 30 days after the invoice date`, `the total for each month`, `the booking is from 09:00 to 10:00`, "
+                          "or as the value of a field (`minutes=1441 answers HTTP 400`). A name that is the product's own, not another program's, is "
+                          "written with what it is: `the setting RATES`, `the state WIP`, `the constant HASWELL`, `the user Alice`. If the request really asks for it, send the same draft again unchanged: it is taken, and the owner is asked "
+                          "at the design. Never leave out what the request asks for (nothing was recorded).")
+
+
 def _put_refused(svc: Any, project_id: str, updates: Iterable[tuple[str, dict[str, Any]]]) -> None:
     """Write refused-constraint record updates (CR-0024), each on the version it was read at."""
     for cid, data in updates:
@@ -158,22 +213,27 @@ def proposal_committers(svc: Any) -> dict[str, Callable[[Any], dict[str, Any]]]:
         t = _task(ctx)
         records.check_proposer("requirement.draft", t["role"], t["kind"])     # who may draft, before any review
         key, seed = _key(ctx, "requirement.draft")
+        if gone := named_withdrawal(ctx.body):         # RUN-09: a proposal to the owner, not a draft
+            svc.propose_withdrawal(t, gone, dict(thaw(ctx.body)).get("statement"), run_id=getattr(ctx.run, "run_id", None))
+            return {"entity": "requirement", "id": gone, "version": _version(svc, "requirement", gone)}
+        named, body = named_draft(ctx.body)
         with svc.engine.store.read() as u:
             target = revisable_draft([p for p in u.projections.list("requirement")
-                                      if p.data.get("project_id") == t["project_id"]], thaw(ctx.body).get("title"))
+                                      if p.data.get("project_id") == t["project_id"]], body.get("title"), named)
         becomes = target or stable_id("req", seed)
-        if RC.cited_constraints(ctx.body):             # CR-0024: the one rewrite of a refused constraint
-            with svc.engine.store.read() as u:
-                refusals, updates = RC.rewrite_check(u, t["project_id"], ctx.body, requirement_id=becomes)
-            _put_refused(svc, t["project_id"], updates)
-            if refusals:
-                raise ValidationError("; ".join(refusals) + ". Nothing was recorded for this draft.")
-        review_problems = draft_review_problems(svc, t["project_id"], ctx.body,
+        with svc.engine.store.read() as u:         # CR-0024: the one rewrite of a refused constraint, and every revision of it
+            refusals, updates = RC.rewrite_check(u, t["project_id"], body, requirement_id=becomes)
+        _put_refused(svc, t["project_id"], updates)
+        if refusals:
+            raise ValidationError("; ".join(refusals) + ". Nothing was recorded for this draft.")
+        review_problems = draft_review_problems(svc, t["project_id"], body,
                                                 exclude={stable_id("req", seed), target or ""})
         if review_problems:                     # real-model run 7: the run sees what the spec review would find
             raise ValidationError("the automated specification review (FR-RQ-07) fails on this draft: "
                                   + "; ".join(review_problems[:8])
                                   + ". Fix the draft and resend it (nothing was recorded).")
+        if not RC.cited_constraints(body):          # a rewritten constraint keeps its exact words (CR-0024), and has its own way to the owner
+            ask_about_words(svc, t["project_id"], stable_id("art", "words " + seed), body)
         mine = [(i, r) for i, r in _records(svc, ELICITATION_RECORD, t["project_id"]) if r.get("task_id") == t["id"]]
         others = tuple(r["report"] for i, r in _records(svc, ELICITATION_RECORD, t["project_id"])
                        if r.get("task_id") != t["id"])
@@ -182,12 +242,12 @@ def proposal_committers(svc: Any) -> dict[str, Callable[[Any], dict[str, Any]]]:
               "elicitation_report": latest[1]["report"] if latest else None,
               "elicitation_ref": {"artifact_id": latest[0], "digest": latest[1]["digest"]} if latest else None}
         if target is not None:                   # revises the agent's DRAFT of the same title in place
-            rid = svc.revise_draft(target, t, ctx.body, **kw)
+            rid = svc.revise_draft(target, t, body, **kw)
         else:
-            rid = svc.draft(t, ctx.body, idempotency_key=key, req_id=stable_id("req", seed), **kw)
-        if RC.cited_constraints(ctx.body):
+            rid = svc.draft(t, body, idempotency_key=key, req_id=stable_id("req", seed), **kw)
+        if RC.cited_constraints(body):
             with svc.engine.store.read() as u:
-                done = RC.rewritten(u, ctx.body, requirement_id=rid)
+                done = RC.rewritten(u, body, requirement_id=rid)
             _put_refused(svc, t["project_id"], done)
         svc.attach_review(t["project_id"], report=latest[1]["report"] if latest else None)   # FR-RQ-07, no submit
         return {"entity": "requirement", "id": rid, "version": _version(svc, "requirement", rid)}
@@ -257,7 +317,8 @@ def proposal_committers(svc: Any) -> dict[str, Callable[[Any], dict[str, Any]]]:
         t = _task(ctx)
         records.check_proposer("constraint.add", t.get("role"), t.get("kind"))
         key, seed = _key(ctx, "constraint.add")
-        why = records.constraint_refusal(ctx.body)       # CR-0023: nothing evaluates it in phase 1
+        intake = getattr(svc, "constraint_intake", None)          # phase 2: the plane's constraint register
+        why = records.constraint_refusal(ctx.body, phase=records.CONSTRAINT_PHASE if intake else 1)  # CR-0023: only what this plane evaluates
         if why:                                          # kept (never dropped) for its one rewrite (CR-0024)
             rid = stable_id("con", seed)
             with svc.engine.store.read() as u:
@@ -287,6 +348,8 @@ def proposal_committers(svc: Any) -> dict[str, Callable[[Any], dict[str, Any]]]:
         issues = k5().issues("entities/constraint.schema.json", data)
         if issues:
             raise ValidationError(f"constraint invalid: {issues[:3]}")
+        if intake is not None:                     # PROPOSED in the register: it binds nothing until accepted
+            return {"entity": f"record:{CONSTRAINT_RECORD}", "id": cid, "version": intake(data)}
         p = svc.engine.put_record(CONSTRAINT_RECORD, cid, data, project_id=t["project_id"], actor=ACTOR,
                                   idempotency_key=key)
         return {"entity": f"record:{CONSTRAINT_RECORD}", "id": cid, "version": p.version}

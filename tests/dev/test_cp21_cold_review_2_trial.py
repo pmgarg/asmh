@@ -299,6 +299,25 @@ def test_a_resumes_allowance_is_what_the_trial_has_left_and_what_resume_gives(tm
     assert tr_resume(d, dispatch_budget_usd=a).allowance_usd == a
 
 
+@pytest.mark.parametrize("spent", [0.0, 1.5, 2.5, 4.0, 4.9])
+def test_the_whole_budget_of_a_resumed_trial_is_its_first_generations(tmp_path, runner_key_file, spent):  # noqa: F811
+    """V-P1B-01, V-P1B-05: what is left changes with every generation, the trial's budget never."""
+    d, resume_1 = tmp_path / "s", f"{RES}-resume-1"
+    assert TR.whole_budget(d, reservation_id=RES, dispatch_budget_usd=5.0) == 5.0
+    suspended(d, budget=5.0, charged=spent)
+    rest = TR.generation_allowance(d, reservation_id=resume_1, dispatch_budget_usd=5.0)
+    assert rest == round(5.0 - spent, 6) and TR.whole_budget(d, reservation_id=resume_1, dispatch_budget_usd=rest) == 5.0
+    envv = {"ASMH_TRIAL_STATE_KEY_FILE": str(runner_key_file), "PATH": "/usr/bin:/bin", "HOME": str(tmp_path)}
+    ask = ("--reservation", resume_1, "--budget", "3", "--state-dir", str(d))
+    assert [float(cli(*ask, *more, env=envv).stdout) for more in ((), ("--whole",))] == [min(3.0, rest), 5.0]
+    with pytest.raises(TR.TrialStateError, match="belongs to reservation"):
+        TR.whole_budget(d, reservation_id="rm-other-resume-1", dispatch_budget_usd=1.0)
+    with pytest.raises(TR.TrialStateError, match="no identity record"):
+        TR.whole_budget(tmp_path / "none", reservation_id=resume_1, dispatch_budget_usd=1.0)
+    r = cli("--reservation", f"{RES}-resume-2", "--budget", "3", "--state-dir", str(d), "--whole", env=envv)
+    assert r.returncode == 1 and r.stdout == ""                    # the checks of the allowance hold for this answer too
+
+
 def test_after_an_abrupt_loss_the_lost_process_allowance_counts(tmp_path):
     """The previous process was lost (record RUNNING): its whole allowance counts as spent, as resume counts it."""
     d = tmp_path / "s"
@@ -397,6 +416,9 @@ def allowance_problems(text: str) -> list[str]:
     pre = [(i, e) for i, _, r, e in runs if "scale_preflight.py" in r and "--strict" in r]
     if not pre or any(i < i_calc or e.get("ASMH_MODEL_BUDGET_USD") != want for i, e in pre):
         out.append("the strict scale preflight does not measure the allowance")
+    whole = "${{ steps.%s.outputs.trial_budget_usd }}" % sid
+    if "--whole" not in r or "trial_budget_usd=$WHOLE" not in r or any(e.get("ASMH_TRIAL_BUDGET_USD") != whole for _, e in pre):
+        out.append("the strict scale preflight does not know the whole trial's budget")          # V-P1B-05
     trial = [(i, e) for i, _, r, e in runs if "ASMH_LEDGER_RUN" in e]
     if not trial or any(i < i_calc or e.get("ASMH_MODEL_BUDGET_USD") != want for i, e in trial):
         out.append("the trial is not dispatched with the allowance")
@@ -431,6 +453,8 @@ CALC = """
         run: |
           ALLOWANCE="$(uv run --frozen python -I tools/trial_allowance.py --reservation "$LEDGER_RUN" --budget "$BUDGET")"
           echo "allowance_usd=$ALLOWANCE" >> "$GITHUB_OUTPUT"
+          WHOLE="$(uv run --frozen python -I tools/trial_allowance.py --whole --reservation "$LEDGER_RUN" --budget "$BUDGET")"
+          echo "trial_budget_usd=$WHOLE" >> "$GITHUB_OUTPUT"
 """
 
 
@@ -442,10 +466,13 @@ def test_the_allowance_check_finds_a_gate_preflight_or_trial_on_the_dispatch_bud
     assert allowance_problems(workflow(OLD_STEPS)) == [
         "no step computes the generation's allowance (tools/trial_allowance.py)"]
     good = workflow(CALC + OLD_STEPS.replace("${{ inputs.budget_usd }}", "${{ steps.allowance.outputs.allowance_usd }}"))
-    assert allowance_problems(good) == []
+    assert allowance_problems(good) == ["the strict scale preflight does not know the whole trial's budget"]
+    whole = "          ASMH_TRIAL_BUDGET_USD: ${{ steps.allowance.outputs.trial_budget_usd }}\n        run: uv run --frozen python tools/scale_preflight.py"
+    assert allowance_problems(good.replace("        run: uv run --frozen python tools/scale_preflight.py", whole)) == []
     half = workflow(CALC + OLD_STEPS.replace("BUDGET: ${{ inputs.budget_usd }}",
                                              "BUDGET: ${{ steps.allowance.outputs.allowance_usd }}"))
     assert set(allowance_problems(half)) == {"the strict scale preflight does not measure the allowance",
+                                             "the strict scale preflight does not know the whole trial's budget",
                                              "the trial is not dispatched with the allowance",
                                              "a step other than the allowance step reads inputs.budget_usd"}
     late = workflow(OLD_STEPS.replace("${{ inputs.budget_usd }}", "${{ steps.allowance.outputs.allowance_usd }}")

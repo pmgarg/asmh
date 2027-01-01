@@ -23,7 +23,10 @@ review in one consolidated packet, the way :mod:`asmh.evals.source_review` carri
   qualifying reader, not here.
 
 The packet holds the project's own protected tests, which a TEST_REVIEW reviewer may read (FR-VR-06). It never holds
-held-out grading material.
+held-out grading material. Where the tests lie with the verification controller's service (owner decision I of
+2026-12-27), the packet here has no body: that service writes the one the person reads into a folder of its own
+(asmh/verify/controller_bodies.py). Both have one digest, which covers each body by ``body_digest``, and the person's tool
+compares the two before it shows a body (:func:`check_bodies`).
 """
 from __future__ import annotations
 
@@ -31,13 +34,13 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterable, Mapping
 
-from asmh.core.api import PolicyDenied, ValidationError, record_digest, thaw
-from asmh.evals.review_files import DECISION_SETTLE_S, move_aside, refuse_aside, write_json_atomic, write_text_atomic
+from asmh.core.api import PolicyDenied, ValidationError, bytes_digest, record_digest, screen, thaw
+from asmh.evals.review_files import DECISION_SETTLE_S, settling, move_aside, placed, refuse_aside, write_json_atomic, write_text_atomic
 from asmh.evals.reviewers import LoadedCredential, ReviewerTrust
 from asmh.evals.source_review import SIGNER_ROLES
 from asmh.sched.api import vacuity_run
 
-PACKET_FORMAT = "asmh-test-review-packet/1"
+PACKET_FORMAT = "asmh-test-review-packet/2"        # /2: signed over each body's digest, not the body
 DECISION_FORMAT = "asmh-test-review/1"
 VERDICTS = ("APPROVE", "DENY")
 HUMAN = "HUMAN"
@@ -132,7 +135,7 @@ def build_packet(store: Any, controller: Mapping, *, project_id: str, candidate:
     Checkpoint 24 round 3 (FR-GT-05): ``record_evidence(handle, ids, candidate=, evidence_problems=, purpose=)`` is the
     control plane's route for D's write (ControlPlane.record_qualification_evidence: the approvals bound to the test's
     earlier evidence go STALE in the same transaction); without it the store's own call is made (a bare store)."""
-    from asmh.verify.api import vacuity_verdict
+    from asmh.verify.api import body_text, packet_test, vacuity_verdict
     if not candidate:
         raise ValidationError("a qualification packet names the candidate it is for")
     if product is not None:
@@ -164,7 +167,7 @@ def build_packet(store: Any, controller: Mapping, *, project_id: str, candidate:
             raise ValidationError(f"protected test {h}: criterion {row['criterion']} is not APPROVED now")
         if not evidence:
             raise ValidationError(f"protected test {h}: no candidate evidence named for it (condition 8)")
-        ok, why = vacuity_verdict({"mode": row["mode"]}, facts.get("vacuity"))
+        ok, why = vacuity_verdict({"mode": row["mode"]}, facts.get("vacuity"), analysis=facts.get("analysis"))
         if not ok and vacuity_executor is not None:
             # cold review 4 N4-01: the plane's ONE vacuity helper (asmh.sched turns.vacuity_run, the composition's
             # too): D's access, then the null candidates in sandboxes with NO store call open and, in `unlocked()`
@@ -173,18 +176,12 @@ def build_packet(store: Any, controller: Mapping, *, project_id: str, candidate:
             # it while holding the plane lock, and every other live run's heartbeat waited behind that
             vacuity_run(store, controller, h, vacuity_executor, port=vacuity_port, released=unlocked)
             facts = store.review_facts(controller, h, purpose=PURPOSE)
-            ok, why = vacuity_verdict({"mode": row["mode"]}, facts.get("vacuity"))
+            ok, why = vacuity_verdict({"mode": row["mode"]}, facts.get("vacuity"), analysis=facts.get("analysis"))
         if not ok:
             unverified.append(f"{h}: {why}")
             continue
-        tests.append({
-            "handle": h, "obligation_id": row["obligation_id"], "mode": row["mode"], "interface": row["interface"],
-            "criterion": {"id": row["criterion"], **{k: str(crit.get(k, "")) for k in ("given", "when", "then")}},
-            "requirement": dict(facts["requirement"]), "body_digest": facts["body_digest"],
-            "body": store.read_body(controller, h, purpose=PURPOSE).decode("utf-8", errors="replace"),
-            "binds": facts["binds"], "semantic_review": row.get("semantic_review") or "NOT_REVIEWED",
-            "analysis": facts.get("analysis"), "vacuity": facts.get("vacuity"),
-            **{k: facts[k] for k in ("launch", "disk") if k in facts}, "evidence_ids": evidence})
+        tests.append({**packet_test(row, facts, crit, evidence),
+                      **({} if hasattr(store, "review_packet") else {"body": body_text(store, h)})})
     if unverified:
         raise PolicyDenied("no qualification packet while a test's vacuity is not verified (CP19-02): "
                            + "; ".join(unverified))
@@ -261,7 +258,20 @@ def _product_summary(product: Mapping[str, Any], rows: Iterable[Mapping[str, Any
 
 
 def packet_digest(packet: Mapping[str, Any]) -> str:
-    return record_digest(dict(packet))
+    """The same with and without the bodies: each is covered by its ``body_digest``."""
+    if "tests" not in packet:
+        return record_digest(dict(packet))
+    return record_digest({**packet, "tests": [{k: v for k, v in dict(t).items() if k != "body"} for t in packet["tests"]]})
+
+
+def check_bodies(packet: Mapping[str, Any]) -> None:
+    """The person reads, and signs, the very bodies the packet's digest covers; refused otherwise."""
+    for t in packet.get("tests") or ():
+        if not isinstance(t.get("body"), str):
+            raise ValidationError(f"the packet has no body for test {t.get('handle')}: this is the control plane's copy. Fetch the one that "
+                                  "the verification controller's service wrote (the runner's log names the file)")
+        if bytes_digest(t["body"].encode()) != t.get("body_digest"):
+            raise PolicyDenied(f"the body of test {t.get('handle')} is not the one its digest names: the packet was changed")
 
 
 def _items_problem(packet: Mapping[str, Any], items: Mapping[str, Any]) -> str | None:
@@ -279,6 +289,7 @@ def decision_body(packet: Mapping[str, Any], items: Mapping[str, str], *, identi
     """The unsigned decision: one verdict per test, bound to the packet digest, candidate and suite."""
     if packet.get("format") != PACKET_FORMAT:
         raise ValidationError("not a test review packet")
+    check_bodies(packet)
     why = _items_problem(packet, items)
     if why:
         raise ValidationError(why)
@@ -308,14 +319,15 @@ def sign_decision(body: Mapping[str, Any], credential: LoadedCredential, confirm
     if credential.role not in SIGNER_ROLES:
         raise PolicyDenied(f"a {credential.role} credential cannot sign a qualification test review")
     phrase = confirmation_phrase(body)
-    lines = [f"Qualification test review (project {body['project_id']}, candidate {body['candidate']})",
-             f"Suite {body['suite_digest']}"]
-    lines += [f"Product {body['product_digest']}"] if body.get("product_digest") else []
-    g = body.get("generation") or {}
+    shown = screen.marked(body)                                              # what is signed stays as it is
+    lines = [f"Qualification test review (project {shown['project_id']}, candidate {shown['candidate']})",
+             f"Suite {shown['suite_digest']}"]
+    lines += [f"Product {shown['product_digest']}"] if shown.get("product_digest") else []
+    g = shown.get("generation") or {}
     lines += [f"Packet generation {g.get('number')} (basis {g.get('basis')}, nonce {g.get('nonce')}): this decision "
               "answers this generation only"] if g else []
     lines += ["Verdicts:"]
-    lines += [f"  {v:8} {k}" for k, v in sorted(body["items"].items())]
+    lines += [f"  {v:8} {k}" for k, v in sorted(shown["items"].items())]
     lines += [f"Signer {credential.identity} ({credential.role}, {credential.key_id})", "", f"Type exactly: {phrase}"]
     typed = confirm("\n".join(lines) + "\n")
     if not isinstance(typed, str) or typed.strip() != phrase:
@@ -777,12 +789,15 @@ class QualificationTestReview:
 
     def _give_packet(self, project_id: str, gen: Mapping[str, Any]) -> None:
         """The packet the person signs is given (``test-review-packet.json``) only once its generation is recorded,
-        from the copy held under its digest; one already there is left as it is (:meth:`packet` checks it against the
-        record before any decision is read)."""
+        from the copy held under its digest; a whole one already there is left as it is (:meth:`packet` checks it against
+        the record before any decision is read), one that was cut off is given again."""
         import json
         d = self._gen_dir(project_id, gen)
-        if (d / PACKET_FILE).exists():
+        try:
+            json.loads((d / PACKET_FILE).read_bytes().decode("utf-8"))
             return
+        except (OSError, ValueError):
+            pass
         held = d / _held_name(str(gen["packet_digest"]))
         try:
             packet = json.loads(held.read_text(encoding="utf-8"))
@@ -972,18 +987,36 @@ class QualificationTestReview:
         """Cold review CP21 P2-9: every process that finds a generation with an open request says so, once per
         process and generation (the process that made it may be gone)."""
         key = (project_id, int(gen["generation"]), gen.get("packet_digest"))
-        if not gen.get("packet_digest") or key in self._announced:
+        if not gen.get("packet_digest"):
             return
         open_ = {a.entity_id for a in self._approvals(project_id, ("REQUESTED",))}
         if not open_ & set((gen.get("requests") or {}).values()):
+            self._answered(project_id, key)
+            return
+        d = self._gen_dir(project_id, gen)
+        write, packet_at = getattr(self.store_of(project_id), "review_packet", None), PACKET_FILE
+        if write is not None:                               # owner decision I: the bodies are the service's to write
+            try:
+                packet_at = f"{write(packet=self.packet(project_id, gen))} (the verification controller's; tools/setup_zones.md says how to read it)"
+            except (PolicyDenied, ValidationError) as e:
+                self._refuse_packet(project_id, f"{type(e).__name__}: {e}")
+                return
+        self._announced.discard(("answered", *key))
+        if key in self._announced:                          # written again only where it is gone
             return
         self._announced.add(key)
-        d = self._gen_dir(project_id, gen)
         self.log(f"QUALIFICATION TEST REVIEW NEEDED: {d} (generation {gen['generation']}, packet "
-                 f"{gen['packet_digest']}, {len(gen['tests'])} tests); copy {PACKET_FILE} to your own signing "
+                 f"{gen['packet_digest']}, {len(gen['tests'])} tests); copy {packet_at} to your own signing "
                  f"machine (never put your key on this runner; checkpoint 24 CP23-05), sign there with "
                  f"tools/reviewer_cli.py test-review --packet {PACKET_FILE} --credential-file <your key> --out "
                  f"{DECISION_FILE}, then copy only {DECISION_FILE} back to {d}")
+
+    def _answered(self, project_id: str, key: tuple) -> None:
+        """V-P1A-01: nothing of the packet is asked any more, so the service's file with the tests in plain text goes."""
+        write = getattr(self.store_of(project_id), "review_packet", None)
+        if write is not None and ("answered", *key) not in self._announced:
+            write(packet=None)
+            self._announced.add(("answered", *key))
 
     def _recorded(self, project_id: str, gen: Mapping[str, Any]) -> dict:
         """test -> the approval the generation records as its request (when it exists)."""
@@ -1022,16 +1055,16 @@ class QualificationTestReview:
         f = self._gen_dir(pid, gen) / DECISION_FILE
         import json
         import time
-        try:
-            raw, mtime = f.read_bytes(), f.stat().st_mtime
-        except FileNotFoundError:
+        got = placed(f, self.log)
+        if got is None:
             return None                                     # open: the conductor waits for the person
+        raw, mtime = got
         try:
             signed = json.loads(raw.decode("utf-8"))
         except (ValueError, UnicodeDecodeError):
             # tools/reviewer_cli.py renames a complete file into place; a file written in place by another tool may
             # be read half-written, so it is refused as malformed only once it has stayed unchanged for a while
-            if time.time() - mtime < DECISION_SETTLE_S:
+            if settling(f, raw, mtime):
                 return None
             self._refuse(pid, gen, f, raw, "ValidationError: the decision file is not a complete JSON decision "
                                            f"(malformed, unchanged for {DECISION_SETTLE_S:g}s)")
@@ -1072,6 +1105,7 @@ class QualificationTestReview:
                                  "items": dict(body["items"]), "applied": applied, "complete": bool(complete)})
             self.log(f"qualification test review of {pid}: generation {gen['generation']} decided by {who['id']} "
                      f"{applied}" + ("" if complete else " (the rest stays open)"))
+            self._announce(pid, self.generation(pid) or gen)        # the trial may end before the next step
         if complete:
             self._settle(pid, gen, f, raw, mine)
         return None
@@ -1213,7 +1247,7 @@ class QualificationTestReview:
                     if want == "GRANTED":
                         res = self.cp.approvals.grant(x.entity_id, who, str(x.data.get("binds_digest")), decision=item)
                     else:
-                        res = self.cp.approvals.deny(x.entity_id, who, decision=item)
+                        res = self.cp.approvals.deny(x.entity_id, who, decision=item, notes=str(body.get("notes") or ""))
                 except (Conflict, NotFound, PreconditionFailed, PolicyDenied) as exc:
                     now = next((a for a in self._approvals(pid) if a.entity_id == x.entity_id), None)
                     if now is not None and now.state == want and \
@@ -1272,5 +1306,5 @@ class QualificationTestReview:
 __all__ = ["DECISION_FORMAT", "GENERATION_RECORD", "NothingToReview", "PACKET_FORMAT", "PartialBatch",
            "QUALIFICATION_SUBJECT",
            "QualificationTestReview", "VERDICTS",
-           "approval_binds", "build_packet", "confirmation_phrase", "decision_body", "evidence_check", "packet_digest",
+           "approval_binds", "build_packet", "check_bodies", "confirmation_phrase", "decision_body", "evidence_check", "packet_digest",
            "product_evidence_check", "sign_decision", "verify_decision"]

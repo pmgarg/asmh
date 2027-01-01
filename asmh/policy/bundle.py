@@ -27,13 +27,15 @@ import shutil
 import stat
 import tempfile
 import threading
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import ValidationError, bytes_digest, record_digest
+from asmh.core.api import ValidationError, bytes_digest, check_expiry, documents, key_counts, named_in, record_digest
 from asmh.policy.pdp import OpaServer, PdpError, opa_run
 from asmh.security.api import IN_TOTO_PAYLOAD_TYPE, CosignKeySigner, add_signature, sign_envelope, verify_envelope
+from asmh.core.api import workdirs
 
 SIGNATURE = "signatures/bundle.dsse.json"
 PREDICATE_TYPE = "https://asmh.local/attestations/policy-bundle/v1"
@@ -41,9 +43,9 @@ STATEMENT_TYPE = "https://in-toto.io/Statement/v1"
 REQUIRED_PACKAGES = ("asmh.main", "asmh.tools", "asmh.network", "asmh.deps", "asmh.merge", "asmh.deploy", "asmh.spend",
                      "asmh.memory", "asmh.creds", "asmh.proposals", "asmh.autonomy")
 SECURITY_APPROVER = "security_approver"
-_ALLOWED = (re.compile(r"^\.manifest$"), re.compile(r"^bundle\.json$"), re.compile(r"^data\.json$"),
-            re.compile(r"^policy/[a-z0-9_]+\.rego$"), re.compile(r"^tests/[a-z0-9_]+_test\.rego$"),
-            re.compile(r"^examples/[a-z0-9_-]+\.json$"))
+_ALLOWED = (re.compile(r"^\.manifest\Z"), re.compile(r"^bundle\.json\Z"), re.compile(r"^data\.json\Z"),
+            re.compile(r"^policy/[a-z0-9_]+\.rego\Z"), re.compile(r"^tests/[a-z0-9_]+_test\.rego\Z"),
+            re.compile(r"^examples/[a-z0-9_-]+\.json\Z"))
 _PACKAGE = re.compile(r"^package\s+([a-z0-9_.]+)\s*$", re.M)
 
 
@@ -152,7 +154,7 @@ def author_sign(root: Path, *, author: str, reviewer: str, decision_ref: str, si
     (unreviewed) until the reviewer co-signs on their own machine (`review_sign`)."""
     if not (isinstance(decision_ref, str) and decision_ref.strip()):
         raise BundleRefused("a decision reference is required")
-    if author == reviewer:
+    if named_in(reviewer, [author]):
         raise BundleRefused("author and reviewer are the same principal (separation of duties)")
     files = read_bundle_files(root)
     meta = bundle_meta(files)
@@ -189,9 +191,9 @@ def review_sign(root: Path, *, reviewer: str, signer: CosignKeySigner, trust: Po
         raise BundleRefused("the signed statement does not name this bundle's current content and version")
     if pred.get("reviewed_by") != reviewer:
         raise BundleRefused(f"the statement names reviewer {pred.get('reviewed_by')!r}, not {reviewer!r}")
-    if pred.get("author") == reviewer:
+    if named_in(reviewer, [pred.get("author")]):
         raise BundleRefused("author and reviewer are the same principal (separation of duties)")
-    mine = trust.entries.get(signer.keyid)
+    mine = trust.current().get(signer.keyid)
     if mine is None or mine.principal != reviewer or mine.kind != "human" or SECURITY_APPROVER not in mine.roles:
         raise BundleRefused("the reviewer's key is not registered to this human with role security_approver")
     try:
@@ -214,6 +216,12 @@ class SignerEntry:
     principal: str
     kind: str                  # human | service
     roles: frozenset[str]
+    status: str = "ACTIVE"              # ACTIVE | REVOKED; a record that names none is an active key
+    expires_at: str | None = None       # UTC, where the owner gave the key an end
+
+    def counts(self) -> bool:
+        """The rule every register of people's keys follows (asmh.core.signer_keys), asked at each use: a key may end while a process runs."""
+        return key_counts({"status": self.status, "expires_at": self.expires_at})
 
 
 @dataclass(frozen=True)
@@ -227,7 +235,11 @@ class PolicyTrust:
         from asmh.security.api import key_id
         out = {}
         for r in records:
-            e = SignerEntry(r["keyid"], r["public_key_pem"], r["principal"], r["kind"], frozenset(r.get("roles", [])))
+            check_expiry({"key_id": r["keyid"], **r})
+            e = SignerEntry(r["keyid"], r["public_key_pem"], r["principal"], r["kind"], frozenset(r.get("roles", [])),
+                            r.get("status", "ACTIVE"), r.get("expires_at"))
+            if e.status not in ("ACTIVE", "REVOKED"):
+                raise ValidationError(f"policy signer {e.principal}: status must be ACTIVE or REVOKED, not {e.status!r}")
             if key_id(e.public_key_pem) != e.keyid:
                 raise ValidationError(f"policy signer {e.principal}: keyid does not match the public key")
             if e.kind not in ("human", "service"):
@@ -241,10 +253,17 @@ class PolicyTrust:
 
     @classmethod
     def from_file(cls, path: Path) -> "PolicyTrust":
-        return cls.from_records(json.loads(Path(path).read_text("utf-8")).get("signers", []))
+        doc = documents.read(path, "the policy signers' register", refuse=BundleRefused)
+        if not isinstance(doc.get("signers"), list):
+            raise BundleRefused(f"{path} names no list of policy signers")
+        return cls.from_records(doc["signers"])
+
+    def current(self) -> dict[str, SignerEntry]:
+        """The entries whose key counts now. `entries` keeps the revoked and expired ones for the register's own checks only."""
+        return {k: e for k, e in self.entries.items() if e.counts()}
 
     def keys(self) -> dict[str, str]:
-        return {k: e.public_key_pem for k, e in self.entries.items()}
+        return {k: e.public_key_pem for k, e in self.current().items()}
 
 
 # ---------------------------------------------------------------------------------------------------- loaded bundle
@@ -296,7 +315,7 @@ def _check_signature(files: Mapping[str, bytes], sig_bytes: bytes | None, meta: 
         raise BundleRefused("bundle is not signed by its author's registered key")
     if r is None:
         raise BundleRefused("bundle is unreviewed: no signature by the named reviewer's registered key")
-    if author == reviewer:
+    if named_in(reviewer, [author]):
         raise BundleRefused("author and reviewer are the same principal (separation of duties)")
     if a.kind != "human" or r.kind != "human":
         raise BundleRefused("policy changes are human changes: author and reviewer must be human principals")
@@ -369,6 +388,9 @@ def high_water_problem(hw: Mapping[str, Any] | None, serial: int, digest: str, m
     return None
 
 
+RESTART_WAIT_S, RESTART_EVERY_S = 3.0, 5.0       # the longest wait for a server that ended; the time between two failed starts
+
+
 class PolicyBundleRegistry:
     def __init__(self, trust: PolicyTrust, *, query_timeout_s: float = 0.250, workdir: Path | None = None,
                  high_water: EngineBundleHighWater | None = None):
@@ -377,9 +399,10 @@ class PolicyBundleRegistry:
         self.trust = trust
         self.high_water = high_water
         self.query_timeout_s = query_timeout_s
-        self._root = Path(tempfile.mkdtemp(prefix="asmh-policy-", dir=workdir))
+        self._root = Path(workdirs.make("policy", dir=workdir))
         os.chmod(self._root, 0o700)
         self._lock = threading.Lock()
+        self._next_start = 0.0                                   # when a server that ended may be started again
         self._active: tuple[LoadedBundle, OpaServer] | None = None
         self._mandatory: frozenset[str] = frozenset()
         self.history: list[dict[str, Any]] = []
@@ -401,6 +424,46 @@ class PolicyBundleRegistry:
     def active(self) -> tuple[LoadedBundle, OpaServer] | None:
         return self._active
 
+    def revive(self) -> bool:
+        """FR-12-1: start the server of the bundle in force again when its process ended. Asked for after a decision that found no server (it
+        stays a fail-closed DENY) and by a load of the same bundle. True: a server runs. A failed start is tried again after
+        `RESTART_EVERY_S`; the wait for the lock is bounded, because a load that holds it may wait for the caller's transaction."""
+        def settled() -> bool:
+            cur = self._active
+            return cur is None or cur[1].alive() or time.monotonic() < self._next_start
+
+        if not settled() and self._lock.acquire(timeout=RESTART_WAIT_S):
+            try:
+                if not settled():
+                    self._start_again(self._active[0])
+            finally:
+                self._lock.release()
+        cur = self._active
+        return cur is not None and cur[1].alive()
+
+    def _start_again(self, loaded: LoadedBundle) -> None:
+        """Over the kept copy, only while it still is the verified bundle, byte for byte."""
+        try:
+            files = read_bundle_files(loaded.serve_dir.parent / "b")
+            if bundle_digest(files) != loaded.digest:
+                raise BundleRefused("the kept copy is not the bundle in force")
+            shutil.rmtree(loaded.serve_dir, ignore_errors=True)
+            self._active = (loaded, OpaServer(self._serve_dir(loaded.serve_dir.parent), timeout_s=self.query_timeout_s,
+                                              startup_s=RESTART_WAIT_S))
+            self.history.append({"result": "SERVER_RESTARTED", "digest": loaded.digest})
+        except Exception as e:  # noqa: BLE001 - no server: every decision stays a DENY; tried again later
+            self._next_start = time.monotonic() + RESTART_EVERY_S
+            self.history.append({"result": "SERVER_NOT_RESTARTED", "digest": loaded.digest, "reason": repr(e)[:300]})
+
+    @staticmethod
+    def _serve_dir(work: Path) -> Path:
+        """What the server reads: the policy and the data of the verified copy `work`/b, nothing else of the bundle."""
+        serve = work / "serve"
+        serve.mkdir()
+        shutil.copytree(work / "b" / "policy", serve / "policy")
+        shutil.copy2(work / "b" / "data.json", serve / "data.json")
+        return serve
+
     def _mandatory_floor(self, hw: Mapping[str, Any] | None) -> frozenset[str]:
         return self._mandatory | frozenset((hw or {}).get("mandatory") or ())
 
@@ -409,6 +472,8 @@ class PolicyBundleRegistry:
         loaded = self._load_locked(path)
         if before is None or before[0].digest != loaded.digest:
             self._notify(loaded)
+        self._next_start = 0.0
+        self.revive()                                            # the same bundle again also brings back a server that ended
         return loaded
 
     def _load_locked(self, path: Path) -> LoadedBundle:
@@ -487,10 +552,7 @@ class PolicyBundleRegistry:
         failed = [t.get("name") for t in results if t.get("fail") or t.get("error")]
         if failed or not results:
             raise BundleRefused(f"embedded policy tests failed or absent: {failed}")
-        serve = work / "serve"
-        serve.mkdir()
-        shutil.copytree(copy / "policy", serve / "policy")
-        shutil.copy2(copy / "data.json", serve / "data.json")
+        serve = self._serve_dir(work)
         server = OpaServer(serve, timeout_s=self.query_timeout_s)
         try:
             n_examples = self._run_examples(files, server)

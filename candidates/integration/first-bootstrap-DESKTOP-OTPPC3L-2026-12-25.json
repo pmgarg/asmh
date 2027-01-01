@@ -1,0 +1,27 @@
+{
+ "body": {
+  "binding": {
+   "inventory": null,
+   "root": "sha256:94c82ff75a2d9154157344333b9600e7aba40bafea9b8d85c54422ba9a588e47",
+   "root_name": "asmh-run-archive",
+   "runner": "sha256:6735afc6abdbae103256a60158d599a6389f71a01a1aa4c67b529e63aca97439",
+   "witness": null
+  },
+  "decided_at": "2026-12-25T05:39:20Z",
+  "expires_at": "2026-12-26T05:39:20Z",
+  "format": "asmh-run-archive-owner-op/1",
+  "op": "first_bootstrap",
+  "reason": "first archive start on DESKTOP-OTPPC3L",
+  "ref": "phase 2 paid runs",
+  "reviewer": {
+   "identity": "prateek-owner",
+   "key_id": "ssh-ed25519:SHA256:UuNF4PWMXEUzQdbwZ0IYAWBsfs8TWoHclojZRku8bLc",
+   "role": "OWNER_APPROVER"
+  }
+ },
+ "confirmation": {
+  "method": "interactive",
+  "phrase": "AUTHORIZE ARCHIVE OPERATION 8b0c44c59d891682"
+ },
+ "signature": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgRyjNO3Zd9MY269bAzdsUlFVU6s\nEF2AJiIXjgJLvad2kAAAALYXNtaC1yZXZpZXcAAAAAAAAABnNoYTUxMgAAAFMAAAALc3No\nLWVkMjU1MTkAAABAc25lZfkL2uCo0o8s/tIQltfXQj9Iz96T9hzlcF4aAutkQ0DjwujLay\nYktVBPKZxn+6ZSz7rrldLEotnFPkguDQ==\n-----END SSH SIGNATURE-----\n"
+}

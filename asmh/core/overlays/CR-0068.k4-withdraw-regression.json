@@ -1,0 +1,99 @@
+{
+  "cr": "CR-0068",
+  "status": "owner-APPROVED direction: answer A5 of the decision card 'Approve the seven open phase 2 answers (A1 to A7) as recommended?' (2026-12-25 02:13 UTC, option 'Approve all 7 as recommended'); effective when the owner merges CR-0068 on the phase 2 branch",
+  "decision": "A5. A person with the QA, reviewer or owner role may withdraw an admitted regression test, with a written reason, refused while the defect's ticket is open.",
+  "contract": "K4 control-plane API (openapi.yaml)",
+  "base": "asmh/policy/contracts/openapi.yaml",
+  "base_version": "1.0.0-draft.3",
+  "base_sha256": "a701381cf34b639c4b13c6838d8e3f27024ff4b0afeda12f9fe30b57c6fa8ff0",
+  "add_paths": {
+    "/v1/projects/{projectId}/regression-scenarios/{id}:withdraw": {
+      "post": {
+        "summary": "A person withdraws an admitted regression test that no longer applies (FR-VR-38, CR-0068); refused while the defect's ticket is open",
+        "tags": [
+          "verification"
+        ],
+        "security": [
+          {
+            "humanAuth": []
+          }
+        ],
+        "x-asmh-permission": {
+          "principal": "human",
+          "roles": [
+            "owner",
+            "reviewer"
+          ],
+          "scope": "project",
+          "mutating": true,
+          "separation_of_duties": true
+        },
+        "responses": {
+          "202": {
+            "description": "The scenario with its withdrawal"
+          },
+          "400": {
+            "$ref": "#/components/responses/P400"
+          },
+          "401": {
+            "$ref": "#/components/responses/P401"
+          },
+          "403": {
+            "$ref": "#/components/responses/P403"
+          },
+          "404": {
+            "$ref": "#/components/responses/P404"
+          },
+          "409": {
+            "$ref": "#/components/responses/P409"
+          },
+          "412": {
+            "$ref": "#/components/responses/P412"
+          },
+          "503": {
+            "$ref": "#/components/responses/P503"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/projectId"
+          },
+          {
+            "$ref": "#/components/parameters/id"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "schemas/api/regression-scenario-withdrawal.cr-0068.schema.json"
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "add_request_schemas": {
+    "api/regression-scenario-withdrawal.cr-0068.schema.json": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "https://schemas.asmh.local/v1/api/regression-scenario-withdrawal.cr-0068.schema.json",
+      "title": "API request: regression-scenario-withdrawal (CR-0068 overlay)",
+      "type": "object",
+      "properties": {
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "reason"
+      ]
+    }
+  }
+}

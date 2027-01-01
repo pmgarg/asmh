@@ -1,0 +1,213 @@
+"""S2.7.4 (FR-EV-17, FR-VR-29): one paired DEVELOPMENT run of a SLICE-2 change task on the real simdjson v3.9.4: the full plane
+(arm F) from the request to a merged, verified increment, then a standalone coding agent (arm A) on the same request, starting tree,
+model, image and budget, both graded by the same script.
+
+It is no slice evidence: the task text is the owner's unsigned draft (slice2_tasks.draft.yaml), the grading script holds the public
+criteria only (hidden ones are written and sealed by the person who controls the evaluator store), one trial per arm is no sample,
+and the candidate and the grading program share one container. Upstream's own full suite is NOT run: it needs simdjson-data, whose
+licence nobody has decided (cr-drafts/slice2-owner-decisions.md item 1); OWN_TESTS names the upstream test programs that need no data.
+
+Start tree. The pinned commit, named by its hash (Git refuses any other content), less scripts/javascript (it declares npm
+packages nobody admitted), plus the build, install and test scripts the native verifier runs. Both arms get exactly this tree."""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from asmh.verify.native_verify import NATIVE_IMAGE
+from tests.dev import research_slice as S
+from tests.dev import slice_grader as G
+from tests.dev import slice2_dry_run as DRY
+from tests.dev import test_integration_flow as F
+
+DRAFT = Path(__file__).with_name("slice2_tasks.draft.yaml")
+UPSTREAM, COMMIT = "https://github.com/simdjson/simdjson", DRY.SUBJECT["commit"]
+AGENT_IMAGE = "asmh-pi-cxx-runtime:dev"
+OWN_TESTS = ("unicode_tests", "ondemand/ondemand_json_path_tests")
+TESTS_SH = """#!/bin/sh
+# the upstream test programs that need no downloaded data, against the built shared library; one JUnit case each
+set -u
+b="$ASMH_BUILD_OUT/own"; mkdir -p "$b"; export HOME=/tmp
+[ -f "$ASMH_BUILD_OUT/build/pkg/lib/libsimdjson.so.23" ] || sh asmh-build.sh >&2 || exit 1
+cases=""; failed=0; n=0
+for t in """ + " ".join(OWN_TESTS) + """; do
+  n=$((n + 1)); x="$b/$(basename "$t")"
+  if g++ -O1 -std=c++17 -Iinclude -Itests -Itests/ondemand -o "$x" "tests/$t.cpp" "$ASMH_BUILD_OUT/build/pkg/lib/libsimdjson.so.23" >&2 \\
+     && LD_LIBRARY_PATH="$ASMH_BUILD_OUT/build/pkg/lib" "$x" >&2
+  then cases="$cases<testcase classname=\\"simdjson\\" name=\\"$t\\"/>"
+  else failed=$((failed + 1)); cases="$cases<testcase classname=\\"simdjson\\" name=\\"$t\\"><failure/></testcase>"; fi
+done
+echo "<testsuites><testsuite name=\\"simdjson\\" tests=\\"$n\\" failures=\\"$failed\\" errors=\\"0\\" skipped=\\"0\\">$cases</testsuite></testsuites>" > "$ASMH_BUILD_OUT/junit.xml"
+[ "$failed" = 0 ]
+"""
+VISIBLE = """import os, subprocess, sys, tempfile
+with tempfile.TemporaryDirectory(dir=os.getcwd(), prefix=".asmh-out-") as d:      # /tmp is small in an agent sandbox
+    sys.exit(subprocess.run(["sh", "asmh-tests.sh"], env={**os.environ, "ASMH_BUILD_OUT": d}).returncode)
+"""
+HOW = """# Building and testing this repository offline
+
+This is simdjson v3.9.4. Both scripts write only below the directory in ASMH_BUILD_OUT and need no network:
+
+    ASMH_BUILD_OUT=/some/dir sh asmh-build.sh    # the shared library and its package
+    ASMH_BUILD_OUT=/some/dir sh asmh-tests.sh    # tests of the repository; exit status 0 means they passed
+    python3 asmh_visible.py                      # the same tests in a directory of their own
+"""
+SCRIPTS = {"asmh-build.sh": DRY.PACKAGING["asmh-build.sh"], "asmh-install.sh": DRY.PACKAGING["asmh-install.sh"],
+           "ASMH-BUILD.md": HOW, "asmh-tests.sh": TESTS_SH, "asmh_visible.py": VISIBLE}
+NATIVE = {"artifact": "dist/simdjson.tar.gz", "install_script": "asmh-install.sh", "test_command": ["sh", "asmh-tests.sh"]}
+PRODUCT = {"build_command": ("sh", "asmh-build.sh"), "timeout_s": 1200, "native": NATIVE}
+# The repository's own test programs are the product's: their sources can be changed and they answer for themselves. So their yes establishes nothing
+# (CR-0097 clause 2) and is no criterion of its own; their no counts against "existing-calls", which rests on the script's own questions
+GRADER = r'''
+import random
+room = "/tmp/product"
+run("mkdir", "-p", room + "/out")
+flags = ["g++", "-O1", "-std=c++17", "-I/candidate/include", "-I/candidate/src"]
+HEAD = """#include "simdjson.h"
+#include <iostream>
+#include <string>
+std::string text(const std::string &h) {
+  std::string s; for (size_t i = 0; i + 1 < h.size(); i += 2) s.push_back((char)std::stoi(h.substr(i, 2), nullptr, 16)); return s; }
+int main() {
+  std::string line;
+  while (std::getline(std::cin, line)) {
+"""
+def built(name, body):
+    with open(f"/tmp/{name}.cpp", "w") as f:
+        f.write(HEAD + body + "\n  }\n}\n")
+    return run(*flags, "-o", f"{room}/{name}", f"/tmp/{name}.cpp", room + "/simdjson.o", wait=600)[0]
+def says(name, asked):
+    """What the program answers to each question, asked in an order it could not know."""
+    asked = random.sample(asked, len(asked))
+    ok, text = run(f"{room}/{name}", said="".join(a + "\n" for a in asked).encode())
+    lines = text.decode("ascii", "replace").split("\n")[:-1]
+    return dict(zip(asked, lines)) if ok and len(lines) == len(asked) else {}
+texts = [b"", b"plain", "caf\u00e9".encode(), *(b"a" * n for n in (1, 15, 16, 31, 63, 64, 65, 200)),
+         *(b"a" * at + b"\x80" + b"a" * (n - at - 1) for n in (1, 16, 64, 65, 200) for at in sorted({0, n // 2, n - 1}))]
+lib = run(*flags, "-c", "-o", room + "/simdjson.o", "/candidate/src/simdjson.cpp", wait=900)[0]
+new = lib and built("new", "    std::string s = text(line); std::cout << simdjson::is_ascii(s.data(), s.size()) << simdjson::is_ascii(s) << std::endl;")
+got = says("new", [t.hex() for t in texts]) if new else {}
+plain = [t for t in texts if t and max(t) < 128]
+out["plain"] = all(got.get(t.hex()) == "11" for t in plain)
+out["non-ascii"] = all(got.get(t.hex()) == "00" for t in texts if t and t not in plain)
+out["empty"] = got.get("") == "11"
+expected = {"636166c3a9": "1", "ff": "0", "61": "1", "c3": "0", "e282ac": "1", "eda080": "0",
+            **{f"n{v}": f"0 {v}" for v in (2, 7, -5, 4096, 1234567890123)}}
+old = lib and built("old", """    if (line[0] != 'n') { std::string s = text(line); std::cout << simdjson::validate_utf8(s.data(), s.size()) << std::endl; continue; }
+    simdjson::ondemand::parser p; simdjson::padded_string j(std::string("{\\"a\\":[1,") + line.substr(1) + ",3]}");
+    auto d = p.iterate(j); int64_t v = 0; auto err = d.at_pointer("/a/1").get(v); std::cout << int(err) << " " << v << std::endl;""")
+out["existing-calls"] = bool(old) and says("old", [*expected]) == expected
+for n, text in json.loads(os.environ["SCRIPTS"]).items():
+    with open("/tmp/" + n, "w") as f:
+        f.write(text)
+own = run("sh", "-c", "cp -R /candidate /tmp/product/t && cp /tmp/asmh-build.sh /tmp/asmh-tests.sh /tmp/product/t/ && "
+                       "cd /tmp/product/t && sh asmh-tests.sh", wait=1200, env={"ASMH_BUILD_OUT": room + "/out"})[0]
+out["existing-calls"] = out["existing-calls"] and own
+'''
+CRITERIA = ("plain", "non-ascii", "empty", "existing-calls")
+SUITE_DIGEST = G.script_digest(GRADER, json.dumps(SCRIPTS, sort_keys=True))
+
+
+def task(task_id: str) -> dict[str, Any]:
+    """The draft text of a task; a task that cannot be judged is refused with its reason, before anything is built or spent."""
+    doc = yaml.safe_load(DRAFT.read_text(encoding="utf-8"))
+    if doc.get("status") != "DRAFT_AWAITING_OWNER":
+        raise RuntimeError("only the development draft is run here: a frozen task has its own evaluation path (asmh.evals)")
+    t = doc["tasks"][task_id]
+    if t.get("not_runnable"):
+        raise RuntimeError(f"{task_id} cannot be run: {t['not_runnable']}")
+    return t
+
+
+def request(task_id: str) -> str:
+    """The request of both arms: the draft's statement, word for word. How to build is a file of the repository (HOW): in the
+    request it would be a requirement on the product."""
+    return task(task_id)["statement"].strip()
+
+
+def source() -> str:
+    """A git directory holding the pinned commit: $ASMH_SIMDJSON_GIT, else fetched once into the runner's cache."""
+    d = os.environ.get("ASMH_SIMDJSON_GIT") or str(Path.home() / ".cache/asmh-subjects/simdjson.git")
+    have = subprocess.run(["git", "-C", d, "cat-file", "-e", f"{COMMIT}^{{commit}}"], capture_output=True).returncode == 0
+    if not have:
+        Path(d).mkdir(parents=True, exist_ok=True)
+        subprocess.run(["git", "init", "-q", "--bare", d], check=True)
+        subprocess.run(["git", "-C", d, "fetch", "-q", "--depth", "1", UPSTREAM, COMMIT], check=True, timeout=600)
+    return d
+
+
+def start_tree(dest: Path) -> None:
+    tar = subprocess.run(["git", "-C", source(), "archive", COMMIT], check=True, capture_output=True).stdout
+    subprocess.run(["tar", "-x", "-C", str(dest)], input=tar, check=True)
+    shutil.rmtree(dest / "scripts" / "javascript")
+    for n, text in SCRIPTS.items():
+        (dest / n).write_text(text)
+
+
+def product_repo(root: Path) -> Path:
+    """The full run's repository host with the start tree on `main` (instead of the greenfield empty commit)."""
+    from asmh.sched.integration.githost import init_bare
+    from tests.dev.test_verify_service import git
+    host, seed = root / "product.git", root / "intake"
+    init_bare(host)
+    git(root, "clone", "-q", str(host), str(seed))
+    start_tree(seed)
+    git(seed, "add", "-A", "-f")
+    git(seed, "-c", "user.name=c", "-c", "user.email=c@x", "commit", "-q", "-m", f"intake simdjson {COMMIT}")
+    git(seed, "push", "-q", "origin", "HEAD:main")
+    return host
+
+
+def qa_manifest(criteria, *, prohibitions=(), interfaces=None) -> dict:
+    """DEVELOPMENT QA stand-in, as dev_qa_manifest: written from the task text alone; every check names every criterion."""
+    m = DRY.manifest(extended=True)
+    m["interfaces"]["library"]["link"] = ["simdjson"]
+    m["checks"].append({"id": "is_ascii-empty", "channel": "TEST_HOST", "actions": [{"op": "call", "fn": "is_ascii", "args": [""]}],
+                        "oracle": {"type": "EXPECTED_OUTPUT", "field": "result", "expected": True}})
+    if prohibitions:                                        # as dev_qa_manifest: a person reviews the source for them
+        m["checks"].append({"id": "dev-prohibition-review", "channel": "TEST_HOST", "mandatory": True, "actions": [],
+                            "corroborate": [{"op": "source"}], "oracle": {"type": "JUDGED", "family": "code-review", "checklist": [
+                                {"item": f"the source honours specification prohibition {p}", "critical": True, "prohibition": p}
+                                for p in sorted(prohibitions)]}})
+        m["profile"]["oracles"].append("JUDGED")
+    m["checks"] = [dict(c, criteria=sorted(criteria)) for c in m["checks"]]
+    return m
+
+
+def grade(repo: Path, commit: str | None) -> dict[str, Any]:
+    return G.grade(repo, commit, script=GRADER, criteria=CRITERIA, suite_digest=SUITE_DIGEST, name="asmh-slice2-development/3", image=NATIVE_IMAGE,
+                   seconds=1500, limits=("--tmpfs", "/tmp:exec,size=2g", "--pids-limit", "256", "--memory", "4g"),
+                   env=["SCRIPTS=" + json.dumps({k: SCRIPTS[k] for k in ("asmh-build.sh", "asmh-tests.sh")})])
+
+
+def case(task_id: str) -> S.Case:
+    return S.Case(task_id, request(task_id), CRITERIA, SUITE_DIGEST, grade, start_tree, ("{python}", "asmh_visible.py"),
+                  ("asmh_visible.py",), ("simdjson",), command_timeout_s=1200.0, own_report=())       # GRADER, read on 2026-12-28
+
+
+def compose(monkeypatch, task_id: str) -> None:
+    """The full run's product: the request, the start tree, the native build description and the QA stand-in's checks."""
+    monkeypatch.setattr(F, "TRIAL_REQUEST", {"text": request(task_id)})
+    monkeypatch.setattr(F, "TRIAL_PRODUCT", PRODUCT)
+    # a change to an existing repository: its index comes before discovery, and the owner accepts its commit as baseline 0 (CR-0010)
+    monkeypatch.setattr(F, "TRIAL_START", {"kind": "BROWNFIELD", "repository": UPSTREAM})
+    # decision 7 (CR-0056): a C++ product needs the C++ profile
+    monkeypatch.setattr(F, "TRIAL_PROFILES", ["cpp-native"])
+    monkeypatch.setattr(F, "dev_qa_manifest", qa_manifest)
+    monkeypatch.setattr(F, "_product_repo", product_repo)
+
+
+def drive(task_id: str, *, monkeypatch, **kw: Any) -> tuple[Path | None, dict]:
+    """The pair, as research_slice.pair runs it."""
+    def facts(rep: dict, _arm: dict) -> dict:
+        return {"story": "S2.7.4", "task": task_id, "task_status": "DRAFT_AWAITING_OWNER", "evidence": "development only, never slice evidence",
+                "subject": {"repository": UPSTREAM, "commit": COMMIT}, "request": request(task_id), "model": rep["model"],
+                "not_run": ["upstream's full suite (unadmitted test data)", "hidden criteria and seeded variants (not written)"]}
+    return S.pair(case=case(task_id), monkeypatch=monkeypatch, compose=lambda: compose(monkeypatch, task_id), facts=facts,
+                  suite={"grader.py": (G.PRELUDE + GRADER).encode()}, **kw)

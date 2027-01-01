@@ -96,6 +96,11 @@ A first bootstrap is reported as NO_HISTORY, never as regression coverage:
   python tools/replay_checks.py --migrate-root DEST [--yes --authorization F] [ARCHIVE_ROOT]
       (every committed archive moved to DEST; a copy left or restored in the old root is never committed again)
 
+  python tools/replay_checks.py --late-anchor STATE_DIR [--yes --authorization F] [ARCHIVE_ROOT]
+      (CR-0094: a paid generation killed before its archive was written: states what the runner holds of it, USD 0, and
+       with the owner's signed record writes one LATE entry; the normal checkpoint follows. Off until the owner accepts
+       it on the governance ref)
+
 Checkpoint 23 fix wave 2 (F-EVALS-01 R1/R2/R3): the runner's seal key authenticates nothing against a process of the
 runner's own OS account (it can roll the chain back, cut entries and re-MAC it, or rebuild it). A gate pass therefore
 also needs the OWNER-SIGNED ARCHIVE CHAIN CHECKPOINT of this runner and root from the protected governance ref
@@ -267,6 +272,32 @@ def _retire_archive(root: Path, run: str, yes: bool, reason: str, authorization:
     return 0
 
 
+def _late_anchor(state: Path, root: Path, yes: bool, authorization: Any = None, trust: Any = None) -> int:
+    """CR-0094 clause 5: the statement of a killed, unarchived generation (dry run), or its owner-signed LATE entry."""
+    from asmh.evals import late_recovery as LR
+    from asmh.evals import replay_gate as RG
+    off = RG.late_recovery_problems(os.environ.get(RG.CHECKPOINTS_ENV), checkout=ROOT)
+    try:
+        r = LR.record_late(state, root, authorization=authorization, trust=trust, accepted=off) if yes else LR.state_late(state, root)
+    except LR.LateRefused as e:
+        print(f"LATE: REFUSED: {e}")
+        return 2
+    s = r["statement"]
+    print(f"LATE: {s['reservation']} generation {s['trial_generation']} ({s['lost_reservation']}): {s['reason']}; store "
+          f"{s['log_anchor']['store_id']}, anchor generation {s['log_anchor']['generation']}, last event {s['store_head']['seq']}; last "
+          f"recorded anchor generation {(s['last_recorded_anchor'] or {}).get('generation', 'none')}")
+    print(f"LATE: charged before it USD {s['charged_usd']}; the lost process counts USD {s['lost_allowance_usd']} (its whole allowance) until "
+          f"the owner's signed reconciliation; the store itself counted USD {s['store_counted_usd']}")
+    if yes:
+        print(f"LATE: RECORDED at inventory entry {r['inventory_seq']}; the owner's archive checkpoint must cover it before a resume")
+        return 0
+    _request(r, "LATE")
+    for x in off:
+        print(f"LATE: {x}")
+    print("LATE: DRY RUN: the owner signs the request, then run again with --yes --authorization SIGNED.json")
+    return 0
+
+
 def _first_bootstrap(root: Path, authorization: Any = None, trust: Any = None) -> int | None:
     """C1-05: the owner's explicit first bootstrap; None when recorded (the replay follows), 2 when refused. CP22-04:
     only with the owner's signed authorization of exactly this runner and root (without one, the request is printed
@@ -332,6 +363,7 @@ def _trust():
     the PROTECTED governance ref ($ASMH_REVIEWER_REGISTER, outside the checkout). None (nothing is released, the block
     holds) without one."""
     from asmh.evals import trial_resume as TR
+    from asmh.core.api import key_counts
     from asmh.evals.reviewers import OWNER_APPROVER, ReviewerTrust
     path = os.environ.get(TR.REVIEWER_REGISTER_ENV)
     if not path:
@@ -344,7 +376,7 @@ def _trust():
         print(f"REPLAY: governance reviewer register refused ({e}); no owner invalidation can release a blocking case "
               "(fail closed)")
         return None
-    owners = [e for e in reg.entries if e.get("role") == OWNER_APPROVER and e.get("status") == "ACTIVE"]
+    owners = [e for e in reg.entries if e.get("role") == OWNER_APPROVER and key_counts(e)]
     if not owners:
         print("REPLAY: the governance reviewer register holds no ACTIVE OWNER_APPROVER key: no owner invalidation can "
               "release a blocking case (fail closed)")
@@ -440,7 +472,7 @@ def _main(argv=None) -> int:
     if bad is not None:
         return bad
     owner_op = any(a in args for a in ("--record-inventory", "--retire-archive", "--retire-key", "--adopt-inventory",
-                                       "--migrate-root"))
+                                       "--migrate-root", "--late-anchor"))
     if owner_op and "--yes" in args:
         trust = _trust()
         if auth is None:
@@ -455,6 +487,17 @@ def _main(argv=None) -> int:
         if yes:
             args.remove("--yes")
         return _adopt_inventory(Path(args[0]) if args else Path.home() / "asmh-run-archive", yes, auth, trust)
+    if "--late-anchor" in args:
+        i = args.index("--late-anchor")
+        state = args[i + 1] if i + 1 < len(args) else ""
+        del args[i:i + 2]
+        yes = "--yes" in args
+        if yes:
+            args.remove("--yes")
+        if not state or state.startswith("--"):
+            print("REFUSED: --late-anchor needs the trial's state directory")
+            return 2
+        return _late_anchor(Path(state), Path(args[0]) if args else Path.home() / "asmh-run-archive", yes, auth, trust)
     if "--migrate-root" in args:
         i = args.index("--migrate-root")
         dest = Path(args[i + 1]) if i + 1 < len(args) else Path("")

@@ -13,6 +13,12 @@ from typing import Any, Callable, ContextManager, Mapping
 
 from asmh.core.api import ValidationError
 
+
+class LockOrderViolation(RuntimeError):
+    """A thread took a lock out of the plane's lock order (asmh.sched.composition.LOCK_ORDER); raised by the debug
+    checker only. A defect of the plane: no actor's turn contains it (asmh.evals.conductor)."""
+
+
 SANDBOX_WORKER = "asmh_runs_sandboxes"          # the attribute the conductor reads (asmh.evals.conductor)
 
 
@@ -44,4 +50,4 @@ def vacuity_run(store: Any, controller: Mapping, handle: str, executor: Any, *, 
     return record(controller, job)
 
 
-__all__ = ["SANDBOX_WORKER", "sandbox_worker", "vacuity_run"]
+__all__ = ["SANDBOX_WORKER", "LockOrderViolation", "sandbox_worker", "vacuity_run"]

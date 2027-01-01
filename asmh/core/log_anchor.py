@@ -606,6 +606,8 @@ class LogAnchor:
             if st.status == VALID and (st.doc or {}).get("first_event") is None and _first_event(store) is None:
                 # an inventory from before F-core-01 over a still EMPTY store: bind its genesis now (nothing to lose)
                 first, cps = self._genesis_bound(store)
+                if st.interrupted:
+                    self._write_witness(st.doc)              # CORE-05: never two generations ahead of the witness
                 self._commit(generation=st.generation + 1, prev=_digest(st.doc), init=st.doc["init"],
                              first_event=first, cps=[dict(c) for c in st.checkpoints] + cps, store=store)
                 st = self._state()
@@ -636,6 +638,12 @@ class LogAnchor:
             return self._commit(generation=1, prev=None, first_event=first, cps=cps, store=store,
                                 init={"op": "bootstrap", "by": str(by), "at": utc_timestamp(), "events": 0,
                                       "genesis": dict(first)})
+
+    @property
+    def genesis_project(self) -> str:
+        """The pseudo-project of the store's own first record: a sealed store has a project key of this name too, so whoever is asked for
+        the store's keys must serve it beside the store's real projects."""
+        return _genesis_project(self.store_id)
 
     def _genesis_bound(self, store: Any) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         """F-core-01: the store's genesis (written now when the store is empty) and the signed checkpoint of its
@@ -693,6 +701,11 @@ class LogAnchor:
                    if (p, s) not in have]
             first = st.doc.get("first_event")         # F-core-01: never bound here (identity_problems refused)
             if new:
+                if st.interrupted:
+                    # internal review CORE-05: the witness first catches up with the anchor file it is one write behind. Were it
+                    # skipped, a second failed witness write in a row would leave the anchor two generations ahead: INVALID, and
+                    # the store read-only for good. A write that fails here leaves the state as it was: one behind, VALID
+                    self._write_witness(st.doc)
                 self._commit(generation=st.generation + 1, prev=_digest(st.doc), init=st.doc["init"],
                              first_event=first, cps=held + new, store=store)
             else:

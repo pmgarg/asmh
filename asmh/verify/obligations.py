@@ -19,7 +19,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Mapping
 
-from asmh.core.api import AsmhError, ValidationError
+from asmh.core.api import RUNTIME_PHASE, AsmhError, ValidationError, says_none
 
 CONTROLLER = "CONTROLLER_OBSERVED"
 CANDIDATE = "CANDIDATE_REPORTED"
@@ -82,7 +82,26 @@ def served_over_network(interface: Mapping) -> bool:
     return bool(http_paths(interface))
 
 
-def cli_only_criteria(interfaces: Iterable[Mapping] | None) -> frozenset[str]:
+def is_tested_command(interface: Mapping, *, phase: int = RUNTIME_PHASE) -> bool:
+    """Owner decision 3 of 2026-12-24: a command the controller's test host runs in a protected test: a CLI_COMMAND the APPROVED design
+    binds to C or C++ (what the phase 2 toolchain sandbox builds; phase 1 refuses such a design) and declares pure, without state
+    effects. A command that writes, installs or packages keeps CR-0018's journey. ``phase``: the phase
+    the control plane is deployed at; in phase 1 every command keeps that journey (there is no test host)."""
+    binding = interface.get("binding") if isinstance(interface.get("binding"), Mapping) else {}
+    sem = interface.get("semantics") if isinstance(interface.get("semantics"), Mapping) else {}
+    return (phase >= 2 and interface.get("kind") == "CLI_COMMAND" and str(binding.get("language")).lower() in ("c", "cpp")
+            and sem.get("pure") is True and sem.get("state_effects") == [])
+
+
+def cli_only_criteria(interfaces: Iterable[Mapping] | None, *, phase: int = RUNTIME_PHASE) -> frozenset[str]:
+    """CR-0018: the :func:`command_criteria` that only the product-validation journey verifies: all but those whose every command
+    protected tests run (:func:`is_tested_command`); these are planned, tested and verified like any other criterion."""
+    its = [i for i in interfaces or () if isinstance(i, Mapping)]
+    return frozenset(c for c in command_criteria(its) if not all(
+        is_tested_command(i, phase=phase) for i in its if c in map(str, i.get("realises") or ())))
+
+
+def command_criteria(interfaces: Iterable[Mapping] | None) -> frozenset[str]:
     """CR-0018: criteria whose realising interfaces in the APPROVED design are all CLI_COMMAND interfaces the running
     service does not expose (packaging, build and install scripts). They are verified by a mandatory controller-observed
     product-validation journey (cli step, then the file it writes), not by a protected test."""
@@ -114,8 +133,9 @@ def expected_obligations(compilation: Mapping | None, criteria: Iterable[str],
                             # CR-0020: the settings its tests launch the candidate with (B's currency check reads it)
                             **({"launch_settings": sorted(o["launch_settings"])} if o.get("launch_settings") else {}),
                             # CR-0022: side-effecting obligations (B's T12 guard needs the disk observation for them)
-                            **({"side_effects": sorted(map(str, se))} if (se := ((o.get("contract") or {}).get(
-                                "expected") or {}).get("side_effects")) else {})}
+                            **({"side_effects": sorted(map(str, se))} if (se := [
+                                x for x in ((o.get("contract") or {}).get("expected") or {}).get("side_effects") or ()
+                                if not says_none(x)]) else {})}
     for f in frozen:                       # frozen at lease: kept even if a later compilation drops or weakens them
         cur = out.get(f["id"])
         if cur is None:
@@ -129,6 +149,31 @@ def expected_obligations(compilation: Mapping | None, criteria: Iterable[str],
             cur["requires_controller_observation"] = (cur["requires_controller_observation"]
                                                       or bool(f["requires_controller_observation"]))
     return [out[k] for k in sorted(out)]
+
+
+BUILDER_KINDS = ("IMPLEMENTATION", "REPAIR")
+
+
+def downstream_criteria(tasks: Mapping[str, Mapping], task_id: str) -> set[str]:
+    """Criteria realised by the build tasks of ``tasks`` that depend, directly or transitively, on ``task_id``."""
+    down, frontier = set(), {task_id}
+    while frontier:
+        frontier = {t for t, d in tasks.items() if t not in down and t != task_id and frontier & set(d.get("depends_on") or ())}
+        down |= frontier
+    return {c for t in down if tasks[t].get("kind") in BUILDER_KINDS for c in tasks[t].get("acceptance_criteria_refs") or ()}
+
+
+def expected_of(tasks: Mapping[str, Mapping], compilation: Mapping, task_id: str, *, phase: int = RUNTIME_PHASE) -> list[dict]:
+    """The obligations that the build task ``task_id`` of ``tasks`` (the project's tasks in force) must verify. The rule
+    is asmh.verify.build_jobs.task_expected's; the verification controller's service applies it too (asmh/verify/controller_approved.py)."""
+    task = tasks[task_id]
+    criteria = tuple(task.get("acceptance_criteria_refs") or ())
+    cli_only = cli_only_criteria(compilation.get("interfaces"), phase=phase)
+    # CR-0018: obligations of CLI-only criteria are satisfied only by the MERGE_CANDIDATE product-validation journey
+    covers = {o["id"]: set(o.get("criteria") or ()) for o in compilation.get("test_obligations") or [] if not cli_only_obligation(o, cli_only)}
+    full = [e for e in expected_obligations(compilation, criteria) if e["id"] in covers]
+    later = downstream_criteria(tasks, task_id) - set(criteria)
+    return [e for e in full if not covers[e["id"]] & later] or full
 
 
 @dataclass(frozen=True)

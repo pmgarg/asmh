@@ -548,6 +548,19 @@ def test_export_writes_the_request_without_any_key_and_verify_reports(repo, tmp_
     assert V.main(["verify", "--requirement", "FR-XX-01"]) == 0
 
 
+def test_verify_never_answers_verified_for_nothing(repo, monkeypatch, capsys):
+    """SW4-05: an unknown requirement, one without acceptance tests, or an empty checklist is not verified."""
+    for cmd in ("verify", "export"):
+        with pytest.raises(SystemExit) as e:
+            V.main([cmd, "--requirement", "FR-XX-01", "--requirement", "FR-VR-91"])
+        assert e.value.code == 2 and "FR-VR-91" in capsys.readouterr().err
+    import requirement_checklist as RC
+    monkeypatch.setattr(RC, "checklist", lambda phase: [{"requirement": "FR-XX-02", "acceptance_tests": []}])
+    assert V.main(["verify", "--requirement", "FR-XX-02"]) == 1
+    monkeypatch.setattr(RC, "checklist", lambda phase: [])
+    assert V.main(["verify"]) == 1
+
+
 def test_sign_needs_the_typed_confirmation_and_a_signer_role(repo):
     repo.run_ci()
     with pytest.raises(Exception, match="did not confirm"):
@@ -592,7 +605,8 @@ def test_the_committed_map_uses_named_assertions_and_nothing_is_done_without_a_v
     # recomposition on the real container path) and FR-TG-02 PROVES on the composed scheduler (lane L2a: every
     # eligible task leased, each single violated guard never leased, mutation T03 disabled -> failures); builder
     # verdicts only, each with named positive and negative assertions (checked above), so 31.
-    assert len(proves) == 31, proves
+    # External review of 2026-12-28 (FR-12-3): FR-POL-11 back to PARTIAL until a signed base bundle holds the autonomy rows, so 30.
+    assert len(proves) == 30 and "FR-POL-11" not in proves, proves
     for rid in ("FR-TG-02", "FR-VR-09"):
         a = rows[rid]["acceptance_tests"][0]
         assert a["builder_verdict"] == "PROVES" and a["independent_verdict"] is None, rid

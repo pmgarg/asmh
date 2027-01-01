@@ -26,7 +26,7 @@ from asmh.core.api import PolicyDenied, ValidationError, record_digest
 KINDS = ("tool", "mcp", "skill")
 TIERS = ("first_party", "reviewed", "third_party")
 STATUSES = ("ACTIVE", "QUARANTINED", "REVOKED")
-_DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
+_DIGEST = re.compile(r"^sha256:[0-9a-f]{64}\Z")
 
 
 @dataclass(frozen=True)
@@ -58,7 +58,7 @@ class ToolEntry:
 
     def problems(self) -> list[str]:
         p = []
-        if not re.match(r"^[a-z][a-z0-9_.-]{0,63}$", self.name or ""):
+        if not re.match(r"^[a-z][a-z0-9_.-]{0,63}\Z", self.name or ""):
             p.append("bad name")
         if self.kind not in KINDS or self.trust_tier not in TIERS or self.status not in STATUSES:
             p.append("kind, trust_tier or status not in the contract values")

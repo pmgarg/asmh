@@ -57,7 +57,7 @@ def trace_report(links: Iterable[Mapping[str, Any]], criteria: Iterable[str],
                    and lk["validation"]["assurance"].get("behavioural") == "PASS"}
     ifs_for: dict[str, set[str]] = defaultdict(set)
     for lk in L:
-        if lk["edge"] == "realises":
+        if lk["edge"] == "realises" and lk["from"]["type"] == "INTERFACE":              # no code implements a DECISION
             ifs_for[lk["to"]["id"]].add(lk["from"]["id"])
     unreal = [c for c in crit if c not in realised]
     unimpl = sorted({i for c in crit for i in ifs_for[c] if i not in implemented})
@@ -80,9 +80,11 @@ def project_trace_report(view: Any, project_id: str, current: Callable[[str, str
 
 
 def trace_guards(current_of: Callable[[Any, str], Callable[[str, str], str | None]] | None, *,
-                 phase: int = RUNTIME_PHASE) -> dict[str, Callable]:
+                 phase: int = RUNTIME_PHASE,
+                 report_of: Callable[[Any, str], list[str]] | None = None) -> dict[str, Callable]:
     """{"trace_report_complete": guard} for P10. current_of(view, project_id) -> current(type, id) -> version or None,
-    resolved over the same transaction view. No resolver: the guard fails closed."""
+    resolved over the same transaction view. No resolver: the guard fails closed. From phase 2 the independent
+    validator's report counts too: `report_of(view, project_id)` returns why it does not carry the project (REQ-2)."""
     def guard(ctx):
         pid = ctx.entity.entity_id if ctx.machine == "project" else (thaw(ctx.entity.data).get("project_id")
                                                                      or ctx.command.project_id)
@@ -91,6 +93,10 @@ def trace_guards(current_of: Callable[[Any, str], Callable[[str, str], str | Non
         r = project_trace_report(ctx.view, pid, current_of(ctx.view, pid), phase=phase)
         if not r["criteria"]:
             return False, "trace INCOMPLETE: no approved criteria in the project"
+        if r["verdict"] == "COMPLETE" and phase >= SEMANTIC_FROM_PHASE:
+            why = report_of(ctx.view, pid) if report_of is not None else ["no trace validation report is composed"]
+            if why:
+                return False, "REQ-2: " + "; ".join(why)
         return r["verdict"] == "COMPLETE", f"trace {r['verdict']} {r}"
     return {"trace_report_complete": guard}
 

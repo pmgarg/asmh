@@ -165,7 +165,7 @@ def test_merge_checks_read_the_verified_task_from_committed_state(b):
     assert ev and all(e["current"] and e["outcome"] == "PASS" and e["candidate"] == b.sha for e in ev), ev
     assert {e["obligation_id"] for e in ev} == {"TO-ADD"}
     assert c.trajectory_open(b.task) == [] and c.undeclared_dependencies(b.task) == []
-    assert c.constraint_graph(b.task, "t" * 40) is None
+    assert c.constraint_graph(b.task, "t" * 40, "c" * 40, "b" * 40) is None
     assert c.product_validation(b.task, "t" * 40) == (True, "", {"session": "s"})
 
     # a protected suite changed since the run: the same evidence is no longer current, obligations fail
@@ -215,10 +215,10 @@ def test_merge_checks_report_monitor_findings_and_a_library_only_design(b):
 
 
 def test_a_controller_composed_with_merge_checks_refuses_an_unverified_task(b, tmp_path):
-    host = TIC.Repo(tmp_path / "h").host
-    ctl = IntegrationController(host, checks(b), engine=b.p.eng, project_id=b.p.prj, open_incident=list().append)
-    main = host.head("main")
-    mr = ctl.request(b.task, {"source_branch": "task/x", "target_branch": "main", "commit": main}, requester=TIC.BUILDER)
+    repo = TIC.Repo(tmp_path / "h")
+    ctl = IntegrationController(repo.host, checks(b), engine=b.p.eng, project_id=b.p.prj, open_incident=list().append)
+    sha = repo.commit("work", {"calc/x.py": "X = 1\n"})
+    mr = ctl.request(b.task, {"source_branch": "task/x", "target_branch": "main", "commit": sha}, requester=TIC.BUILDER)
     E, _ = ctl.merge_decision(mr)
     assert any("not SUCCEEDED" in e for e in E) and any("frozen" in e for e in E) and any("J03" in e for e in E)
     assert ctl.project_requests().keys() == {mr}

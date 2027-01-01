@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import types
 import re
 from pathlib import Path
 
@@ -291,6 +292,37 @@ def test_a_builder_context_carries_no_protected_test_reference_criterion_or_grad
                                  {"project_id": p.prj, "content": {"interfaces": [], "requirements": [rid]}},
                                  project_id=p.prj, actor=SVC, idempotency_key=new_id("evt"),
                                  expected_version=rec.version)
+
+
+def test_a_contract_older_than_the_design_in_force_is_shown_only_when_it_says_the_same(p):
+    """FR-02-6: the design was revised and only one of its two contracts still says what it says."""
+    from asmh.sched import design_stage as DS
+    from tests.dev.test_integration_flow import DESIGNER, ROOT, compilation
+    elic = to_requirements(p)
+    with_request(p)
+    rid, apr = approved_requirement(p, elic)
+    p.grant(apr)
+    p.fire("requirement", rid, "Q02")
+    to_design(p)
+    p.tick()
+    first = compilation(p, ("IF-APPROVE", "IF-REJECT"))
+    did = manual_design(p, first)
+    sample = json.loads((ROOT / "asmh/schemas/examples/artifacts/interface-contract/valid-min.json").read_text())
+
+    builder = types.SimpleNamespace(entity_id=p.task_of("DESIGN").entity_id, data=_builder_task(p, p.task_of("DESIGN"), rid))
+
+    def send(iface):
+        return DS.put_artifact(p.eng, DS.INTERFACE_CONTRACT, dict(sample, project_id=p.prj, interface=iface), project_id=p.prj,
+                               actor=DESIGNER, idempotency_key=new_id("evt")).entity_id
+    kept, changed = (send(i) for i in first["interfaces"])
+    revised = json.loads(json.dumps(first))
+    revised["interfaces"][1]["signature"] = {"key0": "another"}
+    manual_design(p, revised, rid=did, version=p.proj("record:design_compilation", did).version)
+    shown = " ".join(contents(p, builder)["contents"])
+    assert kept in shown and changed not in shown
+    again = send(revised["interfaces"][1])
+    shown = " ".join(contents(p, builder)["contents"])
+    assert again in shown and kept in shown and changed not in shown
 
 
 def test_protected_leaks_matches_whole_texts_and_distinctive_lines_but_not_public_ones():
@@ -681,7 +713,9 @@ def test_the_elicitation_instruction_names_the_review_rules_and_the_schemas_chec
     ent = json.loads((Path(__file__).resolve().parents[2]
                       / "asmh/schemas/k5/entities/constraint.schema.json").read_text())
     assert ent["properties"]["checker"]["properties"]["name"]["enum"]
-    assert "Do not send `constraint.add`" in text and "CR-0023" in text          # CR-0023: refused in phase 1
+    from asmh.context.task_context import CONSTRAINT_RULE_PHASE1, CONSTRAINT_RULE_PHASE2
+    assert "Do not send `constraint.add`" in CONSTRAINT_RULE_PHASE1 and "CR-0023" in CONSTRAINT_RULE_PHASE1
+    assert CONSTRAINT_RULE_PHASE2 in text and "check_kind MANUAL" in text and "rewrite it ONCE" in text      # phase 2
     for must in ("Given", "When", "Then", "observable outcome", "vague", "`quality_characteristic`", "`target`",
                  "title", "`assumption_ids`", "first report", "UNANSWERED"):
         assert must in text, must
@@ -958,6 +992,7 @@ def test_a_test_authoring_context_carries_its_obligation_interface_and_every_del
     assert f"test.obligation_id = {ob['id']}" in how and f"job_task_id: {tid}" in how and str(ob["criteria"]) in how
     assert f"'id': '{rid}', 'version': {version}" in how and "inputs_digest: sha256:" in how
     assert "contract.polarity NEGATIVE" in how and "saw_candidate: false" in how
+    assert "calls the interface's own operation" in how and "every value the Then names" in how and "answers every call alike" in how   # rule 4
     assert "test-environment" not in c                                  # no driver mapping composed: no item
     # run 25: how D's driver runs a black-box test (environment facts), pinned for the job
     p.ctx.test_environment = lambda task: {"runner": "pytest", "target_env": "ASMH_TARGET",
@@ -1098,6 +1133,25 @@ def test_a_build_task_retried_after_failed_verification_sees_its_delivered_defec
     assert "report 1 (attempt 1)" in text and "report 2 (attempt 2)" in text and "LOCAL_DEFECT" in text
     assert f"criterion {crit['id']} of requirement {rid}" in text and "HTTP_500" in text
     assert f"- {crit['id']}: given {crit['given']}, when {crit['when']}, then {crit['then']}" in text
+
+    # the words of the person who failed the source review of that criterion go with it; an answered or passed one's do not
+    def judged(check, state, criterion, at):
+        aid = new_id("apr")
+        with p.store.transaction() as u:
+            u.projections.put(dataclasses.replace(next(iter(u.projections.list("approval"))), entity_id=aid, state=state, version=1, data={
+                "project_id": p.prj, "kind": "REVIEW", "created_at": at, "approver": {"kind": "human", "id": "rita"},
+                "decision_notes": f"words on {check} at {at}"}))
+        p.eng.put_record("judged_review", new_id("art"), {"check": check, "status": "DECIDED", "criteria": [criterion], "approval": aid},
+                         project_id=p.prj, actor=dict(CONTROLLER), idempotency_key=aid)
+
+    def words():
+        c = json.loads(p.bundles.resolve(p.ctx(run, t)["ref"]))
+        return " ".join(v for k, v in c["contents"].items() if k.endswith("/approver-words"))
+    judged("L4", "DENIED", crit["id"], "2026-12-15T17:00:00Z")
+    judged("other", "DENIED", "crt-other", "2026-12-15T17:00:00Z")
+    assert "rita" in words() and "words on L4 at 2026-12-15T17:00:00Z" in words() and "words on other" not in words()
+    judged("L4", "GRANTED", crit["id"], "2026-12-15T18:00:00Z")
+    assert words() == ""
     assert "protected acceptance tests that found these defects are not visible" in text
     p.ctx.delivered_reports = None
     assert defects(t) == {}                                   # no reader composed: nothing shown
@@ -1165,6 +1219,27 @@ def test_the_planner_sees_why_the_integration_controller_refused_a_verified_buil
     assert "integration_refusals" in CONSUMES["PLANNING"]
 
 
+def test_the_planner_sees_the_build_tasks_that_exist_and_which_are_in_the_product(store):
+    """V-PAA-03: without them a second planner could only plan the whole product again."""
+    from tests.dev.test_budget_ledger import world
+    from tests.dev.test_task_run_machines import PRJ
+    w, _ = world(store)
+    ctx = TaskContext(store, bundles=None, model_of=None, gateway_allows=None, proposal_kinds_of=None)
+    with store.read() as u:
+        assert ctx._build_tasks(u, PRJ, {}, {}) == []
+    done = w.task("SUCCEEDED", kind="IMPLEMENTATION", objective="approve expenses", acceptance_criteria_refs=["req_01M9MRT67F3AF3YG7ZXSA47NTW.AC1"])
+    todo = w.task("PENDING", kind="REPAIR", objective="mend it")
+    w.task("PENDING", kind="DESIGN", objective="design it")
+    w.eng.put_record("merge_request", "art_01ARZ3NDEKTSV4RRFFQ69G5FAV", {"project_id": PRJ, "task": done, "status": "MERGED"}, project_id=PRJ,
+                     actor={"id": "asmh-integration-controller", "kind": "service"}, idempotency_key="m")
+    with store.read() as u:
+        (item,) = ctx._build_tasks(u, PRJ, {}, {})
+        assert ctx._build_tasks(u, "prj_01ARZ3NDEKTSV4RRFFQ69G5FAX", {}, {}) == []
+    rows = {r["task"]: r for r in json.loads(item.text[item.text.index("\n") + 1:])}
+    assert set(rows) == {done, todo} and rows[done]["merged"] and not rows[todo]["merged"]
+    assert rows[done]["acceptance_criteria_refs"] == ["req_01M9MRT67F3AF3YG7ZXSA47NTW.AC1"] and "build_tasks" in CONSUMES["PLANNING"]
+
+
 def test_the_launch_setting_texts_name_every_reserved_launch_name_class_of_the_verifier():
     """CR-0020: the reserved names the agents are told match D's asmh.verify.api lists, once D's overlay is composed
     (D batch 66); until then the words in RESERVED_LAUNCH_NAMES are the contract D announced."""
@@ -1195,3 +1270,187 @@ def test_the_disk_rule_names_exactly_the_cr0022_fields_and_the_no_files_shape():
     # owner conditions 1 and 2: final state of the working directory only, never "nothing was ever written"
     assert "only the FINAL state of the working directory" in rule and "never an attempted write" in rule
     assert "nothing outside the working directory" in rule and "transient or attempted writes" in rule
+
+
+def test_every_kind_a_phase_2_stage_row_names_has_a_committer_on_the_phase_2_plane():
+    from asmh.context.task_context import PHASE2_DELIVERABLES
+    from tests.dev.test_integration_flow import Platform, ProposalDecider
+    from asmh.core.api import InMemoryStateStore
+    composed = Platform(InMemoryStateStore(), deployed_phase=2).cp.proposal_pipeline(decide=ProposalDecider()).committers
+    assert set(PHASE2_DELIVERABLES) == {"RESEARCH/LEVEL1", "RESEARCH/LEVEL2", "RESEARCH/EXPERIMENT", "VERIFICATION_JOB/CLAIM_CHECK"}
+    for key, text in PHASE2_DELIVERABLES.items():
+        named = set(re.findall(r"`([a-z_]+\.[a-z_]+)`", text)) & CONTRACT_KINDS
+        assert named and named <= set(composed), (key, sorted(named - set(composed)))
+
+
+def test_a_compiled_design_refers_to_the_criteria_instead_of_repeating_their_words():
+    from asmh.context.task_context import design_view
+    given = "Claims of one cost centre are decided by the line manager of the claimant"
+    crit = {"R.AC1": {"id": "R.AC1", "given": given, "when": "approved", "then": "one audit entry"}}
+    contract = {"preconditions": [given], "trigger": {"ref": "POST /x"}}
+    d = {"nodes": [{"id": "RN-1", "scenarios": [{"criterion": "R.AC1", "steps": [{"given": given, "when": "approved"}]}]}],
+         "interfaces": [{"id": "IF-1", "name": given}],
+         "test_obligations": [{"id": "T2", "tier": 2, "criteria": ["R.AC1"], "contract": contract},
+                              {"id": "T1", "tier": 1, "criteria": ["R.AC1"], "contract": contract}]}
+    v = design_view(d, crit)
+    assert v["nodes"][0]["scenarios"][0]["steps"][0] == {"given": "[R.AC1 given]", "when": "approved"}
+    t2, t1 = v["test_obligations"]
+    assert t2["contract"] == {"preconditions": ["[R.AC1 given]"], "trigger": {"ref": "POST /x"}}
+    # what the design owner writes (tier 1 obligations, interfaces) is shown exactly as committed
+    assert t1 == d["test_obligations"][1] and v["interfaces"] == d["interfaces"] and "criterion_text" in v
+    assert design_view(d, {}) == d
+
+
+def test_the_instructions_follow_the_planes_deployed_phase_and_not_this_codes(p, monkeypatch):
+    """Review 4, D-7. The deployed phase is the plane's; nothing an agent writes reaches it."""
+    from asmh.context import task_context as T
+    rules = {"ELICITATION": [T.NFR_PHASE2_RULE, T.STATUS_CRITERION_RULE, T.CRITERION_COUNT_RULE, T.TEST_SIGHT_RULE, T.CONSTRAINT_RULE_PHASE2], "PLANNING": [T.COMPILED_ORDER_RULE],
+             "DESIGN": [T.NFR_PHASE2_RULE, T.CLI_OUTPUT_RULE, T.REALISATION_RULE, T.PROTOCOL_RULE, T.BEHAVIOUR_RULE]}
+    for kind in DELIVERABLES:
+        t = {"kind": kind, "role": "planner", "objective": "o"}
+        one, two = (objective_text(t, [], phase=n) for n in (1, 2))
+        assert all(r in two and r not in one for r in rules.get(kind, ())), kind
+        assert (one == two) is (kind not in rules), kind
+    elic = {"kind": "ELICITATION", "role": "planner", "objective": "o"}
+    assert T.CONSTRAINT_RULE_PHASE1 in objective_text(elic, [], phase=1) and "no constraint.add in phase 1" in objective_text(elic, [], phase=1)
+    assert T.NFR_PHASE1_RULE in objective_text(elic, [], phase=1) and T.NFR_PHASE1_RULE not in objective_text(elic, [], phase=2)
+    run, task = {"id": "run_1"}, {"id": "tsk_1"}
+    assert T.PROVENANCE_RULE in T._merge_rule(run, task, 2).text and T.PROVENANCE_RULE not in T._merge_rule(run, task, 1).text
+
+    def context(phase):
+        return TaskContext(None, bundles=None, model_of=None, gateway_allows=None, proposal_kinds_of=None, deployed_phase=phase,
+                           test_environment=lambda t: {"runner": "pytest", "target_env": {"host_env": "H", "port_env": "P"}},
+                           verification_environment=lambda t: {"service_command": ["x"], "host": "candidate", "service_port": 8080, "workspace": "/ws"})
+    for phase in (1, 2):
+        c = context(phase)
+        assert (T.TEST_BEHAVIOUR_RULE in c._test_environment({"kind": "VERIFICATION_JOB"})[0].text) is (phase == 2)
+        assert (T.BUILDER_PROTOCOL_RULE in c._verification_environment({"kind": "IMPLEMENTATION"})[0].text) is (phase == 2)
+
+
+def test_the_phase_2_text_on_quality_targets_says_what_the_gate_measures():
+    """The text is this code's constant; what is measured is read from the gate's own reader (quality_route.measures)."""
+    import re as _re
+    from asmh.context.task_context import NFR_PHASE2_RULE as text
+    from asmh.verify.quality_route import MEASURED, UNSEEN, measures
+
+    def how(target):
+        return measures({"kind": "NON_FUNCTIONAL", "quality_characteristic": "performance efficiency", "target": target})
+    quoted = _re.findall(r"`([^`]+)`", text)
+    examples = {q: how(q) for q in quoted if _re.search(r"[<>]=? \d", q)}
+    assert list(examples.values()) == ["RESPONSE_TIME", "MEMORY", "THROUGHPUT"], examples
+    for stat in ("median", "mean", "max"):
+        assert how(f"{stat} response time <= 200 ms") == how(f"{stat} latency < 200 ms") == "RESPONSE_TIME"
+    assert how("p95 response time >= 200 ms") is how("peak memory >= 256 MB") is how("throughput <= 50 requests/s") is None
+    counted = [q for q in quoted if q in MEASURED]
+    assert len(counted) == 6 and all(how(f"{q} <= 10 count") == "TREE" for q in counted)
+    assert all(how(f"{q} <= 10 {u}") == "TREE" for q in ("source size", "largest file size") if q in quoted for u in ("bytes", "KB", "MB"))
+    assert set(UNSEEN["PRODUCT_JOURNEY"]) == {"RESPONSE_TIME", "MEMORY", "THROUGHPUT"}               # a command line product shows none
+    assert how("availability >= 99.9 %") is how("throughput under load >= 50 requests/s") is how("p95 latency <= 200 ms at 50 users") is None
+
+
+# ----------------------------------------------- V-UC-07: a common number does not take the approver's reason away
+UC07_TEST = """def test_units(client):
+    r = client.post('/convert', json={'c': 37.5})
+    assert r.status_code == 200
+    assert r.json()['f'] == 99.5
+    assert client.get('/units/kilogram').json()['table'] == 'measurement_units'
+    assert client.post('/login', json={'user': 'olivia', 'password': 'right'}).status_code == 429
+"""
+
+
+@pytest.mark.parametrize("said, shown", [
+    ("Answer 200 for a good request, not 201.", True), ("The page is slow, load it in under 200 ms.", True),
+    ("Split the module, it has 200 lines too many.", True), ("The hidden test expects 200.", True),
+    ("The hidden test posts c=37.5 to /convert.", False), ("Status must be 429 at the fourth login.", True),
+    ("The table is measurement_units.", False)])
+def test_v_uc_07_an_http_status_every_web_test_holds_reveals_nothing(said, shown):
+    from asmh.context.task_context import words_reveal
+    assert words_reveal(said, [UC07_TEST], ["A POST to /convert returns the result."]) is not shown
+
+
+@pytest.mark.parametrize("said, shown", [
+    ("The total must be 500.", False), ("For 25 pieces at 20 it is 500.", False), ("Answer 404 when nothing is there.", True),
+    ("The page has 5000 rows too many.", True), ("The reference is INV-\n7731.", False), ("The reference is INV-7731.", False),
+    ("Keep the page.\nSplit the module.", True)])
+def test_v_wc_03_a_common_number_is_common_only_as_a_status(said, shown):
+    from asmh.context.task_context import words_reveal
+    test = ("def test_total(client):\n    response = client.post('http://localhost/orders', json={'qty': 25})\n"
+            "    assert response.json()['total'] == 500\n    assert response.json()['ref'] == 'INV-7731'\n"
+            "    assert client.get('/orders/9').status_code == 404\n")
+    assert words_reveal(said, [test], ["A POST to /orders returns the total."]) is not shown
+
+
+@pytest.mark.parametrize("line, common", [
+    ("assert (r.status_code, r.json()['total']) == (200, 500)", False), ("assert r.status_code == 200 and r.json()['total'] == 500", False),
+    ("assert r.status_code == 500 and r.json()['total'] == 500", False), ("assert sum(codes) == 500", False), ("assert x.status_count == 500", False),
+    ("assert barcode == 500", False), ("assert total == 500  # status", False), ("assert error_code == 500", False),
+    ("assert r.json() == {'status': 'open', 'total': 500}", False), ("f(r.status_code, total, 500)", False),
+    ("assert client.get('http://x/y').json()['n'] == 500", False), ("assert r.status_code == 200, 500", False),
+    ("assert r.status_code == 500, r.text", True), ("assert r.status == 500 and r.json()['total'] == 7", True), ("assert r['status'] == '500'", True),
+    ("assert r.status_code in (200, 500)", True), ("assert r.status_code not in [500, 502]", True), ("assert 500 == r.status_code", True),
+    ("self.assertEqual(r.status_code, 500)", True), ("self.assertEqual(500, r.status_code)", True), ("assert_status(r, 500)", True),
+    ("abort(500)", True), ("raise HTTPException(500)", True), ("expect(res.status).toBe(500)", True), ('[ "$code" -eq 500 ]', True),
+    ("assert line == b'HTTP/1.1 500 Internal'", True), ("respx.get('/x').respond(status_code=500)", True), ("assert exc.value.code == 500", True)])
+def test_v_xc_05_only_the_number_that_is_compared_with_a_status_is_common(line, common):
+    from asmh.context.task_context import words_reveal
+    assert words_reveal("The hidden test expects 500.", [f"def test_x(client):\n    {line}\n"], ["Orders page."]) is not common
+
+
+@pytest.mark.parametrize("line, said, shown", [
+    ("assert r.status_code in (400, 422)", "Bad input answers 400.", True), ("assert r.status_code in (400, 422)", "Bad input answers 422.", True),
+    ("assert r.status_code == 409", "A second order answers 409.", True), ("assert r.status_code == 429", "Too many answer 429.", True),
+    ("assert r.status_code == 409 and r.json()['left'] == 409", "It is 409.", False),
+    ("assert r.status_code in (200, 299)", "It answers 200.", True), ("assert r.status_code in (200, 299)", "It is 299.", False)])      # no HTTP number
+def test_v_waa_04_every_number_of_the_http_standard_is_a_status_and_no_other_is(line, said, shown):
+    from asmh.context.task_context import words_reveal
+    assert words_reveal(said, [f"def test_x(r):\n    {line}\n"], ["Orders page."]) is not shown
+
+
+_STATUS_CASES = json.loads((Path(__file__).parent / "data/status_number_cases.json").read_text())
+
+
+@pytest.mark.parametrize("form", [lambda x: x, lambda x: "r = c.get('/x')\n" + x + "\n", lambda x: x.replace("\n", "\r\n")], ids=["alone", "after a request", "crlf"])
+@pytest.mark.parametrize("kind,line", [(k, x) for k in ("tells", "common") for x in _STATUS_CASES[k]])
+def test_a_common_number_is_common_only_where_the_test_holds_it_as_a_status(kind, line, form):
+    """V-ZC-02 (FR-VR-15): the compared elements are paired; a comma beside a status is no comparison."""
+    from asmh.context.task_context import words_reveal
+    if kind == "tells":
+        assert words_reveal("The hidden test expects the total to be 500.", [form(line)], ["Orders page."])
+    else:
+        assert not words_reveal("A missing page answers 404.", [form(line)], ["Orders page."])
+
+
+def test_v_xc_05_a_value_over_the_end_of_a_line_whatever_ends_it():
+    from asmh.context.task_context import words_reveal
+    for end in ("\n", "\r\n", "\r", "\u2028"):
+        assert words_reveal(f"The reference is INV-{end}7731.", ["assert ref == 'INV-7731'"])
+        assert words_reveal(f"It says 'order not{end} found here'.", ["assert m == 'order not found here'"])
+
+
+def test_v_xc_05_long_material_is_read_in_a_moment():
+    import time
+
+    from asmh.context.task_context import words_reveal
+    t0 = time.monotonic()
+    for text in ("status" + "'" * 40_000, "status == (" + "200, " * 20_000, "200" + " " * 40_000 + "x", "200 == " + "a." * 20_000,
+                 "HTTP" * 10_000 + "(", "a status " * 5_000):
+        words_reveal("The page is slow.", [text])
+    assert time.monotonic() - t0 < 10
+
+
+def test_v_uc_07_only_the_sentence_that_tells_something_is_withheld():
+    from asmh.context.task_context import WITHHELD_SENTENCE as W, without_revealing, words_reveal
+
+    def rest(said):
+        return without_revealing(said, lambda x: words_reveal(x, [UC07_TEST], of=said))
+    assert rest("Keep one table. The result for 37.5 must be 99.5. Use kelvin too.\nNo second service.") == \
+        f"Keep one table.\n{W}\nUse kelvin too.\nNo second service."
+    assert rest("It must be 99.5! So c is 37.5. Fix the page.") == f"{W}\nFix the page."
+    assert rest("Read the test. It says 5 and olivia_x.") == "Read the test.\nIt says 5 and olivia_x."      # nothing of it
+    # a quotation over several sentences, or nothing left: the words go as a whole
+    assert rest("The value is 99.5.") is None
+    split = "Look at client.\nPost login json user\nolivia password right."
+    assert words_reveal(split, [UC07_TEST]) and rest(split) is None
+    # what the sentence before says of a test counts for a short value
+    short = "def test_a():\n    assert f(4) == 7\n"
+    assert not words_reveal("It gives 7.", [short]) and words_reveal("It gives 7.", [short], of="See the test. It gives 7.")

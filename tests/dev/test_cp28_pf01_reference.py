@@ -184,6 +184,17 @@ def test_pass_verdict_from_synthetic_pytest_output(tmp_path):
     assert "concurrent policy decisions: 600" in (tmp_path / "out" / PF.LOG).read_text()
 
 
+def test_what_the_cpus_did_is_recorded_and_decides_nothing(tmp_path):
+    """A machine without any idle time is measured like every other: CR-0034 lists the reasons to refuse."""
+    status, rec, _ = run(tmp_path / "unreadable")
+    assert status == 0 and rec["machine_before"]["cpu_percent"] is None and len(rec["machine_after"]["fixed_work_ms"]) == 5
+    a, b = (dict(zip(PF.CPU_KINDS, v, strict=True)) for v in ((10, 0, 10, 80, 0, 0, 0, 0), (110, 0, 10, 80, 0, 0, 0, 100)))
+    assert PF.cpu_shares(a, b) == dict.fromkeys(PF.CPU_KINDS, 0.0) | {"user": 50.0, "steal": 50.0}
+    assert PF.cpu_shares(a, a) is None and PF.cpu_shares(None, b) is None
+    ticks = PF.cpu_ticks()
+    assert set(ticks) == set(PF.CPU_KINDS) and ticks["idle"] > 0
+
+
 @pytest.mark.parametrize("measure,why", [
     (Measure(text=LINE.format(p50="20.00", p95="52.85", p99="80.00")), "p95 52.85 ms is not under 50.0 ms"),
     (Measure(text=LINE.format(p50="20.00", p95="49.99", p99="250.00")), "p99 250.0 ms is not under 250.0 ms"),

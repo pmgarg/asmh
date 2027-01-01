@@ -18,11 +18,11 @@ from __future__ import annotations
 
 from functools import lru_cache
 from importlib import resources
-from typing import Any, Iterable, Mapping
+from typing import Any, Callable, Iterable, Mapping
 
 import yaml
 
-from asmh.core.api import GuardContext, PolicyDenied, ValidationError, record_digest, thaw
+from asmh.core.api import GuardContext, PolicyDenied, RUNTIME_PHASE, ValidationError, named_in, record_digest, thaw
 from asmh.req.linter import criterion_ids, lint_criteria
 from asmh.schemas import k5
 
@@ -63,9 +63,28 @@ CONSTRAINT_REFUSAL = (
     "owner's source review, CR-0017). Cite the request part in the requirement's source_refs as usual.")
 
 
-def constraint_refusal(body: Any) -> str | None:
+# Phase 2 (S2.2.1, S2.2.5): the evidence the control plane collects itself before a merge (asmh.sched.phase2_constraints)
+CONSTRAINT_PHASE = 2
+COLLECTED_EVIDENCE = ("DIFF", "SOURCE", "COMMIT_MESSAGE", "TRAJECTORY")
+
+
+def _phase2_refusal(b: Mapping[str, Any]) -> str | None:
+    """From phase 2 a constraint is accepted for review when this control plane can decide its check before the merge."""
+    if b.get("relation") or b.get("check_kind") in ("MANUAL", "LLM_JUDGE"):
+        return None                              # a composite of constraints, or a QA human's recorded check
+    if b.get("check_kind") == "RULE" and b.get("evidence_type") in COLLECTED_EVIDENCE:
+        return None
+    return (f"constraint.add is refused (CR-0023): no check of kind {b.get('check_kind')} over {b.get('evidence_type')} "
+            f"evidence is evaluated before merge (evaluated: RULE over {list(COLLECTED_EVIDENCE)}, MANUAL, LLM_JUDGE), "
+            "so it would be an unverified obligation. State the rule as an acceptance criterion or a `prohibitions` "
+            "entry of a requirement.")
+
+
+def constraint_refusal(body: Any, *, phase: int = RUNTIME_PHASE) -> str | None:
     """Why a constraint.add body is refused (CR-0023), or None when an evaluator for its check is registered."""
     b = thaw(body) if isinstance(body, Mapping) else {}
+    if phase >= CONSTRAINT_PHASE:
+        return _phase2_refusal(b)
     checker = b.get("checker") if isinstance(b.get("checker"), Mapping) else {}
     kind, name = b.get("check_kind"), checker.get("name")
     if (kind, name) in CONSTRAINT_EVALUATORS or (kind, None) in CONSTRAINT_EVALUATORS:
@@ -261,13 +280,54 @@ def content_problems(data: Mapping[str, Any]) -> list[str]:
 
 # ----------------------------------------------------------------------------------------- SPEC binding and sign-off
 
-def spec_binding(data: Mapping[str, Any]) -> str:
-    """What a SPEC approval binds: the requirement's content and its clarifications (kernel digest_of requirement).
-    Not the projection counter, which the approval's own Q02 changes."""
+# Independent review CP33-IR03 (FR-GT-05, FR-RQ-13): EVERY field that says what the requirement means, where it comes from or
+# what it rests on is bound, so changing one of them (the kind, a source, an assumption, a dependency ...) is new content no
+# earlier approval covers. A field is in exactly one of the two tuples below; test_cp33_requirement_binding.py refuses a draft
+# or a derived child that carries a field in neither.
+SPEC_CONTENT = ("id", "version", "data_class", "title", "statement", "kind", "priority", "critical", "acceptance_criteria",
+                "criteria", "prohibitions", "quality_characteristic", "target", "source_refs", "assumption_ids",
+                "parent", "depends_on", "supersedes", "clarifications", "rationale", "derived_from")
+# not what is approved: whose record it is and when (its authors are bound by the review set), the link to the report the cited
+# assumptions were recorded in (the approvals bind the assumption records themselves, cited_assumptions; the link alone would
+# make a denied draft resent unchanged under a new report look revised), what the controller derives from the content (lint,
+# ambiguity flag, reviews, scope) and what follows an approval
+SPEC_NOT_CONTENT = ("project_id", "created_at", "created_by", "elicitation_report", "lint_errors", "blocking_ambiguity",
+                    "needs_spec_approval", "scope_review", "derivation_scope", "review", "review_set", "review_binding", "quality_defects",
+                    "quality_review", "returned_with_set", "spec_submitted_by", "pending_change", "approver", "stale", "state",
+                    "digest")
+
+
+def spec_content(data: Mapping[str, Any]) -> dict[str, Any]:
+    """The requirement content a SPEC approval and the requirement review bind and the review packet shows, without its empty
+    fields. Of ``derived_from`` the parent version and the criterion trace (``adds_behaviour`` is the scope review's)."""
     d = thaw(data)
-    return record_digest({"id": d["id"], "version": d["version"], "c": d.get("criteria", []),
-                          "ac": d.get("acceptance_criteria", []), "s": d["statement"], "p": d.get("priority"),
-                          "cl": d.get("clarifications", [])})
+    out = {k: d[k] for k in SPEC_CONTENT if d.get(k) not in (None, [], {}, "")}
+    if "derived_from" in out:
+        out["derived_from"] = {k: out["derived_from"].get(k) for k in ("parent", "criterion_trace")}
+    return out
+
+
+def spec_binding(data: Mapping[str, Any]) -> str:
+    """What a SPEC approval binds: the digest of the requirement's content (spec_content), so any rework of it is new content
+    that is reviewed again (paid run 51946599942: a failed title), never the denied one resubmitted. Not the projection
+    counter, which the approval's own Q02 changes."""
+    return record_digest(spec_content(data))
+
+
+def cited_assumptions(view: Any, data: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The assumption records the requirement cites, as recorded: of the elicitation report it links, else the project's latest
+    report holding that id. The requirement names them by id only, so the approvals bind these records too (CP33-IR03). An id
+    no report holds is shown and bound as such."""
+    d = thaw(data)
+    ids = sorted(set(d.get("assumption_ids") or ()))
+    if not ids:
+        return []
+    from asmh.req import coverage
+    link = view.projection("record:elicitation_report", (d.get("elicitation_report") or {}).get("artifact_id") or "")
+    known = {a["id"]: a for a in coverage.report_entries(coverage.project_reports(view, d.get("project_id", "")))[0]}
+    if link is not None:
+        known.update(report_assumptions([thaw(link.data).get("report") or {}]))
+    return [dict(known.get(i) or {"id": i, "statement": None}) for i in ids]
 
 
 def unvalidated_assumptions(data: Mapping[str, Any], assumptions: Mapping[str, Mapping[str, Any]]) -> list[str]:
@@ -282,10 +342,11 @@ def unvalidated_assumptions(data: Mapping[str, Any], assumptions: Mapping[str, M
 
 def spec_approval_request(data: Mapping[str, Any], assumptions: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
     """Q01's `payload.approval` in WS-B's contract (asmh.policy approvals PAYLOAD_KEYS): kind, subject {type, id} and
-    the UNVALIDATED assumptions to acknowledge. What the approval binds is not sent: B's effect asks the subject's
+    the UNVALIDATED assumptions to acknowledge, and who wrote the content: an author never approves it (FR-POL-06). What the approval binds is not sent: B's effect asks the subject's
     binds provider (`requirement_binds`), so the version and the content digest come from current state."""
+    from asmh.req.review import requirement_authors
     d = thaw(data)
-    return {"kind": "SPEC", "subject": {"type": "requirement", "id": d["id"]},
+    return {"kind": "SPEC", "subject": {"type": "requirement", "id": d["id"]}, "authors": requirement_authors(d),
             "must_acknowledge": unvalidated_assumptions(d, assumptions)}
 
 
@@ -295,7 +356,7 @@ NOT_CURRENT = ("SUPERSEDED", "WITHDRAWN")       # requirement states that bind n
 def requirement_binds(view: Any, requirement_id: str) -> dict[str, Any] | None:
     """Binds provider for subject type `requirement` (WS-B make_effects / ApprovalGuards): a SPEC approval binds the
     requirement version, the digest of its content and clarifications (spec_binding) and the digest of the automated
-    review (FR-RQ-07) attached to exactly that content. Any change to either makes the approval's binds digest stale
+    review (FR-RQ-07) attached to exactly that content, and the assumption records it cites (CP33-IR03). Any change to either makes the approval's binds digest stale
     (409 on grant, approval_current false).
 
     Checkpoint 13 C5: this provider runs inside EVERY Q01 transaction (B's approval.request(SPEC) effect), whatever
@@ -312,16 +373,19 @@ def requirement_binds(view: Any, requirement_id: str) -> dict[str, Any] | None:
     if review_binding_problem(d) or content_problems(d):
         return None                     # FR-RQ-02: no priority or no criteria binds nothing, on every Q01 path
     digests = [spec_binding(d), record_digest(d["review"])]
+    if assumed := cited_assumptions(view, d):
+        digests.append(record_digest({"assumptions": assumed}))
     if not d.get("derived_from"):
         # CR-0021 section 10: the request coverage report is bound by its own digest; a report that no longer
-        # describes the accepted request, the requirements or the owner resolutions makes the approval not current
+        # describes the accepted request, the requirements or the owner resolutions makes the approval not current. V-TA-03: a
+        # proposed next version of an approved requirement is not one of them until it is approved, and never if it is withdrawn
         from asmh.req import coverage
         cov = d["review"].get("coverage")
         if cov is None:
             if coverage.enabled() and coverage.accepted_request(view, d["project_id"]) is not None:
                 return None                     # the pass is on: a review without its coverage report binds nothing
         else:
-            if coverage.report_stale(view, d["project_id"], cov):
+            if coverage.report_stale(view, d["project_id"], cov, of_approved=p.state == "APPROVED"):
                 return None
             digests.append(record_digest(cov))
     return {"requirement_versions": [{"id": d["id"], "version": d["version"]}], "artifact_digests": digests}
@@ -330,38 +394,47 @@ def requirement_binds(view: Any, requirement_id: str) -> dict[str, Any] | None:
 # ----------------------------------------------------------------------------------------- human REQUIREMENT_REVIEW gate
 # cp22 F-runtime-02 (owner decision 2026-12-18): readers over controller records only (C06.7, FR-RQ-13).
 
-def current_review_set(view: Any, project_id: str) -> tuple[list[dict[str, Any]], str | None, str]:
-    """(set entries, stakeholder map digest or None, set digest) of the project's requirement set as it is now."""
+def current_review_set(view: Any, project_id: str, *, in_force: bool = False) -> tuple[list[dict[str, Any]], str | None, str]:
+    """(set entries, stakeholder map digest or None, set digest) of the project's requirement set as it is now. `in_force`: without
+    the proposed next version of an approved requirement, which changes nothing until it is approved (V-TA-03, CR-0083)."""
     from asmh.req import review as RV
+    from asmh.req.withdrawal import standing
     members = [(p.state, p.data) for p in view.projections("requirement")
                if p.data.get("project_id") == project_id and RV.in_review_set(p.state, p.data)]
-    entries = RV.set_entries(members, spec_binding)
+    if in_force:
+        from asmh.req.coverage import pending_changes
+        pending = pending_changes(view, project_id)
+        members = [(state, d) for state, d in members if d.get("id") not in pending]
+    entries = RV.set_entries(members, spec_binding, lambda d: cited_assumptions(view, d))
     m = view.projection(f"record:{RV.MAP_RECORD}", project_id)
     map_digest = thaw(m.data).get("digest") if m is not None else None
-    return entries, map_digest, RV.set_digest(entries, map_digest)
+    return entries, map_digest, RV.set_digest(entries, map_digest, standing(view, project_id, entries))
 
 
 def requirement_review_binds(view: Any, review_id: str) -> dict[str, Any] | None:
     """Binds provider for subject type `requirement_review` (the REVIEW approval of a human verdict record): the
     record and the set digest it was made for. None once the project's requirement set or stakeholder map changed, so
-    the REVIEW approval cannot be granted and goes STALE (FR-GT-05)."""
+    the REVIEW approval cannot be granted and goes STALE (FR-GT-05). A proposed change of an approved requirement is no such change
+    (V-TA-03): the review stays that of the set in force; `spec_quality_problem` never lets it approve the proposed version."""
     from asmh.req import review as RV
     p = view.projection(f"record:{RV.QUALITY_RECORD}", review_id)
     if p is None:
         return None
     rec = thaw(p.data)
-    if current_review_set(view, rec.get("project_id", ""))[2] != rec.get("set_digest"):
+    if rec.get("set_digest") not in (current_review_set(view, rec.get("project_id", ""), in_force=f)[2] for f in (False, True)):
         return None
     return {"artifact_digests": [RV.review_binding(rec)]}
 
 
-def spec_quality_problem(view: Any, requirement_id: str, approver: str | None = None) -> str | None:
+def spec_quality_problem(view: Any, requirement_id: str, approver: str | None = None, *,
+                         other_person: Callable[[str, str], str | None] | None = None) -> str | None:
     """Why SPEC approval of this requirement is blocked by the independent requirement-quality review (C06.7,
     FR-RQ-13; cp22 F-runtime-02), or None. Needed: the review the requirement names (`quality_review`) is the
     recorded one, made for the project's CURRENT requirement set and stakeholder map, covering this requirement at its
     current content, with a verdict on every item and every verdict PASS, decided by a human who is no author of the
     set and no simulated stakeholder, whose REVIEW approval of exactly that record is GRANTED by that same human. A
-    simulated stakeholder never grants the SPEC approval either (`approver`)."""
+    simulated stakeholder never grants the SPEC approval either (`approver`). `other_person(who, author)`: why the owner's register does not show
+    them to be two people now (V-ZA-02); without it nobody is shown to be another person than a human author."""
     from asmh.req import review as RV
     p = view.projection("requirement", requirement_id)
     if p is None:
@@ -370,8 +443,13 @@ def spec_quality_problem(view: Any, requirement_id: str, approver: str | None = 
     pid = d.get("project_id", "")
     m = view.projection(f"record:{RV.MAP_RECORD}", pid)
     smap = thaw(m.data).get("map") if m is not None else None
-    if approver is not None and approver in RV.simulated_stakeholders(smap):
+    if approver is not None and named_in(approver, RV.simulated_stakeholders(smap)):
         return f"{approver} is a simulated stakeholder: a simulated persona never approves anything (C06.7)"
+    if approver is not None and named_in(approver, RV.requirement_authors(d)):
+        return f"{approver} wrote {requirement_id}: an author never approves it (FR-POL-06)"
+    author = RV.human_author(d)
+    if author and approver is not None and (why := not_shown(other_person, approver, author)):
+        return f"{why} (FR-POL-06, CR-0083)"
     ptr = d.get("quality_review")
     if not isinstance(ptr, Mapping) or not isinstance(ptr.get("review_id"), str):
         return f"no independent requirement-quality review (REQUIREMENT_REVIEW) of {requirement_id} (C06.7)"
@@ -401,10 +479,12 @@ def spec_quality_problem(view: Any, requirement_id: str, approver: str | None = 
     if defects:
         return f"requirement-quality defects block SPEC approval: {dict(list(defects.items())[:3])}"
     reviewer = rec.get("reviewer") or {}
-    authors = {a for e in rec.get("set") or () for a in e.get("authors") or ()}
-    if reviewer.get("kind") != "human" or not reviewer.get("id") or reviewer["id"] in authors \
-            or reviewer["id"] in RV.simulated_stakeholders(smap):
+    authors = RV.barred(rec)
+    if reviewer.get("kind") != "human" or not reviewer.get("id") or named_in(reviewer["id"], authors) \
+            or named_in(reviewer["id"], RV.simulated_stakeholders(smap)):
         return "the requirement-quality reviewer is not a human independent of the authors"
+    if author and (why := not_shown(other_person, reviewer["id"], author)):
+        return f"the requirement-quality reviewer is not shown to be independent now: {why} (CR-0083); {way_on(requirement_id)}"
     want = RV.review_binding(rec)
     for a in view.projections("approval"):
         ad = a.data
@@ -415,6 +495,16 @@ def spec_quality_problem(view: Any, requirement_id: str, approver: str | None = 
                 and (ad.get("approver") or {}).get("id") == reviewer["id"]):
             return None
     return "the requirement-quality review is not GRANTED (REVIEW approval) by its reviewer for the current binding"
+
+
+def way_on(requirement: str) -> str:
+    """What to do with a change whose review does not count any more: a review is given once, so nobody can repeat it (V-WAA-01)."""
+    return (f"unless the register is put right, an owner withdraws {requirement} (owner operation REQUIREMENT_CHANGE / withdraw, targets "
+            "requirement, reason) and the change is proposed again")
+
+
+def not_shown(other_person: Callable[[str, str], str | None] | None, who: str, author: str) -> str | None:
+    return f"no register says whether {who} is another person than {author}" if other_person is None else other_person(who, author)
 
 
 def review_binding_problem(data: Mapping[str, Any]) -> str | None:
@@ -486,14 +576,27 @@ def spec_submit_problems(data: Mapping[str, Any], state: str, review: Mapping[st
 # ----------------------------------------------------------------------------------------- versions and clarifications
 
 def new_version(old: Mapping[str, Any], old_state: str, *, new_id: str, task: Mapping[str, Any],
-                body: Mapping[str, Any], reports: Iterable[Mapping[str, Any]] = (), created_at: str) -> dict[str, Any]:
+                body: Mapping[str, Any], reports: Iterable[Mapping[str, Any]] = (), created_at: str,
+                elicitation_report: Mapping[str, Any] | None = None, elicitation_ref: Mapping[str, str] | None = None) -> dict[str, Any]:
     """A changed requirement is a new DRAFT entity superseding an APPROVED one; it needs Q01 and a SPEC approval,
     and only once it is APPROVED may the old version take Q04 (kernel propose_requirement_version)."""
     if old_state != "APPROVED":
         raise ValidationError(f"{old['id']} is {old_state}; only an APPROVED version can be superseded")
-    return requirement_draft(req_id=new_id, project_id=old["project_id"], task=task, body=body, reports=reports,
+    data = requirement_draft(req_id=new_id, project_id=old["project_id"], task=task, body=body, reports=reports,
                              created_at=created_at, version=int(old["version"]) + 1, supersedes=old["id"],
+                             elicitation_report=elicitation_report, elicitation_ref=elicitation_ref,
                              data_class=old.get("data_class", "SPEC"))
+    return {**data, "clarifications": kept_clarifications(old, data)}
+
+
+def kept_clarifications(old: Mapping[str, Any], new: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """FR-04-7: the owner's answers recorded on `old`, for its revision or next version `new`: an answer is applied once, so what is left
+    out here is lost. Each keeps its author; it names a criterion only while that criterion reads the same."""
+    o = thaw(old)
+    said = {tuple(c[k] for k in ("given", "when", "then")): c["id"] for c in reversed(new["acceptance_criteria"])}
+    now = {c["id"]: said.get(tuple(c[k] for k in ("given", "when", "then"))) for c in o["acceptance_criteria"]}
+    return [{**c, "criterion": now.get(c.get("criterion"))}
+            for c in [*(o.get("clarifications") or []), *([o["pending_change"]] if o.get("pending_change") else [])]]
 
 
 def clarification(data: Mapping[str, Any], state: str, *, task: Mapping[str, Any], body: Mapping[str, Any],

@@ -15,13 +15,13 @@ from __future__ import annotations
 import re
 import shutil
 import subprocess
-import tempfile
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Mapping
 
+from asmh.core.api import workdirs
 from asmh.core.api import ValidationError, freeze
 
 SETTINGS = ("SINGLE_STEP", "MULTI_STEP", "PROJECT_COMPLETION", "PROJECT_CREATION", "BROWNFIELD_CHANGE")
@@ -31,10 +31,10 @@ SCENARIOS = ("GREENFIELD_SAAS", "LARGE_BROWNFIELD_CHANGE", "LEGACY_MIGRATION", "
 PROJECT_METRICS = ("BUILD_SUCCESS", "REQUIREMENT_COVERAGE", "PUBLIC_INTERFACE_COMPATIBILITY", "REPO_INTEGRATION",
                    "COMPLETE_PRODUCT_SUCCESS")
 COVERAGE_TAGS = ("PROJECT_CREATION_FROM_REQUIREMENTS", "LIBRARY_FROM_SPEC")   # C17.5 obligations not in setting
-_ID = re.compile(r"^[a-z0-9][a-z0-9-]{2,63}$")
+_ID = re.compile(r"^[a-z0-9][a-z0-9-]{2,63}\Z")
 _BEH = re.compile(r"\[(B\d+)\]")
-_SHA = re.compile(r"^[0-9a-f]{40}$")
-_SYMBOL = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$")
+_SHA = re.compile(r"^[0-9a-f]{40}\Z")
+_SYMBOL = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*\Z")
 
 
 @dataclass(frozen=True)
@@ -221,7 +221,7 @@ def spec_coverage(task: TaskPackage) -> list[str]:
 
 
 def _git(args: list[str], cwd: Path | None = None) -> str:
-    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True,
+    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True, errors="backslashreplace",
                           env={"GIT_TERMINAL_PROMPT": "0", "PATH": "/usr/bin:/bin:/usr/local/bin",
                                "HOME": str(Path.home())}).stdout.strip()
 
@@ -270,7 +270,7 @@ def materialise_start(task: TaskPackage, dest: Path, cache: Path) -> None:
         if dirty:
             raise ValidationError(f"{task.id}: cached checkout is contaminated (modified or untracked files): "
                                   f"{dirty.splitlines()[:5]}")
-        with tempfile.TemporaryDirectory(prefix="asmh-idx-") as t:
+        with workdirs.held("idx") as t:
             env = _git_env({"GIT_DIR": str(repo / ".git"), "GIT_WORK_TREE": str(dest),
                             "GIT_INDEX_FILE": str(Path(t) / "index")})
             subprocess.run(["git", "read-tree", tree], cwd=dest, env=env, check=True, capture_output=True)

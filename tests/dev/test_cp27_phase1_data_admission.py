@@ -31,7 +31,7 @@ from __future__ import annotations
 
 import pytest
 
-from asmh.core.api import PolicyDenied, SqliteStateStore, thaw
+from asmh.core.api import RUNTIME_PHASE, PolicyDenied, SqliteStateStore, thaw
 from asmh.core.store import projection
 from asmh.security.api import RunRequirements
 from tests.dev import test_integration_flow as IF
@@ -168,7 +168,7 @@ def test_admitted_synthetic_or_public_data_runs_on_every_plane(tmp_path, identit
     on a development, unproved and proved plane alike (the restriction does not depend on encryption readiness)."""
     p, task, run, _ = _world(tmp_path, identity_keys, protection)
     rec = _admit(p, provenance)
-    assert rec["provenance"] == provenance and rec["phase"] == 1
+    assert rec["provenance"] == provenance and rec["phase"] == RUNTIME_PHASE
     ups = {"public": Offline()}
     st, _c, _o = _call(_gateway_for(p, (PUBLIC,), ups, SRC)({"run_id": run}))
     assert st == 200 and len(ups["public"].requests) == 1  # AT-NFR-PR-06: POSITIVE admitted-synthetic-or-public-run-proceeds-on-every-plane

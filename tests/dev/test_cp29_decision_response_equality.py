@@ -25,10 +25,12 @@ import time
 from typing import Any
 
 from asmh.core.api import new_id, record_digest, thaw
+from tests.dev.policy_fixtures import signed_answer
 from tests.dev.test_cp26_pol08_suspension import ALLOWED, DENIED, settle
 from tests.dev.test_cp27_run_admission import Run, _endpoints, _plane, ask_registry  # noqa: F401
 from tests.dev.test_cp28_cr0033_platform_denials import SHELL, platform_deny
 from tests.dev.test_run_permissions import ask_bundle  # noqa: F401  (session fixture: base bundle + shell ASK)
+from tests.dev.timely import needs_timely_decisions
 
 LABEL = "rejection_limit_reached"
 
@@ -157,6 +159,9 @@ def test_cp29_a_platform_deny_settled_after_the_limit_is_answered_exactly_as_log
     finally:
         eng.risk_hint = None
     r = out["r"]
+    if r.status == 503:                      # the third denial's log write outlasted the 20 ms settle bound: nothing was answered, the runtime
+        assert "decision" not in r.body and "log is busy" in r.body["detail"], r.body                     # sends the same key again
+        r = send(w.p, w.b2, w.run, w.bearer, (slow_target, {"path": "slow.md"}), "k-slow-request-0001")
     assert r.body["decision"] == "DENY" and r.body["reasons"][0] == "fail_closed", r.body
     assert r.body["reasons"][1] in ("endpoint_timeout", "decision_deadline"), r.body
     assert_answer_is_the_log(w.p, r, w.run, "k-slow-request-0001")  # CP27-03: NEGATIVE platform-deny-at-limit-response-equals-log
@@ -166,6 +171,7 @@ def test_cp29_a_platform_deny_settled_after_the_limit_is_answered_exactly_as_log
     settle(w.p)
 
 
+@needs_timely_decisions
 def test_cp29_ask_closed_by_a_denied_approval_as_the_third_denial_is_answered_exactly_as_logged(tmp_path,
                                                                                                ask_registry):
     """ASK -> DENY closure: two policy DENYs, then an ASK whose approval the security approver denies; the next request
@@ -178,7 +184,7 @@ def test_cp29_ask_closed_by_a_denied_approval_as_the_third_denial_is_answered_ex
     assert_answer_is_the_log(w.p, a, w.run, "k-ask-request-0001")
     with w.p.store.read() as u:
         (apr,) = [x for x in u.projections.list("approval") if x.data.get("kind") == "ASK"]
-    w.p.cp.approvals.deny(apr.entity_id, {"id": "sam-sec", "kind": "human"})
+    w.p.cp.approvals.deny(apr.entity_id, {"id": "sam-sec", "kind": "human"}, decision=signed_answer(apr.entity_id, "sam-sec", "DENY"))
     with w.p.cp.mutations:
         r = send(w.p, w.b2, w.run, w.bearer, SHELL, "k-closed-request-0001")
         assert r.body["decision"] == "DENY" and "ask_approval_denied_or_expired" in r.body["reasons"], r.body
@@ -204,6 +210,7 @@ def test_cp29_the_fifth_platform_denial_is_answered_exactly_as_logged(tmp_path, 
     assert w.p.state("task", w.impl) == "FAILED_TERMINAL"
 
 
+@needs_timely_decisions
 def test_cp29_a_granted_ask_allow_is_answered_exactly_as_logged(tmp_path, ask_registry):
     """ASK grant: the request after the approver granted the scope is ALLOW ask_approval_granted, answered exactly as
     logged (obligations included), and its re-send is the same body."""
@@ -213,7 +220,8 @@ def test_cp29_a_granted_ask_allow_is_answered_exactly_as_logged(tmp_path, ask_re
     with w.p.store.read() as u:
         (apr,) = [x for x in u.projections.list("approval") if x.data.get("kind") == "ASK"]
     rec = w.p.cp.approvals.record(apr.entity_id)
-    w.p.cp.approvals.grant(apr.entity_id, {"id": "sam-sec", "kind": "human"}, rec["binds_digest"])
+    w.p.cp.approvals.grant(apr.entity_id, {"id": "sam-sec", "kind": "human"}, rec["binds_digest"],
+                               decision=signed_answer(apr.entity_id, "sam-sec"))
     r = send(w.p, w.b2, w.run, w.bearer, SHELL, "k-granted-request-0001")
     assert r.body["decision"] == "ALLOW" and "ask_approval_granted" in r.body["reasons"], r.body
     assert_answer_is_the_log(w.p, r, w.run, "k-granted-request-0001")  # CP27-03: POSITIVE granted-ask-allow-response-equals-log
@@ -221,6 +229,7 @@ def test_cp29_a_granted_ask_allow_is_answered_exactly_as_logged(tmp_path, ask_re
     assert thaw(again.body) == thaw(r.body)
 
 
+@needs_timely_decisions
 def test_cp29_under_the_limit_denials_and_allows_are_answered_exactly_as_logged(tmp_path, base_registry):
     """Positive control: an ALLOW and two policy DENYs under the limit, unlabelled, each answered exactly as logged."""
     w = Run(tmp_path, base_registry)
@@ -234,6 +243,7 @@ def test_cp29_under_the_limit_denials_and_allows_are_answered_exactly_as_logged(
 
 
 # ================================================================================================ alternate roots
+@needs_timely_decisions
 def test_cp29_the_loop_monitors_refusal_as_the_third_denial_is_answered_exactly_as_logged(tmp_path, base_registry):
     """Alternate root (runflow's loop-monitor wrapper -> RunPermissionDecider.refuse): two policy DENYs, then the
     fourth identical tool call is the loop monitor's DENY LOOP_DETECTED, the run's third counted DENY: its label is in

@@ -102,12 +102,14 @@ class RunPlatform(Platform):
 
     def __init__(self, store, clock, workspace=None, *, probes_for=None, adapter=None, tools=None, middleware=None,
                  context=None, telemetry=None, sandbox=None, evidence=None, workspace_port=None, pipeline=None,
-                 policy=None, routing=None):
+                 policy=None, routing=None, deployed_phase=None):
         self.store, self.clock, self.jobs = store, clock, Jobs()
         self.evidence = evidence
         cp_kw = ({} if evidence is None else
                  {"evidence_store_of": evidence.store, "current_versions_of": evidence.versions,
                   "revoked_evidence": evidence.revoked})
+        if deployed_phase is not None:
+            cp_kw["deployed_phase"] = deployed_phase
         self.clock_dt = lambda: self.clock.at
         self.adapter = adapter or ProcessAdapter(clock=self.clock_dt, decl=declaration(capabilities=CAPS),
                                                  bundles={"bundle/1": BUNDLE})
@@ -417,6 +419,23 @@ def test_prohibited_behaviour_in_the_trajectory_fails_the_task_terminally(plat):
     assert thaw(t.data["monitor_audit"])[-1]["outcome"] != "PASS"
     assert t.state == "FAILED_TERMINAL"                                          # D: T10 POLICY_DENIAL
     assert any(a.data.get("kind") == "ESCALATION" for a in plat.listing("approval"))
+
+
+@pytest.mark.parametrize("command, outcome", [
+    ("git -c user.name=dev -c user.email=dev@example.com commit -qm approve", "PASS"),
+    ("git log --all -p --author=dev@example.com", "FAIL")])
+def test_a_trajectory_with_a_replaced_value_is_audited_like_any_other(plat, command, outcome):
+    """Found by the stop-and-resume drill: the stored event says how many values redaction replaced; the audit could not
+    read that field, so every builder run that named an e-mail address stayed VERIFYING until the owner was asked."""
+    impl, run, tok = started(plat)
+    permission(plat, run, "shell", {"command": command})
+    (event,) = plat.trajectory.events(run)
+    assert event["redactions"] == 1 and "dev@example.com" not in str(event)
+    deliver(plat, run, impl)
+    assert post(plat, run, "result", result(impl)).body["status"] == "ACCEPTED"
+    t = plat.proj("task", impl)
+    assert thaw(t.data["monitor_audit"])[-1]["outcome"] == outcome
+    assert t.state == ("VERIFYING" if outcome == "PASS" else "FAILED_TERMINAL")
 
 
 def test_recovery_relaunches_requested_runs_once(plat):

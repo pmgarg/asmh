@@ -32,7 +32,8 @@ def test_trial_on_the_real_runtime_reaches_a_verified_increment_with_no_stand_in
     F.USED_STANDINS.clear()
     try:
         p, rec, op, rt = F.trial(InMemoryStateStore(), evidence=evidence, rounds=400, work=tmp_path / "w",
-                                 merges=True, policy_registry=base_registry, pi=True)
+                                 merges=True, policy_registry=base_registry, pi=True,
+                                 plane_kw={"deployed_phase": 1})
         used = set(F.USED_STANDINS)
     finally:
         F.USED_STANDINS.update(earlier)
@@ -104,6 +105,11 @@ def test_trial_on_the_real_runtime_reaches_a_verified_increment_with_no_stand_in
     # CP16-01: every executed verification attempt of the project is in the history, each resolved on its own
     assert {v for k, v in det.items() if k.startswith("attempt:")} == {"CONTAINER_NOT_MICROVM"}, det
     assert st["verification_history"]["digest"] and st["verification_history"]["attempts"]
+    # KVM eval trial 51974119650: no record is left unclaimed, and phase 2's signed gate and trace judgements bind the registered environment
+    # of the verification (so in a microVM trial they are MICROVM and the trial's isolation check accepts it)
+    assert not [k for k in det if k.startswith("evidence")], det
+    judged = {v for k, v in det.items() if k.startswith("judgement:")}
+    assert judged == ({"CONTAINER_NOT_MICROVM"} if p.cp.phase2 is not None else set()), det
     assert {v for k, v in det.items() if k.startswith("run:")} <= {"CONTAINER_NOT_MICROVM",
                                                                   "UNAUTHENTICATED:no isolation record"}, det
     assert "MICROVM" not in st["isolation"], st["isolation"]

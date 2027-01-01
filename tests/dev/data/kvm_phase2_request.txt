@@ -1,0 +1,9 @@
+# a changed line here asks for one run of .github/workflows/kvm-phase2.yml on the free KVM runner
+1: first run of the three phase 2 microVM legs (2026-12-24)
+2: the discovered commands again, after the copy-back fix and the image's back ends (2026-12-24)
+3: the C++ evaluation repository: discovered commands and index (2026-12-24)
+4: the C++ evaluation repository again, with a guest that needs no iproute2 (2026-12-25)
+5: every leg on the version after review 7, with the owner-signed policy and CR-0070 (2026-12-25)
+2026-12-26 16:07 UTC: again, with the image search and the browser test corrected
+6: a product session in its own microVM (2026-12-26) legs=product
+7: every leg on the version joined with the verification service, for the reviewed final state (2026-12-27)

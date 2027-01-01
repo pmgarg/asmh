@@ -44,7 +44,7 @@ def test_the_plane_composes_every_component_on_the_real_control_plane(p, evidenc
     assert plane.system.product is plane.product and plane.worker.product is plane.product
     assert plane.integration is p.cp._integration[p.prj]               # the control plane's one controller of it
     assert plane.worker.controller_of(p.prj) is plane.integration and plane.worker.controller_of("prj_other") is None
-    assert set(plane.workers()) == {"verification", "system", "integration"}
+    assert set(plane.workers()) == {"verification", "system", "integration", "phase2"}
     # S1.9.6: level 4 falls back to the human semantic review; CP19-02: TEST_REVIEW gets the null-candidate run
     assert plane.verifier.semantic_review is not None
     assert p.cp.vacuity_of(p.prj) == (plane.verifier.executor, int(IF.TRIAL_PRODUCT.get("service_port", 8080)))

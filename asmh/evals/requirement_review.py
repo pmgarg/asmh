@@ -40,10 +40,10 @@ import json
 import os
 import shlex
 from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import Any, Callable
 
-from asmh.core.api import AsmhError, thaw
-from asmh.evals.review_files import move_aside, refuse_aside, write_json_atomic, write_text_atomic
+from asmh.core.api import AsmhError, ValidationError, documents, key_counts, same_json, thaw
+from asmh.evals.review_files import move_aside, placed, refuse_aside, write_json_atomic, write_text_atomic
 
 PACKET_FILE, DECISION_FILE, REFUSAL_FILE = "packet.json", "decision.json", "refused.txt"
 MAP_PACKET_FILE, MAP_FILE = "stakeholder-map-packet.json", "stakeholder-map.json"
@@ -134,10 +134,10 @@ class SignedRequirementReview:
         return DA.APPLIED, None
 
     def _read(self, f: Path) -> tuple[Any, bytes] | None:
-        try:
-            raw = f.read_bytes()
-        except OSError:
+        got = placed(f, self.log)
+        if got is None:
             return None
+        raw, _ = got
         try:
             return json.loads(raw.decode("utf-8")), raw
         except (ValueError, UnicodeDecodeError):
@@ -162,6 +162,7 @@ class SignedRequirementReview:
                 f = self.propose_map(project_id, proposed_stakeholder_map(report, owner=prj.data.get("owner")))
                 self.log(f"STAKEHOLDER MAP NEEDED: {f} (tools/reviewer_cli.py stakeholder-map --packet {f})")
                 out.append(f"stakeholder map packet written {f}")
+        out += self._signed_again(project_id)
         if mf.exists():
             # absent, or only a DEVELOPMENT stand-in's: the owner's map wins; once a signed map is recorded only a
             # duplicate of an applied decision is consumed (CP26-01), anything else is left as it was
@@ -186,7 +187,7 @@ class SignedRequirementReview:
             self._acks_ready(d)
         pf = d / PACKET_FILE
         old = self._read(pf) if pf.exists() else None
-        if old is None or old[0] != json.loads(json.dumps(packet)):
+        if old is None or not same_json(old[0], json.loads(json.dumps(packet))):
             # P2-RV-03: the packet names the ask now open; a re-ask (expiry, the owner's re-open) gets a new packet
             write_json_atomic(pf, packet)
             self._acks_ready(d)
@@ -213,6 +214,23 @@ class SignedRequirementReview:
             # store by the next round (here, or the requirement_review job)
             move_aside(df, got[1], "ingested")
         return out + self._settle(project_id, d)
+
+    def _signed_again(self, project_id: str) -> list[str]:
+        """FR-04-8: a recorded map or review signed again with another key (``reviewer_cli.py sign-again``), placed where the first signature
+        was. Any other file is left to the steps that follow."""
+        out, root = [], self.dir / project_id
+        for f in [root / MAP_FILE, *sorted(root.glob(f"*/{DECISION_FILE}"))]:
+            got = self._read(f) if f.exists() else None
+            if got is None or self.cp.requirements.signed_again_for(project_id, got[0]) is None:
+                continue
+            done, note = self._ingest(f, got, lambda signed: self.cp.requirements.record_signed_again(project_id, signed),
+                                      f.with_name(REFUSAL_FILE), "signature given again")
+            if done == "APPLIED":
+                move_aside(f, got[1], "ingested")
+                note = f"{f.name} of {project_id}: signed again, the decision is unchanged"
+            if note is not None:
+                out.append(note)
+        return out
 
     def _settle(self, project_id: str, d: Path | None = None) -> list[str]:
         """CP23-04: settle every recorded-but-unsettled decision of the project from C's store (re-verified there).
@@ -245,6 +263,15 @@ CREDENTIAL_ENV = "ASMH_REVIEWER_CREDENTIAL_FILE"     # tools/reviewer_cli.py rea
 CREDENTIAL_PLACEHOLDER = f'"${CREDENTIAL_ENV}"'     # shell-safe: the owner exports the path of their credential
 
 
+def register_owners(trust: Any) -> dict[str, dict[str, Any]]:
+    """The owners a plane's directory gets from the owner's reviewer register: whose OWNER_APPROVER key counts now. No
+    register gives no owner."""
+    from asmh.evals.reviewers import OWNER_APPROVER
+    register = getattr(trust, "register", None)
+    return {str(e["identity"]): {"kind": "human", "roles": [OWNER_ROLE]} for e in getattr(register, "entries", ())
+            if e["role"] == OWNER_APPROVER and key_counts(e)}
+
+
 class RequirementReviewChannel:
     """What a runner's development trial composes for the owner's requirement review (checkpoint 23 TB-2), in the
     pattern of the source review (:class:`asmh.evals.source_review.SourceReviewPort`):
@@ -262,13 +289,10 @@ class RequirementReviewChannel:
     the project waits at REQUIREMENTS (the conductor reports AWAITING_HUMAN, the trial is kept resumable)."""
 
     def __init__(self, review_dir: Any, trust: Any):
-        from asmh.evals.reviewers import OWNER_APPROVER
         if trust is None or getattr(trust, "register", None) is None:
             raise ValueError("a requirement review channel needs the owner's reviewer register (fail closed)")
         self.review_dir, self.trust = Path(review_dir), trust
-        self.principals = {str(e["identity"]): {"kind": "human", "roles": [OWNER_ROLE]}
-                           for e in trust.register.entries
-                           if e["role"] == OWNER_APPROVER and e["status"] == "ACTIVE"}
+        self.principals = register_owners(trust)
 
     def owner_steps(self, project_id: str | None) -> list[dict]:
         return owner_steps(self.review_dir, project_id)
@@ -323,10 +347,11 @@ def owner_steps(review_dir: Any, project_id: str | None, *, cli: str = REVIEWER_
     for pf in sorted(root.glob(f"*/{PACKET_FILE}")) if root.is_dir() else ():
         got = None
         try:
-            got = json.loads(pf.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+            got = documents.read(pf, "the requirement review packet")
+        except ValidationError as e:
+            out.append({"step": "requirement-review", "packet": str(pf), "problem": f"{e}: the next round of the trial writes it again"})
             continue
-        if not isinstance(got, dict) or not got.get("ask") or (pf.parent / DECISION_FILE).exists():
+        if not got.get("ask") or (pf.parent / DECISION_FILE).exists():
             continue
         if got["ask"] in _answered_asks(pf.parent):
             continue                         # this ask was answered (its decision consumed once); a re-ask is new

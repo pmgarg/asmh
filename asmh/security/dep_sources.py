@@ -15,7 +15,7 @@ artefacts from whatever URL the registry metadata named. Now:
   - the destination is the approved API (path prefix included) or an approved artefact/CDN host and port;
   - `EgressPolicy` passes: the canonical host is on the allow-list and not on the metadata deny floor, and every
     resolved address is public (the same checks as the run egress proxy).
-  It then connects to the address it checked (no second lookup, so DNS rebinding cannot swap it) and verifies the
+  It then connects to an address it checked (asmh.security.connect: no second lookup, so DNS rebinding cannot swap it) and verifies the
   server certificate for the host name. Redirects are never followed by a library. Each hop is a new checked
   request, at most `max_redirects`.
   Every hop is kept in `trail` (URL, host, address, status, decision) for the evidence.
@@ -26,16 +26,19 @@ registry's published sha256 is never stored, and admission binds the exact sha25
 from __future__ import annotations
 
 import http.client
+import json
 import socket
 import ssl
 import urllib.parse
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import PolicyDenied, ValidationError
+from asmh.core.api import Outage, PolicyDenied, ValidationError
+from asmh.security.connect import connect_checked, resolve
 from asmh.security.egress import EgressPolicy, canonical_host
 
 REDIRECTS = (301, 302, 303, 307, 308)
+CONNECT_S = 30.0                     # to connect, over all addresses of a host
 PROVENANCE_KINDS = ("pep740", "none")
 
 
@@ -86,13 +89,6 @@ class RegistrySource:
                 "artefact_hosts": sorted(self.artefact_hosts), "provenance": self.provenance}
 
 
-def _default_resolve(host: str, port: int) -> list[str]:
-    try:
-        return sorted({ai[4][0] for ai in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)})
-    except socket.gaierror:
-        return []
-
-
 def _default_tls(sock: socket.socket, host: str) -> socket.socket:
     return ssl.create_default_context().wrap_socket(sock, server_hostname=host)
 
@@ -102,15 +98,15 @@ class GuardedFetcher:
     """See the module docstring. `resolve`, `connect` and `tls` are the transport (defaults: DNS, TCP, TLS with
     certificate verification); the destination checks are not injectable."""
     source: RegistrySource
-    resolve: Callable[[str, int], list[str]] = _default_resolve
-    connect: Callable[[str, int], socket.socket] = lambda a, p: socket.create_connection((a, p), 30)
+    resolve: Callable[[str, int], list[str]] = resolve
+    connect: Callable[[str, int], socket.socket] | None = None
     tls: Callable[[socket.socket, str], socket.socket] = _default_tls
     timeout_s: float = 60
     max_redirects: int = 5
     max_bytes: int = 512 * 1024 * 1024
     trail: list[dict[str, Any]] = field(default_factory=list)
 
-    def _check(self, url: str, *, api: bool) -> tuple[str, int, str, str]:
+    def _check(self, url: str, *, api: bool) -> tuple[str, int, list[str], str]:
         u = urllib.parse.urlsplit(url)
         if u.scheme != "https":
             raise PolicyDenied(f"{url}: dependency sources are reached over HTTPS only")
@@ -129,11 +125,13 @@ class GuardedFetcher:
             raise PolicyDenied(f"{url}: {host}:{port} is not an approved destination of registry "
                                f"{self.source.registry} ({d.reason})")
         addrs = self.resolve(d.host, port)
+        if not addrs:                   # an approved destination whose name does not resolve now: an outage, no decision
+            raise Outage(f"{url}: {d.host} does not resolve now")
         d = policy.decide_resolved(d.host, port, addrs)
         if not d.allowed:
             raise PolicyDenied(f"{url}: {d.reason}")
         path = (u.path or "/") + (f"?{u.query}" if u.query else "")
-        return d.host, port, addrs[0], path
+        return d.host, port, list(addrs), path
 
     def get(self, url: str, *, api: bool, accept: str = "*/*") -> tuple[int, bytes, str]:
         """(status, body, final URL). 404 and other statuses are returned; destinations that are not approved raise
@@ -141,12 +139,12 @@ class GuardedFetcher:
         for _hop in range(self.max_redirects + 1):
             entry: dict[str, Any] = {"url": url, "api": api}
             try:
-                host, port, addr, path = self._check(url, api=api)
+                host, port, addrs, path = self._check(url, api=api)
             except PolicyDenied as e:
                 self.trail.append({**entry, "decision": "REFUSED", "reason": str(e)[:300]})
                 raise
-            entry.update(host=host, port=port, address=addr, decision="ALLOWED")
-            sock = self.connect(addr, port)
+            entry.update(host=host, port=port, decision="ALLOWED")
+            sock, entry["address"] = connect_checked(addrs, port, CONNECT_S, self.connect)
             try:
                 sock.settimeout(self.timeout_s)
                 s = self.tls(sock, host)
@@ -172,6 +170,26 @@ class GuardedFetcher:
                 continue                    # the next hop is checked like the first (destination, address, scheme)
             return status, body, url
         raise PolicyDenied(f"more than {self.max_redirects} redirects")
+
+
+def usable(fetcher: Any, registry: str, url: str, *, api: bool, accept: str = "*/*") -> tuple[int, bytes, str]:
+    """The fetcher's answer. A source that does not answer usably now (no connection, a cut answer, 5xx, a rate limit) is an Outage
+    (SW2-04): no fact about the dependency and no decision on it."""
+    try:
+        status, body, final = fetcher.get(url, api=api, accept=accept)
+    except (OSError, http.client.HTTPException) as e:
+        raise Outage(f"registry {registry} did not answer for {url}: {type(e).__name__}: {e}"[:500]) from e
+    if status in (408, 425, 429) or status >= 500 or (status == 403 and b"rate limit" in body[:4096].lower()):      # GitHub's 403
+        raise Outage(f"registry {registry} answered {status} for {url}")
+    return status, body, final
+
+
+def json_answer(registry: str, path: str, body: bytes) -> Any:
+    """The source's JSON document; anything else in its place (a proxy's page) is an Outage."""
+    try:
+        return json.loads(body)
+    except ValueError as e:
+        raise Outage(f"registry {registry}: the answer for {path} is not JSON ({e})") from None
 
 
 # The public PyPI as an approved source (an organisation that approves it puts this in OrgContext.registry_sources).

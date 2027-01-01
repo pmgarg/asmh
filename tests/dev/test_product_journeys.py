@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from asmh.verify import journeys as J
+from tests.dev.kernel_differences import left_out
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "design" / "baseline" / "tools"))
 from asmh_ref import generative_apv as G  # noqa: E402
@@ -26,38 +27,64 @@ def both(make, m):
     return ro, RPV.derive_product_verdict(ro, m), oo, J.derive_product_verdict(oo, m)
 
 
-def same(ro, rv, oo, ov):
-    assert ov == rv
+def entity_of(m, where):
+    """The entity a finding is about: of the operation, of the control's operation, of the view, or (after a restart) any."""
+    ops = {o["name"]: o.get("entity") for o in m["interfaces"]["api"]}
+    where = where.removeprefix("view ")
+    if where == "restart" or where.startswith("page:"):
+        return None
+    return ops.get(where) or next((e for n, e in ops.items() if e and e.split("_")[0] in where), None)
+
+
+def same(ro, rv, oo, ov, m):
+    """Equal in everything but one thing, on purpose (V-RE-02): a record a view stops showing when it is changed, or that a view of
+    changed records leaves out, is a REMARK about that view (open expenses, an archive) and no finding at the write. So the verdict
+    stays, and a finding of the reference that ours lacks has our remark for a view of the same entity."""
+    assert ov["verdict"] == rv["verdict"]
     assert oo["phases"] == ro["phases"]
     assert [(j["id"], j["verdict"], j["reason"]) for j in oo["journeys"]] == [(j["id"], j["verdict"], j["reason"]) for j in ro["journeys"]]
     ex_o, ex_r = oo.get("exploration") or {}, ro.get("exploration") or {}
-    assert [(f["class"], f["where"]) for f in ex_o.get("findings") or []] == [(f["class"], f["where"]) for f in ex_r.get("findings") or []]
-    assert len(ex_o.get("trajectory") or []) == len(ex_r.get("trajectory") or [])
-    assert oo.get("unverified_writes") == ro.get("unverified_writes") and oo.get("unverified_views") == ro.get("unverified_views")
-    assert [(d["class"], d.get("where"), d["route"]) for d in J.defects_from(oo)] == \
-        [(d["class"], d.get("where"), d["route"]) for d in RPV.defects_from(ro)]
+    theirs = {(f["class"], f["where"]) for f in ex_r.get("findings") or []}
+    ours = {(f["class"], f["where"]) for f in ex_o.get("findings") or [] if f["mandatory"]}
+    remarks = [f["where"] for f in ex_o.get("findings") or [] if not f["mandatory"]]
+    about = {entity_of(m, w) for w in remarks}
+    missing = theirs - ours
+    assert left_out("view_of_some_records", all(w.startswith("view ") for w in remarks) and (remarks or not missing)), (missing, ours)
+    assert all(None in about or entity_of(m, w) in about | {None} for _c, w in missing), (missing, remarks)
+    # what the reference takes for lost at a write, the check after the restart finds again
+    assert all(c == "STATE_LOST_ON_RESTART" and missing for c, _w in ours - theirs), (ours - theirs, missing)
+    assert len(ex_o.get("trajectory") or []) >= len(ex_r.get("trajectory") or [])          # ours also asks the store
+    assert oo.get("unverified_views") == ro.get("unverified_views")
+    if not remarks:
+        assert {**ov, "reasons": sorted(ov["reasons"])} == {**rv, "reasons": sorted(rv["reasons"])}
+        assert oo.get("unverified_writes") == ro.get("unverified_writes")
+        assert sorted((d["class"], str(d.get("where")), d["route"]) for d in J.defects_from(oo)) == \
+            sorted((d["class"], str(d.get("where")), d["route"]) for d in RPV.defects_from(ro))
+    return bool(missing)
 
 
 def test_generative_store_faults_match_reference():
     rng = random.Random(20261209)
     cases = [()] + [G.random_mutations(rng) for _ in range(120)]
-    verdicts = set()
+    verdicts, other = set(), 0
     for muts in cases:
         ro, rv, oo, ov = both(lambda: G.Mutant(G.SPEC, muts), G.manifest())
-        same(ro, rv, oo, ov)
+        other += same(ro, rv, oo, ov, G.manifest())
         verdicts.add(ov["verdict"])
-    assert verdicts >= {"PASS", "FAIL"}                 # non-vacuous: the clean product passes, faults fail
+    assert not other                                 # a plain list shows every record (V-TB-01): no lost record is explained away here
+    assert verdicts >= {"PASS", "FAIL"}                                    # non-vacuous: the clean product passes, faults fail
 
 
 def test_generative_view_faults_match_reference():
-    rng = random.Random(20261210)
+    rng, other = random.Random(20261210), 0
     for _ in range(120):
         kinds = sorted(rng.sample(G.VIEW_KINDS, rng.randint(1, len(G.VIEW_KINDS))))
         muts = [(rng.choice(G.VIEW_FAULTS), rng.choice(kinds), 0) for _ in range(rng.randint(0, 2))]
         spec = G.view_spec(kinds)
         m = G.view_manifest(spec)
         ro, rv, oo, ov = both(lambda: G.ViewMutant(spec, muts, page_rows="page" in kinds), m)
-        same(ro, rv, oo, ov)
+        other += same(ro, rv, oo, ov, m)
+    assert 0 < other < 20                                                  # non-vacuous: some views leave out changed records
 
 
 SAMPLE_MANIFEST = {
@@ -75,7 +102,7 @@ SAMPLE_MANIFEST = {
                                     ("BROKEN_OP:list_expenses",), ("DEAD_CONTROL:add-expense", "LOST_ON_RESTART")])
 def test_seeded_simulated_faults_match_reference(faults):
     ro, rv, oo, ov = both(lambda: RPV.SimProduct(RPV.SAMPLE_PRODUCT, set(faults)), SAMPLE_MANIFEST)
-    same(ro, rv, oo, ov)
+    assert not same(ro, rv, oo, ov, SAMPLE_MANIFEST)
     assert (ov["verdict"] == "PASS") == (faults == ())
 
 

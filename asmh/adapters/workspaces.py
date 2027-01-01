@@ -14,6 +14,8 @@ checkout of whatever a branch points at:
   record and the rename is finished by the next start (the recorded staging directory is renamed);
 * no verified baseline, a forged or rewritten baseline, or evidence that no longer verifies: the increment port
   raises PreconditionFailed and the start is refused (no fallback checkout);
+* a task that only reads the product (planning, design, discovery, elicitation; CORE2-02) gets the same kind of checkout
+  once something was merged, made by `ControlPlane.baseline_view` and marked `view` in its record;
 * the mount mode is the trust-zone profile's (B's role matrix): builder rw, planner ro; a role whose profile has no
   workspace mount gets no workspace at all (PolicyDenied).
 
@@ -24,22 +26,15 @@ from __future__ import annotations
 
 import os
 import shutil
-import subprocess
 import uuid
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
-from asmh.core.api import PolicyDenied, PreconditionFailed, thaw
+from asmh.core.api import PolicyDenied, PreconditionFailed, TreeRefused, agent_repository, thaw
 
 RECORD = "increment_workspace"
 ACTOR = {"id": "asmh-adapter-manager", "kind": "service"}
-
-
-def _git(cwd: Path, *args: str) -> tuple[int, str]:
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    r = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, env=env, check=False)
-    return r.returncode, r.stdout.strip()
 
 
 def workspace_mode(role: Any) -> str:
@@ -154,7 +149,8 @@ class IncrementWorkspaces:
     workspace so a restarted control plane reuses it."""
 
     def __init__(self, engine: Any, increment: Callable[..., Any], *, repo: str | os.PathLike,
-                 root: str | os.PathLike):
+                 root: str | os.PathLike, view: bool = False):
+        self.view = view                    # CORE2-02: checkouts of tasks that only read the product
         self.engine, self.increment = engine, increment
         self.repo, self.root = Path(repo).resolve(), Path(root).resolve()
 
@@ -178,6 +174,8 @@ class IncrementWorkspaces:
     def __call__(self, task: Mapping[str, Any]) -> dict[str, str]:
         task_id = task.get("id")
         mode = workspace_mode(task.get("role"))
+        if self.view and mode != "ro":
+            raise PolicyDenied(f"task {task_id}: a view of the verified baseline is read-only, its profile mounts {mode}")
         ref = self.ref_of(task_id)
         path = self.root / ref
         rec = self.record(task_id)
@@ -195,7 +193,7 @@ class IncrementWorkspaces:
         self.engine.put_record(RECORD, task_id, {
             "task_id": task_id, "ref": ref, "staging": staging, "mode": mode,
             "baseline_digest": start.baseline_digest, "workspace_commit": start.workspace_commit,
-            "evidence": list(start.evidence)},
+            "evidence": list(start.evidence), **({"view": True} if self.view else {})},
             project_id=task.get("project_id"), actor=ACTOR, idempotency_key=f"checkout:{task_id}")
         os.rename(path.parent / staging, path)
         return {"ref": ref, "mode": mode}
@@ -209,7 +207,11 @@ class IncrementWorkspaces:
         if path.is_symlink() or not (path / ".git").is_dir():
             raise PreconditionFailed(f"increment workspace of {rec['task_id']} is gone or not a self-contained "
                                      "repository: not checked out again")
-        rc, _ = _git(path, "merge-base", "--is-ancestor", rec["workspace_commit"], "HEAD")
+        try:
+            with agent_repository(path) as own:               # an agent may have worked in it: its settings never apply (P0A-04)
+                rc = own.run("merge-base", "--is-ancestor", rec["workspace_commit"], "HEAD").returncode
+        except TreeRefused as exc:
+            raise PreconditionFailed(f"increment workspace of {rec['task_id']}: {exc}") from None
         if rc != 0:
             raise PreconditionFailed(f"increment workspace of {rec['task_id']} no longer descends from its "
                                      f"verified baseline {rec['workspace_commit']}")
@@ -225,6 +227,7 @@ def container_confinement_of(store: Any) -> Callable[[Any], dict[str, str] | Non
     tool params. A workspace profile works in /workspace; a profile without a workspace mount (CR-0014) works in its
     own read-only input store's mount and writes only its run outputs, under OUTPUTS_ROOT. `run` is a run id or a
     run view with `run_id`. Unknown run, task or profile: None (no roots, so the floor refuses every write)."""
+    from asmh.adapters.experiments import PROFILE as EXPERIMENT_PROFILE
     from asmh.adapters.container.stores import OUTPUTS_ROOT, PRIMARY_STORE, STORE_MOUNT, WORKSPACE_MOUNT, \
         expected_workspace
 
@@ -244,8 +247,8 @@ def container_confinement_of(store: Any) -> Callable[[Any], dict[str, str] | Non
         except Exception:       # noqa: BLE001 - no known profile: no roots (fail closed)
             return None
         st = PRIMARY_STORE.get(prof)
-        if st is not None:
+        if st is not None and prof != EXPERIMENT_PROFILE:         # an experiment works in its scratch workspace
             return {"workspace_root": STORE_MOUNT[st], "outputs_root": OUTPUTS_ROOT}
-        return {"workspace_root": WORKSPACE_MOUNT}
+        return {"workspace_root": WORKSPACE_MOUNT, **({"outputs_root": OUTPUTS_ROOT} if prof == EXPERIMENT_PROFILE else {})}
 
     return of

@@ -67,6 +67,22 @@ def test_an_invalid_branch_name_is_refused_when_proposed(world, name):
         propose(world, name, sha)
 
 
+def test_a_commit_that_is_in_the_target_already_is_refused_when_proposed(world):
+    """AT-FR-IN-01 (the path of phases 3 to 6 in containers): a builder whose writes were refused committed nothing and asked for
+    a merge of the head it started from. The request was accepted, git made a merge commit with one parent, and the host's main
+    and the project's copy of it named two different commits from then on. Now the builder is told while it can still commit."""
+    old = world.repo.host.head("main")
+    with pytest.raises(PolicyDenied, match="nothing to merge"):
+        propose(world, "task/empty", old)
+    sha = world.repo.commit("work", {"calc/x.py": "X = 1\n"})
+    head = world.repo.commit("main", {"calc/z.py": "Z = 1\n"})
+    assert head != old
+    with pytest.raises(PolicyDenied, match="nothing to merge"):       # an older commit of main has nothing for it either
+        propose(world, "task/old", old)
+    assert world.ctl.project_requests() == {}
+    assert propose(world, "task/behind", sha)                         # a change begun before main moved is merged as ever
+
+
 def test_a_good_request_is_accepted(world):
     sha = world.repo.commit("work", {"calc/x.py": "X = 1\n"})
     mr = propose(world, "task/new", sha)
@@ -93,10 +109,12 @@ def admit_under(b, crit, oid, obligation_criteria):
 
 @needs_grader
 def test_an_obligation_whose_test_is_filed_under_another_criterion_is_still_run(b):
-    """Run 29's TO-HEALTH: the task has AC1; the obligation covers AC1 and AC2; its only test is filed under AC2."""
+    """Run 29's TO-HEALTH: the task has AC1; the obligation covers AC1 and AC2; one test is filed under AC2,
+    which the task does not have (E2E-04: and one under AC1, so the suite is ready)."""
     other = f"{b.rid}.{CRIT2}"
     b.design([("TO-HEALTH", 2, [b.crit, other])])
     admit_under(b, other, "TO-HEALTH", [b.crit, other])
+    admit_under(b, b.crit, "TO-HEALTH", [b.crit, other])
     b.result = {"commit": b.sha, "claims": []}
     (req,) = b.vc.pending(b.p.prj)
     job = b.jobs()(req)

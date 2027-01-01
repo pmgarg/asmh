@@ -86,6 +86,8 @@ def test_a_per_identity_key_bound_to_no_project_never_reaches_t12(plane, identit
     ev.verifier = EvidenceVerifier(TRUST, LiveKeyRegister(lambda: keyring.records() + legacy.public_keys()),
                                    require_project_keys=True)
     ev.producer = EvidenceProducer(legacy)
+    ev.close()                                   # a phase 2 guard has opened the project's store with the first verifier
+    ev.stores.clear()
     with pytest.raises((EvidenceRejected, PolicyDenied), match="not bound to a project"):
         verify(p, impl, "PASS", candidate=C1)
     verify(p, impl, "PASS", candidate=C1, signed=False)              # the claim alone, no signed record

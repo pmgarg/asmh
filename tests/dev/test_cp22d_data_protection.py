@@ -17,7 +17,7 @@ import os
 
 import pytest
 
-from asmh.core.api import PolicyDenied, ValidationError, new_id
+from asmh.core.api import RUNTIME_PHASE, PolicyDenied, ValidationError, new_id
 from tests.dev.conftest import *  # noqa: F401,F403
 from tests.dev.test_integration_flow import Clock, Platform, store  # noqa: F401 (fixture)
 from tests.dev.test_production_runner import conducted  # noqa: F401 (fixture)
@@ -102,7 +102,7 @@ def test_the_artifact_store_refuses_an_untagged_or_secret_write(tmp_path):
     assert s.data_class(d) == "SOURCE_CODE"
     with pytest.raises(Exception, match="stored as SOURCE_CODE"):
         s.put(b"source", data_class="TEST_DATA")              # CR-0029 R3-a: a synthetic class tag
-    with pytest.raises(PolicyDenied, match="phase 1"):         # CR-0029 R3-a: refused whatever the store holds
+    with pytest.raises(PolicyDenied, match=f"phase {RUNTIME_PHASE}"):         # CR-0029 R3-a: refused whatever the store holds
         s.put(b"source", data_class="CUSTOMER_DATA")
 
 
@@ -265,14 +265,14 @@ def test_the_custodian_target_must_be_separate_from_the_data_and_backups(plane):
         _compose(plane, kms_custodian_key=None)
 
 
-def test_a_shredded_record_is_unrecoverable_from_every_backup_after_the_window(plane):
-    """Crypto-shredding is preserved with the custodian backup: within the KMS backup window a shredded key may sit
-    in a custodian copy; after it, no custodian copy and no KMS snapshot holds it, and no data backup decrypts."""
+def test_a_shredded_record_is_unrecoverable_from_every_backup_on_this_computer_at_once(plane):
+    """Crypto-shredding is preserved with the custodian backup: no custodian copy and no KMS snapshot holds the key when the proof is
+    signed (DEC28-05: they kept it for the KMS backup window), and no data backup decrypts."""
     import sqlite3
     from asmh.security.api import restored_sample_problems
     p, pid, signer, tmp = plane
     dp = _compose(plane, kms_backup_window_s=86400.0)
-    with pytest.raises(PolicyDenied, match="phase 1"):       # CR-0029 R3-a: refused in phase 1, proved or not
+    with pytest.raises(PolicyDenied, match=f"phase {RUNTIME_PHASE}"):       # CR-0029 R3-a: refused in phase 1, proved or not
         dp.store.write(pid, "CUSTOMER_DATA", b"customer: Jane Roe, 1 Main St")
     with pytest.raises(PolicyDenied, match="not proved"):    # checkpoint 23 fix Fpolicy-08: this plane is unproven
         dp.cipher.sensitive_gate("CUSTOMER_DATA")
@@ -280,8 +280,9 @@ def test_a_shredded_record_is_unrecoverable_from_every_backup_after_the_window(p
     keep = dp.store.write(pid, "SPEC", b"managers approve expenses")
     first = dp.backups.backup()
     dp.kms.backup()
-    dp.store.delete(pid, [gone], reason="erasure request", signer=signer)
-    assert dp.custody.backups_containing(gone) == 1                       # still inside the window
+    assert dp.custody.backups_containing(gone) == 1 and dp.kms.backups_containing(gone) == 1         # the control
+    assert dp.store.delete(pid, [gone], reason="erasure request", signer=signer)["proof"] is not None
+    assert dp.custody.backups_containing(gone) == 0 and dp.kms.backups_containing(gone) == 0
     p.clock.advance(days=2)
     second = dp.backups.backup()
     dp.lifecycle.run()                                                    # rotates KMS snapshots and custody

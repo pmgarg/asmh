@@ -25,6 +25,7 @@ from asmh.verify.monitor import TaskContext, TrajectoryEvent, audit_run
 from asmh.verify.sanitizer import DEFAULT_CAP, CapReached, Observation, ProtectedMaterial, sanitize
 
 DEFECTS = "defect_reports"
+REPORT_RECORD = "defect_report"
 MONITOR = "monitor_audit"
 TERMINAL_FROM = ("RUNNING", "LEASED", "VERIFYING")          # K2 T10 from-states
 
@@ -53,12 +54,16 @@ class DefectReportDesk:
         d = thaw(_task(self.engine, task_id).data.get(DEFECTS)) or {}
         return int(d.get("count", 0))
 
-    def deliver(self, task_id: str, obs: Observation, mat: ProtectedMaterial) -> dict:
-        """Sanitize and record the next defect report of the task; returns the K5 report. At the cap: records the
+    def deliver(self, task_id: str, obs: Observation, mat: ProtectedMaterial, more: Mapping[str, Any] | None = None) -> dict:
+        """Sanitize and record the next defect report of the task (``record:defect_report`` with the controller's own members `more`, and
+        its id and count on the task, in ONE commit: FR-05-4); returns the K5 report. At the cap: records the
         refusal, moves the task to FAILED_TERMINAL (T10, UNRECOVERABLE, escalation) and raises CapReached."""
         p = _task(self.engine, task_id)
         d = thaw(p.data.get(DEFECTS)) or {"count": 0, "reports": []}
+        end = f"defect-cap:{task_id}:{p.data.get('current_run_id')}"         # one T10 per candidate, not per task
         if d.get("cap_reached_at"):
+            if p.state in TERMINAL_FROM:                 # a stop between the record below and its T10
+                _terminal(self.engine, p, "UNRECOVERABLE", end)
             raise CapReached(f"task {task_id} already reached its defect report cap")
         n = int(d.get("count", 0)) + 1
         pid, attempt = p.data["project_id"], int(p.data.get("attempt", 0)) + 1
@@ -71,14 +76,16 @@ class DefectReportDesk:
                                     actor=dict(CONTROLLER), note="verification controller: defect report cap reached")
             p = _task(self.engine, task_id)
             if p.state in TERMINAL_FROM:
-                _terminal(self.engine, p, "UNRECOVERABLE", f"defect-cap:{task_id}")
+                _terminal(self.engine, p, "UNRECOVERABLE", end)
             raise
         d["count"] = n
         d.setdefault("reports", []).append({"report_no": n, "attempt": attempt, "report_id": rep.report["id"], "digest": record_digest(rep.report), "minimal": rep.minimal,
                                             "failure_class": obs.failure_class, "audit": rep.audit,
                                             "delivered_at": self.clock()})
-        self.engine.record_data("task", task_id, {DEFECTS: d}, expected_version=p.version, project_id=pid,
-                                actor=dict(CONTROLLER), note=f"verification controller: defect report {n}")
+        rid, data = rep.report["id"], {**thaw(p.data), DEFECTS: d}
+        self.engine.put_record(REPORT_RECORD, rid, {**rep.report, **(more or {})}, project_id=pid, actor=dict(CONTROLLER),
+                               idempotency_key=f"defect_report:{rid}",
+                               then=lambda ctx: ctx.put_entity("task", task_id, p.state, data, p.version))
         return rep.report
 
 

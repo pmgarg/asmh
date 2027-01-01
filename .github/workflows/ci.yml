@@ -4,6 +4,8 @@
 name: ci
 on:
   pull_request:
+    # P0C-01: `edited` too, because a new target branch is a new comparison (an edit of the text alone runs nothing: gate)
+    types: [opened, synchronize, reopened, edited]
   push:
     # Every branch except main, so candidate branches get CI before any PR exists. Owner 2026-12-14 18:59 UTC (no CI
     # twice): main is not re-run on merge. Its protection requires the PR head to be up to date with main and every
@@ -18,18 +20,26 @@ permissions:
 # A newer push (or PR update) on the same branch cancels the superseded run, except on main, where every commit keeps
 # its full run. A candidate's ledger ci_run must be the completed run of its exact commit, so record the latest one.
 concurrency:
-  group: ci-${{ github.event_name }}-${{ github.head_ref || github.ref }}
+  group: ci-${{ github.event_name }}-${{ github.head_ref || github.ref }}${{ github.event.action == 'edited' && !github.event.changes.base.ref.from && '-text' || '' }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.event_name != 'schedule' }}
 env:
   UV_FROZEN: "1"
 jobs:
   gate:
     # Owner 2026-12-14 18:59 UTC (no CI twice): a branch push whose branch has an open PR runs nothing here, because
-    # that PR's run tests the same head commit. Job names carry " [push]" on push runs, so a skipped push job can never
-    # stand in for a required check (the required checks come from the PR run). If the lookup fails, the push runs.
+    # that PR's run tests the same head commit. If the lookup fails, the push runs.
+    # P0C-01, V-VB-01: only the run of a pull request into main reports the exact names of the required checks. Every other run
+    # names its event (" [push]", " [workflow_dispatch]", " [schedule]", " [edited]" for a change of a PR's text) or its target
+    # (" [into <base>]"), because it leaves out or changes what is compared and tested: into another branch the merge with THAT
+    # branch is tested. `into` is decided here in the shell, because GitHub's own == takes a branch `Main` for `main`. A run
+    # whose gate failed reports " [gate failed]", never an exact name.
+    # P0EV-02: only an explicit run=false skips the jobs below. GitHub reports a job skipped by its condition as passed
+    # to a required check, so a gate job that failed or was lost (no output) must let them run, never skip them. They
+    # use !cancelled(), not always(), because always() would also keep a superseded run going; `python` alone is
+    # always(), so a run cancelled at any point ends with a red required check instead of a skipped one.
     runs-on: ubuntu-24.04
     permissions: { contents: read, pull-requests: read }
-    outputs: { run: "${{ steps.g.outputs.run }}" }
+    outputs: { run: "${{ steps.g.outputs.run }}", into: "${{ steps.g.outputs.into }}" }
     steps:
       - id: g
         env:
@@ -37,17 +47,24 @@ jobs:
           EVENT: ${{ github.event_name }}
           BRANCH: ${{ github.ref_name }}
           REPO: ${{ github.repository }}
+          BASE: ${{ github.base_ref }}
+          TEXT_ONLY: ${{ github.event.action == 'edited' && !github.event.changes.base.ref.from }}
         run: |
           run=true
+          if [ "$TEXT_ONLY" = true ]; then run=false; echo "only the PR's text changed"; fi
           if [ "$EVENT" = push ]; then
             n=$(gh api "repos/$REPO/pulls?state=open&head=${REPO%%/*}:$BRANCH" --jq length) || n=0
             if [ "${n:-0}" -gt 0 ]; then run=false; echo "open PR for $BRANCH: its PR run covers this commit"; fi
           fi
-          echo "run=$run" >> "$GITHUB_OUTPUT"
+          into="$EVENT"
+          if [ "$EVENT" = pull_request ]; then
+            if [ "$TEXT_ONLY" = true ]; then into=edited; elif [ "$BASE" = main ]; then into=main; else into="into $BASE"; fi
+          fi
+          { echo "run=$run"; echo "into=$into"; } >> "$GITHUB_OUTPUT"
   baseline-integrity:
-    name: ${{ github.event_name == 'push' && 'baseline-integrity [push]' || 'baseline-integrity' }}
+    name: ${{ format('baseline-integrity{0}', needs.gate.outputs.into != 'main' && format(' [{0}]', needs.gate.outputs.into || 'gate failed') || '') }}
     needs: gate
-    if: needs.gate.outputs.run == 'true'
+    if: ${{ !cancelled() && needs.gate.outputs.run != 'false' }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -56,11 +73,13 @@ jobs:
         run: python3 -I -B tools/verify_baseline.py
       - name: Baseline, protected tests, evidence and owner records are not changed by this PR
         if: github.event_name == 'pull_request'
-        run: python3 -I -B tools/check_protected_paths.py "origin/${{ github.base_ref }}" HEAD
+        env: { BASE_BRANCH: "${{ github.base_ref }}" }
+        # V-VB-02: the full name, because git takes a TAG called origin/main before the branch
+        run: python3 -I -B tools/check_protected_paths.py "refs/remotes/origin/$BASE_BRANCH" HEAD
       - name: Implementation ledger accounting lint (not acceptance)
         run: python3 -I -B implementation/check_inventory.py governance/implementation-ledger.json
-      - name: Phase 1 workstream plan (every story one owner; candidates have tests and handoff; R31 and later phases closed)
-        run: python3 -I -B tools/check_phase_plan.py
+      - name: Plan of every authorised phase (every story one owner; candidates have tests and handoff; the ledger not behind the code; R31 and later phases closed)
+        run: python3 -I -B tools/check_phase_plan.py --every-phase
       - name: Aggregate model budget ledger (owner cap; review 2026-12-12 item 7)
         run: python3 -I -B tools/model_budget.py lint
       - name: Base policy bundle digest reproduced with plain POSIX tools equals the recorded digest (CP18 section 10)
@@ -70,11 +89,11 @@ jobs:
         env:
           HEAD_BRANCH: ${{ github.head_ref }}
           BASE_BRANCH: ${{ github.base_ref }}
-        run: python3 -I -B tools/check_phase_plan.py --branch "$HEAD_BRANCH" --changed "origin/$BASE_BRANCH" HEAD
+        run: python3 -I -B tools/check_phase_plan.py --branch "$HEAD_BRANCH" --changed "refs/remotes/origin/$BASE_BRANCH" HEAD
   python-shard:
-    name: ${{ format('python-shard ({0}){1}', matrix.shard, github.event_name == 'push' && ' [push]' || '') }}
+    name: ${{ format('python-shard ({0}){1}', matrix.shard, needs.gate.outputs.into != 'main' && format(' [{0}]', needs.gate.outputs.into || 'gate failed') || '') }}
     needs: gate
-    if: needs.gate.outputs.run == 'true'
+    if: ${{ !cancelled() && needs.gate.outputs.run != 'false' }}
     # The developer and acceptance suite in 20 parallel shards (owner 2026-12-14 18:14 and 2026-12-22 05:42 UTC: CI wall
     # time). The shards split whole test FILES (tools/run_tests.py --shard, balanced on tools/test_timings.json; refresh
     # it with --update-timings when shard times drift) and together run every file exactly once;
@@ -105,6 +124,18 @@ jobs:
         # closed without them (commands refused), so the arms tests need them on the CI host. Host setting only:
         # no product control changes, and paid routes still require qualified microVM isolation.
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 && unshare -rnm --fork --pid --mount-proc --kill-child true
+      - name: Docker without root rights, for the tests of the separate services (tools/setup_zones.md, section 1)
+        # V-P0-04: without these programs two of those tests are skipped, and a skip fails the shard. The last package is of the engine that the
+        # runner image has, from Docker's own source; its key is compared with the fingerprint Docker publishes.
+        run: |
+          set -eu
+          curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o "$RUNNER_TEMP/docker.asc"
+          gpg --show-keys --with-colons "$RUNNER_TEMP/docker.asc" | grep -qx 'fpr:::::::::9DC858229FC7DD38854AE2D88D81803C0EBFCD88:'
+          sudo install -D -m 0644 "$RUNNER_TEMP/docker.asc" /etc/apt/keyrings/docker.asc
+          . /etc/os-release
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $VERSION_CODENAME stable" | sudo tee /etc/apt/sources.list.d/docker.list
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends uidmap slirp4netns iproute2 iptables "docker-ce-rootless-extras=$(dpkg-query -W -f '${Version}' docker-ce)"
       - name: Pinned policy tools (OPA, cosign; SHA-256 checked) for workstream B tests
         run: if [ -f tools/fetch_policy_tools.py ]; then uv run --frozen python tools/fetch_policy_tools.py; fi
       - name: Build the offline runner image (the isolated grader; review 05 IR18)
@@ -113,6 +144,20 @@ jobs:
         run: if [ -f tools/build_pi_image.sh ]; then bash tools/build_pi_image.sh; fi
       - name: Browser adapter image for workstream D product validation (S1.18.3; base pinned by digest, offline build)
         run: bash asmh/verify/images/browser/build.sh
+      - name: C++ and ABI analyzer images for phase 2 CLI and library products (S2.7.4; pinned by digest)
+        run: if [ -d asmh/verify/images/cxx ]; then bash asmh/verify/images/cxx/pull.sh && bash asmh/verify/images/abi/build.sh && bash asmh/verify/images/cxx-verifier/build.sh; fi
+      - name: ripgrep for the repository index (S2.1.1, C08.1 text search)
+        run: if [ -d asmh/verify/images/cxx ]; then command -v rg || (sudo apt-get update -q && sudo apt-get install -y -q ripgrep); fi
+      - name: simdjson at the pinned SLICE-2 commit (owner decision OI-3; the git object id is the check), as test subject only
+        run: |
+          set -eu
+          [ -d asmh/verify/images/cxx ] || exit 0
+          full=$(sed -n 's/^ *commit: \([0-9a-f]\{40\}\) *# tag v3.9.4 .*/\1/p' asmh/evals/contracts/vertical-slice-protocol.yaml)
+          test ${#full} = 40
+          git init -q --bare "$RUNNER_TEMP/simdjson.git"
+          git -C "$RUNNER_TEMP/simdjson.git" fetch -q --depth 1 https://github.com/simdjson/simdjson "$full"
+          mkdir "$RUNNER_TEMP/simdjson" && git -C "$RUNNER_TEMP/simdjson.git" archive "$full" | tar -x -C "$RUNNER_TEMP/simdjson"
+          { echo "ASMH_SIMDJSON_GIT=$RUNNER_TEMP/simdjson.git"; echo "ASMH_SIMDJSON_TREE=$RUNNER_TEMP/simdjson"; } >> "$GITHUB_ENV"
       - name: Developer and acceptance tests, shard ${{ matrix.shard }}/20 (no skips or xfails allowed; grader tests may not skip)
         env: { ASMH_REQUIRE_GRADER: "1", ASMH_JUNIT: "test-results-${{ matrix.shard }}.xml" }
         run: uv run --frozen python tools/run_tests.py --shard ${{ matrix.shard }}/20
@@ -127,18 +172,18 @@ jobs:
             test-results-${{ matrix.shard }}.scenario-hits.json
   python:
     # The required check: every shard of the suite green (a cancelled, skipped or failed shard fails it).
-    name: ${{ github.event_name == 'push' && 'python [push]' || 'python' }}
+    name: ${{ format('python{0}', needs.gate.outputs.into != 'main' && format(' [{0}]', needs.gate.outputs.into || 'gate failed') || '') }}
     needs: [gate, python-shard]
-    if: always() && needs.gate.outputs.run == 'true'
+    if: always() && needs.gate.outputs.run != 'false'
     runs-on: ubuntu-24.04
     steps:
       - name: All test shards passed
         env: { RESULT: "${{ needs.python-shard.result }}" }
         run: test "$RESULT" = success
   eval-corpus:
-    name: ${{ github.event_name == 'push' && 'eval-corpus [push]' || 'eval-corpus' }}
+    name: ${{ format('eval-corpus{0}', needs.gate.outputs.into != 'main' && format(' [{0}]', needs.gate.outputs.into || 'gate failed') || '') }}
     needs: gate
-    if: needs.gate.outputs.run == 'true'
+    if: ${{ !cancelled() && needs.gate.outputs.run != 'false' }}
     # S0.3.1/2/3/8: rebuild the evaluation registry with the validity pipeline and compare it with the stored one.
     # Brownfield tasks run third-party code only inside the offline runner image (--network none, no capabilities).
     runs-on: ubuntu-24.04
@@ -158,9 +203,9 @@ jobs:
       - name: Every task VALID and the stored registry reproduced exactly
         run: uv run --frozen python tools/build_eval_registry.py --check
   formal:
-    name: ${{ github.event_name == 'push' && 'formal [push]' || 'formal' }}
+    name: ${{ format('formal{0}', needs.gate.outputs.into != 'main' && format(' [{0}]', needs.gate.outputs.into || 'gate failed') || '') }}
     needs: gate
-    if: needs.gate.outputs.run == 'true'
+    if: ${{ !cancelled() && needs.gate.outputs.run != 'false' }}
     # S0.5.3 (FR-VR-30): TLC on the independent TLA+ models (every injected fault found), then each fault replayed
     # against the reference kernel's regression cases.
     runs-on: ubuntu-24.04
@@ -178,9 +223,9 @@ jobs:
         if: always()
         with: { name: formal, path: "formal-*.json" }
   ajv-differential:
-    name: ${{ github.event_name == 'push' && 'ajv-differential [push]' || 'ajv-differential' }}
+    name: ${{ format('ajv-differential{0}', needs.gate.outputs.into != 'main' && format(' [{0}]', needs.gate.outputs.into || 'gate failed') || '') }}
     needs: gate
-    if: needs.gate.outputs.run == 'true'
+    if: ${{ !cancelled() && needs.gate.outputs.run != 'false' }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -189,9 +234,9 @@ jobs:
       - run: npm ci --prefix tools/ajv_check
       - run: node tools/ajv_check/check.js .
   contract-validator:
-    name: ${{ github.event_name == 'push' && 'contract-validator [push]' || 'contract-validator' }}
+    name: ${{ format('contract-validator{0}', needs.gate.outputs.into != 'main' && format(' [{0}]', needs.gate.outputs.into || 'gate failed') || '') }}
     needs: gate
-    if: needs.gate.outputs.run == 'true'
+    if: ${{ !cancelled() && needs.gate.outputs.run != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -209,8 +254,9 @@ jobs:
     # "require branches to be up to date" keeps that merge result current at promotion.
     # Owner 2026-12-14 18:14 UTC (CI wall time): plain branch pushes run the fast validator above; the full validator
     # runs on every PR into main, on main itself, nightly and on manual dispatch.
+    name: ${{ format('contract-validator-full ({0}){1}', matrix.shard, needs.gate.outputs.into != 'main' && format(' [{0}]', needs.gate.outputs.into || 'gate failed') || '') }}
     needs: gate
-    if: needs.gate.outputs.run == 'true' && ((github.event_name == 'pull_request' && github.base_ref == 'main') || github.ref == 'refs/heads/main' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    if: ${{ !cancelled() && needs.gate.outputs.run != 'false' && ((github.event_name == 'pull_request' && (needs.gate.outputs.into || 'main') == 'main') || github.ref == 'refs/heads/main' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     strategy:

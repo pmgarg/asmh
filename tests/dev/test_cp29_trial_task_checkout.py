@@ -446,7 +446,7 @@ def test_the_pi_trial_build_runs_in_its_own_checkout_of_the_verified_baseline(ev
     candidate descends from that checkout. Pre-fix: the sandbox's workspace was ``projects/<project>``."""
     from asmh.core.api import InMemoryStateStore
     p, rec, op, rt = IF.trial(InMemoryStateStore(), evidence=evidence, rounds=400, work=tmp_path / "w", merges=True,
-                              policy_registry=base_registry, pi=True)
+                              policy_registry=base_registry, pi=True, plane_kw={"deployed_phase": 1})
     assert rec.outcome == "DONE", (rec.outcome, rec.final_state, rec.blockers)
     (impl,) = [t for t in p.tasks() if t.data.get("kind") == "IMPLEMENTATION"]
     run = impl.data["current_run_id"]

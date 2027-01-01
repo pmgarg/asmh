@@ -16,6 +16,7 @@ import socket
 import subprocess
 import sys
 import threading
+import types
 from pathlib import Path
 
 import pytest
@@ -27,7 +28,7 @@ from asmh.verify import launch as L
 from asmh.verify import microvm as MV
 from asmh.verify.capabilities import BLACK_BOX_TEST, obligation_route, route_problem_for_test
 from asmh.verify.jobs import CONTROLLER
-from asmh.verify.service import DockerExecutor, VerifierService
+from asmh.verify.service import DockerExecutor, ExecResult, VerifierService
 from tests.dev import test_verify_service as TVS
 from tests.dev.test_cr0020_launch_configuration import C1, make_rec, store
 from tests.dev.test_verify_service import needs_grader
@@ -130,6 +131,43 @@ def test_the_test_review_binds_the_disk_expectation_with_the_body():
     assert any("disk expectation" in p and "not bound" in p for p in probs)
     from asmh.verify.test_jobs import review_binds
     assert dd in review_binds(item)["artifact_digests"]
+    # cp33: the review the plane itself orders is accepted (the disk digest used to be required AND refused as "not
+    # current", so no test with a disk expectation could ever be reviewed); one more or another digest is not
+    from asmh.gates.api import binds_digest
+    binds = review_binds(item)
+
+    def problems(b):
+        return s.review_binding_problems(h, {"binds": b, "binds_digest": binds_digest(b)})
+    assert problems(binds) == []
+    other = "sha256:" + "0" * 64
+    assert problems(dict(binds, artifact_digests=[*binds["artifact_digests"], other])) == [
+        f"artifact {other} is not current"]
+    assert problems(dict(binds, artifact_digests=[f["body_digest"], other]))
+
+
+def test_a_review_that_binds_body_launch_and_disk_is_current_and_another_digest_is_not():
+    """Every digest the review request binds is current in the store's own check (the disk digest was asked for and then
+    refused as "not current", so the review of a test with a disk expectation could never be admitted)."""
+    from asmh.gates.approvals import binds_digest
+    from asmh.verify.test_jobs import review_binds
+    from tests.dev.test_cr0020_launch_configuration import CONF
+
+    def approval(binds):
+        return {"id": "apr_x", "status": "GRANTED", "binds": binds, "binds_digest": binds_digest(binds)}
+    for launch in (None, {"settings": {"PORT": "9090"}}):
+        s = store()
+        rec = rec_with(NONE_NEW)
+        if launch is not None:
+            rec["launch"] = launch
+        obligation = ob() if launch is None else dict(ob(), launch_settings=["PORT"])
+        h = s.admit(CONTROLLER, rec, b"def test_x():\n    assert True\n", obligation=obligation, approved_criteria=[C1],
+                    critical=True, configuration=[] if launch is None else CONF)
+        (item,) = s.awaiting_review(CONTROLLER, purpose="t")
+        binds = review_binds(item)
+        assert len(binds["artifact_digests"]) == (2 if launch is None else 3)
+        assert s.review_binding_problems(h, approval(binds)) == []
+        other = dict(binds, artifact_digests=[*binds["artifact_digests"], "sha256:" + "9" * 64])
+        assert any("not current" in p for p in s.review_binding_problems(h, approval(other)))
 
 
 def test_the_digest_is_of_the_normalised_expectation():
@@ -175,7 +213,8 @@ def test_no_new_files_passes_only_when_nothing_changed():
 def test_required_changes_and_allow_other():
     want = dict(NONE_NEW, created=["data/*.json"])
     start = lst({})
-    assert J(want, start, lst({"data": ("dir", None), "data/a.json": ("file", "x")}))[0] == "FAIL"
+    assert J(want, start, lst({"data": ("dir", None), "data/a.json": ("file", "x")}))[0] == "PASS"      # FR-05-2: the file needs its folder
+    assert J(want, start, lst({"data": ("dir", None), "data/a.json": ("file", "x"), "log": ("dir", None)}))[0] == "FAIL"
     want = dict(want, created=["data", "data/*.json"])
     assert J(want, start, lst({"data": ("dir", None), "data/a.json": ("file", "x")}))[0] == "PASS"
     v, why, _ = J(want, start, lst({}))
@@ -379,6 +418,11 @@ class _Proc:
         return 0
 
 
+class _Log:
+    def settle(self):
+        return True
+
+
 def test_the_guest_stops_every_candidate_process_before_it_lists(monkeypatch):
     a = _agent()
     calls = []
@@ -392,7 +436,7 @@ def test_the_guest_stops_every_candidate_process_before_it_lists(monkeypatch):
     class _L:
         def accept(self):
             return guest, None
-    t = threading.Thread(target=a.stop_and_list, args=(_Proc(), {"start": "empty", "mib": 8}, _L()))
+    t = threading.Thread(target=a.last_request, args=(_Proc(), {"start": "empty", "mib": 8}, _L(), _Log()))
     t.start()
     host.sendall(b"stop\n")
     assert host.recv(16) == b"done\n"
@@ -400,6 +444,21 @@ def test_the_guest_stops_every_candidate_process_before_it_lists(monkeypatch):
     srv.close()
     assert calls[0] == ("killpg", 999999, 15)
     assert ("pkill", "-KILL", "-u", "10001") in calls and calls[-1] == ("list", "disk_end.json")
+
+
+@pytest.mark.parametrize("asked, answer, synced", [(b"sync\n", b"done\n", 1), (b"stop\n", b"", 0), (b"other\n", b"", 0)])
+def test_the_guest_without_a_disk_request_only_puts_its_log_on_the_drive(monkeypatch, asked, answer, synced):
+    a, syncs = _agent(), []
+    monkeypatch.setattr(a.os, "sync", lambda: syncs.append(1))
+    monkeypatch.setattr(a.os, "killpg", lambda *x: pytest.fail("the service was stopped"))
+    host, guest = socket.socketpair()
+
+    class _L:
+        def accept(self):
+            return guest, None
+    host.sendall(asked)
+    a.last_request(_Proc(), None, _L(), _Log())
+    assert host.recv(16) == answer and len(syncs) == synced
 
 
 class _Recorder(MV.FirecrackerExecutor):
@@ -429,7 +488,7 @@ class _Con:
 
 
 def test_the_candidate_vm_job_carries_the_disk_request_and_the_resolved_command(tmp_path, monkeypatch):
-    monkeypatch.setattr(MV, "debugfs_cat", lambda image, path: "")
+    monkeypatch.setattr(MV, "debugfs_cat", lambda image, path: "1\n" if path.endswith("/started") else "")
     (tmp_path / "server.py").write_text("")
     ex = _Recorder(tmp_path)
     ex.blackbox(tmp_path, ["python", "-I", "server.py"], 8080, tmp_path, [], 60, disk=NONE_NEW)
@@ -475,6 +534,62 @@ def test_the_host_reads_both_listings_only_after_the_agent_acknowledged(tmp_path
     assert "error" in _host_side(tmp_path, monkeypatch, uid=10001)[0]            # not written by the root agent
     bad = {"disk_start.json": "{", "disk_end.json": "{}"}
     assert "error" in _host_side(tmp_path, monkeypatch, files=bad)[0]
+
+
+@pytest.mark.parametrize("disk, request_", [(None, b"sync\n"), (NONE_NEW, b"stop\n")])
+def test_what_the_service_printed_is_on_the_drive_before_its_vm_is_killed(tmp_path, monkeypatch, disk, request_):
+    """A guest writes its log to the drive some seconds later by itself. The host kills the candidate's VM right after the test: on real KVM
+    (run 52094788888) everything a reference server told of its run was lost, and with it every answer on a bound."""
+    drive, page_cache = {"started": "1\n"}, {"log": "n0nce READY\n" + "n0nce GWORD\n" * 60 + "the end"}
+    drive.update({"disk_start.json": json.dumps(lst({})), "disk_end.json": json.dumps(lst({}))})
+    sent = []
+
+    class _Live:
+        code = None
+
+        def poll(self):
+            return self.code
+
+        def kill(self):
+            page_cache.clear()
+            self.code = -9
+
+        def wait(self, timeout=None):
+            return self.code
+
+    class _Ex(_Recorder):
+        def _boot(self, mode, job, candidate, protected, timeout_s, vsock=False, d=None):
+            return MV._Vm(tmp_path / mode, _Live() if mode == "service" else _VmProc(), tmp_path / mode / "job", _Con())
+
+        def _wait_ready(self, cand, deadline):
+            return True
+
+        def _wait(self, vm, limit_s):
+            return False
+
+        def _check_booted(self):
+            pass
+
+        def _result(self, vm, to, junit, trusted):
+            return ExecResult(0, False, "<testsuite/>", "x" * 1800)
+
+    def connect(uds, port, timeout):
+        h, g = socket.socketpair()
+
+        def agent():
+            sent.append(g.recv(16))
+            drive.update(page_cache)
+            g.sendall(b"done\n")
+            g.close()
+        threading.Thread(target=agent).start()
+        return h
+    monkeypatch.setattr(MV, "candidate_connect", connect)
+    monkeypatch.setattr(MV, "debugfs_cat", lambda image, path: drive.get(path.rsplit("/", 1)[-1]))
+    monkeypatch.setattr(MV, "debugfs_stat", lambda image, path: {"uid": 0, "mode": 0o644, "type": "regular"})
+    monkeypatch.setattr(MV, "VsockRelay", lambda *a: types.SimpleNamespace(start=lambda: types.SimpleNamespace(close=lambda: None)))
+    (tmp_path / "server.py").write_text("")
+    res = _Ex(tmp_path).blackbox(tmp_path, ["python", "-I", "server.py"], 8080, tmp_path, [], 60, disk=disk)
+    assert sent == [request_] and "n0nce READY" in res.log_tail and res.log_tail.endswith("the end") and len(res.log_tail) <= 2000
 
 
 def test_a_listing_from_an_unknown_source_is_never_complete():

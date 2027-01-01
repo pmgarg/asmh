@@ -12,7 +12,7 @@ from asmh.core.interfaces import record_digest
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 K3 = (ROOT / "design/baseline/05-contracts/K3-evidence-provenance-feedback-contract.md").read_text()
 TRUST = json.loads((ROOT / "governance/policies/asmh-trust-policy-v3.json").read_text())
-DEPS = json.loads((ROOT / "governance/policies/asmh-dependency-admission-v4.json").read_text())
+DEPS = json.loads((ROOT / "governance/policies/asmh-dependency-admission-v5.json").read_text())
 NAMES = {"Build service": "asmh-build-service", "Verification controller": "asmh-verification-controller",
          "Lifecycle manager": "asmh-lifecycle-manager", "lifecycle manager": "asmh-lifecycle-manager"}
 

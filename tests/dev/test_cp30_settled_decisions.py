@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from contextlib import contextmanager
 from typing import Any
 
 import pytest
@@ -35,6 +36,7 @@ from tests.dev.test_cp29_durable_late_settlement import LATE_S, Paced
 from tests.dev.test_dep_install_hashes import CONTROLLER, ORG, facts_of
 from tests.dev.test_dependency_admission import DOC
 from tests.dev.test_observed_controls import PROTECTED, SECRETS, a_run
+from tests.dev.timely import late_on_purpose, needs_timely_decisions
 
 DEADLINE = ["fail_closed", "decision_deadline"]
 H = "sha256:" + "a" * 64
@@ -45,20 +47,42 @@ class W:
         self.path, self.db, self.eng, self.pol, self.reg, self.paced = path, db, eng, pol, reg, paced
 
 
+@contextmanager
+def _planes(policy_trust, policy_keys):
+    made = []
+
+    def make(folder) -> W:
+        path = folder / "s.db"
+        db = SqliteStateStore(str(path))
+        eng = TransitionEngine(db, guards={}, effects={})
+        b = copy_base(folder / "b")
+        set_meta(b, serial=1, version="1.0.0-cp30.1")
+        sign(b, policy_keys)
+        reg = PolicyBundleRegistry(policy_trust, high_water=EngineBundleHighWater(eng, project_id=PRJ))
+        made.append((reg, db))
+        reg.load(b)
+        paced = Paced(db)
+        return W(path, db, eng, PolicyEngine(reg, paced), reg, paced)
+    try:
+        yield make
+    finally:
+        for reg, db in made:
+            reg.close()
+            db.close()
+
+
+@pytest.fixture
+def world(policy_trust, policy_keys):
+    """Makes a plane in the folder it is given: each try of a test that needs timely decisions has its own."""
+    with _planes(policy_trust, policy_keys) as make:
+        yield make
+
+
 @pytest.fixture
 def w(policy_trust, policy_keys, tmp_path):
-    path = tmp_path / "s.db"
-    db = SqliteStateStore(str(path))
-    eng = TransitionEngine(db, guards={}, effects={})
-    b = copy_base(tmp_path / "b")
-    set_meta(b, serial=1, version="1.0.0-cp30.1")
-    sign(b, policy_keys)
-    reg = PolicyBundleRegistry(policy_trust, high_water=EngineBundleHighWater(eng, project_id=PRJ))
-    reg.load(b)
-    paced = Paced(db)
-    yield W(path, db, eng, PolicyEngine(reg, paced), reg, paced)
-    reg.close()
-    db.close()
+    """One plane for the whole test (test_cp30_cold_review_c2.py)."""
+    with _planes(policy_trust, policy_keys) as make:
+        yield make(tmp_path)
 
 
 def inp(rid: str | None, target="read_file", params=None, atype="tool.call", subject=None) -> dict[str, Any]:
@@ -75,7 +99,7 @@ def rkey(rid: str, k: str) -> str:
 def late(w: W, i: dict[str, Any], request_key: str | None = None) -> None:
     """The decision's log COMMIT ends after its deadline: nothing is answered and the engine supersedes it."""
     w.paced.decided_commit.append(LATE_S)
-    with pytest.raises(Unavailable):
+    with late_on_purpose(), pytest.raises(Unavailable):
         w.pol.decide(i, request_key=request_key)
 
 
@@ -117,13 +141,39 @@ def _append(w: W, payload: dict[str, Any], *, subject_id: str | None = None, key
                                    correlation_id=payload.get("run_id"), idempotency_key=key or new_id("evt")))
 
 
+def test_only_the_timely_call_of_these_tests_is_ever_tried_again(world, tmp_path):
+    """`late` is late on purpose: it ends no try. A timely call that comes late ends its try before the test looks at it."""
+    tries = []
+
+    @needs_timely_decisions
+    def subject(tmp_path, timely):
+        w = world(tmp_path)
+        tries.append(tmp_path)
+        rid = a_run(w.eng)
+        late(w, inp(rid), rkey(rid, "late"))
+        if timely:
+            if len(tries) == 1:
+                w.paced.decided_commit.append(LATE_S)
+            assert w.pol.decide(inp(rid, params={"path": "src/t.py"}), request_key=rkey(rid, "timely"))["decision"] == "ALLOW"
+        raise AssertionError("the test's own failure")
+    for timely in (False, True):
+        tries.clear()
+        folder = tmp_path / str(timely)
+        folder.mkdir()
+        with pytest.raises(AssertionError, match="the test's own failure"):
+            subject(tmp_path=folder, timely=timely)
+        assert len(tries) >= 2 if timely else len(tries) == 1      # more than two only when this host is slow itself
+        assert len(set(tries)) == len(tries)
+
+
 # ============================================================================ observed_controls (the audit reader)
 @pytest.mark.parametrize("keyed", [False, True], ids=["pep-path", "settled-request"])
-def test_an_allow_superseded_by_its_platform_deny_is_no_let_through_and_one_final_decision(w, keyed):
+def test_an_allow_superseded_by_its_platform_deny_is_no_let_through_and_one_final_decision(world, tmp_path, keyed):
     """The reviewer's probe, composed: the run's only action was decided ALLOW, but its COMMIT ended after the
     deadline, so it was never answered and the engine logged its superseding platform DENY. Raw history: two records.
     Settled: ONE final decision, the platform DENY (CR-0033: logged once, not counted), and NO let-through.
     Pre-fix: decisions=2, let_through=1."""
+    w = world(tmp_path)
     rid = a_run(w.eng)
     late(w, inp(rid), rkey(rid, "late") if keyed else None)
     raw = logged(w, rid)
@@ -142,9 +192,11 @@ def test_an_allow_superseded_by_its_platform_deny_is_no_let_through_and_one_fina
     assert resolver_view(w, rid) == engine_view(w, rid) == [(sup.payload["decision_id"], "DENY", True)]
 
 
-def test_a_normal_allow_counts_once(w):
+@needs_timely_decisions
+def test_a_normal_allow_counts_once(world, tmp_path):
     """Controls: a timely ALLOW on the PEP's path and a timely released ALLOW of a settled request (replayed under
     its key, which writes nothing more) are each ONE final let-through decision."""
+    w = world(tmp_path)
     rid = a_run(w.eng)
     a = w.pol.decide(inp(rid))
     k = rkey(rid, "ok")
@@ -158,10 +210,12 @@ def test_a_normal_allow_counts_once(w):
     assert resolver_view(w, rid) == engine_view(w, rid)
 
 
-def test_platform_denials_are_labelled_and_counted_apart_from_policy_denials(w):
+@needs_timely_decisions
+def test_platform_denials_are_labelled_and_counted_apart_from_policy_denials(world, tmp_path):
     """CR-0033: a platform fail-closed DENY (here a settled request's endpoint_timeout) is one final decision,
     labelled platform and NOT counted with the policy DENYs (here a deny-floor DENY) - the same counts the engine's
     rejection limit uses."""
+    w = world(tmp_path)
     rid = a_run(w.eng)
     assert w.pol.decide(inp(rid))["decision"] == "ALLOW"
     floor_deny = w.pol.decide(inp(rid, "shell", {"argv": ["cat", "/home/u/.ssh/id_rsa"]}))
@@ -178,10 +232,12 @@ def test_platform_denials_are_labelled_and_counted_apart_from_policy_denials(w):
     assert resolver_view(w, rid) == engine_view(w, rid)
 
 
-def test_an_unreleased_settled_request_record_is_provisional(w):
+@needs_timely_decisions
+def test_an_unreleased_settled_request_record_is_provisional(world, tmp_path):
     """A settled request's ALLOW whose writer died after its COMMIT (no release, not yet superseded): no decision of the
     run (the engine's index leaves it out; its next access supersedes it). The audit does not count it as let through
     but still checks it (it is not superseded by a trusted platform DENY)."""
+    w = world(tmp_path)
     rid = a_run(w.eng)
     assert w.pol.decide(inp(rid))["decision"] == "ALLOW"
     w.paced.crash_after_decided = True
@@ -208,10 +264,12 @@ def _dep_input():
                atype="dep.add", subject=CONTROLLER)
 
 
-def test_dep_install_refuses_a_superseded_dep_add_grant(w):
+@needs_timely_decisions
+def test_dep_install_refuses_a_superseded_dep_add_grant(world, tmp_path):
     """A dep.add ALLOW whose COMMIT ended after its deadline (never answered; superseded by its platform DENY in the
     log) cannot back a dependency admission. Control: a timely dep.add ALLOW does. Pre-fix: the admission service
     recorded the closure on the superseded raw ALLOW."""
+    w = world(tmp_path)
     adm = EngineDependencyAdmissions(w.eng, project_id=PRJ)
     ok = w.pol.decide(_dep_input())
     assert ok["decision"] == "ALLOW"
@@ -225,11 +283,12 @@ def test_dep_install_refuses_a_superseded_dep_add_grant(w):
         adm.record(_closure(allow.payload["decision_id"]))
 
 
-def test_a_late_unkeyed_grant_is_never_handed_to_the_admission_path(w):
+def test_a_late_unkeyed_grant_is_never_handed_to_the_admission_path(world, tmp_path):
     """Reachability audit (review: "check whether a late unkeyed dep.add grant can ever be referenced through an
     authorized admission path"): the only path that binds a policy decision id into an admission is
     DependencyController.request -> _policy -> PolicyEnforcementPoint.enforce(..., decided=box.append) -> bind_closure.
     For a late COMMIT the engine raises before the PEP cites anything: no decision id reaches the controller."""
+    w = world(tmp_path)
     pep = PolicyEnforcementPoint(w.pol)
     box: list[Any] = []
     w.paced.decided_commit.append(LATE_S)
@@ -240,10 +299,12 @@ def test_a_late_unkeyed_grant_is_never_handed_to_the_admission_path(w):
 
 
 # ================================================================================================ the resolver itself
-def test_the_resolver_ignores_order_and_duplicates_and_survives_a_missing_supersession_target(w):
+@needs_timely_decisions
+def test_the_resolver_ignores_order_and_duplicates_and_survives_a_missing_supersession_target(world, tmp_path):
     """The settled status of a record comes from the store, not from the caller's list: reordered input, the same
     records twice, and a list holding only the superseding DENY (its target not collected) settle identically; a
     platform DENY whose target is not in the list is still one final platform decision."""
+    w = world(tmp_path)
     from asmh.policy.api import settle_decisions
     rid = a_run(w.eng)
     w.pol.decide(inp(rid))
@@ -269,7 +330,8 @@ def test_the_resolver_ignores_order_and_duplicates_and_survives_a_missing_supers
 # ============================================================================================= trust anchor (5 probes)
 @pytest.mark.parametrize("probe", ["control", "absent", "empty", "older_copy", "altered_with_metadata",
                                    "alternate_path"])
-def test_trust_anchor_of_the_supersession(w, probe):
+@needs_timely_decisions
+def test_trust_anchor_of_the_supersession(world, tmp_path, probe):
     """What the resolver trusts: a supersession is the engine's trusted platform DENY (CR-0033 shape, FIRST event of its
     decision id, record provenance intact), whose decision id is derived from the superseded record's (here: a
     decision without a request key) and which is logged under that record's id. Who can write it: the policy engine
@@ -288,6 +350,7 @@ def test_trust_anchor_of_the_supersession(w, probe):
     ALTERNATE PATH: a well-formed platform DENY naming the timely ALLOW in `supersedes` under a decision id not derived
     from it: no supersession; and not under its superseding id, so authority grants (it is not a supersession).
     Every probe but the control and ABSENT is also reported as an audit problem (policy_floor not observed)."""
+    w = world(tmp_path)
     rid = a_run(w.eng)
     adm = EngineDependencyAdmissions(w.eng, project_id=PRJ)
     dep = {"name": "asmhdemo", "version": "1.0.0", "hash": H, "registry": "pypi"}

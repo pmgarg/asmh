@@ -27,6 +27,7 @@ from asmh.core.api import TRIAL_RUNNER, InMemoryStateStore, TransitionEngine, ne
 from asmh.evals.arm_mechanisms import arm_mechanism
 from asmh.evals.arm_runner import (ArmRunner, GitCandidateStore, ModelConfiguration, NamespaceIsolation,
                                    SharedControls, TaskSpec, TrialSpec)
+from asmh.evals.runner import GRADING
 from asmh.policy.api import EngineBundleHighWater, PolicyBundleRegistry, PolicyEngine
 from asmh.security.api import GatewayConfig, ModelRoute, Price, RunRequirements
 from tests.dev.policy_fixtures import PRJ, copy_base, set_meta, sign
@@ -79,6 +80,9 @@ class ScriptedProvider:
 
 
 class HiddenGrader:
+    grading = GRADING                    # P0EV-01: the stand-in names the method a real port must use
+    own_report = ()
+
     def __init__(self, store: Path, hidden: Path):
         self.store, self.hidden, self.calls = store, hidden, []
 
@@ -100,7 +104,7 @@ class HiddenGrader:
 
 class World:
     def __init__(self, tmp: Path, policy_trust, policy_keys, plan, *, identities: bool = True,
-                 isolation_root: Path | None = None):
+                 isolation_root: Path | None = None, isolation=None):
         self.tmp = tmp
         self.store = InMemoryStateStore()
         b = copy_base(tmp / "bundle")
@@ -135,7 +139,7 @@ class World:
             routes=(route,), ledger={"entries": [{"run": "res-cp21", "reserved_usd": 1000.0, "usd": None}]},
             ledger_run="res-cp21", transports={"scripted": self.provider},
             requirements=RunRequirements(frozenset({"SOURCE_CODE"})),
-            isolation=NamespaceIsolation(isolation_root or tmp / "iso"), protected_roots=self.inventory,
+            isolation=isolation or NamespaceIsolation(isolation_root or tmp / "iso"), protected_roots=self.inventory,
             secret_paths=(str(self.secret_dir),), model=self.model, grader=self.grader,
             candidates=GitCandidateStore(tmp / "candidates.git"))
         if identities:          # B's arm-session identity composed on the plane, with the K2 tests' run-token keys

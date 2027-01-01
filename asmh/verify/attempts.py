@@ -17,7 +17,14 @@ controller in the hash-chained event log as ``record:verification_attempt`` (id:
 
 Subjects: a task's verification (``task``), a system verification request (``system_request``) and, CR-0030, a merge
 request's integration verification of the exact merge tree (``merge_request``, asmh.verify.integration
-verify_merge_tree; its candidate is the prospective merge commit).
+verify_merge_tree; its candidate is the prospective merge commit). CP33-IR01, whole-product validation:
+
+* ``product_session`` (id: the validated subject, a tree or commit): one product validation session, which builds, installs and
+  runs the candidate (asmh.verify.product_validation). Its executor is the product-validation environment identity, isolation
+  class included. It signs no evidence itself: EXECUTED names the session it recorded, ``product_session`` {id, evidence_digest,
+  verdict}, which a reader checks against the controller's session record;
+* ``product_evidence`` (id: the session): the publication of the signed CLI-only criterion records of a PASSed session for one
+  candidate, under that session's executor identity (asmh.verify.product_loop).
 
 ``attempts_of(engine, project_id)`` reads the EVENT LOG (not projections): every attempt ever started in the project,
 each with every version as committed, its actor, and ``problems`` (anything that is not exactly the lifecycle above
@@ -47,10 +54,13 @@ ETYPE = f"record:{RECORD}"
 CONTROLLER = {"id": "asmh-verification-controller", "kind": "service"}
 TERMINAL = ("EXECUTED", "ABORTED", "NOT_EXECUTED")
 RESTART_REASON = "STARTED attempt found on controller recovery: a launch cannot be ruled out"
-COMMIT = re.compile(r"^[0-9a-f]{40}$")
-_ATTEMPT_ID = re.compile(r"^art_([0-9A-HJKMNP-TV-Z]{26})$")
+COMMIT = re.compile(r"^[0-9a-f]{40}\Z")
+_ATTEMPT_ID = re.compile(r"^art_([0-9A-HJKMNP-TV-Z]{26})\Z")
 _CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 EVIDENCE_ID_DOMAIN = b"asmh-verification-evidence/1"
+
+
+SUBJECT_KINDS = ("task", "system_request", "merge_request", "product_session", "product_evidence")
 
 
 def evidence_id_for(attempt_id: str, obligation_id: str) -> str:
@@ -94,16 +104,17 @@ def evidence_attempt_problems(record: Mapping[str, Any], attempt: Mapping[str, A
 
 
 def start_attempt(engine: Any, project_id: str, *, subject: Mapping[str, str], run_id: str | None, candidate: str,
-                  clock: Callable[[], str]) -> str:
+                  clock: Callable[[], str], approved_inputs: str | None = None) -> str:
     # CR-0030: a merge request's integration verification of the exact merge tree is an attempt too (its per-test
     # identities and signed evidence are the verified integration baseline's history, asmh.verify.regression)
-    if set(subject) != {"kind", "id"} or subject["kind"] not in ("task", "system_request", "merge_request"):
-        raise ValidationError("attempt subject is {kind: task|system_request|merge_request, id}")
+    if set(subject) != {"kind", "id"} or subject["kind"] not in SUBJECT_KINDS:
+        raise ValidationError(f"attempt subject is {{kind: {'|'.join(SUBJECT_KINDS)}, id}}")
     if not isinstance(candidate, str) or not COMMIT.match(candidate):
         raise ValidationError(f"a verification attempt needs the candidate's full source commit, not {candidate!r}")
     aid = new_id("art")
     engine.put_record(RECORD, aid, {"status": "STARTED", "subject": dict(subject), "run_id": run_id,
-                                    "candidate": candidate, "started_at": clock()},
+                                    "candidate": candidate, "started_at": clock(),
+                                    **({} if approved_inputs is None else {"approved_inputs": approved_inputs})},
                       project_id=project_id, actor=dict(CONTROLLER), idempotency_key=f"attempt:{aid}:started")
     return aid
 
@@ -111,11 +122,15 @@ def start_attempt(engine: Any, project_id: str, *, subject: Mapping[str, str], r
 def finish_attempt(engine: Any, project_id: str, attempt_id: str, status: str, *, clock: Callable[[], str],
                    reason: str | None = None, executor: Mapping | None = None, evidence_ids: Any = None,
                    outcome: str | None = None, tests: Mapping[str, Any] | None = None,
-                   regression: Mapping[str, Any] | None = None) -> dict:
+                   regression: Mapping[str, Any] | None = None, mutation: Mapping[str, Any] | None = None,
+                   coverage: Mapping[str, Any] | None = None, product_session: Mapping[str, str] | None = None,
+                   levels: Mapping[str, Any] | None = None) -> dict:
     """The one terminal version of a STARTED attempt (Conflict if it already has one). ``tests`` (CP20-04,
     :func:`attempt_tests`): per obligation, the protected tests the run executed for it (handle, body digest, outcome).
     ``regression`` (checkpoint 24, FR-VR-07, :func:`attempt_regression`): the run's regression selection and the level 1
-    outcome of every selected candidate test."""
+    outcome of every selected candidate test. ``coverage`` (S2.5.1, asmh.verify.own_coverage): which functions each of
+    the candidate's own tests executed, a structural fact the candidate's process reported. ``levels`` (VER-06,
+    :func:`level_selection`). ``product_session``: the session a ``product_session`` attempt recorded."""
     if status not in TERMINAL:
         raise ValidationError(f"terminal attempt status is one of {TERMINAL}")
     if status == "EXECUTED" and (executor is None or outcome is None or evidence_ids is None):
@@ -144,9 +159,30 @@ def finish_attempt(engine: Any, project_id: str, attempt_id: str, status: str, *
         data["tests"] = {str(k): [dict(t) for t in v] for k, v in sorted(dict(tests).items())}
     if regression is not None:
         data["regression"] = thaw(dict(regression))
+    if mutation is not None:
+        data["mutation"] = thaw(dict(mutation))
+    if coverage is not None:
+        data["coverage"] = {str(k): [str(x) for x in v] for k, v in sorted(dict(coverage).items())}
+    if levels is not None:
+        data["level_selection"] = thaw(dict(levels))
+    if product_session is not None:
+        data["product_session"] = {k: str(product_session[k]) for k in ("id", "evidence_digest", "verdict")}
     engine.put_record(RECORD, attempt_id, data, project_id=project_id, actor=dict(CONTROLLER),
                       idempotency_key=f"attempt:{attempt_id}:{status}", expected_version=1)
     return data
+
+
+def attempt_mutation(run: Any) -> dict[str, Any] | None:
+    """Owner decision 8 of 2026-12-24: the scope and counts of the run's level 3 on an existing repository; None when the run
+    records none (no level 3 result, or a repository ASMH created)."""
+    return next((thaw(dict(m)) for r in getattr(run, "results", None) or () if r.level == 3
+                 and (m := (getattr(r, "facts", None) or {}).get("mutation"))), None)
+
+
+def level_selection(run: Any) -> dict[str, Any]:
+    """VER-06: the levels the run selected and whether the security trigger asked for level 3, with the reason either way."""
+    return {"levels": sorted(int(x) for x in getattr(run, "levels", ()) or ()),
+            "security_relevant": getattr(run, "security_relevant", None), "reason": getattr(run, "security_reason", None)}
 
 
 def attempt_regression(run: Any) -> dict[str, Any] | None:
@@ -202,12 +238,15 @@ def regression_problems(attempt: Mapping[str, Any], *, release: bool | None = No
 
 def attempt_tests(run: Any) -> dict[str, list[dict]]:
     """CP20-04: {obligation id: [{handle, test_digest, outcome}]} of the level 2 protected-test results of ``run`` (the
-    exact test bodies the verifier executed for each obligation; a result without a body digest is not listed)."""
+    exact test bodies the verifier executed for each obligation; a result without a body digest is not listed). From
+    phase 2 a row also holds what the controller observed of the obligation's stated behaviour (S2.7.5, ``behaviour``)."""
     out: dict[str, list[dict]] = {}
     for r in getattr(run, "results", None) or ():
         if r.level == 2 and r.obligation_id and getattr(r, "test_digest", None):
             out.setdefault(r.obligation_id, []).append({"handle": r.check, "test_digest": r.test_digest,
-                                                        "outcome": r.outcome})
+                                                        "outcome": r.outcome,
+                                                        **({"behaviour": thaw(dict(b))} if (b := getattr(
+                                                            r, "behaviour", None)) else {})})
     return {k: sorted(v, key=lambda t: (t["handle"], t["test_digest"])) for k, v in sorted(out.items())}
 
 
@@ -280,6 +319,9 @@ def _problems(versions: list[dict], attempt_id: str = "") -> list[str]:
                         ok = False
                     if not ok:
                         out.append(f"evidence {evd} for {ob} is not bound to this attempt (CP18-07)")
+            if (first.get("subject") or {}).get("kind") == "product_session" and \
+                    set(last.get("product_session") or ()) != {"id", "evidence_digest", "verdict"}:
+                out.append("EXECUTED product session attempt that names no recorded session")
         if ex is not None:
             if not isinstance(ex, dict) or last.get("environment_digest") != record_digest(ex):
                 out.append("environment_digest is not the digest of the recorded executor identity")
@@ -349,6 +391,6 @@ def recover_attempts(engine: Any, project_id: str, *, kind: str, live: set[str] 
     return done
 
 
-__all__ = ["RECORD", "RESTART_REASON", "TERMINAL", "attempt_regression", "attempt_tests", "attempts_of",
+__all__ = ["RECORD", "RESTART_REASON", "TERMINAL", "attempt_mutation", "attempt_regression", "level_selection", "attempt_tests", "attempts_of",
            "regression_problems", "evidence_tests", "finish_attempt",
            "job_attempt_problems", "recover_attempts", "start_attempt"]

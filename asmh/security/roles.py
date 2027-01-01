@@ -99,14 +99,14 @@ def expected_probe(role: str, mount_points: Mapping[str, str], service_addrs: Ma
 # CR-0014 (owner-approved 2026-12-13 11:56 UTC with conditions): the K1 start request's `workspace` is the run's
 # working directory. A profile with a `workspace` mount uses it at the profile's mode; these profiles have none and
 # name their own primary input store, always read-only. Every other profile has no K1 workspace at all.
-PRIMARY_INPUT = {"research": "context_bundle", "semantic_judge": "context_bundle",
+PRIMARY_INPUT = {"research": "context_bundle", "research_experiment": "context_bundle", "semantic_judge": "context_bundle",
                  "test_author": "assurance_inputs", "trace_discovery": "assurance_inputs"}
 # SR-15 / G02: stores of these profiles must never reach candidate code, builder output or the protected suite
 # (host paths handed to them may not be, contain or sit inside a candidate root). trace_discovery legitimately reads
 # the product snapshot, so only its assurance inputs are checked.
 CANDIDATE_ISOLATED = {"test_author": None, "research": None, "semantic_judge": None,
                       "trace_discovery": ("assurance_inputs",)}
-_REF = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}(/[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}){0,7}$")
+_REF = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}(/[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}){0,7}\Z")
 
 
 def workspace_problems(role: str, workspace: Mapping[str, Any] | None) -> list[str]:

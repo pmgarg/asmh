@@ -6,7 +6,7 @@ exactly the same cases with the same `code`.
 
 Ledger. {cap_usd, cap_decision, entries: [{run, purpose, workstream, reserved_usd, usd (actual, null while open)}]}.
 The ledger file is AUTHORITY only when it comes from the protected governance ref: callers pass its path explicitly
-(the workflow writes `git show origin/governance/phase1-controls:governance/budget/model-spend.json` to the runner's
+(the workflow writes `git show refs/remotes/origin/governance/phase1-controls:governance/budget/model-spend.json` to the runner's
 temp directory and hands that path to the gate and the run, ASMH_MODEL_LEDGER); nothing here, in the gateway or in
 the gate defaults to the copy inside the dispatched checkout for a reservation-bound decision.
 
@@ -73,7 +73,7 @@ from typing import Any, Mapping
 MAX_RUN_USD = 10.0              # per-run maximum, owner message 2026-12-15 14:02 UTC
 EPS = 1e-9
 LEGACY_RESUME_SUFFIX = "-resume"
-_NUMBERED = re.compile(r"^(?P<base>.+)-resume-(?P<n>[1-9][0-9]{0,5})$", re.DOTALL)
+_NUMBERED = re.compile(r"^(?P<base>.+)-resume-(?P<n>[1-9][0-9]{0,5})\Z", re.DOTALL)
 _RESUME_WORD = re.compile(r"-resume(?:-|$)")
 
 

@@ -4,6 +4,7 @@ real ASMH extension, shim, tools, sandbox and B2 endpoints are exercised without
 evidence about model behaviour; real-model runs happen on the KVM runner through the gateway."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -20,35 +21,47 @@ def _sse(events: list[dict[str, Any]]) -> bytes:
 
 # Checkpoint 24 CP23-03: B's gateway settles a call below its maximum only when the reported output_tokens covers
 # the generated content the answer carries at no more than asmh.security.gateway.PROTOCOL.output_bytes_per_token
-# bytes a token (tests/dev/test_cp24_gateway_protocol.py checks the two stay equal). The scripted model reports 5
-# output tokens, or more when its content needs more, so its answers stay provider-plausible.
+# bytes a token (tests/dev/test_cp24_gateway_protocol.py checks the two stay equal). The scripted model reports what a
+# provider would: about 4 bytes a token, at least 5. CP33-IR07: it used to report the gateway's own limit exactly, without the
+# 2 bytes of a tool call's opening "input": {}, so 1 answer in 32 was refused as low usage and booked at its maximum.
 OUTPUT_BYTES_PER_TOKEN = 64
+TYPICAL_BYTES_PER_TOKEN = 4
 
 
-def output_tokens(events: list[dict[str, Any]]) -> int:
+def output_tokens(events: list[dict[str, Any]], most: Any = None) -> int:
+    """``most``: the request's max_tokens; no provider reports a longer answer than was asked for."""
     n = 0
     for e in events:
         d = e.get("delta") if e.get("type") == "content_block_delta" else None
         if isinstance(d, dict):
             n += len(str(d.get("text") or d.get("partial_json") or d.get("thinking") or "").encode("utf-8"))
-    return max(5, -(-n // OUTPUT_BYTES_PER_TOKEN))
+        if (e.get("content_block") or {}).get("type") == "tool_use":
+            n += len(json.dumps(e["content_block"]["input"]))
+    said = max(5, -(-n // TYPICAL_BYTES_PER_TOKEN))
+    return max(min(said, most), -(-n // OUTPUT_BYTES_PER_TOKEN)) if type(most) is int else said
 
 
-def turn_events(turn: dict[str, Any], n: int, model: str = "scripted") -> list[dict[str, Any]]:
+def turn_events(turn: dict[str, Any], n: int, model: str = "scripted", most: Any = None) -> list[dict[str, Any]]:
     """`model`: the model the answer names; a provider names the request's (checkpoint 25 CP24-02), so the server
     below passes it."""
     ev = [{"type": "message_start", "message": {"id": f"msg_{n}", "type": "message", "role": "assistant",
                                                 "model": model, "content": [], "stop_reason": None,
                                                 "stop_sequence": None,
-                                                "usage": {"input_tokens": 10, "output_tokens": 1,
+                                                "usage": {"input_tokens": turn.get("input_tokens", 10), "output_tokens": 1,
                                                           "cache_creation_input_tokens": 0,
                                                           "cache_read_input_tokens": 0}}}]
     i = 0
+    if turn.get("thinking"):                         # bound to the conversation before it, as the provider binds it (`unbound`)
+        ev += [{"type": "content_block_start", "index": i, "content_block": {"type": "thinking", "thinking": "", "signature": ""}},
+               {"type": "content_block_delta", "index": i, "delta": {"type": "thinking_delta", "thinking": turn["thinking"]}},
+               {"type": "content_block_delta", "index": i, "delta": {"type": "signature_delta", "signature": turn["signature"]}},
+               {"type": "content_block_stop", "index": i}]
+        i += 1
     for k, call in enumerate(turn.get("tools", [])):
         ev += [{"type": "content_block_start", "index": i,
                 "content_block": {"type": "tool_use", "id": f"toolu_{n}_{k}", "name": call["name"], "input": {}}},
                {"type": "content_block_delta", "index": i,
-                "delta": {"type": "input_json_delta", "partial_json": json.dumps(call["input"])}},
+                "delta": {"type": "input_json_delta", "partial_json": call["raw"] if "raw" in call else json.dumps(call["input"])}},
                {"type": "content_block_stop", "index": i}]
         i += 1
     if turn.get("text"):
@@ -57,8 +70,25 @@ def turn_events(turn: dict[str, Any], n: int, model: str = "scripted") -> list[d
                {"type": "content_block_stop", "index": i}]
     stop = turn.get("stop") or ("tool_use" if turn.get("tools") else "end_turn")   # "stop": e.g. max_tokens
     ev += [{"type": "message_delta", "delta": {"stop_reason": stop, "stop_sequence": None},
-            "usage": {"output_tokens": output_tokens(ev)}}, {"type": "message_stop"}]
+            "usage": {"output_tokens": output_tokens(ev, most)}}, {"type": "message_stop"}]
     return ev
+
+
+def _bound_to(messages: list[dict[str, Any]]) -> str:
+    """The signature of thinking that follows `messages`: their exact content, cache markers apart."""
+    def said(o):
+        if isinstance(o, dict):
+            return {k: said(v) for k, v in o.items() if k != "cache_control"}
+        return [said(v) for v in o] if isinstance(o, list) else o
+    plain = [{**m, "content": [{"type": "text", "text": m["content"]}] if isinstance(m["content"], str) else said(m["content"])}
+             for m in messages]
+    return "bound:" + hashlib.sha256(json.dumps(plain, sort_keys=True).encode()).hexdigest()
+
+
+def unbound(messages: list[dict[str, Any]]) -> list[int]:
+    """The messages whose thinking was produced after another conversation than the one now before it: the provider refuses them."""
+    return [i for i, m in enumerate(messages) if isinstance(m.get("content"), list) and any(
+        b.get("type") == "thinking" and b.get("signature") != _bound_to(messages[:i]) for b in m["content"])]
 
 
 class _Srv(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
@@ -83,10 +113,24 @@ class ScriptedModel:
                 with outer._lock:
                     outer.requests.append(body)
                     turn, n = outer._next(body)
+                if turn.get("thinking"):
+                    turn = {**turn, "signature": _bound_to(body["messages"])}
+                if unbound(body.get("messages") or []):
+                    turn = {"refused": [400, "invalid_request_error"]}
                 m = body.get("model") if isinstance(body, dict) else None
-                data = _sse(turn_events(turn, n, m if isinstance(m, str) and m else "scripted"))
-                self.send_response(200)
-                self.send_header("Content-Type", "text/event-stream")
+                events = turn_events(turn, n, m if isinstance(m, str) and m else "scripted", body.get("max_tokens"))
+                if turn.get("broken"):              # the provider's stream ends on an error event, the answer unfinished
+                    events = [*events[:-2], {"type": "error", "error": {"type": turn["broken"], "message": "scripted"}}]
+                data = _sse(events)
+                if turn.get("refused"):             # {"refused": [529, "overloaded_error"]}: the provider's error object
+                    data = json.dumps({"type": "error", "error": {"type": turn["refused"][1], "message": (turn["refused"][2:] or ["scripted"])[0]},
+                                       "request_id": f"req_{n}"}).encode()
+                status = turn["refused"][0] if turn.get("refused") else 200
+                ctype = "application/json" if turn.get("refused") else "text/event-stream"
+                if turn.get("bytes"):               # {"bytes": [status, content type, text]}: whatever a provider or proxy sent
+                    status, ctype, data = turn["bytes"][0], turn["bytes"][1], turn["bytes"][2].encode()
+                self.send_response(status)
+                self.send_header("Content-Type", ctype)
                 self.send_header("Content-Length", str(len(data)))
                 self.send_header("Connection", "close")
                 self.end_headers()

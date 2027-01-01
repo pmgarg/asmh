@@ -59,8 +59,8 @@ def test_secret_class_never_stored(env):
 
 def test_encrypted_at_rest_with_per_project_keys_and_isolation(env):
     store, kms, *_, tmp = env
-    # CR-0029 R3-a: CUSTOMER_DATA is refused by every store in phase 1; the encryption canary is a synthetic class
-    with pytest.raises(PolicyDenied, match="phase 1"):
+    # CR-0029 R3-a: CUSTOMER_DATA is refused by every store in phases 1 and 2 (CR-0048); the encryption canary is a synthetic class
+    with pytest.raises(PolicyDenied, match="phase 2"):
         store.write(PA, "CUSTOMER_DATA", CANARY)
     a = store.write(PA, "TEST_DATA", CANARY)
     b = store.write(PB, "SPEC", CANARY)
@@ -98,14 +98,14 @@ def test_at_nfr_pr_02_retention_proofs_and_backup_rotation(env):
     assert store.read(PA, keep) == b"spec"
     with pytest.raises(NotFound):
         store.read(PA, rid)
-    # the data backup still holds ciphertext but no key exists live; the KMS backup holds it until rotation
+    # the data backup still holds ciphertext but no key exists live, and the KMS backup lost it before the proof was signed (DEC28-05)
     restored = ProtectedStore(tmp / "data-backup.db", kms, clock=clock)
     with pytest.raises(NotFound):
         restored.read(PA, rid)
-    assert kms.backups_containing(rid) == 1
+    assert kms.backups_containing(rid) == 0 and kms.backups_containing(keep) == 1
     clock.t += 8 * 86400
     kms.rotate_backups()
-    assert kms.backups_containing(rid) == 0                       # after the window: unrecoverable anywhere
+    assert kms.backups_containing(keep) == 0
     assert any(e["event"] == "deletion.completed" for e in log)
 
 

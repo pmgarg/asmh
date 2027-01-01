@@ -21,6 +21,7 @@ controls are enforced by the microVM, egress proxy and broker (K1 s10, FR-RT-10)
 """
 from __future__ import annotations
 
+import codecs
 import os
 import signal
 import subprocess
@@ -28,7 +29,7 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any, Callable, Iterator, Mapping, Sequence
 
 from asmh.core.interfaces import ValidationError, bytes_digest, new_id, record_digest
 from asmh.adapters.sdk import (HEARTBEAT_INTERVAL_S, OP_BY_ENDPOINT, lease_lost, PERMISSION_TIMEOUT_S, message_issues, proposal_message_issues,
@@ -42,6 +43,7 @@ DEFAULT_IDLE_S = 60
 DEFAULT_ABSOLUTE_S = 600
 DEFAULT_OUTPUT_CAP_TOKENS = 2000
 PREVIEW_CHARS = 500
+MAX_OUTPUT_BYTES = 16 << 20   # of one command: more ends it (FR-13-2); a program that prints without end filled the sandbox's memory
 CHARS_PER_TOKEN = 4          # conservative estimate used only for the cap; provider counts are used for budgets
 
 
@@ -68,15 +70,18 @@ class ShimConfig:
     output_cap_tokens: int = DEFAULT_OUTPUT_CAP_TOKENS
     request_timeout_s: float = 5.0
     retries: int = 3
+    files_root: Path | None = None   # where the harness's own files (.asmh/) go when the workspace is read-only
+    files_prefix: str = ""           # how the model's file tools name that place
+    files_shell: str = ""            # how its shell names it, where that is another name (a read-only run's outputs)
 
 
 @dataclass(frozen=True)
 class ToolOutcome:
     argv: tuple[str, ...]
     exit_code: int | None
-    killed: str | None               # None, "IDLE_TIMEOUT" or "ABSOLUTE_TIMEOUT"
+    killed: str | None               # None, "IDLE_TIMEOUT", "ABSOLUTE_TIMEOUT" or "OUTPUT_LIMIT"
     output: str                      # what goes into the model context (full text or preview)
-    offloaded_to: str | None         # workspace-relative path of the full output when it was above the cap
+    offloaded_to: str | None         # path, as the model names it, of the full output when it was above the cap
     output_bytes: int
     duration_s: float
 
@@ -265,7 +270,7 @@ class Shim:
     # ------------------------------------------------------------------------------------------------- tools
     def run_command(self, argv: Sequence[str], *, cwd: Path | None = None, idle_s: float | None = None,
                     absolute_s: float | None = None, env: Mapping[str, str] | None = None) -> ToolOutcome:
-        """Run one tool command in its own process group with idle and absolute timeouts (FR-RT-11)."""
+        """Run one tool command in its own process group with idle and absolute timeouts and an output limit (FR-RT-11)."""
         if self._stopped is not None:
             raise RunRevoked(self._stopped)
         idle = float(idle_s if idle_s is not None else self.cfg.idle_s)
@@ -274,7 +279,7 @@ class Shim:
         proc = subprocess.Popen(list(argv), cwd=str(cwd or self.cfg.workspace), stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True,
                                 env=dict(env) if env is not None else None)
-        chunks: list[bytes] = []
+        output = _Output(self.cfg.output_cap_tokens * CHARS_PER_TOKEN, self._offload_path)
         last_output = [time.monotonic()]
 
         def reader():
@@ -283,7 +288,7 @@ class Shim:
                 b = proc.stdout.read1(65536) if hasattr(proc.stdout, "read1") else proc.stdout.read(65536)
                 if not b:
                     return
-                chunks.append(b)
+                output.add(b)
                 last_output[0] = time.monotonic()
 
         t = threading.Thread(target=reader, daemon=True)
@@ -295,6 +300,8 @@ class Shim:
                 killed = "ABSOLUTE_TIMEOUT"
             elif now - last_output[0] >= idle:
                 killed = "IDLE_TIMEOUT"
+            elif output.size > MAX_OUTPUT_BYTES:
+                killed = "OUTPUT_LIMIT"
             if killed:
                 _kill_group(proc)
                 break
@@ -302,28 +309,38 @@ class Shim:
         proc.wait()
         _kill_group(proc)            # nothing the command started outlives the tool call
         t.join(timeout=2)
-        raw = b"".join(chunks)
-        text = raw.decode("utf-8", errors="replace")
-        if killed:
-            text += f"\n[asmh: command killed after {killed.lower().replace('_', ' ')}; process group terminated]"
-        shown, offloaded = self._cap_output(text)
-        return ToolOutcome(tuple(argv), None if killed else proc.returncode, killed, shown, offloaded, len(raw),
+        note = ""
+        if output.size > MAX_OUTPUT_BYTES:           # also of a command that ended by itself: what came later is not kept
+            killed = "OUTPUT_LIMIT"
+            note = (f"\n[asmh: command killed after output limit: it printed more than {MAX_OUTPUT_BYTES >> 20} MB, of which the first are "
+                    "kept; process group terminated]")
+        elif killed:
+            note = f"\n[asmh: command killed after {killed.lower().replace('_', ' ')}; process group terminated]"
+        shown, offloaded = self._cap_output(*output.end(note), note)
+        return ToolOutcome(tuple(argv), None if killed else proc.returncode, killed, shown, offloaded, output.size,
                            time.monotonic() - t0)
 
-    def _cap_output(self, text: str) -> tuple[str, str | None]:
-        if not text:
-            return "[asmh: the command produced no output]", None
-        if len(text) <= self.cfg.output_cap_tokens * CHARS_PER_TOKEN:
-            return text, None
+    def _offload_path(self) -> Path:
         with self._lock:
             self._offload_n += 1
             n = self._offload_n
-        rel = f".asmh/outputs/{n}.txt"
-        path = self.cfg.workspace / rel
+        path = (self.cfg.files_root or self.cfg.workspace) / f".asmh/outputs/{n}.txt"
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
-        preview = text[:PREVIEW_CHARS]
-        return (f"{preview}\n[asmh: output of {len(text)} characters exceeds the cap; full output in {rel}]", rel)
+        return path
+
+    def _cap_output(self, text: str, chars: int, path: Path | None, note: str) -> tuple[str, str | None]:
+        """What the model reads of an output of `chars` characters: `text` when it is all of it, else its beginning and the name of
+        the file that has it."""
+        if not chars:
+            return "[asmh: the command produced no output]", None
+        if path is None:
+            return text, None
+        rel = f".asmh/outputs/{path.name}"
+        preview, name = text[:PREVIEW_CHARS] + note, self.cfg.files_prefix + rel
+        shell = self.cfg.files_shell + rel if self.cfg.files_shell else ""       # V-YA-02: each tool by the name it can open
+        where = name if not shell else f"{name} (the shell reads it, the file tools do not)" if shell == name else \
+            f"{name} (that name is for the file tools; in the shell it is {shell})"
+        return (f"{preview}\n[asmh: output of {chars} characters exceeds the cap; full output in {where}]", name)
 
     # ------------------------------------------------------------------------------------------------ result
     def upload_output(self, name: str, data: bytes, *, max_bytes: int = 1 << 20) -> dict[str, Any]:
@@ -345,6 +362,26 @@ class Shim:
             raise DeliveryFailed("outputs", status, resp)
         return {"path": f"outputs/{name}", "digest": resp["digest"], "bytes": len(data),
                 "media_type": "application/octet-stream"}
+
+    def fetch_source(self, url: str, first: int = 0, *, timeout_s: float = 60.0) -> dict[str, Any]:
+        """One web source for a research run (FR-RS-04), through the control plane's research broker: {text} is the
+        broker's untrusted-data envelope, {refused} why there is none. Not a K1 endpoint: the adapter's own channel on the
+        run's control socket, authenticated with the run token, as `upload_output`. The sandbox has no network."""
+        if self._stopped is not None:
+            raise RunRevoked(self._stopped)
+        body = {**self._header(), "url": url, "first": first}
+        try:
+            status, resp = self._send("sources", body["idempotency_key"], body, timeout_s)
+        except (OSError, TimeoutError) as e:
+            raise DeliveryFailed("sources", None, str(e)) from e
+        if lease_lost(status, resp):
+            self._stop("STALE_OR_REVOKED_LEASE")
+            raise RunRevoked("control plane rejected the lease (409)")
+        if isinstance(resp, Mapping) and status == 200 and isinstance(resp.get("text"), str):
+            return {"text": resp["text"]}
+        if isinstance(resp, Mapping) and status in (400, 403, 404, 409, 503) and isinstance(resp.get("title"), str):
+            return {"refused": resp["title"]}
+        raise DeliveryFailed("sources", status, resp)
 
     def artifact(self, rel_path: str, media_type: str) -> dict[str, Any]:
         data = (self.cfg.workspace / rel_path).read_bytes()
@@ -370,6 +407,48 @@ class Shim:
         if ack.get("status") != "REJECTED":          # a refused completion keeps the run alive (completion gate)
             self.stop_heartbeats()
         return ack
+
+
+class _Output:
+    """A command's output: at most MAX_OUTPUT_BYTES of it in memory while the command runs, and above `cap` characters in the file that
+    `path()` names once it has ended (FR-13-2). Not before: the file lies in the workspace, and a command that searches the workspace
+    would read its own output, print it again and never end (V-F3-1)."""
+
+    def __init__(self, cap: int, path: Callable[[], Path]):
+        self.size = 0                                # bytes that came, also those that are not kept
+        self._cap, self._path = cap, path
+        self._kept, self._ended, self._lock = bytearray(), False, threading.Lock()
+
+    def add(self, data: bytes) -> None:
+        with self._lock:
+            if not self._ended:
+                self._kept += data[:max(0, MAX_OUTPUT_BYTES - self.size)]
+            self.size += len(data)
+
+    def end(self, note: str) -> tuple[str, int, Path | None]:
+        """(the beginning of the text, or all of it; its characters; the file that has it, if one does), `note` included. What a
+        process that got away still prints is left out."""
+        with self._lock:
+            self._ended = True
+            kept, self._kept = self._kept, bytearray()
+        text, chars = "", 0
+        for part in self._parts(kept, note):
+            chars += len(part)
+            text += part[:max(0, self._cap + 1 - len(text))]
+        if chars <= self._cap:
+            return text, chars, None
+        path = self._path()
+        with open(path, "w", encoding="utf-8", newline="") as f:
+            f.writelines(self._parts(kept, note))
+        return text, chars, path
+
+    @staticmethod
+    def _parts(kept: bytearray, note: str) -> Iterator[str]:
+        """As text piece by piece: 16 MB of bytes can be 64 MB as one text."""
+        decode = codecs.getincrementaldecoder("utf-8")("replace").decode
+        for i in range(0, len(kept), 1 << 16):
+            yield decode(bytes(kept[i:i + (1 << 16)]))
+        yield decode(b"", True) + note
 
 
 def _kill_group(proc: subprocess.Popen) -> None:

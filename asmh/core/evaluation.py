@@ -24,7 +24,7 @@ TRIAL_RUNNER = {"id": "asmh-trial-runner", "kind": "service"}
 EVALUATION_KEYS = frozenset({"protocol_digest", "trial_id", "arm"})
 OPTIONAL_EVALUATION_KEYS = frozenset({"slice",         # CR-0012 amendment 3: the protocol slice of the trial
                                       "registration"})  # re-review N03: digest of the trial's register start line
-_DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
+_DIGEST = re.compile(r"^sha256:[0-9a-f]{64}\Z")
 _MISSING = object()
 
 

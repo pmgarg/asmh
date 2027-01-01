@@ -7,6 +7,7 @@ Usage: gen_policy_data.py [--check]
 """
 from __future__ import annotations
 
+import argparse
 import json
 import sys
 from pathlib import Path
@@ -50,7 +51,7 @@ EXAMPLES = [
 
 BASE = {
     "network": {"allowlist": ["pypi.org:443", "files.pythonhosted.org:443", "registry.npmjs.org:443"]},
-    "deps": {"registries": ["pypi", "npm"]},
+    "deps": {"registries": ["pypi", "npm", "other"]},
     "services": {"integration_controller": "asmh-integration-controller", "memory": "asmh-memory-service",
                  "secret_broker": "asmh-secret-broker"},
     "creds": {"scopes": ["model-gateway", "git-read", "git-push-task-branch", "package-registry-read"]},
@@ -86,8 +87,11 @@ def render_examples() -> str:
 
 
 if __name__ == "__main__":
+    ap = argparse.ArgumentParser(description='Write (or --check) the policy data and examples')
+    ap.add_argument("--check", action="store_true", help="change nothing; fail if the stored output differs")
+    check = ap.parse_args().check                          # P0EV-10: an unknown argument is refused, never a rewrite
     outputs = {OUT: render(), EXAMPLES_OUT: render_examples()}
-    if "--check" in sys.argv[1:]:
+    if check:
         bad = [p for p, t in outputs.items() if not p.exists() or p.read_text("utf-8") != t]
         print("policy data and examples", "OUT OF SYNC: " + ", ".join(map(str, bad)) if bad else "in sync")
         sys.exit(1 if bad else 0)

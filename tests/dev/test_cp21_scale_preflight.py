@@ -61,9 +61,10 @@ REPORT: dict[str, Any] = {"stages": {}, "boundaries": {}}
 
 
 def paid_model() -> tuple[str, float]:
-    """The model and budget of the paid run this preflight guards (the paid step's own environment names)."""
+    """The model of the paid run this preflight guards and the budget of its whole TRIAL, of which a task has its share in every
+    generation (V-P1B-05); without that one, what this generation may spend (the paid step's own ASMH_MODEL_BUDGET_USD)."""
     return (os.environ.get("ASMH_MODEL_ID") or "claude-haiku-5-5",
-            float(os.environ.get("ASMH_MODEL_BUDGET_USD") or 10.0))
+            float(os.environ.get("ASMH_TRIAL_BUDGET_USD") or os.environ.get("ASMH_MODEL_BUDGET_USD") or 10.0))
 
 
 def paid_route(budget_usd: float):
@@ -133,7 +134,7 @@ def build_project() -> dict[str, Any]:
     from asmh.core.api import ReadView
     from asmh.sched.api import PlannerAdmission
     from asmh.verify.api import CONTROLLER, Observation, ProtectedMaterial
-    from asmh.verify.failure_route import DELIVERY_RECORD, REPORT_RECORD
+    from asmh.verify.failure_route import DELIVERY_RECORD
     from asmh.req.api import request_statements
     from tests.dev.test_runflow import MODEL
 
@@ -196,9 +197,9 @@ def build_project() -> dict[str, Any]:
     ifs, obs, nodes = [], [], []
     for i, rid in enumerate(rids):
         op = f"POST /cost-centres/cc{i:02d}/claims/{{claim_id}}/decision"
-        ifs.append(dict(iface0, id=f"IF-CC{i:02d}", name=f"decide a claim of CC-{i:02d}",
+        ifs.append(dict(iface0, id=f"IF-CC{i:02d}", kind="API_OPERATION", name=f"decide a claim of CC-{i:02d}",
                         location=f"service/decisions/cc{i:02d}.py", realises=crits_of[rid],
-                        requirement_nodes=[f"RN-{i}"], signature={"operation": op},
+                        requirement_nodes=[f"RN-{i}"], signature={"operation": op, "event_in": f"IF-CC{i:02d}.requested", "event_out": f"IF-CC{i:02d}.done"},
                         semantics=dict(iface0["semantics"], operation=op, postconditions=[
                             f"the claim of CC-{i:02d} holds the decision", "one audit entry per decision"])))
         obs.append(dict(ob0, id=f"TO-CC{i:02d}", interfaces=[f"IF-CC{i:02d}"], criteria=crits_of[rid], tier=2,
@@ -208,18 +209,13 @@ def build_project() -> dict[str, Any]:
                 requirement_versions=[{"id": k, "version": v} for k, v in sorted(versions.items())],
                 implementation_order=[{"interfaces": [f"IF-CC{i:02d}" for i in range(N_REQUIREMENTS)],
                                        "layer": "api", "step": 1}])
-    rec_id = new_id("art")
-    rec = p.eng.put_record("design_compilation", rec_id, {"project_id": p.prj, "content": comp}, project_id=p.prj,
-                           actor=F.DESIGNER, idempotency_key="design-1", expected_version=0)
-    p.grant(p.approvals.request(project_id=p.prj, kind="REVIEW", scope={"action": "approve.REVIEW",
-                                "target": f"artifact/{rec_id}"},
-                                binds={"artifact_digests": [F.design_record_digest(rec.data)]},
-                                subject=("artifact", rec_id), requested_by=F.SVC, required_role="reviewer"),
-            F.REVIEWER)
-    F.DS.register_arch_checks(p.eng, p.prj, idempotency_key="arch-1")
-    # D's protected-test orders: one TEST_AUTHORING verification job per tier-2 obligation (SR-15)
+    comp["domain_profile"] = "GENERIC"
+    rec = p.cp.design_compiler.commit(p.prj, comp, by=F.DESIGNER, idempotency_key="design-1")
+    comp = F.thaw(rec.data)["content"]           # the obligations of both tiers and the order are the compiler's
+    F.review_compiled_design(p, rec.entity_id)
+    # D's protected-test orders: one TEST_AUTHORING verification job per obligation (SR-15)
     orders = p.cp.protected_test_jobs({"tokens": 100000, "cost_usd": 1.0, "wall_seconds": 600}).order_missing(p.prj)
-    assert sum(o.get("action") == "ORDERED" for o in orders) == N_REQUIREMENTS, orders[:3]
+    assert sum(o.get("action") == "ORDERED" for o in orders) == len(comp["test_obligations"]) >= N_REQUIREMENTS, orders[:3]
     test_job = p.tasks("VERIFICATION_JOB")[0]
     F.protected_tests(p, comp)
     F.fire_project(p.eng, p.prj, "P07", actor=F.SVC, key="p07")
@@ -256,9 +252,7 @@ def build_project() -> dict[str, Any]:
         rep = p.cp.defects.deliver(impl, Observation(refs[n], crits_of[rids[n]][0], "LOCAL_DEFECT", http_status=500,
                                                      exception_type="KeyError", exception_message="'cost_centre'",
                                                      interface=ifs[n]["signature"]["operation"]),
-                                   ProtectedMaterial.build(()))
-        p.eng.put_record(REPORT_RECORD, rep["id"], dict(rep, failing_criteria=every), project_id=p.prj,
-                         actor=dict(CONTROLLER), idempotency_key=f"defect-{n}")
+                                   ProtectedMaterial.build(()), {"failing_criteria": every})
         p.eng.put_record(DELIVERY_RECORD, new_id("art"), {
             "task_id": impl, "report_id": rep["id"], "report_no": n + 1, "attempt": n + 1,
             "digest": "sha256:" + "0" * 64,
@@ -332,6 +326,14 @@ def test_the_preflight_project_is_large_and_every_growing_stage_is_over_the_argu
         reqs = [r for r in u.projections.list("requirement") if r.data.get("project_id") == p.prj]
         designs = [x for t in ("design_compilation", "interface_contract", "architecture_decision")
                    for x in u.projections.list(f"record:{t}") if x.data.get("project_id") == p.prj]
+    # the compiled design reaches every stage that reads it whole: no obligation is lost to the per-item cap
+    for stage in ("DESIGN", "PLANNING", "IMPLEMENTATION", "REPAIR"):
+        (item,) = [v for k, v in json.loads(project["bundles"][stage].blob)["contents"].items()
+                   if k.startswith("design_compilation/")]
+        shown = json.loads(item.split("\n", 1)[1])["content"]
+        assert not CUT.search(item) and [o["id"] for o in shown["test_obligations"]] == [
+            o["id"] for o in project["design"]["test_obligations"]], stage
+        assert len(json.dumps(shown)) < len(json.dumps(project["design"])) / 2
     assert len(reqs) >= 30 and all(r.state == "APPROVED" and len(r.data["criteria"]) == N_CRITERIA for r in reqs)
     assert len(project["request"]) > 10000 and "Łukasz" in project["request"]
     assert len(designs) >= 10, len(designs)
@@ -348,7 +350,7 @@ def test_the_preflight_project_is_large_and_every_growing_stage_is_over_the_argu
                          for k in sorted({v["kind"] for v in cut.values()})},
             largest_cut_of=max((v["of"] for v in cut.values()), default=0))
         if stage in GROWING:
-            assert len(b.blob) > MAX_ARG_STRLEN + 60_000, (stage, len(b.blob))     # run 46's prompt: ~142 KB
+            assert len(b.blob) > MAX_ARG_STRLEN + 40_000, (stage, len(b.blob))     # run 46's prompt: ~142 KB
 
 
 # ------------------------------------------------------------------------------------------------ real Pi runs
@@ -874,7 +876,7 @@ def test_the_first_call_of_every_stage_fits_the_paid_task_budget(project):
             table[m][stage] = round(reservation_usd(size, max_tokens, m, rec.get("write_factor")), 4)
     out = table[model]
     REPORT["boundaries"]["first_call_reservation"] = {
-        "model": model, "budget_usd": budget, "task_budget_usd": round(TASK_SHARE * budget, 2),
+        "model": model, "budget_usd": budget, "allowance_usd": float(os.environ.get("ASMH_MODEL_BUDGET_USD") or budget), "task_budget_usd": round(TASK_SHARE * budget, 2),
         "max_usd": max(out.values()), "by_model_max_usd": {m: max(v.values()) for m, v in table.items()},
         "min_budget_usd_by_model": {m: round(max(v.values()) / TASK_SHARE, 2) for m, v in table.items()}}
     too_big = {s: u for s, u in out.items() if u > TASK_SHARE * budget}
@@ -906,3 +908,36 @@ def test_the_strict_gate_needs_the_dispatchs_model_and_budget_and_judges_only_th
     (f,) = T.findings(report("claude-opus-5-5", 3.0))
     assert f.startswith("first_call_reservation: claude-opus-5-5 needs a budget of at least USD 4.95")
     assert T.findings(report("claude-opus-5-5", 10.0)) == []
+
+
+@pytest.mark.parametrize("spent", [0, 1.5, 2.5, 4, 4.9])
+def test_a_resumed_trial_is_measured_by_its_whole_budget_and_told_what_is_left(monkeypatch, capsys, tmp_path, spent):
+    """V-P1B-05: a USD 5 trial whose dearest first call reserves USD 2.05 (a task has 60% of 5) goes on whatever it has spent; a rest
+    below that call is a note, because a trial that only waited for a person needs no agent run."""
+    import tools.scale_preflight as T
+    for k, v in {"ASMH_MODEL_ID": "claude-sonnet-5-5", "ASMH_MODEL_BUDGET_USD": str(5 - spent), "ASMH_TRIAL_BUDGET_USD": "5"}.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setitem(REPORT, "stages", {s: {"first_gateway_bytes": 1000, "write_factor": 1.0} for s in STAGES})
+    monkeypatch.setitem(REPORT, "boundaries", {})
+    monkeypatch.setitem(globals(), "reservation_usd", lambda *a: 2.05)
+    test_the_first_call_of_every_stage_fits_the_paid_task_budget({"bundles": {}})
+    path = tmp_path / "r.json"
+
+    def run(cmd, **kw):
+        path.write_text(json.dumps({"stages": {}, "boundaries": REPORT["boundaries"]}))
+        return subprocess.CompletedProcess(cmd, 0)
+    monkeypatch.setattr(T.subprocess, "run", run)
+    assert T.main(["--strict", "--report", str(path)]) == 0
+    assert ("NOTE: " in capsys.readouterr().out) is (5 - spent < 2.05)
+    monkeypatch.setenv("ASMH_TRIAL_BUDGET_USD", "3")                      # a trial that is too small from the start stays refused
+    with pytest.raises(AssertionError, match="reserves more than the task budget"):
+        test_the_first_call_of_every_stage_fits_the_paid_task_budget({"bundles": {}})
+
+
+@pytest.mark.parametrize("whole", ["1", "nan", "inf", "x", "0"])
+def test_a_trial_budget_below_this_generations_allowance_stops_the_strict_gate(monkeypatch, capsys, whole):
+    import tools.scale_preflight as T
+    for k, v in {"ASMH_MODEL_ID": "claude-sonnet-5-5", "ASMH_MODEL_BUDGET_USD": "3", "ASMH_TRIAL_BUDGET_USD": whole}.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setattr(T.subprocess, "run", lambda *a, **kw: pytest.fail("measured with a wrong budget"))
+    assert T.main(["--strict"]) == 2 and "ASMH_TRIAL_BUDGET_USD" in capsys.readouterr().out

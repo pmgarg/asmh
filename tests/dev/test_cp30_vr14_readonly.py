@@ -31,6 +31,7 @@ from pathlib import Path
 import pytest
 
 from asmh.core.api import PolicyDenied, ValidationError, thaw
+from asmh.core.api import bounded as BOUNDED
 from asmh.verify import isolation as ISO
 from asmh.verify import service as SV
 from asmh.verify.service import DockerExecutor, VerifierService, freeze, snapshot_problems
@@ -92,15 +93,17 @@ class Launches:
     def __init__(self, monkeypatch, files: dict[str, str] | None = None):
         self.runs: list[dict] = []
         self.files = dict(files or {})
-        real = subprocess.run
+        for module in (subprocess, BOUNDED):            # the second runs what candidate code writes the output of
+            monkeypatch.setattr(module, "run", self._recorder(module.run))
 
+    def _recorder(self, real):
         def rec(cmd, *a, **kw):
             argv = [str(x) for x in cmd] if isinstance(cmd, (list, tuple)) else None
             if argv and argv[:2] == ["docker", "run"]:
                 self.runs.append({"argv": argv, "sites": self._sites(),
                                   "mounts": [(s, d, m, holds_candidate(s, self.files)) for s, d, m in mounts_of(argv)]})
             return real(cmd, *a, **kw)
-        monkeypatch.setattr(subprocess, "run", rec)
+        return rec
 
     @staticmethod
     def _sites() -> set[str]:
@@ -333,7 +336,9 @@ def test_the_product_build_writes_only_into_its_output_folder(tmp_path, monkeypa
         b = sb.act({"op": "build"})
         art = sb.artifact_path
         i = sb.act({"op": "install"})
-        (build,) = [r for r in seen.runs if "asmh.verify.product_runtime:ProductSandbox._build" in r["sites"]]
+        # beside the build only our own container that hands the output back to this user (asmh/core/handback.py) runs there
+        (build,) = [r for r in seen.runs if "asmh.verify.product_runtime:ProductSandbox._build" in r["sites"]
+                    and "asmh.core.handback:hand_back" not in r["sites"]]
         outs = [s for s, d, m, _c in build["mounts"] if d == "/out"]
         assert b["status"] == "PASS" and i["status"] == "PASS", (b, i)  # AT-FR-VR-14: POSITIVE product-build-output-folder
         assert art.name == "product.tar.gz" and not Path(art).is_relative_to(snap.root)
@@ -377,6 +382,20 @@ def test_every_verifier_launch_site_is_observed_mounting_the_candidate_read_only
     seen.files.update(snap.files)
     with ProductSandbox(snap, PRODUCT_MANIFEST, {}) as sb:
         assert sb.act({"op": "build"})["status"] == "PASS" and sb.act({"op": "install"})["status"] == "PASS"
+    # phase 2: the native product sandbox (packaged and development build) and the ABI analyzer
+    from tests.dev import test_abi_analyzer as ABI
+    from tests.dev import test_cli_product as CLI
+    from asmh.verify.abi_analyzer import AbiAnalyzer
+    from asmh.verify.cli_runtime import CliSandbox
+    csnap = CLI.snapshot(tmp_path / "cli")
+    seen.files.update(csnap.files)
+    for packaged in (True, False):
+        with CliSandbox(csnap, CLI.manifest(), packaged=packaged) as sb:
+            sb._require_running()                        # asked after a time limit (VM-01); it mounts nothing
+            assert [sb.act({"op": op})["status"] for op in ("build", "install", "start")] == ["PASS"] * 3
+    lib = ABI.snapshot(tmp_path / "lib")
+    seen.files.update(lib.files)
+    AbiAnalyzer().inventory(Path(lib.root), Path(lib.root))
     observed = set().union(*(r["sites"] for r in seen.runs))
     sites = launch_sites()
     unobserved = sorted(s for s, kind in sites.items() if kind == "docker" and s not in observed and s not in NOT_VERIFIER)

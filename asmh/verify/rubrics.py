@@ -39,7 +39,7 @@ import math
 from dataclasses import dataclass, field
 from typing import Callable, Iterable, Mapping
 
-from asmh.core.api import PolicyDenied, ValidationError, bytes_digest, canonical_json, new_id, thaw
+from asmh.core.api import PolicyDenied, ValidationError, bytes_digest, canonical_json, named_in, new_id, same_json, thaw
 from asmh.schemas import k5
 
 OBSERVED_KINDS = frozenset({"TEST_RESULT", "METRIC", "LOG", "HTTP_TRACE", "SCREENSHOT"})
@@ -296,7 +296,7 @@ class RubricScorer:
         claimed = derive(items, score["items"], rubric["pass_threshold"], True)
         bad = [s["item"] for s in score["items"] if s["verdict"] != claimed["items"][s["item"]]]
         for k in ("mandatory_all_pass", "weighted_score"):
-            if k in score and score[k] != claimed[k]:
+            if k in score and not same_json(score[k], claimed[k]):
                 bad.append(k)
         if bad:
             refuse(ValidationError, f"SR-07: claimed verdicts or aggregates disagree with the item scores: {bad}")
@@ -364,7 +364,7 @@ class RubricScorer:
             principal.get("kind") == "human" else set()
         if not roles & REVIEW_ROLES:
             raise PolicyDenied("human review needs a registered human with the qa, reviewer or owner role")
-        if str(principal.get("id")) in job.involved or who in job.involved:
+        if named_in(principal.get("id"), job.involved) or named_in(who, job.involved):
             raise PolicyDenied("separation of duties: the reviewer authored or requested the subject")
         if verdict == "PASS" and not s.would_pass:
             raise PolicyDenied("a review cannot pass a score whose mandatory items or weighted score do not pass (rules 2-4); "

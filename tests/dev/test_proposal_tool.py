@@ -114,4 +114,7 @@ def test_a_typed_digest_for_a_handed_back_file_is_refused_in_run_with_how_to_han
     assert output_field_problems("protected_test.submit", {"test": {"body": {"content_digest": up}}}, {up}) == []
     assert output_field_problems("protected_test.submit", body, set())       # nothing uploaded: still refused
     assert output_field_problems("adr.draft", body, set()) == [] and output_howto("adr.draft") is None
-    assert set(OUTPUT_FIELDS) == {"protected_test.submit"}
+    (r,) = output_field_problems("research_report.submit", {"report": {"body_digest": "sha256:" + "b" * 64}}, {up})   # S2.7.3
+    assert r.startswith("report.body_digest: ") and output_howto("research_report.submit")
+    assert output_field_problems("research_report.submit", {"report": {"body_digest": up}}, {up}) == []
+    assert set(OUTPUT_FIELDS) == {"protected_test.submit", "research_report.submit"}
