@@ -1,0 +1,37 @@
+{
+ "body": {
+  "closed_items": [],
+  "decision": "APPROVED",
+  "decision_ref": "phase 1 protected free run on the corrected version",
+  "format_body": "asmh-protocol-review/2",
+  "protocol_digest": "sha256:ac9ceb3171c9c097cf6faeac76966eaa10e0c01dba610660f81d23b9e842c864",
+  "protocol_version": 3,
+  "reviewed_at": "2027-01-01T07:04:06Z",
+  "reviewer": "prateek-owner",
+  "scope": [
+   {
+    "budget_usd": 1.0,
+    "candidate": {
+     "commit": "7bb5c6921005bcd2959ad36048ca0844477ecfd7",
+     "tree": "542631045e981586bd1da05dd641fe46a610e7d6"
+    },
+    "execution": {
+     "model": "none",
+     "program": "tests/dev/kvm_real_protected_e05.py",
+     "settings": {
+      "request": "full"
+     }
+    },
+    "policy_digest": "sha256:e0d2f4645ce794b8880c3dd4069ad5ee39208b7b09f786479ce1253892c0f115",
+    "project_id": "prj_0000000000GDGTD04VA2K6JVQH",
+    "reservation": "reservation:exit-cp33-protected-4"
+   }
+  ]
+ },
+ "format": "asmh-protocol-review/2",
+ "signature": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgRyjNO3Zd9MY269bAzdsUlFVU6s\nEF2AJiIXjgJLvad2kAAAALYXNtaC1yZXZpZXcAAAAAAAAABnNoYTUxMgAAAFMAAAALc3No\nLWVkMjU1MTkAAABAxoScWuisNdiTLl/oxl0Qv4a3yOT5pfRIEitHga7L44p39g3RMkcZ5t\njoi2QbPTvTLhQHAKZlVesjVsBGR9wtDA==\n-----END SSH SIGNATURE-----\n",
+ "signer": {
+  "identity": "prateek-owner",
+  "key_id": "ssh-ed25519:SHA256:UuNF4PWMXEUzQdbwZ0IYAWBsfs8TWoHclojZRku8bLc"
+ }
+}
