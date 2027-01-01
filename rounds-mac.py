@@ -1,6 +1,6 @@
 """The signing rounds of a protected run, on the Mac: waits for NAME-sign-N.json in Downloads, lets you decide and sign, writes NAME-answers-N.json.
 usage: python3 rounds-mac.py NAME (free or e07)"""
-import hashlib, json, os, re, subprocess, sys, time
+import hashlib, importlib, json, os, re, subprocess, sys, time
 from pathlib import Path
 
 H, NAME = Path.home(), sys.argv[1]
@@ -45,6 +45,8 @@ def qa_key():
     return None
 
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+not_passed = importlib.import_module("not-passed").found
 SUITE = suite()
 key = Path(os.environ["R_QA_KEY"]) if "R_QA_KEY" in os.environ else qa_key()
 wrong = [t for ok, t in ((CRED.is_file(), f"your approval key {CRED} is not there"), (key, "your QA key was not found: tell me, I ask you for its place"),
@@ -75,6 +77,12 @@ while True:
     if code and input("Something is not signed. Press Enter to do this round again (what is signed stays signed), or type SEND to send it as it is: ").strip().upper() != "SEND":
         continue
     if part.is_file():
+        rows = not_passed(part)
+        if rows:                                              # a slip of the keys ended a whole run on 1 January: what is no yes is shown once more before it leaves
+            print("\nThese answers are NOT a yes:\n  - " + "\n  - ".join(rows), flush=True)
+            if input("Did you mean them? Type SEND to send them as they are, or press Enter to answer this round again from the start: ").strip().upper() != "SEND":
+                part.unlink()
+                continue
         os.replace(part, out)
     done.add((bundle.name, bundle.stat().st_mtime))
     print(f">>> TeamViewer: copy {NAME}-answers-{n}.json from Downloads to the Downloads of the UAE computer.", flush=True)
