@@ -169,15 +169,18 @@ def test_the_numbers_of_the_reminders_are_validated_settings():                 
     edits = [{"kind": "call", "tool": "write_file", "args": {"path": f"a{i}", "content": "x"}} for i in range(6)]
 
     def said(value):
-        r = Reminders(pick({"context.reminders": value}), task="t")
+        r = Reminders(pick({"context.reminders": value}, 8), task="t")
         for e in edits:
             r.happened(e["kind"], **{k: v for k, v in e.items() if k != "kind"})
         return r.turn_preamble()
     assert said(True) == [] and "no test in 4 calls" in said({"edits_without_test": 4})[0]
-    assert pick({"context.reminders": {"shallow": 2}})["digest"] == pick({"context.reminders": True})["digest"] != pick({"context.reminders": {"shallow": 3}})["digest"]
+    assert pick({"context.reminders": {"shallow": 2}})["digest"] == pick({"context.reminders": True})["digest"] != pick({"context.reminders": {"shallow": 3}}, 8)["digest"]
+    for phase in (5, 6, 7):                                                                            # before phase 8 they are on or off, as they were
+        with pytest.raises(ValidationError, match="available from phase 8"):
+            pick({"context.reminders": {"shallow": 3}}, phase)
     for bad in ({}, {"shallow": 0}, {"shallow": 2.0}, {"shallow": True}, {"budget": 1.0}, {"budget": float("nan")}, {"edits_without_test": 41}, {"every": 1}, ["shallow"]):
         with pytest.raises(ValidationError, match="context.reminders|true or false"):
-            pick({"context.reminders": bad})
+            pick({"context.reminders": bad}, 8)
 
 
 def test_a_long_result_or_command_is_read_in_time():                                                  # a pattern over an agent's text

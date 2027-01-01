@@ -111,7 +111,7 @@ def test_the_loop_closes_on_real_runs(tmp_path, tmp_path_factory, pi_image, monk
     assert [(c["signal"], c["status"], c["root_cause"]) for c in d["body"]["clusters"]] == [("behaviour:SHALLOW_VALIDATION", "ESTABLISHED", "HARNESS_DEFECT")]
     rec = w.propose(b, d, validation_tasks=("va-careless-1",), task_classes=dict.fromkeys(("tr-careful-1", "tr-careless-1", "va-careless-1"), "greenfield"))
     assert rec["state"] == "PROPOSED" and rec["plan"]["unit"] == UNIT, rec["problems"]
-    body = w.rounds.validate(b, rec["plan"], ADMISSIONS)["body"]
+    body = w.rounds.validate(b, rec["candidate_id"], ADMISSIONS)["body"]
     good, bad = ["PASS"] * 2, ["FAIL"] * 2
     assert body["rollouts"] == {"before": {"tr-careful-1": good, "tr-careless-1": bad, "va-careless-1": bad}, "after": {"tr-careful-1": good, "tr-careless-1": good, "va-careless-1": good}}
     assert set(body["executed"][UNIT]) == {"va-careless-1#1", "va-careless-1#2"} and len(body["training"]["executed"][UNIT]) == 2 and body["tokens_per_task"] > 0 and w.agents.n == 16

@@ -13,7 +13,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Iterable, Mapping, Sequence
 
-from asmh.core.api import PolicyDenied, ValidationError, record_digest
+from asmh.core.api import PolicyDenied, ValidationError, named_in, record_digest
 from asmh.evals.optimiser.control_map import Harness
 from asmh.evals.optimiser.observe import Seen, behaviours
 from asmh.evals.reviewers import LABELLER, ReviewerTrust
@@ -147,11 +147,19 @@ def label_body(task_id: str, trace_digest: str, root_cause: str) -> dict[str, st
 
 
 def _people(labels: Sequence[Mapping[str, Any]], diagnosed: Mapping[str, str], tasks: Mapping[str, str], trust: ReviewerTrust | None,
-            authors: Iterable[str]) -> tuple[dict[str, dict[str, str]], list[str]]:
+            authors: Mapping[str, Sequence[Mapping[str, str]]]) -> tuple[dict[str, dict[str, str]], list[str]]:
     """({trace digest: {person: cause}}, refusals). A label counts with the signature of a registered LABELLER, and the register has to say which
     person holds that key: two keys of one person are one labeller."""
     entries = trust.register.entries if trust is not None else []
-    wrote = set(authors) | {person_of(e) for e in entries if e["identity"] in set(authors)} - {""}
+
+    def wrote(digest: str) -> tuple[list[str], set[str]]:
+        """(identities, persons) of those who wrote or approved the task of this failure. Every key an author ever had says who they are."""
+        rows = authors.get(digest) or ()
+        ids = [r["id"] for r in rows]
+        persons = {i: {person_of(e) for e in entries if named_in(e["identity"], [i])} - {""} for i in ids}
+        if not rows or any(r.get("kind") == "human" and not persons[r["id"]] for r in rows):
+            raise PolicyDenied("the records do not say which person wrote or approved this task, so nobody is shown to be independent of them")
+        return ids, {p for ps in persons.values() for p in ps}
     out: dict[str, dict[str, str]] = {}
     refused, twice = [], set()
     for x in labels:
@@ -163,8 +171,9 @@ def _people(labels: Sequence[Mapping[str, Any]], diagnosed: Mapping[str, str], t
             person = person_of(trust.register.find(by, LABELLER, x["key_id"]))
             if not person:
                 raise PolicyDenied("the register does not say which person holds this key (the owner adds 'person' to the entry)")
-            if by in wrote or person in wrote:
-                raise PolicyDenied("whoever wrote or chose the examples does not label them")
+            ids, persons = wrote(digest)
+            if named_in(by, ids) or named_in(person, ids) or person in persons:
+                raise PolicyDenied("whoever wrote or approved a task does not label its failures")
         except PolicyDenied as e:
             refused.append(f"{by}: {e}")
             continue
@@ -186,13 +195,14 @@ def _compared(diagnosed: Mapping[str, str], agreed: Mapping[str, str]) -> dict[s
 
 
 def label_accuracy(diagnosed: Mapping[str, str], labels: Sequence[Mapping[str, Any]], *, trust: ReviewerTrust | None, tasks: Mapping[str, str],
-                   authors: Iterable[str] = ()) -> dict[str, Any]:
-    """`diagnosed`: trace digest -> root cause of our diagnosis; `tasks`: trace digest -> task id. A label: {trace_digest, root_cause, by, kind}
+                   authors: Mapping[str, Sequence[Mapping[str, str]]]) -> dict[str, Any]:
+    """`diagnosed`: trace digest -> root cause of our diagnosis; `tasks`: trace digest -> task id; `authors`: trace digest -> [{"id", "kind"}] of those who
+    wrote or approved that task, as the evaluation service signed them from the task's own record. A label: {trace_digest, root_cause, by, kind}
     with kind AGENT, or kind HUMAN with {key_id, signature}. Against people a failure counts only when LABELLERS different independent people labelled
     it and gave the same cause. Coverage and disagreement stand beside the number; until such a failure exists the accuracy is NOT_ESTABLISHED."""
     known = [x for x in labels if x.get("trace_digest") in diagnosed and x.get("root_cause") in CAUSES and x.get("kind") in ("HUMAN", "AGENT")]
     refused = [f"{x.get('by')}: not a label of a diagnosed failure" for x in labels if x not in known]
-    people, more = _people([x for x in known if x["kind"] == "HUMAN"], diagnosed, tasks, trust, tuple(authors))
+    people, more = _people([x for x in known if x["kind"] == "HUMAN"], diagnosed, tasks, trust, authors)
     enough = {d: set(given.values()) for d, given in people.items() if len(given) >= LABELLERS}
     agreed = {d: next(iter(c)) for d, c in enough.items() if len(c) == 1}
     got = _compared(diagnosed, agreed)

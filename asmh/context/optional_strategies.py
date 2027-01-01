@@ -21,6 +21,7 @@ from asmh.core.api import RUNTIME_PHASE
 from asmh.core.interfaces import ValidationError
 
 PHASE = 5
+NUMBERS_PHASE = 8                                            # CR-0180 point 2: tuned numbers belong to harness optimisation; before it, on or off
 STORIES = ("S5.1.5",)
 DUAL, HINTS, REMINDERS = "context.dual_memory", "context.error_recovery_hints", "context.reminders"
 EVERY_N, KEEP_K = 20, 8                   # LLD C12.4 (TBC)
@@ -93,6 +94,8 @@ def settings(config: Mapping[str, Any], *, guard: bool, phase: int = RUNTIME_PHA
         elif key == REMINDERS:
             numbers = reminder_numbers(v)
             v = True if numbers == reminder_numbers(True) else numbers                      # the defaults are one setting, however they are written
+            if v is not True and phase < NUMBERS_PHASE:
+                raise ValidationError(f"{REMINDERS}: other numbers than the usual ones are available from phase {NUMBERS_PHASE} (this plane: phase {phase}); before, it is true or false")
         elif v is not True:
             raise ValidationError(f"{key} is true or false")
         out[key.partition(".")[2]] = v

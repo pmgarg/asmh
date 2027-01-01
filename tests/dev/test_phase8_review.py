@@ -1,4 +1,4 @@
-"""The external review of phase 8 (findings P8-IR01 to P8-IR08): for each finding, tests that fail without its correction, and the same kind of gap
+"""The external reviews of phase 8 (findings P8-IR01 to P8-IR10): for each finding, tests that fail without its correction, and the same kind of gap
 elsewhere. IR06 and IR08 have theirs in test_phase8_safety.py and test_phase8_loop.py."""
 from __future__ import annotations
 
@@ -9,10 +9,12 @@ import pytest
 
 from asmh.core.api import NotFound, PolicyDenied, PreconditionFailed, thaw
 from asmh.evals.optimiser.control_map import build
-from asmh.evals.optimiser.rounds import LOST_AFTER_S, MAX_RETRIES, LEDGER, RoundBook, sign
+from asmh.evals.optimiser.diagnosis import label_body
+from asmh.evals.optimiser.rounds import LOST_AFTER_S, MAX_RETRIES, LEDGER, RoundBook, settlement_body, sign
 from asmh.evals.optimiser.variants import VARIANT, disposition
-from tests.dev.phase8_world import ADMISSIONS, OWNER, TRAINING, VALIDATION, World, artifact_of, base, signed_build
+from tests.dev.phase8_world import ADMISSIONS, OWNER, TRAINING, VALIDATION, World, artifact_of, base, signed_build, signed_by
 from tests.dev.test_harness_release import svc  # noqa: F401  (fixture)
+from tests.dev.test_sr23_promotion import cred
 from tests.dev.test_phase8_loop import OFF, REMINDERS, grant, release, result, sealed, to_validated, variant_world
 
 
@@ -196,8 +198,7 @@ def dear_try(w, b, usd=5.0):
     with pytest.raises(PolicyDenied, match="above its share"):
         w.rounds.observe_training(b, "m-9", ADMISSIONS, TRAINING, trials=2, budget_usd=6.0)
     w.agents.spend = spend
-    (n,) = [a["n"] for a in w.rounds.book.account(b.digest())["attempts"] if a["state"] == "BROKEN"]
-    w.rounds.settle(n, by="olivia", why="test")
+    w.settle(b)
 
 
 def test_a_try_that_left_no_statement_is_charged(w, tmp_path):
@@ -207,7 +208,7 @@ def test_a_try_that_left_no_statement_is_charged(w, tmp_path):
     kept = sum(s["body"]["spend_usd"] for s in (rec["diagnosis"], rec["statements"]["round"], *rec["statements"]["transfer"]))
     dear_try(w, b, usd=25.0)
     charged = w.opt.charge(rec["candidate_id"], b)["charged"]["usd"]
-    assert charged == pytest.approx(kept + 25.0) == pytest.approx(w.rounds.book.spent(b.digest()))
+    assert charged == pytest.approx(kept + 25.0) == pytest.approx(w.rounds.account(b.digest())["spent_on_base_usd"])
     got = w.opt.conclude(rec["candidate_id"], b, **sealed(w, b, rec, tmp_path, spend=kept))
     assert got["state"] == "REJECTED" and "its tries cost" in " ".join(got["problems"])
 
@@ -225,8 +226,9 @@ def test_the_sealed_comparison_waits_for_the_statement_and_no_try_starts_behind_
 
 
 @pytest.mark.parametrize("when", ["conclude", "install"])
-def test_spend_that_appears_later_stops_the_promotion(w, tmp_path, svc, when):  # noqa: F811
-    """Checked again at each later step, also where somebody took the hold away."""
+@pytest.mark.parametrize("again", [False, True])
+def test_a_hold_that_is_gone_stops_the_candidate(w, tmp_path, svc, when, again):  # noqa: F811
+    """The reviewer's case: the hold is taken out of the book. Nothing was spent, and a new hold is not the one under which the cost was stated."""
     b = base(**OFF)
     rec = to_validated(w, b)
     cid = rec["candidate_id"]
@@ -234,8 +236,32 @@ def test_spend_that_appears_later_stops_the_promotion(w, tmp_path, svc, when):  
     if when == "install":
         w.opt.conclude(cid, b, **s)
         grant(w, cid)
-    w.rounds.release(b.digest(), cid)
-    dear_try(w, b)
+    state = w.opt.candidate(cid)["state"]
+    with pytest.raises(PolicyDenied, match="its hold ends with it"):                       # the service itself does not take it away
+        w.rounds.release(cid)
+    w.rounds.book.release(w.prj, b.digest(), cid)
+    if again:
+        w.rounds.book.hold(w.prj, b.digest(), cid)
+    with pytest.raises(PolicyDenied, match="does not hold its book for this candidate any more"):
+        if when == "conclude":
+            w.opt.conclude(cid, b, **s)
+        else:
+            w.opt.install(cid, b, **release(svc, build(b, REMINDERS, True)), installer=lambda *a: pytest.fail("installed"))
+    assert w.opt.candidate(cid)["state"] == state and w.opt.installed()["digest"] == b.digest()
+
+
+@pytest.mark.parametrize("when", ["conclude", "install"])
+def test_spend_that_appears_later_stops_the_promotion(w, tmp_path, svc, when):  # noqa: F811
+    """Checked again at each later step."""
+    b = base(**OFF)
+    rec = to_validated(w, b)
+    cid = rec["candidate_id"]
+    s = sealed(w, b, rec, tmp_path)
+    if when == "install":
+        w.opt.conclude(cid, b, **s)
+        grant(w, cid)
+    with w.rounds.book._db() as db:                                                        # a book that counts on behind a hold that still stands
+        db.execute("UPDATE attempts SET spend = spend + 5 WHERE n = 1")
     if when == "conclude":
         got = w.opt.conclude(cid, b, **s)
         assert got["state"] == "REJECTED" and "was stated before the sealed comparison" in " ".join(got["problems"])
@@ -256,7 +282,7 @@ def test_an_old_or_foreign_or_shrunken_ledger_is_refused(w):
     unsigned = copy.deepcopy(old)
     unsigned["body"]["spent_on_base_usd"] = 0.0
     for fake, word in ((lambda *a, **k: old, "another question"), (say(base_digest="sha256:" + "0" * 64), "another question"), (say(spent_on_base_usd=0.0), "lost entries"),
-                       (say(held_for=None), "does not hold"), (say(project_id="prj_01J00000000000000000000001"), "another project"),
+                       (say(hold=None), "does not hold"), (say(hold={"n": 1, "candidate_id": "hrc_x"}), "does not hold"), (say(project_id="prj_01J00000000000000000000001"), "another project"),
                        (say(statement="x"), LEDGER), (lambda *a, **k: unsigned, "signature")):
         w.opt.service = type("S", (), {"ledger": staticmethod(fake)})()
         with pytest.raises(PolicyDenied, match=word):
@@ -269,7 +295,7 @@ def test_trials_without_a_known_cost_count_with_their_share(w):
     b = base(**OFF)
     w.agents.change = lambda key, out: type(out)(TrialResult({}, 0.0, "INFRA_FAILURE", "lost"), out.seen) if key[1:] == ("tr-careful-1", 1) else out
     w.diagnosis(b)
-    assert w.rounds.book.spent(b.digest()) == pytest.approx(8 * 0.01 + 5.0 / 9)
+    assert w.rounds.account(b.digest())["spent_on_base_usd"] == pytest.approx(8 * 0.01 + 5.0 / 9)
 
 
 # ------------------------------------------------------------------------------------------------ P8-IR05: one attempt at a time
@@ -285,7 +311,7 @@ def test_two_rounds_at_once_are_one_round(w, tmp_path):
         assert go_on.wait(60)
         return out
     w.agents.change = wait
-    first = threading.Thread(target=lambda: got.append(w.rounds.validate(b, rec["plan"], ADMISSIONS)))
+    first = threading.Thread(target=lambda: got.append(w.rounds.validate(b, rec["candidate_id"], ADMISSIONS)))
     first.start()
     assert inside.wait(60)
     n = len(w.agents.calls)
@@ -294,18 +320,18 @@ def test_two_rounds_at_once_are_one_round(w, tmp_path):
     try:
         for rounds in (w.rounds, second):
             with pytest.raises(PolicyDenied, match="running or was interrupted"):
-                rounds.validate(b, rec["plan"], ADMISSIONS)
+                rounds.validate(b, rec["candidate_id"], ADMISSIONS)
         with pytest.raises(PolicyDenied, match="may still be running"):
-            w.rounds.settle(w.rounds.book.account(b.digest())["attempts"][-1]["n"], by="olivia", why="impatient")
+            w.settle(b)
         assert len(w.agents.calls) == n
     finally:
         go_on.set()
         first.join(60)
     assert len(got) == 1
     with pytest.raises(PolicyDenied, match="measured on this model already"):
-        second.validate(b, rec["plan"], ADMISSIONS)
-    attempt = w.rounds.book.account(b.digest())["attempts"][-1]
-    assert w.rounds.book.statement(attempt["n"]) == got[0]                       # an answer that got lost is given again, not measured again
+        second.validate(b, rec["candidate_id"], ADMISSIONS)
+    attempt = w.rounds.account(b.digest())["attempts"][-1]
+    assert w.rounds.result(attempt["n"]) == got[0]                       # an answer that got lost is given again, not measured again
 
 
 def test_many_reservations_at_once_give_one(tmp_path):
@@ -316,34 +342,216 @@ def test_many_reservations_at_once_give_one(tmp_path):
         book = RoundBook(path)
         start.wait()
         try:
-            got.append(book.begin("base", "round:c:m", 1.0, once=True, now=0.0))
+            got.append(book.begin("prj", "base", "round:c:m", 1.0, once=True, now=0.0))
         except PolicyDenied:
             pass
     threads = [threading.Thread(target=reserve) for _ in range(8)]
     [t.start() for t in threads]
     [t.join() for t in threads]
-    assert len(got) == 1 and RoundBook(path).spent("base") == 1.0
+    assert len(got) == 1 and RoundBook(path).spent("prj", "base") == 1.0
 
 
-def test_a_lost_attempt_is_settled_by_name_keeps_its_cost_and_signs_nothing_later(tmp_path):
+def test_a_lost_attempt_is_settled_keeps_its_cost_and_signs_nothing_later(tmp_path):
     book = RoundBook(tmp_path / "b.sqlite")
-    n = book.begin("base", "round:c:m", 4.0, once=True, now=0.0)                  # the process dies here
+    n = book.begin("prj", "base", "round:c:m", 4.0, once=True, now=0.0)                  # the process dies here
     book = RoundBook(tmp_path / "b.sqlite")
     with pytest.raises(PolicyDenied):
-        book.begin("base", "round:c:m", 4.0, once=True, now=LOST_AFTER_S + 1)     # time alone settles nothing
+        book.begin("prj", "base", "round:c:m", 4.0, once=True, now=LOST_AFTER_S + 1)     # time alone settles nothing
     with pytest.raises(PolicyDenied, match="may still be running"):
-        book.settle(n, by="olivia", why="x", now=LOST_AFTER_S - 1)
+        book.settle("prj", n, {}, now=LOST_AFTER_S - 1)
     with pytest.raises(PolicyDenied, match="settled before the cost is stated"):
-        book.hold("base", "c")
-    book.settle(n, by="olivia", why="the machine was lost", now=LOST_AFTER_S + 1)
-    for late in (lambda: book.end(n, 0.1, {}, 1.0), lambda: book.spent_at_least(n, 0.1, 1.0), lambda: book.settle(n, by="a", why="b", now=1.0), lambda: book.statement(n)):
+        book.hold("prj", "base", "c")
+    book.settle("prj", n, {"by": "olivia"}, now=LOST_AFTER_S + 1)
+    for late in (lambda: book.end(n, 0.1, {}, 1.0), lambda: book.spent_at_least(n, 0.1, 1.0), lambda: book.settle("prj", n, {}, now=1.0), lambda: book.statement("prj", n)):
         with pytest.raises((PolicyDenied, NotFound)):
             late()
-    row = book.account("base")["attempts"][0]
-    assert book.spent("base") == 4.0 and (row["state"], row["settled_by"], row["why"]) == ("SETTLED", "olivia", "the machine was lost")
+    row = book.account("prj", "base")["attempts"][0]
+    assert book.spent("prj", "base") == 4.0 and (row["state"], row["settlement"]) == ("SETTLED", {"by": "olivia"})
     for _ in range(MAX_RETRIES):
-        n = book.begin("base", "round:c:m", 1.0, once=True, now=0.0)
+        n = book.begin("prj", "base", "round:c:m", 1.0, once=True, now=0.0)
         book.broke(n)
-        book.settle(n, by="olivia", why="again", now=1.0)
+        book.settle("prj", n, {}, now=1.0)
     with pytest.raises(PolicyDenied, match="it is not tried again"):
-        book.begin("base", "round:c:m", 1.0, once=True, now=0.0)
+        book.begin("prj", "base", "round:c:m", 1.0, once=True, now=0.0)
+
+
+# ------------------------------------------------------------------------------------------------ second review: the book belongs to one project (IR02, IR04, IR05)
+def broken_try(w, b):
+    w.agents.spend = 9.0
+    with pytest.raises(PolicyDenied, match="above its share"):
+        w.rounds.observe_training(b, "m-9", ADMISSIONS, TRAINING, trials=2, budget_usd=6.0)
+    w.agents.spend = 0.01
+    return w.rounds.account(b.digest())["attempts"][-1]
+
+
+def test_another_project_learns_nothing_of_the_book_and_changes_nothing_in_it(w):
+    b = base(**OFF)
+    rec = to_validated(w, b)
+    w.opt.charge(rec["candidate_id"], b)
+    rounds, opt, _ = w.other_project(owner="mia")
+    w.adopt(b, opt=opt)
+    mine = w.rounds.account(b.digest())
+    assert mine["spent_on_base_usd"] > 0 and mine["hold"]["candidate_id"] == rec["candidate_id"]
+    said = rounds.ledger(b.digest(), challenge="c")["body"]
+    assert (said["spent_on_base_usd"], said["hold"]) == (0.0, None) and rounds.account(b.digest())["attempts"] == []
+    for call in (lambda: rounds.release(rec["candidate_id"]), lambda: rounds.ledger(b.digest(), challenge="c", hold_for=rec["candidate_id"]), lambda: rounds.result(mine["attempts"][0]["n"]),
+                 lambda: rounds.validate(b, rec["candidate_id"], ADMISSIONS), lambda: rounds.security(b, rec["candidate_id"])):
+        with pytest.raises(NotFound):
+            call()
+    assert rounds.observe_training(b, "m-1", ADMISSIONS, TRAINING, trials=2, budget_usd=1.0)                 # nor does the hold of one stop the other
+    assert w.rounds.account(b.digest()) == mine
+
+
+def test_only_an_owner_settles_and_only_with_a_signature(w):
+    """Somebody's name, another person's key, another role's key, the owner of another project, another attempt: refused. Nothing is settled."""
+    b = base(**OFF)
+    w.adopt(b)
+    attempt = broken_try(w, b)
+    mia, lea, nobody = cred("mia", "OWNER_APPROVER"), cred("lea", "LABELLER"), cred("olivia", "OWNER_APPROVER")
+    w.trust = w.register((mia, "Mia Moor"), (lea, "Lea Lang"))
+    w.rounds.trust = w.trust
+    rounds, _, _ = w.other_project(owner="mia")
+    body = settlement_body(w.prj, attempt, "lost")
+    good = signed_by(w.owner, body)
+    for where, bad in ((w.rounds, {"body": body, "signer": "olivia"}), (w.rounds, {**good, "signature": nobody.sign(body)}), (w.rounds, signed_by(nobody, body)), (w.rounds, signed_by(lea, body)),
+                       (w.rounds, signed_by(mia, body)), (rounds, signed_by(mia, body)), (rounds, signed_by(mia, settlement_body(rounds.project_id, attempt, "lost"))), (rounds, good),
+                       (w.rounds, signed_by(w.owner, {**body, "n": 99})), (w.rounds, signed_by(w.owner, {**body, "begun": 1.0})), (w.rounds, {**good, "body": {**body, "why": "other"}})):
+        with pytest.raises(PolicyDenied):
+            where.settle(bad)
+    assert w.rounds.account(b.digest())["attempts"][-1]["state"] == "BROKEN"
+    w.rounds.settle(good)
+    row = w.rounds.account(b.digest())["attempts"][-1]
+    assert row["state"] == "SETTLED" and row["settlement"] == good and row["spend_usd"] == 9.0
+    with pytest.raises(PolicyDenied):                                                                          # once
+        w.rounds.settle(good)
+
+
+# ------------------------------------------------------------------------------------------------ second review: who wrote a task stands in its record (IR08)
+@pytest.mark.parametrize("author,counts", [(("asmh-task-writer", "service"), True), (("ann", "human"), True), (("max", "human"), False), (("max-private", "human"), False),
+                                           (("unknown-person", "human"), False)])
+def test_an_author_is_excluded_by_the_records(w, author, counts):
+    """`accuracy` takes no list of authors. The author is known by any key they ever had; one whose person nobody knows lets no label count."""
+    from tests.dev.phase8_world import admit
+    b = base(**OFF)
+    d = w.diagnosis(b, admissions=[admit(t, author=author) for t in TRAINING])
+    w.propose(b, d)
+    lea, max_ = cred("lea", "LABELLER"), cred("max", "LABELLER")
+    w.opt.trust = w.register((lea, "Lea Lang"), (max_, "Max Moll"), (cred("max-private", "HELDOUT_TASK_AUTHOR"), "Max Moll"), (cred("ann", "HELDOUT_TASK_AUTHOR"), "Ann Aal"))
+    labels = [{"trace_digest": s["trace_digest"], "root_cause": "HARNESS_DEFECT", "by": c.identity, "kind": "HUMAN", "key_id": c.key_id,
+               "signature": c.sign(label_body(s["task_id"], s["trace_digest"], "HARNESS_DEFECT"))} for s in d["body"]["clusters"][0]["spans"] for c in (lea, max_)]
+    got = w.opt.accuracy(labels)
+    assert got["against_people"]["status"] == ("MEASURED" if counts else "NOT_ESTABLISHED") and bool(got["refused"]) is not counts
+    with pytest.raises(TypeError):
+        w.opt.accuracy(labels, authors=[])
+
+
+def test_a_task_whose_record_names_no_author_is_not_diagnosed(w):
+    from tests.dev.phase8_world import MANIFESTS, admit
+    b = base(**OFF)
+    with pytest.raises(PolicyDenied, match="does not say who wrote it"):
+        w.diagnosis(b, admissions=[admit(t, author=None) for t in TRAINING])
+    adm = [admit(t, author=("zoe", "human")) for t in TRAINING]
+    digest = adm[0].admission.manifest_digest
+    MANIFESTS[digest] = {**MANIFESTS[digest], "produced_by": {"principal": {"id": "somebody-else", "kind": "human"}}}
+    with pytest.raises(PolicyDenied, match="does not say who wrote it"):                                       # not the manifest that was signed
+        w.diagnosis(b, admissions=adm)
+
+
+# ------------------------------------------------------------------------------------------------ second review: no total hides a regression (IR09)
+@pytest.mark.parametrize("task,trials", [("va-careful-1", (1, 2)), ("va-careful-1", (2,)), ("tr-careful-1", (1,))])
+def test_a_regression_on_the_second_model_alone_stops_the_change(w, task, trials):
+    """The reviewer's case: one task got worse with m-2, others improved, the mean went up."""
+    rec = verdict(w, lambda side, key, out: result(out, False) if side == "after" and key[0] == "m-2" and key[1] == task and key[2] in trials else result(out, True) if side == "after" else out)
+    assert rec["result"]["transfer"][0]["delta"] > 0 and rec["result"]["validation"]["delta"] > 0
+    assert rec["state"] == "ROLLED_BACK" and rec["result"]["regressions"] == {"m-1": [], "m-2": [task]} and any("with m-2 tasks regressed" in p for p in rec["problems"])
+
+
+def test_a_class_gains_only_where_it_gains_with_each_model_that_gets_the_change(w, tmp_path, svc):  # noqa: F811
+    """Class "a" gains with m-1 alone, class "b" with both; the mean of m-2 is positive all the same. Only "b" gets the change."""
+    classes = {**dict.fromkeys(TRAINING, "b"), "va-careless-1": "b", "va-careful-1": "a", "va-hard-1": "a"}
+    rec = verdict(w, lambda side, key, out: result(out, True) if side == "after" and key[0] == "m-1" and key[1] == "va-hard-1" else out, task_classes=classes)
+    assert rec["state"] == "VALIDATED" and rec["result"]["model_specific"] is False and rec["result"]["classes"] == {"a": 0.0, "b": 1.0}
+
+
+def test_stage_3_holds_with_each_model_that_gets_the_change(w):
+    """The token cap is broken with the second model alone."""
+    def dear(side, key, out):
+        return type(out)(out.result, type(out.seen)(out.seen.trace_ref, out.seen.runs, out.seen.labels, 6000)) if key[0] == "m-2" and side == "after" else out
+    rec = verdict(w, dear)
+    assert rec["state"] == "ROLLED_BACK" and any("exceeds the cap" in p and "with m-2" in p for p in rec["problems"])
+
+
+def test_the_owner_is_told_on_how_many_sealed_tasks_it_is_worse(w, tmp_path):
+    b = base(**OFF)
+    rec = to_validated(w, b)
+    w.opt.conclude(rec["candidate_id"], b, **sealed(w, b, rec, tmp_path))
+    assert "worse than the plain agent on 0 of 12 sealed tasks" in w.approvals._get("approval", w.opt.ask(rec["candidate_id"])).data["scope"]["target"]
+
+
+# ------------------------------------------------------------------------------------------------ second review: registered first, evaluated after (IR10)
+def write(w, cid, record, actor=None, version=0):
+    w.eng.put_record("harness_candidate", cid, {"data_class": "EVIDENCE_AUDIT", "record": record}, project_id=w.prj, actor=actor or {"id": "asmh-optimiser", "kind": "service"},
+                     idempotency_key=f"{cid}-{version}", expected_version=version)
+
+
+def test_nothing_is_evaluated_before_the_candidate_is_registered(w):
+    b = base(**OFF)
+    w.adopt(b)
+    d = w.diagnosis(b)
+    n, cand = len(w.agents.calls), build(b, REMINDERS, True)
+    with pytest.raises(NotFound):
+        w.rounds.validate(b, "hrc_01J00000000000000000000001", ADMISSIONS)
+    for call in (lambda: w.rounds.observe_training(cand, "m-1", ADMISSIONS, TRAINING, trials=2, budget_usd=1.0),):          # the candidate tried out as if it were installed
+        with pytest.raises(PolicyDenied, match="not the harness installed in the project"):
+            call()
+    rec = w.propose(b, d)
+    plan = rec["plan"]
+    new = lambda patch: {**rec, **patch}                                                                     # noqa: E731
+    for i, (row, actor, word) in enumerate(((rec, {"id": "somebody", "kind": "service"}, "not registered by the optimiser"),
+                                            (new({"state": "VALIDATED"}), None, "waits for its evaluation"), (new({"manifest": None}), None, "no manifest"),
+                                            (new({"manifest": {**rec["manifest"], "predicted_fixes": ["va-hard-1"]}}), None, "no manifest as it was registered"),
+                                            (new({"plan": {**plan, "candidate_digest": "sha256:" + "0" * 64}}), None, "not the candidate of the plan"),
+                                            (new({"plan": {**plan, "base_digest": base().digest()}}), None, "another base"), (new({"plan": {**plan, "trials": 1}}), None, "plan of the candidate is refused"),
+                                            (new({"plan": {**plan, "training_tasks": ["tr-careless-1"], "task_classes": {t: c for t, c in plan["task_classes"].items() if t not in TRAINING[1:]},
+                                                           "entries": [{**plan["entries"][0], "predicted_fixes": ["tr-careless-1"]}]}}), None, "does not rest on a diagnosis"),
+                                            (new({"diagnosis": {**d, "body": {**d["body"], "model": "m-2"}}}), None, "signature"))):
+        cid = f"hrc_01J0000000000000000000001{i}"
+        write(w, cid, {**row, "candidate_id": cid}, actor)
+        for call in (lambda: w.rounds.validate(b, cid, ADMISSIONS), lambda: w.rounds.security(b, cid)):                     # noqa: B023
+            with pytest.raises(PolicyDenied, match=word):
+                call()
+    write(w, rec["candidate_id"], rec, version=1)                                                             # written once more since: not as registered
+    with pytest.raises(PolicyDenied, match="in version 2"):
+        w.rounds.validate(b, rec["candidate_id"], ADMISSIONS)
+    assert len(w.agents.calls) == n
+
+
+def test_an_evaluation_counts_only_for_the_registration_it_was_made_for(w):
+    """A true round of one candidate, named as the evidence of another with the same change, or with another registration."""
+    b = base(**OFF)
+    w.adopt(b)
+    d = w.diagnosis(b)
+    rec = w.propose(b, d)
+    full = w.statements(b, rec)
+    late = {**rec, "candidate_id": "hrc_01J00000000000000000000001"}
+    write(w, late["candidate_id"], late)
+    with pytest.raises(PolicyDenied, match="as it was registered before"):
+        w.opt.validated(late["candidate_id"], b, **full)
+    later = copy.deepcopy(full["round_"]["body"])
+    later["registered"]["event"] = "evt_other"
+    with pytest.raises(PolicyDenied, match="different registrations"):
+        w.opt.validated(rec["candidate_id"], b, **{**full, "round_": sign(later, w.service)})
+    assert full["round_"]["body"]["registered"]["version"] == 1
+    assert w.opt.validated(rec["candidate_id"], b, **full)["state"] == "VALIDATED"
+
+
+def test_a_sealed_comparison_made_before_or_for_another_is_no_evidence(w, tmp_path):
+    """The same kind of gap at the last step: the comparison must carry the id that was made when the candidate was validated and its cost was stated."""
+    b = base(**OFF)
+    rec = to_validated(w, b)
+    early = sealed(w, b, rec, tmp_path, comparison="final-1")
+    with pytest.raises(PolicyDenied, match="was not made for this candidate after it was validated"):
+        w.opt.conclude(rec["candidate_id"], b, **early)
+    first = w.opt.candidate(rec["candidate_id"])["charged"]["comparison_id"]
+    assert w.opt.charge(rec["candidate_id"], b)["charged"]["comparison_id"] == first
+    assert w.opt.conclude(rec["candidate_id"], b, **sealed(w, b, rec, tmp_path))["state"] == "AWAITING_APPROVAL"

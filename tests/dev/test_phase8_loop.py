@@ -14,7 +14,6 @@ from asmh.evals.optimiser.diagnosis import label_body
 from asmh.evals.optimiser.loop import harness_in
 from asmh.evals.optimiser.rounds import RoundBook, sign
 from asmh.evals.optimiser.variants import VARIANT, context_settings
-from asmh.evals.reviewers import ReviewerRegister, ReviewerTrust
 from asmh.evals.promotion import evaluation_evidence, sign_evaluation
 from asmh.security.api import SignerKeyRegister, SigningService
 from tests.dev.phase8_world import ADMISSIONS, CONTROLS, OWNER, TRAINING, SOURCE, VALIDATION, ScriptedAgents, World, admit, base, signed_build
@@ -33,17 +32,17 @@ def w(tmp_path, monkeypatch, svc):  # noqa: F811
     return World(tmp_path, monkeypatch, svc)
 
 
-def sealed(w, b, rec, tmp_path, *, rates=WIN, spend=None, service=None, run_as=None):
+def sealed(w, b, rec, tmp_path, *, rates=WIN, spend=None, service=None, run_as=None, comparison=None):
     """The final comparison on a synthetic sealed set, by the real runner, and the service's evidence about it."""
     cand = run_as or build(b, rec["plan"]["unit"], rec["plan"]["value"])
-    charged = w.opt.charge(rec["candidate_id"], b)["charged"]["usd"]
-    spend = charged if spend is None else spend
+    c0 = w.opt.charge(rec["candidate_id"], b)["charged"]
+    spend = c0["usd"] if spend is None else spend
     cfgs = [EvalConfiguration("cand", "CANDIDATE", "m-1", 60.0, cand.config(), spend), EvalConfiguration("plain", "PLAIN_AGENT", "m-1", 60.0, b.config())]
     cfgs += [EvalConfiguration(i, r, "m-1", 60.0, b.config()) for i, r in DELTA_ROLES.items()]
     d = tmp_path / f"sealed-{len(list(tmp_path.iterdir()))}"
     d.mkdir()
     reg, c = sealed_registry(TASKS, d)
-    report = run_comparison(cspec("final-1", "cand", cfgs, TASKS, purpose="ACCEPTANCE", environment_digest=ENV), Table(rates, spend=0.5), VERIFIER, sets=reg, set_credential=c)
+    report = run_comparison(cspec(comparison or c0["comparison_id"], "cand", cfgs, TASKS, purpose="ACCEPTANCE", environment_digest=ENV), Table(rates, spend=0.5), VERIFIER, sets=reg, set_credential=c)
     body = evaluation_evidence(report, "cand", candidate_tree=cand.source_digest(), baseline_tree=b.source_digest())
     return {"report": report, "evidence": sign_evaluation(body, service or w.service), "configuration": "cand"}
 
@@ -93,7 +92,7 @@ def test_a_recurring_failure_becomes_an_installed_improvement(w, tmp_path, svc):
     with pytest.raises(PreconditionFailed):                                  # a second time, or anything else on the old harness
         w.opt.install(rec["candidate_id"], b, **go)
     with pytest.raises(PreconditionFailed, match="not the installed one"):
-        w.propose(b)
+        w.propose(b, rec["diagnosis"])
 
 
 def test_everything_is_off_below_phase_8(tmp_path, monkeypatch, svc):  # noqa: F811
@@ -179,9 +178,7 @@ def test_a_failure_as_frequent_in_passed_trials_is_no_cause(w):
 def people(w, *rows):
     """Register labellers in the trust of this installation: (identity, person)."""
     creds = [cred(i, "LABELLER") for i, _ in rows]
-    reg = ReviewerRegister([{"identity": c.identity, "role": c.role, "key_id": c.key_id, "algorithm": c.algorithm, "status": "ACTIVE", **({"person": p} if p else {})}
-                            for c, p in zip([w.service, *creds], [None, *(p for _, p in rows)])])
-    w.opt.trust = ReviewerTrust(reg, [w.service, *creds])
+    w.opt.trust = w.register(*zip(creds, (p for _, p in rows)))
     return creds
 
 
@@ -212,8 +209,6 @@ def test_an_accuracy_needs_two_independent_people_for_each_failure(w):
     p = out["against_people"]
     assert (p["status"], p["n"], p["right"], p["accuracy"]) == ("MEASURED", 2, 1, 0.5) and p["wrong"] == ["HARNESS_DEFECT for MODEL_CAPABILITY"] and len(out["refused"]) == 4
     assert p["coverage"] == {"diagnosed": 6, "labelled": 4, "labelled_by_enough": 3, "share": 0.5} and p["disagreement"] == {"n": 1, "share": 0.3333} and len(p["labellers"]) == 2
-    assert w.opt.accuracy(good, authors=["max"])["against_people"]["status"] == "NOT_ESTABLISHED"
-    assert w.opt.accuracy([label(c, one, H) for c in (lea2, max_)], authors=["lea"])["against_people"]["status"] == "NOT_ESTABLISHED"      # her other key
     twice = w.opt.accuracy([label(lea, one, H), label(lea2, one, M), label(max_, one, H)])
     assert twice["against_people"]["status"] == "NOT_ESTABLISHED" and "two different causes" in twice["refused"][0]
 
@@ -259,7 +254,7 @@ def test_a_proposal_that_touches_anything_else_is_rejected_and_never_run(w, chan
     rec = w.propose(b, d, change=change)
     assert rec["state"] == "REJECTED" and rec["problems"] and rec["manifest"] is None
     with pytest.raises(Exception) as e:
-        w.rounds.validate(b, rec["plan"], ADMISSIONS)
+        w.rounds.validate(b, rec["candidate_id"], ADMISSIONS)
     assert type(e.value) in (PolicyDenied, ValidationError)
     assert len(w.agents.calls) == n
 
@@ -290,17 +285,14 @@ def test_the_service_runs_only_what_the_plan_says(w):
     b = base(**OFF)
     w.adopt(b, "release-1")
     rec = w.propose(b)
-    plan = rec["plan"]
-    for bad in ({**plan, "candidate_digest": "sha256:" + "0" * 64}, {**plan, "base_digest": base().digest()}, {**plan, "value": False}, {k: v for k, v in plan.items() if k != "token_cap"}):
-        with pytest.raises(PolicyDenied):
-            w.rounds.validate(b, bad, ADMISSIONS)
+    cid = rec["candidate_id"]
     with pytest.raises(PolicyDenied, match="not a model of the plan"):
-        w.rounds.validate(b, plan, ADMISSIONS, model="m-9")
+        w.rounds.validate(b, cid, ADMISSIONS, model="m-9")
     with pytest.raises(PolicyDenied, match="no signed admission"):
-        w.rounds.validate(b, plan, ADMISSIONS[:-1])
+        w.rounds.validate(b, cid, ADMISSIONS[:-1])
     swapped = [admit(t, "TRAINING") for t in (*TRAINING, *VALIDATION)]
     with pytest.raises(PolicyDenied, match="only a VALIDATION task"):
-        w.rounds.validate(b, plan, swapped)
+        w.rounds.validate(b, cid, swapped)
     with pytest.raises(PolicyDenied, match="only a TRAINING task"):
         w.rounds.observe_training(b, "m-1", ADMISSIONS, [VALIDATION[0]], trials=2, budget_usd=1.0)
 
@@ -309,22 +301,21 @@ def test_a_round_is_not_repeated_until_it_passes_and_every_try_is_paid_for(w):
     b = base(**OFF)
     w.adopt(b, "release-1")
     rec = w.propose(b)
-    before = w.rounds.book.spent(b.digest())
+    before = w.rounds.account(b.digest())["spent_on_base_usd"]
     w.agents.spend = 9.0                                                  # a trial above its share breaks the round off
     with pytest.raises(PolicyDenied, match="above its share"):
-        w.rounds.validate(b, rec["plan"], ADMISSIONS)
-    assert w.rounds.book.spent(b.digest()) == pytest.approx(before + 9.0)        # the whole budget counts, or what was spent if that is more
+        w.rounds.validate(b, rec["candidate_id"], ADMISSIONS)
+    assert w.rounds.account(b.digest())["spent_on_base_usd"] == pytest.approx(before + 9.0)        # the whole budget counts, or what was spent if that is more
     w.agents.spend = 0.01
-    with pytest.raises(PolicyDenied, match="interrupted; it is settled by name"):        # P8-IR05: not by itself
-        w.rounds.validate(b, rec["plan"], ADMISSIONS)
-    (n,) = [a["n"] for a in w.rounds.book.account(b.digest())["attempts"] if a["state"] == "BROKEN"]
+    with pytest.raises(PolicyDenied, match="interrupted; an owner settles it"):        # P8-IR05: not by itself
+        w.rounds.validate(b, rec["candidate_id"], ADMISSIONS)
     with pytest.raises(ValidationError):
-        w.rounds.settle(n, by=" ", why="x")
-    w.rounds.settle(n, by="olivia", why="a trial spent too much; the agent's limit was corrected")
-    first = w.rounds.validate(b, rec["plan"], ADMISSIONS)
+        w.settle(b, why=" ")
+    w.settle(b, why="a trial spent too much; the agent's limit was corrected")
+    first = w.rounds.validate(b, rec["candidate_id"], ADMISSIONS)
     with pytest.raises(PolicyDenied, match="measured on this model already"):
-        w.rounds.validate(b, {**rec["plan"], "token_cap": 9999}, ADMISSIONS)
-    assert RoundBook(w.rounds.book.path).spent(b.digest()) == pytest.approx(before + 9.0 + 24 * 0.01) and first["body"]["spend_usd"] == pytest.approx(0.24)
+        w.rounds.validate(b, rec["candidate_id"], ADMISSIONS)
+    assert RoundBook(w.rounds.book.path).spent(w.prj, b.digest()) == pytest.approx(before + 9.0 + 24 * 0.01) and first["body"]["spend_usd"] == pytest.approx(0.24)
 
 
 @pytest.mark.parametrize("field,value", [("environment_digest", "sha256:" + "0" * 64), ("grading", "self"), ("spend_usd", float("nan")), ("status", "FINE"), ("outcomes", {"x": "passed"})])
@@ -352,7 +343,7 @@ def test_a_trial_of_another_harness_is_noticed(w):
     real = ScriptedAgents()
     w.agents.change = lambda key, out: real.rollout(b, *key, 1.0, _tests(key[1]))
     with pytest.raises(PolicyDenied, match="did not run with the evaluated harness"):
-        w.rounds.validate(b, rec["plan"], ADMISSIONS)
+        w.rounds.validate(b, rec["candidate_id"], ADMISSIONS)
 
 
 def _tests(task):
