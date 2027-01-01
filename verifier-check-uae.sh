@@ -5,7 +5,11 @@ C=asmh-verification-controller; S=/srv/asmh/data/$C; H=/var/lib/asmh-heldout; X=
 as() { sudo runuser -u $C -g $C -G kvm -- env -i -C $S PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=$S TMPDIR=$S/tmp /opt/asmh-zones/venv/bin/python -I -B -m "$@"; }
 VM=(--microvm-artefacts $S/vm --microvm-rootfs $S/vm/rootfs.ext4)
 cd /; sudo -v
-! pgrep -u "$USER" -f Runner.Worker > /dev/null || { echo "STOP: a run is active. Tell me"; exit 1; }
+while sleep 50; do sudo -n -v 2> /dev/null || true; done & KEEP=$!; trap 'kill $KEEP 2> /dev/null || true' EXIT      # the password is asked once, not again after a long check
+if pgrep -u "$USER" -f Runner.Worker > /dev/null; then
+  echo "A run is going on. The check begins by itself when it has ended. Leave this window open."
+  while pgrep -u "$USER" -f Runner.Worker > /dev/null; do sleep 5; done
+fi
 case "${1:-run}" in
 run)
   SUITE=$(sudo find $H/zip -name suite.json -not -path '*__MACOSX*' -printf '%h\n'); [ "$(echo "$SUITE" | grep -c .)" = 1 ] || { echo "STOP: the unpacked hidden suite was not found"; exit 1; }
