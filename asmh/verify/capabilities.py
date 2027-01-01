@@ -937,8 +937,13 @@ def _amounts_of_time(text: str) -> str:
     return text
 
 
+# "the response is HTTP 200 and says 10 years": a time that the answer says, as the last words of the text; true beside any other work too
+_SAID_RE = re.compile(rf"(?<![\w-])((?:response|answer|body|page)\s+(?:is\s+http\s+\d{{3}}\s+and\s+)?(?:says|states|reads))\s+{_LONGS}(?=\s*\.?\s*$)")
+
+
 def _as_data(text: str) -> str:
     """`text` (one text of its own, lower-cased) with the phrases that are the product's own data replaced (see above)."""
+    text = _SAID_RE.sub(r"\1 value", text)
     for pattern, neutral in _CONTENT_RULES:
         text = pattern.sub(neutral, text)
     if _WORK_RE.search(text):
@@ -1877,8 +1882,8 @@ def _data_text(value: Any) -> str:
     out = []
     for s in _strings(value):
         s = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", s)
-        out.append(re.sub(r"[_.]+", " ", s))
-    return " ".join(" ".join(out).lower().split())
+        out.append(_SAID_RE.sub(r"\1 value", " ".join(re.sub(r"[_.]+", " ", s).lower().split())))
+    return " ".join(" ".join(out).split())
 
 
 def _has_text(t: Any) -> bool:

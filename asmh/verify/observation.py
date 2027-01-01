@@ -22,8 +22,8 @@ from __future__ import annotations
 from typing import Any, Iterable, Mapping
 
 from asmh.core.api import ValidationError, record_digest, thaw
-from asmh.verify.capabilities import (BLACK_BOX_TEST, CAPABILITIES, HUMAN_REVIEW, IN_PROCESS_TEST, PRODUCT_JOURNEY, REQUIREMENT_TEXT_FIELDS,
-                                      design_routes, register)
+from asmh.verify.capabilities import (BLACK_BOX_TEST, CAPABILITIES, HUMAN_REVIEW, IN_PROCESS_TEST, PRODUCT_JOURNEY, PROTOCOL_TEST, REQUIREMENT_TEXT_FIELDS,
+                                      TEST_HOST_CHECK, design_routes, overlap_stated, register, timing_covered)
 
 FORMAT = "asmh-verification-methods/1"
 SUBJECT = RECORD = "verification_methods"       # the subject type of the approval, and the type of the record that holds the table
@@ -34,6 +34,8 @@ WAYS: Mapping[str, str] = {
                     "obligation names some",
     IN_PROCESS_TEST: "a test calls the product's own code inside its sandbox and compares the result",
     PRODUCT_JOURNEY: "the controller installs the product, runs its commands or calls, can stop and start it again, and compares what it shows and stored",
+    TEST_HOST_CHECK: "the controller calls the library from a program of its own and compares the values it gets back or the error that is thrown",
+    PROTOCOL_TEST: "the controller opens a connection to the product, sends it the messages of the protocol and compares the messages that come back",
 }
 # The closed list: what a way may be unable to do -> (the words for the person, the entry of the register that says it can; None: no way can).
 LIMITS: Mapping[str, tuple[str, str | None]] = {
@@ -47,17 +49,26 @@ LIMITS: Mapping[str, tuple[str, str | None]] = {
 }
 
 
+def _also(route: str, obligation: Mapping, criteria_texts: Mapping, phase: int = 1, timing: Any = None) -> dict[str, str]:
+    """{limit: what the controller does for THIS obligation although its way cannot do it in general} (phase 2): requests that the obligation
+    states as sent together, and a response time that a current calibration covers. Only as far as it is stated: the words say how far."""
+    out, contract = {}, obligation.get("contract") if isinstance(obligation.get("contract"), Mapping) else {}
+    if overlap_stated(route, obligation, phase):
+        out["AT_ONCE"] = "sends at the same moment, and only this: " + "; ".join(str(s) for s in contract["sequence"] if str(s).upper().startswith("CONCURRENT"))
+    if timing_covered(route, obligation, criteria_texts, phase, timing):
+        out["RESPONSE_TIME"] = f"measures, and only this: {dict(contract['timing'])}"
+    return out
+
+
 def cannot(route: str, can_also: Iterable[str] = ()) -> list[str]:
-    """The limits of a route, by the register. `can_also`: limits that a harness qualified for this obligation takes away (phase 2's calibrated
-    response times)."""
+    """The limits of a route, by the register. `can_also`: limits that do not hold for this obligation (:func:`_also`)."""
     caps = CAPABILITIES.get(route)
     if caps is None or route == HUMAN_REVIEW:
         raise ValidationError(f"{route} is no way to verify a criterion")
     return [k for k, (_, entry) in LIMITS.items() if k not in set(can_also) and not (entry is not None and caps.get(entry) is True)]
 
 
-def table(compilation: Mapping, design_digest: str, requirement_versions: Mapping[str, Any], criteria_texts: Mapping, *,
-          can_also: Mapping[str, Iterable[str]] | None = None, **how: Any) -> dict[str, Any]:
+def table(compilation: Mapping, design_digest: str, requirement_versions: Mapping[str, Any], criteria_texts: Mapping, **how: Any) -> dict[str, Any]:
     """The table of one design as it is NOW. `requirement_versions`: {id: version} of the approved requirements in force; `criteria_texts`: all
     their criteria (:func:`~asmh.verify.capabilities.criterion_text_entry`); `how`: what else :func:`~asmh.verify.capabilities.design_routes`
     takes (phase 2: phase, timing). The routes are computed here, never taken from the caller."""
@@ -72,7 +83,8 @@ def table(compilation: Mapping, design_digest: str, requirement_versions: Mappin
         trigger = contract.get("trigger") if isinstance(contract.get("trigger"), Mapping) else {}
         row = {"obligation": oid, "route": route, "interfaces": sorted(str(i) for i in o.get("interfaces") or ()),
                "trigger": {"kind": trigger.get("kind"), "ref": trigger.get("ref")}}
-        row |= {"cannot": cannot(route, (can_also or {}).get(oid, ()))} if route else {"why_not": str(why)}
+        also = _also(route, o, criteria_texts, **how) if route else {}
+        row |= {"cannot": cannot(route, also), **({"also": also} if also else {})} if route else {"why_not": str(why)}
         for c in sorted({str(c) for c in o.get("criteria") or ()} & set(ways)):
             ways[c].append(row)
     rows, requirements = [], {}
@@ -171,7 +183,8 @@ def shown(t: Mapping[str, Any]) -> list[dict[str, str]]:
         lines = [f"Criterion {c['criterion']} (requirement {c['requirement']}: {(words.get(rid) or {}).get('statement')})",
                  *(f"  {k.capitalize():5} {c.get(k)}" for k in ("given", "when", "then"))]
         for w in c["ways"]:
-            lines += [f"  Checked by {w['obligation']}: {WAYS.get(str(w['route']), w['route'])}", "  This check cannot:"]
+            lines += [f"  Checked by {w['obligation']}: {WAYS.get(str(w['route']), w['route'])}",
+                      *(f"    and {x}" for _, x in sorted((w.get("also") or {}).items())), "  This check cannot:"]
             lines += [f"    - {LIMITS[k][0] if k in LIMITS else k}" for k in w["cannot"]]
         out.append({"criterion": str(c["criterion"]), "text": "\n".join(lines)})
     return out

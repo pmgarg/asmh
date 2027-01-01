@@ -77,3 +77,13 @@ def test_an_order_is_judged_with_the_planes_phase_and_calibrations(monkeypatch):
     (act,) = pl.jobs.order_missing(pl.p.prj)
     assert act["action"] == "ORDERED" and seen == [(pl.p.eng.deployed_phase, ("calibrated", pl.p.prj))]
     assert pl.p.cp.protected_test_jobs(BUDGET).timing_of == pl.p.cp.timing_of       # and so does the composed plane's
+
+
+@pytest.mark.parametrize("text,routed", [
+    ("the response is HTTP 200 and says 10 years", True), ("given the retention table in force; then the response says 10 years", True),
+    ("the response says 10 years later. Then the record is deleted", False), ("the response says 10 minutes have passed", False),
+    ("the response comes after 10 minutes", False), ("the record is deleted after 10 years; then the response says 10 years", False)])
+def test_a_time_that_the_answer_says_is_a_value_and_any_other_stays_a_need(text, routed):
+    """evals/design ambiguous-retention: refused since E07-IR02, although nothing is waited for."""
+    from tests.dev.test_e07_words_and_orders import _places, _why
+    assert {_why(o, t)[0] is not None for o, t in _places(text)} == {routed}

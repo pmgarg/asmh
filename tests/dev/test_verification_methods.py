@@ -18,15 +18,15 @@ from asmh.sched.design_stage import approved_criterion_texts, approved_requireme
 from asmh.verify.api import CAPABILITIES, HUMAN_REVIEW, observation as OB
 from tests.dev import test_cp23_trial_requirement_review as RR
 from tests.dev import test_integration_flow as F
+from tests.dev.test_integration_flow import evidence, producer, signer, verifier  # noqa: F401 (fixtures)
 
 OPEN = ["the rate is read from BANK", "the stock level is taken from STOCK_SYSTEM", "the cart is emptied when the shop closes for the day",
         "the overdue list shows loans whose due date is in the past", "the trip ends on 2027-01-31. Then the seat is free"]
 
 
-@pytest.fixture(scope="module")
-def plane():
-    p = F.trial(InMemoryStateStore())[0]
-    yield p
+@pytest.fixture
+def plane(evidence):  # noqa: F811
+    return F.trial(InMemoryStateStore(), evidence=evidence, rounds=8)[0]     # up to its design
 
 
 def _facts(p) -> tuple:
@@ -133,10 +133,10 @@ def test_criteria_of_other_versions_or_of_no_requirement_make_no_table(facts):
 
 # ------------------------------------------------------------------------------------------- on the plane, signed
 @pytest.fixture
-def asked(tmp_path):
+def asked(tmp_path, evidence):  # noqa: F811
     """A plane of its own with the open question, the owner's key and the port. `put(...)` asks about the table as it is now."""
     entry, cred = RR._owner(tmp_path / "keys", F.REVIEWER["id"])
-    p = F.trial(InMemoryStateStore())[0]
+    p = F.trial(InMemoryStateStore(), evidence=evidence, rounds=8)[0]     # up to its design
     got, design = _facts(p)
     t = OB.table(*got)
     p.cp.engine.put_record(OB.RECORD, design, OB.record(p.prj, design, t), project_id=p.prj, actor=F.SVC, idempotency_key="table-1")
