@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def test_the_archives_present_end(capfd):
     r = subprocess.run([sys.executable, "-B", "tools/replay_checks.py", "--checkpoint-request", str(Path.home() / "asmh-run-archive")],
-                       cwd=ROOT, capture_output=True, text=True, timeout=300)
+                       cwd=ROOT, capture_output=True, text=True, timeout=300, check=False)
     with capfd.disabled():
         print("ARCHIVE HEAD BEGIN\n" + r.stdout + "\nARCHIVE HEAD END " + r.stderr[-500:], flush=True)
     assert r.returncode == 0
