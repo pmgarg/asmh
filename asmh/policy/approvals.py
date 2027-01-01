@@ -36,7 +36,7 @@ from typing import Any, Callable, Iterable, Mapping
 
 import yaml
 
-from asmh.core.api import (AsmhError, DISABLED, GATE_RESTRICTIONS, closed_items, k2, named_in, one_person, RUNTIME_PHASE, Command, Conflict, EffectContext, GuardContext, NotFound,
+from asmh.core.api import (AsmhError, DISABLED, GATE_RESTRICTIONS, closed_items, k2, named_in, one_person, quotas, RUNTIME_PHASE, Command, Conflict, EffectContext, GuardContext, NotFound,
                            PolicyDenied, PreconditionFailed, Projection, ReadView, refusal,
                            TransitionEngine, TransitionResult, Unavailable, ValidationError, new_id, record_digest,
                            thaw)
@@ -372,7 +372,12 @@ class Directory:
         return bool(p) and p.get("kind") == "human"
 
     def human_roles(self, pid: Any) -> frozenset[str]:
-        return frozenset(self.principals[pid].get("roles", ())) if self.is_human(pid) else frozenset()
+        """What the person may do; while they act in a project, without the role of its owner if another owns it (phase 7, quotas.acting)."""
+        return frozenset(self.principals[pid].get("roles", ())) - quotas.withheld(pid) if self.is_human(pid) else frozenset()
+
+    def is_platform_person(self, pid: Any) -> bool:
+        """P7-IR06: the explicit grant to run the plane itself (role platform_admin). Nothing else stands for it."""
+        return quotas.PLATFORM_ADMIN in self.human_roles(pid)
 
     def person_roles(self, pid: Any) -> frozenset[str]:
         """The roles of the person behind ``pid``, under every way their name is written here ("Neha " and "neha" are one person)."""

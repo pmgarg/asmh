@@ -424,6 +424,16 @@ class RequirementsService:
         return defects
 
     # ------------------------------------------------------------------- human REQUIREMENT_REVIEW (cp22 F-runtime-02)
+    def _held(self, pid: str, project_id: str | None) -> frozenset[str]:
+        """The person's roles in the trusted directory; in a project (phase 7, P7-IR07) without the owner's, if another person owns it."""
+        if self.human_roles is None:
+            return frozenset()
+        if project_id is None:
+            return frozenset(self.human_roles(pid) or ())
+        with self.engine.store.read() as u:
+            without = quotas.withheld_roles(ReadView(u), project_id, pid)
+        return frozenset(self.human_roles(pid) or ()) - without
+
     def _authenticated_human(self, who: Mapping[str, Any], roles: frozenset[str], what: str, project_id: str | None = None) -> dict[str, str]:
         """(`project_id`: and, phase 7, of the organisation the project belongs to.) The principal as an authenticated human holding one of `roles` in the trusted directory (the composed
         `human_roles` port, B's owner-maintained Directory), never as the caller describes it. Agents, services and the
@@ -433,15 +443,15 @@ class RequirementsService:
         if w.get("kind") != "human" or not isinstance(pid, str) or not pid or pid == OPERATOR_ID:
             raise PolicyDenied(f"{what} is decided by a human: agents, services and the evaluation operator are "
                                "refused (C06.7; cp22 F-runtime-02)")
-        held = frozenset(self.human_roles(pid)) if self.human_roles is not None else frozenset()
+        if project_id is not None:
+            with self.engine.store.read() as u:
+                if why := quotas.stranger(ReadView(u), project_id, pid, platform=self.engine.platform_person(pid)):
+                    raise PolicyDenied(f"{what}: {why}")
+        held = self._held(pid, project_id)
         if not held & roles:
             raise PolicyDenied(f"{pid} is not an authenticated human with a {sorted(roles)} role in the trusted "
                                f"directory: {what} refused" + ("" if self.human_roles is not None
                                                                  else " (no directory port composed: fail closed)"))
-        if project_id is not None:
-            with self.engine.store.read() as u:
-                if why := quotas.stranger(ReadView(u), project_id, pid):
-                    raise PolicyDenied(f"{what}: {why}")
         return {"id": pid, "kind": "human"}
 
     def record_stakeholder_map(self, project_id: str, smap: list, *, recorded_by: Mapping[str, str],
@@ -932,7 +942,7 @@ class RequirementsService:
         # P2-RV-02: ONE role rule, checked here before anything is recorded: the decider holds the role the review's
         # REVIEW ask is requested for (so the same human can settle it); an ask requested for another role is refused
         need = (thaw(ask.data).get("required_role") if ask is not None else None)
-        if need not in RV.REVIEWER_ROLES or need not in frozenset(self.human_roles(who["id"]) or ()):
+        if need not in RV.REVIEWER_ROLES or need not in self._held(who["id"], project_id):
             raise PolicyDenied(f"{who['id']} does not hold the role {need!r} the REVIEW ask {apr} of requirement review "
                                f"{rid} needs: nothing recorded (P2-RV-02)")
         d = thaw(p.data)
@@ -1201,10 +1211,10 @@ class RequirementsService:
                 or row.get("use") != rec.get("use"):
             return "SIGNER", f"the settlement row of {ask} is not the recorded decision of {rid} (altered)"
         try:
-            self._authenticated_human(who, RV.REVIEWER_ROLES, "settling the REQUIREMENT_REVIEW")
+            self._authenticated_human(who, RV.REVIEWER_ROLES, "settling the REQUIREMENT_REVIEW", project_id)
         except PolicyDenied as exc:
             return "SIGNER", str(exc)
-        if ad.get("required_role") not in frozenset(self.human_roles(who["id"]) or ()):
+        if ad.get("required_role") not in self._held(who["id"], project_id):
             return "SIGNER", f"{who.get('id')} no longer holds the role {ad.get('required_role')!r} of {ask}"
         auth = row.get("authentication") or {}
         if rec.get("use") == SR.HUMAN or auth.get("path") == SR.SIGNED:

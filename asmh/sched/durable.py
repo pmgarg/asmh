@@ -1,15 +1,21 @@
-"""The fleet's rounds driven by Temporal (phase 7, S7.1.1; FR-CP-10, DD-02): the first step, and only this one.
+"""The fleet's rounds and a plane's recovery driven by Temporal (phase 7, S7.1.1; FR-CP-10, DD-02). PARTIAL: shown on one machine only.
 
 Temporal keeps one thing: that the next round comes, whichever process dies. What a round does is decided, as before, from the event log alone:
 a round that was cut off is done again and finds in the log what the first one did. So the log stays the one truth, no caller changes, and a plane
-without Temporal calls `Fleet.round` in a loop. Leases, budgets, approvals and recovery of runs are NOT moved to Temporal.
+without Temporal calls `Fleet.round` in a loop.
+
+`PlaneRounds` lets a round carry a whole control plane. The process that gets its first turn takes the store over and runs the plane's own
+recovery (C02.7: the chain is checked, leases that ran out end, waiting effects go out again, calls of unknown end are looked at, orphaned
+reservations are settled) before any new work; every round then does the plane's due jobs and effects and one turn for every project. So
+Temporal decides WHEN and IN WHICH PROCESS recovery happens; what it finds and does comes from the log. Leases, budgets, approvals and timers
+have no second copy in Temporal. A process whose store another one took over ends itself (`serve`).
 
 What Temporal sees is numbers: of a project, its content, or an error's text nothing goes there (the log of a Temporal server is not sealed
 per project). Who reaches the Temporal server can make rounds come or stop; no approval, limit or check is behind it.
 
     client = await connect("temporal.internal:7233", namespace="asmh", tls=True, api_key=...)
     handle = await start(client, "plane-1", interval_s=5)
-    async with worker(client, "plane-1", lambda: fleet.round(step)): ...          # in as many processes as wanted
+    await serve(client, "plane-1", PlaneRounds(open_plane, step))                 # in as many processes as wanted
 
 Needs the optional packages of `asmh[scale]`; nothing else imports this module."""
 from __future__ import annotations
@@ -26,7 +32,7 @@ from temporalio.common import RetryPolicy, WorkflowIDConflictPolicy
 from temporalio.exceptions import ApplicationError
 from temporalio.worker import Worker
 
-from asmh.core.interfaces import ValidationError
+from asmh.core.interfaces import Unavailable, ValidationError
 
 _LOG = logging.getLogger(__name__)
 LOCAL = ("localhost", "127.0.0.1", "[::1]")
@@ -72,6 +78,41 @@ class FleetRounds:
     @workflow.query
     def state(self) -> dict[str, Any]:
         return {"rounds": self._rounds, "last": self._last}
+
+
+class PlaneRounds:
+    """`do_round` of a process that carries a control plane. `open_plane()` opens the store, becomes its one leader and composes the plane (with
+    its `fleet`); it raises while another process leads, and is asked again at the next turn. `step(plane, project_id)` is a project's turn."""
+
+    def __init__(self, open_plane: Callable[[], Any], step: Callable[[Any, str], Any]):
+        self._open, self._step = open_plane, step
+        self.plane: Any = None
+        self._jobs: dict[str, Any] = {}
+        self.over: str | None = None                # why this process can never do a round again
+
+    def __call__(self) -> Any:
+        if self.over:
+            raise Unavailable(self.over)
+        try:
+            if self.plane is None:
+                plane = self._open()
+                plane.start()                       # recovery, before anything new; it raises when the chain does not hold
+                if plane.fleet is None:
+                    raise ValidationError("the plane was composed without a fleet capacity: nothing says whose turn it is")
+                self.plane = plane
+            self.plane.dispatcher.drain()
+            return self.plane.fleet.round(self._turn)
+        finally:
+            store = getattr(self.plane, "store", None)
+            if getattr(store, "read_only", False):
+                self.over = f"this process may not write any more: {getattr(store, 'read_only_reason', None) or 'the store is read-only'}"
+
+    def _turn(self, project_id: str) -> None:
+        if project_id not in self._jobs:
+            self._jobs[project_id] = self.plane.maintenance(project_id)
+        self._jobs[project_id].run_due()
+        self._step(self.plane, project_id)
+        self.plane.dispatcher.drain()
 
 
 def _round_activity(do_round: Callable[[], Any], silence_s: float) -> Callable[..., Any]:
@@ -125,4 +166,12 @@ def worker(client: Client, plane: str, do_round: Callable[[], Any], *, silence_s
                   max_concurrent_activities=1)
 
 
-__all__ = ["FleetRounds", "SILENCE_S", "connect", "start", "worker"]
+async def serve(client: Client, plane: str, rounds: PlaneRounds, *, silence_s: float = SILENCE_S) -> str:
+    """This process's share of the rounds, until it can do none any more; why. Whoever started the process starts a new one."""
+    async with worker(client, plane, rounds, silence_s=silence_s):
+        while not rounds.over:
+            await asyncio.sleep(silence_s / 4)
+    return rounds.over
+
+
+__all__ = ["FleetRounds", "PlaneRounds", "SILENCE_S", "connect", "serve", "start", "worker"]

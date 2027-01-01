@@ -132,6 +132,28 @@ def test_a_chain_holds_only_models_that_passed_its_class(profiles):
     models(profiles, r, table(profiles, r, CRITIQUE=("large",)))
 
 
+@pytest.mark.parametrize("cls", W.CLASSES)
+def test_a_table_without_every_class_is_refused_and_a_class_without_a_model_is_reported_unavailable(profiles, cls):
+    """P7-IR08: all five classes, or no table; a class that loses its models refuses and says so, and borrows no other class's."""
+    r = class_report(profiles)
+    with pytest.raises(ValidationError, match=f"no chain for {cls}"):
+        models(profiles, r, table(profiles, r, **{cls: ()}))
+    partly = class_report(profiles, chains={c: [entry(profiles, "large")] for c in W.CLASSES if c != cls})
+    assert partly["availability"] == {c: "UNAVAILABLE" if c == cls else "AVAILABLE" for c in W.CLASSES}
+    with pytest.raises(ValidationError, match=f"large@2026-10-01 did not pass the checks of {cls}"):
+        models(profiles, partly, table(profiles, partly, **dict.fromkeys(W.CLASSES, ("large",))))
+    alone = {"small": "COMPACTION", "middle": "VISION"}
+    chains = {**dict.fromkeys(W.CLASSES, ("large",)), **{c: (m,) for m, c in alone.items()}}
+    gone = [m for (m,) in [chains[cls]]]
+    m = models(profiles, r, table(profiles, r, **chains), usable=lambda e, p: "REVOKED" if e["model_id"] in gone and p == "prj" else None)
+    now = m.availability("prj", ["SOURCE_CODE"])
+    assert {c for c, x in now.items() if x["state"] == "UNAVAILABLE"} == {c for c in W.CLASSES if chains[c] == chains[cls]} and "REVOKED" in now[cls]["why"]
+    assert all(x["state"] == "AVAILABLE" and x["model"] for x in m.availability("other", ["SOURCE_CODE"]).values())
+    assert {x["state"] for x in m.availability("other", []).values()} == {"UNAVAILABLE"}                # no data class is no permission
+    with pytest.raises(PolicyDenied, match=f"{cls} is UNAVAILABLE"):
+        m.for_class(cls, ["SOURCE_CODE"], {"project_id": "prj", "kind": "IMPLEMENTATION"})
+
+
 def test_shortening_does_not_begin_with_the_dearest_model_when_a_cheaper_one_passed(profiles):
     r = class_report(profiles)
     with pytest.raises(ValidationError, match="COMPACTION begins with the dearest model although"):
@@ -186,7 +208,7 @@ def test_the_chain_falls_back_and_says_why_and_refuses_when_nobody_is_left(profi
     d = m.decision({"id": "t", "kind": "REPAIR", "project_id": "p"})
     assert (d.model_id, d.passed_over) == ("middle", ("anthropic/large@2026-10-01: REQUALIFICATION_REQUIRED",))
     down.add("middle")
-    with pytest.raises(PolicyDenied, match="no model of the chain of ACTION may be used now.*large.*middle"):
+    with pytest.raises(PolicyDenied, match="no model of its chain may be used now.*large.*middle"):
         m.decision({"id": "t", "kind": "REPAIR", "project_id": "p"})
     down.clear()
     assert m.decision({"id": "t", "kind": "REPAIR", "project_id": "p"}).model_id == "large"
@@ -212,7 +234,7 @@ def test_at_fr_mr_05_every_class_has_a_fallback_that_serves_and_ends_in_a_refusa
     second = route()
     assert {first.model_id, second.model_id} == set(chain) and second.passed_over == (f"{name[first.provider]}@2026-10-01: REVOKED",)
     down.add(second.model_id)
-    with pytest.raises(PolicyDenied, match=f"no model of the chain of {cls} may be used now"):
+    with pytest.raises(PolicyDenied, match=f"workload class {cls} is UNAVAILABLE: no model of its chain may be used now"):
         route()
     down.clear()
     assert route().model_id == first.model_id
@@ -240,8 +262,6 @@ def test_data_classes_and_the_organisation_bind_every_class_shortening_too(profi
     assert m.for_class("COMPACTION", ["SOURCE_CODE"], {**task, "project_id": "strict"}).model_id == "middle"
     with pytest.raises(PolicyDenied):
         m.decision({"id": "t", "kind": "DESIGN", "project_id": "strict"})
-    with pytest.raises(ValidationError, match="no chain for workload class"):
-        models(profiles, r := class_report(profiles), table(profiles, r, COMPACTION=())).for_class("COMPACTION", [], task)
 
 
 def test_a_repeated_failure_moves_the_task_along_its_chain(profiles):
@@ -259,7 +279,7 @@ def test_a_repeated_failure_moves_the_task_along_its_chain(profiles):
 def test_a_real_run_path_starts_on_the_class_chain_and_its_usage_is_reported_per_class(profiles, tmp_path):
     """The run path itself with a scripted runtime: the route is recorded before the start, and the class report reads the run."""
     store = ModelProfiles()
-    doc = copy.deepcopy(PROFILE)
+    doc = {**copy.deepcopy(PROFILE), "inputs": ["TEXT", "IMAGE"]}
     store.add(MR.PROFILE, {**doc, **MR.MODEL})
     e = {**MR.entry(), "model_profile": {"ref": MR.PROFILE, "digest": store.digest(MR.PROFILE)}}
     gone = {**copy.deepcopy(e), "model_id": "gone", "model_profile": {"ref": "art_gone", "digest": ""}}
@@ -267,7 +287,7 @@ def test_a_real_run_path_starts_on_the_class_chain_and_its_usage_is_reported_per
     gone["model_profile"]["digest"] = store.digest("art_gone")
     report = evaluate_classes({c: [e, gone] for c in W.CLASSES}, lambda x, q: answer({"model_id": "small"}, q), scripted=True)
     tbl = {**MR.table(), "by": BY_WORKLOAD_CLASS, "class_report_ref": report["digest"],
-           "entries": {c: {**gone, "alternatives": [e]} for c in ("ACTION", "THINKING", "CRITIQUE")}}
+           "entries": {c: {**gone, "alternatives": [e]} for c in W.CLASSES}}
     held = {}
 
     def routing(p):
@@ -309,8 +329,9 @@ def test_usage_per_class_agrees_with_the_ledger_and_counts_a_task_once():
                                         ("x4", "", {"state": "UNCERTAIN", "run_id": "r3", "actual": {"cost_usd": .4}}),
                                         ("x5", "", {"state": "RELEASED", "run_id": "r4", "actual": None})])
     u = class_usage(v)
-    assert u["ACTION"] == {"runs": 3, "tasks": 2, "succeeded": 1, "cost_usd": .7, "models": {"a/b@1": 2}, "cost_per_success_usd": .7}
-    assert u["THINKING"]["cost_usd"] == 0 and set(class_usage(v, "p")) == {"ACTION"}
+    assert u["ACTION"] == {"state": "EXERCISED", "runs": 3, "tasks": 2, "succeeded": 1, "cost_usd": .7, "models": {"a/b@1": 2}, "cost_per_success_usd": .7}
+    assert u["THINKING"]["cost_usd"] == 0 and {c for c, x in class_usage(v, "p").items() if x["state"] == "EXERCISED"} == {"ACTION"}
+    assert set(u) == set(W.CLASSES) and u["COMPACTION"]["state"] == u["VISION"]["state"] == "UNEXERCISED"      # said, not left out
 
 
 @pytest.mark.parametrize("phase, inventory, more, evaluation, why", [

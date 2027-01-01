@@ -7,6 +7,15 @@ Every change goes one way: `propose` records the exact change and asks for a POL
 propose it gives; `apply` carries out exactly that change, once, in one transaction that finds the approval current. A change proposed on a
 state that has moved on since binds nothing any more and is proposed again.
 
+Who may act comes only from a record that is there now, never from one that is missing (planning review P7-IR06, P7-IR07):
+    who begins an organisation                  a holder of the platform grant (the directory's role platform_admin); so does who approves its
+                                                first changes, until the organisation has people of its own
+    who brings a project in                     its recorded owner, or a holder of the platform grant
+    who works on a member project               the people recorded for the organisation; the platform grant does not open it
+    who does the owner's work there             the one owner of the membership record (`quotas.withheld_roles`)
+    which rules hold for it                     the organisation's policy; without one no project comes in
+A first change also records that the project administers an organisation.
+
 Its people are recorded first. On its projects nobody else acts or reads (`quotas.stranger`, asked by the engine and the API), and a project
 is owned by one of them. A project is transferred with a new owner of the receiving organisation, while none of its runs lives and no release
 of it is under way: from then on the former people have no part in it. What they decided before stays the decision about exactly what it
@@ -89,12 +98,15 @@ def change_binds(view: Any, change_id: str) -> dict[str, Any] | None:
 
 
 def effective(view: Any, project_id: Any) -> dict[str, Any] | None:
-    """The rules in force for the project: {organisation, version, rules, overrides}. None: it belongs to no organisation, or to one without
-    a policy."""
+    """The rules in force for the project: {organisation, version, rules, overrides}. None: it belongs to no organisation. An organisation
+    without a policy allows nothing (none has members before it has one)."""
     org = quotas.organisation_of(view, project_id)
-    p = view.projection(f"record:{POLICY}", org) if org else None
-    if p is None:
+    if org is None:
         return None
+    p = view.projection(f"record:{POLICY}", org)
+    if p is None:
+        raise PolicyDenied(f"[ORGANISATION] {org} has no policy, so nothing is allowed in its projects; a security approver decides one "
+                           "(organisation change POLICY)")
     rules = {k: thaw(v) for k, v in p.data.items() if k in RULES}
     used = []
     for rule in RULES:
@@ -161,18 +173,43 @@ class Organisations:
             view = ReadView(u)
             if view.projection("project", organisation) is None:
                 raise NotFound(f"no administration project {organisation}")
+            self._may_propose(view, organisation, what, body, by["id"])
+            known = quotas.is_administration(view, organisation)
             body = getattr(self, f"_check_{what.lower()}")(view, organisation, thaw(dict(body)))
             base = _version(view, _target(organisation, what, body))
         change = new_id("art")
         data = {"organisation": organisation, "what": what, "body": body, "base": base, "reason": str(reason).strip(), "state": "PROPOSED",
                 "proposed_by": dict(by)}
-        p = self.engine.put_record(CHANGE, change, data, project_id=organisation, actor=dict(by), idempotency_key="propose")
+
+        def begin(ctx: Any) -> None:                                     # from now on it administers an organisation (quotas.stranger)
+            if not quotas.is_administration(ctx.view, organisation):
+                ctx.put_entity(f"record:{quotas.ADMINISTRATION}", quotas.administration_id(organisation), "RECORDED",
+                               {"organisation": organisation, "begun_by": dict(by), "change": change, "project_id": organisation}, 0, project_id=organisation)
+        p = self.engine.put_record(CHANGE, change, data, project_id=organisation, actor=dict(by), idempotency_key="propose",
+                                   then=None if known else begin)
         binds = canonical_binds({"artifact_digests": [record_digest(thaw(p.data))]})
         rid = self.approvals.request(project_id=organisation, kind="POLICY_CHANGE", subject=(SUBJECT, change), binds=binds,
                                      scope={"action": "organisation.change", "target": change, "params_digest": record_digest(data)},
                                      requested_by=dict(by), authors=[by["id"]], expires_in_s=self.approval_days * 86400,
                                      idempotency_key=f"organisation:{change}")
         return {"change": change, "approval": rid}
+
+    def _may_propose(self, view: Any, org: str, what: str, body: Mapping[str, Any], who: str) -> None:
+        """Besides what the engine asks of everybody who writes in the administration project (`quotas.stranger`)."""
+        platform = self.directory.is_platform_person(who)
+        if (of := quotas.organisation_of(view, org)) is not None:
+            raise ValidationError(f"{org} is a project of organisation {of}: it administers none")
+        if why := quotas.stranger(view, org, who, platform=platform):
+            raise PolicyDenied(why)
+        if not quotas.is_administration(view, org) and not platform:
+            raise PolicyDenied(f"{who} has no platform grant: a person whom the directory names {quotas.PLATFORM_ADMIN} begins an organisation")
+        project = body.get("project")
+        if what == "MEMBER" and quotas.organisation_of(view, project) is None and not platform:
+            p = view.projection("project", str(project))
+            owners = {o.get("id") for o in (() if p is None else p.data.get("owners") or ()) if isinstance(o, Mapping) and o.get("kind") == "human"}
+            if who not in owners:
+                raise PolicyDenied(f"{who} does not own {project}, which is of no organisation yet: one of its owners, or a person whom the "
+                                   f"directory names {quotas.PLATFORM_ADMIN}, brings it in")
 
     def apply(self, change: str, *, by: Mapping[str, str] = CONTROL_PLANE) -> dict[str, Any]:
         """Carry out the approved change; a change that was applied before answers with what it did."""
@@ -198,6 +235,7 @@ class Organisations:
             g = ctx.view.projection("approval", grant.entity_id)
             if g is None or g.state != "GRANTED" or g.version != grant.version or _utc(g.data["expires_at"]) <= self.approvals.clock():
                 raise Conflict(f"the approval of change {change} is no longer in force")
+            self._may_propose(ctx.view, org, what, body, d["proposed_by"]["id"])          # they still may, when it is carried out
             getattr(self, f"_check_{what.lower()}")(ctx.view, org, body)
             if what == "MEMBER" and body["to"] != org:
                 self._at_rest(ctx.view, body["project"])
@@ -287,8 +325,12 @@ class Organisations:
         now, to = quotas.organisation_of(view, body["project"]), body.get("to", org)
         if now not in (None, org):
             raise PolicyDenied(f"{body['project']} belongs to another organisation, which alone transfers it")
-        if to != org and (now != org or view.projection(f"record:{POLICY}", to) is None):
-            raise ValidationError("a project is transferred from its own organisation to one that has a policy")
+        if to != org and now != org:
+            raise ValidationError("a project is transferred from its own organisation")
+        if quotas.is_administration(view, body["project"]):
+            raise ValidationError(f"{body['project']} administers an organisation itself: it joins none")
+        if view.projection(f"record:{POLICY}", to) is None:
+            raise ValidationError(f"organisation {to} has no policy, so no rule would hold for the project: it decides one first (organisation change POLICY)")
         if not quotas.is_person(view, to, owner):
             raise ValidationError(f"{owner} is not of organisation {to}, and a project is owned by one of its people; {quotas.JOIN}")
         return {**body, "to": to}
@@ -325,7 +367,9 @@ class Organisations:
         e = self.rules(project_id)
         if e is None:
             return None
-        rules = {r["data_class"]: r for r in e["rules"]["model_rules"]}
+        rules, data_classes = {r["data_class"]: r for r in e["rules"]["model_rules"]}, tuple(data_classes)
+        if not data_classes:
+            return f"[ORGANISATION] {e['organisation']} allows a call by its data class, and this one states none"
         for c in sorted(data_classes):
             r = rules.get(c)
             why = (f"has no model rule for {c}" if r is None else
@@ -339,9 +383,9 @@ class Organisations:
 
     def provider_allowed(self, project_id: Any, data_classes: Iterable[str], provider: Any) -> bool:
         """What the routing table asks when it chooses a model (the gateway checks the kind of route as well)."""
-        e = self.rules(project_id)
+        e, data_classes = self.rules(project_id), tuple(data_classes)
         rules = None if e is None else {r["data_class"]: r["allowed_providers"] for r in e["rules"]["model_rules"]}
-        return rules is None or all(provider in rules.get(c, ()) for c in data_classes)
+        return rules is None or bool(data_classes) and all(provider in rules.get(c, ()) for c in data_classes)
 
     def narrow_routes(self, project_id: Any, routes: Iterable[Any], data_classes: Iterable[str], provider: Any) -> tuple[Any, ...]:
         """The routes the organisation allows; none: PolicyDenied with the reason of the first."""

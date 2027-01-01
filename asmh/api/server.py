@@ -31,7 +31,7 @@ import threading
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping, Protocol
 
-from asmh.core.api import (AsmhError, Command, Conflict, NotFound, PreconditionFailed, Unavailable, ValidationError,
+from asmh.core.api import (AsmhError, Command, Conflict, NotFound, PreconditionFailed, Unavailable, ValidationError, quotas,
                            entity_k5_record, new_id, refusal, thaw)
 from asmh.policy.api import ApiAuthorizer, Authorized, HumanToken, Operation, RunToken, operations
 from asmh.req.api import request_ref_for, request_ref_of
@@ -271,7 +271,11 @@ class ApiApp:
         handler = self.routes[operation_key(auth.operation)]
         self._current.req = req
         try:
-            return self._dispatch(handler, req, auth, path, body)
+            if auth.principal.get("kind") != "human" or req.project_id is None:
+                return self._dispatch(handler, req, auth, path, body)
+            who = auth.principal["id"]
+            with quotas.acting(who, self.authorizer.withheld(req.project_id, who)):
+                return self._dispatch(handler, req, auth, path, body)
         finally:
             self._current.req = None
 

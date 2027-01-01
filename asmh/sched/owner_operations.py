@@ -359,6 +359,10 @@ class OwnerOperations:
         grant = owner_operation_authorizer(trust, clock=self.now)(
             envelope, {k: claim[k] for k in ("capability", "operation", "target")} | {"project": project_id})
         self.cp.require_of_organisation(project_id, grant["decided_by"], "owner operation")
+        with self.cp.acting(project_id, grant["decided_by"]):
+            return self._carry_out(project_id, claim, envelope, grant, handler)
+
+    def _carry_out(self, project_id: str, claim: dict, envelope: Mapping[str, Any], grant: dict, handler: Any) -> str:
         self._signer(claim["capability"])(project_id, grant)   # P0B-01: for every operation, not only where a handler asks
         with self.cp.store.read() as u:
             for p in u.projections.list(f"record:{RECORD}"):

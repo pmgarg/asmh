@@ -130,11 +130,14 @@ def _quotas(r: _Reader, org: str) -> list[dict[str, Any]]:
 def _project(r: _Reader, project: Any) -> dict[str, Any]:
     d, pid = project.data, project.entity_id
     member = r.view.projection(f"record:{quotas.MEMBER}", quotas.member_id(pid))
-    rules = organisation_rules(r.view, pid)
     row: dict[str, Any] = {"project": pid, "state": project.state, "on_hold": bool(d.get("on_hold")),
                            "owner": member.data["owner"] if member is not None else d.get("owner"),
-                           "live_runs": quotas.live_runs(r.view, {pid}), "exceptions": rules["overrides"] if rules else []}
+                           "live_runs": quotas.live_runs(r.view, {pid}), "exceptions": []}
     parts: dict[str, Callable[[_Reader, str], Any]] = {"gates": _gates, "incidents": _incidents, "cost": _cost, "capabilities": _capabilities}
+    try:
+        row["exceptions"] = (organisation_rules(r.view, pid) or {}).get("overrides", [])
+    except PolicyDenied as e:
+        row["exceptions"] = [f"{UNREADABLE}: {e}"]
     for name, read in parts.items():
         try:
             row[name] = read(r, pid)
@@ -144,8 +147,9 @@ def _project(r: _Reader, project: Any) -> dict[str, Any]:
 
 
 def cross_project_report(store: Any, *, directory: Any, by: Any, organisation: str | None = None) -> dict[str, Any]:
-    """The report for `by`, a person with the role org_admin or auditor. `organisation`: of that one alone. A person of one or more
-    organisations sees those and no other; one of none runs the plane and sees them all (figures and states, never a project's content)."""
+    """The report for `by`, a person with the role org_admin or auditor. `organisation`: of that one alone. They see the organisations they
+    are a person of now, and no other; all of them, and the projects of none, only with the platform grant of the directory (P7-IR06).
+    Figures and states, never a project's content."""
     if not READERS & set(directory.human_roles(by)):
         raise PolicyDenied(f"the report over all projects is for a person with the role {' or '.join(sorted(READERS))}")
     with store.read() as u:
@@ -153,7 +157,11 @@ def cross_project_report(store: Any, *, directory: Any, by: Any, organisation: s
         r, orgs = _Reader(view), {}
         for p in view.projections("project"):
             orgs.setdefault(quotas.organisation_of(view, p.entity_id) or NO_ORGANISATION, []).append(p)
-        if own := quotas.organisations_of_person(view, by):
+        if not directory.is_platform_person(by):
+            own = quotas.organisations_of_person(view, by)
+            if not own:
+                raise PolicyDenied(f"{by} is of no organisation and has no platform grant: {quotas.JOIN}, or the directory gives them "
+                                   f"{quotas.PLATFORM_ADMIN}")
             orgs = {org: ps for org, ps in orgs.items() if org in own}
             if organisation is not None and organisation not in own:
                 raise PolicyDenied(f"{by} is not of organisation {organisation}; {quotas.JOIN}")

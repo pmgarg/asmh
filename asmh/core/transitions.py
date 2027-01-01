@@ -342,6 +342,8 @@ class TransitionEngine:
         # Q06 (C: the derivation's approver). None registered: nothing is added and the K5 check decides.
         self.state_recorders: dict[str, Callable[[ReadView, Command, Projection, Mapping[str, Any]],
                                                  Mapping[str, Any] | None]] = {}
+        # phase 7 (P7-IR06): whether the trusted directory gives this person the platform grant. The control plane sets it; nobody has it else
+        self.platform_person: Callable[[Any], bool] = lambda who: False
         self.enabled_phase = enabled_phase          # later phases only in contract tests (asmh.core.enablement)
         # the phase the control plane is deployed at: its rules decide how a committed design is read (is_tested_command) and what an
         # agent is told. A plane of phase 1 can run on code that already has phase 2
@@ -538,12 +540,11 @@ class TransitionEngine:
             return self._write_entity(u, cmd, machine, entity_id, cur.state, {**thaw(cur.data), **thaw(patch)},
                                       expected_version, causation_id=None, note=note)[0]
 
-    @staticmethod
-    def _of_the_organisation(u, cmd: Command, project_id: Any, entity_type: str, entity_id: str) -> None:
+    def _of_the_organisation(self, u, cmd: Command, project_id: Any, entity_type: str, entity_id: str) -> None:
         """NFR-MT-03 (phase 7): whatever a person writes in a project of an organisation, they are one of its people, whichever service asks
         and whatever role it found. Of a project of no organisation nothing is asked. What the plane itself does is not a person's act."""
         if isinstance(cmd.actor, Mapping) and cmd.actor.get("kind") == "human" \
-                and (why := quotas.stranger(ReadView(u), project_id, cmd.actor.get("id"))):
+                and (why := quotas.stranger(ReadView(u), project_id, cmd.actor.get("id"), platform=self.platform_person(cmd.actor.get("id")))):
             raise PolicyDenied(why, entity_type=entity_type, entity_id=entity_id)
 
     def _write_entity(self, u, cmd: Command, entity_type: str, entity_id: str, state: str, data: Mapping[str, Any],
@@ -722,6 +723,13 @@ class TransitionEngine:
         return {"events": events, "state": primary_after.state, "version": primary_after.version}
 
     def _failed_guards(self, u, cmd: Command, machine: str, entity: Projection, tr: Transition) -> list[str]:
+        if isinstance(cmd.actor, Mapping) and cmd.actor.get("kind") == "human":
+            with quotas.acting(cmd.actor.get("id"), quotas.withheld_roles(
+                    ReadView(u), entity.data.get("project_id") or cmd.project_id, cmd.actor.get("id"))):
+                return self._guards_that_fail(u, cmd, machine, entity, tr)
+        return self._guards_that_fail(u, cmd, machine, entity, tr)
+
+    def _guards_that_fail(self, u, cmd: Command, machine: str, entity: Projection, tr: Transition) -> list[str]:
         failed = []
         view = ReadView(u)
         for call in tr.pre:

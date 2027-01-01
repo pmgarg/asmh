@@ -248,14 +248,15 @@ def operations(doc: Mapping[str, Any] | None = None) -> list[Operation]:
 class ApiAuthorizer:
     def __init__(self, *, current_fencing: Callable[[str], int | None],
                  record_role: Callable[[str, str, str], str | None], ops: list[Operation] | None = None, phase: int = 0,
-                 stranger: Callable[[str, str], str | None] = lambda project_id, subject: None):
+                 stranger: Callable[[str, str], str | None] = lambda project_id, subject: None,
+                 withheld: Callable[[str, str], frozenset[str]] = lambda project_id, subject: frozenset()):
         """`current_fencing(run_id)`: the run's current fencing token (None for an unknown or ended run).
         `record_role(project_id, record_id, field)`: the role named by the record an operation decides.
         `stranger(project_id, subject)`: why the person is not of the project's organisation (phase 7, NFR-MT-03; None: nothing stands
         against them); then no role counts there, org_admin included, for reading or writing.
         `phase`: the enabled phase of the plane (K4_PROPOSED)."""
         self.ops = ops if ops is not None else operations(enforced_openapi(phase))
-        self.current_fencing, self.record_role, self.stranger = current_fencing, record_role, stranger
+        self.current_fencing, self.record_role, self.stranger, self.withheld = current_fencing, record_role, stranger, withheld
         self._k5 = _request_schemas(phase)           # K5 + the approved K4 overlays' own request schemas
 
     def match(self, method: str, path: str) -> tuple[Operation, dict[str, str]]:
@@ -313,6 +314,7 @@ class ApiAuthorizer:
             held = frozenset(token.org_roles)
         else:
             held = frozenset(token.project_roles.get(project, ())) | (frozenset(token.org_roles) & ORG_WIDE)
+            held -= self.withheld(project, token.subject)          # phase 7: the owner's role, where the organisation recorded another owner
         need = set(op.roles)
         if op.role_from_record:
             if project is None or "id" not in params:

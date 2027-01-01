@@ -12,7 +12,12 @@ entries are named by class. Beside that, every model of a chain passed the class
 and a chain begins with the dearest model only when no cheaper one of the table passed. A model that may not be used now (`usable`, the
 plane's `model_unusable`: not in the model inventory, not qualified as this version) is passed over for the next of the chain, and the decision says so; with none left the task is refused.
 
-`class_usage` says for real runs what each class cost and how often it succeeded, from the ledger and the tasks' own states."""
+A table names a chain for every one of the five classes, or it is refused (planning review P7-IR08): a class that nobody thought of is found when
+the table is made, not by the first task of it. A class whose chain has no eligible model at some moment refuses its tasks, never borrows
+another class's model, and `availability` reports it as UNAVAILABLE with the reason of every model.
+
+`class_usage` says for real runs what each class cost and how often it succeeded, from the ledger and the tasks' own states. A class that no run
+has used yet stands there as UNEXERCISED."""
 from __future__ import annotations
 
 import json
@@ -33,6 +38,7 @@ ACTION, THINKING, CRITIQUE, VISION, COMPACTION = CLASSES = ("ACTION", "THINKING"
 CLASS_OF_KIND = {**dict.fromkeys(("IMPLEMENTATION", "REPAIR", "OPERATIONS", "TEST_AUTHORING"), ACTION), "VERIFICATION_JOB": CRITIQUE,
                  **dict.fromkeys(("DISCOVERY", "ELICITATION", "RESEARCH", "PLANNING", "DESIGN"), THINKING)}
 SCHEMA = "asmh-workload-class-report/1"
+AVAILABLE, UNAVAILABLE, EXERCISED, UNEXERCISED = "AVAILABLE", "UNAVAILABLE", "EXERCISED", "UNEXERCISED"
 MIN_TRIALS = 5
 PASS_SHARE = 0.8                 # of the trials of a class (TBC: to be set on real models)
 
@@ -142,7 +148,8 @@ def evaluate_classes(entries: Mapping[str, Sequence[Mapping[str, Any]]], call: C
                                   "cost_per_success_usd": round(cost / won, 9) if won else None, "passed": won >= PASS_SHARE * trials,
                                   **({"errors": dict(errors)} if errors else {})}
         out[cls] = rows
-    doc = {"schema": SCHEMA, "scripted": bool(scripted), "seed": seed, "pass_share": PASS_SHARE, "classes": out}
+    doc = {"schema": SCHEMA, "scripted": bool(scripted), "seed": seed, "pass_share": PASS_SHARE, "classes": out,
+           "availability": {c: AVAILABLE if any(r["passed"] for r in out.get(c, {}).values()) else UNAVAILABLE for c in CLASSES}}
     return {**doc, "digest": record_digest(doc)}
 
 
@@ -169,7 +176,7 @@ class WorkloadModels(RoutedModels):
         self.usable = usable
         entries, report = self.table["entries"], class_report(self.table.get("class_report_ref"))
         problems = [f"{c!r} is no workload class" for c in entries if c not in CLASSES]
-        problems += [f"no chain for {c}" for c in (ACTION, THINKING, CRITIQUE) if c not in entries]
+        problems += [f"no chain for {c}" for c in CLASSES if c not in entries]
         problems += (bad := report_problems(report, self.table.get("class_report_ref")))
         if not bad and report["scripted"] and not allow_scripted:
             problems.append("the class report comes from scripted answers: it says nothing of a model that costs money")
@@ -201,18 +208,31 @@ class WorkloadModels(RoutedModels):
     def decision(self, task: Mapping[str, Any]) -> RouteDecision:
         return self.for_class(class_of(task), list(self.data_classes_of(task) or ()), task)
 
-    def for_class(self, cls: str, data_classes: Sequence[str], task: Mapping[str, Any]) -> RouteDecision:
+    def availability(self, project_id: Any, data_classes: Sequence[str]) -> dict[str, dict[str, Any]]:
+        """Of each class, whether a task of this project with these data would get a model now: {class: {state, model} or {state, why}}."""
+        out: dict[str, dict[str, Any]] = {}
+        for cls in CLASSES:
+            try:
+                d = self.for_class(cls, data_classes, {"project_id": project_id}, any_task=True)
+                out[cls] = {"state": AVAILABLE, "model": f"{d.provider}/{d.model_id}@{d.model_version}"}
+            except (PolicyDenied, ValidationError) as e:
+                out[cls] = {"state": UNAVAILABLE, "why": e.detail}
+        return out
+
+    def for_class(self, cls: str, data_classes: Sequence[str], task: Mapping[str, Any], *, any_task: bool = False) -> RouteDecision:
         """The model of a class for this task's (or, for COMPACTION, this run's task's) data."""
         entry = self.table["entries"].get(cls)
         if entry is None:
             raise ValidationError(f"no chain for workload class {cls}")
+        if not data_classes:                       # no data class stated is not "no restriction": nobody has said what the prompt may hold
+            raise PolicyDenied(f"no model is chosen for {cls}: the task states no data class, so no rule says who may receive it")
         project, chain = task.get("project_id"), [entry, *entry.get("alternatives", ())]
         why = {model_key(e): w for e in chain if (w := self.usable(e, project))}
         left = [e for e in chain if model_key(e) not in why]
         if not left:
-            raise PolicyDenied(f"no model of the chain of {cls} may be used now: " + "; ".join(f"{k}: {w}" for k, w in why.items()))
+            raise PolicyDenied(f"workload class {cls} is {UNAVAILABLE}: no model of its chain may be used now: " + "; ".join(f"{k}: {w}" for k, w in why.items()))
         more: dict[str, Any] = {}
-        if self.failures_of is not None and cls != COMPACTION:
+        if self.failures_of is not None and cls != COMPACTION and not any_task:
             more = {"failures": list(self.failures_of(task["id"])), "fits": lambda e: self._fits(task, e)}
         if self.organisation is not None:
             more["provider_allowed"] = lambda provider: self.organisation.provider_allowed(project, data_classes, provider)
@@ -227,19 +247,19 @@ class WorkloadModels(RoutedModels):
 
 # ------------------------------------------------------------------------------------------------ what real runs cost
 def class_usage(view: Any, project_id: str | None = None) -> dict[str, dict[str, Any]]:
-    """{class: runs, tasks, succeeded, cost, cost per success, by model} of the real runs so far, all projects or one. The cost is what the ledger
+    """{class: state, runs, tasks, succeeded, cost, cost per success, by model}, all five classes, of the real runs so far, all projects or one. The cost is what the ledger
     booked for the run's calls; a task succeeded when its state says so, which only verification brings about."""
     tasks = {t.entity_id: t for t in view.projections("task") if project_id in (None, t.data.get("project_id"))}
     cost = Counter()
     for r in view.projections("record:budget_reservation"):
         if r.data["state"] != "RESERVED":
             cost[r.data["run_id"]] += (r.data.get("actual") or {}).get("cost_usd", 0)
-    rows: dict[str, dict[str, Any]] = {}
+    rows: dict[str, dict[str, Any]] = {c: {"runs": 0, "tasks": set(), "cost_usd": 0.0, "models": Counter()} for c in CLASSES}
     for run in view.projections("execution_run"):
         t = tasks.get(run.data.get("task_id"))
         if t is None:
             continue
-        row = rows.setdefault(class_of(thaw(t.data)), {"runs": 0, "tasks": set(), "cost_usd": 0.0, "models": Counter()})
+        row = rows[class_of(thaw(t.data))]
         row["runs"] += 1
         row["tasks"].add(t.entity_id)
         row["cost_usd"] += cost[run.entity_id]
@@ -247,7 +267,7 @@ def class_usage(view: Any, project_id: str | None = None) -> dict[str, dict[str,
             row["models"][model_key(m)] += 1
     for row in rows.values():
         won = sum(tasks[t].state == "SUCCEEDED" for t in row["tasks"])
-        row.update(tasks=len(row["tasks"]), succeeded=won, cost_usd=round(row["cost_usd"], 9), models=dict(sorted(row["models"].items())),
+        row.update(state=EXERCISED if row["runs"] else UNEXERCISED, tasks=len(row["tasks"]), succeeded=won, cost_usd=round(row["cost_usd"], 9), models=dict(sorted(row["models"].items())),
                    cost_per_success_usd=round(row["cost_usd"] / won, 9) if won else None)
     return rows
 

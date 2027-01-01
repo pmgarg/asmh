@@ -87,7 +87,7 @@ class Statements:
     def _decider(self, pid: str, rid: str, read: Mapping | None, who: Mapping[str, str], roles: frozenset, ask: str
                  ) -> tuple[str, Mapping[str, str] | None]:
         """(GRANTED | DENIED | REQUESTED, who decided) for the statement as this round read it (`read`: its binds)."""
-        if set(self.cp.directory.human_roles(who["id"])) & roles:
+        if self.cp.roles_in(pid, who["id"]) & roles:
             return "GRANTED", who
         state, by = review(self.cp, pid, (SUBJECT, rid), role=ask)
         if state == "GRANTED" and (by or {}).get("id") == who["id"]:

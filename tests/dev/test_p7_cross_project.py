@@ -12,7 +12,8 @@ from asmh.evals.api import cross_project_report
 from asmh.policy.api import Directory
 from tests.dev.test_p7_organisation import CALL, OLA, ORG, OTHER, POLICY, PRJ, PRJ2, SVC, Plane, p  # noqa: F401 (fixture)
 
-READERS = Directory({"ada": {"kind": "human", "roles": ["org_admin"]}, "aud": {"kind": "human", "roles": ["auditor"]},
+READERS = Directory({"ada": {"kind": "human", "roles": ["org_admin", "platform_admin"]},
+                     "aud": {"kind": "human", "roles": ["auditor", "platform_admin"]},
                      "ola": {"kind": "human", "roles": ["owner"]}, "bot": {"kind": "service", "roles": ["auditor"]}})
 
 
@@ -32,7 +33,6 @@ def record(p, kind, rid, data, project, **kw):  # noqa: F811
 def busy(p):  # noqa: F811
     """Two projects of one organisation and one of none, with open, settled and released bookings over two months."""
     p.join(PRJ, PRJ2)
-    p.do("POLICY", POLICY)
     p.quota({"cost_usd": 3})
     p.quota({"cost_usd": 2}, owner=PRJ)
     a, b, c = p.running(PRJ), p.running(PRJ2), p.running(OTHER)

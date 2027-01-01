@@ -1130,6 +1130,7 @@ class ControlPlane:
         # the subject re-check, so an approval the fan-out stales counts as a dependent that replans)
         self.engine.record_observers.append(self.replanner.announce_record_version)
         self.engine.record_observers.append(_restale_subject_of)
+        self.engine.platform_person = self.directory.is_platform_person      # P7-IR06: the directory's explicit grant, nothing else
         self.leases.engine = self.lifecycle.engine = self.capabilities.engine = self.checkpoints.engine = self.engine
         self.approvals = ApprovalService(self.engine, clock=self.clock.dt, closed_by_plane=self._closed_gate_items, roles_of=self.directory.person_roles,
                                          signed_only=SIGNED_ONLY if self.deployed_phase >= 2 else None)
@@ -1654,8 +1655,18 @@ class ControlPlane:
         """NFR-MT-03 (phase 7): a signed file is a person's act that the plane writes down as its own, so the engine's rule for what a person
         writes does not see it. Asked where a file is taken in, before anything else about the signer."""
         with self.store.read() as u:
-            if why := quotas.stranger(ReadView(u), project_id, who):
+            if why := quotas.stranger(ReadView(u), project_id, who, platform=self.directory.is_platform_person(who)):
                 raise PolicyDenied(f"{what}: {why}")
+
+    def acting(self, project_id: str, who: Any) -> Any:
+        """P7-IR07: the context in which a person's signed act is carried out: the directory answers for them without the owner's role where
+        the organisation recorded another owner of the project (quotas.acting)."""
+        with self.store.read() as u:
+            return quotas.acting(who, quotas.withheld_roles(ReadView(u), project_id, who))
+
+    def roles_in(self, project_id: str, who: Any) -> frozenset[str]:
+        with self.acting(project_id, who):
+            return self.directory.human_roles(who)
 
     def require_project_owner(self, project_id: str, who: Any, what: str, *, takes_nothing: bool = False) -> None:
         """P0B-01, V-VD-01: the owner register says whose key signed. That is not enough: the signer is a human owner in this plane's
@@ -1673,7 +1684,8 @@ class ControlPlane:
             raise PolicyDenied(f"{what}: the owners of project {project_id} cannot be read while its key is revoked and were not kept then: "
                                f"reinstate the key first")
         if str(who) not in owners:
-            raise PolicyDenied(f"{what}: {who} is not one of the owners project {project_id} was created with")
+            raise PolicyDenied(f"{what}: {who} is not one of the owners project {project_id} was created with"
+                               + ("" if self._member_owner(project_id) is None else ", or its organisation has recorded another owner since"))
 
     def _recorded_owners(self, project_id: str) -> list[str] | None:
         """The project's human owners from its own record. While its key is revoked or shredded nobody can read that record: then the
@@ -1681,6 +1693,8 @@ class ControlPlane:
         None (V-XB-03, V-ZD-05): a status from before the owners were kept has no such field (an empty one names nobody). Who signed it
         proves nothing: under the rule in force then any registered owner could sign for any project."""
         from asmh.security.api import KeyUnavailable
+        if (owner := self._member_owner(project_id)) is not None:            # the organisation's own record, which this key does not seal
+            return [owner]
         try:
             with self.store.read() as u:
                 project = u.projections.get("project", project_id)
@@ -3473,7 +3487,7 @@ class ControlPlane:
         body = verify_data_statement(signed, self.reviewer_trust, expect=self._statement_expect(project))
         sid = body["attested_by"]["identity"]
         if not self.directory.is_human(sid) or "owner" not in self.directory.human_roles(sid) \
-                or sid not in self._project_owner_ids(project, ever=True):       # who signs NOW is asked by the write (admit_project_data)
+                or sid not in self._project_owner_ids(project, ever=True):       # who signs a NEW one: admit_project_data
             raise PolicyDenied(f"project {project.entity_id}: the statement's signer {sid!r} is not a human owner of "
                                f"this project (CR-0029)")
         return body, {"id": sid, "kind": "human"}
@@ -3501,6 +3515,8 @@ class ControlPlane:
         if project is None:
             raise PolicyDenied(f"no committed project {project_id}: nothing to admit")
         body, who = self._verified_statement(project, signed)
+        if who["id"] not in self._project_owner_ids(project):
+            raise PolicyDenied(f"project {project_id}: {who['id']!r} owned this project and does not any more: its present owner signs (P7-IR07)")
         with self.store.read() as u:
             rid = admission_id(ReadView(u), project)
             if u.projections.get(f"record:{ADMISSION_RECORD}", rid) is not None:
@@ -3514,18 +3530,23 @@ class ControlPlane:
                                idempotency_key=f"data-admission:{rid}", expected_version=0)
         return {**{k: v for k, v in rec.items() if k != "statement"}, "project_id": project_id}
 
-    def _project_owner_ids(self, project: Any, *, ever: bool = False) -> set[str]:
-        """The people who own the project. Phase 7 (NFR-MT-03): of a project in an organisation, the owner the organisation recorded, and
-        of those it was created with the ones who are of that organisation; a former owner keeps no say after a transfer. `ever`: the former
-        ones too, for a statement that one of them signed while they owned it: the data they admitted stay admitted (CR-0029: written once)."""
-        ids = {o.get("id") for o in (project.data.get("owners") or ()) if isinstance(o, Mapping)
-               and o.get("kind") == "human" and isinstance(o.get("id"), str)}
+    def _member_owner(self, project_id: str) -> str | None:
+        """Whom the organisation recorded as the project's owner; None: the project is of no organisation."""
         with self.store.read() as u:
-            view = ReadView(u)
-            member = view.projection(f"record:{quotas.MEMBER}", quotas.member_id(project.entity_id))
-            if member is not None and ever:
-                return ids | {member.data["owner"], *(member.data.get("former_owners") or ())}
-            return ids if member is None else {member.data["owner"]} | {i for i in ids if quotas.stranger(view, project.entity_id, i) is None}
+            member = ReadView(u).projection(f"record:{quotas.MEMBER}", quotas.member_id(project_id))
+        return None if member is None else member.data["owner"]
+
+    def _project_owner_ids(self, project: Any, *, ever: bool = False) -> set[str]:
+        """The people who own the project. Of a project in an organisation (phase 7, P7-IR07) that is the one owner the organisation recorded,
+        and nobody else: who owned it before, or created it, has no say in anything new. `ever`: the former ones too, only to read a
+        statement that one of them signed while they owned it: the data they admitted stay admitted (CR-0029: written once)."""
+        created = {o.get("id") for o in (project.data.get("owners") or ()) if isinstance(o, Mapping)
+                   and o.get("kind") == "human" and isinstance(o.get("id"), str)}
+        with self.store.read() as u:
+            member = ReadView(u).projection(f"record:{quotas.MEMBER}", quotas.member_id(project.entity_id))
+        if member is None:
+            return created
+        return {member.data["owner"]} | (created | set(member.data.get("former_owners") or ()) if ever else set())
 
     @staticmethod
     def _admission_subject(project: Any) -> dict[str, Any]:
@@ -5474,7 +5495,7 @@ class ControlPlane:
         trusted directory; the wait then counts from zero again (WaitBounds.reopen)."""
         aid = (actor or {}).get("id")
         if (actor or {}).get("kind") != "human" or not self.directory.is_human(aid) \
-                or "owner" not in set(self.directory.human_roles(aid)):
+                or "owner" not in self.roles_in(project_id, aid):
             raise PolicyDenied("only a human owner re-opens an escalation they denied (P3-RV-07)")
         return self.waits.reopen(project_id, key, by={"id": aid, "kind": "human"})
 
@@ -5485,7 +5506,7 @@ class ControlPlane:
         authenticated human with the owner role of the trusted directory; never while no design compiler is deployed."""
         aid = (actor or {}).get("id")
         if (actor or {}).get("kind") != "human" or not self.directory.is_human(aid) \
-                or "owner" not in set(self.directory.human_roles(aid)):
+                or "owner" not in self.roles_in(project_id, aid):
             raise PolicyDenied("only a human owner sets the weights and constraints of an architecture basis (SR-25)")
         if self.design_compiler is None:
             raise PolicyDenied("the architecture basis is frozen by the design compiler (phase 2)")
@@ -5501,7 +5522,7 @@ class ControlPlane:
         repeat: a candidate already excluded keeps its first record."""
         aid = (actor or {}).get("id")
         if (actor or {}).get("kind") != "human" or not self.directory.is_human(aid) \
-                or "owner" not in set(self.directory.human_roles(aid)):
+                or "owner" not in self.roles_in(project_id, aid):
             raise PolicyDenied("only a human owner may exclude a build task's work from the increment (N2-16)")
         if not str(reason or "").strip():
             raise PolicyDenied("an increment exclusion needs a reason")

@@ -17,7 +17,7 @@ from tests.dev.test_task_run_machines import PRJ, World
 
 ORG, OTHER, PRJ2 = new_id("prj"), new_id("prj"), new_id("prj")
 ADA, SAM, OLA = ({"id": f"{n}@example.test", "kind": "human"} for n in ("ada", "sam", "ola"))
-PEOPLE = Directory({ADA["id"]: {"kind": "human", "roles": ["org_admin", "security_approver"]}, SAM["id"]: {"kind": "human", "roles": ["security_approver"]},
+PEOPLE = Directory({ADA["id"]: {"kind": "human", "roles": ["org_admin", "security_approver", "platform_admin"]}, SAM["id"]: {"kind": "human", "roles": ["security_approver", "platform_admin"]},
                     OLA["id"]: {"kind": "human", "roles": ["owner"]}, "asmh-bot": {"kind": "service"}})
 SVC = {"id": "asmh-control-plane", "kind": "service"}
 HOST = "models.scripted.invalid"
@@ -35,6 +35,7 @@ class Plane(World):
         super().__init__(store)
         self.now = datetime(2027, 1, 30, 12, tzinfo=timezone.utc)
         store.now = lambda: self.now
+        self.eng.platform_person = PEOPLE.is_platform_person
         self.eng.enabled_phase = phase
         self.guards = ApprovalGuards(PEOPLE, {ORGANISATION_CHANGE: change_binds}, clock=lambda: self.now, enabled_phase=phase)
         self.eng.guards.update(self.guards.guards())
@@ -60,7 +61,12 @@ class Plane(World):
         for w in who:
             self.do("PERSON", {"person": w["id"], "member": member}, org=org)
 
+    def policy(self, org=ORG):
+        if self.get("record:organisation_policy", org) is None:
+            self.do("POLICY", POLICY, org=org)
+
     def join(self, *projects):
+        self.policy()
         self.people(OLA)
         for p in projects:
             self.do("MEMBER", {"project": p, "owner": OLA["id"]})
@@ -246,7 +252,7 @@ def test_a_project_is_transferred_only_by_the_organisation_it_is_in(p):
     p.join(PRJ)
     with pytest.raises(PolicyDenied, match="another organisation"):
         p.ask("MEMBER", {"project": PRJ, "owner": OLA["id"]}, org=OTHER)
-    with pytest.raises(ValidationError, match="has a policy"):
+    with pytest.raises(ValidationError, match="has no policy"):
         p.ask("MEMBER", {"project": PRJ, "owner": OLA["id"], "to": OTHER})
 
 
@@ -336,10 +342,10 @@ def test_dependency_admission_reads_the_organisations_registries_and_licences(p)
 
     from asmh.security.admission import admit
     from tests.dev.test_dependency_admission import DOC, ORG as INPUTS, dep, facts
-    p.join(PRJ)
     org = replace(INPUTS, organisation=lambda: p.orgs.dependency_rules(PRJ))
     before = admit(dep(), facts(), org, DOC)
-    assert before.decision == "ALLOW"
+    assert before.decision == "ALLOW"                                                   # of no organisation: as before
+    p.join(PRJ)
     registry = f"{before.ecosystem}:{before.source}"
     p.do("POLICY", {**POLICY, "approved_registries": [registry], "licence_allowlist": ["Zlib"]})
     assert admit(dep(), facts(), org, DOC).rules == ("LICENCE_NOT_PERMITTED",)
@@ -356,7 +362,8 @@ def test_at_nfr_mt_03_the_composed_plane_asks_the_policy_at_every_model_call_and
     from tests.dev import test_integration_flow as IF
     from tests.dev.test_at_model_inventory_composed import _call, _gateway_for, _plane
 
-    people = {**IF.DIRECTORY.principals, "sam": {"kind": "human", "roles": ["security_approver"]}}
+    people = {**IF.DIRECTORY.principals, **{w: {"kind": "human", "roles": [*IF.DIRECTORY.principals.get(w, {}).get("roles", ()), *roles, "platform_admin"]}
+                                            for w, roles in (("sam", ["security_approver"]), (IF.OWNER["id"], []))}}
     plane, run = _plane(tmp_path, directory=Directory(people))
     plane.cp.engine.enabled_phase = 7
     plane.cp.subject_binds[ORGANISATION_CHANGE] = change_binds                          # as the plane composes it from phase 7
@@ -374,8 +381,8 @@ def test_at_nfr_mt_03_the_composed_plane_asks_the_policy_at_every_model_call_and
     gw = build({"run_id": run})
     assert _call(gw) == 200                                                             # of no organisation: as before
     do("PERSON", {"person": IF.OWNER["id"], "member": True})
-    do("MEMBER", {"project": prj, "owner": IF.OWNER["id"]})
     do("POLICY", {**POLICY, "model_rules": [{**RULE, "private_only": True}]})
+    do("MEMBER", {"project": prj, "owner": IF.OWNER["id"]})
     with pytest.raises(PolicyDenied, match="only on a private route"):
         _call(gw)                                                                       # the gateway was built before the rule
     with pytest.raises(PolicyDenied, match="only on a private route"):

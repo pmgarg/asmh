@@ -42,8 +42,15 @@ def _record_role(engine) -> Callable[[str, str, str], Any]:
 def _stranger(engine) -> Callable[[str, str], str | None]:
     def why(project_id: str, subject: str) -> str | None:
         with engine.store.read() as u:
-            return quotas.stranger(ReadView(u), project_id, subject)
+            return quotas.stranger(ReadView(u), project_id, subject, platform=engine.platform_person(subject))
     return why
+
+
+def _withheld(engine) -> Callable[[str, str], frozenset[str]]:
+    def roles(project_id: str, subject: str) -> frozenset[str]:
+        with engine.store.read() as u:
+            return quotas.withheld_roles(ReadView(u), project_id, subject)
+    return roles
 
 
 def build_api(engine, *, verify_token: TokenVerifier, lifecycle: Any = None, approvals: Any = None,
@@ -52,7 +59,7 @@ def build_api(engine, *, verify_token: TokenVerifier, lifecycle: Any = None, app
     components = {"engine": engine, "lifecycle": lifecycle, "approvals": approvals, "requirements": requirements,
                   "run_endpoints": run_endpoints, **dict(extra or {})}
     authz = ApiAuthorizer(current_fencing=_fencing(engine), record_role=_record_role(engine), phase=engine.enabled_phase,
-                          stranger=_stranger(engine))
+                          stranger=_stranger(engine), withheld=_withheld(engine))
     # cp22 F-runtime-06: the K4 Idempotency-Key answers live in the state store, so they survive a restart
     app = ApiApp(authorizer=authz, verify_token=verify_token,
                  components={k: v for k, v in components.items() if v is not None},

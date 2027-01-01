@@ -304,6 +304,12 @@ class ResearchDecisions:
         """APPLIED, or REVIEW_REQUESTED: a depth below the rule result waits for a GRANTED REVIEW (LLD C09.1)."""
         body = verify_decision(signed, self.cp.reviewer_trust, self.cp.directory.human_roles, project_id=project_id)
         self.cp.require_of_organisation(project_id, body["decided_by"], "research decision")
+        with self.cp.acting(project_id, body["decided_by"]):
+            if "owner" not in self.cp.directory.human_roles(body["decided_by"]):
+                raise PolicyDenied(f"research decision: {body['decided_by']} is not the owner that the organisation of project {project_id} recorded")
+            return self._decide(project_id, signed, body)
+
+    def _decide(self, project_id: str, signed: Any, body: Mapping[str, Any]) -> str:
         # a depth whose REVIEW was asked for was used in time: its file waits here for the reviewer, however long they take
         if not (body["decision"] == DEPTH and self.cp.phase2_research.depth_review_asked(
                 str(body["content"].get("task_id")), body["content"].get("level"))):

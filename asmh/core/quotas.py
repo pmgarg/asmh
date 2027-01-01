@@ -9,17 +9,23 @@ a call: over quota there is no new run and no new call, and nothing else changes
 and a project that changes its organisation takes no old reservation along: each reservation names the accounts it stands on.
 
 Who works on a project: on a project of an organisation only the organisation's recorded people (`stranger`). The engine asks it at every
-write a person makes, the API at every request, reads included. A role in the plane's directory says what a person may do, never where.
+write a person makes, the API at every request, reads included. A role in the plane's directory says what a person may do, never where,
+and the role `owner` counts there only for the owner the organisation recorded (`acting`).
 
 A project of no organisation has no quota and no such list, and nothing here does anything."""
 from __future__ import annotations
 
-from typing import Any, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
+from typing import Any, Iterator, Mapping
 
 from asmh.core.frozen import thaw
+from asmh.core.signer_keys import one_person
 
 QUOTA, MEMBER, PERSON, QUOTA_ACCOUNT = "organisation_quota", "organisation_member", "organisation_person", "quota_account"
 MONTH, ALWAYS = "MONTH", "ALWAYS"
+ADMINISTRATION = "organisation_administration"
+OWNER, PLATFORM_ADMIN = "owner", "platform_admin"
 LIVE = ("LEASED", "RUNNING")
 SCOPES = ("organisation", "project")
 JOIN = "a security approver of the organisation records them as its person first (organisation change PERSON)"
@@ -58,24 +64,57 @@ def organisations_of_person(view: Any, person: Any) -> set[str]:
     return {p.data["organisation"] for p in view.projections(f"record:{PERSON}") if p.data.get("person") == person and p.data.get("member") is True}
 
 
-def has_people(view: Any, organisation: Any) -> bool:
-    return any(p.data.get("organisation") == organisation for p in view.projections(f"record:{PERSON}"))
+def administration_id(project_id: str) -> str:
+    return record_id("organisation", "administration", project_id)
 
 
-def stranger(view: Any, project_id: Any, person: Any) -> str | None:
+def is_administration(view: Any, project_id: Any) -> bool:
+    """Whether the project administers an organisation: the record its first proposed change wrote says so."""
+    return isinstance(project_id, str) and view.projection(f"record:{ADMINISTRATION}", administration_id(project_id)) is not None
+
+
+def stranger(view: Any, project_id: Any, person: Any, *, platform: bool) -> str | None:
     """Why the person has no business in the project; None: as far as organisations go, they have.
 
-    A project of an organisation is for that organisation's people alone: no role of the plane, org_admin included, stands in for it. The
-    organisation's own administration project is for its people and for those of no organisation (who run the plane and decide the first
-    change of every organisation), never for another organisation's people."""
+    Only a record that is there now says yes (planning review P7-IR06): a project of an organisation is for the people recorded for that
+    organisation, and no role of the plane stands in for it, org_admin and the platform grant included. An administration project is for its
+    people and for a holder of the platform grant (`platform`: the directory names them `platform_admin`), who begins an organisation.
+    Being of no organisation, or of none any more, gives nothing. A project of no organisation is no organisation's business: there the
+    plane's own rules decide, the same before and after somebody joins or leaves an organisation."""
     org = organisation_of(view, project_id)
     if org is None:
-        if not has_people(view, project_id) or is_person(view, project_id, person) or not organisations_of_person(view, person):
+        if not is_administration(view, project_id) or platform is True or is_person(view, project_id, person):
             return None
-        org = project_id
     elif is_person(view, org, person):
         return None
     return f"{person} is not of the organisation that project {project_id} belongs to; {JOIN}"
+
+
+def withheld_roles(view: Any, project_id: Any, person: Any) -> frozenset[str]:
+    """The roles of the directory that the person does not have in this project: `owner`, in a project of an organisation whose membership
+    record names another (planning review P7-IR07). The directory says who can own a project, the record alone who owns this one."""
+    m = view.projection(f"record:{MEMBER}", member_id(project_id)) if isinstance(project_id, str) else None
+    return frozenset() if m is None or m.data["owner"] == person else frozenset({OWNER})
+
+
+_ACTING: ContextVar[tuple[str, frozenset[str]] | None] = ContextVar("asmh_acting_person", default=None)
+
+
+@contextmanager
+def acting(person: Any, without: frozenset[str]) -> Iterator[None]:
+    """`without`: `withheld_roles` of the project. While the person acts in the project, the directory answers for them without the roles they do not have there (`withheld`). Set at
+    every door a person's act comes in by: the engine, the API, and where a signed file is taken in. What others decided, and what this
+    person decided before, is asked outside it, so it stays as it was."""
+    mark = _ACTING.set((one_person(person), without) if isinstance(person, str) else None)
+    try:
+        yield
+    finally:
+        _ACTING.reset(mark)
+
+
+def withheld(person: Any) -> frozenset[str]:
+    now = _ACTING.get()
+    return now[1] if now is not None and now[1] and isinstance(person, str) and one_person(person) == now[0] else frozenset()
 
 
 def period_of(view: Any, period: str) -> str:
@@ -163,5 +202,6 @@ def settle(ctx: Any, accounts: Any, held: Mapping[str, float], spent: Mapping[st
         _put(ctx, account, acc)
 
 
-__all__ = ["ALWAYS", "MEMBER", "MONTH", "PERSON", "QUOTA", "QUOTA_ACCOUNT", "SCOPES", "has_people", "hold", "is_person", "live_runs", "member_id",
-           "members", "organisation_of", "organisations_of_person", "period_of", "person_id", "quota_id", "quotas_of", "record_id", "refusals", "settle", "stranger"]
+__all__ = ["ADMINISTRATION", "ALWAYS", "MEMBER", "MONTH", "PERSON", "PLATFORM_ADMIN", "QUOTA", "QUOTA_ACCOUNT", "SCOPES", "acting", "administration_id",
+           "hold", "is_administration", "is_person", "live_runs", "member_id", "members", "organisation_of", "organisations_of_person", "period_of",
+           "person_id", "quota_id", "quotas_of", "record_id", "refusals", "settle", "stranger", "withheld", "withheld_roles"]

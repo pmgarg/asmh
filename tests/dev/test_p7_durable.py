@@ -193,3 +193,126 @@ def test_settings_that_cannot_work_are_refused(kw):
         asyncio.run(durable.start(None, "p", **kw))
     with pytest.raises(ValidationError):
         asyncio.run(durable.start(None, "two words"))
+
+
+# ------------------------------------------------------------------------------------------------ a whole control plane, on PostgreSQL
+class Planes:
+    """Three projects with one agent run each to do, on PostgreSQL, and processes that each can carry the whole plane."""
+
+    def __init__(self, server):
+        from asmh.core.pg_store import PostgresStateStore
+        from tests.dev import pg_support
+        from tests.dev import test_integration_flow as IF
+        from tests.dev.test_at_project_memory_context import _Plane
+        self.server, self.info, self.open, self.processes = server, pg_support.new_database(), PostgresStateStore, []
+        store = self.open(self.info)
+        store.lead()
+        p = _Plane(store, IF.Clock())
+        self.tasks = {IF.to_implementation(p)[1]: p.prj for _ in range(3)}
+        store.close()
+
+    def begin(self, hours=0, hang=False):
+        self.processes.append(subprocess.Popen([sys.executable, "-m", "tests.dev.p7_plane_worker", self.server.address, self.info, str(hours), str(int(hang))],
+                                               cwd=ROOT, stdout=subprocess.PIPE, text=True))
+        return self.processes[-1]
+
+    def end(self):
+        for x in self.processes:
+            x.kill()
+            x.wait()
+
+    def read(self, ask):
+        s = self.open(self.info)
+        try:
+            with s.read() as u:
+                return ask(u)
+        finally:
+            s.close()
+
+    def done(self):
+        return self.read(lambda u: {u.projections.get("task", t).state for t in self.tasks}) == {"SUCCEEDED"}
+
+
+@pytest.fixture
+def planes(server):
+    w = Planes(server)
+    yield w
+    w.end()
+
+
+async def line(process, begins):
+    while True:
+        got = await asyncio.wait_for(asyncio.to_thread(process.stdout.readline), 60)
+        assert got, "the process ended"
+        if got.startswith(begins):
+            return got.split()
+
+
+def test_a_plane_that_dies_in_the_middle_of_a_run_is_recovered_by_the_next_process_before_anything_new(planes, server):
+    """FR-CP-10, S7.1.1 (execution and recovery driven by Temporal, one machine): the process dies with a run leased, started and a call reserved.
+    The next one gets its turn from Temporal, takes the database over, recovers from the log and does all the work; nothing is lost, paid
+    twice or left."""
+    async def go():
+        client = await until(lambda: durable.connect(server.address))
+        h = await durable.start(client, "pg", interval_s=.1, silence_s=1)
+        first = planes.begin(hang=True)
+        _, hung = await line(first, "HANGING")
+        second = planes.begin(hours=2)                                          # two hours on: the lease of the dead has run out
+        await line(second, "READY")
+        first.send_signal(signal.SIGKILL)
+        first.wait()
+        await line(second, "LEADS")
+        await until(lambda: asyncio.to_thread(planes.done), 60)
+        await h.signal(durable.FleetRounds.stop)
+        await asyncio.wait_for(h.result(), 20)
+        return hung
+    hung = asyncio.run(go())
+    assert hung in planes.tasks
+    planes.end()
+
+    def facts(u):
+        fired = Counter((e.envelope["subject"]["id"], e.envelope.get("transition_id")) for e in u.events.since() if e.envelope.get("transition_id"))
+        return (fired, [(r.data["state"], r.data["actual"]["tokens"]) for r in u.projections.list("record:budget_reservation")],
+                [r.state for r in u.projections.list("execution_run") if r.data.get("task_id") == hung], {x.effect for x in u.outbox.items() if x.state != "DONE"})
+    fired, calls, runs, left = planes.read(facts)
+    assert {t: fired[t, "T03"] for t in planes.tasks} == {t: 2 if t == hung else 1 for t in planes.tasks}    # only the cut-off work was begun again
+    assert calls == [("SETTLED", 10)]                                            # its call counts in full: nobody knows how it ended
+    assert len(runs) == 2 and sorted(runs)[0] == "EXPIRED", runs
+    # no runtime is composed here, so its five effects have nobody to go to; every other effect was carried out
+    assert left == {"runtime.negotiate", "runtime.start", "sandbox.create", "sandbox.destroy", "credentials.revoke"}
+    s = planes.open(planes.info)
+    assert s.verify_chain().ok
+    s.close()
+
+
+def test_a_plane_that_only_hung_never_writes_beside_the_one_that_took_over(planes, server):
+    """A process that says nothing for a while may still live. Temporal gives its turn away at once, but the database keeps it the leader until
+    its connection is gone: until then the second one does nothing, afterwards the first one never writes again and ends itself."""
+    from tests.dev import pg_support
+
+    async def go():
+        client = await until(lambda: durable.connect(server.address))
+        h = await durable.start(client, "pg", interval_s=.1, silence_s=1)
+        first = planes.begin()
+        await line(first, "LEADS")
+        first.send_signal(signal.SIGSTOP)
+        second = planes.begin(hours=2)
+        await line(second, "READY")
+        before = planes.read(lambda u: u.events.last_seq())
+        await asyncio.sleep(4)                                                   # the second has had its turns
+        assert planes.read(lambda u: u.events.last_seq()) == before
+        db = dict(x.split("=") for x in planes.info.split())["dbname"]
+        pg_support.server().sql(f"SELECT pg_terminate_backend(l.pid) FROM pg_locks l JOIN pg_database d ON d.oid = l.database "
+                                f"WHERE l.locktype = 'advisory' AND l.granted AND d.datname = '{db}'")
+        await line(second, "LEADS")
+        first.send_signal(signal.SIGCONT)
+        await until(lambda: asyncio.to_thread(planes.done), 60)
+        over = await line(first, "OVER")
+        first.wait(20)
+        await h.signal(durable.FleetRounds.stop)
+        await asyncio.wait_for(h.result(), 20)
+        return " ".join(over)
+    assert "may not write any more" in asyncio.run(go())
+    s = planes.open(planes.info)
+    assert s.verify_chain().ok
+    s.close()

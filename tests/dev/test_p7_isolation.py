@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from asmh.core.api import BudgetExhausted, Conflict, PolicyDenied, ReadView, SqliteStateStore, ValidationError, new_id, quotas, thaw
+from asmh.core.api import BudgetExhausted, Conflict, PolicyDenied, PreconditionFailed, ReadView, SqliteStateStore, ValidationError, new_id, quotas, thaw
 from asmh.core.transitions import rebuild
 from asmh.evals.api import cross_project_report
 from asmh.policy.api import ORGANISATION_CHANGE, Directory, HumanToken, change_binds
@@ -21,11 +21,20 @@ from asmh.thread.api import ProjectMemory
 from tests.dev import test_integration_flow as IF
 from tests.dev.test_at_project_memory_context import _Plane, _Project
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B's synthetic-key fixtures)
-from tests.dev.test_p7_organisation import ADA, OLA, ORG, OTHER, POLICY, PRJ, PRJ2, SAM, SVC, Plane, p  # noqa: F401 (fixture)
+from tests.dev.test_p7_organisation import ADA, OLA, ORG, OTHER, PEOPLE, POLICY, PRJ, PRJ2, SAM, SVC, Plane, p  # noqa: F401 (fixture)
 
 ORGS, PER_ORG, RUNS = 3, 10, 12
-SECURITY = {"id": "sam", "kind": "human"}                 # runs the plane, of no organisation
+SECURITY = {"id": "sam", "kind": "human"}                 # runs the plane (platform grant), of no organisation
 ROLES = {"own": ["owner"], "adm": ["org_admin", "auditor"], "sec": ["security_approver"]}
+
+
+@pytest.fixture(autouse=True)
+def _same_people():
+    """Each test has the directory as it is written in test_p7_organisation."""
+    kept = {k: {**v, "roles": list(v.get("roles", ()))} for k, v in PEOPLE.principals.items()}
+    yield
+    PEOPLE.principals.clear()
+    PEOPLE.principals.update(kept)
 
 
 def person(role, n):
@@ -37,7 +46,9 @@ class Estate:
 
     def __init__(self, store, ev, base_registry):
         from tests.dev.k1_support import POLICY_BUNDLE
-        people = {**IF.DIRECTORY.principals, "sam": {"kind": "human", "roles": ["security_approver"]},
+        people = {**IF.DIRECTORY.principals, "sam": {"kind": "human", "roles": ["security_approver", "platform_admin"]},
+                  "olivia": {"kind": "human", "roles": [*IF.DIRECTORY.principals["olivia"]["roles"], "platform_admin"]},
+                  "next0": {"kind": "human", "roles": ["owner"]},
                   **{person(r, n)["id"]: {"kind": "human", "roles": roles} for n in range(ORGS) for r, roles in ROLES.items()}}
         self.ev = ev
         self.p = p = _Plane(store, IF.Clock(), evidence=ev, directory=Directory(people), policy_engine=IF._policy_engine(base_registry, store))
@@ -62,6 +73,7 @@ class Estate:
         self.tokens = {f"{r}{n}": HumanToken(f"{r}{n}", org_roles=frozenset({"org_admin"}) if r == "adm" else frozenset(),
                                              project_roles={} if r == "adm" else {prj: frozenset(ROLES[r]) for prj in every})
                        for n in range(ORGS) for r in ROLES}
+        self.tokens["next0"] = HumanToken("next0", project_roles={prj: frozenset({"owner"}) for prj in every})
         self.app = p.cp.api(run_identity=self.ids, human_tokens=self.tokens.get)
 
     def project(self):
@@ -278,22 +290,127 @@ def test_a_project_changes_its_organisation_and_its_former_people_are_out(estate
 # ------------------------------------------------------------------------------------------------ the rules, one by one
 def may(p, project, who):  # noqa: F811
     with p.store.read() as u:
-        return quotas.stranger(ReadView(u), project, who["id"]) is None
+        return quotas.stranger(ReadView(u), project, who["id"], platform=p.eng.platform_person(who["id"])) is None
 
 
 def test_only_the_recorded_people_of_an_organisation_have_business_in_its_projects(p):  # noqa: F811
     assert all(may(p, PRJ, w) for w in (ADA, SAM, OLA))                                     # of no organisation: as before phase 7
     p.join(PRJ)
-    assert may(p, PRJ, OLA) and not may(p, PRJ, ADA) and not may(p, PRJ, SAM)               # no role stands in, org_admin included
-    assert may(p, PRJ, OLA) and may(p, PRJ2, ADA)
-    assert may(p, ORG, ADA) and may(p, ORG, OLA)                                            # who runs the plane sets organisations up
+    assert may(p, PRJ, OLA) and not may(p, PRJ, ADA) and not may(p, PRJ, SAM)               # no role stands in, org_admin and platform_admin included
+    assert may(p, PRJ2, ADA)
+    assert may(p, ORG, ADA) and may(p, ORG, OLA)                                            # the platform grant sets organisations up
     p.people(SAM, org=OTHER)
+    PEOPLE.principals[SAM["id"]]["roles"].remove("platform_admin")
     assert not may(p, ORG, SAM) and may(p, OTHER, SAM)                                      # another organisation's security approver does not
     c = p.ask("QUOTA", {"scope": "organisation", "owner_id": ORG, "limits": {}, "period": "MONTH"})
     with pytest.raises(PolicyDenied, match="not of the organisation"):
         p.say(c["approval"])
     with pytest.raises(PolicyDenied, match="not of the organisation"):
         p.ask("POLICY", POLICY, by=SAM)
+
+
+def test_who_leaves_every_organisation_has_less_than_before_never_more(p):  # noqa: F811
+    """P7-IR06, the reviewer's case: an administrator of organisation A who is removed from it reads and decides nothing of A or B."""
+    boss = {"id": "boss", "kind": "human"}
+    PEOPLE.principals["boss"] = {"kind": "human", "roles": ["org_admin", "auditor", "security_approver"]}
+    p.join(PRJ)
+    p.people(OLA, org=OTHER)
+
+    def sees():
+        try:
+            return {g["organisation"] for g in cross_project_report(p.store, directory=PEOPLE, by="boss")["organisations"]}
+        except PolicyDenied as e:
+            assert "no platform grant" in str(e)
+            return set()
+
+    def everything():
+        return sees(), {x for x in (ORG, OTHER, PRJ) if may(p, x, boss)}
+    never = everything()
+    assert never == (set(), set())                                                          # of no organisation is nobody in particular
+    p.people(boss)
+    assert everything() == ({ORG}, {ORG, PRJ})
+    with pytest.raises(PolicyDenied, match="not of organisation"):
+        cross_project_report(p.store, directory=PEOPLE, by="boss", organisation=OTHER)
+    p.people(boss, member=False)
+    assert everything() == never
+    with pytest.raises(PolicyDenied, match="not of the organisation"):
+        p.ask("POLICY", POLICY, org=OTHER, by=boss)
+    with pytest.raises(PolicyDenied, match="not of the organisation"):
+        p.say(p.ask("PERSON", {"person": "boss", "member": True}, org=OTHER)["approval"], boss)
+    PEOPLE.principals["boss"]["roles"].append("platform_admin")                              # only the explicit grant, and it opens no project
+    assert everything() == ({ORG, "none"}, {ORG, OTHER})                                     # OTHER has no project yet
+    with p.store.read() as u:
+        assert quotas.organisations_of_person(ReadView(u), "boss") == set()
+
+
+def test_only_the_platform_grant_begins_an_organisation_and_only_an_owner_brings_a_project_in(p):  # noqa: F811
+    PEOPLE.principals["boss"] = {"kind": "human", "roles": ["org_admin", "security_approver", "owner"]}
+    boss = {"id": "boss", "kind": "human"}
+    with pytest.raises(PolicyDenied, match="no platform grant.*begins an organisation"):
+        p.ask("PERSON", {"person": "boss", "member": True}, by=boss)
+    p.policy()
+    p.people(boss)
+    with pytest.raises(PolicyDenied, match="does not own .* brings it in"):                 # it would take somebody else's project
+        p.ask("MEMBER", {"project": PRJ, "owner": "boss"}, by=boss)
+    p.put("project", PRJ, "IMPLEMENTATION", {**thaw(p.get("project", PRJ).data), "owners": [boss]}, project=PRJ)
+    c = p.ask("MEMBER", {"project": PRJ, "owner": "boss"}, by=boss)
+    p.say(c["approval"])
+    p.orgs.apply(c["change"])
+    assert may(p, PRJ, boss)
+    for org in (PRJ, ORG):                                                                  # no organisation inside an organisation
+        with pytest.raises(ValidationError, match="administers none|administers an organisation itself"):
+            p.ask("POLICY", POLICY, org=PRJ) if org == PRJ else p.ask("MEMBER", {"project": ORG, "owner": "boss"})
+    with pytest.raises(ValidationError, match="has no policy"):                        # no rules, no project
+        p.ask("MEMBER", {"project": PRJ2, "owner": OLA["id"]}, org=OTHER)
+
+
+def test_the_former_owner_who_stays_in_the_organisation_does_no_owners_work_any_more(estate):
+    """P7-IR07, the reviewer's case, on the composed plane: the project goes from own0 to next0; both are of the organisation, both hold the
+    role owner. What own0 approved before stays in force for exactly that; everything new that only an owner may do is next0's alone."""
+    w, p, x, y = estate, estate.p, estate.runs[0], estate.runs[3]
+    w.change(w.orgs[0], "PERSON", {"person": "next0", "member": True})
+    (q1, d1), (q2, d2) = w.question(x), w.question(y)
+    owner = person("own", 0)
+    def refused(rid, who, digest):
+        with pytest.raises(PreconditionFailed) as e:
+            p.approvals.grant(rid, who, digest)
+        assert any("cannot decide ESCALATION (needs owner)" in x for x in e.value.extensions["failed"])
+    refused(q1, {"id": "next0", "kind": "human"}, d1)                                        # the role in the directory alone is no ownership
+    p.approvals.grant(q1, owner, d1)
+    with p.store.read() as u:
+        project = u.projections.get("project", x.prj)
+    assert p.cp._project_owner_ids(project) == {"own0"} == set(p.cp._recorded_owners(x.prj))  # olivia, who created it, is no owner of it now
+    for prj in (x.prj, y.prj):
+        w.change(w.orgs[0], "MEMBER", {"project": prj, "owner": "next0"})
+    assert p.cp._project_owner_ids(project) == {"next0"} == set(p.cp._recorded_owners(x.prj))
+    with p.store.read() as u:
+        g = p.cp.approval_guards.grant_of(ReadView(u), "ESCALATION", ("task", x.impl))
+    assert g is not None and g.data["approver"]["id"] == "own0"                             # decided before: still decided
+    # nothing new: not by the service, not by the API, not by a signed file, not by the plane's own methods
+    refused(q2, owner, d2)
+    a = w.call("own0", "POST", f"/v1/projects/{y.prj}/approvals/{q2}:grant", {"expected_binds_digest": d2})
+    assert a.status == 403, a.body
+    with pytest.raises(PolicyDenied, match="recorded another owner since"):
+        p.cp.require_project_owner(x.prj, "own0", "key order")
+    for act in (lambda who: p.cp.set_architecture_basis(x.prj, actor=who), lambda who: p.cp.exclude_from_increment(x.prj, x.impl, reason="", actor=who),
+                lambda who: p.cp.reopen_wait(x.prj, "no-wait", actor=who)):
+        with pytest.raises(PolicyDenied, match="only a human owner"):
+            act(owner)
+    with pytest.raises(PolicyDenied, match="is not an authenticated human with"):
+        p.req.record_stakeholder_map(x.prj, {}, recorded_by=owner, idempotency_key="map")
+    from asmh.sched.research_decisions import ResearchDecisions
+    with pytest.MonkeyPatch.context() as m, pytest.raises(PolicyDenied, match="not the owner that the organisation"):
+        m.setattr("asmh.sched.research_decisions.verify_decision", lambda *a, **k: {"decided_by": "own0"})
+        ResearchDecisions.apply(SimpleNamespace(cp=p.cp), x.prj, {})
+    signed = p.cp.data_admission(x.prj)                                                       # admitted by olivia, who created the project
+    assert signed["signer"]["identity"] == "olivia"
+    with pytest.raises(PolicyDenied, match="present owner signs"), pytest.MonkeyPatch.context() as m:
+        m.setattr(type(p.cp), "_verified_statement", lambda *a: ({}, owner))
+        p.cp.admit_project_data(x.prj, {})
+    # the present owner can
+    p.cp.require_project_owner(x.prj, "next0", "key order")
+    a = w.call("next0", "POST", f"/v1/projects/{y.prj}/approvals/{q2}:grant", {"expected_binds_digest": d2})
+    assert a.status == 200, a.body
 
 
 def test_a_person_leaves_an_organisation_and_an_owner_only_after_another_took_over(p):  # noqa: F811
@@ -311,6 +428,7 @@ def test_a_person_leaves_an_organisation_and_an_owner_only_after_another_took_ov
 
 
 def test_an_owner_who_left_between_the_proposal_and_its_use_gets_no_project(p):  # noqa: F811
+    p.policy()
     p.people(OLA)
     c = p.ask("MEMBER", {"project": PRJ, "owner": OLA["id"]})
     p.say(c["approval"])
