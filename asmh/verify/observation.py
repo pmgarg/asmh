@@ -14,21 +14,23 @@ The two halves, both needed at every gate (:func:`problems`):
 The table holds the digest of the design, the id, version and words of every requirement, and the digest of the register. When one of them
 changes, its digest (:func:`table_digest`) is another one, and a yes to the earlier table says nothing about it.
 
-Pure: data in, data out. Who signed, and that the signature is valid, is checked by the caller (the approval store of the plane, and the
-verification service from the signed decision itself).
+Who signed, and that the signature is valid, is checked at every gate, each time: on the plane by :func:`granted`, from the signed decision that is
+kept beside the approval, and in the verification service from the same decision for itself (asmh.verify.controller_approved). Everything else is
+pure: data in, data out.
 """
 from __future__ import annotations
 
-from typing import Any, Iterable, Mapping
+from datetime import datetime
+from typing import Any, Callable, Iterable, Mapping
 
-from asmh.core.api import ValidationError, record_digest, thaw
+from asmh.core.api import AsmhError, ValidationError, record_digest, thaw
 from asmh.verify.capabilities import (BLACK_BOX_TEST, CAPABILITIES, HUMAN_REVIEW, IN_PROCESS_TEST, PRODUCT_JOURNEY, REQUIREMENT_TEXT_FIELDS,
                                       design_routes, register)
 
 FORMAT = "asmh-verification-methods/1"
 SUBJECT = RECORD = "verification_methods"       # the subject type of the approval, and the type of the record that holds the table
 
-SIGNED = "signed_verification_methods"           # the record that keeps a person's signed yes with its packet, for the verification service
+SIGNED = "signed_verification_methods"           # the record that keeps a person's signed yes with its packet
 
 # What a check does, in words for the person who signs.
 WAYS: Mapping[str, str] = {
@@ -141,24 +143,51 @@ def problems(t: Mapping[str, Any], confirmed: Iterable[Mapping[str, Any]], crite
     return []
 
 
-def granted(view: Any, project_id: str) -> list[dict[str, Any]]:
-    """Every yes in force that a person gave to a table of this project, from the plane's approval records: {digest, criteria}."""
+def confirmed_by_signature(trust_of: Callable[[], Any], now: Callable[[], datetime]) -> Callable[[Any, str], list[dict[str, Any]]]:
+    """What the gates of the plane take as said (`TransitionEngine.confirmed_methods`): :func:`granted` with the register of reviewers and the time as
+    they are at each question. A plane without a register confirms nothing."""
+    return lambda view, project_id: granted(view, project_id, trust_of(), now())
+
+
+def granted(view: Any, project_id: str, trust: Any, now: datetime) -> list[dict[str, Any]]:
+    """Every yes in force to a table of this project that a person SIGNED: {digest, criteria}. The state GRANTED alone says nothing about who decided.
+    What counts is the decision kept beside it (:data:`SIGNED`): its signature, by a key that is ACTIVE in `trust` now, over the packet of exactly this
+    approval. Expired, withdrawn and stale ones do not count, nor one that differs from its signature in anything."""
     out = []
     for a in view.projections("approval"):
         d = thaw(a.data)
-        who, b = d.get("approver") or {}, d.get("binds") or {}
-        if (a.state == "GRANTED" and d.get("project_id") == project_id and d.get("kind") == "REVIEW" and (d.get("subject") or {}).get("type") == SUBJECT
-                and who.get("kind") == "human" and who.get("id") and d.get("binds_digest") == record_digest(b) and len(b.get("artifact_digests") or ()) == 1):
-            out.append({"digest": b["artifact_digests"][0], "criteria": list(d.get("acknowledged_assumptions") or ())})
+        if a.state == "GRANTED" and d.get("project_id") == project_id and d.get("kind") == "REVIEW" and (d.get("subject") or {}).get("type") == SUBJECT \
+                and (yes := _signed(view.projection(f"record:{SIGNED}", a.entity_id), a.entity_id, d, trust, now)) is not None:
+            out.append(yes)
     return out
 
 
-def problem(view: Any, project_id: str, compilation: Mapping, design_digest: str, requirement_versions: Mapping[str, Any], criteria_texts: Mapping,
+def _signed(kept: Any, approval_id: str, d: Mapping[str, Any], trust: Any, now: datetime) -> dict[str, Any] | None:
+    from asmh.evals.api import METHODS_SIGNERS, methods_of, verify_approval_review
+    who, b, ends = d.get("approver") or {}, d.get("binds") or {}, d.get("expires_at")
+    if trust is None or kept is None or not ends or datetime.fromisoformat(str(ends).replace("Z", "+00:00")) <= now:
+        return None
+    packet, signed = thaw(kept.data.get("packet")) or {}, thaw(kept.data.get("signed"))
+    try:
+        body, table_ = verify_approval_review(signed, packet, trust), methods_of(packet)
+    except (AsmhError, KeyError, TypeError, AttributeError):
+        return None
+    asked = packet["approval"]
+    if table_ is None or body["verdict"] != "APPROVE" or body["reviewer"]["role"] not in METHODS_SIGNERS \
+            or (packet["project_id"], packet["approval_id"]) != (d.get("project_id"), approval_id) \
+            or any(asked.get(k) != d.get(k) for k in ("kind", "subject", "binds", "binds_digest", "expires_at")) or d.get("binds_digest") != record_digest(b) \
+            or (who.get("kind"), who.get("id")) != ("human", body["reviewer"]["identity"]) \
+            or sorted(d.get("acknowledged_assumptions") or ()) != sorted(body["acknowledged_assumptions"]):
+        return None
+    return {"digest": table_digest(table_), "criteria": list(body["acknowledged_assumptions"])}
+
+
+def problem(confirmed: Iterable[Mapping[str, Any]], compilation: Mapping, design_digest: str, requirement_versions: Mapping[str, Any], criteria_texts: Mapping,
             criteria: Iterable[str] | None = None, **how: Any) -> str | None:
     """For a gate of the plane: why `criteria` (None: all in force) may not be taken as verified by the design's obligations now. None only when
-    the register gives each a way AND a person said yes to exactly this table."""
+    the register gives each a way AND a person signed a yes to exactly this table (`confirmed`, from :func:`granted`)."""
     try:
-        why = problems(table(compilation, design_digest, requirement_versions, criteria_texts, **how), granted(view, project_id), criteria)
+        why = problems(table(compilation, design_digest, requirement_versions, criteria_texts, **how), confirmed, criteria)
     except ValidationError as e:
         return str(e)
     return "; ".join(why[:8]) + (f" (and {len(why) - 8} more)" if len(why) > 8 else "") if why else None

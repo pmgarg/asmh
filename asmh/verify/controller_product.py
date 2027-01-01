@@ -105,10 +105,12 @@ def run(session: Any, job: Any, *, repository: str, commit: str, record: Mapping
         judged: bool) -> tuple:
     """(observations, verdict, separation, artifact, log) of the product built from ``commit``. A ``replay`` of replaced obligations is of no
     manifest that anybody signed, and no evidence ever comes of it."""
+    from asmh.verify.controller_approved import may_run
     if not isinstance(record.get("manifest"), Mapping) or record.get("project_id") != session.project:
         raise ValidationError("a product is run under a registered manifest of this session's project")
     record, hidden = {**record, "manifest": full(session, record["manifest"])}, withheld_ids(record["manifest"])
     use = None if replay else signed_use(session, record, signed)
+    may_run(session)                                                 # an approval of the verification methods that ended
     env, names = digest(environment(session, browser=browser)), _names(session)
     with workdirs.held("product", session._sub("product")) as d:
         candidate = freeze(session.repository(repository), commit, d / "tree")

@@ -5,10 +5,17 @@ Trusts: the signed decision, the project's own ledger. Probes: the older decisio
 something, that changes or that vanishes."""
 from __future__ import annotations
 
+import contextlib
+from types import SimpleNamespace
+
 import pytest
 
-from asmh.core.api import PolicyDenied, ValidationError, new_id
+from asmh.core.api import AsmhError, PolicyDenied, Unavailable, ValidationError, new_id
+from asmh.sched.composition import SerializedStore
+from asmh.verify import approved_records
 from asmh.verify.api import CONTROLLER
+from asmh.verify.approved_records import Presenter
+from asmh.verify.controller_reviews import time_of
 from tests.dev import signed_approvals as SA
 from tests.dev import test_verify_service as TVS
 from tests.dev.test_controller_authority import _asked, _session, opened
@@ -98,8 +105,8 @@ def _design(**over):
     return SA.design(PRJ, TWO, {R1: 1}, **over)
 
 
-def _new_test(service):
-    body = TVS.PROT1 + b"\n# one more\n"
+def _new_test(service, n=0):
+    body = TVS.PROT1 + b"\n# one more\n" + b"\n" * n
     return service.store().admit(CONTROLLER, {**TVS.ptest(TVS.C1, body, "TO-ADD"), "project_id": PRJ}, body)
 
 
@@ -162,3 +169,108 @@ def test_no_yes_covers_a_criterion_that_the_verifier_has_no_way_for(zone):  # no
         service.ask("approve_methods", **SA.methods(_design(), SA.requirement(R1)))
     with pytest.raises(PolicyDenied, match="has no way"):
         _new_test(service)
+
+
+# ------------------------------------------------------------- an approval that ended authorizes nothing more (reviewer on 679751eb, finding 2)
+def _ends(how, zone, plane):  # noqa: F811
+    """The same design, requirements and verifier; only the approval is no longer in force."""
+    if how == "run out":                                                                              # by the service's own clock, whatever the plane says
+        zone.controller.clock = lambda: time_of("2999-01-01T00:00:00Z").timestamp()
+    else:
+        plane.states["apr_methods"] = how
+
+
+class _Plane:
+    """The plane's log as the Presenter reads it: the signed review, the design, and the approvals of the verification methods with their states."""
+
+    def __init__(self, zone, requirements, design):  # noqa: F811
+        packet = SA.packet(PRJ, *requirements)
+        self.review, self.design = (packet, [SA.decision(packet, day=1)]), design
+        self.states, self.kept, self.tests = {}, [], 0
+        self.presenter = zone.service.before = Presenter(zone.service, None, PRJ, now=lambda: None)
+
+    def new_test(self):
+        """A test that comes in through the plane's store, which shows the service what is in force before the call (asmh.sched.composition)."""
+        self.tests += 1
+        return _new_test(SimpleNamespace(store=lambda: SerializedStore(
+            self.presenter.service.store(), before=self.presenter, operator=SimpleNamespace(decide=lambda: None, clear=lambda: None))), self.tests)
+
+    def sign(self, approval):
+        self.states[approval] = "GRANTED"
+        self.kept.append((approval, SA.methods(self.design, SA.requirement(R1), approval=approval)))
+
+    def shown(self):
+        live = {a for a, s in self.states.items() if s == "GRANTED"}
+        last = next((m for a, m in reversed(self.kept) if a in live), None)
+        return {"withdrawals": [], "review": self.review, "derived": [], "retired": [], "design": self.design, "methods_in_force": live,
+                "methods": None if last is None else (last["packet"], last["signed"])}
+
+
+@pytest.fixture
+def plane(zone, verified, monkeypatch):  # noqa: F811
+    out = _Plane(zone, [SA.requirement(R1)], _design())
+    out.sign("apr_methods")
+    monkeypatch.setattr(approved_records, "shown_records", lambda _view, _project, _now: out.shown())
+    monkeypatch.setattr(approved_records, "ReadView", lambda u: u)
+    out.presenter.read = lambda: contextlib.nullcontext(None)
+    return out
+
+
+@pytest.mark.parametrize("how", ["REVOKED", "STALE", "run out"])
+def test_an_approval_that_ended_authorizes_no_test_no_run_and_no_evidence_of_an_earlier_run(zone, verified, plane, how):  # noqa: F811
+    run, service, other = verified.verify(), zone.service, verified.verify(name="b")
+    assert run.outcome == other.outcome == "PASS" and _publish(verified, run) and plane.new_test()
+    _ends(how, zone, plane)
+    for act in (plane.new_test, lambda: verified.verify(name="c"), lambda: _publish(verified, other)):        # `other` ran while the yes was in force
+        with pytest.raises(PolicyDenied, match="no person's signed yes"):
+            act()
+    assert service.ask("approved_now")["methods"] is None and plane.design == _session(zone).approved.design
+    service.before = lambda _name: None
+    with pytest.raises(PolicyDenied, match="has ended or run out"):                                     # the same signature, shown again
+        service.ask("approve_methods", **plane.kept[0][1])
+    with pytest.raises(PolicyDenied, match="has ended or run out"):                                     # and the same approval, signed once more
+        service.ask("approve_methods", **SA.methods(_design(), SA.requirement(R1)))
+    if how != "run out":                                                                                # a new approval of the same table opens it again
+        service.before = plane.presenter
+        plane.sign("apr_methods_2")
+        assert plane.new_test() and verified.verify(name="d").outcome == "PASS" and _publish(verified, other)
+
+
+def test_an_end_is_kept_over_a_restart_and_a_service_that_cannot_take_it_gives_nothing(zone, verified, plane, monkeypatch):  # noqa: F811
+    run = verified.verify()
+    plane.states["apr_methods"] = "REVOKED"
+    ask = zone.service.ask
+
+    def lost(name, **kw):
+        if name == "end_methods":
+            raise Unavailable("the service does not answer")
+        return ask(name, **kw)
+    monkeypatch.setattr(zone.service, "ask", lost)
+    for act in (plane.new_test, lambda: verified.verify(name="b"), lambda: _publish(verified, run)):
+        with pytest.raises(AsmhError, match="does not answer"):
+            act()
+    monkeypatch.setattr(zone.service, "ask", ask)
+    with pytest.raises(PolicyDenied, match="no person's signed yes"):
+        _publish(verified, run)
+    zone.cz.close()
+    zone.cz = opened(zone, PRJ, **Z.under_protocol())
+    service, packet = zone.cz.service, SA.packet(PRJ, SA.requirement(R1))
+    service.before = lambda _name: None
+    _asked(service, packet, SA.decision(packet, day=1))
+    service.ask("approve_design", compilation=_design())
+    with pytest.raises(PolicyDenied, match="has ended or run out"):
+        service.ask("approve_methods", **plane.kept[0][1])
+    with pytest.raises(PolicyDenied, match="no person's signed yes"):
+        _new_test(service)
+
+
+@pytest.mark.parametrize("state, expires, counts", [("GRANTED", "2026-12-20T00:00:00Z", True), ("GRANTED", "2026-12-19T09:00:00Z", False),
+                                                    ("REVOKED", "2026-12-20T00:00:00Z", False), ("STALE", "2026-12-20T00:00:00Z", False),
+                                                    ("REQUESTED", "2026-12-20T00:00:00Z", False)])
+def test_the_plane_shows_a_signature_only_while_its_approval_is_in_force(state, expires, counts):
+    now = time_of("2026-12-19T09:00:00Z")
+    a = SimpleNamespace(entity_id="apr_1", state=state, data={"project_id": PRJ, "subject": {"type": "verification_methods", "id": "art_d"}, "expires_at": expires})
+    signed = SimpleNamespace(entity_id="apr_1", last_seq=1, version=1, data={"project_id": PRJ, "packet": {"p": 1}, "signed": {"s": 1}})
+    view = SimpleNamespace(projections=lambda kind: {"approval": [a]}.get(kind, [signed]))
+    assert approved_records.methods_in_force(view, PRJ, now) == ({"apr_1"} if counts else set())
+    assert approved_records.signed_methods(view, PRJ, now) == (({"p": 1}, {"s": 1}) if counts else None)

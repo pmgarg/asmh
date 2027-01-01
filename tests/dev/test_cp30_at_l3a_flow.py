@@ -255,7 +255,7 @@ def test_at_fr_sm_14_phase_1_fallback_paths_finish_with_their_approval_and_are_r
         fire_project(p.eng, p.prj, "P07", actor=SVC, key="p07-early")
     assert "capability_available" in str(exc.value.extensions["failed"]) and p.state("project", p.prj) == "DESIGN"
     p.grant(pending, REVIEWER)
-    sign_methods(p.store, p.approvals, p.prj)
+    sign_methods(p.cp, p.prj)
     fire_project(p.eng, p.prj, "P07", actor=SVC, key="p07")
     assert p.state("project", p.prj) == "IMPLEMENTATION"  # AT-FR-SM-14: POSITIVE manual-design-record-completes-with-its-review
 

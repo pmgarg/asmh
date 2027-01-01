@@ -410,7 +410,7 @@ class ProtectedTestJobs:
             return out + [{"action": "WAITING", "design": rec.entity_id, "reason": UNREVIEWED}]
         from asmh.verify.methods import methods_problem
         with self.engine.store.read() as u:                    # no paid author run on a way of verifying nobody has signed
-            unsigned = methods_problem(ReadView(u), project_id)
+            unsigned = methods_problem(ReadView(u), project_id, self.engine.confirmed_methods)
         if unsigned:
             return out + [{"action": "WAITING", "design": rec.entity_id, "reason": unsigned}]
         store = self.protected_store_of(project_id)
