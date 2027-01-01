@@ -2,8 +2,8 @@
  "binding": {
   "genesis": "sha256:8a9bd4210142d6510a78b30cd39f536fe8205111fa311c3217037f5b52fd0d64",
   "head": {
-   "hash": "sha256:943e3096e8dc9075fb5cd75045c2597117e7848b2df3bb1b7e7d60943699920d",
-   "seq": 5
+   "hash": "sha256:13ab86ca96e14c48e352173db41e3f1e4fc9de3f05b432527a9fe4d5701dc726",
+   "seq": 8
   },
   "key_id": "e6cba3dae409b994",
   "root": "sha256:94c82ff75a2d9154157344333b9600e7aba40bafea9b8d85c54422ba9a588e47",
@@ -121,19 +121,62 @@
    "root": "/home/prateek/asmh-run-archive",
    "run": "52910788342",
    "seq": 5
+  },
+  {
+   "at": "2026-12-31T09:15:48Z",
+   "content": "NOT_ARCHIVED: per-project encryption (Fcold-05, CR-0072)",
+   "key_id": "e6cba3dae409b994",
+   "log_anchor": {
+    "digest": "sha256:5f808d8bf51359486dfaa162982bf9c3c13b550d0d9874ce98384a347229deae",
+    "generation": 328,
+    "store_id": "asmh-trial:reservation:exit-cp33-protected-3"
+   },
+   "op": "anchor",
+   "prev": "sha256:943e3096e8dc9075fb5cd75045c2597117e7848b2df3bb1b7e7d60943699920d",
+   "root": "/home/prateek/asmh-run-archive",
+   "run": "52920574441",
+   "seq": 6
+  },
+  {
+   "at": "2026-12-31T18:35:31Z",
+   "content": "NOT_ARCHIVED: per-project encryption (Fcold-05, CR-0072)",
+   "key_id": "e6cba3dae409b994",
+   "log_anchor": {
+    "digest": "sha256:3d8c5a42bfb7c37d88e9c061e14dc889171a9720db93dc93e202ed35d946d7d1",
+    "generation": 519,
+    "store_id": "asmh-trial:reservation:exit-cp31-e07-1"
+   },
+   "op": "anchor",
+   "prev": "sha256:f92c0bf00dde8e14df7eaf0b8b35915803bc4d1bbdd02f2a30d24d064d1fdfa1",
+   "root": "/home/prateek/asmh-run-archive",
+   "run": "52999844190",
+   "seq": 7
+  },
+  {
+   "at": "2027-01-01T07:51:53Z",
+   "content": "NOT_ARCHIVED: per-project encryption (Fcold-05, CR-0072)",
+   "key_id": "e6cba3dae409b994",
+   "log_anchor": {
+    "digest": "sha256:3098ac6516bad8ab6955dbe9ca68c7fe6dcc3863658fc4164e656a0eb2555702",
+    "generation": 111,
+    "store_id": "asmh-trial:reservation:exit-cp33-protected-4"
+   },
+   "op": "anchor",
+   "prev": "sha256:eeaa7306ce842cfe990dba2b5a2514f02d2e43a177fb076c88c79fa559962fbd",
+   "root": "/home/prateek/asmh-run-archive",
+   "run": "53105838223",
+   "seq": 8
   }
  ],
  "extends": {
-  "generation": 1,
+  "generation": 2,
   "head": {
-   "hash": "sha256:8a9bd4210142d6510a78b30cd39f536fe8205111fa311c3217037f5b52fd0d64",
-   "seq": 0
+   "hash": "sha256:943e3096e8dc9075fb5cd75045c2597117e7848b2df3bb1b7e7d60943699920d",
+   "seq": 5
   },
   "ok": true,
-  "problems": [
-   "CHECKPOINT_STALE: the archive chain grew 5 entries past the owner's signed head (generation 1 allows 4): entries after the signed head are protected only by the runner's key (the owner signs a checkpoint of the runner's current chain head: replay_checks.py --checkpoint-request on the runner, tools/reviewer_cli.py archive-checkpoint, then add it to governance/archive-chain-checkpoints.json on governance/phase1-controls)"
-  ],
-  "tail": 5
+  "problems": [],
+  "tail": 3
  },
  "kind": "archive-chain-checkpoint"
 }
