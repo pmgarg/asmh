@@ -156,12 +156,13 @@ def test_only_the_design_that_the_service_approved_can_leave_out_the_restore_dri
     def approved(day, effects):
         (base,) = SA.design(PRJ, {"TO-ADD": [f"{REQ}.AC1"], "TO-MUL": [f"{REQ}.AC2"]}, {REQ: 1})["interfaces"]
         ops = [{**base, "kind": "API_OPERATION", "signature": {"operation": "GET /rates"}, "semantics": {**base["semantics"], "state_effects": effects}}]
-        SA.show(shop.zone.service, SA.requirement(REQ), obligations={"TO-ADD": [f"{REQ}.AC1"], "TO-MUL": [f"{REQ}.AC2"]}, day=day, interfaces=ops)
-    got = shop.drill("rates", text)                                            # the design of the fixture says nothing of what is kept
+        SA.show(shop.zone.service, SA.requirement(REQ), obligations={"TO-ADD": [f"{REQ}.AC1"], "TO-MUL": [f"{REQ}.AC2"]}, day=day, operation="GET /rates", interfaces=ops)
+    approved(1, ["each answer is counted"])                                     # a design that does not say that nothing is kept
+    got = shop.drill("rates", text)
     assert got[RESTORE] == got[RECOVERY] == "UNVERIFIABLE" and "does not say of IF-CALC that it keeps nothing" in shop.said(RESTORE), shop.said(RESTORE)
-    approved(1, [])
+    approved(2, [])
     got = shop.drill("rates", text)
     assert got == {RESTORE: "PASS", RECOVERY: "PASS", INTAKE: "FAIL"}, {i: shop.said(i) for i in shop.records}      # it publishes no contact
-    approved(2, ["the rate of the day is kept"])
+    approved(3, ["the rate of the day is kept"])
     got = shop.drill("rates", text)
     assert got[RESTORE] == "UNVERIFIABLE" and "that it keeps nothing" in shop.said(RESTORE), shop.said(RESTORE)

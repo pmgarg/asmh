@@ -276,7 +276,7 @@ def _people(kind):
 @pytest.mark.parametrize("over, kw, about, says", [
     ({}, {}, {}, None), ({}, {}, {"threat": _people("ANONYMOUS")}, None),
     (WITH_USERS, {}, {}, 'requirement {REQ} ("signs in")'),
-    ({}, {"operation": "login"}, {}, 'interface IF-CALC of the design ("login")'),
+    ({}, {"operation": "POST /login"}, {}, 'interface IF-CALC of the design ("login")'),
     ({}, {}, {"threat": _people("END_USER")}, "employee (END_USER) at api of the threat model"),
     ({}, {}, {"threat": {"models": [], "missing": "no threat model"}}, "no threat model says who uses the product")])
 def test_sec_1_takes_the_authenticated_interfaces_from_what_was_approved(built, zone, monkeypatch, over, kw, about, says):
