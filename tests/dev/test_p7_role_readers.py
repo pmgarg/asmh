@@ -270,3 +270,35 @@ class Good:
         return self.cp.roles_in(project, who)
 """)
     assert outside_of_one_act(tmp_path / "asmh") == {"asmh/new.py::Service._may"}
+
+
+# ---------------------------------------------------------------------------------- an owner's order that another database carries out (P7-IR07, fifth review)
+GOES_OUT = {"project_key", "legal_hold", "revoke_evidence", "_ordered_there"}
+SENT_BEFORE = {
+    "ControlPlane._ordered_there": "hands it on; whoever calls it is asked here",
+    "ControlPlane.finish_holds": "holds and releases that the log records already, for a service that was put back from a backup",
+    "ControlPlane.finish_key_status": "what the log records already: open since (`revoke_project_key`), or a shred that the service forgot",
+    "ControlPlane.finish_orders": "the open orders themselves",
+}
+
+
+def sent_apart(root: Path) -> set[str]:
+    """Every function of the scheduler that gives an owner's order to a service outside a `with ... sent(...)`."""
+    out = set()
+    for f in sorted((root / "sched").rglob("*.py")):
+        def walk(n: ast.AST, where: str, held: bool) -> None:
+            for c in ast.iter_child_nodes(n):
+                if isinstance(c, (ast.ClassDef, ast.FunctionDef)):
+                    walk(c, f"{where}.{c.name}".lstrip("."), False)
+                    continue
+                inside = held or isinstance(c, ast.With) and any(isinstance(i.context_expr, ast.Call) and getattr(i.context_expr.func, "attr", "") == "sent" for i in c.items)
+                if isinstance(c, ast.Call) and (getattr(c.func, "attr", "") in GOES_OUT or ast.unparse(c.func) == "replays.review") and not inside:
+                    out.add(where)
+                walk(c, where, inside)
+        walk(ast.parse(f.read_text(encoding="utf-8")), "", False)
+    return out
+
+
+def test_every_order_that_leaves_the_plane_is_open_before_it_is_sent():
+    found = sent_apart(Path(asmh.__file__).parent)
+    assert found == set(SENT_BEFORE), "put the call inside `with self.sent(...)`, or say in SENT_BEFORE why the project cannot change hands under it"

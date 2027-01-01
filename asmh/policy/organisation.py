@@ -267,6 +267,7 @@ class Organisations:
         transfer = what == "MEMBER" and body["to"] != org
         with self.engine.store.read() as u:
             view = ReadView(u)
+            self._no_order(view, what, body)
             grant = self._grant(view, change)
             taken = self._accepted(view, change, org, body["to"], grant) if transfer else None
         applied = {"record": kind, "id": rid, "version": d["base"] + 1, "approval": grant.entity_id,
@@ -274,6 +275,7 @@ class Organisations:
                    **({} if taken is None else {"acceptance": taken.entity_id, "accepted_by": thaw(taken.data.get("approver"))})}
 
         def write(ctx: Any) -> None:
+            self._no_order(ctx.view, what, body)
             # the change itself was just marked applied in this transaction: what the approval binds is its version before
             if _version(ctx.view, (kind, rid)) != d["base"]:
                 raise Conflict(f"what the change replaces has changed since it was approved: propose it again ({change})")
@@ -309,6 +311,12 @@ class Organisations:
         self.engine.put_record(CHANGE, change, {**d, "state": "APPLIED", "applied": applied}, project_id=org, actor=dict(by),
                                idempotency_key="apply", expected_version=p.version, then=write)
         return applied
+
+    def _no_order(self, view: Any, what: str, body: Mapping[str, Any]) -> None:
+        """P7-IR07, fifth review: whoever joins, takes over or transfers a project waits for the orders of its owner that another service carries out."""
+        if what == "MEMBER" and (sent := quotas.open_orders(view, body["project"], self.approvals.clock().timestamp())):
+            raise Conflict(f"{', '.join(sorted({o['kind'] for o in sent}))} of {body['project']}, which its owner signed, is being carried out by another service: "
+                           "the plane's data_lifecycle job ends it or says what it waits for; then apply this change")
 
     def _grant(self, view: Any, change: str) -> Any:
         """The approval in force of exactly this change, by someone who neither proposed it nor wrote it."""
@@ -384,6 +392,8 @@ class Organisations:
     @staticmethod
     def _at_rest(view: Any, project: str) -> None:
         """A transfer changes who may decide, so nothing that the former people started is under way."""
+        if (p := view.projection("project", project)) is not None and p.state in ("RETIRING", "RETIRED"):
+            raise Conflict(f"{project} is {p.state}: its owner decided its end, and its content is deleted for that; it goes to nobody else")
         if n := quotas.live_runs(view, {project}):
             raise Conflict(f"{n} agent runs of {project} live: put the project on hold, and apply the transfer when they have ended")
         if moving := sorted(r.entity_id for r in view.projections("release") if r.data.get("project_id") == project and r.state not in RELEASE_AT_REST):

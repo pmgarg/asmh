@@ -178,6 +178,20 @@ def decided() -> Iterator[None]:
         _ACT.reset(mark)
 
 
+PENDING_ORDERS = "pending_orders"
+
+
+def orders_id(project_id: str) -> str:
+    return record_id("project", "pending-orders", project_id)
+
+
+def open_orders(view: Any, project_id: Any, now: float = 0.0) -> list[Mapping[str, Any]]:
+    """The owner's orders about the project that were sent, or are about to be, to a service with a database of its own, and are not recorded as done
+    here yet (`ControlPlane.sent`). While there is one the project keeps its owner: the order rests on who that is, and the service cannot ask."""
+    p = view.projection(f"record:{PENDING_ORDERS}", orders_id(project_id)) if isinstance(project_id, str) else None
+    return [] if p is None else [o for o in p.data["open"] if now <= o.get("until", now)]
+
+
 def owned_before(view: Any, project_id: Any, person: Any) -> bool:
     """Whether the organisation records the person as an owner of the project who is none any more."""
     m = view.projection(f"record:{MEMBER}", member_id(project_id)) if isinstance(project_id, str) else None
@@ -315,7 +329,7 @@ def settle(ctx: Any, accounts: Any, held: Mapping[str, float], spent: Mapping[st
         _put(ctx, account, acc)
 
 
-__all__ = ["ADMINISTRATION", "ALWAYS", "MEMBER", "MONTH", "PERSON", "PLATFORM_ADMIN", "QUOTA", "QUOTA_ACCOUNT", "SCOPES", "acting", "administration_id", "decided",
+__all__ = ["ADMINISTRATION", "ALWAYS", "MEMBER", "MONTH", "PERSON", "PLATFORM_ADMIN", "QUOTA", "QUOTA_ACCOUNT", "SCOPES", "acting", "administration_id", "decided", "open_orders", "orders_id", "PENDING_ORDERS",
            "hold", "is_administration", "is_person", "live_runs", "lost", "member_id", "members", "one_act", "organisation_of",
            "organisations_of_person", "period_of", "person_id", "quota_id", "quotas_of", "record_id", "refusals", "rely", "settle", "stranger",
            "withheld", "withheld_roles"]

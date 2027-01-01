@@ -60,7 +60,7 @@ _EVIDENCE_AUDIT = (
     # checkpoint 23 fix Fcold-01: B7 bounded waits, the Fverify-07 environment pin, the failure route's defect report
     # and its delivery (every type written in asmh/ is classified: tests/dev/test_cp23_fix_data.py static scan)
     "persistent_wait", "verification_environment_pin", "defect_report", "defect_report_delivery",
-    "organisation_administration", "organisation_change", "organisation_member", "organisation_override", "organisation_person", "organisation_policy", "organisation_quota", "organisation_transfer", "quota_account")   # phase 7
+    "organisation_administration", "organisation_change", "organisation_member", "organisation_override", "organisation_person", "organisation_policy", "organisation_quota", "organisation_transfer", "pending_orders", "quota_account")   # phase 7
 # V-UB-01 (CR-0086 clause 3): the machine state and the figures of runs, and the controller's decisions about tests: ids, states, digests,
 # figures and reasons, never a prompt, an answer or a test's body. Later guards, the cost ledger and the evidence rest on them, so
 # they are records of the audit, not traces (LLD C19.4 "keep digests and metadata for retained evidence").

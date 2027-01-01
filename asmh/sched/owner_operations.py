@@ -379,7 +379,7 @@ class OwnerOperations:
                                  "decision_ref": grant["decision_ref"]},
                           "nonce": grant["nonce"], "authorization": grant["authorization"],
                           "envelope": thaw(dict(envelope))},
-            project_id=project_id, actor=CONTROLLER, idempotency_key=rid)
+            project_id=project_id, actor=CONTROLLER, idempotency_key=rid, then=self.cp.done(project_id, grant["authorization"]))
         return rid
 
     def _plane_operation(self, project_id: str, claim: dict, envelope: Mapping[str, Any]) -> str:
@@ -806,7 +806,9 @@ class OwnerOperations:
         for other in papers.reviewers(project_id, d["contract_id"]):
             if why := self.other_person(who["id"], other):
                 raise PolicyDenied(f"whoever reviewed the code of this reproduction does not decide on its replay ({other} did): {why}")
-        return self._approve_replay(project_id, replays.review(project_id=project_id, principal=who, signed=grant["envelope"], **said), who, said, grant)
+        with self.cp.sent(project_id, "decision on a replay", {**grant, "at": self.cp.clock.ts()}, until=self.cp.clock.ts() + self.cp.ORDER_OVER_S):
+            d = replays.review(project_id=project_id, principal=who, signed=grant["envelope"], **said)
+        return self._approve_replay(project_id, d, who, said, grant)
 
     def _approve_replay(self, project_id: str, d: Mapping[str, Any], who: dict[str, str], said: Mapping[str, Any], grant: dict) -> dict:
         """CR-0170 point 5 (LLD A10): the expert's yes as the GRANTED REVIEW of the replay as it is stored now. Who grants, and on what, is read from the
@@ -932,7 +934,10 @@ class OwnerOperations:
         store.get(eid)                                           # this project's and verified, else NotFound
         done = eid in store.revoked_ids()                        # a crash after the append: only the record is owed
         if not done:
-            store.append_revocation(service.revoke_evidence(grant["envelope"], target) if service is not None else
+            def there() -> Any:
+                with cp.sent(project_id, "revocation of evidence", {**grant, "at": cp.clock.ts()}, until=cp.clock.ts() + cp.ORDER_OVER_S):
+                    return service.revoke_evidence(grant["envelope"], target)
+            store.append_revocation(there() if service is not None else
                                     producer.revoke(eid, str(target["reason"]),
                                                     {"id": grant["decided_by"], "kind": "human"},
                                                     created_at=cp.clock.iso()))

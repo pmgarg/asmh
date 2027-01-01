@@ -14,13 +14,16 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from asmh.core.api import AsmhError, PolicyDenied, Unavailable, ValidationError, new_id
+from asmh.core.api import AsmhError, Command, Conflict, PolicyDenied, Unavailable, ValidationError, new_id, thaw
+from asmh.policy.api import ORGANISATION_CHANGE, ORGANISATION_TRANSFER, Directory, change_binds, transfer_binds
 from asmh.sched.api import OwnerOperations
+from asmh.security.api import KeyUnavailable
 from asmh.verify import controller_orders as O
 from asmh.verify.api import CONTROLLER, VerificationService
 from asmh.verify.controller_service import _Look
 from tests.dev import zone_services as Z
 from tests.dev.conftest import *  # noqa: F401,F403
+from tests.dev.k5_fixtures import k5_project
 from tests.dev.owner_signing import owner_key, owner_register, signed_operation
 from tests.dev.test_controller_retention import Session, _fill, svc  # noqa: F401
 from tests.dev.test_controller_service import PRJ, zone  # noqa: F401
@@ -367,3 +370,256 @@ def test_the_daily_job_does_a_revocation_that_the_service_still_lacks(plane, svc
         w.cp.revoke_project_key(w.a, reason="incident", authorization=w.sign("revoke"))
     w.dp.expiry.service, svc.days = there, 3
     assert w.cp.run_data_lifecycle()["revoked"] == [f"{w.a}: REVOKED there"] and O.prepare(svc.now, w.a) == "REVOKED"
+
+
+# ------------------------------------------------------------------------ a project that changes hands while an order is on its way (phase 7, P7-IR07)
+ORDERS = ("revoke", "reinstate", "shred", "place", "release")
+
+
+@pytest.fixture
+def handed(plane, phase7_data):
+    """The plane at phase 7 with its project in an organisation and the real change of the owner (`hand`), into another organisation with `to`."""
+    from tests.dev.test_p7_organisation import ADA, GIL, POLICY, SAM, TIA
+    w = plane
+    cp, w.cp._recorded_owners = w.cp, w.owners
+    cp.clock.at = datetime.now(timezone.utc)                                               # the service's own clock is the real one
+    for holder in (cp, cp.organisations, cp.approval_guards):
+        holder.directory = Directory({"olivia-owner": {"kind": "human", "roles": ["owner"]}, "next-owner": {"kind": "human", "roles": ["owner"]},
+                                      ADA["id"]: {"kind": "human", "roles": ["org_admin", "platform_admin"]}, **{x["id"]: {"kind": "human", "roles": ["security_approver", *["platform_admin"] * (x is SAM)]} for x in (GIL, SAM, TIA)}})
+    cp.engine.platform_person, cp.engine.enabled_phase = cp.directory.is_platform_person, 7
+    for about, binds in ((ORGANISATION_CHANGE, change_binds), (ORGANISATION_TRANSFER, transfer_binds)):           # as a plane composes them from phase 7
+        cp.subject_binds[about] = cp.approval_guards.subject_binds[about] = binds
+    cp.approval_guards.enabled_phase = 7
+    w.org, w.other = new_id("prj"), new_id("prj")
+
+    def yes(rid, who):
+        with cp.store.read() as u:
+            binds = u.projections.get("approval", rid).data["binds_digest"]
+        cp.approvals.grant(rid, who, binds)
+
+    def change(org, what, body, by=SAM):
+        c = cp.organisations.propose(org, what, body, by=ADA, reason="decided")
+        yes(c["approval"], by)
+        if "acceptance" in c:
+            yes(c["acceptance"], TIA)
+        return lambda: cp.organisations.apply(c["change"])
+    for org, people in ((w.org, ("olivia-owner", "next-owner", GIL["id"])), (w.other, ("next-owner", TIA["id"]))):
+        cp.engine.create("project", org, project_id=org, actor={"id": "asmh-control-plane", "kind": "service"}, idempotency_key="c", data=k5_project(
+            project_id=org, request_accepted=True, owner="o", risk_class="LOW", budget={"tokens": 1000, "cost_usd": 5.0, "wall_seconds": 3600}))
+        change(org, "POLICY", POLICY)()
+        for who in people:
+            change(org, "PERSON", {"person": who, "member": True})()
+    change(w.org, "MEMBER", {"project": w.a, "owner": "olivia-owner"})()
+    w.hand = lambda to=None: change(w.org, "MEMBER", {"project": w.a, "owner": "next-owner", **({"to": w.other} if to else {})}, by=GIL)
+    w.open = lambda: [o for r in cp._security_rows("pending_orders", "t") for o in r["open"]]
+    w.owner = lambda: sorted(cp._recorded_owners(w.a))
+
+    def act(operation):
+        """The state the operation needs, and the operation as a call with one signed file."""
+        if operation == "reinstate":
+            cp.revoke_project_key(w.a, reason="r", authorization=w.sign("revoke"))
+        if operation in ("place", "release"):
+            hold = lambda op, at: signed_operation({"capability": "LEGAL_HOLD", "operation": op, "projects": [w.a], "decision_ref": "d", "nonce": new_id("evt"),  # noqa: E731
+                                                    "granted_at": (datetime.now(timezone.utc) + timedelta(minutes=at)).isoformat(), "expires_at": (datetime.now(timezone.utc) + timedelta(hours=3)).isoformat(),
+                                                    "target": {"plane": w.ops, "scope": "project", "reason": "r"}})
+            if operation == "release":
+                cp.place_legal_hold(w.a, "project", reason="r", authorization=hold("place", -60))
+            method, env = (cp.place_legal_hold if operation == "place" else cp.release_legal_hold), hold(operation, -30)
+            return lambda: method(w.a, "project", reason="r", authorization=env)
+        method, env = {"revoke": cp.revoke_project_key, "reinstate": cp.reinstate_project_key, "shred": cp.shred_project}[operation], w.sign(operation, 1 if operation == "reinstate" else 0)
+        return lambda: method(w.a, reason="r", authorization=env)
+    w.act = act
+    return w
+
+
+def _there(w, svc):
+    """What the service holds: whether the key is withheld or gone, and the holds."""
+    return svc.look(w.a).holdings()["status"], [h[1] for h in svc.look(w.a).deletion_records()["holds"] if h[2]]
+
+
+class Way:
+    """The way to the service. `before`, `after`: what happens when an order arrives, and when it was followed."""
+
+    def __init__(self, real, before=lambda: None, after=lambda: None):
+        self.real, self.before, self.after, self.orders = real, before, after, 0
+
+    def __getattr__(self, name):
+        return getattr(self.real, name)
+
+    def _order(self, name, a, k):
+        self.orders += 1
+        self.before()
+        out = getattr(self.real, name)(*a, **k)
+        self.after()
+        return out
+
+    def project_key(self, *a, **k):
+        return self._order("project_key", a, k)
+
+    def legal_hold(self, *a, **k):
+        return self._order("legal_hold", a, k)
+
+
+def _lost():
+    raise Unavailable("the connection ended before the answer")
+
+
+@pytest.mark.parametrize("to", [None, "another organisation"])
+@pytest.mark.parametrize("operation", ORDERS)
+def test_no_project_changes_hands_while_an_order_is_with_the_service(handed, svc, operation, to):  # noqa: F811
+    """Fifth review: the owner's order and a change of the owner, one after the other whoever comes first. Here the order is on its way."""
+    w = handed
+    hand, act, said = w.hand(to), w.act(operation), []
+
+    def try_it():
+        assert [o["kind"] for o in w.open()]
+        with pytest.raises(Conflict, match="is being carried out by another service") as e:
+            hand()
+        said.append(e)
+    w.dp.expiry.service = way = Way(w.dp.expiry.service, before=try_it, after=try_it)
+    act()
+    assert way.orders == 1 and len(said) == 2 and w.open() == []                             # done there and here: nothing is open
+    if operation in ("revoke", "shred"):                                                      # and a project that nobody can read goes to nobody
+        with pytest.raises((KeyUnavailable, ValidationError)):
+            hand()
+    else:
+        hand()
+        assert w.owner() == ["next-owner"]
+
+
+@pytest.mark.parametrize("operation", [o for o in ORDERS if o != "reinstate"])              # a project whose key is revoked changes no hands at all
+def test_an_order_whose_signer_lost_the_project_is_never_sent(handed, svc, monkeypatch, operation):  # noqa: F811
+    """The reviewer's case: the owner was asked, the project went to somebody else, and only then the order would have been sent."""
+    from concurrent.futures import ThreadPoolExecutor
+    w = handed
+    hand, act = w.hand(), w.act(operation)
+    before, kms = _there(w, svc), w.dp.kms.project_status(w.a)
+    w.dp.expiry.service, real = Way(w.dp.expiry.service), w.cp._write_orders
+
+    def first(*a):
+        monkeypatch.setattr(w.cp, "_write_orders", real)
+        with ThreadPoolExecutor(1) as other:
+            other.submit(hand).result(60)
+        return real(*a)
+    monkeypatch.setattr(w.cp, "_write_orders", first)
+    with pytest.raises(PolicyDenied, match="lost a right"):
+        act()
+    assert w.dp.expiry.service.orders == 0 and _there(w, svc) == before and w.dp.kms.project_status(w.a) == kms and w.open() == []
+    if operation == "shred":                                                                  # and nobody carries it out later
+        assert w.cp.run_data_lifecycle()["shreds"] == []
+        assert w.dp.expiry.service.orders == 0 and svc.look(w.a).holdings()["keys"] and w.dp.kms.project_status(w.a) == kms
+
+
+@pytest.mark.parametrize("arrived", [True, False])
+@pytest.mark.parametrize("operation", ORDERS)
+def test_an_order_without_an_answer_keeps_the_owner_until_the_daily_job_ended_it(handed, svc, operation, arrived):  # noqa: F811
+    """Nobody knows whether the service followed. It did or it did not: afterwards both databases say the same, and the project can go."""
+    w = handed
+    hand, act, real = w.hand(), w.act(operation), w.dp.expiry.service
+    w.dp.expiry.service = Way(real, **{"after" if arrived else "before": _lost})
+    with pytest.raises(Unavailable, match="before the answer"):
+        act()
+    with pytest.raises(Conflict, match="data_lifecycle job"):
+        hand()
+    w.cp.directory = Directory({k: v for k, v in w.cp.directory.principals.items() if k != "olivia-owner"})       # the signer has left the company
+    w.dp.expiry.service = real
+    w.cp.run_data_lifecycle()
+    status, holds = _there(w, svc)
+    assert w.open() == [] and status == {"revoke": "REVOKED", "shred": "SHREDDED"}.get(operation) and holds == (["project"] if operation == "place" else [])
+    assert w.dp.kms.project_status(w.a) == (status or "ACTIVE") and [h["scope"] for h in w.dp.store.holds(w.a)] == holds
+    if status is None:
+        hand()
+
+
+def test_an_order_that_never_arrived_and_is_over_ends(handed, svc):  # noqa: F811
+    """A reinstatement counts for a day. The service takes it no more, so nothing changed there and nothing can."""
+    w = handed
+    act, real = w.act("reinstate"), w.dp.expiry.service
+    w.dp.expiry.service = Way(real, before=_lost)
+    with pytest.raises(Unavailable):
+        act()
+    w.dp.expiry.service, svc.days = real, 2
+    assert "refused by the service" in w.cp.finish_orders()[0]
+    assert w.open() == [] and _there(w, svc)[0] == w.dp.kms.project_status(w.a) == "REVOKED"
+
+
+@pytest.mark.parametrize("operation", ["reinstate", "release"])
+@pytest.mark.parametrize("arrived", [True, False])
+def test_an_order_whose_signature_counts_no_more_ends_only_when_both_say_the_same(handed, svc, arrived, operation):  # noqa: F811
+    """The signer's key was taken out of the register meanwhile, so nothing is carried out again. Where the service followed, a new order of the owner ends it."""
+    w = handed
+    act, real, trust = w.act(operation), w.dp.expiry.service, w.trust
+    w.dp.expiry.service = Way(real, **{"after" if arrived else "before": _lost})
+    with pytest.raises(Unavailable):
+        act()
+    w.dp.expiry.service, w.trust = real, owner_register(owner_key("somebody-else")[0])
+    with pytest.raises(PolicyDenied):                                                         # it may still arrive
+        w.cp.finish_orders()
+    assert len(w.open()) == 1
+    w.cp.clock.advance(days=2)
+    if not arrived:
+        assert "ended" in w.cp.finish_orders()[0] and w.open() == []
+        return
+    with pytest.raises(PolicyDenied):
+        w.cp.finish_orders()
+    assert len(w.open()) == 1
+    w.trust = trust
+    w.cp.finish_orders()                                                                      # the register is right again: the same order ends
+    assert w.open() == [] and _there(w, svc) == (None, []) and w.dp.kms.project_status(w.a) == "ACTIVE" and not w.dp.store.holds(w.a)
+
+
+def test_an_order_that_is_sent_while_the_change_is_applied_stops_the_change(handed, monkeypatch):
+    """The other way round: the change was allowed when it was looked at, and the order is first. The transaction that writes the change looks again."""
+    w = handed
+    hand, real, now = w.hand(), w.cp.engine.put_record, w.cp.clock.ts()
+
+    def first(kind, *a, **k):
+        if kind == "organisation_change":
+            monkeypatch.setattr(w.cp.engine, "put_record", real)
+            with pytest.raises(Unavailable), w.cp.sent(w.a, "legal hold", {"authorization": "sha256:1", "envelope": {}, "at": now}):
+                raise Unavailable("no answer")
+        return real(kind, *a, **k)
+    monkeypatch.setattr(w.cp.engine, "put_record", first)
+    with pytest.raises(Conflict, match="legal hold of"):
+        hand()
+    assert w.owner() == ["olivia-owner"] and len(w.open()) == 1
+
+
+def test_an_order_that_the_service_refuses_is_not_open(handed, svc):  # noqa: F811
+    w = handed
+    hand, act = w.hand(), w.act("release")
+
+    def no():
+        raise PolicyDenied("the owner signed this before the last one")
+    w.dp.expiry.service = Way(w.dp.expiry.service, before=no)
+    with pytest.raises(PolicyDenied, match="before the last one"):
+        act()
+    assert w.open() == [] and w.dp.store.holds(w.a)
+    hand()
+    assert w.owner() == ["next-owner"]
+
+
+def test_an_order_that_changes_nothing_later_is_over_by_itself(handed, monkeypatch):
+    """The revocation of evidence and a decision on a replay: the service takes the signer's file for a day, and what it signed stands."""
+    w = handed
+    hand, now = w.hand(), w.cp.clock.ts()
+    with pytest.raises(Unavailable), w.cp.sent(w.a, "revocation of evidence", {"authorization": "sha256:1", "envelope": {}, "at": now}, until=now + w.cp.ORDER_OVER_S):
+        raise Unavailable("no answer")
+    with pytest.raises(Conflict, match="revocation of evidence"):
+        hand()
+    real = w.cp.clock.ts
+    monkeypatch.setattr(w.cp.clock, "ts", lambda: real() + w.cp.ORDER_OVER_S + 1)
+    assert w.cp.finish_orders() == [f"{w.a}: revocation of evidence ended"] and w.open() == []
+    hand()
+
+
+def test_a_project_that_its_owner_ends_goes_to_no_other_organisation(handed):
+    w = handed
+    across, inside = w.hand("other"), w.hand()
+    with w.cp.store.transaction() as u:
+        p = u.projections.get("project", w.a)
+        w.cp.engine._write_entity(u, Command("project", w.a, "", 0, {"id": "asmh-control-plane", "kind": "service"}, "", w.a), "project", w.a, "RETIRING", thaw(p.data), p.version, causation_id=None, note="fixture")
+    with pytest.raises(Conflict, match="is RETIRING"):
+        across()
+    inside()                                                                                  # somebody of the organisation answers for the rest of its end
+    assert w.owner() == ["next-owner"]

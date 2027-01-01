@@ -1623,8 +1623,119 @@ class ControlPlane:
         latest = [r for r in self._key_status_records() if r["subject_project"] == project_id]
         return {"plane": dp.project, "prior": latest[-1]["_id"] if latest else None}
 
+    # ---------------------------------------------- orders that another database carries out (P7-IR07, fifth review)
+    ORDER_OVER_S = 25 * 3600.0                          # an owner signs for 24 hours at most; the service takes nothing after that (an hour for its clock)
+
+    def _write_orders(self, project_id: str, change: Callable[[list[dict[str, Any]]], list[dict[str, Any]]]) -> None:
+        home = project_id if self._data_protection is None else self._data_protection.project          # readable while the project's key is revoked
+        for last in (False, False, True):
+            with self.store.read() as u:
+                cur = u.projections.get(f"record:{quotas.PENDING_ORDERS}", quotas.orders_id(project_id))
+            now = [] if cur is None else thaw(cur.data)["open"]
+            if (new := change(now)) == now:
+                return
+            try:
+                self.engine.put_record("pending_orders", quotas.orders_id(project_id),
+                                       {"project_id": home, "subject_project": project_id, "open": new},
+                                       project_id=home, actor={"id": CONTROL_PLANE, "kind": "service"}, idempotency_key=new_id("evt"),
+                                       expected_version=0 if cur is None else cur.version)
+                return
+            except Conflict:
+                if last:
+                    raise
+
+    @contextmanager
+    def sent(self, project_id: str, kind: str, order: Mapping[str, Any], *, stands: bool = False, **what: Any) -> Iterator[None]:
+        """Around the call that hands the owner's signed order to a service with a database of its own. First the order is written down, in a transaction that
+        finds the signer still the owner (`quotas.lost`); from that commit on no change of the owner is applied (organisation change MEMBER), until
+        the order is recorded as done (`done`, in the transaction of that record) or the service refused it. Without an answer nobody knows, so it stays
+        open and `finish_orders` ends it. `stands`: the order is in the log already, so a refusal leaves it open as well; `until`: when it counts as over by itself. `order`: its envelope, its digest as `authorization`, and `at`, when the plane verified it."""
+        if self.engine.enabled_phase < 7:                       # no organisation, so no project changes hands
+            yield
+            return
+        entry = {"kind": kind, "authorization": order["authorization"], "envelope": thaw(dict(order["envelope"])), "at": order["at"], **what}
+        self._write_orders(project_id, lambda now: now if any(o["authorization"] == entry["authorization"] for o in now) else [*now, entry])
+        try:
+            yield
+        except (PolicyDenied, ValidationError, NotFound):
+            if not stands:
+                self._end_order(project_id, entry["authorization"])
+            raise
+
+    def _end_order(self, project_id: str, authorization: Any) -> None:
+        if self.engine.enabled_phase >= 7:
+            self._write_orders(project_id, lambda now: [o for o in now if o["authorization"] != authorization])
+
+    def done(self, project_id: str, authorization: Any, *, like: Mapping[str, Any] | None = None) -> Callable[[Any], None]:
+        """For the transaction that records the order: it is open no more, and neither is an older one of the same kind and target (`like`)."""
+        def close(ctx: Any) -> None:
+            cur = ctx.view.projection(f"record:{quotas.PENDING_ORDERS}", quotas.orders_id(project_id))
+            if cur is None:
+                return
+            d = thaw(cur.data)
+            left = [o for o in d["open"] if o["authorization"] != authorization and not (like and all(o.get(k) == v for k, v in like.items()))]
+            if left != d["open"]:
+                ctx.put_entity("record:pending_orders", quotas.orders_id(project_id), "RECORDED", {**d, "open": left}, cur.version,
+                               project_id=d["project_id"])
+        return close
+
+    def finish_orders(self) -> list[str]:
+        """What a crash or a service without an answer left open (the data_lifecycle job). The order is carried out again as it was verified then: the
+        service answers a repeated one with what it did. An order that it can take no more, and that changed nothing there, ends."""
+        if self._data_protection is None or self.engine.enabled_phase < 7:
+            return []
+        out: list[str] = []
+        failed: list[Exception] = []
+        for row in self._security_rows(quotas.PENDING_ORDERS, "pending order"):
+            project = row["subject_project"]
+            for o in row["open"]:
+                if o["kind"] == "shred of its keys":                          # complete_project_shreds
+                    continue
+                over = self.clock.ts() > o["at"] + self.ORDER_OVER_S
+                try:
+                    with self.mutations:
+                        if o["kind"] == "reinstatement of its key":
+                            self.reinstate_project_key(project, reason=o["reason"], authorization=o["envelope"], verified_at=o["at"])
+                        elif o["kind"] == "legal hold":
+                            self._legal_hold(o["operation"], project, o["scope"], o["reason"], o["envelope"], verified_at=o["at"])
+                        elif o["kind"] == "revocation of its key":
+                            latest = [r for r in self._key_status_records() if r["subject_project"] == project]
+                            if latest and latest[-1].get("authorization") == o["authorization"]:
+                                self._ordered_there(project, "revoke", latest[-1])
+                            self._end_order(project, o["authorization"])
+                        elif self.clock.ts() > o["until"]:                                            # the signer's file lies in the inbox until then; what the service signed stands
+                            self._end_order(project, o["authorization"])
+                        else:
+                            continue
+                    out.append(f"{project}: {o['kind']} ended")
+                except (PolicyDenied, ValidationError, NotFound) as e:
+                    with self.store.read() as u:
+                        still = any(x["authorization"] == o["authorization"] for x in quotas.open_orders(ReadView(u), project))
+                    if still and over and self._same_there(project, o):
+                        self._end_order(project, o["authorization"])
+                        out.append(f"{project}: {o['kind']} ended: {e}")
+                    elif still:
+                        failed.append(e)
+                    else:
+                        out.append(f"{project}: {o['kind']} refused by the service: {e}")
+                except AsmhError as e:
+                    failed.append(e)
+        if failed:
+            raise failed[0]
+        return out
+
+    def _same_there(self, project_id: str, order: Mapping[str, Any]) -> bool:
+        """Whether the service still stands where this plane's log does, so that the order changed nothing."""
+        dp = self._require_dp()
+        if dp.expiry.service is None:
+            return True
+        if order["kind"] == "legal hold":
+            there = {(h[0], h[1]): h[2] for h in dp.expiry.service.deletion_records()["holds"]}
+            return bool(there.get((project_id, order["scope"]))) == any(h["scope"] == order["scope"] for h in dp.store.holds(project_id))
+        return (dp.expiry.service.holdings().get("status") or "ACTIVE") == dp.kms.project_status(project_id)
+
     def _owner_key_decision(self, operation: str, project_id: str, authorization: Any,
-                            actor: Mapping[str, str] | None) -> dict[str, Any]:
+                            actor: Mapping[str, str] | None, *, verified_at: float | None = None) -> dict[str, Any]:
         """Checkpoint 23 fix Fpolicy-01/02: the owner's signed authorization of a key operation, verified by the
         composed owner_authorizer, bound (plane, project, operation, prior status) and single use (its nonce and
         envelope digest must not appear in any recorded key status). A caller-supplied `actor` is never authority."""
@@ -1637,13 +1748,14 @@ class ControlPlane:
         if verify is None:
             raise PolicyDenied(f"project key {operation} refused: no owner-authorization verifier is composed")
         request = {"capability": "PROJECT_KEY_CONTROL", "operation": operation, "project": project_id,
-                   **self.project_key_binding(project_id)}
+                   **self.project_key_binding(project_id), **({} if verified_at is None else {"decided_at": verified_at})}
         grant = verify(authorization, request)
         if not isinstance(grant, Mapping) or not grant.get("decided_by") or not grant.get("nonce") \
                 or not grant.get("authorization"):
             raise PolicyDenied(f"project key {operation}: the authorization names no decider, nonce or digest")
-        self.require_project_owner(project_id, grant["decided_by"], f"project key {operation}",
-                                   takes_nothing=operation == "reinstate")
+        if not self._is_sent(project_id, grant["authorization"]):
+            self.require_project_owner(project_id, grant["decided_by"], f"project key {operation}",
+                                       takes_nothing=operation == "reinstate")
         for r in self._key_status_rows():
             if r.get("nonce") == grant["nonce"] or r.get("authorization") == grant["authorization"]:
                 raise PolicyDenied(f"project key {operation}: this owner authorization (or its nonce) was already "
@@ -1652,6 +1764,13 @@ class ControlPlane:
                        "decision_ref": str(grant.get("decision_ref"))},
                 "authorization": grant["authorization"], "nonce": grant["nonce"],
                 "envelope": thaw(authorization), "prior": request["prior"], "verified_at": grant.get("verified_at")}
+
+    def _is_sent(self, project_id: str, authorization: Any) -> bool:
+        """The order is open: its signer was the owner when it was sent, and the project has had no other owner since."""
+        if self.engine.enabled_phase < 7:
+            return False
+        return any(o["authorization"] == authorization for r in self._security_rows(quotas.PENDING_ORDERS, "pending order")
+                   if r["subject_project"] == project_id for o in r["open"])
 
     def require_of_organisation(self, project_id: str, who: Any, what: str) -> None:
         """NFR-MT-03 (phase 7): a signed file is a person's act that the plane writes down as its own, so the engine's rule for what a person
@@ -1755,7 +1874,8 @@ class ControlPlane:
         """Every legal hold in force on the project."""
         return self._require_dp().store.holds(project_id)
 
-    def _legal_hold(self, operation: str, project_id: str, scope: str, reason: str, authorization: Any) -> str:
+    @quotas.one_act
+    def _legal_hold(self, operation: str, project_id: str, scope: str, reason: str, authorization: Any, *, verified_at: float | None = None) -> str:
         from asmh.security.api import DATA_CLASSES
         dp = self._require_dp()
         if authorization is None:
@@ -1766,11 +1886,12 @@ class ControlPlane:
             raise ValidationError(f"legal hold {operation} states its reason")
         self._require_of_this_log(project_id)
         request = {"capability": "LEGAL_HOLD", "operation": operation, "project": project_id,
-                   "target": {"plane": dp.project, "scope": scope, "reason": reason}}
+                   "target": {"plane": dp.project, "scope": scope, "reason": reason}, **({} if verified_at is None else {"decided_at": verified_at})}
         grant = dp.owner_authorizer(authorization, request)
         if not isinstance(grant, Mapping) or not all(grant.get(k) for k in ("decided_by", "nonce", "authorization")):
             raise PolicyDenied(f"legal hold {operation}: the authorization names no decider, nonce or digest")
-        self.require_project_owner(project_id, grant["decided_by"], f"legal hold {operation}")
+        if not self._is_sent(project_id, grant["authorization"]):
+            self.require_project_owner(project_id, grant["decided_by"], f"legal hold {operation}")
         for r in self._security_rows("legal_hold", "legal hold"):
             if r.get("nonce") == grant["nonce"] or r.get("authorization") == grant["authorization"]:
                 raise PolicyDenied(f"legal hold {operation}: this owner authorization (or its nonce) was already used "
@@ -1781,9 +1902,10 @@ class ControlPlane:
         if operation == "place" and scope != "project" and scope not in {f"class:{c}" for c in DATA_CLASSES} \
                 and not self._holdable(project_id, scope):
             raise NotFound(f"no record {scope} in this project")
-        rid, at = new_id("art"), self.clock.ts()
+        rid, at, like = new_id("art"), self.clock.ts() if verified_at is None else verified_at, {"kind": "legal hold", "scope": scope}
         if dp.expiry.service is not None:           # DEC28-05: there first. While it does not answer, the signed file waits and nothing is deleted
-            dp.expiry.service.legal_hold(operation, authorization, project=project_id, scope=scope, reason=reason, plane=dp.project, verified_at=at)
+            with self.sent(project_id, "legal hold", {"authorization": grant["authorization"], "envelope": authorization, "at": at}, operation=operation, scope=scope, reason=reason):
+                dp.expiry.service.legal_hold(operation, authorization, project=project_id, scope=scope, reason=reason, plane=dp.project, verified_at=at)
         with dp.hold_lock:                          # SEC-01: never between the last look at the holds and a key's destruction
             self.engine.put_record(
                 "legal_hold", rid,
@@ -1792,7 +1914,8 @@ class ControlPlane:
                  "by": {"kind": "human", "id": str(grant["decided_by"]), "keyid": str(grant.get("keyid")),
                         "decision_ref": str(grant.get("decision_ref"))},
                  "authorization": grant["authorization"], "nonce": grant["nonce"], "envelope": thaw(dict(authorization))},
-                project_id=dp.project, actor={"id": CONTROL_PLANE, "kind": "service"}, idempotency_key=rid)
+                project_id=dp.project, actor={"id": CONTROL_PLANE, "kind": "service"}, idempotency_key=rid,
+                then=self.done(project_id, grant["authorization"], like=like))
         if operation == "release":
             dp.store.drop_hold_row(project_id, scope)              # a hold kept from before the log recorded them
         return rid
@@ -1871,8 +1994,15 @@ class ControlPlane:
         def withhold(_ctx: Any) -> None:                   # in the transaction that finds the signer still the owner (P7-IR07)
             dp.kms.revoke_project(project_id, reason=reason)
             dp.cipher.block(project_id, "REVOKED")
-        rid = self._record_key_status(project_id, "REVOKED", reason, decision, {k: decision[k] for k in ("envelope", "prior", "verified_at")},
-                                      owners=owners, then=withhold)
+
+        def record() -> str:
+            return self._record_key_status(project_id, "REVOKED", reason, decision, {k: decision[k] for k in ("envelope", "prior", "verified_at")},
+                                           owners=owners, then=withhold)
+        if dp.expiry.service is None:
+            rid = record()
+        else:                                              # recorded here first, and owed there: open until the service followed
+            with self.sent(project_id, "revocation of its key", {**decision, "at": decision["verified_at"]}):
+                rid = record()
         self.finish_key_status(project_id)
         return rid
 
@@ -1937,6 +2067,7 @@ class ControlPlane:
                 continue
             try:
                 if r["status"] == "REVOKED" and self._ordered_there(r["subject_project"], "revoke", r) is not None:
+                    self._end_order(r["subject_project"], r.get("authorization"))
                     out.append(f"{r['subject_project']}: REVOKED there")
                 elif r["_id"] in back:                                                    # the same signed order again, checked there again
                     self._ordered_there(r["subject_project"], "shred", next((x for x in self._key_status_rows() if x["_id"] == r.get("intent")), r))
@@ -1951,14 +2082,14 @@ class ControlPlane:
 
     @quotas.one_act
     def reinstate_project_key(self, project_id: str, *, reason: str, authorization: Any = None,
-                              actor: Mapping[str, str] | None = None) -> str:
+                              actor: Mapping[str, str] | None = None, verified_at: float | None = None) -> str:
         """Reinstate a revoked key on the owner's signed authorization. Checkpoint 23 fix Fpolicy-03: the chain is
         verified against the signed log anchor and the projections against the log (LLD C02.7 `recover`) BEFORE
         anything is rebuilt: projections ahead of the log (a cut or rewritten log) send the store read-only, the key
         stays revoked and nothing is rebuilt."""
         from asmh.core.api import recover as _recover
         dp = self._require_dp()
-        decision = self._owner_key_decision("reinstate", project_id, authorization, actor)
+        decision = self._owner_key_decision("reinstate", project_id, authorization, actor, verified_at=verified_at)
         here = dp.kms.project_status(project_id)
         if here != "REVOKED" and not (here == "ACTIVE" and self.undone_there(project_id)):         # V-RAA-02: revoked only there, by an older backup
             raise PolicyDenied(f"project {project_id}'s key is not revoked (a shredded key is never reinstated)")
@@ -1973,7 +2104,9 @@ class ControlPlane:
             raise Unavailable(f"reinstate of {project_id} refused: {report.reason or 'chain verification failed'} "
                               f"(the store is read-only; human restore required; the key stays revoked)")
         try:                                       # there first: while it does not answer nothing is reinstated, and the owner's file is tried again
-            self._ordered_there(project_id, "reinstate", {**decision, "reason": reason})
+            if dp.expiry.service is not None:
+                with self.sent(project_id, "reinstatement of its key", {**decision, "at": decision["verified_at"]}, reason=reason):
+                    self._ordered_there(project_id, "reinstate", {**decision, "reason": reason})
         except BaseException:
             if here == "REVOKED":
                 dp.cipher.block(project_id, "REVOKED")
@@ -1989,7 +2122,8 @@ class ControlPlane:
                 dp.cipher.block(project_id, "REVOKED")
             raise
         with quotas.decided():                     # the record names the owners, whom only the project's own content says: it opens again now
-            return self._record_key_status(project_id, "ACTIVE", reason, decision)
+            return self._record_key_status(project_id, "ACTIVE", reason, decision,
+                                           then=self.done(project_id, decision["authorization"], like={"kind": "reinstatement of its key"}))
 
     @quotas.one_act
     def shred_project(self, project_id: str, *, reason: str, authorization: Any = None,
@@ -2015,9 +2149,10 @@ class ControlPlane:
             raise PolicyDenied(f"project {project_id} is already shredded")     # V-YBB-03: one that did not end may get a new order
         # checkpoint 23 fix wave 2 (P2-POLICY-CORE-01): the intent keeps the owner's signed envelope (and the prior
         # status and verification time it was checked against) so its completion re-verifies the owner, not the row
-        intent = self._record_key_status(project_id, "SHRED_PENDING", reason, decision,
-                                         {"envelope": decision["envelope"], "prior": decision["prior"],
-                                          "verified_at": decision["verified_at"]})
+        with self.sent(project_id, "shred of its keys", {**decision, "at": decision["verified_at"]}):         # until its end: nothing of the project opens from here on
+            intent = self._record_key_status(project_id, "SHRED_PENDING", reason, decision,
+                                             {"envelope": decision["envelope"], "prior": decision["prior"],
+                                              "verified_at": decision["verified_at"]})
         return self._complete_shred(project_id, intent)
 
     def _verified_shred_intent(self, project_id: str, intent: str) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -2050,9 +2185,10 @@ class ControlPlane:
         if not isinstance(grant, Mapping) or not grant.get("decided_by") or not grant.get("nonce") \
                 or grant.get("authorization") != rec.get("authorization") or grant.get("nonce") != rec.get("nonce"):
             raise PolicyDenied(f"shred intent {intent}: the owner authorization it keeps is not the one it records")
-        with dp.cipher.before_shred(project_id):
-            self.require_project_owner(project_id, grant["decided_by"], f"shred intent {intent}",
-                                       takes_nothing=dp.kms.project_status(project_id) == "SHREDDED")      # then only its proof is missing
+        if not self._is_sent(project_id, rec["authorization"]):      # sent before: the service may have followed, so it is ended, and the owner is the same
+            with dp.cipher.before_shred(project_id):
+                self.require_project_owner(project_id, grant["decided_by"], f"shred intent {intent}",
+                                           takes_nothing=dp.kms.project_status(project_id) == "SHREDDED")      # then only its proof is missing
         for r in rows:
             if r["_id"] != intent and r.get("intent") != intent and (
                     r.get("nonce") == grant["nonce"] or r.get("authorization") == grant["authorization"]):
@@ -2074,7 +2210,8 @@ class ControlPlane:
         rec = {**rec, "by": by}
         dp.cipher.block(project_id, "SHREDDED")
         # DEC28-05: there first. While that fails nothing opens the content here, no key is destroyed yet, the intent stays and is finished later
-        there = self._ordered_there(project_id, "shred", rec)
+        with self.sent(project_id, "shred of its keys", {**rec, "at": rec.get("verified_at") or rec["at"]}, stands=True):
+            there = self._ordered_there(project_id, "shred", rec)
         with self.store.transaction() as u:                 # P7-IR07: the signer is its owner at the moment the keys go, not only when asked
             if why := quotas.lost(ReadView(u)):
                 raise PolicyDenied(f"shred intent {intent}: {why}")
@@ -2109,7 +2246,8 @@ class ControlPlane:
         out["record"] = self._record_key_status(
             project_id, "SHREDDED", rec["reason"], rec,
             {"intent": intent, "proof_id": proof_id, "proof_envelope_sha256": env_sha,
-             **{k: v for k, v in out.items() if k not in ("project", "record", "proof_id")}}, owners=rec.get("project_owners"))
+             **{k: v for k, v in out.items() if k not in ("project", "record", "proof_id")}}, owners=rec.get("project_owners"),
+            then=self.done(project_id, rec["authorization"], like={"kind": "shred of its keys"}))
         out["status"] = "SHREDDED"
         return out
 
@@ -2181,7 +2319,7 @@ class ControlPlane:
                 from asmh.security.api import RetentionIncomplete
                 raise RetentionIncomplete(f"nothing was deleted: {why}")
             return step()
-        for name, step in (("holds", self.finish_holds), ("shreds", lambda: self.complete_project_shreds(escalate=True)), ("revoked", self.finish_key_status), ("content", lambda: ended(dp.expiry.run, lambda: bool(dp.expiry.due()))),
+        for name, step in (("orders", self.finish_orders), ("holds", self.finish_holds), ("shreds", lambda: self.complete_project_shreds(escalate=True)), ("revoked", self.finish_key_status), ("content", lambda: ended(dp.expiry.run, lambda: bool(dp.expiry.due()))),
                            ("retention", lambda: ended(dp.lifecycle.run, dp.store.any_due))):
             try:
                 out[name] = step()
