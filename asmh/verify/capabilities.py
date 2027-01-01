@@ -876,7 +876,7 @@ _AMOUNT_RULES: tuple[tuple[re.Pattern, str], ...] = (
     (re.compile(rf"(?<![\w-])((?:loan|stay|course|rental|contract|lease|booking)s?\s+(?:of|over))\s+{_LONGS}(?=\s+(?:has|have)\s+(?:a|an|\d+)\s)"), r"\1 value"),
     (re.compile(rf"(?<![\w-])((?:term|age)\s+(?:is|must\s+be))\s+(?:between|from)\s+\d+\s+(?:and|to)\s+\d+\s+{_LONG}(?=\s*(?:$|[.,;]))"), r"\1 value"),
     # "the due date is 14 days later", "the trip ends 3 days later"
-    (re.compile(rf"(?<![\w-])(dates?\s+(?:is|are)|{_THING}\s+(?:ends?|starts?|begins?))\s+{_NUMS1}\s+{_UNIT_DAY}\s+(?:later|earlier)(?=\s*(?:$|[.;]))"), r"\1 value"),
+    (re.compile(rf"(?<![\w-])(dates?\s+(?:is|are)|{_THING}\s+ends?)\s+{_NUMS1}\s+{_UNIT_DAY}\s+(?:later|earlier)(?=\s*[.;]?\s*$)"), r"\1 value"),
     # "60 seconds are 1 minute", "3661 seconds = 1 hour, 1 minute and 1 second", "95 minutes are rounded up to 2 hours"
     (re.compile(rf"{_START}{_TIMES}\s*(?:=|(?:is|are|equals?|makes?)(?:\s+(?:exactly|the\s+same\s+as))?\s|(?:is|are|count|counts)\s+(?:(?:rounded|round)\s+(?:up\s+|down\s+)?to|"
                 rf"(?:counted|charged|billed|converted)\s+(?:as|to|into)|as)\s)\s*{_TIMES}(?=\s*(?:$|[.;]))"), r"\1value"),
