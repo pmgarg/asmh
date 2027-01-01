@@ -41,6 +41,17 @@ def test_the_requirements_state_every_part_of_the_request(monkeypatch):
         assert lint_criteria(d["acceptance_criteria"]) == [], d["title"]
     reqs = [{"id": f"r{n}", "state": "APPROVED", **d} for n, d in enumerate(drafts, 1)]
     assert list(coverage_findings(P.TASK, reqs)) == []
+    assert len({d["title"] for d in drafts}) == len(drafts)
+
+
+def test_each_limit_of_the_request_is_a_requirement_of_its_own(monkeypatch):
+    """The owner refused "No login, database, outside service or web page" as not singular in the free run of 1 January."""
+    monkeypatch.setitem(F.REQUEST_TEXT, _Project.prj, P.TASK)
+    for d in P.drafts(_Project):
+        for text in (d["title"], d["statement"]):
+            named = [w for w in ("login", "database", "outside service", "web page", "8080", "standard library", "file or") if w in text.lower()]
+            assert len(named) <= 1, (d["title"], named)
+        assert len(d["prohibitions"]) <= 1, d["title"]
 
 
 def answer(url):
