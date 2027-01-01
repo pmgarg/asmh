@@ -22,6 +22,7 @@ from asmh.sched.phase2_trajectory import RegistryMissing
 from asmh.thread.api import evidence_status
 from asmh.verify.service import DockerExecutor
 from tests.dev import test_integration_flow as IF
+from tests.dev.methods_signed import sign_methods
 from tests.dev import test_verify_isolation as TVI
 from tests.dev import test_verify_protected_store as PS
 from tests.dev import test_verify_service as TVS
@@ -158,6 +159,7 @@ class Flow:
         p.fire("task", self.task, "T06", IF.RUNTIME, token=self.tok)
         p.clock.advance(days=30)
         p.cp.dispatcher.drain()
+        sign_methods(p.cp, p.prj)                 # the yes to how the criteria are verified ran out meanwhile, so the person is asked again
 
     def _target(self, n, characteristic, target):
         """A drafted NON_FUNCTIONAL requirement."""
