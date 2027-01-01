@@ -357,7 +357,7 @@ class PiAdapter(ContainerAdapter):
     def run_budget(self, request: Mapping[str, Any], strategy: Mapping[str, Any]) -> dict[str, Any]:
         """What the reminder about the run's budget (FR-CX-04) is reckoned from: the run's budget and its model's prices, only when the run
         has reminders. Advice: the ledger at the gateway is what holds the budget."""
-        if (strategy.get("optional") or {}).get("reminders") is not True:
+        if not (strategy.get("optional") or {}).get("reminders"):
             return {}
         prof = self.model_profile_of(request) if self.model_profile_of is not None else None
         return {"run_budget": {**request["budget"], "pricing": dict((prof or {}).get("pricing") or {})}}

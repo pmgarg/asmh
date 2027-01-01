@@ -14,10 +14,9 @@ from typing import Any, Mapping
 
 from asmh.adapters.api import TRAJECTORY_RECORD, context_strategy_of
 from asmh.api.api import usage_records_of
-from asmh.context.api import recovery_hint
+from asmh.context.api import optional_settings, recovery_hint, reminder_numbers, reminders
 from asmh.core.api import ReadView, record_digest, thaw
-from asmh.evals.optimiser.control_map import CONFIG_FILE, Harness, contract, seen_as
-from asmh.evals.optimiser.security_suite import candidate_module
+from asmh.evals.optimiser.control_map import Harness, seen_as
 
 CONTROLLER = "asmh-verification-controller"
 DIAGNOSED = "diagnosis.recorded"
@@ -92,8 +91,7 @@ def _calls(run: RunSeen) -> list[dict[str, Any]]:
 
 def behaviours(seen: Seen, harness: Harness) -> dict[str, list[dict[str, Any]]]:
     """Occasion -> the spans that show it, one per run: {"run_id", "seq", "span_digest"} with the call at which it first stood."""
-    (path,) = contract()["tunable_constants"]
-    rules = candidate_module(harness, path)
+    numbers = reminder_numbers(harness.config().get("context.reminders") or True)        # switched off, the usual ones tell what it would have said
     out: dict[str, list[dict[str, Any]]] = {}
     for run in seen.runs:
         calls = _calls(run)
@@ -101,28 +99,33 @@ def behaviours(seen: Seen, harness: Harness) -> dict[str, list[dict[str, Any]]]:
             continue
 
         def due(n: int) -> set[str]:
-            return {r["key"].partition("/")[0] for r in rules.reminders(calls[:n])}
+            return {r["key"].partition("/")[0] for r in reminders(calls[:n], numbers=numbers)}
         for key in sorted(due(len(calls))):                          # an occasion that stood once stays: find the first call by halving
             n = bisect_left(range(1, len(calls) + 1), True, key=lambda k: key in due(k)) + 1
             e = next(x for x in run.events if x["seq"] == calls[n - 1]["seq"])
             out.setdefault(key, []).append({"run_id": run.run_id, "seq": e["seq"], "span_digest": record_digest(thaw(e))})
-        if run.budget_used >= rules.BUDGET:
+        if run.budget_used >= numbers["budget"]:
             out.setdefault("BUDGET_80", []).append({"run_id": run.run_id, "seq": calls[-1]["seq"], "span_digest": record_digest(run.budget_used)})
     return out
+
+
+def _optional(harness: Harness) -> dict[str, Any]:
+    """The optional strategies of this harness, as the strategy record of a run names them."""
+    cfg = harness.config()
+    return optional_settings(cfg, guard=cfg.get("context.guard") is True, phase=8)
 
 
 def units_seen(unit: str, harness: Harness, seen: Seen) -> int:
     """In how many runs of the trial this unit of the harness was in force AND its occasion came up (0: it showed nothing)."""
     how, _, occasion = seen_as(unit).partition("/")
-    path, _, name = unit.partition("#")
     value = harness.setting(unit)
     strategies = {r.run_id: r.strategy or {} for r in seen.runs}
     if how == "STRATEGY":
         names = {value} if isinstance(value, str) else {value.get("default"), *(value.get("per_model") or {}).values(), *(value.get("per_task_kind") or {}).values()}
         return sum(s.get("strategy") in names for s in strategies.values())
     key = "error_recovery_hints" if how == "HINT" else "reminders"
-    on = value is True if path == CONFIG_FILE else True
-    in_force = {r for r, s in strategies.items() if s and ((s.get("optional") or {}).get(key) is True) == on}
+    wanted = _optional(harness).get(key)
+    in_force = {r for r, s in strategies.items() if s and (s.get("optional") or {}).get(key) == wanted}
     if how == "HINT":
         return sum(r.hinted and r.run_id in in_force for r in seen.runs)
     came = behaviours(seen, harness)
@@ -133,12 +136,12 @@ def units_seen(unit: str, harness: Harness, seen: Seen) -> int:
 def strategy_problems(harness: Harness, seen: Seen) -> list[str]:
     """Runs of a trial that did not run with this harness's settings: what they show says nothing about it."""
     cfg = harness.config()
-    want = {"reminders": cfg.get("context.reminders") is True, "error_recovery_hints": cfg.get("context.error_recovery_hints") is True}
+    want = _optional(harness)
     spec = cfg.get("context.strategy", "compact")
     names = {spec} if isinstance(spec, str) else {spec.get("default"), *(spec.get("per_model") or {}).values(), *(spec.get("per_task_kind") or {}).values()}
     out = [] if seen.runs else [f"{seen.trace_ref}: no run is recorded"]
     for r in seen.runs:
         s = r.strategy or {}
-        if not s or s.get("strategy") not in names or any(((s.get("optional") or {}).get(k) is True) != v for k, v in want.items()):
+        if not s or s.get("strategy") not in names or any((s.get("optional") or {}).get(k) != want.get(k) for k in ("reminders", "error_recovery_hints")):
             out.append(f"{r.run_id}: its recorded context strategy is not the one of the evaluated harness")
     return out

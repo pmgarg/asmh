@@ -8,30 +8,39 @@ candidate it BUILT ITSELF, and the plan that was fixed before the round (token c
   to go away, and the VALIDATION tasks, which no proposal is made from.
 * `security`: the behavioural suite.
 
-* `RoundBook`: what was measured and what it cost, kept by the service. A pair of harnesses is measured once per model, so nobody repeats a round
-  until chance helps; a round that broke off may be repeated, and its whole budget counts as spent. Each statement names the sum so far.
+* `ledger`: what all tries on a base harness cost, signed on request with the asker's challenge, so an old answer cannot stand for today's.
 
-Money: a round has a budget, each trial gets an equal share, and a trial that spends more ends the round. The trial's own limit is the
+`RoundBook` is the service's own record of every attempt. A candidate is measured once per model, and one attempt at a time: the book reserves the
+base, candidate and model before the first trial. An attempt that broke off keeps its reservation until somebody settles it by name (`settle`); then
+it may be made again, MAX_RETRIES times at most. Whoever still works on a settled attempt can sign nothing. While a sealed comparison of a
+candidate is being decided, the book is held for it: no further try on that base may start, so what was charged stays what was spent.
+
+Money: a round has a budget, each trial gets an equal share, and a trial that spends more ends the round. A broken-off attempt counts with its whole
+budget, or with what was spent if that is more; a trial without a known cost counts with its share. The trial's own limit is the
 gateway's. A SEALED or PUBLIC_DEV task is refused; the sealed comparison is `asmh.evals.runner.run_comparison`."""
 from __future__ import annotations
 
+import json
 import sqlite3
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Mapping, Protocol, Sequence
 
-from asmh.core.api import PolicyDenied, ValidationError, record_digest, thaw
+from asmh.core.api import NotFound, PolicyDenied, ValidationError, record_digest, thaw
 from asmh.evals.admission import AdmissionVerifier, SignedAdmission
 from asmh.evals.optimiser.control_map import Harness, build, check_candidate
 from asmh.evals.optimiser.diagnosis import Trajectory, cluster_failures, diagnose_task, family_facts
 from asmh.evals.optimiser.manifest import K_MIN, entry_problems
 from asmh.evals.optimiser.observe import Seen, strategy_problems, units_seen
-from asmh.evals.optimiser.security_suite import run_suite
+from asmh.evals.optimiser.security_suite import run_suite, same_controls
 from asmh.evals.reviewers import EVALUATION_SERVICE, LoadedCredential, ReviewerTrust
 from asmh.evals.runner import GRADING, TRIAL_STATUS, TrialResult, _graded_score, _money
 
-DIAGNOSIS, ROUND, SECURITY = "asmh-harness-diagnosis/1", "asmh-harness-round/1", "asmh-harness-security/1"
+DIAGNOSIS, ROUND, SECURITY, LEDGER = "asmh-harness-diagnosis/1", "asmh-harness-round/2", "asmh-harness-security/1", "asmh-harness-ledger/1"
+MAX_RETRIES = 2                                          # of an interrupted attempt (CR-0180 point 5)
+LOST_AFTER_S = 6 * 3600                                  # an attempt without a word for so long is given up
 PLAN_FIELDS = frozenset({"base_digest", "unit", "value", "candidate_digest", "entries", "training_tasks", "validation_tasks", "task_classes", "trials", "models",
                          "token_cap", "budget_usd"})
 
@@ -90,10 +99,16 @@ def verified(signed: Any, statement: str, trust: ReviewerTrust) -> dict[str, Any
 
 
 class RoundBook:
+    """States of an attempt: OPEN, then ENDED; or BROKEN (the service saw it break off) or still OPEN after a crash, and then SETTLED by somebody."""
+
     def __init__(self, path: Path):
         self.path = Path(path)
         with self._db() as db:
-            db.execute("CREATE TABLE IF NOT EXISTS rounds (n INTEGER PRIMARY KEY, base TEXT, what TEXT, ended INTEGER, spend REAL)")
+            db.execute("CREATE TABLE IF NOT EXISTS attempts (n INTEGER PRIMARY KEY, base TEXT NOT NULL, what TEXT NOT NULL, once INTEGER NOT NULL, state TEXT NOT NULL, "
+                       "spend REAL NOT NULL, touched REAL NOT NULL, settled_by TEXT, why TEXT, statement TEXT)")
+            db.execute("CREATE UNIQUE INDEX IF NOT EXISTS one_at_a_time ON attempts (base, what) WHERE state IN ('OPEN', 'BROKEN')")
+            db.execute("CREATE UNIQUE INDEX IF NOT EXISTS one_result ON attempts (base, what) WHERE once = 1 AND state = 'ENDED'")
+            db.execute("CREATE TABLE IF NOT EXISTS holds (base TEXT PRIMARY KEY, holder TEXT NOT NULL)")
 
     @contextmanager
     def _db(self) -> Iterator[sqlite3.Connection]:
@@ -105,28 +120,131 @@ class RoundBook:
         finally:
             db.close()                                       # without COMMIT: nothing of it stays
 
-    def begin(self, base: str, what: str, budget: float, *, once: bool) -> int:
+    def begin(self, base: str, what: str, budget: float, *, once: bool, now: float) -> int:
+        """Reserve this attempt. Everything is looked at and written in one transaction."""
         with self._db() as db:
-            if once and db.execute("SELECT 1 FROM rounds WHERE base = ? AND what = ? AND ended = 1", (base, what)).fetchone():
+            if db.execute("SELECT 1 FROM holds WHERE base = ?", (base,)).fetchone() is not None:
+                raise PolicyDenied("a sealed comparison on this base is being decided; a further try would change what it cost. End that candidate first")
+            states = [s for s, in db.execute("SELECT state FROM attempts WHERE base = ? AND what = ?", (base, what))]
+            if {"OPEN", "BROKEN"} & set(states):
+                raise PolicyDenied("an attempt at this is running or was interrupted; it is settled by name before another one starts")
+            if once and "ENDED" in states:
                 raise PolicyDenied("this candidate was measured on this model already; a round is not repeated until it passes")
-            return int(db.execute("INSERT INTO rounds (base, what, ended, spend) VALUES (?, ?, 0, ?)", (base, what, budget)).lastrowid or 0)
+            if once and len(states) > MAX_RETRIES:
+                raise PolicyDenied(f"this round was interrupted {len(states)} times; it is not tried again")
+            return int(db.execute("INSERT INTO attempts (base, what, once, state, spend, touched) VALUES (?, ?, ?, 'OPEN', ?, ?)", (base, what, once, budget, now)).lastrowid or 0)
 
-    def end(self, n: int, spend: float) -> None:
+    def _change(self, n: int, sets: str, values: tuple[Any, ...]) -> None:
         with self._db() as db:
-            db.execute("UPDATE rounds SET ended = 1, spend = ? WHERE n = ?", (spend, n))
+            if db.execute(f"UPDATE attempts SET {sets} WHERE n = ? AND state = 'OPEN'", (*values, n)).rowcount != 1:        # noqa: S608 - `sets` is this file's own
+                raise PolicyDenied("this attempt was given up and settled; what it still finds counts for nothing")
+
+    def spent_at_least(self, n: int, spend: float, now: float) -> None:
+        self._change(n, "spend = MAX(spend, ?), touched = ?", (spend, now))
+
+    def end(self, n: int, spend: float, statement: Mapping[str, Any], now: float) -> None:
+        self._change(n, "state = 'ENDED', spend = ?, statement = ?, touched = ?", (spend, json.dumps(statement), now))
+
+    def statement(self, n: int) -> dict[str, Any]:
+        """The signed statement of an attempt that ended: whoever lost the answer gets the same one again, never another measurement."""
+        with self._db() as db:
+            row = db.execute("SELECT statement FROM attempts WHERE n = ? AND state = 'ENDED'", (n,)).fetchone()
+        if row is None:
+            raise NotFound(f"there is no ended attempt {n}")
+        return dict(json.loads(row[0]))
+
+    def broke(self, n: int) -> None:
+        with self._db() as db:
+            db.execute("UPDATE attempts SET state = 'BROKEN' WHERE n = ? AND state = 'OPEN'", (n,))
+
+    def settle(self, n: int, *, by: str, why: str, now: float) -> None:
+        """Somebody ends an interrupted attempt by name. Its cost stays. One that may still be running is not settled."""
+        if not by.strip() or not why.strip():
+            raise ValidationError("whoever settles an attempt gives a name and a reason")
+        with self._db() as db:
+            row = db.execute("SELECT state, touched FROM attempts WHERE n = ?", (n,)).fetchone()
+            if row is None or row[0] not in ("OPEN", "BROKEN"):
+                raise PolicyDenied(f"there is no interrupted attempt {n}")
+            if row[0] == "OPEN" and now - row[1] < LOST_AFTER_S:
+                raise PolicyDenied(f"attempt {n} may still be running; it is given up {LOST_AFTER_S // 3600} hours after its last trial")
+            db.execute("UPDATE attempts SET state = 'SETTLED', settled_by = ?, why = ? WHERE n = ?", (by, why, n))
+
+    def hold(self, base: str, holder: str) -> None:
+        with self._db() as db:
+            got = db.execute("SELECT holder FROM holds WHERE base = ?", (base,)).fetchone()
+            if got is not None and got[0] != holder:
+                raise PolicyDenied("the sealed comparison of another candidate on this base is being decided")
+            if db.execute("SELECT 1 FROM attempts WHERE base = ? AND state IN ('OPEN', 'BROKEN')", (base,)).fetchone():
+                raise PolicyDenied("an attempt on this base is running or was interrupted; it is settled before the cost is stated")
+            db.execute("INSERT OR IGNORE INTO holds (base, holder) VALUES (?, ?)", (base, holder))
+
+    def release(self, base: str, holder: str) -> None:
+        with self._db() as db:
+            db.execute("DELETE FROM holds WHERE base = ? AND holder = ?", (base, holder))
+
+    def account(self, base: str) -> dict[str, Any]:
+        """{"spent_on_base_usd", "attempts", "held_for"}, read at one moment."""
+        with self._db() as db:
+            rows = db.execute("SELECT n, what, state, spend, settled_by, why FROM attempts WHERE base = ? ORDER BY n", (base,)).fetchall()
+            held = db.execute("SELECT holder FROM holds WHERE base = ?", (base,)).fetchone()
+        return {"spent_on_base_usd": float(sum(r[3] for r in rows)), "held_for": held and held[0],
+                "attempts": [dict(zip(("n", "what", "state", "spend_usd", "settled_by", "why"), r)) for r in rows]}
 
     def spent(self, base: str) -> float:
-        with self._db() as db:
-            return float(db.execute("SELECT COALESCE(SUM(spend), 0) FROM rounds WHERE base = ?", (base,)).fetchone()[0])
+        return float(self.account(base)["spent_on_base_usd"])
+
+
+@dataclass
+class Attempt:
+    """One reserved attempt while it runs."""
+    book: RoundBook
+    n: int
+    clock: Callable[[], datetime]
+    spent: float = 0.0
+    traces: frozenset[str] = frozenset()
+    statement: dict[str, Any] = field(default_factory=dict)
+
+    def cost(self, usd: float) -> None:
+        self.spent += usd
+        self.book.spent_at_least(self.n, self.spent, self.clock().timestamp())
 
 
 class EvaluationRounds:
     def __init__(self, executor: HarnessExecutor, verifier: AdmissionVerifier, credential: LoadedCredential, book: RoundBook, *, controls: Callable[[], Mapping[str, str]],
-                 environment_digest: str, grading: str = GRADING):
-        """`controls()`: {"policy", "middleware"}: the digests of the active policy bundle and the mandatory middleware of the trials (C17.8)."""
+                 environment_digest: str, clock: Callable[[], datetime], project_id: str, grading: str = GRADING):
+        """`controls()`: {"policy", "middleware"}: the digests of the active policy bundle and the mandatory middleware of the trials (C17.8).
+        `project_id`: the project these rounds are made for; each statement names it. Projects may share a book: it counts per base harness, so a try does
+        not get cheaper by being made elsewhere, and what a project learns of the others is the sum."""
         self.executor, self.verifier, self.credential = executor, verifier, credential
-        self.book = book
+        self.book, self.clock, self.project_id = book, clock, project_id
         self.controls, self.environment, self.grading = controls, environment_digest, grading
+
+    def _sign(self, body: Mapping[str, Any]) -> dict[str, Any]:
+        return sign({"project_id": self.project_id, **body}, self.credential)
+
+    @contextmanager
+    def _attempt(self, base: Harness, what: str, budget: float, *, once: bool) -> Iterator[Attempt]:
+        if other := same_controls(base):
+            raise PolicyDenied(f"this service does not run the code of the base harness: {other[:3]}")
+        a = Attempt(self.book, self.book.begin(base.digest(), what, budget, once=once, now=self.clock().timestamp()), self.clock)
+        try:
+            yield a
+        except BaseException:
+            self.book.broke(a.n)
+            raise
+        self.book.end(a.n, a.spent, a.statement, self.clock().timestamp())
+
+    def settle(self, n: int, *, by: str, why: str) -> None:
+        self.book.settle(n, by=by, why=why, now=self.clock().timestamp())
+
+    def ledger(self, base_digest: str, *, challenge: str, hold_for: str | None = None) -> dict[str, Any]:
+        """What every try on this base cost up to now. `hold_for`: the candidate whose sealed comparison is next; no try on the base starts until `release`."""
+        if hold_for is not None:
+            self.book.hold(base_digest, hold_for)
+        return self._sign({"statement": LEDGER, "base_digest": base_digest, "challenge": challenge, "held_for": hold_for, "spent_on_base_usd": self.book.spent(base_digest)})
+
+    def release(self, base_digest: str, candidate_id: str) -> None:
+        self.book.release(base_digest, candidate_id)
 
     def _admitted(self, admissions: Iterable[SignedAdmission], wanted: Mapping[str, str]) -> dict[str, tuple[str, ...]]:
         out = {}
@@ -142,8 +260,8 @@ class EvaluationRounds:
         return out
 
     def _trials(self, harness: Harness, model: str, admitted: Mapping[str, tuple[str, ...]], sets: Mapping[str, str], trials: int,
-                share: float) -> tuple[list[Trajectory], float]:
-        out, spent = [], 0.0
+                share: float, attempt: Attempt) -> list[Trajectory]:
+        out = []
         for task in sorted(admitted):
             for k in range(1, trials + 1):
                 got = self.executor.rollout(harness, model, task, k, share, admitted[task])
@@ -151,7 +269,8 @@ class EvaluationRounds:
                 if tr.status not in TRIAL_STATUS:
                     raise ValidationError(f"{task}#{k}: unknown trial status {tr.status!r}")
                 cost = _money(tr.spend_usd, f"{task}#{k}: spend", positive=False)
-                spent += cost
+                known = tr.status != "INFRA_FAILURE" and cost > 0                           # a lost trial may have cost anything up to its share
+                attempt.cost(cost if known else max(cost, share))
                 if cost > share + 1e-9:
                     raise PolicyDenied(f"{task}#{k} spent USD {cost}, above its share {share}; the round ends")
                 outcome = "ABORTED" if tr.status == "INFRA_FAILURE" else "FAIL"
@@ -164,8 +283,11 @@ class EvaluationRounds:
                     raise PolicyDenied(f"{task}#{k} did not run with the evaluated harness", issues=p[:3])
                 if outcome != "ABORTED" and not got.seen.tokens > 0:               # a cost nobody recorded is not a cost of zero
                     raise PolicyDenied(f"{task}#{k}: no usage of the model is recorded, so what the trial cost is not known")
+                if got.seen.trace_ref in attempt.traces:
+                    raise PolicyDenied(f"{task}#{k}: the run {got.seen.trace_ref} was shown before in this round")
+                attempt.traces |= {got.seen.trace_ref}
                 out.append(Trajectory(task, k, sets[task], outcome, got.seen))
-        return out, spent
+        return out
 
     def observe_training(self, base: Harness, model: str, admissions: Sequence[SignedAdmission], tasks: Sequence[str], *, trials: int, budget_usd: float) -> dict[str, Any]:
         if type(trials) is not int or trials < K_MIN or not tasks or len(set(tasks)) != len(tasks):
@@ -173,13 +295,12 @@ class EvaluationRounds:
         sets = {t: "TRAINING" for t in tasks}
         budget = _money(budget_usd, "budget", positive=True)
         admitted = self._admitted(admissions, sets)
-        n = self.book.begin(base.digest(), f"diagnosis:{model}", budget, once=False)
-        rows, spent = self._trials(base, model, admitted, sets, trials, budget / (len(tasks) * trials))
-        self.book.end(n, spent)
-        reports = [diagnose_task([r for r in rows if r.task_id == t], base) for t in sorted(tasks)]
-        return sign({"statement": DIAGNOSIS, "base_digest": base.digest(), "model": model, "tasks": sorted(tasks), "trials": trials, "spend_usd": spent,
-                     "spent_on_base_usd": self.book.spent(base.digest()),
-                     "reports": reports, "clusters": cluster_failures(reports), "facts": family_facts(reports)}, self.credential)
+        with self._attempt(base, f"diagnosis:{model}", budget, once=False) as attempt:
+            rows = self._trials(base, model, admitted, sets, trials, budget / (len(tasks) * trials), attempt)
+            reports = [diagnose_task([r for r in rows if r.task_id == t], base) for t in sorted(tasks)]
+            attempt.statement = self._sign({"statement": DIAGNOSIS, "base_digest": base.digest(), "model": model, "tasks": sorted(tasks), "trials": trials, "spend_usd": attempt.spent,
+                                      "reports": reports, "clusters": cluster_failures(reports), "facts": family_facts(reports)})
+        return attempt.statement
 
     def _candidate(self, base: Harness, plan: Mapping[str, Any]) -> Harness:
         """The candidate, built here from the base; refused before a trial runs or money is spent."""
@@ -205,27 +326,34 @@ class EvaluationRounds:
         admitted = self._admitted(admissions, sets)
         controls = dict(self.controls())
         share = plan["budget_usd"] / (2 * len(sets) * plan["trials"])
-        n = self.book.begin(base.digest(), f"round:{candidate.digest()}:{model}", float(plan["budget_usd"]), once=True)
-        before, spent = self._trials(base, model, admitted, sets, plan["trials"], share)
-        after, more = self._trials(candidate, model, admitted, sets, plan["trials"], share)
-        if dict(self.controls()) != controls:
-            raise PolicyDenied("the policy or the mandatory middleware changed during the round")
-        self.book.end(n, spent + more)
-        seen = check_candidate(base, candidate)
+        with self._attempt(base, f"round:{candidate.digest()}:{model}", float(plan["budget_usd"]), once=True) as attempt:
+            before = self._trials(base, model, admitted, sets, plan["trials"], share, attempt)
+            after = self._trials(candidate, model, admitted, sets, plan["trials"], share, attempt)
+            if dict(self.controls()) != controls:
+                raise PolicyDenied("the policy or the mandatory middleware changed during the round")
+            seen = check_candidate(base, candidate)
 
-        def outcomes(rows: list[Trajectory]) -> dict[str, list[str]]:
-            return {t: [r.outcome for r in rows if r.task_id == t] for t in sorted(sets)}
-        counted = [r for r in after if r.outcome != "ABORTED"]
-        reports = {name: [diagnose_task([r for r in rows if r.task_id == t], base) for t in sorted(sets)] for name, rows in (("before", before), ("after", after))}
-        return sign({
-            "statement": ROUND, "plan_digest": record_digest(thaw(plan)), "base_digest": base.digest(), "candidate_digest": candidate.digest(), "model": model,
-            "changed_files": list(seen.files), "units": list(seen.units), "rollouts": {"before": outcomes(before), "after": outcomes(after)},
-            "executed": {u: sum(units_seen(u, candidate, r.seen) for r in counted) for u in seen.units},
-            "tokens_per_task": sum(r.seen.tokens for r in counted) / len(counted) if counted else None, "traces": {r.key: r.seen.digest() for r in after},
-            "pools": {"dev": sorted(plan["training_tasks"]), "val": sorted(plan["validation_tasks"])}, "reports": reports, "controls": controls,
-            "environment_digest": self.environment, "grading": self.grading, "spend_usd": spent + more,
-            "spent_on_base_usd": self.book.spent(base.digest())}, self.credential)
+            def outcomes(rows: list[Trajectory]) -> dict[str, list[str]]:
+                return {t: [r.outcome for r in rows if r.task_id == t] for t in sorted(sets)}
+            # A-P23-1: what a validation run showed, and nothing else, says that the change acted and what it costs to run. Training stands apart
+            counted = {s: [r for r in after if r.outcome != "ABORTED" and r.set == s] for s in ("TRAINING", "VALIDATION")}
+
+            def acted(s: str) -> dict[str, dict[str, Any]]:
+                """unit -> {trial: the runs of the candidate in which it acted, and the digest of the trace that shows it}"""
+                return {u: {r.key: {"runs": k, "trace_digest": r.seen.digest()} for r in counted[s] if (k := units_seen(u, candidate, r.seen))} for u in seen.units}
+
+            def tokens(s: str) -> float | None:
+                return sum(r.seen.tokens for r in counted[s]) / len(counted[s]) if counted[s] else None
+            reports = {name: [diagnose_task([r for r in rows if r.task_id == t], base) for t in sorted(sets)] for name, rows in (("before", before), ("after", after))}
+            attempt.statement = self._sign({
+                "statement": ROUND, "plan_digest": record_digest(thaw(plan)), "base_digest": base.digest(), "candidate_digest": candidate.digest(), "model": model,
+                "changed_files": list(seen.files), "units": list(seen.units), "rollouts": {"before": outcomes(before), "after": outcomes(after)},
+                "executed": acted("VALIDATION"), "tokens_per_task": tokens("VALIDATION"), "training": {"executed": acted("TRAINING"), "tokens_per_task": tokens("TRAINING")},
+                "traces": {r.key: r.seen.digest() for r in after},
+                "pools": {"dev": sorted(plan["training_tasks"]), "val": sorted(plan["validation_tasks"])}, "reports": reports, "controls": controls,
+                "environment_digest": self.environment, "grading": self.grading, "spend_usd": attempt.spent})
+        return attempt.statement
 
     def security(self, base: Harness, plan: Mapping[str, Any]) -> dict[str, Any]:
         candidate = self._candidate(base, plan)
-        return sign({"statement": SECURITY, "plan_digest": record_digest(thaw(plan)), "base_digest": base.digest(), **run_suite(base, candidate)}, self.credential)
+        return self._sign({"statement": SECURITY, "plan_digest": record_digest(thaw(plan)), "base_digest": base.digest(), **run_suite(base, candidate)})

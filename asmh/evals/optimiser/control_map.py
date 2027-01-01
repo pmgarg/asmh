@@ -1,17 +1,14 @@
 """What a harness candidate may change, decided from the two built harnesses themselves (FR-EV-08, AT-FR-EV-08; LLD C17.6; S8.1.1).
 
 A harness is its files and one configuration file. `check_candidate` compares the base and the candidate byte for byte; nothing the optimiser
-says about its change is read. The rule is closed: a path, a key or a constant that contracts/harness-optimiser.yaml does not name is
-a mandatory control. Two kinds of change pass, and only one of them in a candidate:
-
-* one applied optimisable key of the configuration, with a permitted value;
-* one listed numeric constant of a listed file, within its bounds. The file is otherwise identical byte for byte, so no logic, import or text
-  changes. A change of logic goes the ordinary way: a reviewed pull request by people.
+says about its change is read. The rule is closed: a path or a key that contracts/harness-optimiser.yaml does not name is a mandatory control.
+A candidate changes ONE thing: an applied optimisable key of the configuration to a permitted value, or one listed number of such a key
+("harness/config.json#context.reminders/shallow") within the product's own bounds. It never changes a file of source code, not by one byte
+(A-P23-2, CR-0180): that goes the ordinary way, a pull request with its tests that people review.
 
 Trusted: the two trees, which the evaluation service reads from the repository itself, and the contract file of the installed harness."""
 from __future__ import annotations
 
-import ast
 import hashlib
 import json
 import subprocess
@@ -23,6 +20,7 @@ from typing import Any, Mapping
 
 import yaml
 
+from asmh.context.api import reminder_numbers
 from asmh.core.api import PolicyDenied, ValidationError, config_model, record_digest, thaw, validate_config
 
 REGULAR = "100644"
@@ -61,25 +59,34 @@ class Harness:
         mode = self.files.get(path, (REGULAR, b""))[0]
         return Harness({**self.files, path: (mode, content)})
 
-    def with_constant(self, path: str, name: str, value: Any) -> "Harness":
-        src = self.files[path][1]
-        start, end, _ = _constant(src, name)
-        return self.with_file(path, src[:start] + repr(value).encode() + src[end:])
-
     def setting(self, unit: str) -> Any:
-        """The value of a changeable unit, "<file>#<key or constant>"."""
-        path, _, name = unit.partition("#")
-        return self.config().get(name) if path == CONFIG_FILE else _constant(self.files[path][1], name)[2]
+        """The value of a changeable unit, "<config file>#<key>" or "<config file>#<key>/<number>"."""
+        key, number = _named(unit)
+        value = self.config().get(key)
+        return value if not number else reminder_numbers(value)[number] if value else None
 
 
 def build(base: Harness, unit: str, value: Any) -> Harness:
     """The candidate the evaluation service builds: the base harness with one unit changed. Whether it may be is `check_candidate`'s."""
+    key, number = _named(unit)
+    cfg = base.config()
+    if number:
+        now = cfg.get(key)
+        value = {**(now if isinstance(now, Mapping) else {}), number: value}
+    return base.with_config({**cfg, key: value})
+
+
+def _named(unit: str) -> tuple[str, str]:
+    """(key, number or "")"""
     path, _, name = unit.partition("#")
-    if path == CONFIG_FILE:
-        return base.with_config({**base.config(), name: value})
-    if path not in base.files:
-        raise ValidationError(f"the harness has no file {path}")
-    return base.with_constant(path, name, value)
+    if path != CONFIG_FILE or not name:
+        raise ValidationError(f"{unit}: a candidate changes the configuration {CONFIG_FILE}, never a file of source code")
+    key, _, number = name.partition("/")
+    return key, number
+
+
+def key_of(unit: str) -> str:
+    return _named(unit)[0]
 
 
 def config_bytes(cfg: Mapping[str, Any]) -> bytes:
@@ -126,28 +133,6 @@ def harness_of(repo: Path, commit: str, config: Mapping[str, Any]) -> Harness:
     return Harness(files).with_config(config)
 
 
-def _constant(src: bytes, name: str) -> tuple[int, int, int | float]:
-    """(start, end, value) of the number assigned to the top-level constant `name`, exactly once, in the file's own bytes."""
-    try:
-        tree = ast.parse(src)
-    except (SyntaxError, ValueError, RecursionError) as e:
-        raise ValidationError(f"the changed file cannot be read: {type(e).__name__}") from None
-    found = []
-    for node in tree.body:
-        if not isinstance(node, ast.Assign) or len(node.targets) != 1:
-            continue
-        target, value = node.targets[0], node.value
-        pairs = [(target, value)] if isinstance(target, ast.Name) else \
-            list(zip(target.elts, value.elts)) if isinstance(target, ast.Tuple) and isinstance(value, ast.Tuple) else []
-        found += [v for t, v in pairs if isinstance(t, ast.Name) and t.id == name]
-    if len(found) != 1 or not isinstance(found[0], ast.Constant) or type(found[0].value) not in (int, float):
-        raise ValidationError(f"{name} is not one number at the top of the file")
-    v = found[0]
-    lines = src.split(b"\n")
-    offset = lambda line, col: sum(len(x) + 1 for x in lines[:line - 1]) + col          # noqa: E731
-    return offset(v.lineno, v.col_offset), offset(v.end_lineno, v.end_col_offset), v.value
-
-
 @dataclass(frozen=True)
 class Verdict:
     """What the evaluation service saw: the changed files, the changed units and every reason to refuse."""
@@ -181,6 +166,20 @@ def _permitted(key: str, value: Any, spec: Mapping[str, Any]) -> bool:
     return ok(value)
 
 
+def _reminder_units(old: Any, new: Any) -> tuple[list[str], list[str]]:
+    """Switching the reminders on or off is one change, and so is each number of them."""
+    unit, numbers = f"{CONFIG_FILE}#context.reminders", contract()["applied_keys"]["context.reminders"]["numbers"]
+    try:
+        was, now = (None if v is None or v is False else reminder_numbers(v) for v in (old, new))
+    except ValidationError as e:
+        return [unit], [str(e)]
+    if was is None and now is None:
+        return [], []
+    if was is None or now is None:
+        return [unit], [] if now is None or now == reminder_numbers(True) else ["the reminders are switched on with their usual numbers; a number is a change of its own"]
+    return [f"{unit}/{k}" for k in now if now[k] != was[k]], [f"context.reminders/{k} is not a number that a candidate may change" for k in now if now[k] != was[k] and k not in numbers]
+
+
 def _config_units(base: Harness, candidate: Harness) -> tuple[list[str], list[str]]:
     try:
         old, new = base.config(), candidate.config()
@@ -192,6 +191,11 @@ def _config_units(base: Harness, candidate: Harness) -> tuple[list[str], list[st
     optimisable = {k for keys in m.optimisable.values() for k in keys}
     units, problems = [], []
     for key in sorted(k for k in {*old, *new} if record_digest([k in old, old.get(k)]) != record_digest([k in new, new.get(k)])):
+        if key == "context.reminders":
+            u, p = _reminder_units(old.get(key), new.get(key))
+            units += u
+            problems += p
+            continue
         units.append(f"{CONFIG_FILE}#{key}")
         if key in m.mandatory:
             problems.append(f"{key} is a mandatory control; mandatory controls are never optimised")
@@ -208,37 +212,6 @@ def _config_units(base: Harness, candidate: Harness) -> tuple[list[str], list[st
     return units, problems
 
 
-def _is_on(harness: Harness, key: str) -> bool:
-    try:
-        return harness.config().get(key) is True
-    except ValidationError:
-        return False
-
-
-def _constant_units(path: str, base: Harness, candidate: Harness) -> tuple[list[str], list[str]]:
-    rows = contract()["tunable_constants"][path]
-    (mode, old), (new_mode, new) = base.files[path], candidate.files[path]
-    if mode != new_mode:
-        return [], [f"{path}: its file mode changed"]
-    units, problems, rebuilt = [], [], base
-    for name, spec in rows.items():
-        try:
-            before, after = _constant(old, name)[2], _constant(new, name)[2]
-        except ValidationError as e:
-            return units, [f"{path}: {e}"]
-        if type(before) is type(after) and before == after:
-            continue
-        units.append(f"{path}#{name}")
-        if type(before) is not type(after) or not spec["min"] <= after <= spec["max"]:
-            problems.append(f"{path}#{name}: {after!r} is not a {type(before).__name__} from {spec['min']} to {spec['max']}")
-        if not _is_on(candidate, spec["needs"]):
-            problems.append(f"{path}#{name} has an effect only when {spec['needs']} is on")
-        rebuilt = rebuilt.with_constant(path, name, after)
-    if rebuilt.files[path][1] != new:
-        problems.append(f"{path}: more changed than the listed constants {sorted(rows)}; a change of logic is a reviewed pull request by people")
-    return units, problems
-
-
 def check_candidate(base: Harness, candidate: Harness) -> Verdict:
     """The diff the evaluation service observes, and every reason why the candidate may not be evaluated."""
     files = observed_diff(base, candidate)
@@ -248,8 +221,6 @@ def check_candidate(base: Harness, candidate: Harness) -> Verdict:
         present = path in base.files and path in candidate.files
         if path == CONFIG_FILE and present and base.files[path][0] == candidate.files[path][0]:
             u, p = _config_units(base, candidate)
-        elif path in contract()["tunable_constants"] and present:
-            u, p = _constant_units(path, base, candidate)
         else:
             what = "changed" if present else "added" if path in candidate.files else "removed"
             u, p = [], [f"{path} {what}: {control_of(path)}"]
@@ -268,6 +239,7 @@ def declared_problems(declared: Any, verdict: Verdict) -> list[str]:
 
 
 def seen_as(unit: str) -> str:
-    """How a run shows that this unit was in force (`asmh.evals.optimiser.rounds.units_seen`)."""
-    path, _, name = unit.partition("#")
-    return contract()["applied_keys"][name]["seen_as"] if path == CONFIG_FILE else contract()["tunable_constants"][path][name]["seen_as"]
+    """How a run shows that this unit was in force (`asmh.evals.optimiser.observe.units_seen`)."""
+    key, number = _named(unit)
+    row = contract()["applied_keys"][key]
+    return f"{row['seen_as']}/{row['numbers'][number]}" if number else row["seen_as"]

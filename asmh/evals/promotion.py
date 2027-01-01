@@ -12,9 +12,8 @@ PROMOTE only when ALL of these hold; anything missing or failing is REJECT with 
    floors and ACTIVE policies); the changed keys are computed from the two documents and must all be optimisable
    keys of the registry in force (optimisable-capabilities.yaml with the approved overlays), never mandatory keys. The
    mandatory-controls digests in the report must be equal. A candidate whose source tree differs from the
-   baseline's is REJECTED unless the two built harnesses are given (`harnesses`): they must have exactly the source trees that the evidence
-   binds, and the control map of the optimiser (C17.6, asmh.evals.optimiser.control_map) must find nothing in their difference but what a
-   candidate may change. Only numbers that the map lists pass it; every other change of code needs a reviewed change by people.
+   baseline's is REJECTED in phase 0: code-level changes need the mandatory-control path map of the harness
+   optimiser (C17.6, a later phase), so they cannot be shown free of mandatory controls here.
 4. The statistical rule: the three matched-budget baselines (BEST_OF_N, SEQUENTIAL_REFINEMENT, HARNESS_SCALING)
    within 5% of the candidate's budget; at least 10 paired tasks; against each, the Bonferroni-corrected 95% lower
    bound of the mean paired difference >= the minimum meaningful improvement (a policy may raise it, never lower). It holds as well with
@@ -28,7 +27,6 @@ from typing import Any, Mapping
 
 from asmh.core.api import PolicyDenied, ValidationError, config_model, record_digest, validate_config
 from asmh.evals.admission import _mac
-from asmh.evals.optimiser.control_map import Harness, check_candidate
 from asmh.evals.reviewers import EVALUATION_SERVICE, LoadedCredential, ReviewerTrust
 from asmh.evals.runner import grading_problem, lost_as_passed, verify_report_digest
 from asmh.evals.stats import ACCEPTANCE_MIN_TASKS, paired_lower_bound_t
@@ -108,23 +106,9 @@ def _config_changes(report: Mapping, candidate: str, candidate_config: Mapping |
     return changed, errors
 
 
-def _source_changes(body: Mapping, harnesses: tuple[Harness, Harness] | None) -> list[str]:
-    trees = (body.get("baseline_tree"), body.get("candidate_tree"))
-    if trees[0] == trees[1]:
-        return []
-    if harnesses is None:
-        return ["SR-23: the candidate changes source code; without the two built harnesses the mandatory-control path map (C17.6) cannot show "
-                "that no mandatory control changed"]
-    if trees != tuple(h.source_digest() for h in harnesses):
-        return ["SR-23: the built harnesses are not the source trees that the evaluation evidence binds"]
-    return [f"SR-23: {p}" for p in check_candidate(*harnesses).problems]
-
-
 def sr23_promotion(report: Mapping, candidate: str, *, evidence: Mapping | None = None,
                    trust: ReviewerTrust | None = None, candidate_config: Mapping | None = None,
-                   baseline_config: Mapping | None = None, policy_mmi: float | None = None,
-                   harnesses: tuple[Harness, Harness] | None = None) -> dict:
-    """`harnesses`: the built baseline and candidate harness, for a candidate whose source differs."""
+                   baseline_config: Mapping | None = None, policy_mmi: float | None = None) -> dict:
     errors: list[str] = []
     if not verify_report_digest(report):
         return _out("REJECT", ["SR-23: report digest does not verify"], {})
@@ -145,7 +129,9 @@ def sr23_promotion(report: Mapping, candidate: str, *, evidence: Mapping | None 
         su = body.get("sealed_use") or {}
         if su.get("state") != "RETIRED" or su.get("report_digest") != report["report_digest"]:
             errors.append("SR-23: no sealed final evaluation bound to this report (sealed set RETIRED for it)")
-        errors += _source_changes(body, harnesses)
+        if body.get("candidate_tree") != body.get("baseline_tree"):
+            errors.append("SR-23: the candidate changes source code; code-level changes need the mandatory-control "
+                          "path map of the harness optimiser (C17.6), not available in phase 0")
     if report.get("status") != "COMPLETE":
         errors.append(f"SR-23: report status {report.get('status')!r}, not COMPLETE")
     if report.get("purpose") != "ACCEPTANCE":

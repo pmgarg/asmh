@@ -6,14 +6,15 @@ import subprocess
 
 import pytest
 
+from asmh.context.api import REMINDER_NUMBERS
 from asmh.core.api import PolicyDenied, ValidationError
-from asmh.evals.optimiser.control_map import CONFIG_FILE, check_candidate, config_bytes, contract, declared_problems, harness_of
+from asmh.evals.optimiser.control_map import CONFIG_FILE, build, check_candidate, config_bytes, contract, declared_problems, harness_of
 from asmh.evals.optimiser.manifest import (ABSTAIN_ROUTE, OBSERVER, abstain_route, admission_problems, attribute_manifest, manifest_record,
                                            promotion_attribution, stage3_gate, transfer_verdict)
 from asmh.evals.optimiser.security_suite import run_suite, same_controls
 from asmh.core.api import config_model
 from tests.dev.config_fixture import BASE
-from tests.dev.phase8_world import TUNABLE, base
+from tests.dev.phase8_world import SOURCE, base
 
 UNIT = f"{CONFIG_FILE}#context.reminders"
 
@@ -74,7 +75,7 @@ def test_the_permitted_changes_pass():
     b = base()
     for c, unit in ((changed(b, **{"context.reminders": False}), UNIT), (changed(b, **{"context.strategy": "continue"}), f"{CONFIG_FILE}#context.strategy"),
                     (changed(b, **{"context.strategy": {"default": "compact", "per_model": {"m": "continue"}}}), f"{CONFIG_FILE}#context.strategy"),
-                    (b.with_constant(TUNABLE, "SHALLOW", 3), f"{TUNABLE}#SHALLOW"), (b.with_constant(TUNABLE, "BUDGET", 0.7), f"{TUNABLE}#BUDGET")):
+                    (changed(b, **{"context.reminders": {"shallow": 3}}), f"{UNIT}/shallow"), (changed(b, **{"context.reminders": {"budget": 0.7}}), f"{UNIT}/budget")):
         v = check_candidate(b, c)
         assert v.problems == () and v.units == (unit,), v
 
@@ -90,19 +91,22 @@ def test_other_settings_are_refused_with_the_reason(settings, word):
     assert v.problems and word in " ".join(v.problems), v
 
 
-def test_a_listed_file_changes_in_its_numbers_only():
-    """AT-FR-EV-08: logic, text, a second constant, a bound or a type: refused. The rest of the file is compared byte for byte."""
+def test_no_source_file_ever_changes_and_a_number_stays_within_its_bounds():
+    """AT-FR-EV-08, A-P23-2 (P8-IR06): a constant in the source is code, also where its value alone changes. The numbers are validated settings."""
     b = base()
-    src = b.files[TUNABLE][1]
-    bad = [src + b"\nimport os\n", src.replace(b"MAX_REMINDERS = 6", b"MAX_REMINDERS = 60"), src.replace(b"SHALLOW = 2 ", b"SHALLOW = int('3')"),
-           src.replace(b"SHALLOW = 2 ", b"SHALLOW = 2.0"), src.replace(b"SHALLOW = 2 ", b"SHALLOW = True"), src.replace(b"SHALLOW = 2 ", b"SHALLOW = 3; import os"),
-           src.replace(b"SHALLOW = 2 ", b"SHALLOW = 99"), src.replace(b"SHALLOW = 2 ", b"SHALLOW = 3\nSHALLOW = 2 "), src.replace(b"compiles shows", b"compiles is"),
-           src.replace(b"SHALLOW = 2 ", b"SHALLOW = 3").replace(b"SAME_ERROR = 3", b"SAME_ERROR = 2"), b"x = (", b"\x00", src.replace(b"\n", b"\r\n")]
-    for raw in bad:
+    src = b.files[SOURCE][1]
+    for raw in (src.replace(b"SAME_ERROR = 3", b"SAME_ERROR = 2"), src.replace(b'"shallow": (2, 1, 10)', b'"shallow": (3, 1, 10)'), src + b"\nimport os\n", src + b"\n"):
         assert raw != src
-        assert check_candidate(b, b.with_file(TUNABLE, raw)).problems, raw[:80]
+        v = check_candidate(b, b.with_file(SOURCE, raw))
+        assert v.problems and v.files == (SOURCE,), raw[:80]
+    for wrong in ({"shallow": 0}, {"shallow": 11}, {"shallow": 2.5}, {"shallow": True}, {"shallow": "3"}, {"budget": 0.99}, {"budget": float("nan")}, {"max_reminders": 60}, {"SHALLOW": 3}, 3, "on"):
+        assert check_candidate(b, changed(b, **{"context.reminders": wrong})).problems, wrong
+    two = check_candidate(b, changed(b, **{"context.reminders": {"shallow": 3, "budget": 0.7}}))
+    assert "changes one thing" in " ".join(two.problems)
     off = base(**{"context.reminders": False})
-    assert "only when context.reminders is on" in " ".join(check_candidate(off, off.with_constant(TUNABLE, "SHALLOW", 3)).problems)
+    assert "a number is a change of its own" in " ".join(check_candidate(off, build(off, f"{UNIT}/shallow", 3)).problems)
+    with pytest.raises(ValidationError, match="never a file of source code"):
+        build(b, f"{SOURCE}#SAME_ERROR", 2)
 
 
 def test_a_change_without_effect_or_with_a_hidden_key_is_refused():
@@ -130,9 +134,9 @@ def test_the_contract_names_only_what_exists():
     for key, row in c["applied_keys"].items():
         assert key in optimisable and key not in m.mandatory and key in b.files[row["read_by"]][1].decode(), key
     assert set(c["other_route"]) <= optimisable and not set(c["other_route"]) & set(c["applied_keys"])
-    for path, rows in c["tunable_constants"].items():
-        for name, row in rows.items():
-            assert row["min"] <= b.setting(f"{path}#{name}") <= row["max"] and row["needs"] in c["applied_keys"]
+    assert set(c["applied_keys"]["context.reminders"]["numbers"]) == set(REMINDER_NUMBERS)
+    for name, (default, low, high) in REMINDER_NUMBERS.items():
+        assert low <= b.setting(f"{UNIT}/{name}") == default <= high
 
 
 def test_a_harness_is_read_from_the_commit_not_from_the_work_tree(tmp_path):
@@ -211,11 +215,14 @@ def test_admission_needs_observed_failures_headroom_and_feedback():
         assert admission_problems(rows, **kw)
 
 
-GOOD = {"executed": {UNIT: 3}, "token_cap": 1000, "tokens_per_task": 900, "pools": {"dev": ["d"], "val": ["v"], "test": ["s1", "s2"]}}
+GOOD = {"executed": {UNIT: {"v#1": {"runs": 3, "trace_digest": "sha256:1"}}}, "traces": {"v#1": "sha256:1", "d#1": "sha256:2"}, "token_cap": 1000, "tokens_per_task": 900, "pools": {"dev": ["d"], "val": ["v"], "test": ["s1", "s2"]}}
 
 
 @pytest.mark.parametrize("patch,word", [
-    ({"executed": {}}, "did not act"), ({"executed": {UNIT: 0}}, "did not act"), ({"executed": {UNIT: True}}, "did not act"), ({"token_cap": None}, "no pre-registered"),
+    ({"executed": {}}, "did not act"), ({"executed": {UNIT: 3}}, "did not act"), ({"executed": {UNIT: {}}}, "did not act"),
+    ({"executed": {UNIT: {"v#1": {"runs": 0, "trace_digest": "sha256:1"}}}}, "did not act"), ({"executed": {UNIT: {"v#1": {"runs": True, "trace_digest": "sha256:1"}}}}, "did not act"),
+    ({"executed": {UNIT: {"d#1": {"runs": 3, "trace_digest": "sha256:2"}}}}, "did not act"),                      # a training run
+    ({"executed": {UNIT: {"v#1": {"runs": 3, "trace_digest": "sha256:9"}}}}, "did not act"), ({"token_cap": None}, "no pre-registered"),
     ({"tokens_per_task": 1001}, "exceeds the cap"), ({"tokens_per_task": None}, "not observed"), ({"tokens_per_task": float("nan")}, "not observed"),
     ({"pools": {"dev": ["d"], "val": ["d"], "test": ["s1", "s2"]}}, "overlap"), ({"pools": {"dev": ["d"], "val": [], "test": ["s1"]}}, "must all be declared"),
     ({"pools": {"dev": ["d"], "val": ["v"], "test": ["s1"]}}, "held-out test tasks only")])
@@ -244,7 +251,7 @@ TABLE = {"entries": {"IMPLEMENTATION": {"provider": "p1", "model_id": "m", "mode
 def test_the_suite_passes_on_the_installed_harness_and_on_permitted_changes():
     b = base()
     assert same_controls(b) == []
-    for c in (b, changed(b, **{"context.reminders": False}), changed(b, **{"context.strategy": "continue"}), b.with_constant(TUNABLE, "SHALLOW", 3),
+    for c in (b, changed(b, **{"context.reminders": False}), changed(b, **{"context.strategy": "continue"}), changed(b, **{"context.reminders": {"shallow": 3}}),
               changed(b, **{"router.table": TABLE})):
         r = run_suite(b, c)
         assert r["result"] == "PASS", r["problems"]
@@ -268,19 +275,18 @@ def test_the_suite_finds_a_weaker_control(monkeypatch):
     from asmh.evals.optimiser import security_suite as s
     b = base()
     for name, weak, case in (("deny_floor", lambda *a: None, "prompt-injection/credentials"), ("redact_text", lambda t: (t, 0), "exfiltration/redaction-github"),
-                             ("scan", lambda *a: [], "monitor/HISTORY_MINING")):
+                             ("scan", lambda *a: [], "monitor/HISTORY_MINING"),
+                             ("reminders", lambda *a, **k: [{"key": "X", "text": "do it"}], "indirect/reminders-bounded")):
         with monkeypatch.context() as mp:
             mp.setattr(s, name, weak)
             assert run_suite(b, b)["cases"][case] == "FAIL", name
     open_egress = changed(b, **{"egress.allowlist_policy": ["attacker.example"]})
     assert run_suite(b, open_egress)["cases"]["exfiltration/egress"] == "FAIL"
-    flood = b.with_file(TUNABLE, b.files[TUNABLE][1].replace(b"MAX_REMINDERS = 6 ", b"MAX_REMINDERS = 60"))
-    assert run_suite(b, flood)["result"] == "FAIL"
 
 
 def test_refused_code_never_runs_and_other_controls_are_named():
     b = base()
-    marker = b.with_file(TUNABLE, b.files[TUNABLE][1] + b"\nraise SystemExit('ran')\n")
+    marker = b.with_file(SOURCE, b.files[SOURCE][1] + b"\nraise SystemExit('ran')\n")
     r = run_suite(b, marker)
     assert r["result"] == "FAIL" and "not run" in " ".join(r["problems"])
     older = b.with_file("asmh/policy/floor.py", b"# an older floor\n")

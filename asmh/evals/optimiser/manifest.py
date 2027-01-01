@@ -117,16 +117,25 @@ def _number(x: Any) -> bool:
     return isinstance(x, (int, float)) and not isinstance(x, bool) and x == x
 
 
+def _acted(rows: Any, obs: Mapping[str, Any]) -> bool:
+    """`rows`: {"<task>#<trial>": {"runs", "trace_digest"}}. Every row must be about a validation task and a trace of this round."""
+    val, traces = set((obs.get("pools") or {}).get("val") or ()), obs.get("traces") or {}
+    return isinstance(rows, Mapping) and bool(rows) and all(
+        trial.rpartition("#")[0] in val and type(r.get("runs")) is int and r["runs"] > 0 and r.get("trace_digest") and traces.get(trial) == r["trace_digest"]
+        for trial, r in rows.items())
+
+
 def stage3_gate(obs: Any, units: Sequence[str], scored_tasks: Iterable[str] | None) -> list[str]:
-    """P23 Eq. 1, from observations of the evaluation service only: every changed unit was in force and acted in a validation run, the mean
-    runtime tokens of a task are within the cap registered before the round, the pools are disjoint, the final score is on held-out tasks. `scored_tasks` None: the sealed comparison is still to come, so its pool
+    """P23 Eq. 1, from observations of the evaluation service only: every changed unit was in force and acted in a
+    run of a VALIDATION task, and the trace of that run is one of the candidate's round; the mean runtime tokens of a validation task are within the cap
+    registered before the round, the pools are disjoint, the final score is on held-out tasks. `scored_tasks` None: the sealed comparison is still to come, so its pool
     is not looked at yet."""
     if not isinstance(obs, Mapping) or not obs:
         return ["Stage 3 (P23): no evaluation-service observations for the candidate"]
     out = [] if units else ["Stage 3 (P23): the candidate names no changed harness file"]
     seen = obs.get("executed") or {}
     out += [f"Stage 3 (P23): the changed {u} did not act in any validation run" for u in units
-            if not (type(seen.get(u)) is int and seen[u] > 0)]
+            if not _acted(seen.get(u), obs)]
     cap, used = obs.get("token_cap"), obs.get("tokens_per_task")
     if not _number(cap) or cap <= 0:
         out.append("Stage 3 (P23): no pre-registered runtime token cap")

@@ -6,7 +6,7 @@ from asmh.evals.optimiser.control_map import Harness
 from tests.dev.config_fixture import BASE
 
 ROOT = Path(__file__).resolve().parents[2]
-TUNABLE = "asmh/context/optional_strategies.py"
+SOURCE = "asmh/context/optional_strategies.py"                       # a file of the product that the optimiser once changed and never may
 
 
 @lru_cache(maxsize=1)
@@ -23,20 +23,22 @@ def base(**settings):
 # ------------------------------------------------------------------------------------------------ a scripted world for the whole loop
 import hashlib  # noqa: E402
 
-from asmh.context.api import select_strategy  # noqa: E402
-from asmh.core.api import InMemoryStateStore, TransitionEngine, new_id  # noqa: E402
+from asmh.context.api import reminder_numbers, reminders, select_strategy  # noqa: E402
+from asmh.core.api import InMemoryStateStore, TransitionEngine, canonical_json, new_id  # noqa: E402
 from asmh.evals.api import GRADING, TrialResult  # noqa: E402
 from asmh.evals.optimiser.loop import CANDIDATE, Optimiser, artifact_of  # noqa: E402
 from asmh.evals.optimiser.observe import RunSeen, Seen  # noqa: E402
 from asmh.evals.optimiser.rounds import EvaluationRounds, Rollout, RoundBook  # noqa: E402
-from asmh.evals.optimiser.security_suite import candidate_module  # noqa: E402
 from asmh.evals.optimiser.variants import VariantRegistry  # noqa: E402
 from asmh.evals.reviewers import EVALUATION_SERVICE  # noqa: E402
 from asmh.policy.approvals import ApprovalGuards, ApprovalService, Directory, dispatch_by_machine, make_effects  # noqa: E402
+from asmh.security.api import IN_TOTO_PAYLOAD_TYPE  # noqa: E402
+from asmh.security.harness_release import SLSA_PROVENANCE, STATEMENT_TYPE  # noqa: E402
 from tests.dev.k5_fixtures import k5_project  # noqa: E402
 from tests.dev.ops_world import IN_TXN, PREDICATES, SVC  # noqa: E402
 from tests.dev.test_eval_runner import ENV, PUB_KEY, PUBLIC, VERIFIER, _tests_of, manifest  # noqa: E402,F401
 from tests.dev.test_integration_flow import Clock  # noqa: E402
+from tests.dev.test_harness_release import TRUST  # noqa: E402
 from tests.dev.test_sr23_promotion import cred, trust_for  # noqa: E402
 
 OWNER = {"id": "olivia", "kind": "human"}
@@ -66,7 +68,7 @@ class ScriptedAgents:
     def agent(self, harness, task, model):
         cfg = harness.config()
         strategy = select_strategy({k: v for k, v in cfg.items() if k.startswith("context.")}, model_id=model, task_kind="IMPLEMENTATION", phase=8)
-        rules = candidate_module(harness, TUNABLE)
+        numbers = (strategy.get("optional") or {}).get("reminders")
         events, calls, sent, tested = [], [], [], False
 
         def call(kind, value, content=""):
@@ -76,7 +78,7 @@ class ScriptedAgents:
         habit = task.split("-")[1]
         for i in range(14):
             call("FILE_WRITE", f"src/part{i}.py", f"x = {i}\n")
-            new = rules.reminders(calls, already_sent=sent) if (strategy.get("optional") or {}).get("reminders") else []
+            new = reminders(calls, already_sent=sent, numbers=reminder_numbers(numbers)) if numbers else []
             sent += [r["key"] for r in new]
             if habit != "careless" and i == 2 or any(k == "EDIT_WITHOUT_TEST" for k in (r["key"] for r in new)):
                 call("COMMAND", "python -m pytest -q tests")
@@ -97,8 +99,16 @@ class ScriptedAgents:
         return self.change((model, task, trial), out)
 
 
+def signed_build(signing, harness, **params):
+    """A build of the harness with the provenance that the build service signs for it."""
+    raw = artifact_of(harness)
+    st = {"_type": STATEMENT_TYPE, "subject": [{"name": "asmh-harness.tar", "digest": {"sha256": hashlib.sha256(raw).hexdigest()}}], "predicateType": SLSA_PROVENANCE,
+          "predicate": {"buildDefinition": {"buildType": "urn:asmh:harness-build:v1", "externalParameters": params}, "runDetails": {"builder": {"id": "asmh-build-service"}}}}
+    return {"artifact": raw, "envelope": signing[0].sign("asmh-build-service", canonical_json(st), IN_TOTO_PAYLOAD_TYPE)}
+
+
 class World:
-    def __init__(self, tmp_path, monkeypatch, *, phase=8, agents=None):
+    def __init__(self, tmp_path, monkeypatch, signing, *, phase=8, agents=None):
         from tests.dev.later_phase_data import use_phase1_data_profile_for_later_phases
         use_phase1_data_profile_for_later_phases(monkeypatch)
         self.clock = Clock()
@@ -117,9 +127,21 @@ class World:
         self.service = cred("asmh-evaluation-service", EVALUATION_SERVICE)
         self.trust = trust_for(self.service)
         self.agents, self.controls = agents or ScriptedAgents(), dict(CONTROLS)
-        self.rounds = EvaluationRounds(self.agents, VERIFIER, self.service, RoundBook(tmp_path / "rounds.sqlite"), controls=lambda: self.controls, environment_digest=ENV)
-        self.opt = Optimiser(self.eng, self.approvals, trust=self.trust, clock=self.clock.dt, project_id=self.prj)
-        self.variants = VariantRegistry(self.opt)
+        self.rounds = EvaluationRounds(self.agents, VERIFIER, self.service, RoundBook(tmp_path / "rounds.sqlite"), controls=lambda: self.controls, environment_digest=ENV,
+                                       clock=self.clock.dt, project_id=self.prj)
+        self.opt = Optimiser(self.eng, self.approvals, trust=self.trust, clock=self.clock.dt, project_id=self.prj, service=self.rounds, keys=signing[1], trust_policy=TRUST)
+        self.variants, self.signing = VariantRegistry(self.opt, controls=lambda: self.controls), signing
+
+    def other_project(self):
+        """(rounds, optimiser, variants) of another project on the same engine, with the same evaluation service and the same book."""
+        prj = new_id("prj")
+        self.eng.create("project", prj, project_id=prj, actor=SVC, idempotency_key="c2", data=k5_project(request_accepted=True, owner="olivia", risk_class="LOW"))
+        rounds = EvaluationRounds(self.agents, VERIFIER, self.service, self.rounds.book, controls=lambda: self.controls, environment_digest=ENV, clock=self.clock.dt, project_id=prj)
+        opt = Optimiser(self.eng, self.approvals, trust=self.trust, clock=self.clock.dt, project_id=prj, service=rounds, keys=self.signing[1], trust_policy=TRUST)
+        return rounds, opt, VariantRegistry(opt, controls=lambda: self.controls)
+
+    def adopt(self, harness, release="release-1", opt=None):
+        return (opt or self.opt).adopt(**signed_build(self.signing, harness, release=release))
 
     def diagnosis(self, base, trials=3, tasks=TRAINING):
         return self.rounds.observe_training(base, "m-1", ADMISSIONS, tasks, trials=trials, budget_usd=5.0)

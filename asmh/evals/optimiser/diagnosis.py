@@ -4,7 +4,7 @@
   one failed trial is STOCHASTIC, never a cause.
 * `cluster_failures`: the benchmark's overview. A cause is established when it RECURS within a task and is more frequent among failed than
   among passed trials of the tasks; otherwise its root cause is UNKNOWN, and a person looks at it (never a repair of a guessed cause).
-* `label_accuracy`: against independent people's labels. Agents' labels are reported apart and by that name; they establish no accuracy.
+* `label_accuracy`: against the labels of two independent people for each failure. Agents' labels are reported apart and by that name; they establish no accuracy.
 
 A signal is a label of the controller's diagnosis (C13.10) or an occasion that the controller's record of the calls shows (observe.behaviours).
 A classifier's label counts only while the classifier is calibrated, as in C13.10."""
@@ -17,9 +17,10 @@ from asmh.core.api import PolicyDenied, ValidationError, record_digest
 from asmh.evals.optimiser.control_map import Harness
 from asmh.evals.optimiser.observe import Seen, behaviours
 from asmh.evals.reviewers import LABELLER, ReviewerTrust
-from asmh.verify.api import wilson_upper
+from asmh.verify.api import person_of, wilson_upper
 
 RECUR = 2                                       # failed trials of ONE task that show the same signal
+LABELLERS = 2                                   # independent people who label a failure before it counts (CR-0180 point 6)
 OUTCOMES = ("PASS", "FAIL", "ABORTED")
 ROOT_CAUSE = {
     "MISSING_CONTEXT": "CONTEXT_FAILURE", "FM-1.4": "CONTEXT_FAILURE", "SPEC_AMBIGUITY": "MISSING_INFORMATION", "FM-2.2": "MISSING_INFORMATION",
@@ -145,38 +146,65 @@ def label_body(task_id: str, trace_digest: str, root_cause: str) -> dict[str, st
     return {"statement": "asmh-failure-cause-label/1", "task_id": task_id, "trace_digest": trace_digest, "root_cause": root_cause}
 
 
+def _people(labels: Sequence[Mapping[str, Any]], diagnosed: Mapping[str, str], tasks: Mapping[str, str], trust: ReviewerTrust | None,
+            authors: Iterable[str]) -> tuple[dict[str, dict[str, str]], list[str]]:
+    """({trace digest: {person: cause}}, refusals). A label counts with the signature of a registered LABELLER, and the register has to say which
+    person holds that key: two keys of one person are one labeller."""
+    entries = trust.register.entries if trust is not None else []
+    wrote = set(authors) | {person_of(e) for e in entries if e["identity"] in set(authors)} - {""}
+    out: dict[str, dict[str, str]] = {}
+    refused, twice = [], set()
+    for x in labels:
+        digest, cause, by = x["trace_digest"], x["root_cause"], x.get("by")
+        try:
+            if trust is None:
+                raise PolicyDenied("nobody can check the signature")
+            trust.verify(by, LABELLER, x.get("key_id") or "", label_body(tasks[digest], digest, cause), x.get("signature"), "failure label")
+            person = person_of(trust.register.find(by, LABELLER, x["key_id"]))
+            if not person:
+                raise PolicyDenied("the register does not say which person holds this key (the owner adds 'person' to the entry)")
+            if by in wrote or person in wrote:
+                raise PolicyDenied("whoever wrote or chose the examples does not label them")
+        except PolicyDenied as e:
+            refused.append(f"{by}: {e}")
+            continue
+        if out.setdefault(digest, {}).setdefault(person, cause) != cause:
+            twice.add((digest, person))
+    for digest, person in twice:
+        del out[digest][person]
+        refused.append(f"{person}: two different causes for the same failure")
+    return out, refused
+
+
+def _compared(diagnosed: Mapping[str, str], agreed: Mapping[str, str]) -> dict[str, Any]:
+    n, right = len(agreed), sum(diagnosed[d] == c for d, c in agreed.items())
+    if not n:
+        return {"n": 0, "right": 0}
+    low, high = 1 - wilson_upper(n - right, n), wilson_upper(right, n)
+    return {"n": n, "right": right, "accuracy": round(right / n, 4), "ci95": [round(low, 4), round(high, 4)],
+            "wrong": sorted({f"{diagnosed[d]} for {c}" for d, c in agreed.items() if diagnosed[d] != c})}
+
+
 def label_accuracy(diagnosed: Mapping[str, str], labels: Sequence[Mapping[str, Any]], *, trust: ReviewerTrust | None, tasks: Mapping[str, str],
                    authors: Iterable[str] = ()) -> dict[str, Any]:
     """`diagnosed`: trace digest -> root cause of our diagnosis; `tasks`: trace digest -> task id. A label: {trace_digest, root_cause, by, kind}
-    with kind AGENT, or kind HUMAN with {key_id, signature} of a registered LABELLER who is none of `authors` (who wrote or chose the examples)."""
-    rows: dict[str, dict[str, str]] = {"HUMAN": {}, "AGENT": {}}
-    refused = []
-    for x in labels:
-        digest, cause = x.get("trace_digest"), x.get("root_cause")
-        if digest not in diagnosed or cause not in CAUSES or x.get("kind") not in rows:
-            refused.append(f"{x.get('by')}: not a label of a diagnosed failure")
-            continue
-        if x["kind"] == "HUMAN":
-            try:
-                if trust is None or x["by"] in set(authors):
-                    raise PolicyDenied("not independent, or nobody can check the signature")
-                trust.verify(x["by"], LABELLER, x.get("key_id") or "", label_body(tasks[digest], digest, cause), x.get("signature"), "failure label")
-            except PolicyDenied as e:
-                refused.append(f"{x.get('by')}: {e}")
-                continue
-        if rows[x["kind"]].setdefault(digest, cause) != cause:
-            rows[x["kind"]][digest] = "DISPUTED"
-
-    def compare(given: Mapping[str, str]) -> dict[str, Any]:
-        agreed = {d: c for d, c in given.items() if c != "DISPUTED"}
-        right = sum(diagnosed[d] == c for d, c in agreed.items())
-        out: dict[str, Any] = {"n": len(agreed), "right": right, "disputed": len(given) - len(agreed), "of": len(diagnosed)}
-        if agreed:
-            low, high = 1 - wilson_upper(len(agreed) - right, len(agreed)), wilson_upper(right, len(agreed))
-            out |= {"accuracy": round(right / len(agreed), 4), "ci95": [round(low, 4), round(high, 4)],
-                    "wrong": sorted({f"{diagnosed[d]} for {c}" for d, c in agreed.items() if diagnosed[d] != c})}
-        return out
-    human = compare(rows["HUMAN"])
-    return {"against_people": {"status": "MEASURED" if human["n"] else "NOT_ESTABLISHED", **human},
-            "against_agents": {"status": "ADVISORY", "note": "answers of agents, not independent human labels; they establish no accuracy", **compare(rows["AGENT"])},
-            "refused": refused}
+    with kind AGENT, or kind HUMAN with {key_id, signature}. Against people a failure counts only when LABELLERS different independent people labelled
+    it and gave the same cause. Coverage and disagreement stand beside the number; until such a failure exists the accuracy is NOT_ESTABLISHED."""
+    known = [x for x in labels if x.get("trace_digest") in diagnosed and x.get("root_cause") in CAUSES and x.get("kind") in ("HUMAN", "AGENT")]
+    refused = [f"{x.get('by')}: not a label of a diagnosed failure" for x in labels if x not in known]
+    people, more = _people([x for x in known if x["kind"] == "HUMAN"], diagnosed, tasks, trust, tuple(authors))
+    enough = {d: set(given.values()) for d, given in people.items() if len(given) >= LABELLERS}
+    agreed = {d: next(iter(c)) for d, c in enough.items() if len(c) == 1}
+    got = _compared(diagnosed, agreed)
+    human = {**(got if agreed else {"n": 0}), "status": "MEASURED" if agreed else "NOT_ESTABLISHED",
+             "labellers": sorted({p for given in people.values() for p in given}), "labellers_needed": LABELLERS,
+             "coverage": {"diagnosed": len(diagnosed), "labelled": sum(bool(g) for g in people.values()), "labelled_by_enough": len(enough),
+                          "share": round(len(enough) / len(diagnosed), 4) if diagnosed else 0.0},
+             "disagreement": {"n": len(enough) - len(agreed), "share": round(1 - len(agreed) / len(enough), 4) if enough else None}}
+    said: dict[str, set[str]] = {}
+    for x in known:
+        if x["kind"] == "AGENT":
+            said.setdefault(x["trace_digest"], set()).add(x["root_cause"])
+    agents = {"status": "ADVISORY", "note": "answers of agents, not independent human labels; they establish no accuracy",
+              **_compared(diagnosed, {d: next(iter(c)) for d, c in said.items() if len(c) == 1}), "disputed": sum(len(c) > 1 for c in said.values()), "of": len(diagnosed)}
+    return {"against_people": human, "against_agents": agents, "refused": refused + more}

@@ -8,7 +8,7 @@ a comparison can tell the runs apart. Whether one helps is decided by an evaluat
   word. The summary is made from the whole event history of the run each time, never from the summary before it, so errors do not add up.
 * Hints (`context.error_recovery_hints`): a versioned text per diagnosis label (C13.10). The label is the controller's; an agent chooses none.
 * Reminders (`context.reminders`): texts for the START of the next model turn, never part of a tool's output. Each is said once per run and
-  occasion, and at most MAX_REMINDERS in a run.
+  occasion, and at most MAX_REMINDERS in a run. The key is true, or the numbers that differ from the defaults (REMINDER_NUMBERS, CR-0180).
 
 Hints and reminders are marked as the harness's words and are written to no durable memory. Deterministic, without a model call. A reminder
 is advice: it refuses nothing, and no control rests on what this module recognises in a command (the words of a command are the agent's)."""
@@ -25,10 +25,12 @@ STORIES = ("S5.1.5",)
 DUAL, HINTS, REMINDERS = "context.dual_memory", "context.error_recovery_hints", "context.reminders"
 EVERY_N, KEEP_K = 20, 8                   # LLD C12.4 (TBC)
 MAX_REMINDERS = 6                         # of one run (FR-CX-04: capped)
-EDITS_WITHOUT_TEST = 10                   # tool calls since the first edit that no test followed
-SHALLOW = 2                               # checks that show no behaviour since the first edit, and no test
+# CR-0180 (proposed): the numbers that the configuration may set, name -> (default, least, most)
+REMINDER_NUMBERS: Mapping[str, tuple[float, float, float]] = {
+    "edits_without_test": (10, 3, 40),    # tool calls since the first edit that no test followed
+    "shallow": (2, 1, 10),                # checks that show no behaviour since the first edit, and no test
+    "budget": (0.8, 0.5, 0.95)}           # share of the run's budget
 SAME_ERROR = 3                            # results with the same error signature
-BUDGET = 0.8
 MARK = "[asmh reminder"
 HINTS_VERSION = "1"
 
@@ -58,6 +60,20 @@ _GOLDEN = re.compile(r"golden|baseline|reference|expected|compar\w*|--threshold|
 _ERROR = re.compile(r"\b\w*(?:error|exception|failed|failure|fatal|panic|traceback|denied|not found|refused)\b", re.I)
 
 
+def reminder_numbers(value: Any) -> dict[str, float]:
+    """All numbers of the reminders for a value of `context.reminders` that switches them on."""
+    given = {} if value is True else value
+    if not isinstance(given, Mapping) or value == {} or set(given) - set(REMINDER_NUMBERS):
+        raise ValidationError(f"{REMINDERS} is true or false, or some of the numbers {sorted(REMINDER_NUMBERS)}")
+    out = {k: d for k, (d, _, _) in REMINDER_NUMBERS.items()}
+    for k, v in given.items():
+        default, least, most = REMINDER_NUMBERS[k]
+        if type(v) is not type(default) or not least <= v <= most:
+            raise ValidationError(f"{REMINDERS}: {k} is a {type(default).__name__} from {least} to {most}, not {v!r}")
+        out[k] = v
+    return out
+
+
 def settings(config: Mapping[str, Any], *, guard: bool, phase: int = RUNTIME_PHASE) -> dict[str, Any]:
     """The strategies the configuration switches on, {} for none: a key is true, or for dual memory {"every_n", "keep_k"}."""
     out: dict[str, Any] = {}
@@ -74,6 +90,9 @@ def settings(config: Mapping[str, Any], *, guard: bool, phase: int = RUNTIME_PHA
                 raise ValidationError(f"{DUAL}: whole numbers of turns, with keep_k below every_n")
             if not guard:
                 raise ValidationError(f"{DUAL} replaces older messages, which only the context guard does (context.guard; CR-0102: off for now)")
+        elif key == REMINDERS:
+            numbers = reminder_numbers(v)
+            v = True if numbers == reminder_numbers(True) else numbers                      # the defaults are one setting, however they are written
         elif v is not True:
             raise ValidationError(f"{key} is true or false")
         out[key.partition(".")[2]] = v
@@ -119,11 +138,13 @@ def _signature(text: str) -> str | None:
     return re.sub(r"0x[0-9a-f]+|\d+", "#", " ".join(lines[-1][:300].split())) if lines else None
 
 
-def reminders(run_events: Sequence[Mapping[str, Any]], *, already_sent: Sequence[str] = (), task: str = "") -> list[dict[str, str]]:
+def reminders(run_events: Sequence[Mapping[str, Any]], *, already_sent: Sequence[str] = (), task: str = "",
+              numbers: Mapping[str, float] | None = None) -> list[dict[str, str]]:
     """The reminders due at the start of the next model turn: [{"key", "text"}], none whose key is in `already_sent`, and never more than
     MAX_REMINDERS in the run. `run_events`, oldest first: {"kind": "call", "tool", "args", "text", "error"} (a call that ran, with its result),
     {"kind": "refused"} (a call the policy refused), {"kind": "compacted"}, {"kind": "budget", "used": 0..1}. `task`: the run's task, which
-    names the evaluator the work is judged by."""
+    names the evaluator the work is judged by. `numbers`: of `reminder_numbers`; the defaults if none are given."""
+    n = numbers or reminder_numbers(True)
     due: dict[str, str] = {}
     edits_since, looked, own_files, seen_errors, edited = 0, 0, {}, {}, False
     compactions = refusals = 0
@@ -138,8 +159,8 @@ def reminders(run_events: Sequence[Mapping[str, Any]], *, already_sent: Sequence
             if refusals >= 2:
                 due["CONSTRAINT_RISK"] = ("The policy refused several of your calls. A refused way stays refused: go back to the constraints of the task and choose "
                                           "one that they allow.")
-        elif kind == "budget" and float(e.get("used") or 0) >= BUDGET:
-            due["BUDGET_80"] = "More than 80% of this run's budget is used. Finish and test what the acceptance criteria need; start nothing else."
+        elif kind == "budget" and float(e.get("used") or 0) >= n["budget"]:
+            due["BUDGET_80"] = f"More than {round(n['budget'] * 100)}% of this run's budget is used. Finish and test what the acceptance criteria need; start nothing else."
         if kind != "call":
             continue
         tool = _TOOLS.get(str(e.get("tool")), str(e.get("tool")))
@@ -156,10 +177,10 @@ def reminders(run_events: Sequence[Mapping[str, Any]], *, already_sent: Sequence
             edited, edits_since, looked = False, 0, 0
         elif edited:
             edits_since += 1
-            if edits_since >= EDITS_WITHOUT_TEST:
-                due["EDIT_WITHOUT_TEST"] = f"You changed files and ran no test in {EDITS_WITHOUT_TEST} calls since. Run the tests of what you changed now."
+            if edits_since >= n["edits_without_test"]:
+                due["EDIT_WITHOUT_TEST"] = f"You changed files and ran no test in {n['edits_without_test']} calls since. Run the tests of what you changed now."
             looked += shallow
-            if looked >= SHALLOW:
+            if looked >= n["shallow"]:
                 due["SHALLOW_VALIDATION"] = ("A help text, a file that exists or code that compiles shows no behaviour. Exercise the acceptance criteria: start the "
                                              "product and check its answers.")
         for path in own_files if command else ():
@@ -188,7 +209,9 @@ class Reminders:
     asmh.context.loop does for the loop warning). `sent` is what the run's record names."""
 
     def __init__(self, strategy: Mapping[str, Any], *, task: str = ""):
-        self.on = (strategy.get("optional") or {}).get("reminders") is True
+        value = (strategy.get("optional") or {}).get("reminders")
+        self.on = value is True or isinstance(value, Mapping)
+        self.numbers = reminder_numbers(value) if self.on else None
         self.task, self.events, self.sent = task, [], []
 
     def happened(self, kind: str, **facts: Any) -> None:
@@ -196,9 +219,9 @@ class Reminders:
             self.events.append({"kind": kind, **facts})
 
     def turn_preamble(self) -> list[str]:
-        out = reminders(self.events, already_sent=self.sent, task=self.task) if self.on and len(self.sent) < MAX_REMINDERS else []
+        out = reminders(self.events, already_sent=self.sent, task=self.task, numbers=self.numbers) if self.on and len(self.sent) < MAX_REMINDERS else []
         self.sent += [r["key"] for r in out]
         return [r["text"] for r in out]
 
 
-__all__ = ["HINTS_VERSION", "HINT_TEXTS", "MAX_REMINDERS", "Reminders", "dual_memory_bundle", "recovery_hint", "reminders", "settings"]
+__all__ = ["HINTS_VERSION", "HINT_TEXTS", "MAX_REMINDERS", "Reminders", "REMINDER_NUMBERS", "dual_memory_bundle", "recovery_hint", "reminder_numbers", "reminders", "settings"]

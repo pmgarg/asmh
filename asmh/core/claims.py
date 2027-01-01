@@ -243,11 +243,11 @@ def _not_admitted() -> dict[str, tuple[str, str]]:
 CLAIM_CONTROLS.update({k: v for k, v in _not_admitted().items() if k not in CLAIM_CONTROLS})
 
 GRANTED_USES: dict[str, tuple[str, str]] = {
-    "asmh/evals/optimiser/loop.py::install": (
-        "AUTHORITY", "phase 8 S8.1.1 (FR-EV-14): a harness candidate is installed only with a GRANTED, unexpired HARNESS_PROMOTION approval of the same project "
+    "asmh/evals/optimiser/loop.py::cleared": (
+        "AUTHORITY", "phase 8 S8.1.1 (FR-EV-14): a harness candidate is installed, and its variant registered, only with a GRANTED, unexpired HARNESS_PROMOTION approval of the same project "
         "and candidate, whose bound digests (`_approval`) equal the built candidate, its base harness and the whole evidence as they are recorded now"),
     "asmh/evals/optimiser/loop.py::ask": (
-        "NON_AUTHORITY", "phase 8 S8.1.1: the owner is not asked a second time while an approval of the same binds is open or GRANTED; only `install` acts on it"),
+        "NON_AUTHORITY", "phase 8 S8.1.1: the owner is not asked a second time while an approval of the same binds is open or GRANTED; only `cleared` acts on it"),
     "asmh/sched/paper_plane.py::denied_on": (
         "NON_AUTHORITY", "phase 5 S5.2.4 (FR-RS-12): finds a person's DENIED of exactly this content that no later GRANTED of the same binds replaced, "
         "so that the work stops; what a yes allows is read by granted_on"),

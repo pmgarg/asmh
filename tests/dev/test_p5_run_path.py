@@ -180,6 +180,9 @@ def test_the_runtime_says_what_the_policy_refused_and_what_was_spent(tmp_path): 
     assert "reminders" not in r.tool("view", {"path": "a"})
     r.model_call(call)
     assert "80%" in r.tool("view", {"path": "a"})["reminders"][0] and "reminders" not in r.tool("view", {"path": "a"})
+    early = runtime(tmp_path, [ok], run_budget=budget, context_strategy={"optional": {"reminders": {"edits_without_test": 10, "shallow": 2, "budget": 0.5}}})
+    early.model_call(call), early.model_call(call)
+    assert "50%" in early.tool("view", {"path": "a"})["reminders"][0]
     off = runtime(tmp_path, [no, no, no], optional=False, run_budget=budget)
     off.model_call(call), off.model_call(call), off.model_call(call)
     assert not any("reminders" in off.tool("shell", {"command": f"c {i}"}) for i in range(3))

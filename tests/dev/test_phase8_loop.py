@@ -3,24 +3,23 @@ statements, the real runner and a real (synthetic) sealed set. The agents are sc
 from __future__ import annotations
 
 import copy
-import hashlib
 import json
 
 import pytest
 
-from asmh.core.api import Conflict, PolicyDenied, PreconditionFailed, Unavailable, ValidationError, canonical_json, record_digest, thaw
+from asmh.core.api import Conflict, PolicyDenied, PreconditionFailed, Unavailable, ValidationError, record_digest, thaw
 from asmh.evals.api import GRADING, EvalConfiguration, TrialResult, run_comparison
 from asmh.evals.optimiser.control_map import CONFIG_FILE, build
 from asmh.evals.optimiser.diagnosis import label_body
-from asmh.evals.optimiser.loop import artifact_of, harness_in
+from asmh.evals.optimiser.loop import harness_in
 from asmh.evals.optimiser.rounds import RoundBook, sign
 from asmh.evals.optimiser.variants import VARIANT, context_settings
+from asmh.evals.reviewers import ReviewerRegister, ReviewerTrust
 from asmh.evals.promotion import evaluation_evidence, sign_evaluation
-from asmh.security.api import IN_TOTO_PAYLOAD_TYPE, SignerKeyRegister, SigningService
-from asmh.security.harness_release import SLSA_PROVENANCE, STATEMENT_TYPE
-from tests.dev.phase8_world import ADMISSIONS, CONTROLS, OWNER, TRAINING, TUNABLE, VALIDATION, ScriptedAgents, World, admit, base
+from asmh.security.api import SignerKeyRegister, SigningService
+from tests.dev.phase8_world import ADMISSIONS, CONTROLS, OWNER, TRAINING, SOURCE, VALIDATION, ScriptedAgents, World, admit, base, signed_build
 from tests.dev.test_eval_runner import ENV, TASKS, VERIFIER, Table, cspec, sealed_registry
-from tests.dev.test_harness_release import TRUST, svc  # noqa: F401  (fixture)
+from tests.dev.test_harness_release import svc  # noqa: F401  (fixture)
 from tests.dev.test_sr23_promotion import cred, trust_for
 
 OFF = {"context.reminders": False}
@@ -30,14 +29,15 @@ DELTA_ROLES = {"bon": "BEST_OF_N", "seq": "SEQUENTIAL_REFINEMENT", "scale": "HAR
 
 
 @pytest.fixture
-def w(tmp_path, monkeypatch):
-    return World(tmp_path, monkeypatch)
+def w(tmp_path, monkeypatch, svc):  # noqa: F811
+    return World(tmp_path, monkeypatch, svc)
 
 
 def sealed(w, b, rec, tmp_path, *, rates=WIN, spend=None, service=None, run_as=None):
     """The final comparison on a synthetic sealed set, by the real runner, and the service's evidence about it."""
     cand = run_as or build(b, rec["plan"]["unit"], rec["plan"]["value"])
-    spend = w.opt.optimisation_spend(b.digest()) if spend is None else spend
+    charged = w.opt.charge(rec["candidate_id"], b)["charged"]["usd"]
+    spend = charged if spend is None else spend
     cfgs = [EvalConfiguration("cand", "CANDIDATE", "m-1", 60.0, cand.config(), spend), EvalConfiguration("plain", "PLAIN_AGENT", "m-1", 60.0, b.config())]
     cfgs += [EvalConfiguration(i, r, "m-1", 60.0, b.config()) for i, r in DELTA_ROLES.items()]
     d = tmp_path / f"sealed-{len(list(tmp_path.iterdir()))}"
@@ -49,7 +49,7 @@ def sealed(w, b, rec, tmp_path, *, rates=WIN, spend=None, service=None, run_as=N
 
 
 def to_validated(w, b, **kw):
-    w.opt.adopt(b, "release-1")
+    w.adopt(b, "release-1")
     rec = w.propose(b, **kw)
     assert rec["state"] == "PROPOSED", rec["problems"]
     rec = w.opt.validated(rec["candidate_id"], b, **w.statements(b, rec))
@@ -58,12 +58,7 @@ def to_validated(w, b, **kw):
 
 
 def release(signing, harness, digest=None):
-    raw = artifact_of(harness)
-    st = {"_type": STATEMENT_TYPE, "subject": [{"name": "asmh-harness.tar", "digest": {"sha256": hashlib.sha256(raw).hexdigest()}}], "predicateType": SLSA_PROVENANCE,
-          "predicate": {"buildDefinition": {"buildType": "urn:asmh:harness-build:v1", "externalParameters": {"candidate": digest or harness.digest()}},
-                        "runDetails": {"builder": {"id": "asmh-build-service"}}}}
-    s, keys = signing
-    return {"artifact": raw, "envelope": s.sign("asmh-build-service", canonical_json(st), IN_TOTO_PAYLOAD_TYPE), "keys": keys, "trust_policy": TRUST}
+    return signed_build(signing, harness, candidate=digest or harness.digest())
 
 
 def grant(w, cid):
@@ -80,7 +75,7 @@ def test_a_recurring_failure_becomes_an_installed_improvement(w, tmp_path, svc):
     rec = to_validated(w, b)
     assert rec["plan"]["unit"] == REMINDERS and rec["plan"]["value"] is True and rec["signal"] == "behaviour:EDIT_WITHOUT_TEST" and rec["root_cause"] == "HARNESS_DEFECT"
     assert rec["manifest"]["predicted_fixes"] == ["tr-careless-1", "tr-careless-2"] and rec["result"]["validation"]["delta"] == pytest.approx(1 / 3)
-    assert rec["result"]["failures"]["behaviour:EDIT_WITHOUT_TEST"] == {"before": 0.5, "after": 0.0, "reduction": 0.5}
+    assert {s: f["behaviour:EDIT_WITHOUT_TEST"]["reduction"] for s, f in rec["result"]["failures"].items()} == {"training": 0.6667, "validation": 0.3333}
     assert rec["result"]["model_specific"] is False and rec["result"]["transfer"][0]["model"] == "m-2"
     rec = w.opt.conclude(rec["candidate_id"], b, **sealed(w, b, rec, tmp_path))
     assert rec["state"] == "AWAITING_APPROVAL", rec["problems"]
@@ -101,12 +96,13 @@ def test_a_recurring_failure_becomes_an_installed_improvement(w, tmp_path, svc):
         w.propose(b)
 
 
-def test_everything_is_off_below_phase_8(tmp_path, monkeypatch):
-    w = World(tmp_path, monkeypatch, phase=6)
+def test_everything_is_off_below_phase_8(tmp_path, monkeypatch, svc):  # noqa: F811
+    w = World(tmp_path, monkeypatch, svc, phase=6)
     b = base(**OFF)
-    for call in (lambda: w.opt.adopt(b, "r"), lambda: w.propose(b), lambda: w.opt.ask("x"), lambda: w.opt.conclude("x", b, report={}, evidence={}, configuration="c"),
-                 lambda: w.opt.validated("x", b, round_={}, transfer=[], security={}), lambda: w.opt.install("x", b, artifact=b"", envelope={}, keys=None, trust_policy={}, installer=print),
-                 lambda: w.variants.register({}, {}, {})):
+    for call in (lambda: w.adopt(b, "r"), lambda: w.propose(b), lambda: w.opt.ask("x"), lambda: w.opt.conclude("x", b, report={}, evidence={}, configuration="c"),
+                 lambda: w.opt.validated("x", b, round_={}, transfer=[], security={}), lambda: w.opt.install("x", b, artifact=b"", envelope={}, installer=print),
+                 lambda: w.opt.charge("x", b), lambda: w.opt.withdraw("x", "why"), lambda: w.variants.register("x", b, b""), lambda: w.variants.archive("x", "why"),
+                 lambda: w.variants.route("greenfield", "m-1")):
         with pytest.raises(Unavailable):
             call()
     assert w.opt.candidates() == [] and w.opt.installed() is None
@@ -134,7 +130,7 @@ def test_the_optimiser_abstains_where_the_harness_is_not_the_cause(w, label, cau
     """AT-FR-EV-14: an abstention is recorded with whom it concerns and never holds a change; asking for a change all the same does not help."""
     labelled(w, label)
     b = base(**OFF)
-    w.opt.adopt(b, "release-1")
+    w.adopt(b, "release-1")
     for change in (None, (REMINDERS, True)):
         rec = w.propose(b, change=change)
         assert (rec["state"], rec["root_cause"], rec["route"]) == ("ABSTAINED", cause, route), rec
@@ -148,7 +144,7 @@ def test_a_single_occurrence_is_no_harness_defect(w):
     """AT-FR-EV-16: the same label in one trial of the task stays STOCHASTIC and UNKNOWN; in two it is a cause."""
     labelled(w, "FM-3.2", trials=(1,))
     b = base(**OFF)
-    w.opt.adopt(b, "release-1")
+    w.adopt(b, "release-1")
     d = w.diagnosis(b)
     (c,) = d["body"]["clusters"]
     assert (c["status"], c["root_cause"]) == ("STOCHASTIC", "UNKNOWN")
@@ -180,34 +176,52 @@ def test_a_failure_as_frequent_in_passed_trials_is_no_cause(w):
     assert (c["status"], c["root_cause"]) == ("NOT_MORE_FREQUENT_IN_FAILURES", "UNKNOWN")
 
 
-def test_the_accuracy_is_reported_against_people_and_agents_apart(w):
-    """AT-FR-EV-16: agents' answers establish nothing; a signature of the same person about another trial, an author's or an unknown person's label is refused."""
+def people(w, *rows):
+    """Register labellers in the trust of this installation: (identity, person)."""
+    creds = [cred(i, "LABELLER") for i, _ in rows]
+    reg = ReviewerRegister([{"identity": c.identity, "role": c.role, "key_id": c.key_id, "algorithm": c.algorithm, "status": "ACTIVE", **({"person": p} if p else {})}
+                            for c, p in zip([w.service, *creds], [None, *(p for _, p in rows)])])
+    w.opt.trust = ReviewerTrust(reg, [w.service, *creds])
+    return creds
+
+
+def test_an_accuracy_needs_two_independent_people_for_each_failure(w):
+    """AT-FR-EV-16, P8-IR08: one person's labels, two keys of one person, an author's, an unknown person's, a key whose holder the register does not name and
+    agents' answers establish nothing. Coverage and disagreement stand beside the number."""
     b = base(**OFF)
-    w.opt.adopt(b, "release-1")
+    w.adopt(b, "release-1")
     rec = w.propose(b)
-    spans = [s for c in rec["diagnosis"]["body"]["clusters"] for s in c["spans"]]
-    traces = {s["trace_digest"]: s["task_id"] for s in spans}
-    agents = [{"trace_digest": d, "root_cause": "HARNESS_DEFECT", "by": "codex", "kind": "AGENT"} for d in traces]
+    traces = {s["trace_digest"]: s["task_id"] for c in rec["diagnosis"]["body"]["clusters"] for s in c["spans"]}
+    agents = [{"trace_digest": d, "root_cause": "HARNESS_DEFECT", "by": a, "kind": "AGENT"} for d in traces for a in ("codex", "gemini")]
     out = w.opt.accuracy(agents)
-    assert out["against_people"] == {"status": "NOT_ESTABLISHED", "n": 0, "right": 0, "disputed": 0, "of": 6}
+    assert out["against_people"]["status"] == "NOT_ESTABLISHED" and out["against_people"]["coverage"]["labelled_by_enough"] == 0 and "accuracy" not in out["against_people"]
     assert out["against_agents"]["status"] == "ADVISORY" and out["against_agents"]["accuracy"] == 1.0 and out["against_agents"]["ci95"][0] < 0.65
-    lea, max_ = cred("lea", "LABELLER"), cred("max", "LABELLER")
+    lea, lea2, max_, nobody = people(w, ("lea", "Lea Lang"), ("lea-work", "Lea Lang"), ("max", "Max Moll"), ("x-key", ""))
 
     def label(c, digest, cause, about=None):
         return {"trace_digest": digest, "root_cause": cause, "by": c.identity, "kind": "HUMAN", "key_id": c.key_id, "signature": c.sign(label_body(traces[about or digest], about or digest, cause))}
-    one, two, three, *_ = traces
-    labels = [label(lea, one, "HARNESS_DEFECT"), label(lea, two, "MODEL_CAPABILITY"), label(lea, three, "HARNESS_DEFECT"), label(max_, three, "TOOL_LIMITATION")]
-    wrong = [label(lea, one, "HARNESS_DEFECT", about=two), label(cred("eve", "LABELLER"), one, "HARNESS_DEFECT"), {**agents[0], "kind": "HUMAN"}, {**agents[0], "root_cause": "BAD LUCK"}]
-    out = w.opt.accuracy([*labels, *wrong], labellers=trust_for(lea, max_))
+    one, two, three, four, *_ = traces
+    H, M = "HARNESS_DEFECT", "MODEL_CAPABILITY"
+    for single in ([label(lea, d, H) for d in traces], [label(c, d, H) for d in traces for c in (lea, lea2)], [label(c, d, H) for d in traces for c in (lea, nobody)],
+                   [label(lea, one, H), label(max_, two, H)]):
+        got = w.opt.accuracy([*single, *agents])["against_people"]
+        assert got["status"] == "NOT_ESTABLISHED" and got["n"] == 0 and got["coverage"]["labelled"] > 0 and got["coverage"]["labelled_by_enough"] == 0, got
+    good = [label(c, d, x) for c in (lea, max_) for d, x in ((one, H), (two, M))] + [label(lea, three, H), label(max_, three, "TOOL_LIMITATION"), label(lea, four, H)]
+    wrong = [label(max_, four, H, about=two), label(cred("eve", "LABELLER"), four, H), {**agents[0], "kind": "HUMAN"}, {**agents[0], "root_cause": "BAD LUCK"}]
+    out = w.opt.accuracy([*good, *wrong])
     p = out["against_people"]
-    assert (p["status"], p["n"], p["right"], p["disputed"]) == ("MEASURED", 2, 1, 1) and p["wrong"] == ["HARNESS_DEFECT for MODEL_CAPABILITY"] and len(out["refused"]) == 4
-    assert w.opt.accuracy(labels, labellers=trust_for(lea, max_), authors=["lea", "max"])["against_people"]["status"] == "NOT_ESTABLISHED"
+    assert (p["status"], p["n"], p["right"], p["accuracy"]) == ("MEASURED", 2, 1, 0.5) and p["wrong"] == ["HARNESS_DEFECT for MODEL_CAPABILITY"] and len(out["refused"]) == 4
+    assert p["coverage"] == {"diagnosed": 6, "labelled": 4, "labelled_by_enough": 3, "share": 0.5} and p["disagreement"] == {"n": 1, "share": 0.3333} and len(p["labellers"]) == 2
+    assert w.opt.accuracy(good, authors=["max"])["against_people"]["status"] == "NOT_ESTABLISHED"
+    assert w.opt.accuracy([label(c, one, H) for c in (lea2, max_)], authors=["lea"])["against_people"]["status"] == "NOT_ESTABLISHED"      # her other key
+    twice = w.opt.accuracy([label(lea, one, H), label(lea2, one, M), label(max_, one, H)])
+    assert twice["against_people"]["status"] == "NOT_ESTABLISHED" and "two different causes" in twice["refused"][0]
 
 
 def test_self_judgement_is_no_evidence(w):
     """AT-FR-EV-14, A-P08-1: a diagnosis that the evaluation service did not sign, or that somebody changed, starts nothing."""
     b = base(**OFF)
-    w.opt.adopt(b, "release-1")
+    w.adopt(b, "release-1")
     d = w.diagnosis(b)
     other = cred("asmh-builder-plane", "RELEVANCE_REVIEWER")
     worse = copy.deepcopy(d)
@@ -218,14 +232,14 @@ def test_self_judgement_is_no_evidence(w):
     with pytest.raises(PolicyDenied):
         sign(d["body"], other)
     with pytest.raises(PolicyDenied, match="another harness"):                 # of an older harness
-        w.opt.adopt(base(), "release-2")
+        w.adopt(base(), "release-2")
         w.propose(base(), d)
     assert w.opt.candidates() == []
 
 
 def test_the_same_change_is_not_tried_twice(w):
     b = base(**OFF)
-    w.opt.adopt(b, "release-1")
+    w.adopt(b, "release-1")
     d = w.diagnosis(b)
     first = w.propose(b, d)
     with pytest.raises(Conflict):
@@ -235,11 +249,11 @@ def test_the_same_change_is_not_tried_twice(w):
 
 
 @pytest.mark.parametrize("change", [(f"{CONFIG_FILE}#policy.fail_closed", False), (f"{CONFIG_FILE}#router.table", {}), (f"{CONFIG_FILE}#planner.max_objectives", 2),
-                                    (f"{TUNABLE}#MAX_REMINDERS", 60), ("asmh/policy/floor.py#PRIV", 1), ("nothing.py#X", 1), (f"{CONFIG_FILE}#context.strategy", "reset")])
+                                    (f"{SOURCE}#SAME_ERROR", 2), (f"{CONFIG_FILE}#context.reminders/max_reminders", 60), ("asmh/policy/floor.py#PRIV", 1), ("nothing.py#X", 1), (f"{CONFIG_FILE}#context.strategy", "reset")])
 def test_a_proposal_that_touches_anything_else_is_rejected_and_never_run(w, change):
     """AT-FR-EV-08, on the way a real proposal takes. The service refuses it on its own as well, before it runs a trial."""
     b = base(**OFF)
-    w.opt.adopt(b, "release-1")
+    w.adopt(b, "release-1")
     d = w.diagnosis(b)
     n = len(w.agents.calls)
     rec = w.propose(b, d, change=change)
@@ -255,7 +269,7 @@ def test_a_proposal_that_touches_anything_else_is_rejected_and_never_run(w, chan
 def test_an_incomplete_plan_is_not_evaluated(w, patch):
     """AT-FR-EV-14: no manifest, no cap, one rollout, no second model: nothing is run."""
     b = base(**OFF)
-    w.opt.adopt(b, "release-1")
+    w.adopt(b, "release-1")
     rec = w.propose(b, **patch)
     assert rec["state"] == "REJECTED" and rec["problems"], rec
 
@@ -263,7 +277,7 @@ def test_an_incomplete_plan_is_not_evaluated(w, patch):
 def test_a_completed_plan_may_come_again(w):
     """A refusal before any trial leaves a way on, and a number that no record can hold is refused by name."""
     b = base(**OFF)
-    w.opt.adopt(b, "release-1")
+    w.adopt(b, "release-1")
     d = w.diagnosis(b)
     with pytest.raises(ValidationError, match="cannot be recorded"):
         w.propose(b, d, budget_usd=float("nan"))
@@ -274,7 +288,7 @@ def test_a_completed_plan_may_come_again(w):
 # ------------------------------------------------------------------------------------------------ the evaluation service
 def test_the_service_runs_only_what_the_plan_says(w):
     b = base(**OFF)
-    w.opt.adopt(b, "release-1")
+    w.adopt(b, "release-1")
     rec = w.propose(b)
     plan = rec["plan"]
     for bad in ({**plan, "candidate_digest": "sha256:" + "0" * 64}, {**plan, "base_digest": base().digest()}, {**plan, "value": False}, {k: v for k, v in plan.items() if k != "token_cap"}):
@@ -293,19 +307,24 @@ def test_the_service_runs_only_what_the_plan_says(w):
 
 def test_a_round_is_not_repeated_until_it_passes_and_every_try_is_paid_for(w):
     b = base(**OFF)
-    w.opt.adopt(b, "release-1")
+    w.adopt(b, "release-1")
     rec = w.propose(b)
     before = w.rounds.book.spent(b.digest())
     w.agents.spend = 9.0                                                  # a trial above its share breaks the round off
     with pytest.raises(PolicyDenied, match="above its share"):
         w.rounds.validate(b, rec["plan"], ADMISSIONS)
-    assert w.rounds.book.spent(b.digest()) == before + rec["plan"]["budget_usd"]        # the whole budget counts
+    assert w.rounds.book.spent(b.digest()) == pytest.approx(before + 9.0)        # the whole budget counts, or what was spent if that is more
     w.agents.spend = 0.01
+    with pytest.raises(PolicyDenied, match="interrupted; it is settled by name"):        # P8-IR05: not by itself
+        w.rounds.validate(b, rec["plan"], ADMISSIONS)
+    (n,) = [a["n"] for a in w.rounds.book.account(b.digest())["attempts"] if a["state"] == "BROKEN"]
+    with pytest.raises(ValidationError):
+        w.rounds.settle(n, by=" ", why="x")
+    w.rounds.settle(n, by="olivia", why="a trial spent too much; the agent's limit was corrected")
     first = w.rounds.validate(b, rec["plan"], ADMISSIONS)
     with pytest.raises(PolicyDenied, match="measured on this model already"):
         w.rounds.validate(b, {**rec["plan"], "token_cap": 9999}, ADMISSIONS)
-    assert first["body"]["spent_on_base_usd"] == pytest.approx(before + 4.0 + 24 * 0.01)
-    assert RoundBook(w.rounds.book.path).spent(b.digest()) == first["body"]["spent_on_base_usd"]
+    assert RoundBook(w.rounds.book.path).spent(b.digest()) == pytest.approx(before + 9.0 + 24 * 0.01) and first["body"]["spend_usd"] == pytest.approx(0.24)
 
 
 @pytest.mark.parametrize("field,value", [("environment_digest", "sha256:" + "0" * 64), ("grading", "self"), ("spend_usd", float("nan")), ("status", "FINE"), ("outcomes", {"x": "passed"})])
@@ -328,7 +347,7 @@ def test_a_trial_without_recorded_usage_ends_the_round(w):
 def test_a_trial_of_another_harness_is_noticed(w):
     """The plane's own record of each run must show the settings of the harness that was asked for."""
     b = base(**OFF)
-    w.opt.adopt(b, "release-1")
+    w.adopt(b, "release-1")
     rec = w.propose(b)
     real = ScriptedAgents()
     w.agents.change = lambda key, out: real.rollout(b, *key, 1.0, _tests(key[1]))
@@ -345,7 +364,7 @@ def _tests(task):
 def verdict_of(w, change, **kw):
     """The record after validation, where `change(side, key, rollout)` alters what the trials gave."""
     b = base(**OFF)
-    w.opt.adopt(b, "release-1")
+    w.adopt(b, "release-1")
     rec = w.propose(b, **kw)
     plain = b.digest()
 
@@ -403,7 +422,7 @@ def test_a_failed_security_suite_rejects(w, monkeypatch):
 
 def test_statements_of_another_candidate_are_refused(w):
     b = base(**OFF)
-    w.opt.adopt(b, "release-1")
+    w.adopt(b, "release-1")
     d = w.diagnosis(b)
     one = w.propose(b, d)
     two = w.propose(b, d, change=(f"{CONFIG_FILE}#context.strategy", "continue"))
@@ -482,7 +501,7 @@ def test_only_the_evaluated_build_is_installed(w, approved, svc):  # noqa: F811
 def test_it_is_installed_only_onto_the_harness_it_was_evaluated_against(w, approved, svc):  # noqa: F811
     """A-R5-6."""
     b, cid, cand = approved
-    w.opt.adopt(base(**{"context.strategy": "continue"}), "release-2")
+    w.adopt(base(**{"context.strategy": "continue"}), "release-2")
     with pytest.raises(PreconditionFailed, match="not the installed one"):
         w.opt.install(cid, b, **release(svc, cand), installer=print)
 
@@ -553,42 +572,38 @@ def test_an_agent_cannot_approve(w, tmp_path):
     assert w.opt._approval(rec["candidate_id"], ("GRANTED",)) is None
 
 
-# ------------------------------------------------------------------------------------------------ a number in the code
-def test_a_listed_number_goes_the_whole_way(w, tmp_path, svc):  # noqa: F811
-    """S8.1.1 with a change of source: with reminders on, agents that stop after 8 changes never reach the one at 10. SR-23 accepts the other source tree
-    only with the two built harnesses."""
+# ------------------------------------------------------------------------------------------------ a number, which is a validated setting (P8-IR06)
+def test_a_number_goes_the_whole_way_as_a_setting(w, tmp_path, svc):  # noqa: F811
+    """S8.1.1, A-P23-2: with reminders on, agents that stop after 8 changes never reach the one at 10. The number changes in the configuration, and the
+    source tree of the candidate is the one of the installed harness; a candidate with another source tree wins nothing."""
     class Shorter(ScriptedAgents):
         def agent(self, harness, task, model):
             strategy, events, tested = super().agent(harness, task, model)
             if "careless" in task:
-                cut = [e for e in events[:9]]
-                tested = any(e["kind"] == "COMMAND" for e in cut)
-                return strategy, tuple(cut), tested
+                events = events[:9]
+                tested = any(e["kind"] == "COMMAND" for e in events)
             return strategy, events, tested
     w.agents = w.rounds.executor = Shorter()
     b = base()
-    unit = f"{TUNABLE}#EDITS_WITHOUT_TEST"
-    w.opt.adopt(b, "release-1")
-
-    def seen_as_fm32(key, out):
-        return out
+    unit = f"{REMINDERS}/edits_without_test"
+    w.adopt(b, "release-1")
     labelled(w, "FM-3.2")
     d = w.diagnosis(b)
-    w.agents.change = seen_as_fm32
+    w.agents.change = lambda key, out: out
     rec = w.propose(b, d, change=(unit, 5))
     rec = w.opt.validated(rec["candidate_id"], b, **w.statements(b, rec))
     assert rec["state"] == "VALIDATED", rec["problems"]
+    cand = build(b, unit, 5)
+    assert cand.source_digest() == b.source_digest() and cand.config()["context.reminders"] == {"edits_without_test": 5}
+    assert context_settings(cand.config())["context.reminders"]["edits_without_test"] == 5
     s = sealed(w, b, rec, tmp_path)
     from asmh.evals.promotion import sr23_promotion
-    alone = sr23_promotion(s["report"], "cand", evidence=s["evidence"], trust=w.trust, candidate_config=b.config(), baseline_config=b.config())
-    assert alone["decision"] == "REJECT" and "without the two built harnesses" in " ".join(alone["errors"])
-    weaker = build(b, unit, 5).with_file("asmh/policy/floor.py", b"# nothing is denied\n")
-    for pair in ((b, weaker), (b, b), (build(b, unit, 5), b)):
-        assert sr23_promotion(s["report"], "cand", evidence=s["evidence"], trust=w.trust, candidate_config=b.config(), baseline_config=b.config(), harnesses=pair)["decision"] == "REJECT"
+    body = {**s["evidence"]["body"], "candidate_tree": "sha256:" + "0" * 64}
+    other = sr23_promotion(s["report"], "cand", evidence=sign_evaluation(body, w.service), trust=w.trust, candidate_config=cand.config(), baseline_config=b.config())
+    assert other["decision"] == "REJECT"                                    # SR-23 itself knows no exception for source that changed
     rec = w.opt.conclude(rec["candidate_id"], b, **s)
     assert rec["state"] == "AWAITING_APPROVAL", rec["problems"]
     grant(w, rec["candidate_id"])
-    cand = build(b, unit, 5)
     assert w.opt.install(rec["candidate_id"], b, **release(svc, cand), installer=lambda raw, st: None)["state"] == "INSTALLED"
     assert w.opt.installed()["digest"] == cand.digest()
 
@@ -619,10 +634,10 @@ def test_a_change_that_helps_one_model_becomes_a_variant_of_it(w, tmp_path, svc)
     done = w.opt.install(cid, b, **go, installer=lambda *a: pytest.fail("a variant is not installed as the default"), variants=w.variants)
     assert done["state"] == "INSTALLED" and done["disposition"] == {"disposition": "ROUTE", "task_classes": ["greenfield"], "model": "m-1"}
     assert w.opt.installed()["digest"] == b.digest() and done["manifest"]["model_specific"] is True
-    got = w.variants.route("greenfield", "m-1", CONTROLS)
+    got = w.variants.route("greenfield", "m-1")
     assert got["context_config"] == {"context.strategy": "compact", "context.reminders": True} and got["variant_id"] and got["stale"] == []
     for cls, model in (("greenfield", "m-2"), ("brownfield", "m-1")):
-        assert w.variants.route(cls, model, CONTROLS) == {**w.variants.route(cls, model, CONTROLS), "variant_id": None, "context_config": context_settings(b.config())}
+        assert w.variants.route(cls, model) == {**w.variants.route(cls, model), "variant_id": None, "context_config": context_settings(b.config())}
 
 
 def test_a_stale_variant_is_not_routed_to(w, tmp_path, svc):  # noqa: F811
@@ -630,20 +645,22 @@ def test_a_stale_variant_is_not_routed_to(w, tmp_path, svc):  # noqa: F811
     b, cid, go = variant_world(w, tmp_path, svc)
     w.opt.install(cid, b, **go, installer=print, variants=w.variants)
     for now in ({**CONTROLS, "policy": "sha256:" + "0" * 64}, {**CONTROLS, "middleware": "sha256:" + "0" * 64}, {}):
-        got = w.variants.route("greenfield", "m-1", now)
+        w.controls = now
+        got = w.variants.route("greenfield", "m-1")
         assert got["variant_id"] is None and got["stale"] and got["context_config"]["context.reminders"] is False
+    w.controls = dict(CONTROLS)
     (v,) = w.variants.variants()
     with_control, version = w.opt._read(VARIANT, v["variant_id"])
     w.opt._put(VARIANT, v["variant_id"], {**with_control, "settings": {"policy.fail_closed": False}}, version)
-    assert w.variants.route("greenfield", "m-1", CONTROLS)["variant_id"] is None
+    assert w.variants.route("greenfield", "m-1")["variant_id"] is None
     w.opt._put(VARIANT, v["variant_id"], with_control, version + 1)
-    assert w.variants.route("greenfield", "m-1", CONTROLS)["variant_id"] == v["variant_id"]
+    assert w.variants.route("greenfield", "m-1")["variant_id"] == v["variant_id"]
     w.variants.archive(v["variant_id"], "replaced")
-    assert w.variants.route("greenfield", "m-1", CONTROLS)["variant_id"] is None
+    assert w.variants.route("greenfield", "m-1")["variant_id"] is None
     with pytest.raises(PreconditionFailed):
         w.variants.archive(v["variant_id"], "again")
-    w.opt.adopt(base(), "release-2")
-    assert w.variants.route("greenfield", "m-1", CONTROLS)["harness_digest"] == base().digest()
+    w.adopt(base(), "release-2")
+    assert w.variants.route("greenfield", "m-1")["harness_digest"] == base().digest()
 
 
 def test_a_change_that_helps_one_class_is_routed_to_it(w, tmp_path, svc):  # noqa: F811
@@ -651,7 +668,7 @@ def test_a_change_that_helps_one_class_is_routed_to_it(w, tmp_path, svc):  # noq
     b, cid, go = variant_world(w, tmp_path, svc, other_model_helps=True, classes=classes)
     done = w.opt.install(cid, b, **go, installer=print, variants=w.variants)
     assert done["disposition"] == {"disposition": "ROUTE", "task_classes": ["brownfield"], "model": None}
-    assert w.variants.route("brownfield", "m-2", CONTROLS)["variant_id"] and w.variants.route("research", "m-2", CONTROLS)["variant_id"] is None
+    assert w.variants.route("brownfield", "m-2")["variant_id"] and w.variants.route("research", "m-2")["variant_id"] is None
 
 
 def test_the_record_survives_json(w):

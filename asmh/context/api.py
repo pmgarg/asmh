@@ -4,7 +4,7 @@ from asmh.context.bundle import (BUILDER_ROLES, KIND_ORDER, Bundle, BundleStore,
                                  SECRET_PATTERNS, contains_secret)
 from asmh.context.strategy import (STRATEGIES, Compaction, ContextGuard, Message, compact, estimate_tokens,
                                    handoff_summary, select_strategy)
-from asmh.context.optional_strategies import HINTS_VERSION, Reminders, recovery_hint, settings as optional_settings
+from asmh.context.optional_strategies import HINTS_VERSION, REMINDER_NUMBERS, Reminders, recovery_hint, reminder_numbers, reminders, settings as optional_settings
 from asmh.context.repository_files import RepositoryContext, paths_in
 from asmh.context.run_context import ArchiveFailed, RunContext, is_overflow
 from asmh.context.loop import CONTRACT_KINDS, PROGRESS_STEP, LoopDetector, LoopVerdict, RunLoopMonitor, WorkState, fingerprint
@@ -19,7 +19,7 @@ from asmh.context.protected_inputs import (FORMAT as PROTECTED_INPUTS_FORMAT, SC
 from asmh.context.warmstart import (INTAKE_BASIS, IncrementStart, VerifiedBaseline, baseline_currency, recorded_suites,
                                    checkout_baseline, start_increment, verify_baseline_evidence)
 
-__all__ = ["CONTRACT_KINDS", "PROGRESS_STEP", "HINTS_VERSION", "Reminders", "optional_settings", "recovery_hint", "REWORK_RECORDS", "BUILDER_ROLES", "KIND_ORDER", "Bundle", "BundleStore", "CandidateItem", "Exclusion", "build_bundle",
+__all__ = ["CONTRACT_KINDS", "PROGRESS_STEP", "HINTS_VERSION", "REMINDER_NUMBERS", "Reminders", "reminder_numbers", "reminders", "optional_settings", "recovery_hint", "REWORK_RECORDS", "BUILDER_ROLES", "KIND_ORDER", "Bundle", "BundleStore", "CandidateItem", "Exclusion", "build_bundle",
            "SECRET_PATTERNS", "contains_secret", "STRATEGIES", "Compaction", "ContextGuard", "Message", "compact", "estimate_tokens",
            "handoff_summary", "select_strategy", "ArchiveFailed", "RunContext", "is_overflow", "RepositoryContext", "paths_in",
            "LoopDetector", "LoopVerdict", "RunLoopMonitor", "WorkState", "fingerprint", "IncrementStart",
