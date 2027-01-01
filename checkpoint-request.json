@@ -2,8 +2,8 @@
  "binding": {
   "genesis": "sha256:8a9bd4210142d6510a78b30cd39f536fe8205111fa311c3217037f5b52fd0d64",
   "head": {
-   "hash": "sha256:13ab86ca96e14c48e352173db41e3f1e4fc9de3f05b432527a9fe4d5701dc726",
-   "seq": 8
+   "hash": "sha256:ec4789f4248cd58b2f94e409b1a218d23a6c959ac9eaa33cccd1421381bf3608",
+   "seq": 9
   },
   "key_id": "e6cba3dae409b994",
   "root": "sha256:94c82ff75a2d9154157344333b9600e7aba40bafea9b8d85c54422ba9a588e47",
@@ -166,17 +166,32 @@
    "root": "/home/prateek/asmh-run-archive",
    "run": "53105838223",
    "seq": 8
+  },
+  {
+   "at": "2027-01-01T15:50:06Z",
+   "content": "NOT_ARCHIVED: per-project encryption (Fcold-05, CR-0072)",
+   "key_id": "e6cba3dae409b994",
+   "log_anchor": {
+    "digest": "sha256:4e7da9de258d51d4dd357ae13e7723c92a086c9c22e179da19c651fa4eeb9f2d",
+    "generation": 111,
+    "store_id": "asmh-trial:reservation:exit-cp33-protected-5"
+   },
+   "op": "anchor",
+   "prev": "sha256:13ab86ca96e14c48e352173db41e3f1e4fc9de3f05b432527a9fe4d5701dc726",
+   "root": "/home/prateek/asmh-run-archive",
+   "run": "53158280746",
+   "seq": 9
   }
  ],
  "extends": {
-  "generation": 2,
+  "generation": 3,
   "head": {
-   "hash": "sha256:943e3096e8dc9075fb5cd75045c2597117e7848b2df3bb1b7e7d60943699920d",
-   "seq": 5
+   "hash": "sha256:13ab86ca96e14c48e352173db41e3f1e4fc9de3f05b432527a9fe4d5701dc726",
+   "seq": 8
   },
   "ok": true,
   "problems": [],
-  "tail": 3
+  "tail": 1
  },
  "kind": "archive-chain-checkpoint"
 }
