@@ -6,6 +6,7 @@ every RESTART was refused. And the run after a RESTART that had never started lo
 The copy back here is the real one of ``asmh.security.agent_vm`` on a real ext4 image; the same path in a real VM: kvm_eval_trial.py."""
 from __future__ import annotations
 
+import shutil
 import subprocess
 import threading
 import time
@@ -33,22 +34,27 @@ def git(ws, *args, check=True):
 
 @pytest.fixture
 def vm(tmp_path):
-    """``host``: the run's work tree. ``guest``: what the VM works on, a copy made at its start. ``end()``: the VM ends."""
+    """``host``: the run's work tree. ``guest``: what the VM works on, a copy made at its start. ``boot()``: the next
+    VM starts on the tree as it is now; ``end()``: the VM ends."""
     host, guest = tmp_path / "host", tmp_path / "guest"
     host.mkdir()
     git(host, "init", "-q", "-b", "main")
     (host / "a.py").write_text("before\n")
     git(host, "add", "-A")
     git(host, "commit", "-qm", "seed")
-    subprocess.run(["cp", "-a", str(host), str(guest)], check=True)
     n = iter(range(9))
+
+    def boot():
+        shutil.rmtree(guest, ignore_errors=True)                 # not over the old copy: git's objects are read-only files
+        shutil.copytree(host, guest, symlinks=True)
+    boot()
 
     def end():
         d = tmp_path / f"vm{next(n)}"
         d.mkdir()
         av.make_drive(d / "ws.ext4", guest)
         av._copy_back(d / "ws.ext4", host, d / "out")
-    return SimpleNamespace(host=host, guest=guest, end=end)
+    return SimpleNamespace(host=host, guest=guest, boot=boot, end=end)
 
 
 def work(vm):
@@ -69,7 +75,7 @@ def test_a_checkpoint_written_while_the_vm_ran_is_there_after_it_ended_and_is_re
         restore(vm.host, commit)
         assert (vm.host / "a.py").read_text() == "before\n" and not (vm.host / "left.py").exists()
     assert git(vm.host, "rev-parse", "HEAD") == head and git(vm.host, "fsck", "--connectivity-only") == ""
-    subprocess.run(["cp", "-a", f"{vm.host}/.", str(vm.guest)], check=True)                  # the next VM, and the one after it
+    vm.boot()                                                                                # the next VM
     vm.end()
     restore(vm.host, cp)
 
@@ -87,7 +93,7 @@ def test_a_start_tree_and_a_last_good_tag_written_late_are_kept_too(vm):
 @pytest.mark.parametrize("how", ["moved", "packed", "symbolic", "in the way", "a file", "extra", "broken", "deleted"])
 def test_what_the_run_wrote_under_the_planes_names_never_wins(vm, how):
     old = C.snapshot(vm.host, C.last_good_ref("tsk_0"), None, "good")
-    subprocess.run(["cp", "-a", f"{vm.host}/.", str(vm.guest)], check=True)
+    vm.boot()
     cp = C.snapshot(vm.host, CP, None, "first")
     mine = work(vm)
     refs = vm.guest / ".git" / "refs" / "asmh"
