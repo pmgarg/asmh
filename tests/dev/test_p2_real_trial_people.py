@@ -110,7 +110,8 @@ def answer(g: dict, root: Path, cred: Path, register: Path, machine: Path, asked
     for w in (g["approval_review"] or {}).get("waiting") or ():
         p = json.loads(Path(w["packet"]).read_text())
         assert p["content"], w
-        sign("approval-review", Path(w["packet"]), cred, machine / w["approval"], "--verdict", "APPROVE")
+        named = p["approval"]["required_acknowledgements"] if w["subject"]["type"] == "verification_methods" else ()      # a yes names every criterion
+        sign("approval-review", Path(w["packet"]), cred, machine / w["approval"], "--verdict", "APPROVE", *[x for c in named for x in ("--acknowledge", c)])
         asked.append(f"{w['kind']} {_what(w, p)}")
         n += 1
     for w in g.get("research_waiting") or ():
@@ -166,14 +167,14 @@ def drive(tmp_path, **kw) -> tuple[list, dict, Path]:
     raise AssertionError(f"still waiting after 9 generations: {asked}")
 
 
-EXPECTED = ["stakeholder-map", "requirement-review", "TEST_REVIEW tier 1 test", "TEST_REVIEW tier 1 test",
+EXPECTED = ["stakeholder-map", "requirement-review", "REVIEW verification_methods", "TEST_REVIEW tier 1 test", "TEST_REVIEW tier 1 test",
             "REVIEW design_mapping", "source-review"]
 
 
 def _finished(asked: list, g: dict) -> None:
     assert g["report"]["outcome"] == "DONE", (asked, g)
     assert sorted(set(asked)) == sorted(set(EXPECTED)), asked
-    assert asked[:4] == EXPECTED[:4], asked                      # each before the paid work that depends on it
+    assert asked[:5] == EXPECTED[:5], asked                      # each before the paid work that depends on it
     assert not g["approval_review"]["waiting"] and not g["source_review"]["waiting"]
 
 

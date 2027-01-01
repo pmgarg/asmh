@@ -43,10 +43,13 @@ def merged(f):
 
 
 @needs_grader
-def test_measured_targets_pass_the_design_the_verifier_and_the_merge_and_unmeasured_ones_are_listed_unverifiable(flow):  # noqa: F811
+def test_measured_targets_pass_the_design_the_verifier_and_the_merge_and_unmeasured_ones_are_listed_unverifiable(flow, monkeypatch):  # noqa: F811
     """The MET targets were approved before the design: P07 and T12 accept their obligations only because the gate measures
     them. The others were approved after the design was accepted (P07 refuses a design that verifies one)."""
     f = flow(nfrs=MET, late_nfrs=UNMEASURED)
+    (refused,) = f.verify()                       # the signed check is the first to refuse a criterion that no obligation verifies
+    assert refused["action"] == "WAITING" and "no obligation of the design verifies it" in refused["reason"]
+    monkeypatch.setattr("asmh.verify.build_jobs.methods_problem", lambda *_a, **_kw: None)       # from here the merge gate stands alone
     assert f.verify()[0]["action"] == "T12"
     (waiting,), (done,) = merged(f)
     assert waiting["action"] == "WAITING" and "is not measured on this tree yet" in waiting["reason"]

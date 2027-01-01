@@ -12,12 +12,12 @@ RITA = {"kind": "human", "id": "rita"}
 SVC = {"kind": "service", "id": "asmh-control-plane"}
 
 
-def sign_methods(store, approvals, project_id, who=RITA):
+def sign_methods(store, approvals, project_id, who=RITA, **how):
     """Answers the question of the design stage, or puts it first where a test drives no design stage. None: there is no
-    design to ask about, or the answer is there."""
+    design to ask about, or the answer is there. `how`: what else decides the routes (phase 2: timing)."""
     with store.read() as u:
-        q = methods_question(ReadView(u), project_id)
-        if q is None or methods_problem(ReadView(u), project_id) is None:
+        q = methods_question(ReadView(u), project_id, **how)
+        if q is None or methods_problem(ReadView(u), project_id, **how) is None:
             return None
         rid = next((a.entity_id for a in u.projections.list("approval") if a.state == "REQUESTED"
                     and (a.data.get("subject") or {}).get("type") == q["subject"][0]

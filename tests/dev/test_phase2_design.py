@@ -14,6 +14,7 @@ from asmh.core.api import InMemoryStateStore, ReadView, ValidationError, new_id,
 from asmh.sched import design_stage as DS
 from asmh.sched import phase2_design as PD
 from tests.dev import test_integration_flow as IF
+from tests.dev.methods_signed import sign_methods
 from tests.dev.phase2_trial import api, iface, submission  # noqa: F401
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401
 
@@ -145,6 +146,7 @@ def review_design(p):
         if a.state == "REQUESTED" and a.data["kind"] == "REVIEW" and a.data["required_role"] == "reviewer":
             p.grant(a.entity_id, IF.REVIEWER)
     p.cp.design_stage.step(p.prj)
+    sign_methods(p.store, p.approvals, p.prj)
     IF.protected_tests(p, thaw(current(p).data)["content"])
 
 

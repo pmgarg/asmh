@@ -327,8 +327,10 @@ class Platform:
         return Scheduler(self.eng, self.prj).tick()
 
     def grant(self, rid, who=OWNER):
-        rec = self.approvals.record(rid)
-        return self.approvals.grant(rid, who, rec["binds_digest"])
+        rec, kept = self.approvals.record(rid), self.proj("approval", rid).data
+        # a yes to how the criteria are verified names every criterion; no other question is answered for more than was asked here
+        named = kept["required_acknowledgements"] if (kept.get("subject") or {}).get("type") == "verification_methods" else None
+        return self.approvals.grant(rid, who, rec["binds_digest"], **({"acknowledged_assumptions": list(named)} if named else {}))
 
 
 def crit(then="the expense status is APPROVED and an audit entry is recorded"):
