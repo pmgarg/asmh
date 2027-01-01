@@ -24,6 +24,7 @@ Every projection change is an event, so `rebuild()` reproduces the projections f
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
+from datetime import datetime
 from typing import Any, Callable, Mapping
 
 from asmh.core.data_admission import (STOP_TRANSITIONS, changed_fields, data_refusal, start_refusal, stop_scope,
@@ -124,6 +125,10 @@ class ReadView:
 
     def projections(self, entity_type: str) -> list[Projection]:
         return self._u.projections.list(entity_type)
+
+    def now(self) -> datetime:
+        """The store's clock, in which its events are dated."""
+        return self._u.now()
 
     def events_since(self, after_seq: int) -> list[Any]:
         """Checkpoint 28 (CP27-02): the committed events after `after_seq`, read in the caller's transaction."""
@@ -250,8 +255,11 @@ class EffectContext:
         return self._u.outbox.dispose_parked(event_id, effect, disposition, now=now, note=note)
 
     def put_entity(self, entity_type: str, entity_id: str, state: str, data: Mapping[str, Any],
-                   expected_version: int) -> Projection:
-        return self._e._write_entity(self._u, self.command, entity_type, entity_id, state, data, expected_version,
+                   expected_version: int, *, project_id: str | None = None) -> Projection:
+        """`project_id`: the project whose chain holds the entity, when it is not the command's (phase 7: an organisation's account, which
+        must outlive the project that spends on it)."""
+        command = self.command if project_id is None else replace(self.command, project_id=project_id)
+        return self._e._write_entity(self._u, command, entity_type, entity_id, state, data, expected_version,
                                      causation_id=self.event_id, note=f"effect {self.effect}")[0]
 
     def transition(self, machine: str, entity_id: str, transition_id: str, *,

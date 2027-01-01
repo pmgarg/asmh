@@ -240,3 +240,11 @@ def phase6_data(monkeypatch):
     from asmh.core import data_admission
     real = data_admission.data_profile
     monkeypatch.setattr(data_admission, "data_profile", lambda phase: real(2 if phase in (3, 4, 5, 6) else phase))
+
+
+@pytest.fixture
+def phase7_data(monkeypatch):
+    """The same STAND-IN for phase 7 (and the phases below it): the owner has approved no data entry for it either."""
+    from asmh.core import data_admission
+    real = data_admission.data_profile
+    monkeypatch.setattr(data_admission, "data_profile", lambda phase: real(2 if phase in (3, 4, 5, 6, 7) else phase))

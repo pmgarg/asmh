@@ -17,6 +17,7 @@ from asmh.discovery.api import CAPABILITY as VALIDATION
 from asmh.knowledge.api import CAPABILITY as KNOWLEDGE
 from asmh.knowledge.api import CITATIONS, KnowledgeService, approved_names, context_entries, stack_text
 from asmh.ops.api import BUDGET_RISK, ITEM
+from asmh.policy.api import ORGANISATION_CHANGE, change_binds
 from asmh.sched.design_stage import ADR, ADR_ACCEPTANCE, acceptance_id, adr_problems, content_digest
 from asmh.sched.sign_in_reviews import sign_in_binds
 from asmh.verify.api import DEPS_FILE, SIGN_IN_SUBJECT, compiled_validation, declared_versions, release_run
@@ -32,6 +33,8 @@ def subject_binds(cp: Any) -> dict[str, Callable[[Any, str], Any]]:
         out[SIGN_IN_SUBJECT] = lambda view, i: sign_in_binds(cp, view, i)      # CR-0132 point 3
     if phase >= 6:
         out |= {k: (lambda view, i, k=k: None if cp.operations is None else cp.operations.subject_binds()[k](view, i)) for k in (BUDGET_RISK, ITEM)}
+    if phase >= 7:
+        out[ORGANISATION_CHANGE] = change_binds                                # S7.2.2
     return out
 
 

@@ -313,7 +313,7 @@ class PiTrial:
         if routing is not None:
             from asmh.router.api import RoutedModels, diagnosed
             routed = RoutedModels(routing["table"], data_classes_of=routing["data_classes_of"], profiles=profiles,
-                                  served=routing.get("served"),
+                                  served=routing.get("served"), organisation=getattr(cp, "organisations", None),
                                   # S5.1.2 (FR-MR-02): the controller's diagnoses decide, and the features negotiation will ask for
                                   **({"failures_of": diagnosed(cp.store),
                                       "needs_of": lambda task: list(task.get("required_model_features") or ())}
@@ -440,7 +440,7 @@ class PiTrial:
                                  middleware=self._middleware_ref, credentials=credentials or (lambda r: "trial-runtime"),
                                  policy_bundle=lambda r: policy_bundle(r.get("id", "")), model=model,
                                  workspace=self._workspace, clock=self.clock,
-                                 checkpoint_context=self.bundles.find,
+                                 checkpoint_context=self.bundles.find, organisation=getattr(cp, "organisations", None),
                                  started=chain_started(route_started, record_run_context(cp.engine)))
         self.request_builder = builder
         # batch 22: a control-plane suspension (consultation T07) first checkpoints the run (checkpoint_current)

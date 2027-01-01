@@ -20,7 +20,7 @@ import json
 import re
 from dataclasses import dataclass, field
 from importlib import resources
-from typing import Any, Collection, Iterable, Mapping
+from typing import Any, Callable, Collection, Iterable, Mapping
 
 from asmh.core.api import PolicyDenied, ValidationError, record_digest
 
@@ -104,6 +104,8 @@ def _offers_permitted(text: str, profile: Mapping[str, Any], doc: Mapping[str, A
 
 def _term(lic: str, profile: Mapping[str, Any], doc: Mapping[str, Any]) -> str:
     L = doc["licences"]
+    if "_allowlist" in profile and lic not in profile["_allowlist"]:
+        return "NO_PERMISSION"                            # the organisation's list (phase 7) permits nothing beyond the profile, only less
     if lic in profile.get("prohibited", ()):
         return "PROHIBITED"
     if lic in L["no_permission"]:
@@ -230,6 +232,8 @@ class OrgContext:
     trusted_publishers: Mapping[str, str] = field(default_factory=dict)
     # owner decision 6 (2026-12-24): the only repositories a source archive may come from, "owner/name" exactly
     source_repositories: frozenset[str] = frozenset()
+    # phase 7 (NFR-MT-03): the organisation's rules as they stand at each admission (asmh.policy.organisation), or None
+    organisation: Callable[[], "Mapping[str, Any] | None"] | None = None
 
 
 @dataclass(frozen=True)
@@ -258,7 +262,9 @@ def admit(dep: Mapping[str, Any], facts: Mapping[str, Any] | None, org: OrgConte
     profiles = doc["licences"]["profiles"]
     if org.profile not in profiles:
         raise ValidationError(f"unknown licence profile {org.profile}")
-    profile = {**profiles[org.profile], "_recorded_texts": org.recorded_licence_texts}
+    rules = org.organisation() if org.organisation is not None else None
+    allow = None if rules is None or rules["licences"] is None else {"_allowlist": frozenset(rules["licences"])}
+    profile = {**profiles[org.profile], "_recorded_texts": org.recorded_licence_texts, **(allow or {})}
     eco = str(dep.get("ecosystem") or "")
     n = normalise(eco, dep.get("name"))
     ver = str(dep.get("version") or "")
@@ -278,6 +284,8 @@ def admit(dep: Mapping[str, Any], facts: Mapping[str, Any] | None, org: OrgConte
         deny.append(("UNAPPROVED_SOURCE", f"source {src!r} is not an approved registry or proxy for {eco}"))
     elif org.suppliers is not None and not org.suppliers.qualified("PACKAGE", f"{eco}:{src.get('registry')}"):
         deny.append(("UNQUALIFIED_SUPPLIER", f"package supplier {eco}:{src.get('registry')} is not qualified"))
+    if rules is not None and f"{eco}:{src.get('registry')}" not in rules["registries"]:
+        deny.append(("UNAPPROVED_SOURCE", f"{eco}:{src.get('registry')} is no registry that {rules['organisation']} approved for its projects"))
     if not dep.get("modelled", True):
         if not (dep.get("sha256") and ver and src.get("kind") == "registry"):
             deny.append(("UNMODELLED_UNVERIFIED", "unmodelled dependency without identity and integrity hash"))
@@ -344,7 +352,7 @@ def admit(dep: Mapping[str, Any], facts: Mapping[str, Any] | None, org: OrgConte
         deny.append(("UNAUTHORISED_INSTALL_SCRIPT", "install-time scripts without a scoped approval"))
     lic = licence_outcome(v.get("licence"), profile, doc)
     if lic in ("PROHIBITED", "NO_PERMISSION"):
-        deny.append(("LICENCE_NOT_PERMITTED", f"licence {v.get('licence')!r} has no permitted path ({org.profile})"))
+        deny.append(("LICENCE_NOT_PERMITTED", f"licence {v.get('licence')!r} has no permitted path ({org.profile}{'' if allow is None else ', and the organisation allows only ' + ', '.join(sorted(allow['_allowlist']))})"))
     elif lic == "UNKNOWN":
         ask.append(("UNKNOWN_FACT", f"licence {v.get('licence')!r} could not be evaluated"))
     elif lic == "ASSESSMENT_REQUIRED":

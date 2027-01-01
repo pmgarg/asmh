@@ -109,15 +109,17 @@ def _allowed(table: Mapping[str, Any], provider: str, data_classes: Sequence[str
 
 def route(table: Mapping[str, Any], *, task_type: str, data_classes: Sequence[str], role: str = "builder",
           builder_family: str | None = None, family_of: Callable[[Mapping[str, Any]], str] | None = None,
-          failures: Sequence[Mapping[str, Any]] = (), fits: Callable[[Mapping[str, Any]], bool] = lambda entry: True) -> RouteDecision:
+          failures: Sequence[Mapping[str, Any]] = (), fits: Callable[[Mapping[str, Any]], bool] = lambda entry: True,
+          provider_allowed: Callable[[str], bool] = lambda provider: True) -> RouteDecision:
     """The route of a task. `failures`: the task's diagnosed failures, oldest first (FR-MR-02, from phase 5); `fits(entry)`: the model meets
-    the task's declared needs (it decides only which model a repeated failure moves the task to; negotiation checks the first one)."""
+    the task's declared needs (it decides only which model a repeated failure moves the task to; negotiation checks the first one).
+    `provider_allowed`: what the project's organisation says beside the table (phase 7)."""
     validate_table(table)
     entry = table["entries"].get(task_type)
     if entry is None:
         raise ValidationError(f"no routing entry for task type {task_type}")
     candidates = [entry, *entry.get("alternatives", ())]
-    allowed = [c for c in candidates if _allowed(table, c["provider"], data_classes)]
+    allowed = [c for c in candidates if _allowed(table, c["provider"], data_classes) and provider_allowed(c["provider"])]
     if not allowed:
         raise PolicyDenied(f"no routed model for {task_type} is allowed for data classes {sorted(data_classes)}")
     chosen, diversity = allowed[0], "NOT_APPLICABLE"
@@ -211,11 +213,12 @@ class RoutedModels:
     def __init__(self, table: Mapping[str, Any], *, data_classes_of: Callable[[Mapping[str, Any]], Sequence[str]],
                  profiles: Any = None, served: Callable[[str, str], bool] | None = None,
                  failures_of: Callable[[str], Sequence[Mapping[str, Any]]] | None = None,
-                 needs_of: Callable[[Mapping[str, Any]], Sequence[str]] | None = None):
+                 needs_of: Callable[[Mapping[str, Any]], Sequence[str]] | None = None, organisation: Any = None):
         """From phase 5 (S5.1.2) the composition gives `failures_of(task id)` (asmh.router.api.diagnosed(store)) and `needs_of(task)`, the
-        C05.2 needs the task declares; without `failures_of` nothing is escalated."""
+        C05.2 needs the task declares; without `failures_of` nothing is escalated. `organisation` (phase 7, asmh.policy.organisation): which
+        providers the project's organisation allows."""
         validate_table(table)
-        self.failures_of, self.needs_of, self.profiles = failures_of, needs_of, profiles
+        self.failures_of, self.needs_of, self.profiles, self.organisation = failures_of, needs_of, profiles, organisation
         self.table = json.loads(json.dumps(dict(table)))
         self.digest = table_digest(self.table)
         self.data_classes_of = data_classes_of
@@ -244,6 +247,8 @@ class RoutedModels:
         kind = str(task.get("kind") or "")
         classes = list(self.data_classes_of(task) or ())
         more = {} if self.failures_of is None else {"failures": list(self.failures_of(task["id"])), "fits": lambda entry: self._fits(task, entry)}
+        if self.organisation is not None:
+            more["provider_allowed"] = lambda provider: self.organisation.provider_allowed(task.get("project_id"), classes, provider)
         if kind in QA_KINDS:
             builder = next((self.table["entries"][k] for k in BUILDER_KINDS if k in self.table["entries"]), None)
             return route(self.table, task_type=kind, data_classes=classes, role="verifier",

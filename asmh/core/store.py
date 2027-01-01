@@ -501,6 +501,9 @@ class _MemoryUoW:
         self.events, self.projections, self.outbox, self.idempotency = (_MemEvents(self), _MemProjections(self),
                                                                         _MemOutbox(self), _MemIdem(self))
 
+    def now(self) -> datetime:
+        return self._s.now()
+
     def _w(self) -> _MemoryData:
         if not self._open:
             raise Conflict("unit of work is closed")
@@ -824,6 +827,9 @@ class _SqliteUoW:
         self._conn = conn                  # a read's own snapshot connection (SqliteStateStore.read); None: the main one
         self.events, self.projections, self.outbox, self.idempotency = (_SqlEvents(self), _SqlProjections(self),
                                                                         _SqlOutbox(self), _SqlIdem(self))
+
+    def now(self) -> datetime:
+        return self._s.now()
 
     def _x(self, sql: str, params=(), *, write: bool = False):
         if not self._open:

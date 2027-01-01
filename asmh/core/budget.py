@@ -26,6 +26,7 @@ import hashlib
 import math
 from typing import Any, Callable, Mapping
 
+from asmh.core import quotas
 from asmh.core.frozen import thaw
 from asmh.core.interfaces import Conflict, NotFound, PolicyDenied, ValidationError
 from asmh.core.transitions import ReadView
@@ -123,6 +124,7 @@ def headroom(view, task: Any, extra: Mapping[str, float] | None = None) -> list[
                                                        "reserved": {k: 0 for k in DIMENSIONS}}, need)]
         if not why and pacc is not None and _exhausted(pacc):
             why.append("project budget exhausted")
+        why += quotas.refusals(view, pid, need, new_run=True)       # phase 7 (NFR-MT-03); none outside an organisation
     rlim = _limits(d.get("budget"))
     if rlim is None:
         why.append(f"task {task.entity_id}: no budget set")
@@ -195,15 +197,23 @@ class BudgetLedger:
             pacc = _open(view, "project", pid, _limits(None if proj is None else proj.data.get("budget")), pid)
             racc = _open(view, "run", run_id, _limits(t.data.get("budget")), pid)
             why = [f"run {x}" for x in over(racc, need)] + [f"project {x}" for x in over(pacc, need)]
+            why += quotas.refusals(view, pid, need)
             if why:
                 raise BudgetExhausted("budget reservation refused: " + "; ".join(why), run_id=run_id,
                                       task_id=t.entity_id, reasons=why)
             for kind, owner, acc in (("project", pid, pacc), ("run", run_id, racc)):
                 acc["reserved"] = {d: acc["reserved"][d] + need[d] for d in DIMENSIONS}
                 _put(ctx, kind, owner, acc)
+            if quotas.hold(ctx, pid, need) != stands_on:
+                raise Conflict("the project's quotas changed while the call was reserved: try again")
 
+        with self.engine.store.read() as u:
+            made = u.projections.get(f"record:{RESERVATION}", rid)            # the same call again: it stands on what it stood on
+            stands_on = list(made.data.get("quota_accounts") or ()) if made is not None else \
+                [q["account"] for q in quotas.quotas_of(ReadView(u), pid)]
         self.engine.put_record(RESERVATION, rid, {"state": "RESERVED", "run_id": run_id, "task_id": task.entity_id,
-                                                  "project_id": pid, "purpose": purpose, "maximum": need},
+                                                  "project_id": pid, "purpose": purpose, "maximum": need,
+                                                  **({"quota_accounts": stands_on} if stands_on else {})},
                                project_id=pid, actor=actor, idempotency_key=f"reserve:{idempotency_key}", then=apply)
         return rid
 
@@ -224,6 +234,7 @@ class BudgetLedger:
                 acc["reserved"] = {k: max(0, acc["reserved"][k] - d["maximum"][k]) for k in DIMENSIONS}
                 acc["spent"] = {k: acc["spent"][k] + spent[k] for k in DIMENSIONS}
                 _put(ctx, kind, owner, acc)
+            quotas.settle(ctx, d.get("quota_accounts"), d["maximum"], spent)
 
         self.engine.put_record(RESERVATION, rid, {**d, "state": state, "actual": spent,
                                                   **({"recovered": note} if note else {})}, project_id=d["project_id"],
@@ -263,11 +274,12 @@ def reserve_separate(ctx, project_id: str, grant: Mapping[str, Any]) -> None:
     need = amounts(grant)
     proj = ctx.view.projection("project", project_id)
     acc = _open(ctx.view, "project", project_id, _limits(None if proj is None else proj.data.get("budget")), project_id)
-    why = over(acc, need)
+    why = [f"project {x}" for x in over(acc, need)] + quotas.refusals(ctx.view, project_id, need)
     if why:
-        raise BudgetExhausted("experiment budget refused: " + "; ".join(f"project {x}" for x in why), reasons=why)
+        raise BudgetExhausted("experiment budget refused: " + "; ".join(why), reasons=why)
     acc["reserved"] = {d: acc["reserved"][d] + need[d] for d in DIMENSIONS}
     _put(ctx, "project", project_id, acc)
+    quotas.hold(ctx, project_id, need, spend=True)              # `settle_separate` books the whole grant as spent
 
 
 def separate_refused(view, project_id: str, grant: Any, *, reserved: bool = True) -> list[str]:
@@ -275,7 +287,8 @@ def separate_refused(view, project_id: str, grant: Any, *, reserved: bool = True
     proj = view.projection("project", project_id)
     try:
         acc = _open(view, "project", project_id, _limits(None if proj is None else proj.data.get("budget")), project_id)
-        return over(acc if reserved else {**acc, "reserved": dict.fromkeys(DIMENSIONS, 0)}, amounts(grant))
+        return over(acc if reserved else {**acc, "reserved": dict.fromkeys(DIMENSIONS, 0)}, amounts(grant)) \
+            + (quotas.refusals(view, project_id, amounts(grant)) if reserved else [])
     except (BudgetExhausted, ValidationError) as e:
         return [str(e)]
 

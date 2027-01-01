@@ -62,7 +62,7 @@ from asmh.policy.api import (HIGH_RESIDUAL_CHECK, RISK_SUBJECT, EngineBundleHigh
                              risk_binds)
 from asmh.policy.api import (ASK_SUBJECT, DEFAULT_REJECTION_LIMIT, REQUEST_REFUSED, approval_operator_overlay,
                              policy_scope_binds)
-from asmh.policy.api import (SIGNED_ONLY, ApprovalGuards, ApprovalService, Directory, PolicyEnforcementPoint, compose_binds,
+from asmh.policy.api import (SIGNED_ONLY, ApprovalGuards, ApprovalService, Directory, Organisations, PolicyEnforcementPoint, compose_binds,
                              dispatch_by_machine, make_effects, run_permission_decider)
 from asmh.req.api import (REQUIREMENT_GUARDS, REQUIREMENT_RECORDERS, RESOLUTION_RECORD, RESOLUTION_SUBJECT, RequirementsService,
                            compose_resolution_reader, request_resolution_binds, requirement_binds,
@@ -1131,6 +1131,7 @@ class ControlPlane:
         self.leases.engine = self.lifecycle.engine = self.capabilities.engine = self.checkpoints.engine = self.engine
         self.approvals = ApprovalService(self.engine, clock=self.clock.dt, closed_by_plane=self._closed_gate_items, roles_of=self.directory.person_roles,
                                          signed_only=SIGNED_ONLY if self.deployed_phase >= 2 else None)
+        self.organisations = Organisations(self.engine, self.approvals, self.approval_guards, self.directory)    # refuses below phase 7
         self.defects = DefectReportDesk(self.engine, self.clock.iso)   # D S1.9.3: the only defect-report path
         self.monitor = MonitorEnforcer(self.engine, self.clock.iso)     # D S1.9.4: audit every completed builder run
         # gateway/tool broker: reserve_or_suspend, settle, release. A budget suspension takes the run's checkpoint
@@ -3261,12 +3262,16 @@ class ControlPlane:
             gate = self.model_inventory(self._run_project(start_request.get("run_id"))) if plane_inventory \
                 else inventory
             admitted = self._run_admission_port(start_request["run_id"], req, risk_class, declared, bound)
+            project, provider = self._run_project(start_request["run_id"]), self._run_provider(start_request["run_id"])
+            allowed = self.organisations.narrow_routes(project, routes, req.data_classes, provider)      # phase 7 (NFR-MT-03)
 
             def admission() -> None:
                 admitted()
+                if why := self.organisations.model_refusal(project, req.data_classes, provider=provider, route=g.route):
+                    raise PolicyDenied(why)                # the rule may have changed since the gateway was built
                 if paid_route:                       # decision 15: not one more paid call beside a charge nobody can prove
                     self.require_no_uncertain_charge()
-            g = RoutedGateway(ledger_run, req, routes, ledger, dict(transports),
+            g = RoutedGateway(ledger_run, req, allowed, ledger, dict(transports),
                               inventory=gate, risk_class=risk, observed_version=observed_version,
                               run_budget=self.budget, run_id=start_request["run_id"], ledger_path=ledger_path,
                               reservation_purpose=reservation_purpose,
@@ -3352,6 +3357,12 @@ class ControlPlane:
             run = u.projections.get("execution_run", run_id) if isinstance(run_id, str) else None
         pid = run.data.get("project_id") if run is not None else None
         return pid if isinstance(pid, str) else None
+
+    def _run_provider(self, run_id: Any) -> str | None:
+        """The provider of the model the committed run was routed to."""
+        with self.store.read() as u:
+            run = u.projections.get("execution_run", run_id) if isinstance(run_id, str) else None
+        return None if run is None else (run.data.get("model") or {}).get("provider")
 
     def _run_model_terms(self, run_id: Any, req: Any, risk_class: str) -> tuple[Any, str]:
         """(requirements, risk class) for a run's model gateway, never weaker than committed state: the run's
@@ -4084,7 +4095,8 @@ class ControlPlane:
         ctl = DependencyController(self.engine, project_id=project_id,
                                    pep=PolicyEnforcementPoint(self.policy_engine, approvals=self.approvals,
                                                               admission=effect_admission),
-                                   approvals=self.approvals, registry=registry, org=org,
+                                   approvals=self.approvals, registry=registry,
+                                   org=replace(org, organisation=lambda: self.organisations.dependency_rules(project_id)),
                                    admission_policy=admission_policy, wheelhouse=wheelhouse,
                                    policy_input=policy_input, environment=environment, clock=self.clock.dt,
                                    run_profile_of=run_profile_of(self.engine))

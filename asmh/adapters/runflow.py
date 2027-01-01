@@ -894,8 +894,8 @@ class RequestBuilder:
                  middleware: Callable | None = None, limits: Mapping[str, Any] | None = None, min_context_tokens: int = 8000,
                  clock: Callable[[], datetime] | None = None, cancel_deadline_s: float = 30.0,
                  checkpoint_context: Callable[[str], str | None] | None = None,
-                 started: Callable[[str, Mapping[str, Any]], Any] | None = None):
-        """`started(run_id, start_request)` is told every start request built (record_run_context keeps the bundle
+                 started: Callable[[str, Mapping[str, Any]], Any] | None = None, organisation: Any = None):
+        """`organisation` (phase 7, asmh.policy.organisation): what the project's organisation lets a run be offered. `started(run_id, start_request)` is told every start request built (record_run_context keeps the bundle
         the run starts on, which a later RUN checkpoint names). `checkpoint_context(digest)` -> the ref of the stored context bundle with that digest (BundleStore.find):
         a RESTART run from a checkpoint starts on the bundle its checkpoint recorded (K1 s4)."""
         self._checkpoint_context = checkpoint_context
@@ -903,6 +903,7 @@ class RequestBuilder:
         self._store = store
         self._clock, self._cancel_s = clock or (lambda: datetime.now(timezone.utc)), cancel_deadline_s
         self._ctx, self._cred, self._bundle, self._model, self._ws = context, credentials, policy_bundle, model, workspace
+        self._organisation = organisation
         self._tools = tools or (lambda task: ["read_file", "edit_file", "search", "shell"])
         self._middleware = middleware
         self._limits = dict(limits or {"cmd_idle_s": 60, "cmd_abs_s": 600, "output_cap_tokens": 4000,
@@ -957,6 +958,10 @@ class RequestBuilder:
                     "model_profile": profile, "budget": dict(t.get("budget") or {}),
                     "workspace": dict(self._ws({**t, "id": task.entity_id})),
                     "limits": dict(self._limits)}
+            if self._organisation is not None:
+                from asmh.adapters.tools import REGISTERED_AS
+                start["tool_allowlist"] = self._organisation.run_terms(t.get("project_id"), start["tool_allowlist"], start["policy_bundle"],
+                                                                       lambda name: REGISTERED_AS.get(name, (name,)))
             if cp is not None:
                 start["checkpoint"] = cp
             mw = self._middleware(t) if self._middleware is not None else None
