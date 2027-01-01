@@ -171,6 +171,53 @@ def test_no_checkpoint_is_written_into_a_repository_that_is_being_replaced(vm, m
     restore(vm.host, got[0])
 
 
+@pytest.mark.parametrize("moment", ["the first file", "the last file", "before the swap"])
+def test_a_checkpoint_while_the_new_tree_is_on_its_way_holds_only_the_runs_tree(vm, monkeypatch, moment):
+    """E07-IR04 (independent review, 1 January 2027): the new tree was brought into the work tree before the lock was taken. A checkpoint of
+    that moment held the folder .asmh-incoming-*, and restoring the checkpoint brought it back."""
+    work(vm)
+    (vm.guest / "b.py").write_text("more\n")
+    got, moves, move, lock = [], [], shutil.move, av.tree_lock
+
+    def checkpoint():
+        got.append(C.snapshot(vm.host, C.shadow_ref("run_1", len(got) + 1), None, "on its way"))
+
+    def moving(src, dst, **kw):
+        if "copy_function" not in kw:                                # the swap itself, under the lock
+            return move(src, dst, **kw)
+        moves.append(move(src, dst, **kw))
+        if moment == "the first file" and len(moves) == 1 or moment == "the last file" and len(moves) == 4:
+            checkpoint()
+        return moves[-1]
+
+    def taking(tree):
+        if moment == "before the swap" and not got:
+            checkpoint()
+        return lock(tree)
+    monkeypatch.setattr(av.shutil, "move", moving)
+    monkeypatch.setattr(av, "tree_lock", taking)
+    vm.end()
+    assert len(got) == 1 and len(moves) == 4 and (vm.host / "b.py").is_file()
+    assert git(vm.host, "ls-tree", "-r", "--name-only", got[0]) == "a.py"
+    restore(vm.host, got[0])
+    assert sorted(p.name for p in vm.host.iterdir()) == [".git", "a.py"] and (vm.host / "a.py").read_text() == "before\n"
+    assert not list(vm.host.parent.glob(".asmh-incoming-*"))
+
+
+def test_a_folder_that_cannot_be_emptied_never_gets_the_new_tree_as_a_folder_of_its_own(vm, monkeypatch):
+    """The run fails, and a checkpoint after that still holds nothing of the transfer; the error says where the run's work is."""
+    (vm.guest / "src").mkdir()
+    (vm.guest / "src" / "n.py").write_text("new\n")
+    (vm.host / "old").mkdir()
+    (vm.host / "old" / "o.py").write_text("old\n")
+    remove = av.workdirs.remove_tree
+    monkeypatch.setattr(av.workdirs, "remove_tree", lambda p: remove(p) if ".git" in str(p) or "old" not in str(p) else False)
+    with pytest.raises(OSError, match=r"could not be removed; its new content is in .*/\.asmh-incoming-"):
+        vm.end()
+    assert not [p for p in vm.host.iterdir() if p.name.startswith(".asmh-incoming")]
+    assert [(p / "src" / "n.py").read_text() for p in vm.host.parent.glob(".asmh-incoming-*")] == ["new\n"]
+
+
 # ------------------------------------------------------------------------------------------- the run that holds the checkpoint
 def _put(p, base, run, **data):
     data = {**base, **data}
