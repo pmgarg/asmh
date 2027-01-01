@@ -566,7 +566,7 @@ class VerificationController:
                         continue
                     from asmh.verify.methods import methods_awaited
                     with self.engine.store.read() as u:
-                        unsigned = methods_awaited(ReadView(u), project_id, phase=self.phase, timing=self.timing_of(project_id))
+                        unsigned = methods_awaited(ReadView(u), project_id, self.engine.confirmed_methods, phase=self.phase, timing=self.timing_of(project_id))
                     if unsigned:       # the person's answer is open: it spends none of the task's attempts
                         out.append({"task": tid, "action": "AWAITING_HUMAN_REVIEW", "reason": unsigned})
                         continue

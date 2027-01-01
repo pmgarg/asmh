@@ -346,6 +346,9 @@ class TransitionEngine:
         # transitions and put entities, never patch the record). The control plane registers the approval re-check:
         # a live approval or waiver whose subject is the record just versioned is offered A04 / W05 there.
         self.record_observers: list[EffectFn] = []
+        # E07-IR01: (view, project id) -> the signed answers in force to how each criterion is verified, each signature checked at
+        # every question (asmh.verify.observation.confirmed_by_signature). Set by the control plane; None: nothing is confirmed
+        self.confirmed_methods: Callable[[ReadView, str], list] | None = None
         unknown = set(self.effects) - set(self.k2.effect_registry)
         if unknown:
             raise ValidationError(f"effect handlers for effects not in the K2 effect registry: {sorted(unknown)}")

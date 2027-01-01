@@ -412,10 +412,11 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
     "asmh/gates/approvals.py::approval_current": (
         "AUTHORITY", "D's release-gate readiness: GRANTED, kind, target release, binding_problems(record, current)"),
     "asmh/verify/observation.py::granted": (
-        "AUTHORITY", "the signed table of how each criterion is verified: GRANTED REVIEW, project, subject type, a human approver, binds_digest == "
-        "digest(binds); problems() uses it only when its one digest is that of the table computed now, and it adds no route"),
-    "asmh/verify/approved_records.py::signed_methods": (
-        "NON_AUTHORITY", "which signed yes to the verification methods the plane shows to the verification service, which checks signature and table itself"),
+        "AUTHORITY", "the signed table of how each criterion is verified: GRANTED REVIEW, project, subject type, unexpired, and the "
+        "decision kept beside it: signature by a key that is ACTIVE now over this approval's packet and binds, signer == approver (observation._signed); "
+        "problems() uses it only when its digest is that of the table computed now, and it adds no route"),
+    "asmh/verify/approved_records.py::methods_in_force": (
+        "NON_AUTHORITY", "which approvals of the verification methods the plane shows to the verification service or names as ended; the service checks signature, table and time itself"),
     "asmh/sched/design_stage.py::granted_on": (
         "AUTHORITY", "A's design-stage predicates (P05/P07, ADR acceptance): GRANTED, unexpired, kind, subject = the "
         "artifact, binds artifact_digests hold its CURRENT content digest and binds_digest == digest(binds)"),

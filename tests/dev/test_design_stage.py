@@ -15,12 +15,13 @@ from pathlib import Path
 import pytest
 
 from asmh.arch.api import design_record_digest
-from asmh.core.api import InMemoryStateStore, PolicyDenied, ValidationError, new_id
+from asmh.core.api import InMemoryStateStore, PolicyDenied, ValidationError, new_id, thaw
 from asmh.core.statemachines import k2
 from asmh.core.transitions import Command, GuardContext, ReadView, TransitionEngine
 from asmh.policy.api import binds_digest
 from asmh.sched import design_stage as DS
 from asmh.arch import api as schema_compat
+from asmh.verify.api import observation
 from tests.dev.k5_fixtures import REQUEST_REF, k5_approval, k5_project, k5_requirement
 
 
@@ -59,6 +60,7 @@ class World:
 
     def __post_init__(self):
         self.engine = TransitionEngine(self.store, guards={}, effects={})
+        self.engine.confirmed_methods = CONFIRMED
         self.engine.create("project", self.prj, project_id=self.prj, actor=SVC, idempotency_key="c",
                            # a project past INTAKE was accepted on a recorded request (K5 AUTH-1 cites it)
                            data=k5_project(**{"project_id": self.prj, "owner": "olivia", "risk_class": self.risk,
@@ -93,13 +95,25 @@ class World:
         self.patch("approval", aid, state=state)
         return aid
 
-    def sign_methods(self, state="GRANTED"):
-        """A person's answer to how each criterion of the current design is verified (asmh.verify.methods)."""
+    def sign_methods(self, state="GRANTED", signed=True):
+        """A person's signed answer to how each criterion of the current design is verified (asmh.verify.methods), without an approval service:
+        the packet is the runner's own, the key the synthetic reviewer's (`CONFIRMED` trusts it)."""
+        from types import SimpleNamespace
+        from asmh.evals.approval_review import RunnerApprovalReviewer
         from asmh.verify.api import methods_question
+        from tests.dev.methods_signed import signed_answer
         q = methods_question(self.view(), self.prj)
+        had = self.view().projection("record:verification_methods", q["subject"][1])
+        self.engine.put_record("verification_methods", q["subject"][1], q["record"], project_id=self.prj, actor=SVC, idempotency_key=new_id("evt"),
+                               expected_version=0 if had is None else had.version)
         aid = self.grant("REVIEW", q["subject"][1], q["digest"], state="REQUESTED")
-        self.patch("approval", aid, state=state, subject=dict(zip(("type", "id"), q["subject"])), approver={"id": "rita", "kind": "human"},
-                   required_acknowledgements=q["acknowledgements"], acknowledged_assumptions=q["acknowledgements"])
+        self.patch("approval", aid, subject=dict(zip(("type", "id"), q["subject"])), required_role="reviewer", required_acknowledgements=q["acknowledgements"])
+        if signed:
+            port = RunnerApprovalReviewer(SimpleNamespace(store=self.store, cp=None), None, "unused", _trust())
+            shown = port._shown({**thaw(self.view().projection("approval", aid).data), "id": aid})
+            self.engine.put_record("signed_verification_methods", aid, {"project_id": self.prj, "packet": shown, "signed": signed_answer(shown)},
+                                   project_id=self.prj, actor=SVC, idempotency_key=new_id("evt"), expected_version=0)
+        self.patch("approval", aid, state=state, approver={"id": "rita", "kind": "human"}, acknowledged_assumptions=q["acknowledgements"])
         return aid
 
     def view(self):
@@ -137,9 +151,18 @@ class World:
         return rid, p
 
 
+def _trust():
+    from asmh.evals.reviewers import ReviewerRegister, ReviewerTrust
+    from tests.dev.methods_signed import rita_key
+    return ReviewerTrust(ReviewerRegister([rita_key()[0]]))
+
+
+CONFIRMED = observation.confirmed_by_signature(_trust, lambda: NOW)      # as the control plane composes it
+
+
 def preds(**kw):
     # the phase 1 fallbacks (reviewed manual records); the phase 2 route is tests/dev/test_phase2_design.py's
-    return DS.DesignStagePredicates(clock=lambda: NOW, **{"phase": 1, **kw})
+    return DS.DesignStagePredicates(**{"clock": lambda: NOW, "confirmed_methods": CONFIRMED, "phase": 1, **kw})
 
 
 # ------------------------------------------------------------------------------------------------ differential

@@ -146,7 +146,7 @@ def review_design(p):
         if a.state == "REQUESTED" and a.data["kind"] == "REVIEW" and a.data["required_role"] == "reviewer":
             p.grant(a.entity_id, IF.REVIEWER)
     p.cp.design_stage.step(p.prj)
-    sign_methods(p.store, p.approvals, p.prj)
+    sign_methods(p.cp, p.prj)
     IF.protected_tests(p, thaw(current(p).data)["content"])
 
 

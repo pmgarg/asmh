@@ -10,7 +10,8 @@ requirements in force and their criteria, the design, and which protected tests 
   service applies that rule itself (asmh.evals.api.design_checks), against the criteria above. Without a signed scope there is no rule and no design.
 * :func:`approve_methods`: a person's signed yes that the named routes can observe every criterion (asmh/verify/observation.py; reviewer, 1 January 2027).
   The table is computed here, from the requirements and the design above and this verifier's own register; the signature counts for exactly that table.
-  Without it no test is taken and no run or session gives evidence, whatever the control plane says.
+  Without it no test is taken and no run or session gives evidence, whatever the control plane says. It counts until its approval runs out (this service's
+  own clock), its key is revoked, or :func:`end_methods` names its approval as ended; then a person signs a new one.
 * :func:`retire_test`: the owner's signed operation PROTECTED_TEST ``retire``, the only way by which a test leaves the suite while its criterion stands.
   A test that failed on several candidates, or that a later design cannot start, does not run any more, but it stays mandatory until then.
 * :func:`mandatory`: what a run must show. For the whole product every obligation of the design; for a build task those of its criteria, by the same rule
@@ -32,7 +33,8 @@ from asmh.verify.obligations import BUILDER_KINDS, cli_only_criteria, cli_only_o
 from asmh.verify.protected_store import CONTROLLER
 from asmh.verify.quality_route import measures
 
-APPROVED, WITHDRAWN, DESIGN, RETIRED, METHODS = "APPROVED", "WITHDRAWN", "DESIGN", "RETIRED", "METHODS"
+APPROVED, WITHDRAWN, DESIGN, RETIRED = "APPROVED", "WITHDRAWN", "DESIGN", "RETIRED"
+METHODS, METHODS_ENDED = "METHODS", "METHODS_ENDED"
 SYSTEM = "SYSTEM"
 # The service reads a design by the newest phase that its own code knows, never by the phase that a caller names. It makes a difference only for a
 # pure C or C++ command: from phase 2 protected tests must show it, and a plane that is deployed at phase 1 refuses such a design (owner decision 3).
@@ -54,7 +56,7 @@ class Approved:
     design: dict[str, Any] | None = None
     derived: tuple[str, ...] = ()                                    # those of `requirements` that are derived from a signed one
     key: str = ""                                                    # that signed it: revoked, it approves nothing any more
-    methods: dict[str, Any] | None = None                            # the signed yes to how it is verified: {table, criteria, key}
+    methods: dict[str, Any] | None = None                            # the signed yes to how it is verified: {table, criteria, key, approval, until}
     timing: Any = None                                               # the routers' port over the signed time calibrations that came with that yes
 
     @property
@@ -104,11 +106,28 @@ def approved(session: Any, *, design: bool = False) -> Approved:
     return got
 
 
+def methods_in_force(session: Any, what: Approved) -> dict[str, Any] | None:
+    """The signed yes that this session has taken, as long as it counts: its key is ACTIVE, its time has not run out by this service's own clock, and
+    nobody has said that its approval ended (:func:`end_methods`). One that ended is dropped, whatever the design and the requirements are now."""
+    yes = what.methods
+    if yes is not None and (_run_out(session, yes["until"]) or _ended(session, yes["approval"]) or not any(
+            e.get("key_id") == yes["key"] and e.get("status") == "ACTIVE" for e in session.service.reviewers)):
+        yes = what.methods = None
+    return yes
+
+
+def _run_out(session: Any, until: str) -> bool:
+    from asmh.verify.controller_reviews import time_of
+    return time_of(until).timestamp() <= session.service.clock()
+
+
+def _ended(session: Any, approval: str) -> bool:
+    return any(e["kind"] == METHODS_ENDED and e["approval"] == approval for e in session.service.entries(session.project))
+
+
 def methods_problems(session: Any, what: Approved) -> list[str]:
     """Why nothing may rest on the routes of the approved design: the register first, then the person, both as they are now."""
-    yes = what.methods
-    if yes is not None and not any(e.get("key_id") == yes["key"] and e.get("status") == "ACTIVE" for e in session.service.reviewers):
-        yes = what.methods = None
+    yes = methods_in_force(session, what)
     try:
         now = _table(what)
     except ValidationError as e:
@@ -132,15 +151,24 @@ def verifiable(session: Any) -> Approved:
     return what
 
 
+def may_run(session: Any) -> None:
+    """Under an approved design nothing is run while no person's yes to its verification methods is in force, although only :func:`verifiable` decides what is
+    signed: an approval that ended lets no further verification begin. Without a design a run is a trial that gives no evidence."""
+    what = session.approved
+    if what is not None and what.design is not None and (why := methods_problems(session, what)):
+        raise PolicyDenied("; ".join(why[:5]))
+
+
 def approved_now(session: Any) -> dict[str, Any]:
     """What this session has been shown, by digest, so that the control plane shows only what is missing."""
     try:
         got: Approved | None = approved(session)
     except PolicyDenied:
         got = None
-    lines = session.service.entries(session.project)
+    lines, yes = session.service.entries(session.project), None if got is None else methods_in_force(session, got)
     return {"requirements": got and got.decision, "derived": [] if got is None else list(got.derived), "design": got and got.design and
-            record_digest(got.design), "methods": got.methods["decision"] if got and got.methods and got.design and not methods_problems(session, got) else None, "withdrawals": [e["decision"] for e in lines if e["kind"] == WITHDRAWN],
+            record_digest(got.design), "methods": yes["decision"] if yes and got.design and not methods_problems(session, got) else None,
+            "methods_approval": yes and yes["approval"], "withdrawals": [e["decision"] for e in lines if e["kind"] == WITHDRAWN],
             "retired": [e["test"] for e in lines if e["kind"] == RETIRED]}
 
 
@@ -311,7 +339,14 @@ def approve_methods(session: Any, *, packet: Mapping[str, Any], signed: Mapping[
             table = observation.table_digest(now := _table(replace(what, timing=port)))
         except ValidationError as e:
             raise PolicyDenied(str(e)) from None
-        yes = {"table": table, "criteria": sorted(body["acknowledged_assumptions"]), "key": str(body["reviewer"]["key_id"]), "decision": record_digest(dict(signed))}
+        yes = {"table": table, "criteria": sorted(body["acknowledged_assumptions"]), "key": str(body["reviewer"]["key_id"]), "decision": record_digest(dict(signed)),
+               "approval": str(p["approval_id"]), "until": str((p.get("approval") or {}).get("expires_at"))}
+        try:
+            over = _run_out(session, yes["until"])
+        except ValueError:
+            raise PolicyDenied("the packet that was signed does not say until when its approval counts") from None
+        if over or _ended(session, yes["approval"]):
+            raise PolicyDenied(f"the approval {yes['approval'][:80]} of the verification methods has ended or run out: a person signs a new one")
         if observation.table_digest(shown) != table:
             raise PolicyDenied("the signature is for other requirement versions, another design or another verifier than those in force here")
         if why := observation.problems(now, [{"digest": table, "criteria": yes["criteria"]}]):
@@ -320,6 +355,21 @@ def approve_methods(session: Any, *, packet: Mapping[str, Any], signed: Mapping[
             session.service.ledger(session.project, {"kind": METHODS, "session": session.id, "person": body["reviewer"]["identity"], **yes})
         what.methods, what.timing = yes, port
         return {"table": table}
+
+
+def end_methods(session: Any, *, approval: str) -> dict[str, Any]:
+    """The control plane says that the approval behind a signed yes is no longer in force (revoked, stale, run out). This only takes away, so its word is
+    enough. The ledger keeps it: the same approval counts never again, also after a restart or signed a second time."""
+    if not isinstance(approval, str) or not approval:
+        raise ValidationError("the approval that ended is named by its id")
+    with session.scope_lock:
+        if not any(e["kind"] == METHODS and e.get("approval") == approval for e in session.service.entries(session.project)):
+            raise PolicyDenied(f"no signed verification methods of approval {approval[:80]} were taken in this project")
+        if not _ended(session, approval):
+            session.service.ledger(session.project, {"kind": METHODS_ENDED, "session": session.id, "approval": approval})
+        if session.approved is not None:
+            methods_in_force(session, session.approved)
+        return {"ended": approval}
 
 
 def retire_test(session: Any, *, signed: Mapping[str, Any]) -> str:
@@ -435,6 +485,6 @@ def omissions(what: Mandatory, ran: Mapping[str, Mapping[str, str]], parts: Mapp
     return out
 
 
-CALLS: dict[str, Callable[..., Any]] = {f.__name__: f for f in (approved_now, approve_requirements, approve_design, approve_methods, retire_test, tests_set_aside)}
+CALLS: dict[str, Callable[..., Any]] = {f.__name__: f for f in (approved_now, approve_requirements, approve_design, approve_methods, end_methods, retire_test, tests_set_aside)}
 
-__all__ = ["Approved", "CALLS", "Mandatory", "approved", "approved_now", "approve_design", "approve_methods", "approve_requirements", "decision_digest", "mandatory", "omissions", "retire_test", "tests_set_aside", "verifiable"]
+__all__ = ["Approved", "CALLS", "Mandatory", "approved", "approved_now", "approve_design", "approve_methods", "approve_requirements", "decision_digest", "end_methods", "mandatory", "may_run", "omissions", "retire_test", "tests_set_aside", "verifiable"]

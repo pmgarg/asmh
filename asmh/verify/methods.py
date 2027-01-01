@@ -46,19 +46,20 @@ def methods_question(view: Any, project_id: str, *, phase: int = RUNTIME_PHASE, 
             "record": observation.record(project_id, got[0].entity_id, table), "acknowledgements": acks}
 
 
-def methods_problem(view: Any, project_id: str, *, phase: int = RUNTIME_PHASE, timing: Any = None) -> str | None:
-    """Why nothing may be built on the routes of the current design yet; None: a person's yes to today's table is in force."""
+def methods_problem(view: Any, project_id: str, confirmed: Callable[[Any, str], list] | None, *, phase: int = RUNTIME_PHASE, timing: Any = None) -> str | None:
+    """Why nothing may be built on the routes of the current design yet; None: a person's signed yes to today's table is in force. `confirmed`: the
+    engine's `confirmed_methods` (observation.confirmed_by_signature), which checks the signature at each question; None confirms nothing."""
     got = _now(view, project_id)
     if got is None:
         return "no current design compilation whose verification methods somebody could sign"
-    return observation.problem(view, project_id, *got[1], phase=phase, timing=timing)
+    return observation.problem(confirmed(view, project_id) if confirmed is not None else (), *got[1], phase=phase, timing=timing)
 
 
-def methods_awaited(view: Any, project_id: str, *, phase: int = RUNTIME_PHASE, timing: Any = None) -> str | None:
-    """Why a verification waits for a person: every criterion has a way, and nobody has said yes to today's table yet (a design that was
+def methods_awaited(view: Any, project_id: str, confirmed: Callable[[Any, str], list] | None, *, phase: int = RUNTIME_PHASE, timing: Any = None) -> str | None:
+    """Why a verification waits for a person: every criterion has a way, and nobody has signed a yes to today's table yet (a design that was
     replaced while the product is built). None: nothing to wait for; a criterion without a way is no wait, its refusal stands."""
     how = {"phase": phase, "timing": timing}
-    return methods_problem(view, project_id, **how) if methods_question(view, project_id, **how) is not None else None
+    return methods_problem(view, project_id, confirmed, **how) if methods_question(view, project_id, **how) is not None else None
 
 
 def methods_binds(view: Any, design_id: str, *, phase: int = RUNTIME_PHASE, timing_of: Callable[[str], Any] = lambda _project: None) -> Mapping[str, Any] | None:

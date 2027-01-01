@@ -74,6 +74,7 @@ TABLE: dict[str, dict[str, object]] = {
     "approve_design": {"compilation": ({"project_id": PRJ}, "does not keep the operator's rule")},
     "approve_methods": {"packet": ({"format": "x"}, "no signed answer"), "signed": ({}, "not a signed approval decision"),
                         "timing": "SHOWN: its calibrations count only under the service's own register (asmh/verify/controller_phase2.py)"},
+    "end_methods": {"approval": ("apr_x", "no signed verification methods of approval apr_x")},
     "retire_test": {"signed": ({}, "does not count")}, "tests_set_aside": {},
     "store.record_qualification_evidence": {
         "principal": WHO, "handle": HANDLE, "evidence_ids": (["evd_0"], "signed no such evidence"), "candidate": ("d" * 40, "signed no such evidence"),
@@ -326,7 +327,7 @@ def test_a_false_value_for_any_other_call_is_refused(zone):  # noqa: F811
             "acceptance": {"sha256": "0"}, "holdings": {"project": PRJ}, "review_packet": {"packet": {}}, "review_bodies": {"handles": []},
             "approve_requirements": {"packet": SA.packet(PRJ, SA.requirement(TVS.REQ)), "signed": {}, "derived": []}, "approve_design": {"compilation": {}},
             "approve_methods": SA.methods(SA.design(PRJ, {"TO-ADD": [TVS.C1, TVS.C2], "TO-MUL": [TVS.C2]}, {TVS.REQ: 1}), SA.requirement(TVS.REQ)),
-            "retire_test": {"signed": {}}, "end_scope": {"project": PRJ, "scope": "x", "days": 30}, "approver_words": {"signed": {}},
+            "end_methods": {"approval": "apr_methods"}, "retire_test": {"signed": {}}, "end_scope": {"project": PRJ, "scope": "x", "days": 30}, "approver_words": {"signed": {}},
             "check_context": {"run": new_id("run"), "task": new_id("tsk"), "items": {"objective": "Add two numbers."}}}
     admit(zone.service.store())
     left = {c for c in TABLE if _false(c) and not c.startswith("store.")} - {"verify", "verify.plan", "vacuity", "publish", "product", "publish_journey", "commit",

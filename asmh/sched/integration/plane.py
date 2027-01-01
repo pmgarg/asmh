@@ -304,6 +304,7 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any = None, workdi
     plane.product_qualification = product_qualification(evidence_store_of=evidence_store_of,
                                                         protected_store_of=store_of, evidence_status=evidence_status,
                                                         policy_digest_of=policy_digest_of, phase=phase, timing=timing,
+                                                        confirmed_methods=cp.engine.confirmed_methods,
                                                         environment_digest_of=env_of)
     if phase >= 2:      # C08, S2.1.1, S2.1.2
         from asmh.sched.phase2_repo import ExecutorCommandRunner, RepositoryUnderstanding
@@ -358,6 +359,7 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any = None, workdi
     plane.product_qualification = product_qualification(evidence_store_of=evidence_store_of,
                                                         protected_store_of=store_of, evidence_status=evidence_status,
                                                         policy_digest_of=policy_digest_of, phase=phase, timing=timing,
+                                                        confirmed_methods=cp.engine.confirmed_methods,
                                                         environment_digest_of=env_of,
                                                         product_suite_of=pv.product_suite)
     plane.versions = verification_versions(cp.engine, store_of, policy_digest_of=policy_digest_of,

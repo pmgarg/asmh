@@ -75,7 +75,7 @@ class Product(Build):
         self.sjobs = system_jobs(self.p.eng, repo_of=lambda pid: self.repo, product_of=lambda pid: PRODUCT,
                                  protected_store_of=lambda pid: self.store)
         self.q = product_qualification(evidence_store_of=self.evidence.store, protected_store_of=lambda pid: self.store,
-                                       evidence_status=evidence_status, policy_digest_of=lambda pid: POLICY["digest"],
+                                       confirmed_methods=self.p.eng.confirmed_methods, evidence_status=evidence_status, policy_digest_of=lambda pid: POLICY["digest"],
                                        # checkpoint 23 Fverify-03 setup: the live environment is a required port (the
                                        # fake verifier's executor identity; None would leave nothing current)
                                        environment_digest_of=lambda: FAKE_ENV)

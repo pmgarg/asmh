@@ -56,9 +56,11 @@ def product_qualification(*, evidence_store_of: Callable[[str], Any], protected_
                           evidence_status: Callable[..., str], policy_digest_of: Callable[[str], str | None],
                           environment_digest_of: Callable[[], str | None] | None,
                           product_suite_of: Callable[[str], tuple[str, str] | None] | None = None,
-                          phase: int = 1, timing: Any = None) -> Callable[[Any, str], dict]:
+                          phase: int = 1, timing: Any = None,
+                          confirmed_methods: Callable[[Any, str], list] | None = None) -> Callable[[Any, str], dict]:
     """``fn(view, project_id) -> scope`` (see the module docstring). The ports are the ones A composes for
-    ``system_evidence`` (P12), so qualification and system verification judge evidence the same way."""
+    ``system_evidence`` (P12), so qualification and system verification judge evidence the same way. `confirmed_methods`:
+    the engine's (who signed how each criterion is verified); without it nothing is qualified."""
 
     def scope(view: Any, project_id: str) -> dict:
         problems: list[str] = []
@@ -87,7 +89,7 @@ def product_qualification(*, evidence_store_of: Callable[[str], Any], protected_
                                     "tier": o.get("tier"), "route": route})
                 if route is None:
                     problems.append(f"obligation {e['id']} has no verification route: {rwhy}")
-            if unsigned := methods_problem(view, project_id, phase=phase, timing=timing):
+            if unsigned := methods_problem(view, project_id, confirmed_methods, phase=phase, timing=timing):
                 problems.append(unsigned)
             if sc["uncovered"]:
                 problems.append(f"in-scope criteria no test obligation covers: {list(sc['uncovered'])}")

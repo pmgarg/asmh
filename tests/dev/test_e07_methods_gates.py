@@ -13,7 +13,7 @@ from asmh.verify.api import methods_problem, methods_question, observation as OB
 from asmh.verify.build_jobs import current_unrouted
 from tests.dev import test_integration_flow as F
 from tests.dev import test_verify_test_jobs as TJ
-from tests.dev.methods_signed import RITA, sign_methods
+from tests.dev.methods_signed import RITA, answer, ask, record_of, rita_key, sign_methods, unsigned_yes
 from tests.dev.test_integration_flow import evidence, producer, signer, verifier  # noqa: F401 (fixtures)
 from tests.dev.test_verify_protected_store import store as protected_store
 
@@ -39,11 +39,11 @@ def _plane(then=None):
 
 def _why(pl):
     with pl.p.store.read() as u:
-        return methods_problem(ReadView(u), pl.p.prj)
+        return methods_problem(ReadView(u), pl.p.prj, pl.p.eng.confirmed_methods)
 
 
 def _sign(pl, **kw):
-    return sign_methods(pl.p.store, pl.p.approvals, pl.p.prj, **kw)
+    return sign_methods(pl.p.cp, pl.p.prj, **kw)
 
 
 def _closed(pl) -> None:
@@ -87,7 +87,7 @@ def test_what_the_word_rules_miss_reaches_no_test_and_no_plan_without_the_person
 def test_the_yes_of_the_evaluation_program_or_of_another_design_opens_nothing():
     pl = _in_design(_plane())
     with pytest.raises(Exception):                                                      # the plane itself does not take it
-        _sign(pl, who=F.SVC)
+        unsigned_yes(pl.p.cp, pl.p.prj, who=F.SVC)
     _closed(pl)
     with pl.p.store.read() as u:
         q = methods_question(ReadView(u), pl.p.prj)
@@ -225,3 +225,84 @@ def test_a_gate_that_asks_again_reads_the_words_once_and_any_change_reads_them_a
     monkeypatch.setitem(CAP.CAPABILITIES["BLACK_BOX_TEST"], "concurrency", True)
     CAP.design_routes(comp, criteria_texts=texts, phase=RUNTIME_PHASE)
     assert read == ["TO-1", "TO-1"]
+
+
+def test_an_unsigned_yes_of_a_person_opens_no_gate():
+    """Reviewer's answer on 679751eb, finding 1: GRANTED by a human, without a signature, test orders went from WAITING to ORDERED."""
+    pl = _in_design(_plane())
+    _closed(pl)
+    first = unsigned_yes(pl.p.cp, pl.p.prj)
+    a = pl.p.proj("approval", first)
+    assert (a.state, a.data["approver"]["kind"]) == ("GRANTED", "human")
+    _closed(pl)
+    assert "no person has confirmed" in pl.p.cp._methods_problem(pl.p.prj)                # the port of the test admission (protected_test.submit)
+    asked = lambda: [x.entity_id for x in pl.p.listing("approval") if x.data["subject"]["type"] == OB.SUBJECT and x.state == "REQUESTED"]  # noqa: E731
+    assert asked() == []
+    pl.p.cp.design_stage.step(pl.p.prj), pl.p.cp.design_stage.step(pl.p.prj)
+    (again,) = asked()                                                                    # no dead end: the person is asked again, once
+    assert again != first
+    answer(pl.p.cp, record_of(pl.p.cp, again))
+    _open(pl)
+    pl.p.cp.design_stage.step(pl.p.prj)
+    assert asked() == []
+
+
+def _kept(pl, rid, **change):
+    """The kept decision of the approval `rid`, changed in the store as nobody but the plane's own process could."""
+    had = pl.p.proj(f"record:{OB.SIGNED}", rid)
+    pl.p.eng.put_record(OB.SIGNED, rid, {**thaw(had.data), **change}, project_id=pl.p.prj, actor=F.SVC, expected_version=had.version, idempotency_key=F.new_id("evt"))
+    return thaw(had.data)
+
+
+@pytest.mark.parametrize("what", ["altered", "another person", "another approval", "a no", "fewer criteria", "key revoked", "no register", "run out", "withdrawn"])
+def test_a_yes_counts_only_while_its_own_signature_holds(what):
+    from dataclasses import replace
+    from asmh.evals.reviewers import ReviewerTrust
+    from tests.dev.methods_signed import signed_answer
+    from tests.dev.owner_signing import owner_key
+    pl = _in_design(_plane())
+    cp, rid = pl.p.cp, _sign(pl)
+    assert _why(pl) is None
+    kept = thaw(pl.p.proj(f"record:{OB.SIGNED}", rid).data)
+    if what == "altered":
+        body = {**kept["signed"]["body"], "notes": "written later"}
+        _kept(pl, rid, signed={**kept["signed"], "body": body})
+    elif what == "another person":                                       # a valid signature of a registered owner, and the approval names rita
+        cp.reviewer_trust = ReviewerTrust(cp.reviewer_trust.register.add(owner_key()[0]))
+        _kept(pl, rid, signed=signed_answer(kept["packet"], owner_key()))
+    elif what == "another approval":
+        packet = {**kept["packet"], "approval_id": F.new_id("apr")}
+        _kept(pl, rid, packet=packet, signed=signed_answer(packet))
+    elif what == "a no":
+        _kept(pl, rid, signed=signed_answer(kept["packet"], verdict="DENY"))
+    elif what == "fewer criteria":
+        with pl.p.store.transaction() as u:
+            a = u.projections.get("approval", rid)
+            u.projections.put(replace(a, data={**dict(a.data), "acknowledged_assumptions": []}))
+    elif what == "key revoked":
+        cp.reviewer_trust = ReviewerTrust(cp.reviewer_trust.register.revoke(rita_key()[0]["key_id"], "lost laptop (synthetic)"))
+    elif what == "no register":
+        cp.reviewer_trust = None
+    elif what == "run out":                                              # still GRANTED: nothing ends an approval when its time is over
+        pl.p.clock.advance(days=8)
+        assert pl.p.proj("approval", rid).state == "GRANTED"
+    else:
+        pl.p.approvals.revoke(rid, RITA)
+        assert pl.p.proj("approval", rid).state == "REVOKED"
+    assert _why(pl)
+    assert [a["action"] for a in pl.jobs.order_missing(pl.p.prj)] == ["WAITING"] and not pl.authoring_tasks()
+    assert _why(pl) in current_unrouted(pl.p.eng, pl.p.prj, ["TO-1"])
+
+
+def test_a_product_is_not_verified_or_qualified_on_an_unsigned_yes(producer, verifier, tmp_path):  # noqa: F811
+    from tests.dev.test_cp20_product_qualification_scope import Product
+    q = Product(producer, verifier, tmp_path)
+    try:
+        q.merge("c" * 40)
+        for a in q.p.listing("approval"):
+            if (a.data.get("subject") or {}).get("type") == OB.SUBJECT and a.state == "GRANTED":
+                q.p.approvals.revoke(a.entity_id, RITA)
+        assert ask(q.p.cp, q.p.prj) and unsigned_yes(q.p.cp, q.p.prj)
+        assert q.system()["outcome"] != "PASS" and "no person has confirmed" in str(q.scope())
+    finally:
+        q.evidence.close()

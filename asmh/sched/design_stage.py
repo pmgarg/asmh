@@ -519,8 +519,9 @@ class DesignStagePredicates:
                  protected_readiness: Callable[[str, list[str]], Mapping[str, bool] | None] | None = None,
                  phase: int = RUNTIME_PHASE, timing_of: Callable[[str], Any] = lambda _pid: None,
                  automated_research: Callable[[GuardContext], tuple[bool, str]] | None = None,
-                 compiler: Any = None):
+                 compiler: Any = None, confirmed_methods: Callable[[Any, str], list] | None = None):
         self.clock, self.protected_readiness, self.phase = clock, protected_readiness, phase
+        self.confirmed_methods = confirmed_methods          # as TransitionEngine.confirmed_methods
         self.timing_of = timing_of         # decision 9: project id -> the routers' `timing` port (None: every time bound is refused)
         # C09 pipeline (asmh.research.api.research_resolved): composed from phase 2 on; absent = fail closed
         self.automated_research = automated_research
@@ -630,7 +631,8 @@ class DesignStagePredicates:
             return False, ("verifier capability gap, escalated to the owner (CR-0022 condition 12): no verification "
                            "route can observe " + "; ".join(gaps[:8]))
         from asmh.verify.api import methods_problem
-        if unsigned := methods_problem(ctx.view, pid, phase=self.phase, timing=self.timing_of(pid)):     # E07-IR01, IR02: the words say a route; a person signs that it really observes it
+        # E07-IR01, IR02: the words say a route; a person signs that it really observes it
+        if unsigned := methods_problem(ctx.view, pid, self.confirmed_methods, phase=self.phase, timing=self.timing_of(pid)):
             return False, unsigned
         alt_ok = self.alternatives_approved(ctx.view, pid, rec, comp, crit)
         d = derive_coverage(comp, crit, alternatives_approved=alt_ok, phase=self.phase)
@@ -1512,17 +1514,22 @@ class DesignStageController:
     def _methods_to_ask(self, view, project_id: str, design, reviews: set) -> dict | None:
         """The question about the verification methods of the current design, when it is not put yet: only for a design compiled against the
         requirements in force and without a criterion that has no route (that one is the capability gap's, and no yes may cover it)."""
-        from asmh.verify.api import methods_question
+        from asmh.verify.api import methods_problem, methods_question
         comp, _ = compilation_of(design)
         if comp is None or requirement_version_problems(view, project_id, comp) \
                 or _unrouted(comp, approved_criterion_texts(view, project_id), phase=self.phase, timing=self.timing_of(project_id)) \
                 or self.compiler is not None and self.compiler.unsettled(view, project_id, design):     # it may still be replaced: one question, not two
             return None
-        q = methods_question(view, project_id, phase=self.phase, timing=self.timing_of(project_id))
-        if q is None or (design.entity_id, q["digest"]) in reviews:
+        how = {"phase": self.phase, "timing": self.timing_of(project_id)}
+        q = methods_question(view, project_id, **how)
+        if q is None:
             return None
-        n = sum(1 for a in view.projections("approval") if (a.data.get("subject") or {}).get("type") == q["subject"][0]
-                and q["digest"] in ((a.data.get("binds") or {}).get("artifact_digests") or ()))
+        asked = [a for a in view.projections("approval") if (a.data.get("subject") or {}).get("type") == q["subject"][0]
+                 and q["digest"] in ((a.data.get("binds") or {}).get("artifact_digests") or ())]
+        if (design.entity_id, q["digest"]) in reviews and (any(a.state in ("REQUESTED", "DENIED") for a in asked)
+                                                           or methods_problem(view, project_id, self.engine.confirmed_methods, **how) is None):
+            return None                                          # open, or answered by a no or a signed yes; a yes without a valid signature is no answer: asked again
+        n = len(asked)
         had = view.projection("record:verification_methods", design.entity_id)
         return {**q, "author": self._author(None, design), "n": n, "version": had.version if had is not None else 0,
                 "write": had is None or had.data.get("table_digest") != q["digest"]}

@@ -112,10 +112,12 @@ def run(session: Any, job: Any, *, repository: str, commit: str, record: Mapping
     """(observations, verdict, separation, artifact, log) of the product built from ``commit``. A ``replay`` of replaced obligations is of no
     manifest that anybody signed, and no evidence ever comes of it. ``phase2``: what the session explores and which regression scenarios it replays
     (asmh.verify.phase2_product.Phase2Product.plan); the bodies of the admitted ones are compared with this service's own store."""
+    from asmh.verify.controller_approved import may_run
     if not isinstance(record.get("manifest"), Mapping) or record.get("project_id") != session.project:
         raise ValidationError("a product is run under a registered manifest of this session's project")
     record, hidden = {**record, "manifest": full(session, record["manifest"])}, withheld_ids(record["manifest"])
     use = None if replay else signed_use(session, record, signed)
+    may_run(session)                                                 # an approval of the verification methods that ended
     timings = product_timings(session, phase2 or {})
     if phase2 is not None and timed_checks(record["manifest"]):      # which records are in force this service finds itself: the plan's word counts for nothing
         phase2 = {**phase2, "timings": none_in_force(record["manifest"]) if timings is None else timings.in_force(record["manifest"])}

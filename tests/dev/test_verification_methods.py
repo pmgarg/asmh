@@ -18,6 +18,7 @@ from asmh.verify.api import CAPABILITIES, HUMAN_REVIEW, methods_problem, observa
 from tests.dev import test_cp23_trial_requirement_review as RR
 from tests.dev import test_integration_flow as F
 from tests.dev.test_integration_flow import evidence, producer, signer, verifier  # noqa: F401 (fixtures)
+from tests.dev.methods_signed import trust_signer
 
 OPEN = ["the rate is read from BANK", "the stock level is taken from STOCK_SYSTEM", "the cart is emptied when the shop closes for the day",
         "the overdue list shows loans whose due date is in the past", "the trip ends on 2027-01-31. Then the seat is free"]
@@ -150,6 +151,7 @@ def asked(tmp_path, evidence):  # noqa: F811
     """A plane of its own, whose design stage has asked and waits; the key of the person, and the port."""
     entry, cred = RR._owner(tmp_path / "keys", F.REVIEWER["id"])
     p = F.trial(InMemoryStateStore(), evidence=evidence, rounds=8, human=NobodyYet)[0]     # up to its design
+    trust_signer(p.cp, entry)
     got, design = _facts(p)
     t = OB.table(*got)
     (rid,) = [a.entity_id for a in p.listing("approval") if a.data["subject"]["type"] == OB.SUBJECT and a.state == "REQUESTED"]
@@ -157,7 +159,7 @@ def asked(tmp_path, evidence):  # noqa: F811
 
     def problem(*a, **k):
         with p.store.read() as u:
-            return OB.problem(ReadView(u), p.prj, *(a or got), **k)
+            return OB.problem(p.eng.confirmed_methods(ReadView(u), p.prj), *(a or got), **k)
     return SimpleNamespace(p=p, port=port, table=t, facts=got, problem=problem, cred=load_credential(cred), dir=tmp_path / "rev" / rid,
                            record=lambda: {**thaw((a := p.proj("approval", rid)).data), "id": rid, "state": a.state})
 
@@ -241,13 +243,13 @@ def test_the_plane_takes_no_yes_to_an_older_table_and_ends_one_it_has(asked, whe
     if when == "after the yes":
         assert _put(asked, signed) == "GRANTED"
         with asked.p.store.read() as u:
-            assert methods_problem(ReadView(u), asked.p.prj) is None
+            assert methods_problem(ReadView(u), asked.p.prj, asked.p.eng.confirmed_methods) is None
             assert ("approval", asked.record()["id"]) not in asked.p.cp.approval_guards.stale_candidates(ReadView(u), asked.p.prj)
     monkeypatch.setitem(OB.LIMITS, "OTHER_PROGRAM", ("use another program", None))                  # the register says something else now
     if when == "before the answer":
         assert _put(asked, signed) == "REQUESTED" and asked.port.refused
     with asked.p.store.read() as u:
-        assert "no person has confirmed" in methods_problem(ReadView(u), asked.p.prj)
+        assert "no person has confirmed" in methods_problem(ReadView(u), asked.p.prj, asked.p.eng.confirmed_methods)
         assert ("approval", asked.record()["id"]) in asked.p.cp.approval_guards.stale_candidates(ReadView(u), asked.p.prj)
 
 
@@ -256,11 +258,13 @@ def test_only_a_person_s_yes_of_this_project_counts(asked):
     signed = RR._cli().approval_review(asked.cred, packet, verdict="APPROVE", acknowledged=OB.acknowledgements(asked.table), notes="", confirm=RR._confirm)
     assert _put(asked, signed) == "GRANTED" and asked.problem() is None
     a = asked.p.proj("approval", asked.record()["id"])
+    kept = asked.p.proj(f"record:{OB.SIGNED}", a.entity_id)
 
-    def seen(**change):
+    def seen(kept=kept, **change):
         row = SimpleNamespace(entity_id=a.entity_id, state=change.pop("state", a.state), data={**thaw(a.data), **change})
-        return OB.granted(SimpleNamespace(projections=lambda kind: [row]), asked.p.prj)
+        return asked.p.eng.confirmed_methods(SimpleNamespace(projections=lambda kind: [row], projection=lambda kind, i: kept), asked.p.prj)
     assert seen() and not any(map(bool, (
+        seen(kept=None), seen(approver={"kind": "human", "id": "olivia"}), seen(expires_at=None), seen(expires_at="2026-01-01T00:00:00Z"),
         seen(approver={"kind": "service", "id": "asmh-eval-operator"}), seen(approver=None), seen(project_id="prj_other"), seen(kind="SPEC"),
         seen(subject={"type": "artifact", "id": a.data["subject"]["id"]}), seen(state="REQUESTED"), seen(state="EXPIRED"),
         seen(binds_digest="sha256:" + "0" * 64))))
