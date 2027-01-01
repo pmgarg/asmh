@@ -1,6 +1,6 @@
 set -Eeuo pipefail
 trap 'echo "NOT DONE: stopped at line $LINENO. Send me all lines above."' ERR
-C=679751eb3a19ba1a1d484f3978d63f2ceef4c812; K=~/.asmh-owner/owner-approver.cred
+C=5995bd199195f79d256c5cac9741f6589e4f9509; K=~/.asmh-owner/owner-approver.cred
 [ -f "$K" ] || { echo "STOP: your approval key is not on this computer"; exit 1; }
 cd ~/asmh-sign; git fetch -q origin; git fetch -q origin $C; git checkout -q --detach $C; [ "$(git rev-parse HEAD)" = $C ]
 D=~/Downloads/asmh-suite-$(date +%H%M%S); mkdir "$D"
@@ -50,7 +50,7 @@ cat > "$D/heldout-request.json" <<'HELDOUT_END'
    }
   }
  },
- "verifier_version": "asmh-verifier@sha256:1ed232b149ee9226f7281f03b2fc8e6607a2dfeb97565fdeaeecf6a32b4e64f3"
+ "verifier_version": "asmh-verifier@sha256:e4fda2ec96a2e584d6abf67b0d529f45b794a8d4c63b2eec717664599a91470d"
 }
 HELDOUT_END
 echo; echo "=== The hidden suite for the verifier check, 30 days ==="
