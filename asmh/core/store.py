@@ -29,6 +29,7 @@ from abc import ABC, abstractmethod
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
+from functools import lru_cache
 from typing import Any, Callable, Iterator, Mapping, Protocol
 
 from asmh.core.eventlog import (ChainProblem, ChainReport, Event, EventDraft, _no_nonfinite, build_event, event_hash,
@@ -893,6 +894,13 @@ class _SqlEvents:
         return [self._u._s._opened(_row_event(r)) for r in self._u._x(sql, (subject_id, subject_type)).fetchall()]
 
 
+@lru_cache(maxsize=20_000)
+def _read_row(entity_type: str, entity_id: str, state: str, version: int, data: str, last_seq: int) -> Projection:
+    """A plaintext row as `_SqlProjections._open` reads it. A list reads every row of a type, nearly all as they were the last time; the
+    whole row with its text is the key, so what is kept can never be older than what is stored, and a projection cannot be changed."""
+    return Projection(entity_type, entity_id, state, version, freeze(json.loads(data)), last_seq)
+
+
 class _SqlProjections:
     def __init__(self, u: _SqliteUoW):
         self._u = u
@@ -1011,6 +1019,8 @@ class _SqlProjections:
         if entity_type is not None:
             sql, params = sql + " WHERE entity_type=?", (entity_type,)
         rows = self._u._x(sql + " ORDER BY entity_type, entity_id", params).fetchall()
+        if self._u._s.content_cipher is None:
+            return [_read_row(*r) for r in rows]
         return [self._open(r, data) for r, data in ((r, json.loads(r[4])) for r in rows) if not self._withheld(r, data)]
 
     def clear(self) -> None:

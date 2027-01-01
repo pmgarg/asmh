@@ -192,8 +192,15 @@ class Organisations:
                 raise Conflict(f"the approval of change {change} is no longer in force")
             getattr(self, f"_check_{what.lower()}")(ctx.view, org, body)
             holder = body["to"] if what == "MEMBER" else org             # a transferred project is the new organisation's record
-            ctx.put_entity(f"record:{kind}", rid, "RECORDED", {**body, "organisation": holder, "change": change, "project_id": holder},
-                           d["base"], project_id=holder)
+            row = {**body, "organisation": holder, "change": change, "project_id": holder}
+            if kind == POLICY:
+                ctx.put_entity(f"record:{POLICY}", rid, "RECORDED", row, d["base"], project_id=holder)
+            elif kind == OVERRIDE:
+                ctx.put_entity(f"record:{OVERRIDE}", rid, "RECORDED", row, d["base"], project_id=holder)
+            elif kind == quotas.QUOTA:
+                ctx.put_entity("record:organisation_quota", rid, "RECORDED", row, d["base"], project_id=holder)
+            else:
+                ctx.put_entity("record:organisation_member", rid, "RECORDED", row, d["base"], project_id=holder)
 
         self.engine.put_record(CHANGE, change, {**d, "state": "APPLIED", "applied": applied}, project_id=org, actor=dict(by),
                                idempotency_key="apply", expected_version=p.version, then=write)

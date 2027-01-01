@@ -97,6 +97,7 @@ from asmh.arch.api import current_design_record
 from asmh.sched import phase2_compat, phase2_product
 from asmh.sched.phase2_owner_ops import OwnerOperations
 from asmh.sched.rejection_limit import REJECTION_LIMIT_REACHED, RejectionLimitSuspension
+from asmh.sched.fleet import Fleet
 from asmh.sched.run_admission import RunAdmission
 from asmh.sched.phase2_design import DesignCompiler
 from asmh.sched.phase2_repo import RepositoryUnderstanding, accepted_repository, brownfield_index_verified, intake_index, intake_index_problem
@@ -845,6 +846,7 @@ class ControlPlane:
     call_reservation_for: Callable[[Mapping], Any] | None = None   # task -> what one model call of its run reserves
     _paid_models = False                                           # a paid model route was composed (model_gateway_for)
     max_live_runs: int | None = 4                                  # agent runs of one kind in a project at one time (a sandbox each)
+    fleet_capacity: int | None = None                               # phase 7: agent runs of all projects together, shared fairly (asmh.sched.fleet)
     # S1.16.1 predicate sources not delivered by any owner yet (absent = the predicate refuses, fail closed):
     brownfield_verified: Callable[[Mapping], bool] | None = None    # repository index confirms a brownfield baseline
     system_evidence: Callable[[Any, str], Any] | None = None        # P12: outcomes of CURRENT system-level evidence
@@ -1131,6 +1133,9 @@ class ControlPlane:
         self.leases.engine = self.lifecycle.engine = self.capabilities.engine = self.checkpoints.engine = self.engine
         self.approvals = ApprovalService(self.engine, clock=self.clock.dt, closed_by_plane=self._closed_gate_items, roles_of=self.directory.person_roles,
                                          signed_only=SIGNED_ONLY if self.deployed_phase >= 2 else None)
+        if self.fleet_capacity is not None and self.deployed_phase < 7:
+            raise ValidationError("a fleet capacity shares places between projects from phase 7 on: nothing would read it here")
+        self.fleet = None if self.fleet_capacity is None else Fleet(self.store, self.fleet_capacity)
         self.organisations = Organisations(self.engine, self.approvals, self.approval_guards, self.directory)    # refuses below phase 7
         self.defects = DefectReportDesk(self.engine, self.clock.iso)   # D S1.9.3: the only defect-report path
         self.monitor = MonitorEnforcer(self.engine, self.clock.iso)     # D S1.9.4: audit every completed builder run
@@ -3658,7 +3663,7 @@ class ControlPlane:
         return Scheduler(self.engine, project_id, clock=self.clock.ts, rng=rng, first=self.nversion.step if self.nversion is not None else None,
                          before_lease=self._restore_before_lease, on_leased=self._record_start_tree,
                          max_live=self.max_live_runs, call_reservation=self.call_reservation_for,
-                         hold=self.uncertain_charges,
+                         hold=lambda: self.uncertain_charges() or (self.fleet.hold(project_id) if self.fleet is not None else []),
                          run_stands=self.phase2.trajectory.stands if self.phase2 is not None else None,
                          experiment_over=self.phase2_research.experiment_over if self.phase2_research is not None else None)
 
