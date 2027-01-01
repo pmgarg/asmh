@@ -54,6 +54,13 @@ def methods_problem(view: Any, project_id: str, *, phase: int = RUNTIME_PHASE, t
     return observation.problem(view, project_id, *got[1], phase=phase, timing=timing)
 
 
+def methods_awaited(view: Any, project_id: str, *, phase: int = RUNTIME_PHASE, timing: Any = None) -> str | None:
+    """Why a verification waits for a person: every criterion has a way, and nobody has said yes to today's table yet (a design that was
+    replaced while the product is built). None: nothing to wait for; a criterion without a way is no wait, its refusal stands."""
+    how = {"phase": phase, "timing": timing}
+    return methods_problem(view, project_id, **how) if methods_question(view, project_id, **how) is not None else None
+
+
 def methods_binds(view: Any, design_id: str, *, phase: int = RUNTIME_PHASE, timing_of: Callable[[str], Any] = lambda _project: None) -> Mapping[str, Any] | None:
     """Binds provider of the approval subject: the digest of the table as it is now, None for a design that is not the current one."""
     from asmh.arch.api import DESIGN_RECORD
@@ -63,4 +70,4 @@ def methods_binds(view: Any, design_id: str, *, phase: int = RUNTIME_PHASE, timi
     return None if q is None or q["subject"][1] != design_id else {"artifact_digests": [q["digest"]]}
 
 
-__all__ = ["methods_binds", "methods_problem", "methods_question"]
+__all__ = ["methods_awaited", "methods_binds", "methods_problem", "methods_question"]

@@ -37,6 +37,7 @@ from asmh.verify.attempts import (attempt_mutation, attempt_regression, attempt_
 from asmh.verify.build_jobs import SUITE_ID, security_trigger, stated_contracts
 from asmh.verify.environments import record_environment
 from asmh.verify.jobs import CONTROLLER
+from asmh.verify.methods import methods_awaited
 from asmh.verify.obligations import cli_only_criteria, cli_only_obligation, derive_obligations, expected_obligations
 from asmh.verify.service import VerificationPlan, without_level4
 from asmh.verify.signed_evidence import PRODUCT_SUITE_ID
@@ -397,6 +398,11 @@ class SystemVerification:
             if self.waits is not None and self.waits.held(project_id, key):
                 out.append({"request": r["request_id"], "action": "HELD",
                             "reason": "the owner's escalation of this request's wait is open (not run until released)"})
+                continue
+            with self.engine.store.read() as u:
+                unsigned = methods_awaited(ReadView(u), project_id, phase=self.phase, timing=self.timing)
+            if unsigned:               # the person's answer is open: no run whose result could not count
+                out.append({"request": r["request_id"], "action": "AWAITING_HUMAN_REVIEW", "reason": unsigned})
                 continue
             kw = system_job(r)
             if kw is None:
