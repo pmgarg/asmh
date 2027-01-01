@@ -1,6 +1,6 @@
-# DEC28C-02 (independent review, 31 December 2026): fresh evidence for phase 2's final version 2b2ca676, which stays unchanged.
-# The same steps ran for 7bb5c692 (run 53105371610, failed: 79 of 81 passed) and 56e85a82, and with an older control for 59b25214 (run 52363736711), c3c4fc25 (run 52480787004) and 2a6588d8.
-# Different from 7bb5c692: the commit and the two numbers of tests. Control: the engine makes the first try's decision late.
+# DEC28C-02 (independent review, 31 December 2026): fresh evidence for phase 2's final version c18dec90, which stays unchanged.
+# The same steps ran for 2b2ca676 (run 53119688748, 82 of 82 passed), 7bb5c692 (run 53105371610, failed: 79 of 81 passed) and 56e85a82, and with an older control for 59b25214 (run 52363736711), c3c4fc25 (run 52480787004) and 2a6588d8.
+# Different from 2b2ca676: the commit only. Control: the engine makes the first try's decision late.
 # The helper tests/dev/timely.py may repeat a test when the engine wrote a refusal for time. This run takes every test that uses the helper
 # (44 functions, 82 cases) and switches the repetition off from outside the checkout: the first try is the only one, and every failure is
 # final, whatever its reason. It replaces no CI or microVM evidence and no tool counts it; the reviewer reads it beside the test reviews.
@@ -15,7 +15,7 @@ permissions:
   contents: read
 env:
   UV_FROZEN: "1"
-  CANDIDATE: 2b2ca676674ac5577e049537b588ddbdb5030611
+  CANDIDATE: c18dec90672cd91d48820ab17c8eaef6b80d1ecd
 jobs:
   timely-once:
     if: github.repository == 'pmgarg/asmh'
@@ -23,7 +23,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with: { ref: "2b2ca676674ac5577e049537b588ddbdb5030611", persist-credentials: false }
+        with: { ref: "c18dec90672cd91d48820ab17c8eaef6b80d1ecd", persist-credentials: false }
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
       - run: uv sync --frozen
       - name: Pinned policy tools (OPA, cosign; SHA-256 checked)
