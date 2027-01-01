@@ -22,7 +22,7 @@ from tests.dev import signed_approvals as SA
 from tests.dev import test_verify_service as TVS
 from tests.dev.owner_signing import signed_source_review
 from tests.dev.test_controller_constraints import lines
-from tests.dev.test_controller_gates import N1, SIZE, WANT, compilation, decision, gate, small  # noqa: F401 (fixture)
+from tests.dev.test_controller_gates import N1, SIZE, WANT, WEB, compilation, decision, gate, small  # noqa: F401 (fixture)
 from tests.dev.test_controller_service import PRJ, zone  # noqa: F401 (fixture)
 
 FILE = "sha256:" + "a" * 64
@@ -43,7 +43,9 @@ def line_of(zone, run):
 @pytest.fixture
 def release(zone, gate, tmp_path):  # noqa: F811
     """The merged commit, verified as a whole, its gates evaluated, a session of its file, and the review a person signed."""
-    c = gate.candidate()
+    web = WEB.replace("    def get(self, path):\n        return lambda handler: handler", "    get = staticmethod(lambda path: lambda handler: handler)")
+    assert web != WEB                                          # no code that the sample's tests cannot reach, or its level 3 run stays under the threshold
+    c = gate.candidate(**{"calc/web.py": web})
     of_task = gate.verify(c)
     gate.architecture(c, decision()), gate.quality(c), gate.trace(c, of_task)
     whole = SimpleNamespace(commit=c.integrated, tree=c.tree)
