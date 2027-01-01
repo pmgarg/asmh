@@ -49,12 +49,12 @@ def test_a_compiled_design_is_planned_only_after_the_person_s_yes_and_the_questi
     p.cp.design_stage.step(p.prj), p.cp.design_stage.step(p.prj)
     (question,) = _asked(p)
     with p.store.read() as u:
-        why = methods_problem(ReadView(u), p.prj)
+        why = methods_problem(ReadView(u), p.prj, p.eng.confirmed_methods)
     assert "no person has confirmed" in why
     with pytest.raises(PreconditionFailed) as e:
         _p07(p)
     assert any(why in str(x) for x in e.value.extensions["failed"]), e.value.extensions["failed"]
-    assert sign_methods(p.store, p.approvals, p.prj) == question.entity_id
+    assert sign_methods(p.cp, p.prj) == question.entity_id
     F.protected_tests(p, thaw(rec.data)["content"])
     _p07(p)
     assert p.state("project", p.prj) == "IMPLEMENTATION"

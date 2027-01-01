@@ -302,7 +302,7 @@ def calibrated(f, measured_here, register=True):
     if register:
         cal.register(env)
         # only now the time limit has a way, and a person can sign it
-        assert sign_methods(f.p.store, f.p.approvals, f.p.prj, timing=f.p.cp.timing_of(f.p.prj))
+        assert sign_methods(f.p.cp, f.p.prj)
     return env["body_digest"]
 
 

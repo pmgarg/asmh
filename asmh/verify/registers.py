@@ -183,6 +183,8 @@ COMPARATORS = {
 NOT_DECISIONS = {
     "verify.allowed_skips:mandatory_requirements": "selects the APPROVED mandatory requirements a skip is compared with (verify.allowed_skips:refusal); it "
                                             "decides nothing",
+    "verify.approved_records:methods_in_force": "which approvals of the verification methods have not ended, for the plane to show or to name as ended; the "
+                                                "controller checks signature, time and its own ledger (verify.controller_approved.methods_in_force)",
     "verify.approved_records:shown_records": "picks from the plane's log what it shows to the verification controller; the controller verifies the "
                                              "signatures itself and decides (verify.controller_approved)",
     "verify.reference_run:reference_runs": "whether a test sees a bound; one input of verify.test_analysis:vacuity_verdict, which decides. A "

@@ -412,7 +412,7 @@ class SystemVerification:
                             "reason": "the owner's escalation of this request's wait is open (not run until released)"})
                 continue
             with self.engine.store.read() as u:
-                unsigned = methods_awaited(ReadView(u), project_id, phase=self.phase, timing=self.timing)
+                unsigned = methods_awaited(ReadView(u), project_id, self.engine.confirmed_methods, phase=self.phase, timing=self.timing)
             if unsigned:               # the person's answer is open: no run whose result could not count
                 out.append({"request": r["request_id"], "action": "AWAITING_HUMAN_REVIEW", "reason": unsigned})
                 continue

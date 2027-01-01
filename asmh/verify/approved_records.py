@@ -4,7 +4,7 @@ which the service takes what is approved (asmh/verify/controller_approved.py). T
 :class:`Presenter` is asked before every call that is not a mere look-up (asmh.sched.composition.SerializedStore, VerificationService): it reads
 the plane's log, asks the service what it was shown, and shows what is missing: the owner's withdrawals, the newest signed requirement review whose
 set replaced the older one here as well, the derived requirements in force, the owner's signatures that take tests out of the suite, the design
-that has its review, and the signed yes to how each criterion is verified. A session that was opened again, also after a restart, is so shown everything again before its first use, whatever that use is.
+that has its review, and the signed yes to how each criterion is verified; an approval of these methods that ended is named as ended. A session that was opened again, also after a restart, is so shown everything again before its first use, whatever that use is.
 
 What the service refuses is told by the calls that need it (:data:`NEEDS`); every other call goes on without it."""
 from __future__ import annotations
@@ -37,16 +37,23 @@ def signed_reviews(view: Any, project_id: str) -> list[tuple[dict, list[dict]]]:
     return sorted(out, key=lambda x: max(datetime.fromisoformat(str(s["body"]["reviewed_at"]).replace("Z", "+00:00")) for s in x[1]), reverse=True)
 
 
-def signed_methods(view: Any, project_id: str) -> tuple[dict, dict] | None:
+def methods_in_force(view: Any, project_id: str, now: datetime) -> set[str]:
+    """The approvals of the verification methods that count now: granted, not revoked or stale since, and their time has not run out."""
+    return {a.entity_id for a in view.projections("approval") if a.state == "GRANTED" and a.data.get("project_id") == project_id
+            and (a.data.get("subject") or {}).get("type") == observation.SUBJECT
+            and datetime.fromisoformat(str(a.data["expires_at"]).replace("Z", "+00:00")) > now}
+
+
+def signed_methods(view: Any, project_id: str, now: datetime) -> tuple[dict, dict] | None:
     """(packet, signed yes) to how the criteria of the current design are verified, the newest one whose approval is in force."""
-    granted = {a.entity_id for a in view.projections("approval") if a.state == "GRANTED"}
+    granted = methods_in_force(view, project_id, now)
     kept = [p for p in view.projections(f"record:{observation.SIGNED}") if p.data.get("project_id") == project_id and p.entity_id in granted]
     last = max(kept, key=lambda p: (p.last_seq, p.version), default=None)
     return None if last is None else (thaw(last.data["packet"]), thaw(last.data["signed"]))
 
 
-def shown_records(view: Any, project_id: str) -> dict[str, Any]:
-    """What the log of the plane has to show: {withdrawals, review, derived, retired, design, methods}."""
+def shown_records(view: Any, project_id: str, now: datetime) -> dict[str, Any]:
+    """What the log of the plane has to show: {withdrawals, review, derived, retired, design, methods, methods_in_force}."""
     from asmh.arch.api import current_design_record, manual_design_reviewed
     from asmh.req.api import spec_content, verdict_defects
     from asmh.verify.test_jobs import _compilation
@@ -64,21 +71,21 @@ def shown_records(view: Any, project_id: str) -> dict[str, Any]:
             "derived": [spec_content({**thaw(p.data), "id": r}) for r, p in sorted(states.items()) if p.state == "APPROVED" and p.data.get("derived_from")
                         and not p.data.get("needs_spec_approval")],
             "retired": [d["envelope"] for d in ops if d.get("project_id") == project_id and (d.get("capability"), d.get("operation")) == (PROTECTED_TEST, "retire")],
-            "design": comp, "methods": signed_methods(view, project_id)}
+            "design": comp, "methods": signed_methods(view, project_id, now), "methods_in_force": methods_in_force(view, project_id, now)}
 
 
 class Presenter:
-    def __init__(self, service: Any, read: Callable[[], ContextManager[Any]], project_id: str,
+    def __init__(self, service: Any, read: Callable[[], ContextManager[Any]], project_id: str, *, now: Callable[[], datetime],
                  calibrations_of: Callable[[str], Any] = lambda _project: None):
-        """`read`: the plane's state store, read (`store.read`). `calibrations_of`: the project's time calibrations
+        """`read`: the plane's state store, read (`store.read`); `now`: the plane's clock. `calibrations_of`: the project's time calibrations
         (asmh.verify.performance_calibration), whose signed records go with the yes to the verification methods."""
-        self.service, self.read, self.project_id, self.calibrations_of, self._lock = service, read, project_id, calibrations_of, threading.Lock()
+        self.service, self.read, self.project_id, self.now, self.calibrations_of, self._lock = service, read, project_id, now, calibrations_of, threading.Lock()
 
     def __call__(self, name: str) -> None:
         """Before the call `name`. The state store is read before the lock is taken and never under it (LOCK_ORDER)."""
         try:
             with self.read() as u:
-                have = shown_records(ReadView(u), self.project_id)
+                have = shown_records(ReadView(u), self.project_id, self.now())
             held = self.calibrations_of(self.project_id) if have["methods"] is not None else None
             have["timing"] = None if held is None else held.handed()
             with self._lock:
@@ -107,6 +114,9 @@ class Presenter:
                 self.service.ask("retire_test", signed=envelope)
         if have["design"] is not None and now["requirements"] is not None and now["design"] != record_digest(have["design"]):
             self.service.ask("approve_design", compilation=have["design"])
+            now = self.service.ask("approved_now")
+        if now["methods_approval"] is not None and now["methods_approval"] not in have["methods_in_force"]:      # revoked, stale or run out since
+            self.service.ask("end_methods", approval=now["methods_approval"])
             now = self.service.ask("approved_now")
         if have["methods"] is not None and now["design"] is not None and now["methods"] != record_digest(have["methods"][1]):
             try:

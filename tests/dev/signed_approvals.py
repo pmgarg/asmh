@@ -72,7 +72,7 @@ def design(project: str, obligations: Mapping[str, Sequence[str]], requirements:
 
 
 def methods(compilation: Mapping[str, Any], *requirements: Mapping[str, Any], key: tuple | None = None, verdict: str = "APPROVE", leave_out: Sequence[str] = (),
-            edit: Any = None, timing: Any = None) -> dict[str, Any]:
+            edit: Any = None, timing: Any = None, approval: str = "apr_methods", until: str = "2999-01-01T00:00:00Z") -> dict[str, Any]:
     """{packet, signed}: a person's signed answer to how each criterion of `requirements` (all in force) is verified under this design."""
     from asmh.evals import approval_review as AR
     from asmh.verify.api import observation as OB
@@ -84,9 +84,9 @@ def methods(compilation: Mapping[str, Any], *requirements: Mapping[str, Any], ke
         edit(table)
     binds = {"artifact_digests": [OB.table_digest(table)]}
     project, acks = compilation["project_id"], [c["criterion"] for c in table["criteria"]]
-    asked = {"id": "apr_methods", "kind": "REVIEW", "project_id": project, "subject": {"type": OB.SUBJECT, "id": "art_design"}, "binds": binds,
-             "binds_digest": record_digest(binds), "required_role": "reviewer", "required_acknowledgements": acks}
-    shown = {"format": AR.PACKET_FORMAT, "project_id": project, "approval_id": "apr_methods", "binds_digest": asked["binds_digest"], "approval": asked,
+    asked = {"id": approval, "kind": "REVIEW", "project_id": project, "subject": {"type": OB.SUBJECT, "id": "art_design"}, "binds": binds,
+             "binds_digest": record_digest(binds), "required_role": "reviewer", "required_acknowledgements": acks, "expires_at": until}
+    shown = {"format": AR.PACKET_FORMAT, "project_id": project, "approval_id": approval, "binds_digest": asked["binds_digest"], "approval": asked,
              "content": {f"record:{OB.RECORD}/art_design": OB.record(project, "art_design", table)}, "related": {}}
     entry, cred, _path = key or owner_key()
     body = AR.decision_body(shown, verdict, identity=cred.identity, role=entry["role"], key_id=cred.key_id, acknowledged=acks)
@@ -98,7 +98,8 @@ def kept_yes(compilation: Mapping[str, Any], *requirements: Mapping[str, Any]) -
     """That yes as a session of the service keeps it once it has taken it (asmh.verify.controller_approved.Approved.methods)."""
     m = methods(compilation, *requirements)
     return {"table": m["packet"]["approval"]["binds"]["artifact_digests"][0], "criteria": m["signed"]["body"]["acknowledged_assumptions"],
-            "key": m["signed"]["body"]["reviewer"]["key_id"], "decision": record_digest(m["signed"])}
+            "key": m["signed"]["body"]["reviewer"]["key_id"], "decision": record_digest(m["signed"]),
+            "approval": m["packet"]["approval_id"], "until": m["packet"]["approval"]["expires_at"]}
 
 
 SHOWN: dict[str, list[Mapping[str, Any]]] = {}                   # project -> the requirements that :func:`show` showed last

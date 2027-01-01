@@ -48,7 +48,7 @@ def test_p2a_01_a_design_that_names_its_data_or_configuration_leaves_the_design_
     assert p.listing("record:verifier_capability_gap") == []
     IF.protected_tests(p, comp)
     p.cp.design_stage.step(p.prj)
-    assert sign_methods(p.store, p.approvals, p.prj)                                     # every criterion has a way that a person can confirm
+    assert sign_methods(p.cp, p.prj)                                     # every criterion has a way that a person can confirm
     assert not [x for x in p07(p) if "capability gap" in x or "coverage" in x]
 
 

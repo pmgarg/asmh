@@ -9,6 +9,7 @@ import pytest
 
 from asmh.core.api import Conflict, InMemoryStateStore, Unavailable, ValidationError, thaw
 from tests.dev import test_integration_flow as IF
+from tests.dev.methods_signed import sign_methods
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B's synthetic-key fixtures)
 
 
@@ -70,6 +71,7 @@ def test_build_tasks_are_never_settled_empty_and_wait_for_a_build_job(pl):
     _, t = IF.to_implementation(pl.p)
     pl.p.tick()
     pl.to_verifying(t)
+    sign_methods(pl.p.cp, pl.p.prj)                   # the yes to how the criteria are verified ran out with the clock
     with pytest.raises(ValidationError, match="INV-14"):
         pl.vc.settle_non_build(t)
     (act,) = pl.vc.work(pl.p.prj)

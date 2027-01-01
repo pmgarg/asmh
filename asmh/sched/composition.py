@@ -126,7 +126,7 @@ from asmh.thread.api import (CurrentVersions, Node, TraceMaintainer, evidence_gu
                              trace_impact)
 from asmh.verify.api import ASSURANCE, CONTROLLER as PROTECTED_CONTROLLER
 from asmh.verify.api import proposal_committers as verify_committers
-from asmh.verify.api import judged_review_binds, methods_binds, methods_problem, persistent_protected_store, requirements_view, system_failure
+from asmh.verify.api import judged_review_binds, methods_binds, methods_problem, observation, persistent_protected_store, requirements_view, system_failure
 from asmh.verify.api import request_system_rerun, system_limitation, system_staleness
 from asmh.verify.api import PROTECTED_LOOK_UPS, PROTECTED_SUITE_ID, Presenter, judged_apart, not_selected
 from asmh.verify.api import QUALIFICATION_SUBJECT, qualification_test_binds, sign_typed_record, verify_typed_record
@@ -1047,6 +1047,8 @@ class ControlPlane:
         self.repositories: dict[str, RepositoryUnderstanding] = {}      # phase 2: project -> its C08 index job
         self.design_compiler: DesignCompiler | None = None              # phase 2: C10, composed below
         self.owners: dict[str, str] = {}
+        # E07-IR01: how each criterion is verified counts as confirmed only with a person's signature that holds now, at every gate
+        confirmed_methods = observation.confirmed_by_signature(lambda: self.reviewer_trust, self.clock.dt)
         guards: dict[str, Callable] = {}
         scoped = {n: dict(ps) for n, ps in self.approval_guards.machine_scoped().items()}       # B: approval, waiver
         for n, ps in self.replanner.machine_scoped().items():                                  # A: task
@@ -1073,7 +1075,7 @@ class ControlPlane:
                  ("A", intent_guards(clock=self.clock.ts, approval_ok=self._approval_ok, directory=self.directory,
                                      release_digest=self.release_machine.params_digest, project_end=end_refusal)),
                  ("A", self.release_machine.guards()),
-                 ("A", DesignStagePredicates(clock=self.clock.dt, phase=self.deployed_phase,
+                 ("A", DesignStagePredicates(clock=self.clock.dt, phase=self.deployed_phase, confirmed_methods=confirmed_methods,
                                              compiler=lambda: self.design_compiler,
                                              protected_readiness=self._protected_readiness, timing_of=self.timing_of,
                                              **({"research": self.phase2_research.adr} if self.phase2_research is not None else {}),
@@ -1117,6 +1119,7 @@ class ControlPlane:
         self.engine = TransitionEngine(self.store, guards=guards, effects=effects, deployed_phase=self.deployed_phase, enabled_phase=enabled_phase,
                                        entity_overlays={"approval": approval_operator_overlay,
                                                         "waiver": approval_operator_overlay})
+        self.engine.confirmed_methods = confirmed_methods
         # owner decision 4 (CR-0039 item 1): a started run's model and settings are recorded by R04 (the runtime's start
         # acknowledgement) in the run's after-state, from its start facts (_run_start_fields)
         self.engine.state_recorders.update({"Q02": self.approval_guards.spec_approver, "R04": self._run_start_fields, **self.release_machine.recorders(),
@@ -4930,7 +4933,7 @@ class ControlPlane:
     def _methods_problem(self, project_id: str) -> str | None:
         """Why no test may rest on the verification methods of the current design yet (None: a person has signed them)."""
         with self.store.read() as u:
-            return methods_problem(ReadView(u), project_id, phase=self.deployed_phase, timing=self.timing_of(project_id))
+            return methods_problem(ReadView(u), project_id, self.engine.confirmed_methods, phase=self.deployed_phase, timing=self.timing_of(project_id))
 
     def _obligation(self, project_id: str, obligation_id: str) -> Mapping[str, Any] | None:
         """A test obligation of the project's CURRENT, valid design compilation (None: unknown, refused by D)."""
@@ -5024,8 +5027,8 @@ class ControlPlane:
                     raise PolicyDenied(f"the verification controller's session is not {project_id}'s")
                 before = None
                 if self.verification_service is not None:
-                    before = self.verification_service.before = Presenter(
-                        self.verification_service, self.store.read, project_id, calibrations_of=self.calibration_ports.get)
+                    before = self.verification_service.before = Presenter(self.verification_service, self.store.read, project_id, now=self.clock.dt,
+                                                                          calibrations_of=self.calibration_ports.get)
                 self._persistent_stores[project_id] = SerializedStore(self.verification_service.store(
                     operator=operator) if self.verification_service is not None else persistent_protected_store(
                     self.protected_root, project_id, self.clock.iso, human_roles=self.directory.human_roles,

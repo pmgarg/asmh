@@ -649,6 +649,7 @@ def _whole_trial(tmp_path, services, base_registry, monkeypatch, *, done=True, r
         who["roles"] = sorted({*who["roles"], "reviewer"})
     try:
         p, rec, op, _ = F.trial(InMemoryStateStore(), evidence=evidence, rounds=rounds, work=tmp_path / "w", merges=True,
+                                 clock=F.Clock(datetime.now(timezone.utc)),     # the service asks its own clock whether an approval has run out
                                  policy_registry=base_registry, project_id=PRJ, verification_service=controller.service,
                                  human=lambda op: OwnerSignsMethods(op, tmp_path / "methods"), requirement_review=review)
         assert p.prj == PRJ and (rec.outcome == "DONE") is done, (rec.outcome, rec.blockers, rec.errors, sorted({str(a["action"])[:300] for a in rec.actions[-60:]}),

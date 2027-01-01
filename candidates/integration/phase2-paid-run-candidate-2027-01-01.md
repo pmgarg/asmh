@@ -29,6 +29,27 @@ Phase 2 had the signing round for escalations and the end of a run that nobody c
 | Overlapping requests are no unmet need here, and a time limit is none once a calibration is in force: phase 2 has a route for both | `asmh/verify/capabilities.py` (`requirement_needs`) | `test_p2_e07_join.py` |
 | The author of a compiled design is asked again when other names are open, at most three times for one criterion; then the owner is asked. Before, it was once whatever was open | `asmh/sched/phase2_design.py` (`_first_gap`) | `test_p2_e07_join.py` |
 
+## The signed check of how each criterion is verified (E07-IR01, IR02; the reviewer's answer of 1 January, 01:54 UTC)
+
+Joined from phase 1 (`asmh/verify/methods.py`, `asmh/verify/observation.py`): after the design a person signs, for every criterion, the route that observes it.
+Without that signature planning, test orders, protected tests, merge, system verification and the product's qualification stay shut, and the verification service
+checks the signature itself. A yes never opens a route that the verifier does not have. Phase 2 had begun a check of its own; it is deleted.
+
+Two gaps that the reviewer named on 679751eb (1 January, 04:26 UTC) are closed in phase 1's 7aabba0d, joined here:
+
+| Gap | Now | Test |
+|---|---|---|
+| A person's approval without a signature opened gates | every gate checks the signature of the kept decision again (`asmh/verify/observation.py` `granted`, `engine.confirmed_methods`) | `test_e07_methods_gates.py`, `test_verification_methods.py` |
+| An approval that had ended still counted in the verification service | the service checks the expiry by its own clock and the key in its own register before each verification and each publication, and keeps a reported end for good (`controller_approved.py` `may_run`, `end_methods`) | `test_controller_approved.py` |
+
+Limit: that an approval became stale or was revoked, the service knows only from the plane; the expiry and a revoked key it sees itself.
+
+| Phase 2's part | Where | Test |
+|---|---|---|
+| The table is made with the plane's own phase and calibrations, by the control plane and by the verification service alike; a target that the controller measures is shown | `asmh/verify/methods.py`, `observation.py`, `controller_approved.py`, `approved_records.py` | `test_p2_verification_methods.py` |
+| The question is put when the compiler's own review of the design has ended | `asmh/sched/design_stage.py` (`_methods_to_ask`) | `test_p2_verification_methods.py` |
+| A verification waits while the question about a replaced design is open. Before, two refusals ended the task | `asmh/verify/methods.py` (`methods_awaited`), `flow.py`, `system.py` | `test_p2_verification_methods.py` |
+
 ## Known limit
 
 Two sentences with a real time still count as amounts: "the fee is charged 7 days after the due date" and "a late fee is added 14 days after the due date". They did on
