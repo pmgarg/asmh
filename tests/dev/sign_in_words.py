@@ -28,7 +28,7 @@ def signed_review(project: str, asked: Mapping[str, Any], *, verdict: str = "APP
               "content": {f"record:{RECORD}/{rid}": about}, "related": {}}
     entry, cred, _path = key or owner_key()
     body = AR.decision_body(packet, verdict, identity=cred.identity, role=entry["role"], key_id=cred.key_id, reviewed_at=at or stamp(minutes=1))
-    return {"packet": {k: v for k, v in packet.items() if k != "related"}, "signed": AR.sign_decision(body, cred, lambda _shown: AR.confirmation_phrase(body))}
+    return {"packet": packet, "signed": AR.sign_decision(body, cred, lambda _shown: AR.confirmation_phrase(body))}
 
 
 def person_answers(cp: Any, folder: Any, approval: Mapping[str, Any], *, verdict: str = "APPROVE", key: tuple | None = None) -> dict[str, Any]:
