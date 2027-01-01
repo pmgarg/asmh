@@ -194,10 +194,11 @@ def run_research_slice(*, reservation_id: str, engine: Any, project_id: str, dri
     record = got["replay"].get("record") or {}
     if not got["commit"] == got["candidate"].commit == (record.get("submission") or {}).get("source_commit"):
         raise PolicyDenied("the replay is not of the commit whose numbers would be checked")
+    from asmh.verify.api import scientific
     with workdirs.held("slice3") as work:
         numbers = check_numbers(got["candidate"], got["contract"], executor, work)
     return {"label": "RUNTIME_VERIFIED" if got["replay"].get("status") == "FINAL" else "IMPLEMENTED", "reservation": reservation_id,
-            "commit": got["candidate"].commit, "verdict": record.get("verdict"), "numbers": numbers, "problems": list(got["problems"]),
+            "commit": got["candidate"].commit, "verdict": record.get("verdict"), "reviewed_by": scientific.reviewed_by(record), "numbers": numbers, "problems": list(got["problems"]),
             "passed": got["replay"].get("status") == "FINAL" and record.get("verdict") == "REPRODUCED" and not got["problems"] and numbers["passed"]}
 
 

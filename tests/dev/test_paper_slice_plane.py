@@ -83,6 +83,7 @@ def test_at_fr_ev_20_an_honest_product_goes_the_whole_way(slice3):
     x = slice3()
     r = x.run()
     assert r["passed"] is True and r["verdict"] == "REPRODUCED" and r["problems"] == [] and r["numbers"]["passed"], r
+    assert "registered as an expert" in r["reviewed_by"]
     assert x.begun == [(S.REQUEST, RUN)] and x.seen == ["GENERATE", "REVIEW", "AWAITING_EXPERT"]
     assert x.reproduction()["problems"] == [] and r["commit"] == x.one()["commit"]
     with pytest.raises(Conflict):

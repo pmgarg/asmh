@@ -9,7 +9,7 @@ import pytest
 from asmh.core.api import Conflict, PolicyDenied, Unavailable, ValidationError, bytes_digest, record_digest
 from asmh.schemas import k5
 from asmh.verify.scientific.package import Dataset, clean_package, collect, stays
-from asmh.verify.scientific.replay import ScientificReplays
+from asmh.verify.scientific.replay import ScientificReplays, reviewed_by
 from asmh.verify.scientific.runtime import validate_runtime
 from asmh.verify.service import DockerExecutor, ExecResult, ExecutorUnavailable, freeze
 from tests.dev.paper_world import EXPERT, FILES, NOW, OWNER, ROLES, ChildProcess, World, changed
@@ -220,6 +220,31 @@ def test_only_a_registered_expert_decides_on_the_record_they_read(tmp_path):
     assert final["record"]["verdict"] == "NOT_REPRODUCED"
     with pytest.raises(Conflict, match="FINAL"):
         lab.review(rid, final)
+
+
+AI = "No human expert has reviewed this. Decided on AI reviews sha256:" + "a" * 64
+
+
+@pytest.mark.parametrize("decision, reason, says", [
+    ("ACCEPT", AI + ". Fine", "the most is ACCEPT_WITH_LIMITATIONS"), ("ACCEPT_WITH_LIMITATIONS", AI[:-1], "begins with"),
+    ("ACCEPT", "no human  expert was there", "begins with"), ("REJECT", "No human expert has reviewed this.", "begins with")])
+def test_at_fr_vr_20_a_decision_on_ai_reviews_says_so_and_accepts_only_with_limitations(tmp_path, decision, reason, says):
+    """AT-FR-VR-20, CR-0172 (proposed): no full yes without a human expert, and no slip in the sentence; a refusal leaves the replay open."""
+    lab = Lab(tmp_path)
+    rid, d = lab.replay()
+    with pytest.raises(ValidationError, match=says):
+        lab.review(rid, d, decision=decision, comments=reason)
+    final = lab.review(rid, d, decision="ACCEPT_WITH_LIMITATIONS", comments=AI + ". Large matrices lose accuracy.")
+    assert final["record"]["verdict"] == "REPRODUCED" and "no human expert has reviewed it" in reviewed_by(final["record"])
+
+
+def test_at_fr_vr_20_a_report_tells_an_experts_decision_from_one_on_ai_reviews(tmp_path):
+    """AT-FR-VR-20, CR-0172 (proposed)."""
+    lab = Lab(tmp_path)
+    rid, d = lab.replay()
+    assert reviewed_by(d["record"]) == "nobody decided on this replay"
+    said = reviewed_by(lab.review(rid, d, comments="No concern of mine as an expert")["record"])
+    assert "registered as an expert" in said and "AI" not in said
 
 
 def test_unapproved_tolerances_are_no_reproduction_and_expert_leaves_need_a_score(tmp_path):

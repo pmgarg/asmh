@@ -17,6 +17,7 @@ from __future__ import annotations
 import ast
 import json
 import platform
+import re
 import secrets
 import time
 from datetime import datetime, timezone
@@ -37,6 +38,27 @@ CONTROLLER = {"id": "asmh-verification-controller", "kind": "service"}
 ACCEPTS = ("ACCEPT", "ACCEPT_WITH_LIMITATIONS")
 DECISIONS = (*ACCEPTS, "REJECT")
 MAX_COMMENT = 8000
+# CR-0172 (proposed): the responsible person decides on reviews of AI agents. Their reason begins with the sentence, and names the record of those reviews
+AI_REVIEWED = re.compile(r"\s*No human expert has reviewed this\. Decided on AI reviews sha256:[0-9a-f]{64}(?![0-9a-f])")
+
+
+def basis_problem(decision: str, reason: str) -> str | None:
+    """Why this decision cannot rest on what its reason says; None: it can (CR-0172, proposed). Who begins with "No human expert" means
+    the sentence, so a slip in it is refused and never read as an expert's decision. Any other reason is an expert's own: no program can tell more."""
+    if not AI_REVIEWED.match(reason):
+        return ("a decision without a human expert begins with: No human expert has reviewed this. Decided on AI reviews sha256:<the record of the reviews>"
+                if " ".join(reason.split()).casefold().startswith("no human expert") else None)
+    return "without a human expert the most is ACCEPT_WITH_LIMITATIONS" if decision == "ACCEPT" else None
+
+
+def reviewed_by(record: Mapping[str, Any]) -> str:
+    """Who stands behind a replay, in the words of a report (CR-0172, proposed)."""
+    review = record.get("expert_review") or {}
+    who = (review.get("reviewer") or {}).get("id")
+    if not who:
+        return "nobody decided on this replay"
+    return f"reviewed by AI agents, decided by the responsible person {who}; no human expert has reviewed it" if AI_REVIEWED.match(review.get("comments") or "") \
+        else f"decided by {who}, registered as an expert"
 
 
 def decision_of(target: Mapping[str, str]) -> dict[str, Any]:
@@ -222,6 +244,8 @@ class ScientificReplays:
             raise Conflict("the replay changed since it was read")
         if decision not in DECISIONS or type(tolerances_approved) is not bool:
             raise ValidationError(f"the decision is one of {', '.join(DECISIONS)}, with tolerances_approved true or false")
+        if why := basis_problem(decision, comments):
+            raise ValidationError(why)
         wanted, scores = {x["id"] for x in rec["rubric"] if x["scoring_rule"] == "EXPERT"}, dict(scores or {})
         if set(scores) != wanted or any(type(v) not in (int, float) or not 0 <= v <= 1 for v in scores.values()):
             raise ValidationError(f"the expert scores exactly the EXPERT leaves {sorted(wanted)}, each from 0 to 1")
