@@ -1127,11 +1127,11 @@ class ApprovalService:
                                 at=p, data_patch=patch)
 
     def keep_signed(self, packet: Mapping[str, Any], signed: Mapping[str, Any]) -> None:
-        """Keep the signed decision that answers an approval, with the packet it was signed for (without ``related``, which no signature covers), so
+        """Keep the signed decision that answers an approval, with the whole packet it was signed for, so
         that the verification controller's service can be shown it. Written before the decision is applied: alone it decides nothing."""
         d = record_digest(thaw(dict(signed)))
         rid = new_id("art", ms=int(d[7:19], 16), rand=bytes.fromhex(d[19:39]))
-        self.engine.put_record(SIGNED_APPROVAL, rid, {"packet": {k: thaw(v) for k, v in packet.items() if k != "related"}, "signed": thaw(dict(signed))},
+        self.engine.put_record(SIGNED_APPROVAL, rid, {"packet": thaw(dict(packet)), "signed": thaw(dict(signed))},
                                project_id=str(packet["project_id"]), actor=CONTROL_PLANE, idempotency_key=f"signed-approval:{d}", expected_version=0)
 
     def recover_attribution(self, rid: str, approver: Mapping[str, str], decision: Mapping[str, Any], *,
