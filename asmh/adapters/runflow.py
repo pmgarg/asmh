@@ -973,14 +973,25 @@ class RequestBuilder:
 
     def _restart_checkpoint(self, r: Mapping[str, Any]) -> dict[str, Any] | None:
         """K1 start `checkpoint` of a RESTART run: the RUN checkpoint `checkpoint_seq` of the run it restarts
-        (record:checkpoint). None when nothing was checkpointed (seq 0) or the checkpoint is bundle-only (a read-only
-        run, C-SW-03): a plain START on a fresh context. A seq without its record refuses."""
+        (record:checkpoint), or of the run that one was itself to restart when it wrote none. None when nothing was
+        checkpointed (seq 0) or the checkpoint is bundle-only (a read-only run, C-SW-03): a plain START on a fresh
+        context. A seq without its record refuses."""
         seq, of = int(r.get("checkpoint_seq") or 0), r.get("restart_of")
         if seq <= 0 or not of:
             return None
         with self._store.read() as u:
-            recs = [p for p in u.projections.list("record:checkpoint")
-                    if p.data.get("scope") == "RUN" and p.data.get("key") == of and p.data.get("seq") == seq]
+            runs = [p for p in u.projections.list("record:checkpoint") if p.data.get("scope") == "RUN"]
+            keys, seen = {p.data.get("key") for p in runs}, set()
+            # a RESTART run that ended before its own first checkpoint (its start was refused, its lease ran out) still names the
+            # checkpoint it was to start from: of the run that wrote it, never its own
+            while of not in keys and of not in seen:
+                seen.add(of)
+                prev = u.projections.get("execution_run", of)
+                if prev is None or prev.data.get("mode") != "RESTART" or prev.data.get("checkpoint_seq") != seq \
+                        or prev.data.get("task_id") != r.get("task_id") or not prev.data.get("restart_of"):
+                    break
+                of = prev.data["restart_of"]
+            recs = [p for p in runs if p.data.get("key") == of and p.data.get("seq") == seq]
         if len(recs) == 1 and recs[0].data.get("bundle_only") is True and not recs[0].data.get("workspace_commit"):
             return None             # C-SW-03: a read-only run's bundle-only checkpoint restarts as a plain START
         if len(recs) != 1 or not recs[0].data.get("workspace_commit"):

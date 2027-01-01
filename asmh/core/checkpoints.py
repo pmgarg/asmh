@@ -43,10 +43,12 @@ import hashlib
 import os
 import re
 import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
+from asmh.core import workdirs
 from asmh.core.agent_repo import agent_repository
 from asmh.core.handback import close_again, open_to_owner
 from asmh.core.frozen import thaw
@@ -206,12 +208,56 @@ def snapshot(repo: Path, ref: str, parent: str | None, message: str, left_out: l
     """Commit the whole work tree (tracked, modified, untracked; ignored files excepted) to `ref` through a private
     index. HEAD, branches, the real index and the work tree are left as they were. What the agent closed against its own user is
     open while git reads it (V-YDD-02: a closed folder was left out without a word). `left_out` receives the paths git cannot take (_add)."""
-    was = open_to_owner(repo)
-    was += open_to_owner(repo / ".git", write=True)          # V-XCC-06: after `chmod -R a-w .` git could not write its objects
+    with tree_lock(repo):
+        was = open_to_owner(repo)
+        was += open_to_owner(repo / ".git", write=True)          # V-XCC-06: after `chmod -R a-w .` git could not write its objects
+        try:
+            return _snapshot(repo, ref, parent, message, left_out)
+        finally:
+            close_again(was)
+
+
+_SWAPS: dict[str, threading.RLock] = {}
+_SWAPS_GUARD = threading.Lock()
+
+
+def tree_lock(tree: Path) -> threading.RLock:
+    """One lock per work tree of this process: a snapshot is written into the tree's repository while no other thread replaces that
+    repository (the copy back of a microVM's drive), so no checkpoint is written into a folder that is being removed."""
+    with _SWAPS_GUARD:
+        return _SWAPS.setdefault(os.path.realpath(tree), threading.RLock())
+
+
+def keep_checkpoints(old: Path, new: Path) -> None:
+    """``refs/asmh`` of the work tree ``new``, which is about to replace ``old``, becomes that of ``old``: the plane's checkpoints, start
+    trees and last-good tags, with their commits. A microVM works on a copy of the run's tree made when it starts, while the plane writes
+    these into the tree on the host: they were gone when the copy came back, and no run that failed or was suspended in a microVM could
+    be restarted (FR-CP-04, FR-SM-11, FR-VR-09). Nothing the run itself wrote under these names stays. Conflict: they could not be kept."""
     try:
-        return _snapshot(repo, ref, parent, message, left_out)
-    finally:
-        close_again(was)
+        with agent_repository(old) as mine:
+            was = open_to_owner(new / ".git", write=True)
+            try:
+                with agent_repository(new) as its:
+                    left = new / ".git" / "refs" / "asmh"          # first as files: a symbolic, broken or misplaced one would stand in the way
+                    if left.is_dir():
+                        if not workdirs.remove_tree(left):
+                            raise Conflict("what the run wrote as refs/asmh could not be removed")
+                    elif os.path.lexists(left):
+                        left.unlink()
+
+                    def git(*args: str, input: bytes | None = None) -> bytes:
+                        r = its.run(*args, input=input)
+                        if r.returncode != 0:
+                            raise Conflict(f"git {args[0]} failed: {r.stderr.decode(errors='replace').strip()[:300]}")
+                        return r.stdout
+                    packed = git("for-each-ref", "--format=delete %(refname)", "refs/asmh")
+                    if packed.strip():
+                        git("update-ref", "--no-deref", "--stdin", input=packed)
+                    git("fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", str(mine.dir), "+refs/asmh/*:refs/asmh/*")
+            finally:
+                close_again(was)
+    except TreeRefused as exc:
+        raise Conflict(str(exc)) from None
 
 
 def _add(repo: Path, env: Mapping[str, str]) -> list[str]:
