@@ -131,6 +131,42 @@ def test_the_start_commands_make_the_condition_that_they_are_named_for(tmp_path)
     assert "no package outside the standard library" in ends(outside, "stdlib")[1]
     silent = P.SERVER.replace('"/health"', '"/other"')
     assert all(ends(silent, how)[0] == 1 for how in ("installed", "alone", "stdlib"))
+    # the answer itself counts: no redirect is followed (found by the independent reviewer), no later answer makes up for the first one
+    for first in ("302", "301", "204", "500", "503"):
+        for when in ("True", "'site' not in sys.modules"):
+            once = f"""import sys
+from http.server import BaseHTTPRequestHandler as B
+_send, _seen = B.send_response, []
+def send(self, code, *a):
+    other = ({when}) and self.path == "/health" and not _seen
+    _seen.append(1) if other else None
+    _send(self, {first} if other else code, *a)
+    if other and {first} in (301, 302):
+        self.send_header("Location", "/health?again")
+B.send_response = send
+""" + P.SERVER
+            for how in ("installed", "alone", "stdlib"):
+                code, said = ends(once, how)
+                assert (code, f"answered {first}" in said) == ((1, True) if when == "True" or how == "stdlib" else (0, False)), (first, when, how, said)
+    # only the started process may be the one that listens: a helper that has left it does not stand for it
+    left = "import os, signal, time\nif os.fork() == 0:\n    os.setsid()\n    if os.fork():\n        os._exit(0)\n    signal.alarm(15)\nelse:\n" \
+           "    os.wait()\n    time.sleep(60)\n" + P.SERVER
+    code, said = ends(left, "installed")
+    assert code == 1 and "answered 200" in said and "something else listens" in said, said
+
+
+def test_a_manifest_without_the_start_commands_is_named():
+    """What the protected run asks of the manifest that the QA person signed."""
+    def manifest(names, change=None, mandatory=True):
+        cli = [{"name": n, "argv": START.argv("{target}/from-package/server.py", how)} for n, how in START.COMMANDS if n in names]
+        if change is not None:
+            cli[0]["argv"] = change
+        steps = [{"do": "cli", "command": n} for n in ("install-package", *names)]
+        return {"interfaces": {"cli": cli}, "journeys": [{"id": "j", "mandatory": mandatory, "steps": steps}]}
+    every = [n for n, _how in START.COMMANDS]
+    assert START.missing(manifest(every)) == [] and START.missing(manifest(every[1:])) == every[:1]
+    assert START.missing(manifest(every, change=["true"])) == every[:1] and START.missing(manifest(every, mandatory=False)) == every
+    assert START.missing({}) == every and START.in_signed(None, None)["missing"] == every
 
 
 def _build(p, t):
@@ -221,6 +257,10 @@ def test_the_scripted_loop_takes_it_to_a_verified_increment(evidence, base_regis
         (journey,) = thaw(man.data)["record"]["manifest"]["journeys"]
         assert set(said) <= set(journey["criteria"]) and [s["command"] for s in journey["steps"] if s.get("command") in dict(START.COMMANDS)] == [
             n for n, _how in START.COMMANDS]
+        from tests.dev import acceptance_run as AR            # as the protected run reports it (protected_run_product.compose)
+        channel = type("C", (), {"needs": lambda self, pv, pid: [], "folder": lambda self, pid: tmp_path})()
+        told = AR.qa_report(p, {"name": "rehearsal", "loaded": {**suite, "file_sha256": "0" * 64, "checks": 13}, "require_use": "DEVELOPMENT"}, channel, {})
+        assert told["start_commands"]["missing"] == [] and told["start_commands"]["manifest"] == told["manifest"]["digest"]
         # the verdict packet names what ran: every check of the independent suite passed on the delivered tree
         packet = Q.verdict_packet(p.cp, p.pv, p.prj, suite, isolation={"local": "CONTAINER_NOT_MICROVM"})
         assert Q.readiness_problems(packet) == [], Q.readiness_problems(packet)

@@ -147,6 +147,12 @@ def test_one_protected_free_trial_in_microvms(producer, verifier, policy_trust, 
     report["e05_gate"] = e05_gate(report)
     report_path.write_text(json.dumps(report, indent=1, sort_keys=True, default=str))
     print(f"E05 GATE: {report['e05_gate']}", flush=True)
+    print(f"START COMMANDS IN THE SIGNED QA MANIFEST: {json.dumps((report.get('acceptance') or {}).get('start_commands'), sort_keys=True)}", flush=True)
+    if report["e05_gate"].startswith("TERMINAL PASS"):
+        qa = report["acceptance"]
+        starts = qa.get("start_commands") or {}
+        assert starts.get("missing") == [] and starts.get("manifest") == qa["manifest"]["digest"], (
+            "the manifest that the QA person signed does not hold the three start commands", starts)
     assert report["model_calls"] == 0 and report["charged_usd"] == 0, (report["model_calls"], report["charged_usd"])
     assert "PROVIDER" not in set(report.get("model_provenance", {}).values()), report.get("model_provenance")
     # CP33-IR07: every scripted call is measured, and calls, notional usage and the budget account agree exactly

@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from asmh.core.api import thaw
+from tests.dev import acceptance_run, package_start_checks
 from tests.dev import test_integration_flow as F
 
 REHEARSAL = Path(__file__).with_name("data") / "e07_rehearsal"        # the reviewer's rehearsal suite: task.txt and checks.json
@@ -525,6 +526,14 @@ def compose(monkeypatch) -> dict:
     plan_every_run(monkeypatch)
     monkeypatch.setattr(F, "_pi_build", pi_build)
     monkeypatch.setattr(F, "TRIAL_FILES", FILES)
+    # the run's report says whether the manifest that the QA person signed holds the three start commands; the gate of the run needs it
+    told = acceptance_run.qa_report
+
+    def report(p, acceptance, channel, isolation):
+        active = p.pv.registry(p.prj).latest_active()
+        said = told(p, acceptance, channel, isolation)
+        return {**said, "start_commands": package_start_checks.in_signed(active.manifest if active is not None else None, said.get("manifest"))}
+    monkeypatch.setattr(acceptance_run, "qa_report", report)
     return {"script": SCRIPT}
 
 
