@@ -15,18 +15,39 @@ as() { local u; u=$(id -u $F); sudo runuser -u $F -- env -i -C $H HOME=$H USER=$
   XDG_RUNTIME_DIR=/run/user/$u DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$u/bus "$@"; }
 rule() { echo "$F ALL=(root) NOPASSWD: $NET" | sudo tee $RULE.new > /dev/null; sudo chmod 0440 $RULE.new; sudo visudo -cqf $RULE.new; sudo mv $RULE.new $RULE; }
 
-way() { if [ -d /run/WSL ]; then sudo chgrp "$ME" /run/WSL; sudo chmod 0750 /run/WSL; fi; }          # the sockets that start Windows programs: not for the new user
+# The folders of the three services' sockets are open to every user; the services refuse a wrong user themselves. Here the door is shut before that: only the
+# trial runner's user and the verification service may enter, so neither the new user nor the users inside its containers can connect at all. Root's own copy.
+DOORS=/usr/local/sbin/asmh-free-doors
+doors() {
+  sudo tee $DOORS.new > /dev/null <<'P'
+#!/usr/bin/python3 -I
+# usage: asmh-free-doors USER: who may enter the folders of the services' sockets (a POSIX access list; the folders are made new at every start of a service)
+import os, pwd, struct, sys
+may = [pwd.getpwnam(u).pw_uid for u in (sys.argv[1], "asmh-verification-controller")]
+for name in ("asmh-signer", "asmh-broker", "asmh-verification-controller"):
+    at = "/run/" + name
+    if not os.path.isdir(at) or os.path.islink(at):
+        continue                                     # the service does not run: there is no socket
+    rx, no = 5, 0xFFFFFFFF
+    rows = [(1, 7, no), *((2, rx, u) for u in sorted(may)), (4, rx, no), (16, rx, no), (32, 0, no)]       # owner, named users, group, mask, others
+    os.setxattr(at, "system.posix_acl_access", struct.pack("<I", 2) + b"".join(struct.pack("<HHI", *r) for r in rows))
+P
+  sudo chmod 0755 $DOORS.new; sudo mv $DOORS.new $DOORS; sudo $DOORS "$ME"
+}
+way() { doors; if [ -d /run/WSL ]; then sudo chgrp "$ME" /run/WSL; sudo chmod 0750 /run/WSL; fi; }          # the sockets that start Windows programs: not for the new user
 
 check() {
   echo "== what the new user can reach"
   sudo cat $SRC/tools/runner_separation_canary.py | as ASMH_PAID_STATE_PATHS="$PAID" python3 -I -B -
-  local s said
+  local s said who SUB; SUB=$(awk -F: -v u=$F '$1==u{print $2+$3-1; exit}' /etc/subuid); [ -n "$SUB" ]
   for s in /run/asmh-signer/sessions.sock /run/asmh-broker/sessions.sock /run/asmh-verification-controller/sessions.sock \
            /run/docker.sock /run/containerd/containerd.sock /run/user/$(id -u)/docker.sock $(sudo find /run/WSL -type s 2> /dev/null || true); do
-    [ -z "$(as python3 -I -c 'import socket,sys
-s=socket.socket(socket.AF_UNIX)
-try: s.connect(sys.argv[1]); print("REACHED")
-except OSError: pass' "$s")" ] || stop "the new user reaches $s"
+    for who in $F container; do                     # the new user, and the highest user number that its containers can have
+      said=$(printf '%s\n' 'import socket,sys' 's=socket.socket(socket.AF_UNIX)' 'try: s.connect(sys.argv[1]); print("REACHED")' 'except OSError: print("CLOSED")' |
+        if [ $who = container ]; then sudo setpriv --reuid "$SUB" --regid "$SUB" --clear-groups -- python3 -I - "$s"; else as python3 -I - "$s"; fi)
+      [ "$said" = CLOSED ] || stop "$who reaches $s ($said)"
+    done
+    if [ "${s#/run/asmh-}" != "$s" ]; then [ "$(python3 -I -c 'import socket,sys; s=socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); print("open")' "$s")" = open ] || stop "the trial runner does not reach $s any more"; fi
   done; echo "signer, broker, verification service, other Docker sockets and the way to Windows programs: not reachable"
   systemctl is-active -q $DOOR || stop "$DOOR is not active: the way to Windows programs is open"
   # Windows folders: every mount of a Windows disk, and everything under /mnt. WSL's own read-only graphics drivers are the one exception
@@ -90,6 +111,7 @@ Requires=$DOOR
 Wants=network-online.target
 
 [Service]
+ExecStartPre=+$DOORS $ME
 ExecStartPre=+/bin/sh -c '[ ! -d /run/WSL ] || { chgrp $ME /run/WSL && chmod 0750 /run/WSL; }'
 User=$F
 WorkingDirectory=$R
