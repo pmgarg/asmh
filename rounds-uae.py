@@ -118,7 +118,8 @@ while True:
     told = None
     kinds = {i["kind"] for i in items}
     if "data-admission" in kinds:
-        stop.write_text(run)                                  # this is the first part
+        if not stop.is_file():                                # this is the first part; one that ended without this signature is not repeated, but continued
+            stop.write_text(run)
     elif NAME == "free" and stop.is_file() and stop.read_text() == run:       # only the free run stops on purpose: what comes next in its first part stays open
         bundle.unlink()
         say("The next request stays open ON PURPOSE: the run stops by itself in about ten minutes. Nothing to do for you now.")
