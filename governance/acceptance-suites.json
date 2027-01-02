@@ -5,7 +5,7 @@
    "name": "rehearsal",
    "file": "REHEARSAL.zip",
    "sha256": "9e8ad8a480fd5bbb5d08f1f8350401cd36606ed5fe336b7e626eee6ef3c49bb7",
-   "reservations": ["reservation:exit-cp33-protected-3", "reservation:exit-cp33-protected-4", "reservation:exit-cp33-protected-5", "reservation:exit-cp33-protected-6", "reservation:exit-cp33-protected-7"]
+   "reservations": ["reservation:exit-cp33-protected-3", "reservation:exit-cp33-protected-4", "reservation:exit-cp33-protected-5", "reservation:exit-cp33-protected-6", "reservation:exit-cp33-protected-7", "reservation:exit-cp33-protected-8"]
   },
   {
    "name": "e07",
