@@ -106,12 +106,14 @@ REQUIREMENTS = (
      ()),
     ("One source file",
      "The service shall be the single Python file `server.py`.", ("S10.a",),
-     (Case("a directory that holds only server.py", "server.py is started in it and a client sends GET /health",
-           "the response is HTTP 200", (_get("/health"),), "HEALTH"),), ()),
+     (Case("TARGET is a new and empty directory",
+           "only server.py is copied into TARGET, `python3 TARGET/server.py` is run and a client sends GET /health",
+           "the response is HTTP 200"),), ()),
     ("Standard library only",
      "`server.py` shall import only modules of the Python standard library.", ("S10.a",),
-     (Case("a Python 3 installation that holds only the Python standard library", "server.py is started and a client sends GET /health",
-           "the response is HTTP 200", (_get("/health"),), "HEALTH"),),
+     (Case("install.sh has installed the tarball written by build.sh into TARGET",
+           "`python3 -I -S TARGET/server.py` is run, so that Python finds no module outside its standard library, and a client sends "
+           "GET /health", "the response is HTTP 200"),),
      ("no module outside the Python standard library is imported by server.py",)),
     ("No login",
      "The service shall answer GET /duration and GET /health without a login.", ("S11.a",),
@@ -162,8 +164,8 @@ REQUIREMENTS = (
            "TARGET contains a server.py with the same bytes as the one in ARTIFACT")), ()),
     ("Start the installed service",
      "The installed service shall start with `python3 TARGET/server.py`.", ("S15.a",),
-     (Case("install.sh has installed the service into TARGET", "`python3 TARGET/server.py` is run and a client sends GET /health",
-           "the response is HTTP 200", (_get("/health"),), "HEALTH"),), ()),
+     (Case("install.sh has installed the tarball written by build.sh into TARGET",
+           "`python3 TARGET/server.py` is run and a client sends GET /health", "the response is HTTP 200"),), ()),
 )
 
 
@@ -303,7 +305,7 @@ def approved_cases(p) -> dict[str, tuple[str, Case]]:
 
 # ------------------------------------------------------------------ design
 def _interface(iid, kind, name, signature, realises, *, does, errors=(), effects=()):
-    return {"id": iid, "kind": kind, "name": name, "location": name.split()[0] if kind == "CLI_COMMAND" else "server.py",
+    return {"id": iid, "kind": kind, "name": name, "location": name.split()[0] if name.endswith(".sh") else "server.py",
             "signature": signature, "consumes": [], "produces": [], "realises": sorted(realises),
             "reuse": {"decision": "NEW"}, "status": "PROPOSED",
             "semantics": {"operation": name, "postconditions": [does], "errors": list(errors),
@@ -328,11 +330,13 @@ def compilation(p) -> dict:
              for g in ("CONVERT", "REFUSE", "OTHER", "HEALTH", "PORT", "DISK")}
     titled = {t: [i for i, (x, _c) in cases.items() if x == t] for t, *_ in REQUIREMENTS}
     build, install = titled["Build the package"], titled["Install the package"]
+    # how the service starts is shown where it is installed, by the package journey: a protected test starts it from the whole source tree
+    start = {t: titled[t] for t in ("Start the installed service", "One source file", "Standard library only")}
     # a criterion belongs to the operation it is about: GET /health for the health answer and every criterion that only
     # calls it, GET /duration for the rest (the storage criterion calls both; its test does too)
     health = [i for i, (t, x) in cases.items()
               if x.calls and (t == "Health answer" or all(c[1].startswith("/health") for c in x.calls))]
-    duration = [i for i in cases if i not in {*build, *install, *health}]
+    duration = [i for i in cases if i not in {*build, *install, *health, *(x for v in start.values() for x in v)}]
     interfaces = [
         _interface("IF-DURATION", "API_OPERATION", "GET /duration", {"operation": "GET /duration"}, duration,
                    does="answers HTTP 200 with the JSON fields hours, minutes and seconds",
@@ -343,7 +347,9 @@ def compilation(p) -> dict:
         _interface("IF-BUILD", "CLI_COMMAND", "build.sh", {"argv": "build.sh"}, build,
                    does="dist/product.tar.gz contains server.py", effects=["writes dist/product.tar.gz"]),
         _interface("IF-INSTALL", "CLI_COMMAND", "install.sh", {"argv": "install.sh ARTIFACT TARGET"}, install,
-                   does="TARGET/server.py is the server.py of ARTIFACT", effects=["writes TARGET/server.py"])]
+                   does="TARGET/server.py is the server.py of ARTIFACT", effects=["writes TARGET/server.py"]),
+        _interface("IF-START", "CLI_COMMAND", "python3 TARGET/server.py", {"argv": "python3 TARGET/server.py"},
+                   [i for v in start.values() for i in v], does="the installed service answers GET /health with HTTP 200")]
     node = c["nodes"][0]
     refs = {r["id"]: r["version"] for r in c["requirement_versions"]}
     nodes = [dict(node, id=f"RN-{n}", requirement={"id": rid, "version": refs[rid]})
@@ -365,12 +371,16 @@ def compilation(p) -> dict:
         _obligation("TO-BUILD", ["IF-BUILD"], build, {"kind": "CLI", "ref": "build.sh"},
                     [("dist/product.tar.gz", "CONTAINS", "server.py")], tier=1),       # CR-0018: a product journey
         _obligation("TO-INSTALL", ["IF-INSTALL"], install, {"kind": "CLI", "ref": "install.sh"},
-                    [("TARGET/server.py", "EQUALS", "the server.py of ARTIFACT")], tier=1)]
+                    [("TARGET/server.py", "EQUALS", "the server.py of ARTIFACT")], tier=1),
+        *(_obligation(oid, ["IF-START"], start[title], {"kind": "CLI", "ref": "python3 TARGET/server.py"},
+                      [("GET /health", "EQUALS", 200)], tier=1)
+          for oid, title in (("TO-START-INSTALLED", "Start the installed service"), ("TO-START-FILE-ALONE", "One source file"),
+                             ("TO-START-STANDARD-LIBRARY", "Standard library only")))]
     return dict(c, domain_profile="http-service", interfaces=interfaces, nodes=nodes, test_obligations=obligations,
                 configuration=[{"name": "PORT", "channel": "ENV", "type": "integer", "default": "8080",
                                 "criteria": sorted(group["PORT"]), "sensitive": False}],
                 implementation_order=[{"interfaces": ["IF-DURATION", "IF-HEALTH"], "layer": "api", "step": 1},
-                                      {"interfaces": ["IF-BUILD", "IF-INSTALL"], "layer": "packaging", "step": 2}])
+                                      {"interfaces": ["IF-BUILD", "IF-INSTALL", "IF-START"], "layer": "packaging", "step": 2}])
 
 
 def designs(p, t) -> list:

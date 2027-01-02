@@ -22,6 +22,7 @@ from asmh.core.api import thaw
 from asmh.evals import qa_review as Q
 from asmh.req.api import coverage_findings
 from asmh.req.linter import lint_criteria
+from tests.dev import package_start_checks as START
 from tests.dev import protected_run_product as P
 from tests.dev import test_integration_flow as F
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B's fixtures)
@@ -109,6 +110,29 @@ def test_build_and_install_carry_the_source_unchanged(tmp_path):
         assert (target / "server.py").read_text() == P.SERVER and len(list(target.iterdir())) == 1
 
 
+def test_the_start_commands_make_the_condition_that_they_are_named_for(tmp_path):
+    """Each passes for this product and fails for one that breaks just its condition."""
+    def ends(server, how, beside=()):
+        d = tmp_path / f"{len(list(tmp_path.iterdir()))}" / "target"
+        d.mkdir(parents=True)
+        (d / "server.py").write_text(server)
+        for name, text in beside:
+            (d / name).write_text(text)
+        _python, *rest = START.argv(str(d / "server.py"), how)
+        r = subprocess.run([sys.executable, *rest], env={"PATH": os.environ["PATH"]}, capture_output=True, text=True, timeout=60)
+        return r.returncode, r.stderr
+    for how in ("installed", "alone", "stdlib"):
+        assert ends(P.SERVER, how) == (0, ""), how
+        code, said = ends("import sys\nsys.exit('no start')\n", how)
+        assert code == 1 and "no start" in said, (how, said)
+    helper = ("import helper\n" + P.SERVER, (("helper.py", ""),))
+    assert ends(helper[0], "installed", helper[1])[0] == 0 and "No module named 'helper'" in ends(helper[0], "alone", helper[1])[1]
+    outside = "import importlib.metadata as m\nassert any(True for _ in m.distributions()), 'no package outside the standard library'\n" + P.SERVER
+    assert "no package outside the standard library" in ends(outside, "stdlib")[1]
+    silent = P.SERVER.replace('"/health"', '"/other"')
+    assert all(ends(silent, how)[0] == 1 for how in ("installed", "alone", "stdlib"))
+
+
 def _build(p, t):
     """The scripted builder without Pi (as test_integration_flow._build): this product's files, committed and pushed."""
     from tests.dev import test_verify_service as TVS
@@ -156,6 +180,8 @@ def test_the_scripted_loop_takes_it_to_a_verified_increment(evidence, base_regis
     from asmh.core.api import SqliteStateStore
     s = SqliteStateStore(tmp_path / "s.db")
     monkeypatch.setattr(F, "TRIAL_REQUEST", {"text": suite["task"]})
+    monkeypatch.setattr(Q, "_packaging", Q._packaging)          # (put back after the test)
+    START.extend(Q)
     monkeypatch.setattr(F, "dev_qa_register", lambda *a: pytest.fail("the development QA stand-in ran"))
     lines = []
     qa = QaPerson(tmp_path / "review", F.qa_register, suite, require_use="DEVELOPMENT", log=lines.append)
@@ -185,6 +211,16 @@ def test_the_scripted_loop_takes_it_to_a_verified_increment(evidence, base_regis
         assert sv.data["outcome"] == "PASS"
         (man,) = p.listing("record:runtime_manifest")
         assert "installed-package-is-source" in str(thaw(man.data))
+        # the start of the installed service, of server.py alone and on the standard library alone is shown by the package journey, which makes
+        # each condition itself: no protected test, which starts server.py from the whole source tree, stands for it
+        said = {c: case.when for c, (_t, case) in P.approved_cases(p).items() if "TARGET/server.py`" in case.when}
+        (methods,) = p.listing("record:verification_methods")
+        ways = {c["criterion"]: {(w["obligation"], w["route"]) for w in c["ways"]} for c in thaw(methods.data)["table"]["criteria"]}
+        assert {w for c in said for w in ways[c]} == {(o, "PRODUCT_JOURNEY") for o in (
+            "TO-START-INSTALLED", "TO-START-FILE-ALONE", "TO-START-STANDARD-LIBRARY")} and len(said) == 3
+        (journey,) = thaw(man.data)["record"]["manifest"]["journeys"]
+        assert set(said) <= set(journey["criteria"]) and [s["command"] for s in journey["steps"] if s.get("command") in dict(START.COMMANDS)] == [
+            n for n, _how in START.COMMANDS]
         # the verdict packet names what ran: every check of the independent suite passed on the delivered tree
         packet = Q.verdict_packet(p.cp, p.pv, p.prj, suite, isolation={"local": "CONTAINER_NOT_MICROVM"})
         assert Q.readiness_problems(packet) == [], Q.readiness_problems(packet)
