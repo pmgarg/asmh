@@ -1,7 +1,7 @@
 # On the Mac: the owner's signature for the USD 10 run on its final version, then the signing rounds. usage: bash e07-mac.sh [sign]   (sign: only the signature)
 set -Eeuo pipefail
 trap 'echo "NOT DONE: stopped at line $LINENO. Send me all lines above."' ERR
-HERE="$(cd "$(dirname "$0")" && pwd)"; . "$HERE/version.env"; K=~/.asmh-owner/owner-approver.cred; OUT=~/Downloads/protocol-e07-3.signed.json
+HERE="$(cd "$(dirname "$0")" && pwd)"; . "$HERE/version.env"; K=~/.asmh-owner/owner-approver.cred; OUT=~/Downloads/protocol-e07-4.signed.json
 [ ${#C} = 40 ] || { echo "STOP: the version is not set yet. Tell me"; exit 1; }
 [ -f "$K" ] || { echo "STOP: your approval key is not on this computer"; exit 1; }
 if ! { [ -f "$OUT" ] && grep -q "$C" "$OUT"; }; then
@@ -12,6 +12,6 @@ if ! { [ -f "$OUT" ] && grep -q "$C" "$OUT"; }; then
   python3 tools/reviewer_cli.py protocol-review --decision APPROVED --decision-ref "owner's go for the second attempt of E07, USD 10" --credential-file "$K" --out "$OUT" \
     --scope "$RES_E07,usd=10,program=tests/dev/kvm_real_e07_trial.py,model=claude-sonnet-5-5,request=full"
 fi
-echo; echo "SIGNED. Upload this file from Downloads here now: protocol-e07-3.signed.json"; echo
+echo; echo "SIGNED. Upload this file from Downloads here now: protocol-e07-4.signed.json"; echo
 [ "${1:-}" != sign ] || exit 0
 exec bash "$HERE/rounds-mac.sh" e07

@@ -11,6 +11,8 @@ TOOL = Path(os.environ.get("R_OWNER", H / "asmh-sign-p2"))
 CRED = Path(os.environ.get("R_CREDENTIAL", H / ".asmh-owner/owner-approver.cred"))
 QA = os.environ.get("R_QA_ID", "SHA256:moXGFwRkY/Ql4qTm5tmj6Y/iAKybtVDY1m7XSBgcuIk")
 MORE = os.environ.get("R_SIGN_ARGS", "").split()
+# the free run's package journey also holds the three start commands (sign-round.py); the USD 10 run is signed with the unchanged tool
+ROUND = str(Path(__file__).resolve().with_name("sign-round.py")) if NAME == "free" else "tools/owner_round.py"
 
 
 def suite():
@@ -51,7 +53,7 @@ SUITE = suite()
 key = Path(os.environ["R_QA_KEY"]) if "R_QA_KEY" in os.environ else qa_key()
 wrong = [t for ok, t in ((CRED.is_file(), f"your approval key {CRED} is not there"), (key, "your QA key was not found: tell me, I ask you for its place"),
                          (SUITE, "the ZIP " + ("REHEARSAL.zip" if NAME == "free" else "E07-PRIVATE.zip") + " was not found: put it into Downloads")) if not ok]
-help_ = subprocess.run([sys.executable, "tools/owner_round.py", "sign", "--help"], cwd=TOOL, capture_output=True, text=True)
+help_ = subprocess.run([sys.executable, ROUND, "sign", "--help"], cwd=TOOL, capture_output=True, text=True)
 wrong += [f"the tool does not start: {help_.stderr[-1500:]}"] if help_.returncode else []
 if wrong:
     sys.exit("NOT READY: " + "; ".join(wrong))
@@ -72,7 +74,7 @@ while True:
     out, part = DOWN / f"{NAME}-answers-{n}.json", DOWN / ".unfinished" / f"{NAME}-answers-{n}.json"      # it comes to Downloads only when the round is over
     part.parent.mkdir(exist_ok=True)
     print(f"\n######## ROUND {n} ########", flush=True)
-    code = subprocess.run([sys.executable, "tools/owner_round.py", "sign", "--bundle", str(bundle), "--credential-file", str(CRED), "--out", str(part),
+    code = subprocess.run([sys.executable, ROUND, "sign", "--bundle", str(bundle), "--credential-file", str(CRED), "--out", str(part),
                            "--qa-key", str(key), "--suite", str(SUITE), *MORE], cwd=TOOL).returncode
     if code and input("Something is not signed. Press Enter to do this round again (what is signed stays signed), or type SEND to send it as it is: ").strip().upper() != "SEND":
         continue
