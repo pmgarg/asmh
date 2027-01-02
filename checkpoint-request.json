@@ -2,8 +2,8 @@
  "binding": {
   "genesis": "sha256:8a9bd4210142d6510a78b30cd39f536fe8205111fa311c3217037f5b52fd0d64",
   "head": {
-   "hash": "sha256:ec4789f4248cd58b2f94e409b1a218d23a6c959ac9eaa33cccd1421381bf3608",
-   "seq": 9
+   "hash": "sha256:f32e3849c0903ed666ead30cf07ecd38a16ae39507181e84fd8850348c710793",
+   "seq": 11
   },
   "key_id": "e6cba3dae409b994",
   "root": "sha256:94c82ff75a2d9154157344333b9600e7aba40bafea9b8d85c54422ba9a588e47",
@@ -181,17 +181,47 @@
    "root": "/home/prateek/asmh-run-archive",
    "run": "53158280746",
    "seq": 9
+  },
+  {
+   "at": "2027-01-01T17:02:24Z",
+   "content": "NOT_ARCHIVED: per-project encryption (Fcold-05, CR-0072)",
+   "key_id": "e6cba3dae409b994",
+   "log_anchor": {
+    "digest": "sha256:d04830ae37273cf7788f50f5f808be876021c53fb99c72d68d4d87c85d5d2086",
+    "generation": 417,
+    "store_id": "asmh-trial:reservation:exit-cp33-protected-5"
+   },
+   "op": "anchor",
+   "prev": "sha256:ec4789f4248cd58b2f94e409b1a218d23a6c959ac9eaa33cccd1421381bf3608",
+   "root": "/home/prateek/asmh-run-archive",
+   "run": "53163382853",
+   "seq": 10
+  },
+  {
+   "at": "2027-01-02T05:00:42Z",
+   "content": "NOT_ARCHIVED: per-project encryption (Fcold-05, CR-0072)",
+   "key_id": "e6cba3dae409b994",
+   "log_anchor": {
+    "digest": "sha256:260363a2b335ea4ae924f8507f7c524faebb7d05b1b83399138ebc195d13288b",
+    "generation": 114,
+    "store_id": "asmh-trial:reservation:exit-cp33-protected-6"
+   },
+   "op": "anchor",
+   "prev": "sha256:8eac3fa0cda32367ccd5f0a89a9e5aebd798c653f829eadd82f25a9008fe08a0",
+   "root": "/home/prateek/asmh-run-archive",
+   "run": "53248765688",
+   "seq": 11
   }
  ],
  "extends": {
-  "generation": 3,
+  "generation": 4,
   "head": {
-   "hash": "sha256:13ab86ca96e14c48e352173db41e3f1e4fc9de3f05b432527a9fe4d5701dc726",
-   "seq": 8
+   "hash": "sha256:ec4789f4248cd58b2f94e409b1a218d23a6c959ac9eaa33cccd1421381bf3608",
+   "seq": 9
   },
   "ok": true,
   "problems": [],
-  "tail": 1
+  "tail": 2
  },
  "kind": "archive-chain-checkpoint"
 }
