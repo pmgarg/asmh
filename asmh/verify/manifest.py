@@ -27,7 +27,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Mapping
 
-from asmh.core.api import PolicyDenied, ValidationError, bytes_digest, canonical_json, new_id, record_digest, thaw
+from asmh.core.api import PolicyDenied, ValidationError, bytes_digest, canonical_json, named_in, new_id, record_digest, thaw
 from asmh.schemas import k5
 from asmh.verify import oracles as OR
 
@@ -38,8 +38,8 @@ UNCALIBRATED_ORACLES = {
     "PERFORMANCE": "latency and throughput in the product sandbox are not calibrated, so a performance bound cannot be judged",
 }
 from asmh.verify.obligations import cli_only_criteria
-from asmh.verify.qa_signers import (QaSignerRegister, signature_valid, template_digest, template_obligations,
-                                    verify_attestation)
+from asmh.verify.qa_signers import (PROJECT_FORMAT, REPLACEMENT_FORMAT, QaSignerRegister, persons_problem, signature_valid,
+                                    template_digest, template_obligations, verify_attestation)
 
 MANIFEST_KEYS = ("build", "install", "startup", "dependencies", "readiness", "interfaces", "journeys", "resource_budgets",
                  "monitoring", "cleanup", "environment", "profile")
@@ -58,15 +58,70 @@ CLI_MAX_TIMEOUT_S = 600
 CLI_PLACEHOLDERS = ("{artifact}", "{target}")
 QA_ROLES = frozenset({"qa"})
 REPLACEMENT_ROLES = frozenset({"qa", "owner"})
+QA_REPLACEMENT = ("QA_REPLACEMENT", "approve")                   # the owner's operation (asmh.sched.owner_operations, CR-0091)
+REPLACEMENT_REQUEST_FORMAT = "asmh-qa-replacement-request/1"
 
 
 def digest(obj) -> str:
     return bytes_digest(canonical_json(obj))
 
 
+# In an outline of a manifest whose checks lie with the verification controller's service (asmh/verify/acceptance_suite.py): the digests of what is
+# not here. Taken at its word only where that service runs the product, which knows the whole; refused in every other manifest (:meth:`problems`).
+WITHHELD = "withheld"
+
+
+def withheld(o: Any) -> Mapping[str, str] | None:
+    """{obligation, content}: the digests of a check whose content is not here."""
+    oracle = o.get("oracle") if isinstance(o, Mapping) else None
+    return oracle.get(WITHHELD) if isinstance(oracle, Mapping) else None
+
+
+def obligation_content(o: Mapping) -> str:
+    """The digest of an obligation without the criteria it names and its flag."""
+    if (kept := withheld(o)) is not None:
+        return str(kept["content"])
+    return digest({k: v for k, v in o.items() if k not in ("criteria", "mandatory")})
+
+
 def obligation_digest(o: Mapping) -> str:
     """What a QA human attests: the obligation (criteria included) without its source label and mandatory flag."""
+    if (kept := withheld(o)) is not None:
+        return str(kept["obligation"])
     return digest({k: v for k, v in (o or {}).items() if k not in ("source", "mandatory")})
+
+
+def obligation_facts(version: int, kind: str, o: Mapping) -> dict:
+    """What a later version is compared with (FR-VR-36): an obligation's identity, flags and digest, none of its content.
+    ``only_prohibitions``: the prohibitions of a source review that shows no criterion and judges nothing else."""
+    items = (o.get("oracle") or {}).get("checklist") or [] if (o.get("oracle") or {}).get("type") == "JUDGED" else []
+    bans = [i.get("prohibition") if isinstance(i, Mapping) else None for i in items]
+    return {"version": version, "kind": kind, "id": o.get("id"), "mandatory": bool(o.get("mandatory", True)),
+            "criteria": sorted(o.get("criteria") or []),
+            "content": obligation_content(o),
+            "only_prohibitions": sorted(bans) if bans and all(bans) and not o.get("criteria") else []}
+
+
+def manifest_obligations(m: Mapping, version: int) -> list[dict]:
+    return [obligation_facts(version, kind, o) for kind, k in (("journey", "journeys"), ("check", "checks"))
+            for o in m.get(k) or [] if isinstance(o, Mapping)]
+
+
+def replaced_obligations(previous: Iterable[Mapping], m: Mapping, mandatory_criteria: Iterable[str],
+                         mandatory_prohibitions: Iterable[str], open_o: Iterable[str] = ()) -> list[tuple[dict, set]]:
+    """FR-VR-36: every (earlier obligation, mandatory criteria it still has to show) that ``m`` drops or changes. An obligation
+    that showed only criteria, or judged only prohibitions, none of which is mandatory any more needs no replacement."""
+    mand, bans, new = set(mandatory_criteria), set(mandatory_prohibitions), {o["id"]: o for o in manifest_obligations(m, 0)}
+    out = []
+    for p in previous:
+        keep = set(p["criteria"]) & mand
+        if p["id"] not in set(open_o) and (p["criteria"] and not keep
+                                           or p["only_prohibitions"] and not set(p["only_prohibitions"]) & bans):
+            continue
+        n = new.get(p["id"])
+        if n is None or n["content"] != p["content"] or (p["mandatory"] and not n["mandatory"]) or not keep <= set(n["criteria"]):
+            out.append((dict(p), keep))
+    return out
 
 
 # ------------------------------------------------------------------ durable-state rules (same semantics as asmh_ref.product_validation)
@@ -314,6 +369,8 @@ class RegisteredManifest:
     record: dict
     digest: str
     status: str                 # ACTIVE | SUPERSEDED
+    signed: dict | None = None  # {body, signature} of the QA person who signed it (:meth:`RuntimeManifestRegistry.register_signed`)
+    signer: str | None = None   # the QA identity whose signature vouches for it
 
     @property
     def manifest(self) -> dict:
@@ -322,6 +379,25 @@ class RegisteredManifest:
     @property
     def version(self) -> int:
         return self.record["manifest_version"]
+
+
+def _signer_of(row: Mapping) -> str | None:
+    att = row.get("attestation")
+    return str(att["qa"]["id"]) if isinstance(att, Mapping) else None
+
+
+class ReplacementApprovalNeeded(PolicyDenied):
+    """A signed manifest is in order and only the approval of its replacements by an independent person is missing (CR-0091).
+    ``request``: what that person is shown; ``refused``: why the approval that was given is none."""
+
+    def __init__(self, request: dict, refused: list[str]):
+        super().__init__("FR-POL-06 (CR-0091): the manifest replaces " + ", ".join(r["obligation"] for r in request["replaced"]) +
+                         ": an owner or a QA reviewer who is not its author approves that" + (f" (refused: {'; '.join(refused)})" if refused else ""))
+        self.request, self.refused = request, refused
+
+
+def _obligations(m: Mapping) -> list[Mapping]:
+    return [o for o in [*(m.get("journeys") or []), *(m.get("checks") or [])] if isinstance(o, Mapping)]
 
 
 def _who(principal: Mapping) -> str:
@@ -335,8 +411,11 @@ class RuntimeManifestRegistry:
     # trusted role records (B's role store); roles claimed in a request never count
     human_roles: Callable[[str], Iterable[str]] = lambda _id: ()
     engine: object | None = None               # TransitionEngine: persists versions as record:runtime_manifest
+    # the entries the owner's reviewer register holds of an identity now; without it no owner is shown to be another person (CR-0091)
+    owner_entries: Callable[[str], list[Mapping]] = lambda _id: []
     _versions: list[RegisteredManifest] = field(default_factory=list)
     _attested: dict[str, dict] = field(default_factory=dict)
+    _authors: dict[str, set[str]] = field(default_factory=dict)      # obligation digest -> everybody who attested it as their own
 
     def __post_init__(self):
         if self.engine is not None:
@@ -346,8 +425,11 @@ class RuntimeManifestRegistry:
             rows = sorted((r for r in rows if r["record"]["project_id"] == self.project_id),
                           key=lambda r: r["record"]["manifest_version"])
             self._versions = [RegisteredManifest(r["id"], r["record"], r["digest"],
-                                                 "ACTIVE" if i == len(rows) - 1 else "SUPERSEDED") for i, r in enumerate(rows)]
-            self._attested = {a["digest"]: a for a in att if a.get("project_id") == self.project_id}
+                                                 "ACTIVE" if i == len(rows) - 1 else "SUPERSEDED", r.get("signed"), _signer_of(r)) for i, r in enumerate(rows)]
+            for a in att:
+                if a.get("project_id") == self.project_id:
+                    self._attested.setdefault(a["digest"], a)
+                    self._authors.setdefault(a["digest"], set()).add(a["by"])
 
     # ------------------------------------------------------------------ authority
     def _roles(self, principal: Mapping | None) -> set[str]:
@@ -366,9 +448,11 @@ class RuntimeManifestRegistry:
                 continue
             d = obligation_digest(dict(o))
             rec = {"project_id": self.project_id, "digest": d, "obligation": o.get("id"), "by": _who(principal), "at": self.clock()}
-            if d not in self._attested and self.engine is not None:
-                self.engine.put_record("obligation_attestation", new_id("art"), rec, project_id=self.project_id,
-                                       actor=dict(principal), idempotency_key=f"attest:{self.project_id}:{d}")
+            wrote = self._authors.setdefault(d, set())
+            if rec["by"] not in wrote and self.engine is not None:       # a second author is on record too: neither approves it (CR-0091)
+                self.engine.put_record("obligation_attestation", new_id("art"), rec, project_id=self.project_id, actor=dict(principal),
+                                       idempotency_key=f"attest:{self.project_id}:{d}" + (f":{rec['by']}" if wrote else ""))
+            wrote.add(rec["by"])
             self._attested.setdefault(d, rec)
             out.append(d)
         return out
@@ -391,11 +475,12 @@ class RuntimeManifestRegistry:
             with self.engine.store.read() as u:
                 p = u.projections.get("record:runtime_manifest", ma.id)
             extra = thaw(p.data) if p is not None else {}
+        own = self._own_replacement(ma, extra, signers)
         if extra.get("mappings") is None:
-            return [f"the ACTIVE runtime manifest v{ma.version} no longer fits the current requirements or design: {e}"
+            return own + [f"the ACTIVE runtime manifest v{ma.version} no longer fits the current requirements or design: {e}"
                     for e in binding_errors(ma.manifest, req, self.attested)]
         cmap = {x.get("criterion"): x.get("reference_criterion") for x in extra["mappings"] if isinstance(x, Mapping)}
-        E = self._signature_problems(extra, signers, ma.version) + [f"mandatory criterion {c} has no QA-attested mapping in the ACTIVE manifest v{ma.version} (CR-0012 A3)"
+        E = own + self._signature_problems(extra, signers, ma.version) + [f"mandatory criterion {c} has no QA-attested mapping in the ACTIVE manifest v{ma.version} (CR-0012 A3)"
              for c in req.mandatory_criteria if c not in cmap]
         ifaces = None if req.approved_interfaces is None else tuple(
             dict(i, realises=[cmap.get(c, c) for c in (i.get("realises") or [])]) for i in req.approved_interfaces)
@@ -409,13 +494,22 @@ class RuntimeManifestRegistry:
     # ------------------------------------------------------------------ registration
     def problems(self, manifest, req: RequirementsView, *, decided_by: Mapping | None = None, reason: str = "",
                  open_defect_obligations: Iterable[str] = (),
-                 attested: Callable[[Mapping], bool] | None = None) -> tuple[list[str], dict | None]:
+                 attested: Callable[[Mapping], bool] | None = None, authors: Iterable[str] = (), approved: bool = False,
+                 outlined: bool = False
+                 ) -> tuple[list[str], dict | None]:
         """All rule violations of registering ``manifest`` now (empty list -> registrable) and the normalised manifest.
-        ``attested``: which obligations count as QA-attested (default: this project's human attestations)."""
+        ``attested``: which obligations count as QA-attested (default: this project's human attestations). ``authors``: who
+        wrote this manifest besides the attesters of its obligations; an author never decides about a replacement (CR-0091). ``approved``:
+        the caller verified just now that ``decided_by`` approved the replacements of this signed manifest and is another person.
+        ``open_defect_obligations``: the journeys and checks an open defect ticket is about; one of them never leaves the manifest
+        without a listed replacement, also when no mandatory criterion needs it any more (its ticket could never be replayed).
+        ``outlined``: checks may name their content by digest (:data:`WITHHELD`)."""
         is_attested = attested or self.attested
         if not isinstance(manifest, Mapping):
             return ["FR-VR-36: the runtime manifest must be an object"], None
         m = copy.deepcopy(dict(manifest))
+        if not outlined and any(withheld(o) is not None for k in ("journeys", "checks") for o in m.get(k) or []):
+            return ["FR-VR-36: the manifest withholds a part of itself, and no service of the verification controller holds that part"], None
         E = [f"runtime manifest section {k!r} missing" for k in MANIFEST_KEYS if k not in m]
         if E:
             return E, None
@@ -482,30 +576,26 @@ class RuntimeManifestRegistry:
         ids = [j.get("id") for _, j in obl]
         if len(ids) != len(set(ids)):
             E.append("FR-VR-36: obligation ids must be unique across journeys and checks")
-        E += self._version_problems(m, obl, req, decided_by, reason, set(open_defect_obligations))
+        E += self._version_problems(m, req, decided_by, reason, set(open_defect_obligations), set(authors), approved)
         return list(dict.fromkeys(E)), m
 
-    def _version_problems(self, m, obl, req, decided_by, reason, open_o) -> list[str]:
+    def previous_obligations(self) -> list[dict]:
+        """The facts of every obligation of every version so far, for the QA person who signs the next one (no content)."""
+        return [f for v in self._versions for f in manifest_obligations(v.manifest, v.version)]
+
+    def _replaced(self, m: Mapping, req: RequirementsView, open_o: set) -> tuple[list[str], set[str]]:
+        """What is wrong with the replacements ``m`` lists, and the earlier obligations it does replace."""
         E: list[str] = []
         mand = set(req.mandatory_criteria)
-        newo = {j.get("id"): j for _, j in obl}
+        newo = {j.get("id"): j for j in _obligations(m)}
         repl = {r.get("obligation"): r for r in m.get("replacements") or [] if isinstance(r, dict)}
-        strip = lambda j: digest({k: v for k, v in j.items() if k not in ("criteria", "mandatory")})  # noqa: E731
         used = set()
         for prev in self._versions:
             pm = prev.manifest
-            for kind, j in [("journey", x) for x in pm.get("journeys") or []] + [("check", x) for x in pm.get("checks") or []]:
-                keep = set(j.get("criteria") or []) & mand
-                if j.get("criteria") and not keep and j.get("id") not in open_o:
-                    continue
-                nj = newo.get(j.get("id"))
-                same = nj is not None and strip(j) == strip(nj) and not (j.get("mandatory", True) and not nj.get("mandatory", True)) \
-                    and keep <= set(nj.get("criteria") or [])
-                if same:
-                    continue
+            for j, keep in replaced_obligations(manifest_obligations(pm, prev.version), m, mand, req.mandatory_prohibitions, open_o):
                 r = repl.get(j.get("id"))
                 if r is None:
-                    E.append(f"FR-VR-36: the new manifest changes or drops {kind} {j.get('id')} of v{prev.version} without a listed replacement")
+                    E.append(f"FR-VR-36: the new manifest changes or drops {j['kind']} {j.get('id')} of v{prev.version} without a listed replacement")
                     continue
                 by = [newo.get(b) for b in r.get("by") or []]
                 if not by or any(b is None or not b.get("mandatory", True) for b in by):
@@ -521,17 +611,25 @@ class RuntimeManifestRegistry:
                               ("operation", lambda x: {o.get("name") for o in (x.get("interfaces") or {}).get("api") or [] if isinstance(o, dict)})):
                 if get(pm) - get(m):
                     E.append(f"FR-VR-36: manifest drops declared {what}(s) {sorted(get(pm) - get(m))}")
+        return E, used
+
+    def _version_problems(self, m, req, decided_by, reason, open_o, authors, approved) -> list[str]:
+        E, used = self._replaced(m, req, open_o)
         if used:
-            if not REPLACEMENT_ROLES & self._roles(decided_by) or not str(reason or "").strip():
+            if not (approved or REPLACEMENT_ROLES & self._roles(decided_by)) or not str(reason or "").strip():
                 E.append(f"FR-VR-36 (K08): replacing obligations {sorted(used)} needs a decision by a human with the QA or owner role, "
                          "with a reason")
+            elif not approved and named_in(_who(decided_by), authors | {f"human:{a}" for a in self._replacement_authors(m, used, len(self._versions) + 1)}):
+                E.append(f"FR-POL-06 (CR-0091): {decided_by['id']} wrote the replacement of {sorted(used)}: its author never approves it; "
+                         "an owner or a QA reviewer who did not write it does")
             else:
                 m["replacement_decision"] = {"by": {"kind": decided_by["kind"], "id": decided_by["id"]}, "reason": str(reason), "replaced": sorted(used)}
         return E
 
     def register(self, manifest, req: RequirementsView, *, produced_by: Mapping, decided_by: Mapping | None = None,
                  reason: str = "", open_defect_obligations: Iterable[str] = ()) -> RegisteredManifest:
-        E, m = self.problems(manifest, req, decided_by=decided_by, reason=reason, open_defect_obligations=open_defect_obligations)
+        E, m = self.problems(manifest, req, decided_by=decided_by, reason=reason, open_defect_obligations=open_defect_obligations,
+                             authors=(_who(produced_by),))
         if E:
             raise ValidationError("runtime manifest refused: " + "; ".join(E), problems=E)
         # owner point 8: the plain path carries no QA signature; a qualified reader never accepts it
@@ -550,8 +648,8 @@ class RuntimeManifestRegistry:
             self.engine.put_record("runtime_manifest", aid, {"id": aid, "record": record, "digest": d, **thaw(extra or {})},
                                    project_id=self.project_id,
                                    actor=dict(produced_by), idempotency_key=f"manifest:{self.project_id}:{n}")
-        self._versions = [RegisteredManifest(v.id, v.record, v.digest, "SUPERSEDED") for v in self._versions]
-        reg = RegisteredManifest(aid, record, d, "ACTIVE")
+        self._versions = [RegisteredManifest(v.id, v.record, v.digest, "SUPERSEDED", v.signed, v.signer) for v in self._versions]
+        reg = RegisteredManifest(aid, record, d, "ACTIVE", thaw(extra or {}).get("signed"), _signer_of(extra or {}))
         self._versions.append(reg)
         return reg
 
@@ -576,7 +674,8 @@ class RuntimeManifestRegistry:
     def register_preattested(self, template: Mapping, preattested: Mapping, req: RequirementsView, *, registrar: Mapping,
                              approved_digests: Iterable[str], protocol_digest: str, scope: str | None,
                              signers: QaSignerRegister | None, operator_allowed: Callable[[str], bool],
-                             criteria_texts: Mapping[str, Mapping], require_use: str | None = None) -> RegisteredManifest:
+                             criteria_texts: Mapping[str, Mapping], require_use: str | None = None,
+                             open_defect_obligations: Iterable[str] = ()) -> RegisteredManifest:
         """The evaluation operator REGISTERS a slice's manifest template that a human QA pre-attested (never attests).
 
         ``req`` is this project's CURRENT requirements view (the caller reads it from committed state). Refused unless: the
@@ -627,7 +726,7 @@ class RuntimeManifestRegistry:
         if any(not m["requirement"].get("id") or m["requirement"].get("version") is None for m in mappings):
             raise PolicyDenied("CR-0012 A3 item 3: a mapped criterion has no requirement id and version")
         att = set(dict(body["obligations"]).values())
-        E, m = self.problems(template, mapped, attested=lambda o: o.get("source", "QA_AUTHORED") == "QA_AUTHORED"
+        E, m = self.problems(template, mapped, open_defect_obligations=open_defect_obligations, attested=lambda o: o.get("source", "QA_AUTHORED") == "QA_AUTHORED"
                              and obligation_digest(dict(o)) in att)
         if E:
             raise ValidationError("runtime manifest refused: " + "; ".join(E), problems=E)
@@ -638,6 +737,207 @@ class RuntimeManifestRegistry:
         return self._store(m, req, produced_by=registrar,
                            extra={"attestation": attestation, "registrar": dict(registrar), "mappings": mappings,
                                   "attestation_use": body["use"], "attestation_key": body["qa"]["key_id"]})
+
+    # ------------------------------------------------------------------ CP33-IR04: signed live for this project
+    def register_signed(self, manifest: Mapping, signed: Mapping, packet: Mapping, req: RequirementsView, *,
+                        registrar: Mapping, signers: QaSignerRegister | None, require_use: str | None = None,
+                        open_defect_obligations: Iterable[str] = (), approval: Mapping | None = None,
+                        outlined: bool = False) -> RegisteredManifest:
+        """Register the runtime manifest a human QA wrote and SIGNED for exactly this project, its requirements and its
+        design in force now (``packet``: ProductValidation.qa_packet recomputed by the caller from committed state, never
+        the caller's copy). The registrar is the verification controller, which attests nothing: the obligations count
+        as QA-attested only because their digests are in the body a registered, ACTIVE QA key signed. Every ordinary
+        registration rule applies (coverage of every mandatory criterion, CLI-only journeys, prohibitions, durable
+        state). The replacements the signed manifest lists need the approval of an owner or a QA reviewer who is not the person
+        who signed it (FR-POL-06, CR-0091): ``approval``, another QA key's signature over exactly this signed manifest, or an owner
+        operation QA_REPLACEMENT / approve in the log. Without one, ReplacementApprovalNeeded says what waits for it. Each criterion maps to itself, so ``current_problems`` re-verifies the key and signature at every merge."""
+        from asmh.verify.service import CONTROLLER
+        if dict(registrar or {}) != CONTROLLER:
+            raise PolicyDenied("K07: only the verification controller registers a signed QA manifest")
+        bad = [f"K07: {b}" for b in verify_attestation(signed, signers, require_use=require_use, fmt=PROJECT_FORMAT)]
+        if bad:
+            raise PolicyDenied("signed QA manifest refused: " + "; ".join(bad), problems=bad)
+        body = thaw(dict(signed["body"]))
+        why = []
+        if body.get("project_id") != self.project_id or packet.get("project_id") != self.project_id:
+            why.append("it was signed for another project")
+        if body.get("requirements_digest") != req.digest or packet.get("requirements_digest") != req.digest:
+            why.append("it was signed for other requirements than the ones in force (stale)")
+        if body.get("packet_digest") != record_digest(thaw(dict(packet))):
+            why.append("it answers another QA packet: the criteria, prohibitions or design in force are not the ones reviewed")
+        if body.get("manifest_digest") != template_digest(manifest) and not (outlined and any(map(withheld, manifest.get("checks") or []))):
+            # an outline has another digest: the service that holds the whole compared it, and compares it again before every run
+            why.append("the manifest differs from the one QA signed")
+        obl = {o.get("id"): obligation_digest(dict(o)) for o in template_obligations(manifest)}
+        if obl != dict(body.get("obligations") or {}):
+            why.append("the manifest's obligations are not exactly the signed ones")
+        if why:
+            raise PolicyDenied("signed QA manifest refused: " + "; ".join(why), problems=why)
+        att = set(obl.values())
+        # EV2-02, CR-0091: the author's signature covers the list of replacements and their reasons, so the registrar and the runner
+        # can add nothing to it; the decision about it is another person's. The protected registers say who holds which key.
+        open_o, digest_ = set(open_defect_obligations), record_digest(body)
+        used = sorted(self._replaced(manifest, req, open_o)[1])
+        wrote = self._replacement_authors(manifest, used, len(self._versions) + 1, body["qa"]["identity"])
+        got, refused = self._replacement_approval(digest_, used, wrote, approval, signers, require_use) if used else (None, [])
+        why = "; ".join(dict.fromkeys(str(r.get("reason") or "").strip() for r in manifest.get("replacements") or []
+                                      if isinstance(r, Mapping) and r.get("obligation") in used))
+        E, m = self.problems(manifest, req, decided_by=got["by"] if got else {"kind": "human", "id": str(body["qa"]["identity"])},
+                             approved=bool(used), reason=why, attested=lambda o: o.get("source", "QA_AUTHORED") == "QA_AUTHORED"
+                             and obligation_digest(dict(o)) in att, open_defect_obligations=open_defect_obligations, outlined=outlined)
+        if E:
+            raise ValidationError("runtime manifest refused: " + "; ".join(E), problems=E)
+        if used and got is None:
+            raise ReplacementApprovalNeeded(self._ask_replacement(manifest, signed, packet, digest_, used), refused)
+        attestation = {"qa": {"kind": "human", "id": str(body["qa"]["identity"])}, "key_id": body["qa"]["key_id"],
+                       "attested_at": body["attested_at"], "body_digest": digest_,
+                       "signature": signed["signature"], "template_digest": body["manifest_digest"],
+                       "packet_digest": body["packet_digest"], "acceptance": body.get("acceptance"), "use": body["use"]}
+        named = sorted({c for o in template_obligations(manifest) for c in o.get("criteria") or []} | set(req.mandatory_criteria))
+        return self._store(m, req, produced_by=registrar,
+                           extra={"attestation": attestation, "signed": {"body": body, "signature": signed["signature"]},
+                                  "registrar": dict(registrar),
+                                  "mappings": [{"criterion": c, "reference_criterion": c} for c in named],
+                                  "attestation_use": body["use"], "attestation_key": body["qa"]["key_id"],
+                                  **({"replacement_approval": got} if got else {})})
+
+    # ------------------------------------------------------------------ CR-0091: an independent person approves a replacement
+    def _records(self, name: str) -> list[dict]:
+        if self.engine is None:
+            return []
+        with self.engine.store.read() as u:
+            return [{**thaw(p.data), "record": p.entity_id} for p in u.projections.list(f"record:{name}")
+                    if p.data.get("project_id") == self.project_id]
+
+    def _replacement_authors(self, m: Mapping, used: Iterable[str], version: int, signer: str | None = None) -> list[str]:
+        """Who wrote what takes over ``used`` in ``m``, the manifest of ``version``: whoever signed it, whoever signed any of these checks
+        as a replacement before (a colleague's signature under the same content takes nothing from its author, V-ZA-03), and
+        whoever signed the first version that holds one."""
+        now = {o.get("id"): obligation_digest(dict(o)) for o in _obligations(m)}
+        by = {b for r in m.get("replacements") or [] if isinstance(r, Mapping) and r.get("obligation") in set(used) for b in r.get("by") or []}
+        return self._authors_of({now[b] for b in by if b in now}, by, version, signer)
+
+    def _authors_of(self, held: set[str], names: set[str], version: int, signer: str | None) -> list[str]:
+        out = {signer} - {None} | {w.partition(":")[2] for d in held for w in self._authors.get(d, ())}
+        for r in self._records("replacement_request"):
+            # a request from before its digests were kept: the names are all there is to say what it held
+            if r["version"] <= version and (held & set(r["holds"]) if "holds" in r else names & {b for x in r["replaced"] for b in x["by"]}):
+                out.add(r["author"]["identity"])
+        first: dict[str, RegisteredManifest] = {}
+        for v in self._versions:
+            if v.version < version:
+                for o in _obligations(v.manifest):
+                    first.setdefault(obligation_digest(dict(o)), v)
+        return sorted(out | {v.signer for d, v in first.items() if d in held and v.signer})
+
+    def _not_independent(self, wrote: Iterable[str], signers: QaSignerRegister, approver: str, entries: list[Mapping]) -> str | None:
+        """Why ``approver`` (``entries``: theirs in the owner's registers now) is not shown to be another person than each of ``wrote``.
+        An author whose key ended is still who they were."""
+        return next((why for a in wrote if (why := persons_problem(a, signers.of(a), approver, entries))), None)
+
+    def _replacement_approval(self, signed_manifest: str, used: list[str], wrote: list[str], approval: Mapping | None,
+                              signers: QaSignerRegister | None, require_use: str | None) -> tuple[dict | None, list[str]]:
+        """({by, ...} of an independent person's approval of exactly this signed manifest, why ``approval`` is none)."""
+        refused: list[str] = []
+        for op in self._records("owner_operation"):
+            if (op.get("capability"), op.get("operation")) == QA_REPLACEMENT and op["target"].get("signed") == signed_manifest \
+                    and op["result"].get("replaced") == used:
+                who = op["by"]["id"]
+                if why := self._not_independent(wrote, signers, who, self.owner_entries(who)):
+                    refused.append(why)
+                    continue
+                return {"by": {"kind": "human", "id": who}, "role": "owner", "person": op["result"].get("person"),
+                        "operation": op["record"], "signed_manifest": signed_manifest, "reason": op["target"]["reason"]}, []
+        if approval is None:
+            return None, refused
+        bad = verify_attestation(approval, signers, require_use=require_use, fmt=REPLACEMENT_FORMAT)
+        if bad:
+            return None, bad
+        body = thaw(dict(approval["body"]))
+        if body.get("project_id") != self.project_id or body.get("signed_manifest") != signed_manifest:
+            bad.append("it was signed for another manifest than the one that waits")
+        if body.get("replaced") != used:
+            bad.append("it does not name exactly the obligations this manifest replaces")
+        if not str(body.get("reason") or "").strip():
+            bad.append("it states no reason")
+        same = self._not_independent(wrote, signers, body["qa"]["identity"], [signers.active(body["qa"]["identity"], body["qa"]["key_id"])])
+        bad += [same] if same else []
+        return (None, bad) if bad else ({
+            "by": {"kind": "human", "id": body["qa"]["identity"]}, "role": "qa", "key_id": body["qa"]["key_id"], "use": body["use"],
+            "body_digest": record_digest(body), "signature": approval["signature"], "approved_at": body["approved_at"],
+            "signed_manifest": signed_manifest, "reason": body["reason"]}, [])
+
+    def _ask_replacement(self, m: Mapping, signed: Mapping, packet: Mapping, signed_manifest: str, used: list[str]) -> dict:
+        """What the approver is shown: every replaced obligation as it was and what takes it over, with the signed manifest and its packet,
+        so that their own machine can check all of it. The log keeps the names and digests only."""
+        body = signed["body"]
+        now = {o.get("id"): o for o in _obligations(m)}
+        rows = [{"obligation": r["obligation"], "by": sorted(r["by"]), "reason": str(r.get("reason") or "")}
+                for r in m["replacements"] if r.get("obligation") in used]
+        ask = {"project_id": self.project_id, "signed_manifest": signed_manifest, "author": dict(body["qa"]), "use": body["use"], "replaced": rows,
+               "version": len(self._versions) + 1, "packet_digest": body["packet_digest"]}
+        if self.engine is not None and not any(r["signed_manifest"] == signed_manifest for r in self._records("replacement_request")):
+            holds = sorted({obligation_digest(dict(now[b])) for r in rows for b in r["by"]})
+            self.engine.put_record("replacement_request", new_id("art"), {**ask, "holds": holds, "at": self.clock()}, project_id=self.project_id,
+                                   actor={"id": "asmh-verification-controller", "kind": "service"},
+                                   idempotency_key=f"replacement:{self.project_id}:{signed_manifest}")
+        was = {r["obligation"]: [{"version": v.version, "obligation": o} for v in self._versions for o in _obligations(v.manifest)
+                                 if o.get("id") == r["obligation"]] for r in rows}
+        return thaw({"format": REPLACEMENT_REQUEST_FORMAT, **ask, "signed_body": body, "manifest": m, "packet": packet,
+                     "replaced": [{**r, "before": was[r["obligation"]], "after": [now[b] for b in r["by"]]} for r in rows]})
+
+    def open_requests(self) -> list[dict]:
+        return [r for r in self._records("replacement_request") if r["version"] == len(self._versions) + 1]
+
+    def waiting_replacements(self, signers: QaSignerRegister | None) -> list[dict]:
+        """The signed manifests that would be the next version and whose replacements nobody approved yet. An owner's approval that the
+        registers do not show to be another person's now leaves it waiting; without ``signers`` every approval is taken as one that counts."""
+        by = [(op["target"].get("signed"), op["by"]["id"]) for op in self._records("owner_operation")
+              if (op.get("capability"), op.get("operation")) == QA_REPLACEMENT]
+        return [r for r in self.open_requests() if not any(
+            s == r["signed_manifest"] and (signers is None or not self._not_independent(self._request_authors(r), signers, o, self.owner_entries(o)))
+            for s, o in by)]
+
+    def _request_authors(self, ask: Mapping) -> list[str]:
+        return self._authors_of(set(ask.get("holds") or ()), {b for r in ask["replaced"] for b in r["by"]}, ask["version"], ask["author"]["identity"])
+
+    def approve_replacement(self, target: Mapping, owner: Mapping, signers: QaSignerRegister | None) -> dict:
+        """The owner's signed approval (``owner``: their entry in the reviewer register) of one waiting signed manifest: the facts the
+        operation's record keeps. The manifest itself is verified again when it is registered."""
+        ask = next((r for r in self.waiting_replacements(signers) if r["signed_manifest"] == target["signed"]), None)
+        if ask is None:
+            raise ValidationError(f"no signed QA manifest {target['signed']} waits for the approval of its replacements")
+        if signers is None:
+            raise PolicyDenied("no QA signer register composed (fail closed)")
+        same = self._not_independent(self._request_authors(ask), signers, str(owner.get("identity")), [owner]) if owner else "the approver's key is not in the register"
+        if same:
+            raise PolicyDenied(f"FR-POL-06 (CR-0091): {same}")
+        return {"signed": target["signed"], "replaced": sorted(r["obligation"] for r in ask["replaced"]), "person": owner["person"]}
+
+    def _own_replacement(self, ma: RegisteredManifest, extra: Mapping, signers: Any) -> list[str]:
+        """Why the replacements of the ACTIVE manifest are not approved by an independent person now (CR-0091): also of a manifest
+        registered before this rule, and of one whose approver's key was revoked since."""
+        d = ma.manifest.get("replacement_decision")
+        if not d:
+            return []
+        said = f"the ACTIVE runtime manifest v{ma.version} replaces {list(d['replaced'])}, and "
+        att, got = extra.get("attestation"), extra.get("replacement_approval")
+        if not isinstance(att, Mapping):
+            return [said + "its author approved that"] if named_in(d["by"]["id"], self._replacement_authors(ma.manifest, d["replaced"], ma.version)) else []
+        if signers is None or not isinstance(got, Mapping) or got.get("signed_manifest") != att.get("body_digest"):
+            return [said + "no independent person approved that"]
+        wrote = self._replacement_authors(ma.manifest, d["replaced"], ma.version, att["qa"]["id"])
+        if got.get("role") == "owner":
+            same = self._not_independent(wrote, signers, got["by"]["id"], self.owner_entries(got["by"]["id"]))
+            if same is None and not any(op["record"] == got.get("operation") for op in self._records("owner_operation")):
+                same = "the owner's operation is not in the log"
+        else:
+            entry = signers.active(got["by"]["id"], got.get("key_id"))
+            same = self._not_independent(wrote, signers, got["by"]["id"], [entry]) if entry else "the approver's key is not ACTIVE in its register now"
+            if same is None and (entry["use"] != got.get("use")
+                                 or not signature_valid(entry["public_key"], got.get("body_digest"), got.get("signature"))):
+                same = "the approver's signature does not verify"
+        return [said + same] if same else []
 
     # ------------------------------------------------------------------ queries
     def versions(self) -> tuple[RegisteredManifest, ...]:
@@ -763,8 +1063,12 @@ def manifest_attestation(engine: Any, project_id: str) -> dict | None:
     use = r.get("attestation_use")
     att = r.get("attestation") if isinstance(r.get("attestation"), Mapping) else {}
     signed = use in ("QUALIFIED", "DEVELOPMENT") and att.get("use") == use and att.get("key_id") == r.get("attestation_key")
-    return {"use": use if signed else UNSIGNED, "key": r.get("attestation_key") if signed else None,
-            "digest": r.get("digest"), "id": r.get("id"), "manifest_version": r["record"]["manifest_version"]}
+    out = {"use": use if signed else UNSIGNED, "key": r.get("attestation_key") if signed else None,
+           "digest": r.get("digest"), "id": r.get("id"), "manifest_version": r["record"]["manifest_version"]}
+    if signed and att.get("packet_digest"):              # CP33-IR04: signed live for this project's own requirements
+        out |= {"signer": att["qa"]["id"], "requirements_digest": r["record"]["requirements_digest"],
+                **{k: att.get(k) for k in ("packet_digest", "body_digest", "acceptance")}}
+    return out
 
 
 def runtime_manifest_current(registry: RuntimeManifestRegistry, requirements_digest: str) -> bool:

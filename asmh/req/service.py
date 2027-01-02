@@ -8,11 +8,13 @@ the committing transaction (C06 registers REQUIREMENT_GUARDS; other predicates b
 """
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 from typing import Any, Callable, Mapping, Protocol
 
-from asmh.core.api import AsmhError, Command, Conflict, NotFound, PolicyDenied, TransitionEngine, ValidationError, new_id, record_digest, thaw
+from asmh.core.api import AsmhError, Command, Conflict, NotFound, PolicyDenied, PreconditionFailed, ReadView, TransitionEngine, ValidationError, named_in, new_id, record_digest, same_json, thaw
 from asmh.req import intake, records
+from asmh.req import withdrawal as WD
 from asmh.req.review import apply_quality_review, review_rounds, stakeholder_map_digest, stakeholder_map_problems
 
 ACTOR = {"id": "asmh-requirements", "kind": "service"}
@@ -20,6 +22,7 @@ OPERATOR_ID = "asmh-eval-operator"            # CR-0012 evaluation operator: nev
 USES = ("HUMAN", "DEVELOPMENT")              # DEVELOPMENT: a scripted development stand-in, never qualified evidence
 MAP_WAIT = "stakeholder-map"                  # P2-RV-01: WaitBounds key of a submitted set waiting for its stakeholder map
 MAX_REVIEW_REASKS = 3                         # TBC (owner-tunable): re-asks of a decided review's lapsed REVIEW approval
+WITHDRAWABLE = ("DRAFT", "PROPOSED")              # RUN-09: what the owner's requirement review may withdraw (Q05)
 SETTLEMENT_RECORD = "requirement_review_settlement"   # CP23-04: one row per (review, ask): RECORDED -> SETTLED | VOID
 # checkpoint 27 / CP26-01: the consumer's durable acknowledgement of a signed decision it applied, one per signed digest
 # (record_digest of the signed map / review decision as delivered), created only in the application's own transaction
@@ -73,6 +76,14 @@ def decision_ack_id(digest: str) -> str:
     return new_id("art", ms=0, rand=h[:10])
 
 
+def _state_of(u: Any, approval: Any) -> str | None:
+    a = u.projections.get("approval", approval) if isinstance(approval, str) and approval else None
+    return a.state if a is not None else None
+
+
+FINISHED_TASK = frozenset({"SUCCEEDED", "CANCELLED", "INVALIDATED", "FAILED_TERMINAL"})
+
+
 class ApprovalPort(Protocol):
     def request(self, kind: str, subject: Mapping[str, Any], *, binds_digest: str, requested_by: str,
                 must_acknowledge: list[str] = ...) -> str: ...
@@ -87,7 +98,9 @@ class RequirementsService:
                  clock: Callable[[], str], operator_allowed: Callable[[str], bool] = lambda project_id: False,
                  checkpoint: Callable[[str], Any] | None = None,
                  human_roles: Callable[[str], Any] | None = None, reviewer_trust: Any = None,
-                 waits: Any = None):
+                 waits: Any = None, task_ask: Callable[[str, str], str] | None = None,
+                 ask_state: Callable[[str, str], str] | None = None,
+                 other_person: Callable[[str, str], str | None] | None = None):
         """`operator_allowed(project_id)`: may a service principal (the evaluation operator, CR-0012 amendment 1)
         do the owner's spec submit on this project? The composition answers True only for evaluation projects;
         the default refuses every service principal, so production is unchanged."""
@@ -106,10 +119,15 @@ class RequirementsService:
         # governance/reviewers/register.json) that authenticates a signed requirement review or stakeholder map. Only
         # that path records `use: HUMAN`; without it no decision is HUMAN (fail closed).
         self.reviewer_trust = reviewer_trust
+        # CR-0083: `other_person(who, author)`: why the owner's register does not show them to be two people now; None if it does
+        self.other_person = other_person
         # Fcold-03: `waits` = the plane's WaitBounds (bounded owner ESCALATION, checkpoint 23 B7). A decided review
         # whose REVIEW approval lapsed is asked again at most MAX_REVIEW_REASKS times, then escalated to the owner (a
         # GRANTED escalation allows another bounded round of re-asks); never a silent dead end.
         self.waits = waits
+        # RUN-05: the plane's ASK for one consultation of a task: `task_ask(task, consultation)` requests it bound to the
+        # task's CURRENT binds, which is what A01 compares a grant with; `ask_state(task, approval)` is LIVE, ENDED or STALE.
+        self.task_ask, self.ask_state = task_ask, ask_state
 
     # ------------------------------------------------------------------------------------------- reads
     def get(self, machine: str, entity_id: str):
@@ -145,18 +163,31 @@ class RequirementsService:
         p = self.get("requirement", req_id)
         if p.state != "DRAFT" or p.data.get("project_id") != task["project_id"]:
             raise ValidationError(f"{req_id} is {p.state}: only a DRAFT requirement of this project is revised")
+        if elicitation_ref is None and p.data.get("elicitation_report"):
+            # paid run 51895543022: the link is the controller's (no field of a draft carries it), and a rework task has
+            # no report of its own before it submits one. The revision keeps the recorded report the draft links;
+            # refused instead, the denied draft could never be revised and the run stalled
+            elicitation_ref, elicitation_report = thaw(p.data)["elicitation_report"], self.linked_report(req_id)
         data = records.requirement_draft(req_id=req_id, project_id=task["project_id"], task=task, body=body,
                                          reports=reports, elicitation_report=elicitation_report,
                                          elicitation_ref=elicitation_ref, created_at=self.now(),
                                          version=int(p.data.get("version") or 1))
-        gone = [k for k in ("quality_characteristic", "target", "parent", "depends_on", "elicitation_report")
+        gone = [k for k in ("quality_characteristic", "target", "parent", "depends_on")
                 if k in p.data and k not in data]
         if gone:
-            raise ValidationError(f"a revision cannot drop {gone}: draft a new requirement instead")
+            raise ValidationError(f"a revision cannot drop {gone}: draft a new requirement instead (the owner "
+                                  "withdraws this one in the requirement review)")
         # Fruntime-02: the defects of the requirement review that sent it back are answered by this revision; the
         # revised content gets a new review of the new set (its set digest changes), so they no longer block Q01
-        data = {**data, "quality_defects": [], "quality_review": None}
+        data = {**data, "quality_defects": [], "quality_review": None, "clarifications": records.kept_clarifications(p.data, data)}
         self._put("requirement", req_id, data, "DRAFT requirement revised (rework)")
+        old = WD.proposal_id(req_id, int(p.data.get("version") or 1), records.spec_binding(p.data))
+        with self.engine.store.read() as u:
+            w = u.projections.get(f"record:{WD.RECORD}", old)
+        if w is not None and w.data.get("status") == "OPEN" and records.spec_binding(self.get("requirement", req_id).data) != w.data["spec_binding"]:
+            self.engine.put_record(WD.RECORD, old, {**{k: v for k, v in thaw(w.data).items() if k != "project_id"}, "status": "SUPERSEDED"},
+                                   project_id=task["project_id"], actor=ACTOR, idempotency_key=f"withdrawal-superseded:{old}",
+                                   expected_version=w.version)
         return req_id
 
     def new_version(self, old_id: str, task: Mapping[str, Any], body: Mapping[str, Any], *, idempotency_key: str,
@@ -294,7 +325,7 @@ class RequirementsService:
         if linked is not None:
             # cp22 F-runtime-01: the BLOCKING-ambiguity check reads the RECORDED linked report; a caller-supplied
             # report is accepted only when it is that report
-            if elicitation_report is not None and thaw(elicitation_report) != linked:
+            if elicitation_report is not None and not same_json(thaw(elicitation_report), linked):
                 raise ValidationError(f"the elicitation report supplied for {req_id} is not the linked, recorded one")
             elicitation_report = linked
         errs = records.spec_submit_problems(p.data, p.state, review, elicitation_report)
@@ -303,10 +334,11 @@ class RequirementsService:
             recorded = records.project_blocking_open(ReadView(u), p.data["project_id"])
         if recorded:
             errs.append(f"BLOCKING ambiguity open in the project's recorded elicitation report: {recorded}")
+        errs += self.spec_held(p.data["project_id"])                     # SW3-05
         if errs:
             raise ValidationError("; ".join(errs))
         own = self.current_review(req_id, elicitation_report=elicitation_report)
-        if thaw(review) != own:
+        if not same_json(thaw(review), own):
             raise ValidationError(f"the review submitted for {req_id} is not the automated review of its current "
                                   f"version {p.data.get('version')} (FR-RQ-07): a review of other content, another "
                                   "version or one not produced by this service is refused")
@@ -395,6 +427,57 @@ class RequirementsService:
             self._unapplied(signed)                 # applied meanwhile (a concurrent delivery): a duplicate
             raise
 
+    def signed_again_for(self, project_id: str, signed: Any) -> tuple[str, str] | None:
+        """(kind, record id) when ``signed`` names a stakeholder map or a requirement review of the project that is decided with a signature
+        in force and the file is no copy of a decision applied before: it can only be the same decision signed again. Read from what the file says, trusted for nothing."""
+        from asmh.req import review as RV
+        from asmh.req import signed_review as SR
+        body = signed.get("body") if isinstance(signed, Mapping) else None
+        if not isinstance(body, Mapping) or body.get("project_id") != project_id:
+            return None
+        try:
+            self._unapplied(signed)
+        except (ValidationError, DecisionAlreadyApplied):
+            return None                                          # the steps that follow say what it is
+        is_map = body.get("format") == SR.MAP_FORMAT
+        rid = project_id if is_map else str(body.get("review_id"))
+        with self.engine.store.read() as u:
+            p = u.projections.get(f"record:{RV.MAP_RECORD if is_map else RV.QUALITY_RECORD}", rid)
+            if p is None or p.data.get("project_id") != project_id or (p.data.get("authentication") or {}).get("path") != SR.SIGNED:
+                return None
+            if is_map:
+                return ("stakeholder-map", rid) if same_json(body.get("map"), p.data.get("map")) else None
+            ask = u.projections.get("approval", str(body.get("ask")))
+        return None if p.data.get("status") != "DECIDED" or ask is None or ask.state != "GRANTED" else ("requirement-review", rid)
+
+    def record_signed_again(self, project_id: str, signed: Mapping[str, Any]) -> str:
+        """FR-04-8: the unchanged map confirmation or requirement review, signed again by the same person with an ACTIVE key after the
+        first key was revoked. It is verified like the first one and must be word for word what the record holds; it decides nothing and
+        changes no record. The signature is kept with its acknowledgement, for the qualified reading. Returns the acknowledgement's id."""
+        from asmh.core.api import ReadView
+        from asmh.req import review as RV
+        from asmh.req import signed_review as SR
+        kind, rid = self.signed_again_for(project_id, signed) or (None, None)
+        if kind is None:
+            raise PolicyDenied("no decision of this project that was recorded with this content waits for another signature")
+        digest = self._unapplied(signed)
+        with self.engine.store.read() as u:
+            rec = thaw(u.projections.get(f"record:{RV.MAP_RECORD if kind == 'stakeholder-map' else RV.QUALITY_RECORD}", rid).data)
+            asks = [] if kind == "stakeholder-map" else SR.asks_of(ReadView(u), rid, rec)
+        if kind == "stakeholder-map":
+            body = SR.verify_map_of(rec, signed, self.reviewer_trust, project_id=project_id)
+            who = self._authenticated_human({"id": body["confirmed_by"]["identity"], "kind": "human"}, frozenset({"owner"}), "the stakeholder map")
+        else:
+            ask = signed["body"].get("ask")
+            if ask not in asks:
+                raise PolicyDenied(f"the decision answers {ask}, which this review was never settled with")
+            body = SR.verify_decision_of(rec, signed, self.reviewer_trust, project_id=project_id, review_id=rid, ask=ask)
+            who = self._authenticated_human({"id": body["reviewer"]["identity"], "kind": "human"}, RV.REVIEWER_ROLES, "the REQUIREMENT_REVIEW")
+        return self.engine.put_record(DECISION_ACK_RECORD, decision_ack_id(digest), {
+            "decision_digest": digest, "kind": kind, "applied_to": {"type": "signed-again", "id": rid}, "signer": dict(who),
+            "applied_at": self.now(), "signed": thaw(dict(signed)), "note": "the recorded decision signed again: nothing else changed"},
+            project_id=project_id, actor=ACTOR, idempotency_key=f"decision-ack:{digest}", expected_version=0).entity_id
+
     # ------------------------------------------------------------------ consumer acknowledgement (checkpoint 27)
     def decision_ack(self, digest: str) -> dict | None:
         """The durable acknowledgement of the signed decision ``digest`` (its record), or None: never applied here."""
@@ -480,7 +563,7 @@ class RequirementsService:
         be decided (EXPIRED, STALE, REVOKED) before it was decided gets a new request. Returns (review id, approval
         id)."""
         from asmh.req import review as RV
-        entries, m, digest, _ = self._review_state(project_id)
+        entries, m, digest, members = self._review_state(project_id)
         if m is None:
             raise ValidationError("no stakeholder map recorded at discovery: the requirement set cannot be reviewed")
         if not entries:
@@ -490,8 +573,15 @@ class RequirementsService:
             p = u.projections.get(f"record:{RV.QUALITY_RECORD}", rid)
         if p is None:
             rec = {"assurance_type": "REQUIREMENT_REVIEW", "status": "OPEN", "set": entries,
+                   "independent_of": RV.authors_under_review((q.state, q.data) for q in members.values()),
                    "stakeholder_map_digest": thaw(m.data).get("digest"), "set_digest": digest,
                    "items": RV.quality_items([e["id"] for e in entries]), "opened_at": self.now()}
+            with self.engine.store.read() as u:
+                proposed = WD.standing(ReadView(u), project_id, entries)
+            if RV.set_digest(entries, rec["stakeholder_map_digest"], proposed) != digest:
+                raise Conflict(f"the requirement set of {project_id} changed while its review was opened: retried")
+            if proposed:
+                rec["withdrawal_proposals"] = proposed
             try:
                 self.engine.put_record(RV.QUALITY_RECORD, rid, rec, project_id=project_id, actor=ACTOR,
                                        idempotency_key=f"requirement-review-open:{rid}", expected_version=0)
@@ -510,7 +600,8 @@ class RequirementsService:
         revoked = sorted(a.entity_id for a in asks if a.state == "REVOKED" and a.entity_id not in reopened)
         if revoked:
             raise ReviewRevoked(f"the owner revoked the REVIEW approval {revoked[-1]} of requirement review {rid}: "
-                                "not asked again until the owner re-opens it (reopen_quality_review) or the set "
+                                "not asked again until the owner re-opens it (signed owner operation "
+                                f"REQUIREMENT_REVIEW_CONTROL reopen: review={rid}, approval={revoked[-1]}) or the set "
                                 "is revised")
         if d.get("status") == "DECIDED":
             # Fcold-03: the decision is kept (the record is never decided twice), but its REVIEW approval lapsed
@@ -542,15 +633,18 @@ class RequirementsService:
                     raise ReviewEscalated(f"{reason}; the owner DENIED its escalation {b.get('escalation')}: held "
                                           f"until the owner re-opens it ({key})")
                 raise ReviewEscalated(reason)
-        authors = sorted({a for e in d["set"] for a in e.get("authors") or ()})
+        authors = sorted(RV.barred(d))
         apr = self.approvals.request("REVIEW", {"type": RV.QUALITY_SUBJECT, "id": rid},
                                      binds_digest=RV.review_binding(d), requested_by=ACTOR["id"], authors=authors)
         return rid, apr
 
-    def reopen_quality_review(self, project_id: str, *, by: Mapping[str, str]) -> tuple[str, str]:
+    def reopen_quality_review(self, project_id: str, *, by: Mapping[str, str],
+                              revoked: tuple[str, str] | None = None) -> tuple[str, str]:
         """P2-RV-03: the human OWNER re-opens the current set's requirement review whose REVIEW grant they revoked: a
         NEW ask (a new approval id) that only a NEW decision answers (a kept signature answers the ask it was signed
-        for, never this one). Returns (review id, the new ask)."""
+        for, never this one). `revoked`: the (review, revoked approval) the owner named in their signed operation
+        (asmh.sched.owner_operations): another current one is refused, and a repeat after a crash only completes the ask.
+        Returns (review id, the new ask)."""
         from asmh.req import review as RV
         who = self._authenticated_human(by, frozenset({"owner"}), "re-opening a revoked requirement review")
         entries, m, digest, _ = self._review_state(project_id)
@@ -560,17 +654,22 @@ class RequirementsService:
         if p is None:
             raise ValidationError(f"no requirement review of the current set of {project_id}")
         asks = self._review_approvals(rid)
-        if any(a.state in ("REQUESTED", "GRANTED", "DENIED") for a in asks):
-            raise ValidationError(f"requirement review {rid} has a live ask: nothing to re-open")
         d = thaw(p.data)
         done = {x.get("revoked") for x in d.get("reopened") or ()}
-        revoked = sorted(a.entity_id for a in asks if a.state == "REVOKED" and a.entity_id not in done)
-        if not revoked:
+        if revoked is not None:
+            if revoked[0] != rid or revoked[1] not in {a.entity_id for a in asks if a.state == "REVOKED"}:
+                raise ValidationError(f"{revoked[1]} is not a revoked grant of the current requirement review {rid}")
+            if revoked[1] in done:
+                return self.open_quality_review(project_id)
+        if any(a.state in ("REQUESTED", "GRANTED", "DENIED") for a in asks):
+            raise ValidationError(f"requirement review {rid} has a live ask: nothing to re-open")
+        open_ = sorted(a.entity_id for a in asks if a.state == "REVOKED" and a.entity_id not in done)
+        if not open_:
             raise ValidationError(f"requirement review {rid} has no revoked ask to re-open")
         self.engine.put_record(RV.QUALITY_RECORD, rid, {
             **{k: x for k, x in d.items() if k != "project_id"},
-            "reopened": [*(d.get("reopened") or ()), *({"revoked": r, "by": who, "at": self.now()} for r in revoked)]},
-            project_id=project_id, actor=ACTOR, idempotency_key=f"requirement-review-reopen:{rid}:{revoked[-1]}",
+            "reopened": [*(d.get("reopened") or ()), *({"revoked": r, "by": who, "at": self.now()} for r in open_)]},
+            project_id=project_id, actor=ACTOR, idempotency_key=f"requirement-review-reopen:{rid}:{open_[-1]}",
             expected_version=p.version)
         return self.open_quality_review(project_id)
 
@@ -603,7 +702,8 @@ class RequirementsService:
             return [{"kind": "REQUIREMENT_REVIEW_REVOKED", "project_id": project_id, "review_id": rid,
                      "approval": revoked[-1],
                      "action": "the owner revoked the review's grant: the owner re-opens it "
-                               "(RequirementsService.reopen_quality_review) or the set is revised"}]
+                               f"(tools/reviewer_cli.py owner-operation, REQUIREMENT_REVIEW_CONTROL reopen, targets "
+                               f"review={rid}, approval={revoked[-1]}, reason) or the set is revised"}]
         return []
 
     def ensure_quality_review(self, project_id: str) -> list[str]:
@@ -614,7 +714,7 @@ class RequirementsService:
         Returns what it opened ([] when nothing was due)."""
         # CP23-04: a recorded decision whose effects were not (all) applied (a crash, an error) is settled first, from
         # the store, re-verified; before, a REQUESTED ask of a DECIDED review made this job return for ever
-        settled = self.reconcile_quality_reviews(project_id)
+        settled = self.reconcile_quality_reviews(project_id) + self._review_without_withdrawn(project_id)
         return self._ensure_quality_review(project_id) + settled
 
     def _ensure_quality_review(self, project_id: str) -> list[str]:
@@ -670,6 +770,8 @@ class RequirementsService:
         """The packet of the project's open REQUIREMENT_REVIEW (the current set), for the person who decides it
         (tools/reviewer_cli.py requirement-review): review id, set digest, binding, checklist and each member's
         content. Opens the review (and its REVIEW request) when it is due."""
+        from asmh.core.api import ReadView
+        from asmh.req import coverage
         from asmh.req import review as RV
         from asmh.req import signed_review as SR
         entries, m, _, members = self._review_state(project_id)
@@ -681,10 +783,23 @@ class RequirementsService:
         with self.engine.store.read() as u:
             rec = thaw(u.projections.get(f"record:{RV.QUALITY_RECORD}", rid).data)
             reqs = {e["id"]: thaw(u.projections.get("requirement", e["id"]).data) for e in rec["set"]}
+            parents = self._parents(u, reqs)
             a = u.projections.get("approval", apr)
+            questions = coverage.open_questions(coverage.project_report(ReadView(u), project_id))
         # P2-RV-03: the packet names the ask a decision answers (only an open one: a decided ask takes no decision)
         return SR.build_packet(rid, rec, reqs, RV.review_binding(rec),
-                               ask=apr if a is not None and a.state == "REQUESTED" else None)
+                               ask=apr if a is not None and a.state == "REQUESTED" else None, questions=questions, parents=parents)
+
+    @staticmethod
+    def _parents(u: Any, reqs: Mapping[str, Mapping[str, Any]]) -> dict[str, dict]:
+        """requirement id -> the data of the requirement it derives from or has as its parent."""
+        out = {}
+        for rid, d in reqs.items():
+            ref = d.get("parent") or (d.get("derived_from") or {}).get("parent")
+            up = u.projections.get("requirement", str((ref or {}).get("id") if isinstance(ref, Mapping) else ref or ""))
+            if up is not None and up.data.get("project_id") == d.get("project_id"):
+                out[rid] = thaw(up.data)
+        return out
 
     def record_signed_quality_review(self, project_id: str, signed: Mapping[str, Any], *,
                                      idempotency_key: str) -> tuple[str, str]:
@@ -697,7 +812,7 @@ class RequirementsService:
         No register composed, a bad or revoked signature, a foreign or stale review: refused, nothing recorded."""
         from asmh.req import review as RV
         from asmh.req import signed_review as SR
-        entries, m, digest, _ = self._review_state(project_id)
+        entries, m, digest, members = self._review_state(project_id)
         rid = RV.review_id(project_id, digest)
         with self.engine.store.read() as u:
             p = u.projections.get(f"record:{RV.QUALITY_RECORD}", rid)
@@ -710,14 +825,21 @@ class RequirementsService:
                      if a.state == "REQUESTED")
         body = SR.verify_decision(signed, self.reviewer_trust, project_id=project_id, review_id=rid,
                                   set_digest=digest, binding=RV.review_binding(rec), items=list(rec["items"]),
-                                  ask=ask[-1][1] if ask else None)
+                                  ask=ask[-1][1] if ask else None, proposals=rec.get("withdrawal_proposals"))
         who = {"id": str(body["reviewer"]["identity"]), "kind": "human"}
+        if fixed := [r for r in body.get("withdraw") or () if self.get("requirement", r).state not in WITHDRAWABLE]:
+            raise ValidationError(f"cannot withdraw {fixed}: an approved requirement is changed by a change request, not by the "
+                                  "review of the set")
+        if held := sorted({q.entity_id for q in members.values() if q.entity_id not in (body.get("withdraw") or ())
+                           and any(f'"{r}"' in json.dumps([thaw(q.data).get(k) for k in ("depends_on", "parent", "derived_from")])
+                                   for r in body.get("withdraw") or ())}):
+            raise ValidationError(f"cannot withdraw {body['withdraw']}: {held} depend on what is withdrawn; have them revised first")
         ack = self._unapplied(signed)               # checkpoint 27 / CP26-01: after verification, before any effect
         try:
             return self._decide_quality_review(project_id, who, body["verdicts"], idempotency_key=idempotency_key,
                                                review_id=rid, use=SR.HUMAN,
                                                authentication={"path": SR.SIGNED, "signed": thaw(dict(signed))},
-                                               notes=str(body.get("notes") or ""),
+                                               notes=str(body.get("notes") or ""), security=body.get("security"),
                                                ack=(ack, "requirement-review",
                                                     {"type": RV.QUALITY_RECORD, "id": rid, "ask": body.get("ask")},
                                                     who))
@@ -728,8 +850,9 @@ class RequirementsService:
     def _decide_quality_review(self, project_id: str, reviewer: Mapping[str, str], verdicts: Mapping[str, Any], *,
                                idempotency_key: str, review_id: str | None, use: str,
                                authentication: Mapping[str, Any], notes: str,
-                               grant: bool = True, ack: tuple | None = None) -> tuple[str, str]:
+                               grant: bool = True, ack: tuple | None = None, security: Mapping[str, Any] | None = None) -> tuple[str, str]:
         from asmh.req import review as RV
+        from asmh.req import security as SEC
         who = self._authenticated_human(reviewer, RV.REVIEWER_ROLES, "the REQUIREMENT_REVIEW")
         if use not in USES:
             raise ValidationError(f"use is one of {USES}")
@@ -738,10 +861,14 @@ class RequirementsService:
             raise ValidationError("no stakeholder map recorded at discovery: the requirement set cannot be reviewed")
         if not entries:
             raise ValidationError(f"project {project_id} has no requirement to review")
-        if who["id"] in RV.simulated_stakeholders(thaw(m.data).get("map")):
+        if named_in(who["id"], RV.simulated_stakeholders(thaw(m.data).get("map"))):
             raise PolicyDenied(f"{who['id']} is a simulated stakeholder: a simulated persona never approves anything")
-        if who["id"] in {a for e in entries for a in e["authors"]}:
-            raise PolicyDenied(f"{who['id']} authored a requirement of the set: the review must be independent")
+        if named_in(who["id"], RV.authors_under_review((q.state, q.data) for q in members.values())):
+            raise PolicyDenied(f"{who['id']} authored a requirement of the set that nobody approved yet: the review must be independent")
+        for q in members.values():
+            author = RV.human_author(q.data) if q.state != "APPROVED" else None
+            if author and (why := records.not_shown(self.other_person, who["id"], author)):
+                raise PolicyDenied(f"the review of {q.entity_id} must be independent: {why} (CR-0083)")
         current = RV.review_id(project_id, digest)
         if review_id is not None and review_id != current:
             raise ValidationError(f"requirement review {review_id} is not the review of the current requirement set "
@@ -757,6 +884,9 @@ class RequirementsService:
             raise PolicyDenied(f"{who['id']} does not hold the role {need!r} the REVIEW ask {apr} of requirement review "
                                f"{rid} needs: nothing recorded (P2-RV-02)")
         d = thaw(p.data)
+        if use != "HUMAN" and (open_ := WD.unanswered(d.get("withdrawal_proposals") or ())):
+            raise PolicyDenied(f"an agent proposes to withdraw {[x['requirement'] for x in open_]}: only the owner's signed decision answers "
+                               "that (RUN-09), never a caller-named principal")
         items = list(d["items"])
         v = thaw(verdicts) if isinstance(verdicts, Mapping) else None
         if v is None:
@@ -766,9 +896,13 @@ class RequirementsService:
             raise ValidationError("requirement-quality review refused: " + "; ".join(bad[:6]))
         got = {i: {"verdict": v[i]["verdict"], "evidence": str(v[i]["evidence"])[:2000]} for i in items}
         if d.get("status") == "DECIDED":
-            if d.get("reviewer") != who or d.get("verdicts") != got or d.get("use") != use:
-                raise PolicyDenied(f"requirement review {rid} is decided already by {d.get('reviewer')}: it is never "
-                                   "decided again or otherwise")
+            if d.get("reviewer") != who or d.get("verdicts") != got or d.get("use") != use or use == "HUMAN" and d.get("security") != thaw(security):
+                by = (d.get("reviewer") or {}).get("id", "")
+                lapsed = [q.entity_id for q in members.values() if q.state == "PROPOSED" and q.data.get("supersedes") and RV.human_author(q.data)
+                          and records.not_shown(self.other_person, by, RV.human_author(q.data))]
+                raise PolicyDenied(f"requirement review {rid} is decided already by {d.get('reviewer')}: it is never decided again or otherwise"
+                                   + (f". It does not count now, because the register does not show {by} to be another person than the author; "
+                                      + records.way_on(lapsed[0]) if lapsed else ""))
             stored = p
             if ack is not None:
                 # the same decision signed again (another signed digest: e.g. a re-signature with an ACTIVE key after a
@@ -780,6 +914,14 @@ class RequirementsService:
                 return rid, apr
         else:
             defects = RV.verdict_defects(items, got)
+            # CR-0084: whether each requirement is security-relevant: the signer's answers, or in a development run the rule's own
+            if use == "HUMAN":
+                answered = {"security": thaw(security), "security_by": SEC.PERSON} if security is not None else {}
+            else:
+                with self.engine.store.read() as u:
+                    reqs = {e["id"]: thaw(members[e["id"]].data) for e in entries}
+                    parents = self._parents(u, reqs)
+                answered = {"security": SEC.corrected((SEC.proposal(r, q, parents.get(r)) for r, q in reqs.items()), by=SEC.RULE), "security_by": SEC.RULE}
             # CP23-04: the decision and its settlement row ('recorded, not yet settled') commit together, so a crash
             # after this write is completed by the next maintenance round, never consumed with its ask left open
             row = self._row_data(rid, apr, who=who, use=use, grant=grant, authentication=authentication,
@@ -787,7 +929,7 @@ class RequirementsService:
             stored = self.engine.put_record(RV.QUALITY_RECORD, rid, {
                 **{k: x for k, x in d.items() if k != "project_id"}, "status": "DECIDED", "verdicts": got,
                 "reviewer": who, "use": use, "authentication": thaw(dict(authentication)), "approval": apr,
-                "defects": defects, "outcome": "DEFECTS" if defects else "PASS", "notes": str(notes)[:2000],
+                "defects": defects, "outcome": "DEFECTS" if defects else "PASS", "notes": str(notes)[:2000], **answered,
                 "decided_at": self.now()},
                 project_id=project_id, actor=ACTOR, idempotency_key=idempotency_key, expected_version=p.version,
                 then=lambda ctx: (self._settlement_row(ctx, project_id, row),
@@ -1021,7 +1163,7 @@ class RequirementsService:
                     raise PolicyDenied("the row holds no signed decision")
                 body = SR.verify_decision(auth["signed"], self.reviewer_trust, project_id=project_id, review_id=rid,
                                           set_digest=digest, binding=RV.review_binding(rec),
-                                          items=list(rec["items"]), ask=ask)
+                                          items=list(rec["items"]), ask=ask, proposals=rec.get("withdrawal_proposals"))
                 got = {i: {"verdict": body["verdicts"][i]["verdict"],
                            "evidence": str(body["verdicts"][i]["evidence"])[:2000]} for i in rec["items"]}
                 if got != rec.get("verdicts") or str(body["reviewer"]["identity"]) != who.get("id"):
@@ -1086,7 +1228,7 @@ class RequirementsService:
                 if want == "GRANTED":
                     self.approvals.grant(ask, who, a.data["binds_digest"])
                 else:
-                    self.approvals.deny(ask, who)
+                    self.approvals.deny(ask, who, notes=str(rec.get("notes") or ""))
             except AsmhError as exc:
                 if not self._decided_by(ask, want, who):
                     return self._settle_failed(project_id, rid, key, [f"REVIEW {ask}: {exc}"])
@@ -1112,7 +1254,7 @@ class RequirementsService:
                     if not own:          # returned with its set: nothing of its own to revise (spec_denial skips it)
                         self._put("requirement", q.entity_id, {"returned_with_set": rid},
                                   "returned with its requirement set (requirement review DEFECTS)")
-                    self.approvals.deny(spec, who)
+                    self.approvals.deny(spec, who, notes=str(rec.get("notes") or ""))
                     out.append(f"denied SPEC {spec} of {q.entity_id} by {who.get('id')}: "
                                + (f"requirement-quality defects {own[:4]} (Q03: back to DRAFT for revision)" if own
                                   else "returned with its set (no defect of its own; resubmitted with the revised "
@@ -1120,12 +1262,150 @@ class RequirementsService:
                 except AsmhError as exc:
                     if not self._decided_by(spec, "DENIED", who):
                         failed.append(f"SPEC {spec} of {q.entity_id} not denied: {exc}"[:500])
+            if not failed:
+                done, failed = self._withdraw(project_id, rid, d, rec, who)
+                out += done
             if failed:
                 return out + self._settle_failed(project_id, rid, key, failed)
+        done, failed = self._answer_proposals(project_id, rid, d, rec, who)
+        out += done
+        if failed:
+            return out + self._settle_failed(project_id, rid, key, failed)
         self._put_row(project_id, sid, {"status": "SETTLED", "settled_at": self.now(), "effects": out})
         if self.waits is not None:
             self.waits.clear(project_id, key)
         return out
+
+    def _withdraw(self, project_id: str, rid: str, row: Mapping[str, Any], rec: Mapping[str, Any],
+                  who: Mapping[str, str]) -> tuple[list[str], list[str]]:
+        """RUN-09: the requirements the owner's signed decision withdraws leave the set (K2 Q05, the owner's own act: the actor
+        is the signer, and the kept signature is verified again here, whatever the stored row says). Before, a requirement
+        the reviewer found unnecessary stayed a DRAFT for ever and held every other SPEC back. Only content the decision
+        was made for: one revised since is left alone and said so. Returns (done, failed)."""
+        from asmh.req import review as RV
+        from asmh.req import signed_review as SR
+        signed = (row.get("authentication") or {}).get("signed")
+        if not ((signed or {}).get("body") or {}).get("withdraw"):
+            return [], []
+        try:
+            body = SR.verify_decision(signed, self.reviewer_trust, project_id=project_id, review_id=rid,
+                                      set_digest=rec["set_digest"], binding=RV.review_binding(rec),
+                                      items=list(rec["items"]), ask=row.get("ask"),
+                                      proposals=rec.get("withdrawal_proposals"))
+            if body["reviewer"]["identity"] != who.get("id"):
+                raise PolicyDenied("the signed decision is not its reviewer's")
+        except AsmhError as exc:
+            return [], [f"withdrawal of {signed['body']['withdraw']}: {exc}"[:500]]
+        bound = {e["id"]: e.get("spec_binding") for e in rec["set"]}
+        done, failed = [], []
+        for r in body["withdraw"]:
+            q = self.get("requirement", r)
+            if q.state == "WITHDRAWN":
+                continue                               # withdrawn before a crash: nothing to redo
+            if q.state not in WITHDRAWABLE or records.spec_binding(q.data) != bound.get(r):
+                done.append(f"{r} not withdrawn: it was changed since requirement review {rid}")
+                continue
+            try:
+                self.engine.transition(Command("requirement", r, "Q05", q.version, dict(who), f"requirement-withdraw:{rid}:{r}",
+                                               project_id, guard_inputs={"session": True, "requirement_review": rid},
+                                               payload={"review_id": rid, "ask": row.get("ask")}))
+                done.append(f"withdrew {r} by {who.get('id')} (Q05, requirement review {rid})")
+            except AsmhError as exc:
+                failed.append(f"{r} not withdrawn: {exc}"[:500])
+        return done, failed
+
+    def propose_withdrawal(self, task: Mapping[str, Any], req_id: str, reason: str, *, run_id: str | None = None) -> str:
+        """Decision 14: record an agent's proposal to withdraw the DRAFT or PROPOSED requirement ``req_id`` as it is now
+        (asmh/req/withdrawal.py). Changes no state: the owner's signed review accepts or refuses it. The defects of the last review
+        are answered by the proposal (as by a revision), so the set can be submitted and the owner is asked."""
+        q = self.get("requirement", req_id)
+        d = thaw(q.data)
+        if d.get("project_id") != task["project_id"]:
+            raise ValidationError(f"{req_id} is not a requirement of this project. Nothing was recorded.")
+        if q.state not in WITHDRAWABLE or d.get("derived_from"):
+            raise ValidationError(f"{req_id} is {'a derived requirement' if d.get('derived_from') else q.state}: only a DRAFT or PROPOSED requirement "
+                                  "of the request is proposed for withdrawal. Nothing was recorded.")
+        if self.reviewer_trust is None:
+            raise PolicyDenied("no owner's signed review is composed here, so nobody could answer the proposal: revise the requirement instead")
+        reason = " ".join(str(reason or "").split())
+        if len(reason) < 10 or reason == " ".join(str(d.get("statement") or "").split()):
+            raise ValidationError(f"`statement` says why {req_id} is wrong and has to go; it is not the requirement's own text. Nothing was recorded.")
+        with self.engine.store.read() as u:
+            view = ReadView(u)
+            entries = records.current_review_set(view, task["project_id"])[0]
+            others = {e["id"] for e in entries} - {req_id} - {p["requirement"] for p in WD.unanswered(WD.standing(view, task["project_id"], entries))}
+            needs = sorted(p.entity_id for p in u.projections.list("requirement") if p.entity_id in others and any(
+                f'"{req_id}"' in json.dumps(thaw(p.data).get(k)) for k in ("depends_on", "parent", "derived_from")))
+            binding = records.spec_binding(d)
+            wid = WD.proposal_id(req_id, int(d.get("version") or 1), binding)
+            prior = u.projections.get(f"record:{WD.RECORD}", wid)
+        if prior is not None and prior.data.get("status") != "OPEN":
+            raise ValidationError(f"the withdrawal of {req_id} with this content was {str(prior.data.get('status')).lower()} "
+                                  f"({(thaw(prior.data).get('answer') or {}).get('by', 'its content changed since')}): it is not proposed again. Revise it.")
+        if not others:
+            raise ValidationError("a set keeps at least one requirement: revise this one instead. Nothing was recorded.")
+        if needs:
+            raise ValidationError(f"{needs} depend on {req_id}: revise them first. Nothing was recorded.")
+        if prior is None:
+            by = {"role": task.get("role"), "task": task["id"], "run": run_id}
+            self.engine.put_record(WD.RECORD, wid, {"requirement": req_id, "version": int(d.get("version") or 1), "spec_binding": binding,
+                                                    "reason": reason[:1000], "proposed_by": by, "proposed_at": self.now(), "status": "OPEN",
+                                                    "title": d.get("title"), "answers_defects": list(d.get("quality_defects") or ())},
+                                   project_id=task["project_id"], actor=ACTOR, idempotency_key=f"withdrawal-proposal:{wid}", expected_version=0)
+        if d.get("quality_defects"):
+            self._put("requirement", req_id, {"quality_defects": [], "quality_review": None}, f"withdrawal proposed ({wid}): the owner decides")
+        return wid
+
+    def _answer_proposals(self, project_id: str, rid: str, row: Mapping[str, Any], rec: Mapping[str, Any],
+                          who: Mapping[str, str]) -> tuple[list[str], list[str]]:
+        """The owner's signed answers to the withdrawals proposed in review ``rid`` are kept with each proposal: ACCEPTED (the
+        requirement is WITHDRAWN), REFUSED, or SUPERSEDED (its content changed before the acceptance applied). The signature is
+        verified again. Returns (done, failed)."""
+        from asmh.req import review as RV
+        from asmh.req import signed_review as SR
+        if not WD.unanswered(rec.get("withdrawal_proposals") or ()):
+            return [], []
+        try:
+            body = SR.verify_decision((row.get("authentication") or {}).get("signed"), self.reviewer_trust, project_id=project_id, review_id=rid,
+                                      set_digest=rec["set_digest"], binding=RV.review_binding(rec), items=list(rec["items"]),
+                                      ask=row.get("ask"), proposals=rec["withdrawal_proposals"])
+            if body["reviewer"]["identity"] != who.get("id"):
+                raise PolicyDenied("the signed decision is not its reviewer's")
+        except AsmhError as exc:
+            return [], [f"answers to the proposed withdrawals: {exc}"[:500]]
+        done, failed = [], []
+        for a in body["withdrawal_answers"]:
+            try:
+                p = self.get(f"record:{WD.RECORD}", a["id"])
+                if p.data.get("status") != "OPEN":
+                    continue                               # answered before a crash
+                status = a["answer"]
+                if status == "ACCEPTED" and self.get("requirement", a["requirement"]).state != "WITHDRAWN":
+                    status = "SUPERSEDED"
+                self.engine.put_record(WD.RECORD, a["id"], {
+                    **{k: v for k, v in thaw(p.data).items() if k != "project_id"}, "status": status,
+                    "answer": {"by": who.get("id"), "answer": a["answer"], "review_id": rid, "ask": row.get("ask"), "at": self.now()}},
+                    project_id=project_id, actor=dict(who), idempotency_key=f"withdrawal-answer:{a['id']}:{p.version}", expected_version=p.version)
+                done.append(f"proposed withdrawal of {a['requirement']} {status} by {who.get('id')}")
+            except AsmhError as exc:
+                failed.append(f"answer to {a['id']} not kept: {exc}"[:500])
+        return done, failed
+
+    def _review_without_withdrawn(self, project_id: str) -> list[str]:
+        """RUN-09: drafts whose attached automated review (FR-RQ-07, with the request coverage) still speaks of a set with a
+        withdrawn requirement are reviewed again as the set they now are, so a part of the request only the withdrawn one
+        carried is reported missing before anybody submits. Waits until every denied member is a DRAFT again (Q03)."""
+        with self.engine.store.read() as u:
+            mine = [p for p in u.projections.list("requirement") if p.data.get("project_id") == project_id]
+            spec = {p.entity_id: u.projections.get("approval", p.data.get("pending_spec_approval") or "") for p in mine
+                    if p.state == "PROPOSED"}
+        gone = {p.entity_id for p in mine if p.state == "WITHDRAWN"}
+        stale = sorted(p.entity_id for p in mine if p.state == "DRAFT" and not p.data.get("derived_from")
+                       and gone & set(p.data.get("review_set") or ()))
+        if not stale or any(a is not None and a.state == "DENIED" for a in spec.values()):
+            return []
+        self.attach_review(project_id, report=self.linked_report(stale[0]))
+        return [f"requirement set reviewed again without {sorted(gone)}"]
 
     def _decided_by(self, approval_id: str, state: str, who: Mapping[str, str]) -> bool:
         with self.engine.store.read() as u:
@@ -1209,12 +1489,15 @@ class RequirementsService:
     def _request_ask(self, task_id: str, cid: str) -> str:
         """The owner's ASK for one recorded consultation, bound to the record as it was proposed (without its
         `approval`). An ASK already requested for exactly that record (a crash before it was written back) is
-        reused, so the owner is never asked twice."""
+        reused, so the owner is never asked twice; one that expired, or is bound to an earlier state of the task, is asked
+        again (the question is still open)."""
         t = self.get("task", task_id)
         cons = thaw(t.data).get("consultations") or {}
         rec = cons[cid]
-        if rec.get("approval"):
+        if rec.get("approval") and (self.ask_state is None or self.ask_state(task_id, rec["approval"]) != "STALE"):
             return rec["approval"]
+        if self.task_ask is not None:
+            return self._ask_recorded(task_id, cid, self.task_ask(task_id, cid))
         digest = record_digest({k: v for k, v in rec.items() if k != "approval"})
         with self.engine.store.read() as u:
             prior = sorted(a.entity_id for a in u.projections.list("approval")
@@ -1223,25 +1506,103 @@ class RequirementsService:
                            and digest in list((a.data.get("binds") or {}).get("artifact_digests") or ()))
         aid = prior[0] if prior else self.approvals.request("ASK", {"type": "task", "id": task_id},
                                                             binds_digest=digest, requested_by=task_id)
+        return self._ask_recorded(task_id, cid, aid)
+
+    def _ask_recorded(self, task_id: str, cid: str, aid: str) -> str:
         t = self.get("task", task_id)
         cons = thaw(t.data).get("consultations") or {}
-        cons[cid] = {**cons[cid], "approval": aid}
+        prior = [a for a in [*(cons[cid].get("asks") or []), cons[cid].get("approval")] if a and a != aid]
+        cons[cid] = {**cons[cid], "approval": aid, **({"asks": prior} if prior else {})}
         self._put("task", task_id, {"consultations": cons}, "consultation ASK recorded")
         return aid
 
     def ensure_consultation_asks(self, project_id: str) -> list[str]:
         """Maintenance (cp22 F-runtime-04): request the ASK of every OPEN consultation of the project's tasks that has
-        none (a crash between T07, or the record, and the request). Returns the consultation ids it completed."""
+        none (a crash between T07, or the record, and the request) or, of a task not finished yet, whose ASK lapsed. A
+        recovery consultation has its own job. Returns the consultation ids it completed."""
         with self.engine.store.read() as u:
             tasks = [p for p in u.projections.list("task")
                      if p.data.get("project_id") == project_id and p.data.get("consultations")]
         done = []
         for p in tasks:
             for cid, rec in sorted((thaw(p.data).get("consultations") or {}).items()):
-                if rec.get("status") == "OPEN" and not rec.get("approval"):
+                aid = rec.get("approval")
+                if rec.get("status") == "OPEN" and not rec.get("recovery") and (
+                        not aid or p.state not in FINISHED_TASK and self.ask_state is not None
+                        and self.ask_state(p.entity_id, aid) == "STALE"):
                     self._request_ask(p.entity_id, cid)
                     done.append(cid)
         return done
+
+    def open_questions(self, project_id: str) -> list[dict[str, Any]]:
+        """RUN-05: the agents' questions the owner has not answered, with what a signed answer names (the conductor's human
+        dependency; the owner operation CONSULTATION / answer). A question the owner said no to (its ASK is DENIED) takes no answer
+        any more: it is `denied_questions`' (V-SEE-03)."""
+        return [{"kind": "OWNER_QUESTION", "task": task, "consultation": cid, "question": rec["question"],
+                 "options": list(rec["options"]), "digest": intake.question_digest(rec), "blocking": bool(rec.get("blocking")),
+                 "action": "the owner signs an owner operation CONSULTATION / answer naming the consultation, this digest and one "
+                           "option as its choice (tools/reviewer_cli.py owner-operation)"}
+                for task, cid, rec, denied in self._questions(project_id) if not denied]
+
+    def denied_questions(self, project_id: str) -> list[dict[str, Any]]:
+        """V-SEE-03: the blocking questions whose ASK the owner denied. Nothing asks them again, and their task stays suspended."""
+        return [{"kind": "OWNER_DENIED_QUESTION", "question": rec["question"], "task": task, "consultation": cid,
+                 "action": "the owner denied this question, so its task stays suspended: cancel the task, or change the requirements"}
+                for task, cid, rec, denied in self._questions(project_id) if denied and rec.get("blocking")]
+
+    def _questions(self, project_id: str) -> list[tuple[str, str, dict, bool]]:
+        with self.engine.store.read() as u:
+            return [(p.entity_id, cid, rec, _state_of(u, rec.get("approval")) == "DENIED")
+                    for p in u.projections.list("task") if p.data.get("project_id") == project_id and p.state not in FINISHED_TASK
+                    for cid, rec in sorted((thaw(p.data).get("consultations") or {}).items())
+                    if rec.get("status") == "OPEN" and not rec.get("recovery")]
+
+    def asked_as_question(self, approval: Mapping[str, Any]) -> bool:
+        """V-SEE-03: the owner sees this approval as a question with its options, so a yes or no to it would decide nothing (or end the
+        question): the ASK of an open question, and the ESCALATION of a task that is suspended until its question is answered."""
+        s = thaw(approval.get("subject") or {})
+        if s.get("type") != "task" or approval.get("kind") not in ("ASK", "ESCALATION"):
+            return False
+        with self.engine.store.read() as u:
+            t = u.projections.get("task", str(s.get("id")))
+        if t is None:
+            return False
+        mine = [r for r in (thaw(t.data).get("consultations") or {}).values() if r.get("status") == "OPEN" and not r.get("recovery")]
+        if approval["kind"] == "ASK":
+            return any(approval["id"] == r.get("approval") for r in mine)
+        return t.state == "SUSPENDED" and t.data.get("suspension_reason") == "CONSULTATION" and any(r.get("blocking") for r in mine)
+
+    def answer_question(self, project_id: str, target: Mapping[str, Any], principal: Mapping[str, str]) -> dict[str, Any]:
+        """RUN-05 (FR-RQ-06): the owner's authenticated answer (a signed owner operation): the consultation's ASK is granted by
+        the owner and the option they chose recorded with it; T11 then resumes a suspended task, whose next run reads the
+        answer. The grant comes first: a refused one (not an authorised human, a denied ask) records nothing. Safe to repeat."""
+        if set(target) != {"consultation", "digest", "choice"}:
+            raise ValidationError("an answer names exactly the consultation, its digest and the choice")
+        cid = str(target["consultation"])
+        with self.engine.store.read() as u:
+            found = [(p.entity_id, p.state, thaw(p.data)["consultations"][cid]) for p in u.projections.list("task")
+                     if p.data.get("project_id") == project_id and cid in (p.data.get("consultations") or {})]
+        if not found:
+            raise NotFound(f"consultation {cid} of project {project_id}")
+        task_id, state, rec = found[0]
+        if rec.get("recovery"):
+            raise ValidationError(f"consultation {cid} is a recovery consultation: the owner's grant of its ASK answers it")
+        if intake.question_digest(rec) != target["digest"]:
+            raise ValidationError(f"consultation {cid} is not the question this answer was signed for (another digest)")
+        if rec["status"] == "ANSWERED" and rec["answer"] == target["choice"]:
+            return rec
+        intake.answer_consultation(rec, choice=target["choice"], principal=principal, at=self.now())    # refused: nothing done
+        if state not in FINISHED_TASK:
+            ask = self.get("approval", self._request_ask(task_id, cid))
+            if ask.state == "REQUESTED":
+                try:
+                    self.approvals.grant(ask.entity_id, principal, ask.data["binds_digest"])
+                except PreconditionFailed as e:
+                    raise PolicyDenied(f"{principal.get('id')} may not answer consultation {cid}: "
+                                       f"{(e.extensions or {}).get('failed') or e}"[:1000]) from None
+            elif ask.state != "GRANTED":
+                raise ValidationError(f"the ASK {ask.entity_id} of consultation {cid} is {ask.state}")
+        return self.answer(task_id, cid, choice=target["choice"], principal=principal)
 
     def open_recovery_consultation(self, task_id: str, recovery: Mapping[str, Any], *,
                                    ask: Callable[[], str], ask_state: Callable[[str], str]) -> dict[str, Any]:
@@ -1311,6 +1672,76 @@ class RequirementsService:
                                       actor=ACTOR, idempotency_key=f"refused-constraint:{record_id}:{p.version}:"
                                                                    "ESCALATED", expected_version=p.version).version
 
+    def spec_held(self, project_id: str) -> list[str]:
+        """SW3-05: why no requirement of the project is submitted (Q01) now: a constraint the request states and the
+        verifier refused waits for its rewrite or for the owner. Empty when nothing waits."""
+        from asmh.core.api import ReadView
+        from asmh.req import constraints as RC
+        with self.engine.store.read() as u:
+            return RC.unsettled(ReadView(u), project_id)
+
+    def settle_escalated_constraints(self, project_id: str) -> list[str]:
+        """Internal review SW3-05 (CR-0024: "the constraint then goes to the owner"): maintenance. Each ESCALATED constraint
+        is ONE ask-only bounded wait of the owner (asked again when it lapses), and the owner's decision is used once:
+        GRANT = the owner drops the constraint, DENY = one more rewrite (A's DesignStageController opens the ELICITATION
+        rework). Trusts: the wait's own escalation, whose key and digest bind this record's content (WaitBounds)."""
+        from asmh.core.api import ReadView
+        from asmh.req import constraints as RC
+        if self.waits is None:
+            return []
+        out = []
+        with self.engine.store.read() as u:
+            lost = [(p.entity_id, p.data["rewritten_as"]) for p in ReadView(u).projections(f"record:{RC.REFUSED_RECORD}")
+                    if p.data.get("project_id") == project_id and RC.uncarried(ReadView(u), p.data)]
+        for cid, rid in sorted(lost):                           # FR-04-6: withdrawn with its requirement, which named no constraint
+            self.escalate_refused_constraint(cid, f"requirement {rid}, which carried it, was withdrawn", by=ACTOR["id"])
+        with self.engine.store.read() as u:
+            view = ReadView(u)
+            rows = [(p.entity_id, p.version, thaw(p.data)) for p in view.projections(f"record:{RC.REFUSED_RECORD}")
+                    if p.data.get("project_id") == project_id]
+        for cid, version, d in sorted(rows):
+            for past in d.get("decisions") or ():               # used; also after a crash between the two writes
+                self.waits.dispose(project_id, past["wait"], approval=past["approval"])
+            if d.get("status") != "ESCALATED":
+                continue
+            key = RC.escalation_key(cid, d)
+            dec = self.waits.owner_decision(project_id, key)
+            if dec is None:
+                why = str((d.get("escalation") or {}).get("reason") or "")
+                r = self.waits.escalate(
+                    project_id, key, f"the request's constraint \"{str(d.get('statement'))[:300]}\" cannot be verified as "
+                    f"rewritten ({why}). GRANT: drop this constraint from the product. DENY: keep it, the requirements "
+                    "agent gets one more rewrite. No requirement is submitted before the decision",
+                    details={"constraint": cid, "statement": d.get("statement"), "attempts": (d.get("attempts") or [])[-3:],
+                             "escalation": d.get("escalation")}, hold=False)
+                if r["action"] in ("WAIT_ESCALATED", "ESCALATION_REASKED"):
+                    out.append(f"refused constraint {cid}: the owner is asked ({r['escalation']})")
+                continue
+            state, approval, by = dec
+            data = RC.decided(d, drop=state == "GRANTED", approval=approval, by=by, key=key, at=self.now())
+            try:
+                self.engine.put_record(RC.REFUSED_RECORD, cid, data, project_id=project_id, actor=ACTOR,
+                                       idempotency_key=f"refused-constraint:{cid}:decision:{approval}",
+                                       expected_version=version)
+            except Conflict:
+                continue
+            self.waits.dispose(project_id, key, approval=approval)
+            out.append(f"refused constraint {cid}: {data['decisions'][-1]['outcome']} by the owner")
+        return out
+
+    def constraint_needs(self, project_id: str) -> list[dict]:
+        """SW3-05: a constraint sent back for a rewrite after the project left REQUIREMENTS: no agent writes requirements
+        any more, so it is a person's item, never silent."""
+        from asmh.core.api import ReadView
+        from asmh.req import constraints as RC
+        with self.engine.store.read() as u:
+            view = ReadView(u)
+            prj, back = view.projection("project", project_id), RC.sent_back(view, project_id)
+        if prj is None or back is None or prj.state in ("DISCOVERY", "REQUIREMENTS"):
+            return []
+        return [{"kind": "REFUSED_CONSTRAINT", "constraint": c, "statement": f["statement"],
+                 "action": "the owner changes the requirement that must carry this constraint"} for c, f in back[1].items()]
+
     def attach_review(self, project_id: str, *, report: Mapping[str, Any] | None = None) -> dict[str, Any] | None:
         """FR-RQ-07 automated specification review (S1.7.1): run the deterministic review over the project's DRAFT
         requirements (and the latest elicitation report, when given) and attach the report {rounds, unambiguity,
@@ -1361,18 +1792,52 @@ class RequirementsService:
         """CR-0021 section 6: for each elicitation-report ambiguity or conflict that names a request part and carries a
         proposed resolution (status no longer OPEN), record the resolution bound to the part and request digests and
         request the owner's ASK approval of it, once per exact record. Only the owner's grant resolves it (B)."""
+        from asmh.req import coverage
+        made = []
+        for aid, rec in self.proposed_resolutions(project_id).items():
+            with self.engine.store.read() as u:
+                if u.projections.get(f"record:{coverage.RESOLUTION_RECORD}", aid) is not None:
+                    continue             # asked already; a lapsed or lost ask is the plane's (LapsedQuestions, below)
+            try:
+                self.engine.put_record(coverage.RESOLUTION_RECORD, aid, rec, project_id=project_id, actor=ACTOR,
+                                       idempotency_key=f"request-resolution:{aid}", expected_version=0)
+            except Conflict:
+                continue                                           # already requested for exactly this record
+            self.approvals.request("ASK", {"type": coverage.RESOLUTION_SUBJECT, "id": aid},
+                                   binds_digest=coverage.resolution_binds_digest(rec), requested_by=ACTOR["id"])
+            made.append(aid)
+        return made
+
+    def ensure_resolution_asks(self, project_id: str) -> list[str]:
+        """Maintenance: request the ASK of every recorded resolution in force that has none (a crash between its record
+        and its request). Returns the resolution ids it asked about."""
+        from asmh.req import coverage
+        proposed = self.proposed_resolutions(project_id)
+        with self.engine.store.read() as u:
+            asked = {s["id"] for a in u.projections.list("approval") if (s := a.data.get("subject") or {})
+                     and s.get("type") == coverage.RESOLUTION_SUBJECT}
+            lost = [i for i in proposed if i not in asked
+                    and u.projections.get(f"record:{coverage.RESOLUTION_RECORD}", i) is not None]
+        for aid in lost:
+            self.approvals.request("ASK", {"type": coverage.RESOLUTION_SUBJECT, "id": aid},
+                                   binds_digest=coverage.resolution_binds_digest(proposed[aid]), requested_by=ACTOR["id"])
+        return lost
+
+    def proposed_resolutions(self, project_id: str) -> dict[str, dict[str, Any]]:
+        """resolution id -> its record, for every ambiguity or conflict of the elicitation reports in force that names a
+        request part of the accepted request and carries a proposed resolution (status no longer OPEN)."""
         from asmh.core.api import ReadView
         from asmh.req import coverage
         with self.engine.store.read() as u:
             view = ReadView(u)
             got = coverage.accepted_request(view, project_id)
             if got is None:
-                return []
+                return {}
             _, entries = coverage.report_entries(coverage.project_reports(view, project_id))
         rid, text = got
         parts = coverage.request_parts(text)
         by_id = {p["id"]: p for p in parts}
-        made = []
+        out = {}
         for e in entries:
             if e.get("status") == "OPEN" or not str(e.get("resolution") or "").strip():
                 continue
@@ -1380,20 +1845,8 @@ class RequirementsService:
                 for part in ([by_id[name]] if name in by_id else [p for p in parts if p["statement"] == name]):
                     rec = coverage.resolution_record(project_id=project_id, request_id=rid, request_text=text,
                                                      part=part, entry=e)
-                    aid = coverage.resolution_id(rec)
-                    with self.engine.store.read() as u:
-                        if u.projections.get(f"record:{coverage.RESOLUTION_RECORD}", aid) is not None:
-                            continue                               # already requested for exactly this record
-                    try:
-                        self.engine.put_record(coverage.RESOLUTION_RECORD, aid, rec, project_id=project_id,
-                                               actor=ACTOR, idempotency_key=f"request-resolution:{aid}",
-                                               expected_version=0)
-                    except Conflict:
-                        continue                                   # already requested for exactly this record
-                    self.approvals.request("ASK", {"type": coverage.RESOLUTION_SUBJECT, "id": aid},
-                                           binds_digest=coverage.resolution_binds_digest(rec), requested_by=ACTOR["id"])
-                    made.append(aid)
-        return made
+                    out[coverage.resolution_id(rec)] = rec
+        return out
 
     def submit_discovery(self, task: Mapping[str, Any], body: Mapping[str, Any], *, brownfield: bool) -> str:
         """Record the minimal discovery report on the project and request the DISCOVERY approval bound to its digest

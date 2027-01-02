@@ -23,6 +23,7 @@ from asmh.verify.manifest import (RequirementsView, RuntimeManifestRegistry, des
 from asmh.verify.product_runtime import ServiceSpec, compare_sessions, run_lifecycle, runtime_verdict, sandbox_isolated
 from asmh.verify.product_store import ProductEvidenceStore, run_runtime_session
 from asmh.verify.service import CONTROLLER, RUNNER_IMAGE, DockerExecutor, freeze, parse_junit
+from tests.dev.kernel_differences import left_out
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "design" / "baseline" / "tools"))
 from asmh_ref import oracles as ROR  # noqa: E402
@@ -276,7 +277,11 @@ def test_oracle_evaluate_matches_reference(oracle, obs):
         # S1.17.14 STR-13: ours is stricter than the reference only where the reference decided without an expectation, an
         # observation or a finite value
         assert ours[0] == "UNVERIFIABLE" and ref[0] in ("PASS", "FAIL"), (ours, ref)
-        assert ours[1] in ("no expected value in the oracle", "no observation", "oracle could not be evaluated: ValueError"), ours
+        # VER-05: the reference counts every number as a latency, also one that is infinite, a boolean or below 0
+        assert left_out("oracle_without_expectation", ours[1] in ("no expected value in the oracle", "no observation",
+                                                                  "oracle could not be evaluated: ValueError")) \
+            or left_out("latency_not_measured", oracle["type"] == "PERFORMANCE" and ours[1].startswith(
+                "no answer code or no latency measured for request(s)")), ours
 
 
 CHECK = st.fixed_dictionaries({"id": st.text(max_size=2)}, optional={
@@ -294,10 +299,10 @@ CHECK = st.fixed_dictionaries({"id": st.text(max_size=2)}, optional={
 @given(CHECK, st.lists(st.sampled_from(list(ROR.ORACLE_TYPES)), max_size=4))
 def test_check_spec_errors_match_reference(check, profile):
     try:
-        ref = ROR.check_spec_errors(check, profile)
+        ref = bool(ROR.check_spec_errors(check, profile))
     except Exception:
-        return                                           # malformed beyond what the reference handles
-    assert bool(OR.check_spec_errors(check, profile)) == bool(ref)
+        ref = True                                       # the reference crashed on it: ours must refuse it
+    assert bool(OR.check_spec_errors(check, profile)) == ref
 
 
 STEP = st.fixed_dictionaries({"do": st.sampled_from(["ui", "api", "restart", "expect_listed", "expect_stored", "check", "observe", "cli"])})
@@ -481,12 +486,26 @@ def test_declared_dependency_without_environment_service_is_unverifiable(tmp_pat
 
 
 @needs_grader
+@pytest.mark.parametrize("build", ["umask 077; sh build.sh", 'sh build.sh && chmod 000 "$ASMH_BUILD_OUT/dist/expenses_app.tar.gz"'], ids=["umask", "chmod"])
+def test_a_build_that_closes_its_output_gives_its_artifact(tmp_path, build):
+    """V-YDD-01, as an ordinary user: after `umask 077` in the build the artifact's folder belonged to the product's user alone and the build
+    was reported as failed. In a microVM (tests/dev/product_vm_everywhere.py) the installing user could not read it either."""
+    from asmh.verify.product_runtime import ProductSandbox
+    m = manifest()
+    m["build"] = {**m["build"], "command": ["sh", "-c", build]}
+    with ProductSandbox(sample(tmp_path), m, SERVICES) as sb:
+        assert sb.act({"op": "build"})["status"] == "PASS" and sb.act({"op": "install"})["status"] == "PASS"
+
+
+@needs_grader
 def test_product_sandbox_has_no_route_to_the_signing_service(tmp_path):
     """FR-VR-39: a stand-in signing service on the host's Docker network is reachable from an ordinary container (positive control)
     and unreachable from inside the product sandbox."""
-    from asmh.verify.product_runtime import ProductSandbox, _docker
+    from asmh.verify.product_runtime import ProductSandbox
+    from asmh.verify.product_vm import HostEngine
+    _docker = HostEngine().open().docker
     signer = "asmh-test-signer-" + tmp_path.name[-8:].replace("_", "")
-    _docker("run", "-d", "--name", signer, "-v", f"{SAMPLE / 'services'}:/svc:ro", RUNNER_IMAGE, "python", "-I", "/svc/ledger.py", check=True)
+    _docker("run", "-d", "--name", signer, "-v", f"{SAMPLE / 'services'}:/svc:ro", RUNNER_IMAGE, "python", "-I", "/svc/ledger.py")
     try:
         ip = json.loads(_docker("inspect", signer).stdout)[0]["NetworkSettings"]["Networks"]["bridge"]["IPAddress"]
         probe = ("import socket,sys\ntry:\n socket.create_connection((sys.argv[1], 9000), timeout=3); print('OPEN')\n"

@@ -18,6 +18,7 @@ from asmh.evals import production as P
 from asmh.evals import reviewers as R
 from asmh.evals.conductor import KEPT_OUTCOMES, Conductor
 from asmh.evals.results import EXECUTION_FORMAT, HEAD_FORMAT, verify_execution, verify_preregistration
+from asmh.evals.runner import GRADING
 from asmh.evals.trials import TrialRegister
 from tests.dev.test_trial_results import (BATCH, CANDIDATE, CRITERIA, ENV, GRADER, HARNESS, MODEL_ID, SERVICE,
                                           ComposedPlane, _sign, authority, mechanisms, p, prereg,  # noqa: F401
@@ -61,7 +62,7 @@ def synthetic_qa_register(use="QUALIFIED", entries=1):
     import tempfile
     from pathlib import Path
     from asmh.verify.api import register_entry
-    d = Path(tempfile.mkdtemp(prefix="asmh-qa-register-"))
+    d = Path(tempfile.mkdtemp(prefix="test-qa-register-"))
     head = b"\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20"
     es = [register_entry("ssh-ed25519 " + base64.b64encode(head + os.urandom(32)).decode(), f"qa-person-{i}",
                          use=use, registered_by="olivia", now="2026-12-19T00:00:00Z") for i in range(entries)]
@@ -145,6 +146,8 @@ class World:
     def _grade(self, task, cand, suite):
         self.graded.append((task, cand))
         return self.grade(task, cand, suite)
+    _grade.grading = GRADING              # P0EV-01: the port says how it grades
+    _grade.own_report = ()                # CR-0097: and that no test rests only on the candidate's own report
 
     def create(self, a, registration, budget):
         # the stand-in numbers projects in creation order; two trials creating at once took the same number (CI
@@ -483,7 +486,7 @@ def durable_end(monkeypatch):
     monkeypatch.setattr(Conductor, "_end", end)
 
 
-class Crash(Exception):
+class Crash(BaseException):
     """A process dying at a boundary (failure injection)."""
 
 
@@ -987,3 +990,18 @@ def test_a_trial_on_a_model_path_without_the_inventory_gate_never_starts(p, cond
     with pytest.raises(PolicyDenied, match="S1.17"):
         w.runner.run(_f(w)["trial_id"])
     assert w.reg.entries == {} and w.created == [] and w.runtime.launches == 0
+
+
+@pytest.mark.parametrize("says", [None, "IN_PROCESS/1"])
+def test_a_trial_does_not_start_on_a_grader_that_does_not_name_the_separated_method(p, conducted, says):
+    """P0EV-01, owner decision 31: the grader port is composed later, so it must say that it grades out of the candidate's reach."""
+    w = World(p)
+
+    def port(*a):
+        return w._grade(*a)
+    if says:
+        port.grading = says
+    w.runner.grader = port
+    with pytest.raises(PolicyDenied, match="names the method"):
+        w.runner.run(_f(w)["trial_id"])
+    assert w.runtime.launches == 0 and not w.graded and not w.created and not w.reg.entries.get(_f(w)["trial_id"])

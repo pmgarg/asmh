@@ -41,13 +41,25 @@ ITEMS = (
 ITEM_IDS = tuple(i for i, _ in ITEMS)
 _CMP = (r"at most|at least|no more than|no less than|not more than|not less than|up to|below|above|under|over|"
         r"less than|more than|fewer than|greater than|within|before|after|<=|>=|<|>|=")
-_NUM = re.compile(r"(?i)(?:\b(" + _CMP + r")\s+)?(?<![\w.])(-?\d+(?:[.,]\d+)?)(?:\s*(%|[a-z]+\b))?")
+_NUM = re.compile(r"(?i)(?:\b(" + _CMP + r")\s+)?(?<![\w.])(-?\d+(?:[.,]\d+)?)"
+                  r"(?:\s*(%|(?:(?:of|the|these|those|its|their|his|her|all)\s+)*[a-z]+\b))?")
+# a word after a number that only goes on with the sentence is no unit ("the total is 5 and ...")
+_NO_UNIT = frozenset("and or but nor so then than to from in on at by with without for if when while until unless is are was were be has have had "
+                     "do does as per a an the of that which who this not no it they before after below above under over within more less".split())
 _CONST = re.compile(r"\b[A-Z][A-Z0-9_]{1,}\b")
-_QUOTED = re.compile(r"[\"'`]([^\"'`]+)[\"'`]")
+_QUOTED = re.compile(r"[\"`]([^\"`]+)[\"`]|(?<!\w)'([^']+)'(?!\w)")       # an apostrophe opens no quotation
 _CMP_NORM = {"no more than": "at most", "not more than": "at most", "up to": "at most", "<=": "at most",
              "no less than": "at least", "not less than": "at least", ">=": "at least", "under": "below",
              "less than": "below", "fewer than": "below", "<": "below", "over": "above", "more than": "above",
              "greater than": "above", ">": "above"}
+
+
+def _unit(words: str) -> str:
+    """What a number counts, in one spelling: "20 notes", "20 of the notes" and "20 note" state the same (SW1-15)."""
+    w = words.lower().split()[-1] if words else ""
+    if w in _NO_UNIT:
+        return ""
+    return w[:-1] if len(w) > 3 and w.endswith("s") and not w.endswith(("ss", "us", "is")) else w
 
 
 def values(criterion: Mapping[str, Any]) -> frozenset[str]:
@@ -56,9 +68,9 @@ def values(criterion: Mapping[str, Any]) -> frozenset[str]:
     out = set()
     for cmp_, num, unit in _NUM.findall(text):
         c = _CMP_NORM.get(cmp_.lower(), cmp_.lower()) if cmp_ else ""
-        out.add(f"num:{c}:{num.replace(',', '.')}:{(unit or '').lower()}")
+        out.add(f"num:{c}:{num.replace(',', '.')}:{_unit(unit)}")
     out |= {f"const:{m}" for m in _CONST.findall(text)}
-    out |= {f"quoted:{m.strip()}" for m in _QUOTED.findall(text)}
+    out |= {f"quoted:{(a or b).strip()}" for a, b in _QUOTED.findall(text)}
     return frozenset(out)
 
 

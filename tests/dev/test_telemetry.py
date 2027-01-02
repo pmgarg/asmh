@@ -167,7 +167,8 @@ def test_model_tap_reads_usage_from_streamed_responses_without_changing_bytes():
     tap = ModelTap(calls.append, clock=lambda: float(next(clock)))
     body = (b'event: message_start\ndata: {"type":"message_start","message":{"model":"m1","usage":'
             b'{"input_tokens":10,"cache_read_input_tokens":3,"cache_creation_input_tokens":2,"output_tokens":1}}}\n\n'
-            b'event: message_delta\ndata: {"type":"message_delta","usage":{"output_tokens":7}}\n\n')
+            b'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"},'
+            b'"usage":{"output_tokens":7}}\n\n')
     tap.request(b"POST /v1/messages HTTP/1.1\r\n")
     tap.request(b"more request bytes")
     whole = b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % len(body) + body

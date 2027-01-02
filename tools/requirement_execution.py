@@ -107,8 +107,9 @@ import subprocess
 import sys
 import xml.etree.ElementTree as ET
 import zipfile
+from functools import lru_cache
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Collection
 
 ROOT = Path(__file__).resolve().parents[1]
 EVIDENCE_DIR = "candidates/integration/phase1-execution"
@@ -133,7 +134,7 @@ OUTPUT_PATHS = ("candidates/integration/phase1-requirement-checklist.json",
 PROPS = ("asmh.commit", "asmh.tree", "asmh.dirty")
 CI_REPO = "pmgarg/asmh"
 CI_WORKFLOW = ".github/workflows/ci.yml"
-CI_JOB = re.compile(r"python-shard \(([0-9]+)\)( \[push\])?")
+CI_JOB = re.compile(r"python-shard \(([0-9]+)\)( \[(push|schedule|workflow_dispatch)\])?")
 CI_FIELDS = ("repository", "workflow", "run_id", "run_attempt", "head_sha", "shard", "job_id", "job_name",
              "job_conclusion", "artifact_id", "artifact_name", "artifact_digest", "zip", "xml_sha256")
 CI_VERIFY_NOTE = "CI (verify with tools/requirement_execution.py verify-ci)"
@@ -167,7 +168,9 @@ CI_TEST_STEP = "Developer and acceptance tests, shard"     # ci.yml: "<this> ${{
 CI_UPLOAD_STEP = re.compile(r"Run actions/upload-artifact@[0-9a-f]{40}")   # ci.yml's `if: always()` report upload
 CI_STAGES = ("SUCCESS", "CANCELLED", "FAILED")
 # pytest's short test summary lines in a GitHub job log ("<timestamp> FAILED tests/x.py::test - reason")
-FAILED_LINE = re.compile(r"^(?:\d{4}-\d\d-\d\dT[0-9:.]+Z )?(?:FAILED|ERROR) (tests/[^\s]+?)(?: - .*)?$")
+FAILED_LINE = re.compile(r"^(?:\d{4}-\d\d-\d\dT[0-9:.]+Z )?(?:FAILED|ERROR) (tests/.*)$")
+# P0B-02: what the line names: a file or test without a space, or a test case whose id in brackets may hold any text
+FAILED_NODE = re.compile(r"(tests/[^\s\[]+(?:\[.*?\])?)(?: - |$)")
 
 
 def git(root: Path, *args: str) -> str | None:
@@ -180,10 +183,12 @@ def is_output(path: str) -> bool:
 
 
 def dirty_paths(root: Path) -> list[str]:
-    out = git(root, "status", "--porcelain", "--untracked-files=all")
-    if out is None:
+    # V-IA-04: --no-renames names a moved file at both its places (its old name is what is missing), -z gives every name unquoted
+    r = subprocess.run(["git", "-C", str(root), "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all"],
+                       capture_output=True)
+    if r.returncode != 0:
         return ["<not a git work tree>"]
-    return [ln[3:].split(" -> ")[-1].strip('"') for ln in out.splitlines() if ln.strip()]
+    return [os.fsdecode(x)[3:] for x in r.stdout.split(b"\0") if x]
 
 
 def provenance(root: Path = ROOT) -> dict[str, str]:
@@ -447,13 +452,23 @@ def ingest(junit: Path, root: Path = ROOT, record_path: Path | None = None) -> d
     return rec
 
 
+def _changed_paths(root: Path, commit: str, candidate: str) -> list[str] | None:
+    """Every path that differs between two commits, or None when git cannot tell (never "nothing changed"). P0EV-03: a
+    moved file counts under both names and names are read unquoted (-z)."""
+    r = subprocess.run(["git", "-C", str(root), "diff", "--no-renames", "--name-only", "-z", commit, candidate],
+                       capture_output=True)
+    return None if r.returncode else [os.fsdecode(x) for x in r.stdout.split(b"\0") if x]
+
+
 def candidate_equivalent(commit: str, candidate: str, root: Path) -> str | None:
     """None when evidence produced at `commit` describes the candidate's code, else why not."""
     if commit == candidate:
         return None
     if git(root, "merge-base", "--is-ancestor", commit, candidate) is None:
         return f"stale: commit {commit[:12]} is not the candidate {candidate[:12]} nor its ancestor"
-    changed = (git(root, "diff", "--name-only", commit, candidate) or "").splitlines()
+    changed = _changed_paths(root, commit, candidate)
+    if changed is None:
+        return f"stale: the files changed between {commit[:12]} and the candidate {candidate[:12]} cannot be read"
     other = [p for p in changed if not is_output(p)]
     if other:
         return (f"stale: commit {commit[:12]} differs from the candidate {candidate[:12]} in {len(other)} file(s) "
@@ -464,10 +479,15 @@ def candidate_equivalent(commit: str, candidate: str, root: Path) -> str | None:
 # CR-0047 (owner speed-up decision 2026-12-24, item 3): a run of KVM workflow W at an ancestor of the candidate still
 # describes the candidate when every file that differs between them is KVM-INERT for W: a checklist output, a
 # requirement/ledger/CR paper (KVM_INERT_DIRS, KVM_INERT_FILES), a Markdown file outside the code trees, ANOTHER
-# workflow file under .github/workflows/, or a .py file under tests/ or tools/ that W cannot execute at either commit
-# (outside kvm_closure). Everything else (asmh/, evals/, W's own workflow file, the rest of .github/, lock files, data
-# files under tests/ or tools/, any file in W's closure, anything unparsable) is KVM-relevant: W must run again. CI
-# evidence keeps the exact rule (candidate_equivalent): only KVM records use this one.
+# workflow file under .github/workflows/, or a test module `test_*.py` under tests/ or tools/ outside kvm_closure at both
+# commits. Everything else (asmh/, evals/, W's own workflow file, the rest of .github/, lock files, data files under tests/
+# or tools/, any file in W's closure, anything unparsable) is KVM-relevant: W must run again. The closure follows only what
+# source text names, and a harness can load a helper in ways no text shows (importlib, a shell script, a copied folder, a name
+# put together while it runs). So (DEC28, CR-0100) a .py file under tests/ or tools/ that is no test module counts as such a
+# dependency although the closure does not hold it, and so does a file whose name, or a CR paper whose path, stands anywhere in
+# the text of a closure file (kvm_named). And a test module is inert only when the closure is shown to be complete (kvm_open): with a
+# load that is not resolved, or a test discovery, every changed test module counts too. CI evidence keeps the exact rule
+# (candidate_equivalent): only KVM records use this one.
 KVM_INERT_DIRS = ("candidates/", "governance/change-requests/", "governance/handoffs/")
 KVM_INERT_FILES = ("governance/implementation-ledger.json",)
 KVM_CODE_TREES = ("asmh/", "evals/", "tests/", "tools/", ".github/")
@@ -475,79 +495,252 @@ _KVM_PY_PATH = re.compile(r"(?<![A-Za-z0-9_./-])((?:tests|tools)/[A-Za-z0-9_/.-]
 _KVM_MODULE = re.compile(r"(?:tests|tools)(?:\.[A-Za-z_][A-Za-z0-9_]*)+")
 
 
-def _git_files(root: Path, rev: str) -> set[str]:
-    return set((git(root, "ls-tree", "-r", "--name-only", rev) or "").splitlines())
+def _git_blobs(root: Path, rev: str) -> dict[str, str]:
+    """{path: blob id} of the commit's files, names unquoted."""
+    r = subprocess.run(["git", "-C", str(root), "ls-tree", "-r", "-z", rev], capture_output=True)
+    rows = (os.fsdecode(x).partition("\t") for x in r.stdout.split(b"\0") if x) if r.returncode == 0 else ()
+    return {name: meta.split()[2] for meta, _, name in rows}
 
 
-def _module_files(mod: str, files: set[str]) -> list[str]:
+def _module_files(mod: str, files: Collection[str]) -> list[str]:
     base = mod.replace(".", "/")
     return [f for f in (base + ".py", base + "/__init__.py") if f in files]
+
+
+@lru_cache(maxsize=None)
+def _names_in(root: Path, blob: str, pkg: str) -> tuple[frozenset[str], frozenset[str]] | None:
+    """(modules, paths) that the Python source `blob`, a file of package `pkg`, imports or names: every imported module (also a bare
+    name, which harness files use after a `sys.path.insert`), the tests.* and tools.* modules and the paths under tests/ and tools/ in
+    its strings, and a string that is only a file name `x.py`; None when it cannot be read or parsed. Kept by the blob's id, which is its content: the same file of another commit is not read
+    and parsed again (the checklist asks for the closure of every KVM record's commit)."""
+    import ast
+    src = git(root, "cat-file", "blob", blob)
+    try:
+        tree = ast.parse(src if src is not None else "\0")
+    except (SyntaxError, ValueError):
+        return None
+    mods: set[str] = set()
+    paths: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            mods |= {a.name for a in node.names}
+        elif isinstance(node, ast.ImportFrom):
+            if node.level:
+                parts = pkg.split(".")
+                if node.level - 1 > len(parts):
+                    return None
+                stem = ".".join(parts[:len(parts) - (node.level - 1)])
+                base = f"{stem}.{node.module}" if node.module else stem
+            else:
+                base = node.module or ""
+            mods |= {base} | {f"{base}.{a.name}" for a in node.names}
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            mods |= set(_KVM_MODULE.findall(node.value))
+            paths |= set(_KVM_PY_PATH.findall(node.value))
+            if re.fullmatch(r"\w+\.py", node.value):
+                mods.add(node.value[:-3])
+    return frozenset(mods - {""}), frozenset(paths)
 
 
 def kvm_closure(root: Path, rev: str, workflow: str) -> set[str] | None:
     """The .py files under tests/ and tools/ the KVM workflow file `workflow` at `rev` can execute: the files it
     names, every conftest.py and package __init__.py under tests/ and tools/, and transitively every tests.* / tools.*
-    module they import (absolute or relative) or name as a module string or a tests/ or tools/ path. None when a
+    module they import (absolute or relative) or name as a module string or a tests/ or tools/ path, and every module they
+    import, or file they name, by its bare name that lies in their own folder, in tools/ or in tests/dev/ (FR-16-1). None when a
     file of the closure cannot be read or parsed (the caller then treats every changed file as relevant)."""
-    import ast
-    files = _git_files(root, rev)
+    commit = git(root, "rev-parse", "--verify", "-q", f"{rev}^{{commit}}")
+    got = _closure_at(root, commit, workflow) if commit else None
+    return None if got is None else set(got)
+
+
+@lru_cache(maxsize=None)
+def _closure_at(root: Path, commit: str, workflow: str) -> frozenset[str] | None:
+    """kvm_closure at an exact commit (its id, never a name that can move)."""
+    files = _git_blobs(root, commit)
     if not files:
         return None
+
+    def of_module(mod: str) -> set[str]:                     # a package's __init__ runs on import of its children
+        parts = mod.split(".")
+        return {f for i in range(1, len(parts) + 1) for f in _module_files(".".join(parts[:i]), files)}
     todo = {f for f in files if f.startswith(("tests/", "tools/")) and f.endswith(("/conftest.py", "/__init__.py"))}
-    for wf in [workflow] if workflow in files else []:
-        text = git(root, "show", f"{rev}:{wf}")
+    if workflow in files:
+        text = git(root, "cat-file", "blob", files[workflow])
         if text is None:
             return None
         todo |= {m for m in _KVM_PY_PATH.findall(text) if m in files}
         for m in _KVM_MODULE.findall(text):                  # `-p tests.dev.scenario_hits`, `python -m tools.x`
-            parts = m.split(".")
-            for i in range(1, len(parts) + 1):
-                todo |= set(_module_files(".".join(parts[:i]), files))
+            todo |= of_module(m)
     seen: set[str] = set()
     while todo:
         f = todo.pop()
         if f in seen:
             continue
         seen.add(f)
-        src = git(root, "show", f"{rev}:{f}")
-        try:
-            tree = ast.parse(src if src is not None else "\0", filename=f)
-        except (SyntaxError, ValueError):
-            return None
         pkg = f.rsplit("/", 1)[0].replace("/", ".")
-        for node in ast.walk(tree):
-            mods: list[str] = []
-            if isinstance(node, ast.Import):
-                mods = [a.name for a in node.names]
-            elif isinstance(node, ast.ImportFrom):
-                if node.level:
-                    parts = pkg.split(".")
-                    if node.level - 1 > len(parts):
-                        return None
-                    stem = ".".join(parts[:len(parts) - (node.level - 1)])
-                    base = f"{stem}.{node.module}" if node.module else stem
-                else:
-                    base = node.module or ""
-                mods = [base] + [f"{base}.{a.name}" for a in node.names]
-            elif isinstance(node, ast.Constant) and isinstance(node.value, str):
-                mods = [m for m in _KVM_MODULE.findall(node.value)]
-                todo |= {m for m in _KVM_PY_PATH.findall(node.value) if m in files}
-            for m in mods:
-                if m.split(".")[0] in ("tests", "tools"):
-                    parts = m.split(".")
-                    for i in range(1, len(parts) + 1):        # a package's __init__ runs on import of its children
-                        todo |= set(_module_files(".".join(parts[:i]), files))
-    return seen
+        names = _names_in(root, files[f], pkg)
+        if names is None:
+            return None
+        todo |= {p for p in names[1] if p in files}
+        for m in names[0]:
+            if m.split(".")[0] in ("tests", "tools"):
+                todo |= of_module(m)
+            else:                                            # `sys.path.insert(0, ".../tools"); import qualify_slice`
+                for folder in {pkg, "tools", "tests.dev"}:
+                    todo |= of_module(f"{folder}.{m}")
+    return frozenset(seen)
 
 
-def kvm_inert(path: str, closure: set[str], workflow: str) -> bool:
-    """True when a change to `path` cannot change what the KVM workflow file `workflow` executed (CR-0047)."""
-    if is_output(path) or path.startswith(KVM_INERT_DIRS) or path in KVM_INERT_FILES:
+@lru_cache(maxsize=None)
+def _words_in(root: Path, blob: str) -> frozenset[str] | None:
+    """The words of a text (letters, digits and `_`) and its paths under governance/change-requests/, kept by the blob's id like _names_in."""
+    text = git(root, "cat-file", "blob", blob)
+    return None if text is None else frozenset(re.findall(r"\w+", text)) | frozenset(
+        re.findall(r"governance/change-requests/[\w./-]*\w", text))
+
+
+@lru_cache(maxsize=None)
+def _closure_words(root: Path, commit: str, workflow: str) -> frozenset[str] | None:
+    """Every such word and path in the closure files of the workflow at an exact commit, and in the workflow file."""
+    files, closure = _git_blobs(root, commit), _closure_at(root, commit, workflow)
+    got = [None] if closure is None else [_words_in(root, files[f]) for f in closure | ({workflow} & set(files))]
+    return None if None in got else frozenset().union(*got)
+
+
+def kvm_named(root: Path, rev: str, workflow: str, paths: Collection[str]) -> set[str] | None:
+    """Those of `paths` that a closure file of `workflow` at `rev`, or the workflow file, names in its text (code, string or comment): a
+    test module by its bare name, a paper by its path. None when a file cannot be read."""
+    commit = git(root, "rev-parse", "--verify", "-q", f"{rev}^{{commit}}")
+    words = _closure_words(root, commit, workflow) if commit else None
+    return None if words is None else {p for p in paths if (Path(p).stem if p.endswith(".py") else p) in words}
+
+
+# CR-0100: a test module outside the closure is inert only when the closure is SHOWN to hold all that the workflow loads: every step
+# of the workflow and every line of a closure file is of a kind listed here. Anything else (another library, a started process, a listed
+# folder, asmh/ itself, a shell script) can load or discover a test module, so it leaves the question open.
+_KVM_PLAIN_IMPORTS = frozenset(
+    "__future__ abc base64 collections copy dataclasses datetime decimal enum fractions functools hashlib hmac itertools json math operator "
+    "pathlib pytest re secrets statistics string struct textwrap time typing uuid".split())
+_KVM_LOADING_NAMES = frozenset(
+    "__builtins__ __import__ __loader__ __spec__ attrgetter breakpoint builtins compile eval exec getattr glob globals importlib importorskip "
+    "inspect iterdir locals main methodcaller os pytest_plugins pytester rglob run_path syspath_prepend testdir vars walk".split())
+_KVM_PLAIN_SYS = frozenset("argv byteorder executable exit maxsize platform stderr stdin stdout version version_info".split())
+_KVM_STEP_WORD = re.compile(r"python3?|-[BIqv]|-m|-p|pytest|((?:tests|tools)/[\w/.-]+\.py)(?:::\w+)*|((?:tests|tools)(?:\.\w+)+)")
+
+
+@lru_cache(maxsize=None)
+def _loads_in(root: Path, blob: str) -> tuple[str | None, frozenset[str]]:
+    """(the first thing in the Python source `blob` that can load or list files no text names, or None; the first names of the libraries
+    it imports), kept by the blob's id like _names_in. A load whose module is a text constant is resolved: the closure follows it."""
+    import ast
+    try:
+        tree = ast.parse(git(root, "cat-file", "blob", blob) or "")
+    except (SyntaxError, ValueError):
+        return "a file that cannot be parsed", frozenset()
+    libs: set[str] = set()
+    plain: set[ast.AST] = set()                              # parts of a load that is resolved
+    for node in ast.walk(tree):                              # goes from the outside in: a call comes before its parts
+        if node in plain:
+            continue
+        line = f"line {getattr(node, 'lineno', 0)}"
+        if isinstance(node, ast.Import):
+            libs |= {a.name.split(".")[0] for a in node.names} - {"sys", "importlib"}
+            if any(a.name.split(".")[0] in ("sys", "importlib") and (a.asname or "." in a.name) for a in node.names):
+                return f"{line}: {ast.unparse(node)}", frozenset()
+            continue
+        if isinstance(node, ast.ImportFrom):
+            if not node.level:
+                libs.add((node.module or "").split(".")[0])
+            if _KVM_LOADING_NAMES & {a.name for a in node.names} or any(a.name == "*" for a in node.names):
+                return f"{line}: {ast.unparse(node)}", frozenset()
+            continue
+        if isinstance(node, ast.Call) and not node.keywords and all(isinstance(a, ast.Constant) for a in node.args):
+            call = ast.unparse(node.func)
+            if call == "importlib.import_module" and len(node.args) == 1 and _KVM_MODULE.fullmatch(str(node.args[0].value)) \
+                    or call == "sys.path.insert" and len(node.args) == 2 and node.args[1].value in ("tools", "tests/dev"):
+                plain |= set(ast.walk(node.func))
+                continue
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "sys" and node.attr in _KVM_PLAIN_SYS:
+            plain.add(node.value)
+            continue
+        name = node.id if isinstance(node, ast.Name) else node.attr if isinstance(node, ast.Attribute) else \
+            node.name if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) else node.arg if isinstance(node, ast.arg) else ""
+        if name in _KVM_LOADING_NAMES or name == "sys" or name.startswith("pytest_col") \
+                or isinstance(node, ast.Attribute) and name.startswith("__"):
+            return f"{line}: {name}", frozenset()
+    return None, frozenset(libs)
+
+
+def _step_open(text: str, files: Collection[str]) -> str | None:
+    """The first command of a workflow step that does more than start named Python files of the repository, or None."""
+    import shlex
+    for cmd in text.replace("\\\n", " ").splitlines():
+        try:
+            words = shlex.split(cmd, comments=True)
+        except ValueError:
+            return cmd.strip()
+        hits = [_KVM_STEP_WORD.fullmatch(w) for w in words]
+        named = [m[1] for m in hits if m and m[1]]
+        if words and (words[0] not in ("python", "python3") or None in hits or any(f not in files for f in named)
+                      or not named and ("pytest" in words or not any(m[2] for m in hits))):       # pytest without a file discovers
+            return cmd.strip()
+    return None
+
+
+@lru_cache(maxsize=None)
+def _open_at(root: Path, commit: str, workflow: str) -> str | None:
+    """Why the closure of `workflow` at an exact commit is not shown to hold every file the workflow loads, or None when it is."""
+    import yaml
+    files, closure = _git_blobs(root, commit), _closure_at(root, commit, workflow)
+    if closure is None or workflow not in files:
+        return f"{workflow} or its closure cannot be read"
+    try:
+        doc = yaml.safe_load(git(root, "cat-file", "blob", files[workflow]) or "")
+        jobs = doc["jobs"].values()
+        extra = set(doc) - {"name", "on", True, "permissions", "concurrency", "jobs"}
+        for job in jobs:
+            extra |= set(job) - {"name", "if", "needs", "runs-on", "timeout-minutes", "permissions", "steps"}
+            for step in job["steps"]:
+                extra |= set(step) - {"name", "id", "if", "uses", "with", "run", "timeout-minutes"}
+                if not re.match(r"actions/[\w-]+@", step.get("uses", "actions/x@")):
+                    return f"{workflow}: {step['uses']}"
+                if why := _step_open(step.get("run", ""), files):
+                    return f"{workflow}: {why[:120]}"
+    except (yaml.YAMLError, AttributeError, KeyError, TypeError):
+        return f"{workflow} is of no known form"
+    if extra:
+        return f"{workflow}: {sorted(map(str, extra))[0]}"
+    for f in ("pytest.ini", ".pytest.ini", "pyproject.toml", "tox.ini", "setup.cfg"):
+        if f in files and re.search(r"addopts[^\n]*(?:-p|tests|tools|pyargs|\[\s*$)", git(root, "cat-file", "blob", files[f]) or "", re.M):
+            return f"{f}: addopts"
+    for f in sorted(closure):
+        why, libs = _loads_in(root, files[f])
+        folders = {f.rsplit("/", 1)[0], "tools", "tests/dev"}
+        lib = next((x for x in sorted(libs - _KVM_PLAIN_IMPORTS - {"tests", "tools"})
+                    if not any(_module_files(f"{folder}/{x}", files) for folder in folders)), None)
+        if why or lib:
+            return f"{f} {why}" if why else f"{f}: the library {lib}"
+    return None
+
+
+def kvm_open(root: Path, rev: str, workflow: str) -> str | None:
+    """Why the closure of `workflow` at `rev` is not established (unresolved dynamic loading or automatic test discovery, CR-0100), else None."""
+    commit = git(root, "rev-parse", "--verify", "-q", f"{rev}^{{commit}}")
+    return _open_at(root, commit, workflow) if commit else f"no commit {rev[:12]}"
+
+
+def kvm_inert(path: str, closure: set[str], workflow: str, *, closed: bool = False) -> bool:
+    """True when a change to `path` cannot change what the KVM workflow file `workflow` executed (CR-0047, CR-0100). `closure`: with the
+    files that closure files name (kvm_named). `closed`: that closure is shown to be complete (kvm_open); a test module is inert only then,
+    and so is a program that lies among the papers."""
+    if is_output(path) or path in KVM_INERT_FILES:
         return True
+    if path.startswith(KVM_INERT_DIRS):
+        return path not in closure and (closed or not path.endswith((".py", ".sh", ".yml", ".yaml")))
     if path.startswith(".github/workflows/") and path.count("/") == 2 and path != workflow:
         return True
     if path.startswith(("tests/", "tools/")):
-        return path.endswith(".py") and path not in closure
+        return closed and re.fullmatch(r"test_\w*\.py", path.rsplit("/", 1)[-1]) is not None and path not in closure
     return path.endswith(".md") and not path.startswith(KVM_CODE_TREES)
 
 
@@ -559,17 +752,29 @@ def kvm_candidate_equivalent(commit: str, candidate: str, root: Path, workflow: 
         return None
     if git(root, "merge-base", "--is-ancestor", commit, candidate) is None:
         return f"stale: commit {commit[:12]} is not the candidate {candidate[:12]} nor its ancestor"
-    changed = (git(root, "diff", "--name-only", commit, candidate) or "").splitlines()
+    changed = _changed_paths(root, commit, candidate)
+    if changed is None:
+        return f"stale: the files changed between {commit[:12]} and the candidate {candidate[:12]} cannot be read"
     if all(is_output(p) for p in changed):
         return None
     a, b = kvm_closure(root, commit, workflow), kvm_closure(root, candidate, workflow)
     if a is None or b is None:
         return (f"stale: the KVM closure of {commit[:12]} or {candidate[:12]} cannot be read, so every changed file "
                 "counts as KVM-relevant")
-    other = [p for p in changed if not kvm_inert(p, a | b, workflow)]
+    asked = [p for p in changed if p.endswith(".py") or p.startswith("governance/change-requests/")]
+    named = [kvm_named(root, rev, workflow, asked) for rev in (commit, candidate)] if asked else [set(), set()]
+    if None in named:
+        return f"stale: a file of the KVM closure of {commit[:12]} or {candidate[:12]} cannot be read"
+    names = a.union(b, *named)
+    other = [p for p in changed if not kvm_inert(p, names, workflow)]
+    why = ""
+    if other and all(kvm_inert(p, names, workflow, closed=True) for p in other):         # only then the answer hangs on it
+        if not (why := kvm_open(root, commit, workflow) or kvm_open(root, candidate, workflow) or ""):
+            return None
+        why = f"; what the workflow loads cannot be established: {why}"
     if other:
         return (f"stale: commit {commit[:12]} differs from the candidate {candidate[:12]} in {len(other)} KVM-relevant "
-                f"file(s) (e.g. {other[0]}; CR-0047)")
+                f"file(s) (e.g. {other[0]}; CR-0047, CR-0100{why})")
     return None
 
 
@@ -829,12 +1034,17 @@ def _attempt_failures(inventories: dict[str, dict], records: list, passed: dict[
 
 
 def failing_nodes(log: bytes) -> list[str]:
-    """The test nodes a pytest run in a GitHub job log reports FAILED or ERROR (its short test summary)."""
+    """The test nodes a pytest run in a GitHub job log reports FAILED or ERROR (its short test summary). P0B-02: none when a line
+    cannot be read in one way only: the failure is then of no named test, and counts for the whole shard."""
     out = set()
     for line in log.decode("utf-8", "replace").splitlines():
         m = FAILED_LINE.match(line.strip())
-        if m:
-            out.add(m.group(1))
+        if not m:
+            continue
+        node = FAILED_NODE.match(m.group(1))
+        if node is None or "[" in node.group(1) and "] - " in m.group(1)[node.end():]:
+            return []
+        out.add(node.group(1))
     return sorted(out)
 
 
@@ -907,6 +1117,17 @@ def _inventory(fmt: str, workflow: str, head: str, runs: list[dict]) -> dict:
     return inv
 
 
+NO_RUNNER = {"id": 0, "name": ""}                       # what GitHub's job listing says of a job that waits for a machine
+
+
+def _no_machine(j: dict) -> bool:
+    """P0D-02: a job that was cancelled while it waited for a machine, as GitHub lists it: completed, cancelled, runner_id 0,
+    no runner name, no step. GitHub keeps no log for it (HTTP 404), and nothing of it ran. An answer that leaves one of
+    these fields out is not that (fail closed: its log is then asked for)."""
+    return (j.get("status"), j.get("conclusion")) == ("completed", "cancelled") and j.get("steps") == [] \
+        and type(j.get("runner_id")) is int and {"id": j["runner_id"], "name": j.get("runner_name")} == NO_RUNNER
+
+
 def ci_stage(sh: dict) -> str:
     """Stage of one python-shard job execution of the CI attempt inventory (checkpoint 28, Y10; mirrors kvm_stage):
       SUCCESS    conclusion success
@@ -916,7 +1137,7 @@ def ci_stage(sh: dict) -> str:
                  ("... shard N/"), completed and `skipped`; every step before it completed and success / skipped /
                  cancelled (none failed); every step after it skipped, or GitHub's own post steps ("Complete job",
                  "Post Run ...") or the workflow's `if: always()` upload-artifact step (it uploads the report, runs no
-                 test)
+                 test); or the job never got a machine (_no_machine): GitHub names no runner and lists no step for it
       FAILED     anything else, fail closed: any other conclusion (failure, timed_out, skipped, ...), the steps absent /
                  empty / malformed, the test step missing, renamed, of another shard or listed twice, a test step that
                  started (in progress, cancelled, failure, success), a failed step before it, a step run after it
@@ -927,6 +1148,8 @@ def ci_stage(sh: dict) -> str:
     if c == "success":
         return "SUCCESS"
     steps, k = sh.get("steps"), sh.get("shard")
+    if c == "cancelled" and steps == [] and sh.get("runner") == NO_RUNNER:
+        return "CANCELLED"                                  # P0D-02: cancelled in the queue, nothing ran
     if c != "cancelled" or not isinstance(steps, list) or not steps or type(k) is not int:
         return "FAILED"
     if any(not isinstance(x, dict) or type(x.get("number")) is not int or not isinstance(x.get("name"), str)
@@ -968,7 +1191,7 @@ def attempt_inventory(head: str, fetch: Callable[[str], bytes]) -> dict:
     """The candidate's CI attempt history as GitHub lists it (CP25-05): every run of CI_REPO's CI_WORKFLOW for the
     exact head SHA whose event tests the head commit (push, schedule, workflow_dispatch: `_head_runs`), every attempt
     1..run_attempt of each, each attempt's python-shard jobs (a job of an earlier attempt listed again by a re-run, same
-    name and timestamps, is `carried_from` that attempt), and for every failed shard job that ran, the failing nodes its
+    name and timestamps, is `carried_from` that attempt), and for every failed shard job that got a machine, the failing nodes its
     GitHub job log names, with its GitHub step list and stage (`ci_stage`, Y10). Refused (CIRefused) when the answer
     is incomplete (a truncated listing, an unfinished run, an attempt or a failed job's log that cannot be read) or not
     this repository's workflow. A pull-request run (GitHub's
@@ -997,7 +1220,10 @@ def attempt_inventory(head: str, fetch: Callable[[str], bytes]) -> dict:
                 entry = {"shard": k, "job_id": j.get("id"), "job_name": j.get("name"), "conclusion": j.get("conclusion"),
                          "started_at": j.get("started_at"), "completed_at": j.get("completed_at"),
                          "carried_from": carried, "failed_nodes": None, "log_sha256": None}
-                if carried is None and j.get("conclusion") != "success":
+                if carried is None and _no_machine(j):
+                    entry.update(failed_nodes=[], steps=[], runner=dict(NO_RUNNER))
+                    entry["stage"] = ci_stage(entry)
+                elif carried is None and j.get("conclusion") != "success":
                     try:
                         log = fetch(f"repos/{CI_REPO}/actions/jobs/{j.get('id')}/logs")
                     except Exception as ex:   # noqa: BLE001 - an unreadable failure is a missing attempt record
@@ -1458,6 +1684,8 @@ def verify_ci(root: Path = ROOT, record_path: Path | None = None, fetch: Callabl
                     raise CIRefused("the downloaded artifact differs from the recorded digest or the stored zip")
         except CIRefused as ex:
             problems.append(f"{name}: {ex}")
+    if not recs and not krecs:
+        problems.append(f"no CI or KVM record in {EVIDENCE_DIR}: nothing was verified")        # P0B-03
     out = {"checked": len(recs), "problems": problems}
     if cancelled:
         out["cancelled_executions"] = cancelled
@@ -2386,8 +2614,9 @@ def _inventory_diff(mine: dict, theirs: dict) -> list[str]:
 
 # --------------------------------------------------------------------------------------------- local run
 def run_local(nodes: list[str], root: Path = ROOT, batch: int = 8, python: str = sys.executable,
-              basetemp: str | None = None) -> list[dict]:
-    """Run the mapped nodes on the committed, clean candidate; one JUnit report per batch of test files."""
+              basetemp: str | None = None, failed: list[str] | None = None) -> list[dict]:
+    """Run the mapped nodes on the committed, clean candidate; one JUnit report per batch of test files. `failed` receives a
+    line for every batch that did not pass or wrote no report."""
     prov = provenance(root)
     if prov["asmh.dirty"] != "false":
         raise SystemExit("refusing: the work tree is not clean, so no run could be bound to a commit")
@@ -2406,9 +2635,14 @@ def run_local(nodes: list[str], root: Path = ROOT, batch: int = 8, python: str =
         sel = [n for f in group for n in by_file[f]]
         print(f"batch {i // batch}: {len(group)} files, {len(sel)} nodes", flush=True)
         before = provenance(root)                  # a batch after a test dirtied the tree is recorded as dirty
-        subprocess.run(args + sel, cwd=root)
+        junit.unlink(missing_ok=True)              # P0B-04: never the report of an earlier run
+        code = subprocess.run(args + sel, cwd=root).returncode
+        if code and failed is not None:
+            failed.append(f"batch {i // batch}: pytest ended with {code}")
         if not junit.is_file():
             print(f"batch {i // batch}: no junit written", flush=True)
+            if failed is not None and not code:
+                failed.append(f"batch {i // batch}: no report")
             continue
         if before["asmh.commit"] != prov["asmh.commit"]:
             raise SystemExit("refusing: HEAD moved during the run")
@@ -2478,9 +2712,12 @@ def main(argv: list[str]) -> int:
                     if funcs.get(n["id"].split("[", 1)[0], {}).get("collected")})
     if a.only:
         nodes = [n for n in nodes if n.split("::", 1)[0] in a.only]
-    recs = run_local(nodes, ROOT, a.files_per_batch, basetemp=a.basetemp)
+    failed: list[str] = []
+    recs = run_local(nodes, ROOT, a.files_per_batch, basetemp=a.basetemp, failed=failed)
     print(json.dumps([{k: v for k, v in x.items() if k != "nodes"} for x in recs], indent=1))
-    return 0
+    for line in failed:
+        print(f"FAILED {line}", file=sys.stderr)
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

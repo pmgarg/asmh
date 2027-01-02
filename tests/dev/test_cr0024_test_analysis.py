@@ -41,10 +41,10 @@ def _a(body=GOOD, **kw):
 
 # ------------------------------------------------------------------ static checks (conditions 3-5)
 def test_a_test_that_calls_the_operation_and_asserts_its_answer_passes_every_check():
-    a = _a(values=["201", "5"])
+    a = _a(values=["201"])
     assert a["version"] == TA.ANALYSIS_VERSION and a["ok"] is True, a
-    assert {k: v["ok"] for k, v in a["checks"].items()} == {"assertion": True, "operation": True, "values": True,
-                                                             "negative_case": None, "route": True}
+    assert {k: v["ok"] for k, v in a["checks"].items()} == {"assertion": True, "operation": True, "values": True, "request": True,
+                                                             "negative_case": None, "capacity": None, "route": True}
 
 
 @pytest.mark.parametrize("body", [
@@ -68,6 +68,7 @@ def test_a_test_that_names_no_operation_of_the_obligation_is_reported():
 def test_an_explicit_criterion_value_missing_from_the_test_is_reported():
     a = _a(values=["201", "10000"])
     assert a["ok"] is False and "10000" in a["checks"]["values"]["detail"]
+    assert _a(values=["201", "5"])["checks"]["values"]["ok"] is False            # E2E-01: 5 is sent, never asserted
     assert _a()["checks"]["values"]["ok"] is None                                # not supplied: not a pass
 
 
@@ -290,9 +291,9 @@ def test_assertions_through_same_module_helpers_count():
 @pytest.mark.parametrize("value,body_value", [("10,000", "10_000"), ("10000", "10000.0"), ('"total"', "total"),
                                               ("EUR", "eur"), ("2.5", "2.5"), ("200 ms", "200")])
 def test_an_explicit_value_written_another_correct_way_is_found(value, body_value):
-    body = GOOD.replace(b"assert r.status == 201", f"assert r.status == 201 and {body_value!r} != None".encode()
+    body = GOOD.replace(b"assert r.status == 201", f"assert r.status == 201 and r.read().decode() == {body_value!r}".encode()
                         if not body_value.replace("_", "").replace(".", "").isdigit()
-                        else f"assert r.status == 201 and {body_value} > 0".encode())
+                        else f"assert r.status == 201 and float(r.read()) == {body_value}".encode())
     assert _a(body, values=[value])["checks"]["values"]["ok"] is True, value
     assert _a(GOOD, values=["10,000"])["checks"]["values"]["ok"] is False
 

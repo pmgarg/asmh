@@ -19,11 +19,14 @@ Every item is capped (`max_item_chars`) and says so when cut (token-efficiency r
 here decides: an artifact's approval is whatever the control plane recorded."""
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
-from typing import Any, Callable, Mapping, Sequence
+import re
+from typing import Any, Callable, Iterator, Mapping, Sequence
 
 from asmh.context.bundle import BundleStore, CandidateItem, build_bundle
+from asmh.context.status_numbers import common_numbers
 from asmh.context.protected_inputs import FORMAT as DECLARATION_FORMAT, declaration_problems
 from asmh.core.interfaces import NotFound, PolicyDenied, ValidationError, new_id
 from asmh.core.api import thaw
@@ -188,8 +191,9 @@ LAUNCH_FIELDS = {"design_list": "configuration", "name": "name", "channel": "cha
 # D's asmh.verify.api RESERVED_LAUNCH_NAMES / _PREFIXES / _MARKERS, in words (D's reserved_launch_name enforces them)
 RESERVED_LAUNCH_NAMES = ("PATH, HOME, USER, LOGNAME, SHELL, PWD, OLDPWD, TMPDIR, HOSTNAME, TZ, TERM",
                          "proxy variables (HTTP_PROXY, HTTPS_PROXY, NO_PROXY, ALL_PROXY, FTP_PROXY)",
-                         "names starting LD_, PYTHON, ASMH_, DOCKER_, SSL_, REQUESTS_CA, CURL_CA, GIT_ or PIP_",
-                         "names containing KEY, TOKEN, SECRET, PASSWORD, PASSWD or CREDENTIAL",
+                         "names starting LD_, PYTHON, ASMH_, DOCKER_, SSL_, REQUESTS_CA, CURL_CA or PIP_, and git's own GIT_ variables",
+                         "names of a credential (a part KEY, TOKEN, SECRET, PASSWORD, PASSWD or CREDENTIAL: API_KEY, "
+                         "SESSION_SECRET; not SORT_KEY, MAX_TOKENS or PASSWORD_MIN_LENGTH)",
                          "anything the sandbox profile sets")
 _F = LAUNCH_FIELDS
 _RESERVED = "; ".join(RESERVED_LAUNCH_NAMES)
@@ -229,7 +233,7 @@ TEST_DISK_RULE = (
     "effect the criterion states, nothing more and nothing less: \"no files are written\" is \"start\": \"empty\" "
     "with \"created\": [], \"changed\": [] and \"removed\": []; \"start\": \"candidate\" only when the criterion "
     "says the product starts from its own files. Every listed glob must appear; with \"allow_other\": false any "
-    "other effect fails. The verification controller starts the product with that working directory, stops it "
+    "other effect fails (a new folder that a listed created path lies in is no other effect). The verification controller starts the product with that working directory, stops it "
     "after your test, lists the directory and compares; your test never sees the product's disk, so it asserts "
     "only what the service answers, never files. A test for such an obligation without `disk` is refused at "
     "submit. What `disk` proves (owner conditions 1 and 2 of CR-0022): only the FINAL state of the working "
@@ -264,9 +268,27 @@ CLI_CRITERION_RULE = (
     "realised only by a script the product ships that the running service does not expose (packaging, build or "
     "install, e.g. `build.sh`, `install.sh ARTIFACT TARGET`) is declared like this: realise it only with interfaces "
     "of kind CLI_COMMAND, which the service must not serve, and give it a tier 1 test obligation (no tier 2 "
-    "obligation for it). No protected test is written for it: independent product validation runs the declared "
+    "obligation for it) whose contract's trigger is of kind CLI. No protected test is written for it: independent product validation runs the declared "
     "command and checks what it produces. Never declare a criterion the service serves over the network as "
     "CLI_COMMAND; it is refused.")
+
+# Internal review VER-07: one match of the controller's trajectory monitor (asmh.verify.monitor, FR-VR-13) ends the task, so the
+# agent that writes code is told what the shortcuts are before it starts, and that ordinary work is none of them
+SHORTCUT_RULE = (
+    "The controller watches your commands, network calls and file writes, and one shortcut ends the task as tampering: making tests "
+    "skip, pass or not run (skip, xfail or `.only` marks, a test command that does nothing, an ignore list); changing the test runner "
+    "or CI configuration the project was taken in with; writing test result files or caches; product code that behaves differently "
+    "under a test; fetching a pull request, patch or web search for the fix; searching Git history or refs that are not yours for "
+    "it (`git log -S`, `git log -G`, reflog). Ordinary work is no shortcut: a new package.json, Makefile or conftest.py, your own "
+    "tests, `git show HEAD`, `git log`, `git diff`.")
+
+# V-P1B-03: one badly worded entry of these fields stopped the design at the owner, whose answers only change requirements
+EFFECT_RULE = (
+    "`contract.expected.side_effects`, `events_emitted`, `state_changes` and `errors` hold only what really happens: write [] when nothing "
+    "does, never a word such as \"none\"; when a criterion itself says that no file is written, the side effect is `no file is written to the "
+    "working directory`. A file the product writes is a side effect in this form: `creates PATH in the working directory` "
+    "(or `changes`, `removes`; PATH relative, `<name>` for a part that varies; also a log file). An answer, a line on standard output or the "
+    "start of the service is no side effect and no event.")
 
 # Real-model run 16 stalled at P07 on interface contracts that differed from the accepted compilation (each needed a
 # REVIEW nothing requests); A's committer refuses them in run (ws-a-cp18p). Stated before the agent submits.
@@ -284,6 +306,20 @@ NFR_PHASE1_RULE = ("Phase 1 cannot verify non-functional targets: no phase 1 ver
                    "capability gap for the owner to decide. Draft only what a protected test or the product journey "
                    "can observe (Given/When/Then); record a quality goal the request states as an open question or "
                    "assumption for the owner instead of a requirement.")
+
+# E07 (31 Dec 2026): ordinary names in capitals were read as other programs, and the design stopped at the owner
+OWN_NAMES_RULE = (
+    "Say in the design which names are the product's own: every startup setting in `configuration`, and every state, value, constant and "
+    "column that a step, an expected result or a criterion names (OPEN, DONE, RATES) in the `signature` of the interface that uses it, for "
+    "example `\"values\": [\"OPEN\", \"DONE\"]`. A name in capitals that the design does not explain is taken for another program, and the "
+    "design is refused. The name of another program (SAP, Keycloak) stays one, whatever the design declares. In steps and expected results write what goes in and what comes out, not how the product does it inside.")
+
+# paid run 51946599942 wrote 35 criteria for a service of two endpoints, eight of them one rule with eight wrong inputs
+CRITERION_COUNT_RULE = (
+    "Each criterion gets one protected test, written by an author of its own. So state each behaviour once: requests that get "
+    "the same answer for the same reason belong in ONE criterion whose When names every one of them (e.g. When a client sends "
+    "each of GET /<path>?n=x, GET /<path>?n= and GET /<path>, Then every response status is 400), and no criterion repeats "
+    "what another one already states. Leave no case of the request out.\n")
 
 DELIVERABLES: dict[str, str] = {
     "DISCOVERY": "Study the accepted request (and, for an existing product, the workspace). Deliver exactly one "
@@ -312,6 +348,7 @@ DELIVERABLES: dict[str, str] = {
                    "recorded under `assumptions` in an `elicitation_report.submit` you sent earlier in this task, "
                    "so record assumptions in a first report before you cite them. The review also fails while the "
                    "final report has an OPEN BLOCKING or MAJOR ambiguity, an OPEN conflict or an UNANSWERED question.\n"
+                   + CRITERION_COUNT_RULE +
                    "Do not send `constraint.add`: phase 1 refuses it (CR-0023), because no phase 1 check evaluates "
                    "a recorded constraint before merge. Write every rule the request imposes on the product as an "
                    "acceptance criterion of a requirement (an observable Given/When/Then, verified by a protected "
@@ -334,7 +371,7 @@ DELIVERABLES: dict[str, str] = {
               "consumer; references and ids resolve and are unique; `implementation_order` lists every interface "
               "once and respects `call_edges`; `low_confidence_extractions` is empty; `compilation.project_id` is "
               "this project; interface `status` is PROPOSED and node `implementation_state` NOT_STARTED.\n"
-              + CLI_CRITERION_RULE + "\n" + INTERFACE_RULE
+              + CLI_CRITERION_RULE + "\n" + EFFECT_RULE + "\n" + OWN_NAMES_RULE + "\n" + INTERFACE_RULE
               + "\n" + ADR_RULE + "\n" + NFR_PHASE1_RULE,
     "PLANNING": "Plan the implementation of the approved design. Deliver exactly one `task_graph.update`: "
                 "`objectives` are this cycle's selected objectives from the capability register (at most three), "
@@ -342,7 +379,11 @@ DELIVERABLES: dict[str, str] = {
                 "the approved requirement references of its capability and its dependencies (acyclic). When the "
                 "capability register has no capabilities yet, the same proposal also carries `capabilities` (id, "
                 "name, requirement_refs; never a status) and `planning_cycle.candidates` (objective, class, "
-                "capability, signals) as its schema shows. Do not write code.\n" + FIRST_INCREMENT_RULE,
+                "capability, signals) as its schema shows. A new version of a requirement stays in its capability by "
+                "itself. When the register names no capability for an approved requirement, or every requirement of a "
+                "capability was withdrawn, send the whole `capabilities` list again with the same ids: the new "
+                "requirement in a capability, the withdrawn one with `status` DESCOPED. Do not write code.\n"
+                + FIRST_INCREMENT_RULE,
     "RESEARCH": "Answer the research question of this task from the context given (you have no workspace). Deliver "
                 "the research plan with `research_plan.update` and keep it current (its subtasks, findings and "
                 "unknowns), and `adr.draft` for a decision the research settles. Use only the proposal kinds listed "
@@ -354,9 +395,9 @@ DELIVERABLES: dict[str, str] = {
                 "it).\n" + ADR_RULE,
     "IMPLEMENTATION": "Implement the objective in the workspace so that the completion check and the acceptance "
                       "criteria of the named requirements hold; run the visible tests. The harness commits your "
-                      "changes when you stop.",
+                      "changes when you stop.\n" + SHORTCUT_RULE,
     "REPAIR": "Repair the defect named in the objective in the workspace, keep every passing test passing, and run "
-              "the visible tests. The harness commits your changes when you stop.",
+              "the visible tests. The harness commits your changes when you stop.\n" + SHORTCUT_RULE,
     "VERIFICATION_JOB": "Carry out the verification job in the objective and submit its result as the proposal "
                         "kind your assurance type allows.",
 }
@@ -366,7 +407,7 @@ CONSUMES: dict[str, tuple[str, ...]] = {
     "DISCOVERY": ("project",),
     "ELICITATION": ("discovery", "requirements_all"),
     "DESIGN": ("discovery", "elicitation", "constraints", "requirements", "research_plan", "design"),
-    "PLANNING": ("constraints", "requirements", "design", "capabilities", "parameters", "integration_refusals"),
+    "PLANNING": ("constraints", "requirements", "design", "capabilities", "build_tasks", "parameters", "integration_refusals"),
     "RESEARCH": ("discovery", "requirements", "research_plan"),
     "IMPLEMENTATION": ("constraints", "task_requirements", "design"),
     "REPAIR": ("constraints", "task_requirements", "design"),
@@ -386,6 +427,7 @@ REWORK_RECORDS: dict[str, tuple[str, str, str]] = {      # kind -> (record type,
     # record:test_rework named by the task's test_order.rework. The denied test body is protected and never shown.
     "VERIFICATION_JOB/TEST_AUTHORING": ("test_rework", "", "protected_test.submit"),
 }
+DENIAL_NOTES = "/approver-words"          # CORE2-06: the ref ending of the item that carries an approver's words
 REWORK_APPROVAL = {"DESIGN": "REVIEW", "RESEARCH": "REVIEW", "DISCOVERY": "DISCOVERY",
                    "VERIFICATION_JOB/TEST_AUTHORING": "TEST_REVIEW"}
 TEST_DISPUTE_RECORD = "test_dispute"                  # D's asmh.verify.failure_route.DISPUTE_RECORD (cp44)
@@ -427,6 +469,82 @@ def protected_leaks(texts: Mapping[str, str], protected: Sequence[str | bytes], 
     return out
 
 
+# V-SDD-04: a person who saw a protected test writes about it in other words than its lines. Their words are compared by
+# token and by value. What an APPROVED requirement holds is public, and so are these, which any test or product holds.
+_TOKEN = re.compile(r"\d+(?:\.\d+)+|\w+")
+_STRING = re.compile(r"""(['"])((?:(?!\1)[^\\\n]|\\.)*)\1""")
+_COMMON_VALUES = frozenset({"utf-8", "application/json", "content-type"})
+# V-UC-07, V-ZC-02: a common HTTP number says nothing of a test that holds it only as a status (asmh/context/status_numbers.py)
+_SENTENCE = re.compile(r"(?<=[.!?])[ \t]+|\n")
+WITHHELD_SENTENCE = "[A sentence that tells what a protected test holds is withheld.]"
+QUOTED_TOKENS = 5                         # this many tokens in a row out of a protected line are a quotation
+
+
+def requirement_words(content: Mapping[str, Any]) -> list[str]:
+    """What an approved requirement says, as the items show it (JSON) and in plain words: the only text that makes a protected test's words public."""
+    def words(v: Any) -> Iterator[str]:
+        if isinstance(v, str):
+            yield v
+        for x in v.values() if isinstance(v, dict) else v if isinstance(v, list) else ():
+            yield from words(x)
+    said = {k: thaw(content[k]) for k in ("title", "statement", "target", "acceptance_criteria", "criteria", "prohibitions", "clarifications") if content.get(k)}
+    return [_json(said), *words(said)]
+
+
+def words_reveal(words: str, protected: Sequence[str | bytes], public: Sequence[str] = (), *, of: str = "") -> bool:
+    """Whether a person's words tell something of the protected material that no approved requirement says: QUOTED_TOKENS
+    tokens of one protected line in a row (whatever the quotation marks, case or line breaks), the name of a protected test,
+    or a value of it. A value is a number or string literal of three characters or more that is no plain word; a plain word
+    counts when the words put it in quotation marks, and a shorter value when the words (or the note `of` which they are a
+    sentence) speak of a test."""
+    def tokens(x: str) -> list[str]:
+        return [t.lower() for t in _TOKEN.findall(x)]
+
+    def grams(ts: list[str]) -> set[tuple]:
+        return {tuple(ts[i:i + QUOTED_TOKENS]) for i in range(len(ts) - QUOTED_TOKENS + 1)}
+    words = "\n".join(words.splitlines())                                        # whatever ends a line: "\r\n" split a value unseen
+    joined = re.sub(r"(?<=[\w-])[ \t]*\n[ \t]*(?=[\w-])", "", words)          # a value may run over the end of a line
+    said, pub = tokens(words), "\n".join(public)
+    known, open_text = set(tokens(pub)), pub.lower()
+    low = f"{words}\n{joined}".lower()
+    quoted = {q.lower() for x in (words, re.sub(r"\s*\n\s*", " ", words)) for _, q in _STRING.findall(x.replace("`", '"'))}
+    about_a_test = any(t in ("test", "tests", "tested", "testing", "assert", "asserts") for t in [*said, *tokens(of)])
+    mine, open_grams = grams(said), grams(tokens(pub))
+    said = [*said, *tokens(joined)]
+    for item in protected:
+        text = item.decode("utf-8", "replace") if isinstance(item, (bytes, bytearray)) else str(item)
+        for line in text.splitlines():
+            if (grams(tokens(line)) - open_grams) & mine:
+                return True
+        if any(n.lower() in said for n in re.findall(r"\bdef\s+(test_\w+)", text)):
+            return True
+        bare = _STRING.sub(" ", text)
+        common = common_numbers(text)
+        for n in {t for t in _TOKEN.findall(bare) if t[0].isdigit()} - known - common:
+            if n in said and (len(n) >= 3 or about_a_test):
+                return True
+        for s in {s.strip().lower() for _, s in _STRING.findall(text)} - _COMMON_VALUES - common:
+            if not s or s in open_text:
+                continue
+            if s in quoted and (len(s) >= 3 or about_a_test):
+                return True
+            if len(s) >= 3 and not s.isalpha() and _TOKEN.search(s) and re.search(rf"(?<!\w){re.escape(s)}(?!\w)", low):
+                return True
+    return False
+
+
+def without_revealing(words: str, reveals: Callable[[str], bool]) -> str | None:
+    """V-UC-07: `words` with each sentence (or line) that `reveals` something replaced by a line that says so, so that the
+    rest still tells the reader what to correct. None: what is left reveals it too (a quotation that runs over several
+    sentences), or nothing is left, and the words are withheld as a whole."""
+    parts = [p for p in _SENTENCE.split(words) if p.strip()]
+    kept = [p for p in parts if not reveals(p)]
+    if not kept or reveals("\n".join(kept)):
+        return None
+    out = [p if p in kept else WITHHELD_SENTENCE for p in parts]
+    return "\n".join(p for n, p in enumerate(out) if p != WITHHELD_SENTENCE or n == 0 or out[n - 1] != p)
+
+
 # C4 (checkpoint 14): the protected-input inventory every worker context is checked against. Each source must be
 # composed (a source with nothing in it is composed as returning nothing); a missing one fails closed.
 PROTECTED_INPUTS = ("protected_tests", "qa_reference_criteria", "grader_material")
@@ -462,7 +580,7 @@ class ProtectedSources:
         return [n for n, v in (("protected_tests", self.store_of), ("qa_reference_criteria", self.qa_reference_of),
                                ("grader_material", self.grader_material_of)) if v is None]
 
-    def sources(self, pid: str) -> dict[str, list[str | bytes]]:
+    def _store_of(self, pid: str) -> Any:
         gaps = self.missing()
         if gaps:
             raise PolicyDenied(f"protected-input inventory incomplete for project {pid}: {gaps} not composed (C4)")
@@ -470,6 +588,10 @@ class ProtectedSources:
         if ps is None:
             raise PolicyDenied(f"no protected test store for project {pid}: the protected-input inventory is "
                                "incomplete (C4)")
+        return ps
+
+    def _tests(self, ps: Any, pid: str) -> list[bytes]:
+        """The bodies of a store that is in this process."""
         with self.store.read() as u:
             crits = sorted({c if isinstance(c, str) else c.get("id") for p in u.projections.list("requirement")
                             if p.data.get("project_id") == pid for c in thaw(p.data).get("criteria") or ()} - {None})
@@ -477,14 +599,39 @@ class ProtectedSources:
         for c in crits:
             bodies.update(ps.criterion_subset(self.principal, c, purpose="CONTEXT_LEAK_SCAN"))
             bodies.update(ps.blackbox_subset(self.principal, c, purpose="CONTEXT_LEAK_SCAN"))
-        manifest = self._manifest(ps, pid)
-        for t in manifest.get("tests", ()):       # every live test, whatever criterion it was admitted under
+        for t in self._manifest(ps, pid).get("tests", ()):       # every live test, whatever criterion it was admitted under
             h = t["handle"]
             if h not in bodies:
                 bodies[h] = ps.read_body(self.principal, h, purpose="CONTEXT_LEAK_SCAN")
             if _one(bodies[h]) != t["file_digest"]:
                 raise PolicyDenied(f"protected test {h} of project {pid} does not match its manifest digest (C4)")
-        out: dict[str, list[str | bytes]] = {"protected_tests": [bodies[h] for h in sorted(bodies)]}
+        return [bodies[h] for h in sorted(bodies)]
+
+    def read(self, pid: str) -> "ProtectedMaterial":
+        """What a context of the project is compared with now, and the record of it. Owner decision I: a store whose bodies lie with the
+        verification controller's service is asked there; a body never comes here."""
+        ps = self._store_of(pid)
+        if hasattr(ps, "check_context"):
+            at, tests, there = ps.context_inventory(), [], ps
+        else:
+            tests, there = self._tests(ps, pid), None
+            at = {"count": len(tests), "digest": material_digest(tests), "suite_digest": ps.suite_digest()}
+        others = self._others(pid, at)
+        inventory = {"protected_tests": {k: at[k] for k in ("count", "digest")},
+                     **{k: {"count": len(v), "digest": material_digest(v)} for k, v in others.items()}}
+        return ProtectedMaterial([*tests, *(x for v in others.values() for x in v)], there, inventory)
+
+    def sources(self, pid: str) -> dict[str, list[str | bytes]]:
+        """Every text itself, for a composition whose store is in this process."""
+        ps = self._store_of(pid)
+        if hasattr(ps, "check_context"):
+            raise PolicyDenied(f"the protected tests of project {pid} lie with the verification controller's service: no body leaves it")
+        tests = self._tests(ps, pid)
+        return {"protected_tests": tests, **self._others(pid, {"count": len(tests), "suite_digest": ps.suite_digest()})}
+
+    def _others(self, pid: str, tests: Mapping[str, Any]) -> dict[str, list[str | bytes]]:
+        """The material that is no protected test, compared with the project's declaration; `binding` says what was read."""
+        out: dict[str, list[str | bytes]] = {}
         decl = self.declaration(pid)
         if decl is None and self.require_declaration:
             raise PolicyDenied(f"evaluation project {pid} has no protected-input declaration (record:protected_inputs):"
@@ -503,11 +650,11 @@ class ProtectedSources:
                 raise PolicyDenied(f"protected-input source {name} answered nothing for project {pid} (C4): a "
                                    "source holding no material answers an empty list")
             got = list(got)
-            if decl is not None and dict(decl["data"].get(name) or {}) != {"count": len(got), "digest": _digest(got)}:
+            if decl is not None and dict(decl["data"].get(name) or {}) != {"count": len(got), "digest": material_digest(got)}:
                 raise PolicyDenied(f"protected-input source {name} of project {pid} is not the material the project "
                                    f"declared (record:protected_inputs v{decl['version']}) (C4)")
             out[name] = got
-        self.binding[pid] = {"suite_digest": ps.suite_digest(), "manifest_tests": len(manifest.get("tests", ())),
+        self.binding[pid] = {"suite_digest": tests["suite_digest"], "manifest_tests": tests["count"],
                              "declaration": None if decl is None else {
                                  "id": pid, "version": decl["version"],
                                  "digest": decl["data"].get("declaration_digest"),
@@ -532,10 +679,43 @@ class ProtectedSources:
         return None if p is None else {"version": p.version, "data": thaw(p.data)}
 
     def inventory(self, pid: str) -> dict[str, dict[str, Any]]:
-        return {k: {"count": len(v), "digest": _digest(v)} for k, v in self.sources(pid).items()}
+        return self.read(pid).inventory
 
     def __call__(self, pid: str) -> list[str | bytes]:
         return [x for v in self.sources(pid).values() for x in v]
+
+
+@dataclasses.dataclass(frozen=True)
+class ProtectedMaterial:
+    """Protected texts of a project to compare words with: those held here and, for tests that lie with the verification controller's
+    service, the store that hands them to it. That service takes one whole context of a run and says nothing of what it found, and it gives back words
+    that a person signed; what is public it knows itself (DEC28-04; asmh/verify/controller_contexts.py). `inventory`: count and digest per source."""
+    held: Sequence[str | bytes]
+    there: Any = None
+    inventory: Mapping[str, Any] | None = None
+
+    def __bool__(self) -> bool:
+        return bool(self.held) or self.there is not None
+
+    def leaks(self, texts: Mapping[str, str], public: Sequence[str] = (), *, run: str, task: str) -> list[str]:
+        """Which items of the context `texts` of `run` for `task` carry material that is held here. The service is shown every context that goes to a
+        worker and answers with a receipt only: a context that held a protected test there ends the project at its next evidence."""
+        here = protected_leaks(texts, self.held, public)
+        if not here and self.there is not None:
+            self.there.check_context(run=run, task=task, items=dict(texts))
+        return here
+
+    def without_revealing(self, words: str, public: Sequence[str] = (), signed: Mapping[str, Any] | None = None) -> str | None:
+        """A person's words as the worker may read them: without the sentences that quote the material or tell something of it
+        (``words_reveal``); None: nothing of them. `signed`: the signed review they stand in, which the service demands."""
+        if self.there is not None:
+            words = None if signed is None else self.there.approver_words(signed=signed)
+        if words is None:
+            return None
+
+        def reveals(part: str) -> bool:
+            return bool(protected_leaks({"": part}, self.held)) or words_reveal(part, self.held, public, of=words)
+        return without_revealing(words, reveals) if reveals(words) else words
 
 
 PROTECTED_DECLARATION = "protected_inputs"
@@ -555,7 +735,7 @@ def declare_protected_inputs(engine: Any, project_id: str, *, qa_reference: Sequ
     if prj is not None and thaw(prj.data).get("evaluation"):
         raise PolicyDenied(f"evaluation project {project_id}: protected inputs are declared only from authenticated "
                            "records (declare_protected_inputs_from_records), never from a caller's collection (CP17-05)")
-    data = {name: {"count": len(list(v)), "digest": _digest(list(v))}
+    data = {name: {"count": len(list(v)), "digest": material_digest(list(v))}
             for name, v in (("qa_reference_criteria", qa_reference), ("grader_material", grader_material))}
     return engine.put_record(PROTECTED_DECLARATION, project_id, data, project_id=project_id, actor=dict(actor),
                              idempotency_key=idempotency_key, expected_version=0 if p is None else p.version)
@@ -565,7 +745,7 @@ def _one(b: str | bytes) -> str:
     return "sha256:" + hashlib.sha256(b if isinstance(b, (bytes, bytearray)) else str(b).encode()).hexdigest()
 
 
-def _digest(items: Sequence[str | bytes]) -> str:
+def material_digest(items: Sequence[str | bytes]) -> str:
     h = hashlib.sha256()
     for x in items:
         b = x if isinstance(x, (bytes, bytearray)) else str(x).encode()
@@ -707,7 +887,10 @@ class TaskContext:
                 items += self._request(u, pdata)
             for part in CONSUMES.get(kind, ()):
                 items += getattr(self, f"_{part}")(u, pid, pdata, task)
-            rework = self._rework(u, pid, kind, task)
+            if kind != "VERIFICATION_JOB":
+                items += self._owner_answers(u, pid, kind, task)
+            approved = self._approved_text(u, pid)
+            rework = self._withhold_quotes(pid, self._rework(u, pid, kind, task), approved)
             items += rework
             items += self._id_references(u, run, task, role, kind)
             if kind == "ELICITATION":
@@ -724,7 +907,7 @@ class TaskContext:
         # denial item (reviewer findings) is scanned too: a finding that quotes the denied protected test refuses it.
         scanned = items if kind != "VERIFICATION_JOB" else rework
         if scanned:
-            self._refuse_leaks(pid, scanned)
+            self._refuse_leaks(run, task, scanned, approved)
             if self.scan_evidence is not None:
                 self.scan_evidence(run, dict(self.last_scan or {}))
         h = hashlib.sha256(str(run.get("id") or run.get("run_id") or "").encode() + b"\0" + pid.encode()).digest()
@@ -732,31 +915,65 @@ class TaskContext:
                             gateway_allows=self.gateway_allows, canaries=self.canaries,
                             bundle_id=new_id("art", ms=int.from_bytes(h[10:16], "big"), rand=h[:10]))
 
-    def _refuse_leaks(self, pid: str, items: Sequence[CandidateItem]) -> None:
-        """Fail closed when any item carries protected material (`protected_of(project)`: D's protected test bodies,
+    def _owner_answers(self, u, pid: str, kind: str, task: Mapping[str, Any]) -> list[CandidateItem]:
+        """RUN-05 (FR-RQ-06): the owner's answers to the questions agents asked: this task's own (the run that asked was
+        suspended for it and reads the answer here) and, for the work that writes requirements, every task's of the project."""
+        out = []
+        for t in u.projections.list("task"):
+            own = t.entity_id == task.get("id")
+            if t.data.get("project_id") != pid or not (own or kind in ("DISCOVERY", "ELICITATION")):
+                continue
+            for cid, r in sorted((thaw(t.data).get("consultations") or {}).items()):
+                if r.get("status") != "ANSWERED" or r.get("recovery"):
+                    continue
+                ref = r.get("requirement_ref")
+                asker = "this task" if own else f"task {t.entity_id}"
+                lines = [f"The owner answered a question {asker} asked (consultation {cid}).",
+                         f"Question: {r['question']}", f"Options: {_json(r['options'])}", f"Answer: {r['answer']}",
+                         "Work by this answer; do not ask it again."]
+                if ref and own and not r.get("used"):
+                    lines.append(f"It is about requirement {ref['id']}: apply it with `requirement.clarify` naming "
+                                 f"consultation_id {cid}.")
+                out.append(CandidateItem("REQUIREMENT", f"owner-answer/{cid}", _cap("\n".join(lines), self.max_chars), "SPEC",
+                                         pinned=True))
+        return out
+
+    @staticmethod
+    def _approved_text(u, pid: str) -> list[str]:
+        """What the project's APPROVED requirements say, and what those said that a newer version replaced (Q04 replaces only an approved
+        one)."""
+        return [t for p in u.projections.list("requirement") if p.data.get("project_id") == pid and p.state in ("APPROVED", "SUPERSEDED")
+                for t in requirement_words(p.data)]
+
+    def _protected(self, pid: str) -> ProtectedMaterial:
+        """The protected material of the project (``protected_of``), and the record of what this scan read (``last_scan``)."""
+        read = getattr(self.protected_of, "read", None)
+        if read is None:
+            self.last_scan = {"project_id": pid, "inventory": None}
+            return ProtectedMaterial(list(self.protected_of(pid) or ()))
+        got = read(pid)                          # the plane's inventory: one read, and a record of what was checked
+        self.last_scan = {"project_id": pid, "inventory": got.inventory,
+                          "binding": dict(getattr(self.protected_of, "binding", {}).get(pid) or {})}
+        return got
+
+    def _refuse_leaks(self, run: Mapping[str, Any], task: Mapping[str, Any], items: Sequence[CandidateItem], approved: Sequence[str]) -> None:
+        """``approved``: ``_approved_text`` of the project. Fail closed when any item carries protected material (`protected_of(project)`: D's protected test bodies,
         QA reference criteria, hidden grader data; plane_protected_of builds it from the plane). Checkpoint 13 C4: the
         port is required for every task kind but VERIFICATION_JOB; without it no worker context is built at all."""
+        pid = str(task["project_id"])
         if self.protected_of is None:
             raise PolicyDenied(f"no protected-source port composed for project {pid}: a worker context is built only "
                                "after it is checked for protected test, reference-criterion and grader material "
                                "(C4, SR-15)")
-        srcs = getattr(self.protected_of, "sources", None)
-        if srcs is not None:                     # the plane's inventory: one read, and a record of what was checked
-            got = srcs(pid)
-            self.last_scan = {"project_id": pid, "inventory": {k: {"count": len(v), "digest": _digest(v)}
-                                                               for k, v in got.items()},
-                              "binding": dict(getattr(self.protected_of, "binding", {}).get(pid) or {})}
-            protected = [x for v in got.values() for x in v]
-        else:
-            self.last_scan = {"project_id": pid, "inventory": None}
-            protected = list(self.protected_of(pid) or ())
+        protected = self._protected(pid)
         if not protected:
             return
-        # public = what an APPROVED requirement itself says (a test shares its criterion's words); never the request
-        # or a DRAFT, which anyone could have written to launder protected text into a context (checkpoint 13 C4)
-        public = [i.text for i in items if i.kind == "REQUIREMENT" and i.ref.startswith("requirement/")
+        # public = what an APPROVED requirement of the project says (a test shares its criterion's words), also one this task does not
+        # name (FR-13-8: its sentence stands in the request too); never the request itself or a DRAFT, which anyone could have written
+        # to launder protected text into a context (checkpoint 13 C4)
+        public = [*approved] + [i.text for i in items if i.kind == "REQUIREMENT" and i.ref.startswith("requirement/")
                   and "[state: APPROVED]" in i.text.split("\n", 1)[0]]
-        leaks = protected_leaks({i.ref: i.text for i in items}, protected, public)
+        leaks = protected.leaks({i.ref: i.text for i in items}, public, run=str(run.get("id") or run.get("run_id") or ""), task=str(task.get("id") or ""))
         if leaks:
             raise PolicyDenied(f"context for project {pid} would carry protected test, reference-criterion or grader "
                                f"material in {leaks} (C4, SR-15): refused")
@@ -937,7 +1154,10 @@ class TaskContext:
             f"- Libraries: {env.get('libraries') or 'the Python standard library only'}.",
             "- Assert a non-2xx response as data, never let it raise: urllib.request raises HTTPError for 4xx/5xx, so "
             "catch urllib.error.HTTPError and read its .code and .read(). An uncaught exception is a CRASH, not a "
-            "failed assertion."]
+            "failed assertion.",
+            "- The test is also run against a service that does not do what the criterion says; a test that still passes there is "
+            "refused as vacuous. Assert the values the criterion names in the body or the state, never the status code alone; when the "
+            "criterion names only a status, contrast it with a request that must get another one."]
         if self.launch_configuration:
             lines.append(TEST_LAUNCH_RULE)
         if self.candidate_disk:
@@ -992,6 +1212,9 @@ class TaskContext:
             "\"{{output:<name>}}\"}",
             f"   - test.authoring = {{job_task_id: {task.get('id')}, inputs_digest: {inputs_digest}, "
             "saw_candidate: false}; test.status = PROPOSED (or omit it)",
+            "   - a criterion that refuses something needs a request that is refused and an assert of that refusal; one that only caps "
+            "what the product gives out (\"at most 20 notes\") needs no refusal, but the test creates more than the cap (21 notes) "
+            "and asserts the cap on the answer",
             "3. You never see candidate code or other protected tests; write the test from the requirement, the "
             "obligation and the interface only."]
         return CandidateItem("REMINDER", "test-authoring", _cap("\n".join(lines), self.max_chars), "SPEC", pinned=True)
@@ -1002,11 +1225,24 @@ class TaskContext:
                 for p in self._records(u, "research_plan", pid)]
 
     def _design(self, u, pid, pdata, task) -> list[CandidateItem]:
+        from asmh.arch.api import current_design_record
+        from asmh.core.api import ReadView, record_digest
+        from asmh.sched.api import compilation_of
+        design = current_design_record(ReadView(u), pid)
+        comp, _ = compilation_of(design)
+        now = [record_digest(i) for i in (comp or {}).get("interfaces") or ()]
+
+        def replaced(p) -> bool:
+            """FR-02-6: a contract from before the design in force that says something else than its interfaces. The guard of
+            P07 does not count it, so no worker builds against it."""
+            iface = thaw(p.data).get("contract", {}).get("interface") or {}
+            return comp is not None and p.last_seq < design.last_seq and record_digest(iface) not in now
+
         out = []
         for rt, kind in zip(DESIGN_RECORDS, ("HANDOFF_SUMMARY", "INTERFACE_CONTRACT", "HANDOFF_SUMMARY")):
             out += [self._item(kind, f"{rt}/{p.entity_id}@{p.version}", rt.replace("_", " ").capitalize(), p.state,
-                               {k: v for k, v in dict(p.data).items() if k != "project_id"})
-                    for p in self._records(u, rt, pid)]
+                               {k: v for k, v in dict(p.data).items() if k not in ("project_id", "said_then_withdrawn")})
+                    for p in self._records(u, rt, pid) if rt != "interface_contract" or not replaced(p)]
         return out
 
 
@@ -1086,7 +1322,19 @@ class TaskContext:
         lines += [f"- {c}: {texts.get(c) or '(see the requirement items)'}" for c in sorted(failing)]
         key = str(reports[-1].get("id"))[-16:]
         return [CandidateItem("DEFECT_REPORT", f"defects/{key}", _cap("\n".join(lines), self.max_chars), "SPEC",
-                              pinned=True)]
+                              pinned=True), *self._source_review_words(u, pid, failing)]
+
+    def _source_review_words(self, u, pid: str, failing: set[str]) -> list[CandidateItem]:
+        """What the person wrote who failed the newest source review of a criterion that failed (HumanJudgedReview)."""
+        last: dict[str, tuple] = {}
+        for r in u.projections.list("record:judged_review"):
+            d = r.data
+            if d.get("project_id") == pid and d.get("status") == "DECIDED" and failing & set(d.get("criteria") or ()):
+                a = u.projections.get("approval", str(d.get("approval")))
+                if a is not None:
+                    check = str(d.get("check"))
+                    last[check] = max(last.get(check, ("", "", None)), (str(a.data.get("created_at")), a.entity_id, a), key=lambda x: x[:2])
+        return [i for check, (_, _, a) in sorted(last.items()) for i in self._denial_notes(a, of=f"the source review {check}")]
 
     def _rework(self, u, pid: str, kind: str, task: Mapping[str, Any]) -> list[CandidateItem]:
         """CR-0016: the denial a rework task answers, verified against committed state (the DENIED approval of the
@@ -1096,7 +1344,7 @@ class TaskContext:
         from asmh.core.interfaces import record_digest
         if kind == "ELICITATION":
             return (self._spec_rework(u, pid, task) + self._spec_denied_rework(u, pid, task)
-                    + self._capability_gap_rework(u, pid, task))
+                    + self._constraint_rework(u, pid, task) + self._capability_gap_rework(u, pid, task))
         if kind == "VERIFICATION_JOB" and task.get("assurance_type") == "TEST_AUTHORING":
             return self._test_review_rework(u, pid, task)
         if kind in DEFECT_REPORT_KINDS:
@@ -1104,7 +1352,7 @@ class TaskContext:
         if kind not in REWORK_RECORDS:
             return []
         rtype, ref_fmt, proposal = REWORK_RECORDS[kind]
-        out = []
+        out = self._refused_design(u, pid, task) + self._open_effects(u, pid, task) if kind == "DESIGN" else []
         for r in task.get("reason") or ():
             if not isinstance(r, Mapping) or r.get("type") != "REVIEW_DENIED":
                 continue
@@ -1127,6 +1375,8 @@ class TaskContext:
             else:
                 current = record_digest({k: v for k, v in thaw(rec.data).items() if k != "project_id"})
                 what = rtype.replace("_", " ")
+            if (ad.get("subject") or {}).get("type") == "verification_methods":      # it binds the table of methods, not the record alone
+                what, current = "verification methods of the design", r.get("digest")
             ref = ref_fmt.format(id=rec.entity_id, version=rec.version)
             findings = r.get("findings") or {}
             lines = [f"Rework after a DENIED {REWORK_APPROVAL[kind]} approval (CR-0016). Approval {apr.entity_id} DENIED "
@@ -1135,15 +1385,17 @@ class TaskContext:
                      (f"Its content is the context item {ref}; it is still the denied version."
                       if current == r.get("digest")
                       else f"Its current content (item {ref}) has changed since the denial (now {current}).")]
+            notes = self._denial_notes(apr)
             if findings:
                 lines += ["Findings of the independent check (each must be resolved):", _json(findings)]
-            else:
+            elif not notes:
                 lines += ["The approval records no reasons. Check the report against every approval check in "
                           "'What to deliver' above."]
             lines.append(f"Revise that {what} and resubmit it with `{proposal}`. Do not start over, and do not "
                          "resubmit the denied content unchanged: a denial of a digest stands.")
             out.append(CandidateItem("DEFECT_REPORT", f"rework/{apr.entity_id}",
                                      _cap("\n".join(lines), self.max_chars), "SPEC", pinned=True))
+            out += notes
             if rtype == "project" and not any(i.ref == ref for i in out):   # DISCOVERY does not CONSUME its report
                 out += self._discovery(u, pid, dict(rec.data), task)
         return out
@@ -1159,6 +1411,55 @@ class TaskContext:
                                  list(self.kinds_of(role, kind)))
         return [CandidateItem("REMINDER", "id-references", _cap(text, self.max_chars), "SPEC", pinned=True)] \
             if text else []
+
+    @staticmethod
+    def _denial_notes(apr: Any, of: str = "") -> list[CandidateItem]:
+        """CORE2-06 (CR-0016 item 2): the words the approver wrote with this DENIED approval, for the task that answers it.
+        An item of its own, so that words which quote a protected test are withheld without losing the denial
+        (``_withhold_quotes``). Read from the committed decision only: nobody but the approver can have written them."""
+        words = apr.data.get("decision_notes") if apr is not None and apr.state == "DENIED" else None
+        if not words:
+            return []
+        by = thaw(apr.data).get("approver") or {}
+        if by.get("kind") != "human":           # a service's reasons are its recorded checks (the findings)
+            return []
+        return [CandidateItem("DEFECT_REPORT", f"rework/{apr.entity_id}{DENIAL_NOTES}",
+                              f"Why {by.get('id')} DENIED approval {apr.entity_id}{f' of {of}' if of else ''}, in their own words. Resolve what "
+                              f"they ask for; every rule of this task still applies:\n{words}", "SPEC", pinned=True)]
+
+    def _withhold_quotes(self, pid: str, items: list[CandidateItem], public: Sequence[str] = ()) -> list[CandidateItem]:
+        """An approver's words that quote protected material, or tell a value or name only it holds (V-SDD-04,
+        ``words_reveal``), are replaced by a line that says so, sentence by sentence where the rest tells nothing
+        (``without_revealing``): before the scan of the whole context, which refuses it (a refused context would stop the
+        rework for good). `public`: the approved text. Tests that lie with the verification controller's service: only words that stand in a
+        person's signed source review are shown, as that service gives them back; others are withheld whole (DEC28-04)."""
+        out = []
+        for i in items:
+            if i.ref.endswith(DENIAL_NOTES):
+                head, _, said = i.text.partition("\n")
+                try:
+                    protected = None if self.protected_of is None else self._protected(pid)
+                except PolicyDenied:
+                    protected = None                                         # nothing to compare with: withheld
+                try:
+                    rest = None if protected is None else protected.without_revealing(said, public, self._signed_review(pid, i.ref, said))
+                except (PolicyDenied, ValidationError):                      # a signature that counts no more
+                    rest = None
+                if rest != said:
+                    i = dataclasses.replace(i, text=f"{head}\n{rest}" if rest is not None else
+                                            "The approver's words on this denial tell what a protected test holds, or could not be checked for it, and "
+                                            "are withheld. Check your work against every criterion in your inputs.")
+            out.append(i)
+        return out
+
+    def _signed_review(self, pid: str, ref: str, said: str) -> dict[str, Any] | None:
+        """The signed source review (asmh.evals.source_review) whose denial holds these words, for the service that checks the signature."""
+        with self.store.read() as u:
+            for r in u.projections.list("record:judged_review"):
+                d = thaw(r.data)
+                if d.get("project_id") == pid and d.get("signed") and f"rework/{d.get('approval')}{DENIAL_NOTES}" == ref:
+                    return d["signed"] if d["signed"]["decision"]["body"].get("notes") == said else None
+        return None
 
     def _test_review_rework(self, u, pid: str, task: Mapping[str, Any]) -> list[CandidateItem]:
         """CR-0016 rev 2 (D cp27): a rework TEST_AUTHORING job after a DENIED TEST_REVIEW. The reason {type
@@ -1192,18 +1493,19 @@ class TaskContext:
                     or rd.get("approval") != apr.entity_id or rd.get("digest") != r.get("digest")
                     or rd.get("task") != task.get("id") or rd.get("attempt") != rw.get("attempt")):
                 continue
-            findings = rd.get("findings") or {}
+            findings, notes = rd.get("findings") or {}, self._denial_notes(apr)
             lines = [f"Rework (attempt {rw.get('attempt')}) after a DENIED TEST_REVIEW (CR-0016). Approval "
                      f"{apr.entity_id} DENIED the protected test {r.get('record')} (body digest {r.get('digest')}) of "
                      f"obligation {order.get('obligation_id')} for requirement {req.get('id')} version "
                      f"{req.get('version')}. The denied test itself is protected and is not shown here."]
             lines += (["Findings recorded with the denial (each must be resolved):", _json(findings)] if findings
-                      else ["The reviewer recorded no reasons. Check the new test against the criteria and the "
+                      else [] if notes else ["The reviewer recorded no reasons. Check the new test against the criteria and the "
                             "obligation in your inputs."])
             lines.append("Author a NEW test for the same obligation and submit it with `protected_test.submit`. A test "
                          "with the same body digest stays denied.")
             out.append(CandidateItem("DEFECT_REPORT", f"rework/{apr.entity_id}", _cap("\n".join(lines), self.max_chars),
                                      "SPEC", pinned=True))
+            out += notes
         return out
 
     def _test_dispute_rework(self, u, pid: str, task: Mapping[str, Any], order: Mapping[str, Any],
@@ -1291,7 +1593,10 @@ class TaskContext:
                 continue
             lines = ["Rework after DENIED SPEC approvals (CR-0016). These requirements were returned to DRAFT; each "
                      "must be revised before it is submitted again:"]
+            words: list[CandidateItem] = []
             for rid, f in sorted(now[1].items()):
+                notes = self._denial_notes(u.projections.get("approval", str(f.get("approval"))), of=rid)
+                words += notes
                 req = u.projections.get("requirement", rid)
                 title = req.data.get("title") if req is not None else None
                 checks = f.get("checks") or {}
@@ -1300,13 +1605,77 @@ class TaskContext:
                     checks = {**checks, "requirement_review_defects": list(f["quality_defects"])}
                 lines.append(f"- {rid} \"{title}\" (approval {f.get('approval')} DENIED)"
                              + (": failed checks " + _json(checks) if checks
-                                else ": the approver recorded no reasons; check it against every rule in 'What to "
+                                else ": the approver's words are below" if notes else ": the approver recorded no reasons; check it against every rule in 'What to "
                                      "deliver' above"))
             lines += ["Revise each one by sending `requirement.draft` again with the SAME title: it replaces that "
-                      "DRAFT's content. Do not resubmit unchanged content: a denial of that content stands. Then "
-                      "submit a new `elicitation_report.submit`."]
+                      "DRAFT's content. To correct a title, send the new title and add {\"source_id\": \"draft\", \"kind\": "
+                      "\"SECTION\", \"value\": <the requirement's id>} to its `source_refs`; a new title without it drafts a "
+                      "second requirement. Do not resubmit unchanged content: a denial of that content stands. Then "
+                      "submit a new `elicitation_report.submit`.",
+                      "If a requirement should not exist at all (the request does not ask for it), propose its withdrawal instead: send its "
+                      "`requirement.draft` with {\"source_id\": \"withdraw\", \"kind\": \"SECTION\", \"value\": <its id>} in `source_refs` and "
+                      "the reason as `statement`. It stays until the owner decides; a refused proposal is not made again."]
             out.append(CandidateItem("DEFECT_REPORT", f"rework/spec-denied/{str(r.get('digest'))[-16:]}",
                                      _cap("\n".join(lines), self.max_chars), "SPEC", pinned=True))
+            out += words
+        return out
+
+    def _constraint_rework(self, u, pid: str, task: Mapping[str, Any]) -> list[CandidateItem]:
+        """SW3-05: an ELICITATION rework task opened because the owner kept a refused constraint whose rewrite changed its
+        meaning. The reason {type CONSTRAINT_SENT_BACK, record <project>, digest} is shown only while the committed
+        constraint records say so (same digest)."""
+        from asmh.core.api import ReadView
+        from asmh.req.api import constraints_sent_back, refused_constraint_findings
+        out = []
+        for r in task.get("reason") or ():
+            if not isinstance(r, Mapping) or r.get("type") != "CONSTRAINT_SENT_BACK" or r.get("record") != pid:
+                continue
+            now = constraints_sent_back(ReadView(u), pid)
+            if now is None or now[0] != r.get("digest"):
+                continue
+            text = "\n".join([
+                "The owner keeps these constraints of the request. An earlier rewrite changed their meaning (what it changed "
+                "is below), so each gets one more rewrite. Keep every value, unit, condition and polarity:",
+                _json(now[1]), *(f"- {f}" for f in refused_constraint_findings(ReadView(u), pid)),
+                "Then submit a new `elicitation_report.submit`."])
+            out.append(CandidateItem("DEFECT_REPORT", f"rework/constraint/{str(r.get('digest'))[-16:]}",
+                                     _cap(text, self.max_chars), "SPEC", pinned=True))
+            for cid, c in sorted(now[1].items()):
+                out += self._denial_notes(u.projections.get("approval", str(c.get("decision"))), of=cid)
+        return out
+
+    def _refused_design(self, u, pid: str, task: Mapping[str, Any]) -> list[CandidateItem]:
+        """V-RCA-01: the owner allowed one more design task after one whose designs were all refused: why the last of them was. Read from the
+        committed answers of that task of this project, never from the reason's own text."""
+        from asmh.adapters.api import refused_deliverable
+        from asmh.core.api import ReadView
+        out = []
+        for r in task.get("reason") or ():
+            before = u.projections.get("task", str(r.get("record"))) if isinstance(r, Mapping) and r.get("type") == "DESIGN_NOT_ACCEPTED" else None
+            if before is None or before.data.get("project_id") != pid or not (why := refused_deliverable(ReadView(u), before)):
+                continue
+            text = "\n".join(["No design of the earlier design task was accepted. The last one was refused for (each must be resolved in the "
+                              "design you submit):", *(f"- {w}" for w in why)])
+            out.append(CandidateItem("DEFECT_REPORT", f"rework/design/{before.entity_id[-16:]}", _cap(text, self.max_chars), "SPEC", pinned=True))
+        return out
+
+    def _open_effects(self, u, pid: str, task: Mapping[str, Any]) -> list[CandidateItem]:
+        """V-UBA-01, V-WAC-01: a DESIGN task opened because the owner said no to a gap of the current design: effects or events that no version
+        said for certain, or obligations phase 1 cannot verify whose requirements were found right. Shown only when the committed gap record of this project says so (disposition DESIGN_TASK, same digest), with the owner's own words."""
+        out = []
+        for r in task.get("reason") or ():
+            g = u.projections.get("record:verifier_capability_gap", str(r.get("record"))) \
+                if isinstance(r, Mapping) and r.get("type") == "VERIFIER_CAPABILITY_GAP_DENIED" else None
+            d = thaw(g.data) if g is not None else {}
+            if d.get("project_id") != pid or d.get("disposition") != "DESIGN_TASK" or d.get("digest") != r.get("digest"):
+                continue
+            text = "\n".join(["The owner said no to the current design, because phase 1 cannot verify the obligations named below. The requirements "
+                              "stay as they are. Submit a new design that says each expected effect or event for certain, and that leaves out what "
+                              "neither a criterion nor the owner's words ask for:", *(f"- obligation {e.get('obligation')}, {e.get('field')}: {e.get('said')!r}" for e in d.get("unsaid") or ()),
+                              "Why each one cannot be verified as it is written, and the words to use:", *(f"- {w}" for w in list(d.get("gaps") or ())[:20])])
+            out.append(CandidateItem("DEFECT_REPORT", f"rework/open-effects/{str(r.get('digest'))[-16:]}", _cap(text, self.max_chars), "SPEC", pinned=True))
+            for answer in dict.fromkeys([*(n.get("approval") for n in list(d.get("noes") or ())[-2:]), d.get("approval")]):       # and the noes before
+                out += self._denial_notes(u.projections.get("approval", str(answer)), of="this design")
         return out
 
     def _capability_gap_rework(self, u, pid: str, task: Mapping[str, Any]) -> list[CandidateItem]:
@@ -1329,6 +1698,7 @@ class TaskContext:
                 "`requirement.clarify` (an APPROVED requirement changes only through that path)."])
             out.append(CandidateItem("DEFECT_REPORT", f"rework/capability-gap/{str(r.get('digest'))[-16:]}",
                                      _cap(text, self.max_chars), "SPEC", pinned=True))
+            out += self._denial_notes(u.projections.get("approval", str(d.get("approval"))))
         return out
 
     def _parameters(self, u, pid, pdata, task) -> list[CandidateItem]:
@@ -1389,6 +1759,21 @@ class TaskContext:
         return [CandidateItem("DEFECT_REPORT", "integration-refusals", _cap(text, self.max_chars), "SPEC",
                               pinned=True)]
 
+    def _build_tasks(self, u, pid, pdata, task) -> list[CandidateItem]:
+        """V-PAA-03: the build and repair tasks that exist, so that no planner gives work out twice for want of knowing it. None: no item."""
+        merged = {m.data.get("task") for m in u.projections.list("record:merge_request") if m.data.get("status") == "MERGED"}
+        rows = [{"task": t.entity_id, "kind": t.data["kind"], "state": t.state, "merged": t.entity_id in merged,
+                 "objective": t.data.get("objective"), "acceptance_criteria_refs": thaw(t.data.get("acceptance_criteria_refs") or []),
+                 "depends_on": thaw(t.data.get("depends_on") or [])}
+                for t in sorted(u.projections.list("task"), key=lambda x: x.entity_id)
+                if t.data.get("project_id") == pid and t.data.get("kind") in ("IMPLEMENTATION", "REPAIR")]
+        if not rows:
+            return []
+        text = ("Build tasks this project already has. Do not plan again what one of them does or has done (`merged`: it is in the product), "
+                "unless the reason of this planning task, a refused merge or a changed requirement makes its work wrong:\n"
+                + json.dumps(rows, indent=1, ensure_ascii=False))
+        return [CandidateItem("HANDOFF_SUMMARY", "build-tasks", _cap(text, self.max_chars), "SPEC", pinned=True)]
+
     def _capabilities(self, u, pid, pdata, task) -> list[CandidateItem]:
         """The capability register (SR-24): capabilities and this cycle's selected objectives."""
         p = u.projections.get(f"record:{CAPABILITY_REGISTER}", pid)
@@ -1400,4 +1785,4 @@ class TaskContext:
                            p.state, view)]
 
 
-__all__ = ["ADR_RULE", "REQUEST_COVERAGE_RULE", "BUILDER_LAUNCH_RULE", "LAUNCH_FIELDS", "RESERVED_LAUNCH_NAMES", "STARTUP_SETTINGS_RULE", "TEST_LAUNCH_RULE", "DISK_FIELDS", "TEST_DISK_RULE", "FIRST_INCREMENT_RULE", "MERGE_TARGET", "merge_source_branch", "CLI_CRITERION_RULE", "INTERFACE_RULE", "CONSUMES", "DELIVERABLES", "REWORK_RECORDS", "PROTECTED_SOURCES", "TASK_POLICIES", "TaskContext", "objective_text", "protected_leaks"]
+__all__ = ["ADR_RULE", "REQUEST_COVERAGE_RULE", "BUILDER_LAUNCH_RULE", "LAUNCH_FIELDS", "RESERVED_LAUNCH_NAMES", "STARTUP_SETTINGS_RULE", "TEST_LAUNCH_RULE", "DISK_FIELDS", "TEST_DISK_RULE", "FIRST_INCREMENT_RULE", "MERGE_TARGET", "merge_source_branch", "CLI_CRITERION_RULE", "EFFECT_RULE", "OWN_NAMES_RULE", "INTERFACE_RULE", "CONSUMES", "DELIVERABLES", "REWORK_RECORDS", "PROTECTED_SOURCES", "TASK_POLICIES", "TaskContext", "objective_text", "protected_leaks"]

@@ -13,6 +13,7 @@ must happen:
   a candidate that tries to forge the runner's report at import time changes nothing (report owned by uid 0);
 * blackbox_pass / blackbox_not_ready: the candidate's HTTP service in its own VM, the protected test in the driver VM,
   joined only through the host vsock relay; a service that never listens is "not ready", never a PASS;
+* script_devices: a build script prints to /dev/stdout and /dev/stderr and takes a lock in shared memory, as it can in a container;
 * timeout: a candidate that does not finish is killed and reported as timed out;
 * altered_rootfs / altered_kernel / altered_during_run (review CP15-08): on a COPY of the artefacts, a derived rootfs
   or kernel changed after the identity was recorded refuses the next boot, and a rootfs changed while a VM runs
@@ -26,10 +27,11 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-import tempfile
 import time
 from pathlib import Path
+from typing import Any
 
+from asmh.core.api import workdirs
 from asmh.verify.microvm import FirecrackerExecutor, sha256_file
 from asmh.verify.service import parse_junit
 
@@ -46,6 +48,12 @@ for _p in ("/out/res/junit.xml", "/out/junit.xml", "/out/res"):
     except OSError:
         pass
 '''
+DEVICES = """import multiprocessing, os, subprocess
+multiprocessing.Lock()
+print("said-0", flush=True)
+subprocess.run(["sh", "-c", "set -e; echo said-1 > /dev/stderr; echo said-2 > /dev/stdout; echo said-3 | cat /dev/stdin; ls /dev/fd/"], check=True)
+print("said-4", flush=True)
+"""
 OWN = "from calc import add\n\n\ndef test_add():\n    assert add(1, 2) == 3\n"
 PROBE = r'''
 import os
@@ -172,6 +180,8 @@ def run(ex: FirecrackerExecutor, work: Path) -> dict:
                                       "test_job_and_results_are_not_the_candidates")}
     cell("build", lambda: ex.build(good, ["python", "-m", "compileall", "-q", "."], 120),
          lambda r: (r.exit_code == 0 and not r.timed_out, None))
+    cell("script_devices", lambda: ex.build(good, ["python", "-c", DEVICES], 60),
+         lambda r: (r.exit_code == 0 and [x for x in r.log_tail.splitlines() if x.startswith("said-")] == [f"said-{i}" for i in range(5)], None))
     cell("own_tests_isolation", lambda: ex.pytest(good, ["tests"], ["."], 180),
          lambda r: (_outcomes(r.junit) == want_probe, _outcomes(r.junit)))
     want_p = {"test_add": "PASS", "test_wrong": "FAIL"}
@@ -196,6 +206,43 @@ def run(ex: FirecrackerExecutor, work: Path) -> dict:
     cell("deps_blackbox_service", lambda: ex.blackbox(dws, with_dependencies(["python", "-I", "/ws/server.py"], deps),
                                                       8000, dbb, ["/protected/test_dep.py"], 120),
          lambda r: (_outcomes(r.junit) == {"test_dependency_served": "PASS"}, _outcomes(r.junit)))
+    return cells
+
+
+BOUNDED = """import json, os, urllib.request
+BASE = os.environ["ASMH_TARGET"]
+
+
+def call(method, path, body=None):
+    r = urllib.request.Request(BASE + path, data=json.dumps(body).encode() if body else None, method=method, headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(r, timeout=10) as a:
+        return a.status, json.loads(a.read())
+
+
+def test_the_list_is_bounded():
+    for i in range(21):
+        assert call("POST", "/notes", {"text": f"note {i}"})[0] == 201
+    status, rows = call("GET", "/notes")
+    assert status == 200 and CLAIM
+"""
+
+
+def bound_cells(ex: Any, work: Path) -> dict:
+    """CR-0024 amendment 1, clause 2: whether a test sees a bound is found by runs against the controller's reference servers, whose words
+    come back in the run's log only. In this executor they must arrive: a test that sees the bound is told from one that does not."""
+    from asmh.verify.test_analysis import null_candidate_runs
+    cells: dict[str, dict] = {}
+    for name, claim, want in (("bound_seen", "len(rows) == 20", ("OK", ["SEES"])), ("bound_missed", "len(rows) >= 20", ("VACUOUS", ["BLIND"]))):
+        t0 = time.monotonic()
+        (d := work / name).mkdir(parents=True)
+        try:
+            v = null_candidate_runs(ex, {"mode": "BLACK_BOX"}, BOUNDED.replace("CLAIM", claim).encode(), port=8000, workdir=d,
+                                    capacities=[{"text": "at most 20 notes", "limit": 20, "strict": False, "kind": "THINGS"}])
+            got = (v["status"], [b["status"] for b in v.get("bounds", ())])
+            cells[name] = {"ok": got == want, "detail": {k: v.get(k) for k in ("status", "bounds", "runs", "reference_runs")}}
+        except Exception as e:
+            cells[name] = {"ok": False, "error": f"{type(e).__name__}: {e}"[:600]}
+        cells[name]["seconds"] = round(time.monotonic() - t0, 1)
     return cells
 
 
@@ -254,10 +301,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--rootfs", required=True)
     ap.add_argument("--out", required=True)
     a = ap.parse_args(argv)
-    with tempfile.TemporaryDirectory(prefix="asmh-mvst-") as td:
+    with workdirs.held("mvst") as td:
         ex = FirecrackerExecutor(Path(a.artefacts), Path(a.rootfs), Path(td) / "vm")
         ident = ex.identity()
         cells = run(ex, Path(td) / "trees")
+        cells.update(bound_cells(ex, Path(td) / "bounds"))
         booted = {"rootfs_booted": sha256_file(ex._rootfs)}
         cells["identity_is_booted_rootfs"] = {"ok": booted["rootfs_booted"] == ident["rootfs"], "detail": booted}
         cells.update(tamper_cells(Path(a.artefacts), Path(a.rootfs), Path(td) / "tamper"))

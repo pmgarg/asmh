@@ -26,6 +26,7 @@ asmh.core.enablement keeps release paths off (risk R31).
 """
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
@@ -34,7 +35,7 @@ from typing import Any, Callable, Iterable, Mapping
 
 import yaml
 
-from asmh.core.api import (AsmhError, DISABLED, k2, RUNTIME_PHASE, Command, Conflict, EffectContext, GuardContext, NotFound,
+from asmh.core.api import (AsmhError, DISABLED, GATE_RESTRICTIONS, closed_items, k2, one_person, RUNTIME_PHASE, Command, Conflict, EffectContext, GuardContext, NotFound,
                            PolicyDenied, PreconditionFailed, Projection, ReadView, refusal,
                            TransitionEngine, TransitionResult, Unavailable, ValidationError, new_id, record_digest,
                            thaw)
@@ -82,7 +83,11 @@ TEST_REVIEW_QUALIFICATION_SUBJECT = "protected_test_qualification"
 TEST_REVIEW_HUMAN, TEST_REVIEW_AUTOMATED = "HUMAN", "AUTOMATED_RULE"
 OPERATOR_SCHEMA_FILE = "approval.cr-0012.schema.json"   # byte copy of governance/change-requests/CR-0012.approval-operator.schema.json
 BIND_KEYS = ("requirement_versions", "artifact_digests", "evidence_ids", "policy_bundle_digest")
-INTERNAL_KEYS = ("subject", "authors", "reviewers", "required_acknowledgements", "origin_event", "decision_binding")
+INTERNAL_KEYS = ("subject", "authors", "reviewers", "required_acknowledgements", "origin_event", "decision_binding",
+                 "renews", "decision_notes", "asked_for", "reask_reason")
+MAX_ASK_ATTEMPTS = 3                 # CR-0081: how many requests of one exact question may stay without an answer in all, whatever was granted between
+WAITER_RECORD = "approval_waiter"    # V-TA-02: a run that waited for a request another run had opened (`wait_for`)
+MAX_DECISION_NOTES = 2000            # characters of the approver's words kept with a denial (as the signed reviews keep)
 # FR-DT-01, owner decision 4 (2026-12-23, CR-0039 item 2): a waiver DENIED by the fixed rule (W02 rule.non_waivable)
 # records the rule as the K5 property `denial_rule` (no longer a controller-internal key) instead of a human approver
 DENIAL_RULE = "non_waivable"
@@ -179,10 +184,11 @@ def gate_items() -> dict[str, dict[str, bool]]:
     return {g["id"]: {i["id"]: bool(i.get("waivable", False)) for i in g["items"]} for g in yaml.safe_load(text)["gates"]}
 
 
-def non_waivable(gate: str, items: Iterable[str]) -> list[str]:
-    """Items that may not be waived: declared `waivable: false`, or unknown to the gate (fail closed)."""
-    known = gate_items().get(gate, {})
-    return [i for i in items if not known.get(i, False)]
+def non_waivable(gate: str, items: Iterable[str], closed: Iterable[str] = ()) -> list[str]:
+    """Items that may not be waived: declared `waivable: false`, unknown to the gate (fail closed), or in ``closed``, the items that the
+    project's configuration closes (DEC28-06: `gates.non_waivable_items`; asmh.core.plane_config)."""
+    known, shut = gate_items().get(gate, {}), set(closed)
+    return [i for i in items if i in shut or not known.get(i, False)]
 
 
 # ------------------------------------------------------------------------------------------------ records
@@ -219,13 +225,9 @@ def _operator_validator():
     """CR-0012 K5 overlay: used ONLY for a decided approval whose approver is the evaluation operator."""
     import json
 
-    import jsonschema
-
-    from asmh.schemas import k5
+    from asmh.schemas import k5, validator_for
     schema = json.loads(resources.files("asmh.policy").joinpath("contracts", OPERATOR_SCHEMA_FILE).read_text("utf-8"))
-    reg = k5()
-    return jsonschema.Draft202012Validator(schema, registry=reg.registry,
-                                           format_checker=reg.validator("entities/approval.schema.json").format_checker)
+    return validator_for(schema, registry=k5().registry)
 
 
 def _check_k5(rec: Mapping[str, Any]) -> None:
@@ -288,19 +290,52 @@ def scope_outcome(view: ReadView, project_id: str, action: str, target: str, par
     With `current_binds_digest` (cp22 Fpolicy-02), a REQUESTED or EXPIRED record that binds another digest (asked
     under a superseded policy bundle) is not an outcome for the current binding: it never answers "waiting" or
     "expired" for it, so a routine bundle update does not turn a pending ASK into a permanent DENY. A DENIED record
-    stays a refusal whatever it binds (a human said no to exactly these parameters)."""
+    stays a refusal whatever it binds (a human said no to exactly these parameters).
+    A REVOKED grant is a person's no and refuses like a DENIED one (CR-0081 clause 4).
+    V-VC-02: an EXPIRED record is an outcome only until a later request of the same binding was granted. Then the question was
+    answered: once that grant ran out there is no outcome, and the question is asked like a first one, unless MAX_ASK_ATTEMPTS
+    requests stayed without an answer already."""
     best: tuple[tuple[str, int], str, str] | None = None
-    for p in view.projections("approval"):
+    exact = [p for p in view.projections("approval") if p.data.get("project_id") == project_id
+             and _exact(p.data.get("scope") or {}) == (action, target, params_digest)]
+    for p in exact:
         d, s = p.data, p.data.get("scope") or {}
         if (current_binds_digest is not None and p.state in ("REQUESTED", "EXPIRED")
                 and d.get("binds_digest") != current_binds_digest):
             continue
         if (d.get("project_id") == project_id and s.get("action") == action and s.get("target") == target
-                and s.get("params_digest") == params_digest and p.state in ("REQUESTED", "DENIED", "EXPIRED")):
-            key = (d.get("created_at", ""), p.last_seq)
+                and s.get("params_digest") == params_digest and p.state in ("REQUESTED", "DENIED", "REVOKED", "EXPIRED")):
+            if p.state == "EXPIRED" and _answered_after(exact, p) and len(_unanswered(exact, p)) < MAX_ASK_ATTEMPTS:
+                continue
+            key = _asked_at(p)
             if best is None or key > best[0]:
                 best = (key, p.entity_id, p.state)
     return (best[1], best[2]) if best else None
+
+
+def _exact(scope: Mapping[str, Any]) -> tuple[Any, Any, Any]:
+    return scope.get("action"), scope.get("target"), scope.get("params_digest")
+
+
+def _asked_at(p: Any) -> tuple[str, int]:
+    return p.data.get("created_at", ""), p.last_seq
+
+
+def _answered_after(same_scope: Iterable[Any], p: Any) -> bool:
+    """Whether a request of the same scope and binding, made after ``p``, was granted (also if the grant is over by now)."""
+    return any(q.state in ("GRANTED", "REVOKED") and q.data.get("binds_digest") == p.data.get("binds_digest")
+               and _asked_at(q) > _asked_at(p) for q in same_scope)
+
+
+def _unanswered(same_scope: Iterable[Any], p: Any) -> list[Any]:
+    """The requests of the scope and binding of ``p`` that no person answered, the open one included."""
+    return [q for q in same_scope if q.data.get("binds_digest") == p.data.get("binds_digest")
+            and (q.state in ("REQUESTED", "EXPIRED") or q.state == "STALE" and not q.data.get("approver"))]
+
+
+def asker(subject: Mapping[str, Any]) -> str:
+    """Whose waiting action a request is for: the run, or the principal of a caller without a run."""
+    return str(subject.get("run_id") or f"principal:{subject.get('principal') or 'unknown'}")
 
 
 # ------------------------------------------------------------------------------------------------ directory
@@ -334,7 +369,12 @@ def _sod_parties(data: Mapping[str, Any]) -> frozenset[str] | None:
     if not isinstance(by, Mapping) or not isinstance(by.get("id"), str) or not by["id"] \
             or not isinstance(authors, (list, tuple)) or not all(isinstance(a, str) for a in authors):
         return None
-    return frozenset({by["id"], *authors})
+    return _people({by["id"], *authors})
+
+
+def _people(ids: Iterable[str]) -> frozenset[str]:
+    """The people behind the ids, asked with `one_person(id) in ...`: `human:<id>` (a trace's writing) is <id> (SEC-12), "Olivia " is "olivia"."""
+    return frozenset(map(one_person, ids))
 
 
 @dataclass
@@ -357,6 +397,8 @@ class ApprovalGuards:
     # Q02 through approval_current(SPEC)) needs a current, complete, all-PASS human REQUIREMENT_REVIEW. None: every
     # such SPEC approval is refused (fail closed).
     spec_quality: Callable[[ReadView, str, "str | None"], "str | None"] | None = None
+    # DEC28-06: the gate items the plane's own configuration closes to waivers, beside those committed for the project
+    closed_by_plane: frozenset[str] = frozenset()
 
     def __post_init__(self):
         if self.waivers_enabled:
@@ -436,7 +478,7 @@ class ApprovalGuards:
         sod = _sod_parties(data)
         if sod is None:
             return False, SOD_UNKNOWN
-        if ap in sod:
+        if one_person(ap) in sod:
             return False, "approver is the requester or an author of a bound change"
         return True, ""
 
@@ -536,9 +578,9 @@ class ApprovalGuards:
         sod = _sod_parties(data)
         if sod is None:
             return False, SOD_UNKNOWN
-        if ap in sod:
+        if one_person(ap) in sod:
             return False, "approver is the requester or an author of a bound change"
-        if data.get("kind") == "RELEASE" and (not isinstance(data.get("reviewers"), list) or ap in data["reviewers"]):
+        if data.get("kind") == "RELEASE" and (not isinstance(data.get("reviewers"), list) or one_person(ap) in _people(data["reviewers"])):
             return False, "the release approver reviewed the change"
         return True, ""
 
@@ -559,9 +601,12 @@ class ApprovalGuards:
                 return False, why
         return _r(stored_ok and want == data["binds_digest"] == current, "approval binds a superseded digest")
 
+    def closed(self, view: Any, project_id: str | None) -> frozenset[str]:
+        return self.closed_by_plane | closed_items(view, project_id)
+
     def items_waivable(self, ctx: GuardContext):
         w = thaw(ctx.entity.data).get("waiver") or {}
-        bad = non_waivable(w.get("gate", ""), w.get("items", []))
+        bad = non_waivable(w.get("gate", ""), w.get("items", []), self.closed(ctx.view, ctx.entity.data.get("project_id")))
         return _r(bool(w.get("items")) and not bad, f"non-waivable items {bad}")
 
     def deny_authorised_or_rule(self, ctx: GuardContext):
@@ -878,8 +923,40 @@ class ApprovalService:
     """Requests and decisions. Every decision is a K2 transition whose guards (above) decide; the service adds the
     checks that need the request itself (409 on a stale expected_binds_digest, SPEC acknowledgements, expiry)."""
 
-    def __init__(self, engine: TransitionEngine, *, clock: Callable[[], datetime] = _now):
-        self.engine, self.clock = engine, clock
+    def __init__(self, engine: TransitionEngine, *, clock: Callable[[], datetime] = _now, closed_by_plane: Iterable[str] = ()):
+        self.engine, self.clock, self.closed_by_plane = engine, clock, frozenset(closed_by_plane)
+
+    def close_gate_items(self, project_id: str, items: Iterable[str] | None = None) -> frozenset[str]:
+        """DEC28-06 (FR-GT-03, CR-0003 tighten-only): commit that nobody waives these items of the project (none given: those of the
+        plane's configuration). Items are only added. Every open request that names a closed item is denied by the rule; an ACTIVE waiver
+        of one stops counting at the next gate evaluation. Safe to repeat. Returns all closed items."""
+        want = self.closed_by_plane if items is None else frozenset(items)
+        etype = f"record:{GATE_RESTRICTIONS}"
+        while True:
+            with self.engine.store.read() as u:
+                have, p = closed_items(u, project_id), u.projections.get(etype, project_id)
+            if want <= have:
+                break
+            version = p.version if p is not None else 0
+            try:
+                self.engine.put_record(GATE_RESTRICTIONS, project_id, {"project_id": project_id, "non_waivable_items": sorted(have | want)},
+                                       project_id=project_id, actor=CONTROL_PLANE, expected_version=version,
+                                       idempotency_key=record_digest([sorted(have | want), version]))
+            except Conflict:                         # another process added items meanwhile: read again
+                continue
+        have |= self.closed_by_plane
+        with self.engine.store.read() as u:
+            hit = [p.entity_id for p in u.projections.list("waiver") if p.state == "REQUESTED" and p.data.get("project_id") == project_id
+                   and set((p.data.get("waiver") or {}).get("items") or ()) & have]
+        for rid in hit if have else ():
+            self._deny_by_rule(rid)
+        return have
+
+    def _deny_by_rule(self, rid: str) -> None:
+        """W02's rule branch: no human decides it; the denial records when and by which rule, the K5 `denial_rule` in place of an approver
+        (FR-DT-01, owner decision 4, CR-0039 item 2)."""
+        self._transition("waiver", rid, "W02", CONTROL_PLANE, {}, {"rule": DENIAL_RULE},
+                         data_patch={"decided_at": _ts(self.clock()), "denial_rule": DENIAL_RULE})
 
     def _get(self, machine: str, rid: str) -> Projection:
         with self.engine.store.read() as u:
@@ -895,7 +972,8 @@ class ApprovalService:
                 subject: tuple[str, str], requested_by: Mapping[str, str], authors: Iterable[str] = (),
                 reviewers: Iterable[str] = (), required_role: str | None = None, expires_in_s: int = 86400,
                 required_acknowledgements: Iterable[str] = (), waiver: Mapping[str, Any] | None = None,
-                idempotency_key: str | None = None) -> str:
+                idempotency_key: str | None = None, asked_for: str | None = None) -> str:
+        """`asked_for`: the run (or, without one, the principal) whose action waits for the answer (`asker`)."""
         machine = "waiver" if waiver is not None else "approval"
         if expires_in_s <= 0:
             raise ValidationError("expires_in_s must be positive")
@@ -926,6 +1004,7 @@ class ApprovalService:
             role = waiver.get("authority")
             if role not in WAIVER_AUTHORITIES:
                 raise ValidationError(f"waiver authority must be one of {sorted(WAIVER_AUTHORITIES)}")
+            closed = self.close_gate_items(project_id)
         now = self.clock()
         rid = new_id("apr")
         data: dict[str, Any] = {
@@ -938,15 +1017,15 @@ class ApprovalService:
             "reviewers": sorted(set(reviewers)), "required_acknowledgements": sorted(set(required_acknowledgements))}
         if waiver is not None:
             data["waiver"] = dict(waiver)
+        if asked_for is not None:
+            data["asked_for"] = str(asked_for)
         _check_k5({**{k: v for k, v in data.items() if k not in INTERNAL_KEYS}, "id": rid, "version": 1,
                    "state": "REQUESTED"})
         self.engine.create(machine, rid, project_id=project_id, actor=requested_by,
                            idempotency_key=idempotency_key or rid, data=data)
-        if waiver is not None and non_waivable(waiver["gate"], waiver["items"]):
-            # rule branch: no human decides it; the denial records when and by which rule, the K5 `denial_rule`
-            # in place of an approver (FR-DT-01, owner decision 4, CR-0039 item 2)
-            self._transition(machine, rid, "W02", CONTROL_PLANE, {}, {"rule": DENIAL_RULE},
-                             data_patch={"decided_at": _ts(self.clock()), "denial_rule": DENIAL_RULE})
+        if waiver is not None and self._get(machine, rid).state == "REQUESTED" and non_waivable(waiver["gate"], waiver["items"],
+                                                                                                closed):
+            self._deny_by_rule(rid)
         return rid
 
     def _transition(self, machine: str, rid: str, tid: str, actor: Mapping[str, str], guard_inputs: Mapping[str, Any],
@@ -1004,12 +1083,15 @@ class ApprovalService:
                                 {"acknowledged_assumptions": acks}, at=p, data_patch=patch)
 
     def deny(self, rid: str, approver: Mapping[str, str], *, machine: str = "approval",
-             decision: Mapping[str, Any] | None = None) -> TransitionResult:
+             decision: Mapping[str, Any] | None = None, notes: str = "") -> TransitionResult:
         """A02 (W02 for a waiver), with its attribution (and the signed decision item it answers, verdict DENY) in the
-        same durable write (CP21-01)."""
+        same durable write (CP21-01). ``notes`` (CORE2-06): the approver's own words why, kept with the decision
+        (`decision_notes`, controller-internal like `decision_binding`) for the rework that answers it. They are text for
+        the agent that revises, never an input of a guard."""
         p = self._get(machine, rid)
         tid = "A02" if machine == "approval" else "W02"
-        patch = self._decision(machine, rid, p, tid, approver, {}, decision)
+        said = str(notes or "").strip()[:MAX_DECISION_NOTES]
+        patch = self._decision(machine, rid, p, tid, approver, {"decision_notes": said} if said else {}, decision)
         return self._transition(machine, rid, tid, approver, {"approver": approver.get("id"), "session": True},
                                 at=p, data_patch=patch)
 
@@ -1074,6 +1156,114 @@ class ApprovalService:
             self._transition(m, rid, "A03" if m == "approval" else "W03", CLOCK, {})
         return [rid for _, rid in due]
 
+    def renew(self, rid: str) -> str:
+        """A new REQUESTED approval that asks exactly the question ``rid`` asked and nobody can decide any more (SW3-01):
+        same kind, scope, subject, binds, role, authors, reviewers and acknowledgements, for as long again as the old
+        request was open. Only a question that ended without a decision in force: EXPIRED or STALE, or GRANTED and past
+        its ``expires_at``. A DENIED or REVOKED one is a person's answer and is never asked again. The caller asks again only
+        what still waits (asmh.sched.lapsed); A01's own guard refuses a grant whose subject changed meanwhile. Asked
+        once per old request: the old request's id gives the new one's, so a repeated or concurrent renewal finds it."""
+        p, now = self._get("approval", rid), self.clock()
+        d = thaw(p.data)
+        lapsed = p.state in ("EXPIRED", "STALE") or (p.state == "GRANTED" and _parse(d["expires_at"]) <= now)
+        if not lapsed:
+            raise Conflict(f"approval {rid} is {p.state}: only a question that lapsed is asked again")
+        new = new_id("apr", ms=int(_parse(d["expires_at"]).timestamp() * 1000),
+                     rand=hashlib.sha256(f"renewed\x00{rid}".encode()).digest()[:10])
+        with self.engine.store.read() as u:
+            if u.projections.get("approval", new) is not None:
+                return new
+        return self._create_again(rid, new, d, now)
+
+    def _create_again(self, rid: str, new: str, d: Mapping[str, Any], now: datetime, **more: Any) -> str:
+        life = _parse(d["expires_at"]) - _parse(d["created_at"])
+        data = {k: d[k] for k in ("record_type", "kind", "scope", "data_class", "binds", "binds_digest", "required_role",
+                                  "created_by", "project_id", "subject")}
+        data |= {k: d.get(k) or [] for k in ("authors", "reviewers", "required_acknowledgements")}
+        data |= {"created_at": _ts(now), "expires_at": _ts(now + life), "renews": rid, **more}
+        _check_k5({**{k: v for k, v in data.items() if k not in INTERNAL_KEYS}, "id": new, "version": 1,
+                   "state": "REQUESTED"})
+        try:
+            self.engine.create("approval", new, project_id=d["project_id"], actor=CONTROL_PLANE,
+                               idempotency_key=f"renew:{rid}", data=data)
+        except Conflict:                    # a concurrent renewal of the same request created it
+            self._get("approval", new)
+        return new
+
+    def wait_for(self, rid: str, asked_for: str, author: str) -> str:
+        """Record that the action of `asked_for` waits for the open request ``rid`` which another run made, so its expiry is the
+        DENY of this run too (CR-0081 clause 1, V-TA-02). The control plane writes it before it answers "waiting"; once per run
+        and request. Returns ``rid``."""
+        d = self._get("approval", rid).data
+        if d.get("asked_for") == asked_for:
+            return rid
+        wid = new_id("apr", ms=int(_parse(d["created_at"]).timestamp() * 1000),
+                     rand=hashlib.sha256(f"waits\x00{rid}\x00{asked_for}".encode()).digest()[:10])
+        with self.engine.store.read() as u:
+            if u.projections.get(f"record:{WAITER_RECORD}", wid) is not None:
+                return rid
+        self.engine.put_record(WAITER_RECORD, wid, {"approval_id": rid, "asked_for": asked_for, "author": author,
+                                                    "project_id": d["project_id"]},
+                               project_id=d["project_id"], actor=dict(CONTROL_PLANE), idempotency_key=f"{WAITER_RECORD}:{wid}")
+        return rid
+
+    @staticmethod
+    def _waiters(u: Any, rid: str) -> list[Mapping[str, Any]]:
+        return [w.data for w in u.projections.list(f"record:{WAITER_RECORD}") if w.data.get("approval_id") == rid]
+
+    @classmethod
+    def _waited(cls, u: Any, p: Any, asked_for: str) -> bool:
+        """Whether this run opened the request or waited for it."""
+        return p.data.get("asked_for") == asked_for or any(w.get("asked_for") == asked_for for w in cls._waiters(u, p.entity_id))
+
+    def may_ask_again(self, rid: str, asked_for: str) -> bool:
+        """CR-0081 (FR-POL-05): whether the action of `asked_for` may ask the expired request ``rid`` again. The expiry stays the
+        DENY of every run that asked it before, so only another run may; MAX_ASK_ATTEMPTS requests of the exact scope and
+        binding without an answer in all, whatever was granted between; never once a person denied exactly this scope or took a
+        grant of it back, whatever it was bound to."""
+        with self.engine.store.read() as u:
+            p = u.projections.get("approval", rid)
+            if p is None or p.state != "EXPIRED":
+                return False
+            same = [q for q in u.projections.list("approval") if q.data.get("project_id") == p.data.get("project_id")
+                    and thaw(q.data.get("scope")) == thaw(p.data["scope"])]
+            asked = [q for q in same if q.data.get("binds_digest") == p.data["binds_digest"]]
+            return (not any(q.state in ("DENIED", "REVOKED") for q in same) and not _answered_after(asked, p)
+                    and len(_unanswered(asked, p)) < MAX_ASK_ATTEMPTS
+                    and not any(self._waited(u, q, asked_for) for q in asked))
+
+    def expired_for(self, asked_for: str, project_id: str, action: str, target: str, params_digest: str | None,
+                    current_binds_digest: str) -> tuple[str, str] | None:
+        """(id, "EXPIRED") of the request of exactly this scope and binding that this asker's own action waited for."""
+        with self.engine.store.read() as u:
+            for p in u.projections.list("approval"):
+                s = p.data.get("scope") or {}
+                if (p.state == "EXPIRED" and p.data.get("project_id") == project_id
+                        and (s.get("action"), s.get("target"), s.get("params_digest")) == (action, target, params_digest)
+                        and p.data.get("binds_digest") == current_binds_digest and self._waited(u, p, asked_for)):
+                    return p.entity_id, "EXPIRED"
+        return None
+
+    def ask_again(self, rid: str, *, asked_for: str, requested_by: Mapping[str, str], authors: Iterable[str] = ()) -> str:
+        """The separate request (own id) that asks the expired ``rid`` again for another run: the same scope, binding and role,
+        the reason recorded, everyone who asked before still barred from deciding it. Two runs asking at once share it."""
+        d, now = thaw(self._get("approval", rid).data), self.clock()
+        new = new_id("apr", ms=int(_parse(d["expires_at"]).timestamp() * 1000),
+                     rand=hashlib.sha256(f"asked again\x00{rid}".encode()).digest()[:10])
+        author = next(iter(authors := list(authors)), "unknown")
+        with self.engine.store.read() as u:
+            there, waited = u.projections.get("approval", new), [w["author"] for w in self._waiters(u, rid)]
+        if there is not None and there.state == "EXPIRED":      # asked again already, and again nobody answered (V-VC-02)
+            return self.ask_again(new, asked_for=asked_for, requested_by=requested_by, authors=authors)
+        if there is not None and there.state == "REQUESTED":
+            return self.wait_for(new, asked_for, author)
+        if not self.may_ask_again(rid, asked_for):
+            raise Conflict(f"approval {rid} may not be asked again for {asked_for}")
+        d["authors"] = sorted({*(d.get("authors") or []), *waited, *authors})
+        self._create_again(rid, new, {**d, "created_by": dict(requested_by)}, now, asked_for=asked_for,
+                                  reask_reason=f"{rid} expired unanswered at {d['expires_at']}; needed again by {asked_for}")
+        return self.wait_for(new, asked_for, author)         # another run's concurrent request may have won
+
     def find_grant(self, project_id: str, action: str, target: str, params_digest: str | None,
                    current_binds_digest: str) -> str | None:
         with self.engine.store.read() as u:
@@ -1081,9 +1271,10 @@ class ApprovalService:
                               self.clock())
 
     def scope_outcome(self, project_id: str, action: str, target: str, params_digest: str | None,
-                      current_binds_digest: str | None = None):
+                      current_binds_digest: str | None = None, asked_for: str | None = None):
         """With `current_binds_digest` (cp22 Fpolicy-02): REQUESTED records of the scope that bind another digest are
-        first offered A04 (STALE; the guard decides) and records of another binding are no outcome for this one."""
+        first offered A04 (STALE; the guard decides) and records of another binding are no outcome for this one.
+        With `asked_for`: a run whose own request expired keeps that DENY when a later grant is over again (CR-0081 clause 1)."""
         if current_binds_digest is not None:
             with self.engine.store.read() as u:
                 stale = superseded_requests(ReadView(u), project_id, action, target, params_digest,
@@ -1094,4 +1285,7 @@ class ApprovalService:
                 except AsmhError:     # the guard refused (no binds provider for the subject): still skipped below
                     pass
         with self.engine.store.read() as u:
-            return scope_outcome(ReadView(u), project_id, action, target, params_digest, current_binds_digest)
+            out = scope_outcome(ReadView(u), project_id, action, target, params_digest, current_binds_digest)
+        if out is None and asked_for and not asked_for.startswith("principal:") and current_binds_digest is not None:
+            return self.expired_for(asked_for, project_id, action, target, params_digest, current_binds_digest)
+        return out

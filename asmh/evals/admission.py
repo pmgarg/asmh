@@ -23,7 +23,7 @@ import hmac
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import PolicyDenied, ValidationError, record_digest, thaw
+from asmh.core.api import PolicyDenied, ValidationError, named_in, record_digest, thaw
 from asmh.evals.reviewers import RELEVANCE_REVIEWER, ReviewerTrust
 
 ISSUER_ZONES = ("PUBLIC", "Z6")
@@ -71,7 +71,7 @@ class ReviewerCredential:
 
     def __init__(self, identity: str, key: bytes, *, role: str = "RELEVANCE_REVIEWER", key_id: str = "",
                  signer: Callable[[Any], str] | None = None):
-        if identity.lower() in BUILDER_IDENTITIES:
+        if named_in(identity, BUILDER_IDENTITIES):
             raise PolicyDenied("a builder identity cannot hold a reviewer credential")
         self.identity, self.role, self.key_id = identity, role, key_id
         self._sign = signer if signer is not None else (lambda body, k=_key(key, "reviewer"): _mac(k, body))
@@ -124,7 +124,7 @@ class AdmissionVerifier:
         self._trust = reviewers if isinstance(reviewers, ReviewerTrust) else None
         self._reviewers = {}
         for ident, key in ({} if self._trust else reviewers).items():
-            if ident.lower() in BUILDER_IDENTITIES:
+            if named_in(ident, BUILDER_IDENTITIES):
                 raise PolicyDenied("a builder identity cannot be a registered reviewer")
             self._reviewers[ident] = _key(key, f"reviewer {ident}")
 
@@ -139,7 +139,7 @@ class AdmissionVerifier:
             # the register entry's algorithm decides how the signature is checked (SSH-ED25519 or HMAC)
             if a.role != RELEVANCE_REVIEWER:
                 raise PolicyDenied(f"a {a.role} credential cannot attest relevance (separate credentials per role)")
-            if not a.review_author or a.review_author.lower() in BUILDER_IDENTITIES:
+            if not a.review_author or named_in(a.review_author, BUILDER_IDENTITIES):
                 raise PolicyDenied("attestation names no independent technical review author")
             if not a.record_digest:
                 raise PolicyDenied("attestation is not bound to an owner-confirmed review record")

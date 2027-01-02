@@ -16,7 +16,7 @@ import copy
 
 import pytest
 
-from asmh.core.api import PolicyDenied, ValidationError, bytes_digest, record_digest
+from asmh.core.api import freeze, PolicyDenied, ValidationError, bytes_digest, record_digest
 from asmh.verify import isolation as ISO
 from asmh.verify import launch as L
 from asmh.verify import service as SVC
@@ -324,7 +324,7 @@ def test_a_level2_launch_the_current_design_does_not_allow_is_unverifiable_never
     svc = VerifierService(Exec(), s, tmp_path)
     plan = TVS.plan(criteria=(C1,), service_command=("python", "-I", "/ws/server.py"), configuration=(MODE,))
     from types import SimpleNamespace
-    out = svc._level2(SimpleNamespace(root=tmp_path, files=()), tmp_path, plan, True, set())
+    out = svc._level2(SimpleNamespace(root=tmp_path, files=()), tmp_path, plan, True)
     (res,) = [x for x in out if x.obligation_id == "TO-PORT"]
     assert (res.outcome, res.failure_class) == ("UNVERIFIABLE", "LAUNCH_REFUSED") and calls == []
 
@@ -394,3 +394,22 @@ def test_a_vacuous_service_that_ignores_the_setting_fails_the_positive_case(tmp_
     res, _ = _e2e(tmp_path, honours=False)
     assert res["TO-PORT"].outcome == "FAIL", (res["TO-PORT"].outcome, res["TO-PORT"].detail)
     assert res["TO-DEF"].outcome == "PASS"
+
+
+def test_an_unchanged_design_is_judged_once_and_any_other_content_anew(monkeypatch):
+    """CI run 51743478241: guards and workers judged the same design hundreds of times, partly under the store's lock, and five permission
+    answers in a row came too late, which ends a run. Kept per content: a changed one, also in place, is judged; a caller's list is its own."""
+    judged, real = [], L.schema_errors
+    monkeypatch.setattr(L, "schema_errors", lambda kind, doc: judged.append(kind) or real(kind, doc))
+    L._kept_design_errors.cache_clear()
+    doc = {"artifact_type": "design-compilation", "probe": [1, {"a": "b"}]}
+    first = L.validate_design_compilation(doc)
+    assert first and sorted(first) == sorted(L._design_errors(doc)) and len(judged) == 2
+    want = list(first)
+    first.clear()                                                        # the caller's copy
+    assert L.validate_design_compilation(freeze(doc)) == want and len(judged) == 2
+    doc["probe"][1]["a"] = "c"
+    doc["configuration"] = [{"name": "HOME", "sensitive": True}]
+    changed = L.validate_design_compilation(doc)
+    assert len(judged) == 3 and any("HOME must be sensitive: false" in e for e in changed) and changed != want
+    assert L.validate_design_compilation({"probe": float("nan")}) and len(judged) == 4      # no canonical form: judged as it is

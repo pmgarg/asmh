@@ -40,10 +40,11 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
 from asmh.core.api import PolicyDenied, ValidationError, new_id, record_digest, thaw
+from asmh.core.api import workdirs
 
-_SHA = re.compile(r"^sha256:[0-9a-f]{64}$")
+_SHA = re.compile(r"^sha256:[0-9a-f]{64}\Z")
 _EXACT = re.compile(r"^(?:[0-9]+!)?(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*))*(?:(?:a|b|rc)(?:0|[1-9][0-9]*))?"
-                    r"(?:\.post(?:0|[1-9][0-9]*))?(?:\.dev(?:0|[1-9][0-9]*))?$")
+                    r"(?:\.post(?:0|[1-9][0-9]*))?(?:\.dev(?:0|[1-9][0-9]*))?\Z")
 _REQ_NAME = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
 ADMISSION_RECORD = "dependency_admission"
 REVOCATION_RECORD = "dependency_admission_revocation"
@@ -364,21 +365,22 @@ def _installer() -> list[str]:
     raise InstallRefused("no hash-enforcing installer (uv) is available: refusing to install (fail closed)")
 
 
-def _requires(meta_text: str, env: Mapping[str, str]) -> list[str]:
-    """Distributions the artifact needs in the target environment (markers evaluated; extras are not requested).
-    A requirement or marker the evaluator does not understand counts as needed (fail closed)."""
-    from asmh.security.pep508 import eval_marker, parse_requirement
+def _requires(meta_text: str, env: Mapping[str, str], extras: Iterable[str] = ()) -> list[tuple[str, tuple[str, ...]]]:
+    """(distribution, extras asked of it) for everything the artifact needs in the target environment when `extras` of it are
+    requested (markers evaluated). A requirement or marker the evaluator does not understand counts as needed (fail closed)."""
+    from asmh.security.pep508 import eval_marker, parse_requirement, requirement_extras
     meta = Parser().parsestr(meta_text)
     out = []
     for r in meta.get_all("Requires-Dist") or []:
         try:
             name, _spec, marker = parse_requirement(r)
-            if marker is not None and not eval_marker(marker, env):
+            if marker is not None and not any(eval_marker(marker, {**env, "extra": x}) for x in (tuple(extras) or ("",))):
                 continue
+            asked = requirement_extras(r)
         except ValidationError:
             m = _REQ_NAME.match(r)
-            name = _norm(m.group(1)) if m else r
-        out.append(name)
+            name, asked = _norm(m.group(1)) if m else r, ()
+        out.append((name, asked))
     return out
 
 
@@ -403,7 +405,7 @@ def _wheelhouse_artifacts(wheelhouse: Path, arts: Sequence[AdmittedArtifact],
     by_hash: dict[str, Path] = {}
     for f in sorted(Path(wheelhouse).glob("*.whl")):
         by_hash.setdefault("sha256:" + hashlib.sha256(f.read_bytes()).hexdigest(), f)
-    names, problems = {a.name for a in arts}, []
+    names, problems, texts = {a.name for a in arts}, [], {}
     for a in arts:
         f = by_hash.get(a.sha256)
         if f is None:
@@ -418,9 +420,19 @@ def _wheelhouse_artifacts(wheelhouse: Path, arts: Sequence[AdmittedArtifact],
         meta = Parser().parsestr(text)
         if (_norm(meta["Name"] or ""), str(meta["Version"])) != (a.name, a.version):
             problems.append(f"{f.name}: is {meta['Name']} {meta['Version']}, not the admitted {a.name} {a.version}")
-        problems += [f"{a.name} requires {r}, which is not in the admitted closure" for r in _requires(text, env)
-                     if r not in names]
-    return problems
+        texts[a.name] = text
+    # SEC-10: every member's own requirements, and those of each extra another member asks of it
+    todo, seen = [(n, ()) for n in texts], set()
+    while todo:
+        n, extras = todo.pop()
+        if (n, extras) in seen or n not in texts:
+            continue
+        seen.add((n, extras))
+        for r, asked in _requires(texts[n], env, extras):
+            if r not in names:
+                problems.append(f"{n} requires {r}, which is not in the admitted closure")
+            todo.append((r, asked))
+    return list(dict.fromkeys(problems))
 
 
 def install_admitted(admission_id: str, *, admissions: EngineDependencyAdmissions, wheelhouse: Path, target: Path,
@@ -436,7 +448,7 @@ def install_admitted(admission_id: str, *, admissions: EngineDependencyAdmission
     if problems:
         raise InstallRefused("; ".join(problems))
     lines = [f"{a.name}=={a.version} --hash={a.sha256}\n" for a in ca.artifacts]
-    with tempfile.TemporaryDirectory(prefix="asmh-install-") as tmp:
+    with workdirs.held("install") as tmp:
         req = Path(tmp, "requirements.txt")
         req.write_text("".join(lines))
         cmd = [*_installer(), "--require-hashes", "--no-deps", "--no-index", "--only-binary", ":all:",

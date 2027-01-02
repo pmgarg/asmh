@@ -29,7 +29,8 @@ What it does, in order (every step's result goes into DIR/pf01-reference.json, a
 3. runs `python -m pytest -q -s -p no:cacheprovider --junitxml DIR/pf01-reference.xml TEST_NODE` (stdout kept in
    DIR/pf01-reference.log) and parses the test's printed line
    `concurrent policy decisions: N, p50 X ms, p95 Y ms, p99 Z ms` (exactly once, else the measurement is unreadable);
-4. /proc/loadavg after; verdict PASS only when pytest exited 0, the JUnit report shows TEST_NODE passed, the line was
+4. /proc/loadavg after; what the CPUs did before, during and after, and the time of a fixed piece of computing before and
+   after (recorded only); verdict PASS only when pytest exited 0, the JUnit report shows TEST_NODE passed, the line was
    read once, N == 600, p95 < 50 ms and p99 < 250 ms (the test's own bounds, BOUNDS_MS); otherwise FAIL.
 
 Exit status: 0 PASS, 1 FAIL (measured, a bound or the test failed), 2 FAIL (latency line absent / malformed /
@@ -71,6 +72,8 @@ LATENCY_LINE = re.compile(r"(?m)^concurrent policy decisions: (\d+), p50 (\d+(?:
 CONTENDERS = {"firecracker": "a Firecracker microVM (another KVM job)", "jailer": "a Firecracker jailer (another KVM "
               "job)", "Runner.Worker": "another GitHub Actions job on this host"}
 REFUSED_MSG = "host not under controlled load"
+CPU_KINDS = ("user", "nice", "system", "idle", "iowait", "irq", "softirq", "steal")
+FIXED_WORK = 300_000
 
 
 class HostFactError(ValueError):
@@ -97,6 +100,36 @@ def read_loadavg(proc: Path = Path("/proc")) -> dict:
         raise HostFactError(f"{proc / 'loadavg'} is not a load average line ({text[:60]!r})")
     return {"load1": float(m.group(1)), "load5": float(m.group(2)), "load15": float(m.group(3)),
             "runnable": int(m.group(4)), "entities": int(m.group(5)), "raw": text}
+
+
+def cpu_ticks(proc: Path = Path("/proc")) -> dict | None:
+    """The machine's CPU time since boot by kind (the `cpu` line of /proc/stat), or None when it cannot be read."""
+    try:
+        words = (proc / "stat").read_text(encoding="utf-8").split("\n", 1)[0].split()
+        return dict(zip(CPU_KINDS, map(int, words[1:9]), strict=True)) if words[0] == "cpu" else None
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def cpu_shares(before: dict | None, after: dict | None) -> dict | None:
+    """What the CPUs did between two readings, in percent by kind."""
+    if not before or not after or (total := sum(after.values()) - sum(before.values())) <= 0:
+        return None
+    return {k: round(100 * (after[k] - before[k]) / total, 1) for k in CPU_KINDS}
+
+
+def machine_now(proc: Path = Path("/proc")) -> dict:
+    """RECORDED ONLY, never a reason to refuse or to pass (CR-0034 lists the reasons): what the CPUs do in one second
+    without this tool's work, and how long a fixed piece of computing takes, five times."""
+    first = cpu_ticks(proc)
+    if first:
+        time.sleep(1.0)
+    shares, took = cpu_shares(first, cpu_ticks(proc)), []
+    for _ in range(5):
+        t0 = time.perf_counter()
+        sum(i * i for i in range(FIXED_WORK))
+        took.append(round((time.perf_counter() - t0) * 1000, 1))
+    return {"cpu_percent": shares, "fixed_work_ms": took}
 
 
 def cpu_model(proc: Path = Path("/proc")) -> str:
@@ -311,7 +344,8 @@ def run(out: Path, root: Path = ROOT, proc: Path = Path("/proc"), etc: Path = Pa
            "reference_runner": REFERENCE_RUNNER,
            "controlled_load": {"load_factor": LOAD_FACTOR, "max_load1": limit, "checked": checked,
                                "contention_found": found, "refusals": refusals},
-           "load_before": load, "load_after": None, "bounds_ms": dict(BOUNDS_MS), "expected_n": EXPECTED_N,
+           "load_before": load, "load_after": None,
+           "machine_before": None, "machine_during": None, "machine_after": None, "bounds_ms": dict(BOUNDS_MS), "expected_n": EXPECTED_N,
            "n": None, "p50": None, "p95": None, "p99": None, "pytest_rc": None, "junit": None,
            "junit_outcome": None, "started_at": started}
     if rec["commit"] is None:
@@ -322,7 +356,9 @@ def run(out: Path, root: Path = ROOT, proc: Path = Path("/proc"), etc: Path = Pa
         _write(out, rec)
         print(f"refused: {REFUSED_MSG} (fail closed; the test was not run): " + "; ".join(refusals), file=sys.stderr)
         return EXIT_REFUSED
+    rec["machine_before"], ticks = machine_now(proc), cpu_ticks(proc)
     rc, text = measure(out, root)
+    rec["machine_during"] = {"cpu_percent": cpu_shares(ticks, cpu_ticks(proc))}
     (out / LOG).write_text(text, encoding="utf-8")
     sys.stdout.write(text)
     outcome = junit_outcome(out / JUNIT)
@@ -331,6 +367,7 @@ def run(out: Path, root: Path = ROOT, proc: Path = Path("/proc"), etc: Path = Pa
         rec["load_after"] = read_loadavg(proc)
     except HostFactError as ex:
         rec["load_after"] = {"problem": str(ex)}
+    rec["machine_after"] = machine_now(proc)                     # after load_after: its own work must not count there
     rec.update(lat or {}, pytest_rc=rc, junit=JUNIT if (out / JUNIT).is_file() else None, junit_outcome=outcome,
                verdict=verdict, reasons=reasons, finished_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
     _write(out, rec)

@@ -25,6 +25,7 @@ from importlib import resources
 from typing import Any, Callable, Mapping, Sequence
 
 from asmh.core.api import thaw
+from asmh.core.api import authority_violations as violations
 
 ACK_RECORD = "proposal_ack"          # = runflow.ACK_RECORD (C's sink writes one per proposal)
 COMPLETION_GATE = "completion_gate"
@@ -159,6 +160,18 @@ def completion_problem(view: Any, task: Any, run_id: str) -> str | None:
     return None
 
 
+def refused_deliverable(view: Any, task: Any) -> list[str] | None:
+    """Why the task's last deliverable was refused, from the committed acks of all its runs (None: one was accepted). Empty: none came
+    in a form that could be judged at all."""
+    ob = obligation_of(thaw(task.data))
+    acks = sorted((p for p in view.projections(f"record:{ACK_RECORD}") if p.data.get("task_id") == task.entity_id
+                   and p.data.get("kind") in (ob.deliverables if ob is not None else ())), key=lambda p: p.last_seq)
+    if any(p.data.get("status") == "ACCEPTED" for p in acks):
+        return None
+    last = thaw(acks[-1].data).get("ack") or {} if acks else {}
+    return [str(e.get("message") if isinstance(e, Mapping) else e)[:1000] for e in last.get("errors") or ()][:5]
+
+
 # ------------------------------------------------------------------------------------------- completion extras
 def _draft_set_clean(view: Any, task: Mapping[str, Any]) -> list[str]:
     """The project's requirement set passes the draft-level part of the automated specification review (FR-RQ-07):
@@ -212,31 +225,11 @@ def _resolve(rel: str, ref: str) -> tuple[str, dict[str, Any]]:
 
 
 def derived_field_findings(schema_rel: str, instance: Any) -> list[str]:
-    """Values an agent may not set: a field marked `x-asmh-derived` with `agent_may_set` holds another value (the
-    controller derives it, e.g. SR-09 research outcome, SR-08 interface status)."""
-    found: list[str] = []
-
-    def walk(rel: str, sch: Any, inst: Any, path: str, depth: int) -> None:
-        if depth > 40 or not isinstance(sch, Mapping):
-            return
-        if "$ref" in sch:
-            rel, sch = _resolve(rel, sch["$ref"])
-        der = sch.get("x-asmh-derived")
-        if isinstance(der, Mapping) and "agent_may_set" in der and inst is not None \
-                and inst not in der["agent_may_set"]:
-            found.append(f"{path or '/'}: {inst!r} is derived by the controller ({der.get('rule')}); an agent may "
-                         f"set only {der['agent_may_set']}")
-        if isinstance(inst, Mapping):
-            for k, v in inst.items():
-                sub = (sch.get("properties") or {}).get(k)
-                if sub is not None:
-                    walk(rel, sub, v, f"{path}/{k}", depth + 1)
-        elif isinstance(inst, list) and isinstance(sch.get("items"), Mapping):
-            for i, v in enumerate(inst):
-                walk(rel, sch["items"], v, f"{path}/{i}", depth + 1)
-
-    walk(schema_rel, _schema(schema_rel), instance, "", 0)
-    return found
+    """Values an agent may not set (SR-00, asmh.core.authority: the rule the proposal pipeline applies too): every
+    field the controller derives, unless the value is one the field's `agent_may_set` lists."""
+    return [v.message() + "; it is derived by the controller: " +
+            ("leave it out" if v.allowed is None else f"send one of {list(v.allowed)}")
+            for v in violations(schema_rel, instance)]
 
 
 def _body_schema_rel(kind: str) -> str:
@@ -357,13 +350,15 @@ def _draft_review(view, task, kind, body) -> list[str]:
 
 
 def _constraint_entity(view, task, kind, body) -> list[str]:
-    """constraint.add: refused while no evaluator for its check is registered (CR-0023: none in phase 1); then the
+    """constraint.add: a constraint whose check has no registered evaluator (CR-0023: none in phase 1) goes on to its
+    committer, which refuses it AND keeps it for its one rewrite (CR-0024). V-SDD-01: refused here, it was never kept, so no
+    real run could rewrite it and the owner was never asked. For the others the
     checker name must be one the K5 constraint entity allows (the proposal body schema does not carry the enum)."""
     from asmh.req.api import constraint_refusal
     why = constraint_refusal(body)                       # CR-0023: refused while no evaluator is registered
-    if why:
-        return [why]
     b = thaw(body) if isinstance(body, Mapping) else {}
+    if why:
+        return [] if str(b.get("statement") or "").strip() else [why]       # nothing stated: nothing to keep
     name = (b.get("checker") or {}).get("name") if isinstance(b.get("checker"), Mapping) else None
     allowed = CONSTRAINT_CHECKERS()
     if name is not None and name not in allowed:
@@ -435,6 +430,9 @@ def submission_findings(view: Any, task: Mapping[str, Any], kind: str, body: Any
     ob = obligation_of(task)
     if ob is None or not ob.enabled:
         return [f"no stage obligation for task kind {stage_key(task)}: its proposals are refused"]
+    from asmh.sched.api import too_long
+    if long := too_long(kind, body):
+        return [long]
     out: list[str] = []
     if run_id:
         task = {**task, "current_run_id": run_id}
@@ -451,7 +449,8 @@ def instruction_lines(task: Mapping[str, Any]) -> list[str]:
     if ob is None or not ob.enabled:
         return [f"This task kind ({stage_key(task)}) has no stage obligation: its runs are refused."]
     lines = [f"Completion: {ob.completion}. The harness refuses to complete the run before that; after 2 refused "
-             "completions the run fails."]
+             "completions the run fails."
+             + (" Once it is ACCEPTED, end with one short sentence." if ob.completion.endswith("ACCEPTED") else "")]
     named = [CHECK_TEXT.get(c, c.replace("_", " ")) for c in ob.submission_checks]
     lines.append("Checked when you submit (a REJECTED answer lists every finding; fix and resend): "
                  + "; ".join(named) + ".")
@@ -474,4 +473,4 @@ def all_deliverables() -> Sequence[str]:
 
 __all__ = ["CHECKS", "COMPLETION_GATE", "CONSTRAINT_CHECKERS", "OWNER_CHECKS", "STAGE_OBLIGATIONS",
            "StageObligation", "all_deliverables", "completion_problem", "derived_field_findings",
-           "instruction_lines", "obligation_of", "stage_key", "submission_findings", "table_rows"]
+           "instruction_lines", "obligation_of", "refused_deliverable", "stage_key", "submission_findings", "table_rows"]

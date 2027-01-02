@@ -217,6 +217,49 @@ def test_a_merge_commit_with_the_tested_tree_but_other_parents_is_a_mismatch(m):
     assert stored["reconciliation"]["problems"] and stored["status"] == "MISMATCH"
 
 
+def _owner_grants(m):
+    p, pid = m.b.p, m.b.p.prj
+    (ask,) = [a for a in p.listing("approval") if a.state == "REQUESTED" and a.data["kind"] == "ESCALATION"]
+    assert m.round() == []                                       # nothing moves while the owner has not answered
+    p.grant(ask.entity_id)
+    prj = p.proj("project", pid)
+    p.cp.lifecycle.release_hold(pid, actor=IF.SVC, expected_version=prj.version)
+
+
+@needs_grader
+def test_v_h2_02_the_grant_of_a_mismatch_integrates_verifies_and_merges_again_on_the_branch_as_it_is(m):
+    m.worker.waits = m.b.p.cp.waits
+    assert m.round()[0]["action"] == "AUTHORISED"
+    r = m.ctl.requests[m.mr]
+    forged = m.host.commit_tree(r.binding["tree"], [m.base], f"squash\n\n{TRAILER}: {r.intent}\n")
+    m.host.update_branch("main", forged, m.base)
+    assert m.ctl.reconcile(m.mr).status == "MISMATCH"
+    _owner_grants(m)
+    (a,) = m.round()
+    assert a["action"] == "OPENED_AGAIN" and m.baselines() == [], a             # the grant alone merges nothing
+    (a,) = m.round()
+    assert a["action"] == "AUTHORISED", a
+    r = m.ctl.requests[m.mr]
+    assert r.integration.outcome == "PASS" and r.binding["target_revision"] == forged
+    m.drain()
+    (a,) = m.round()
+    assert a["action"] == "MERGED" and [b["commit"] for b in m.baselines()] == [m.host.head("main")], a
+    assert m.host.parents_of(m.host.head("main")) == [forged, m.b.sha] and m.round() == []
+
+
+@needs_grader
+def test_v_h2_02_the_grant_after_revoked_evidence_goes_back_to_planning_and_never_makes_a_baseline(m):
+    m.worker.waits = m.b.p.cp.waits
+    assert m.round()[0]["action"] == "AUTHORISED"
+    m.drain()
+    m.revoke_all()
+    assert m.round()[0]["action"] == "EVIDENCE_NOT_CURRENT"
+    _owner_grants(m)
+    (a,) = m.round()
+    assert a["action"] == "RETURNED_TO_PLANNING" and any("REVOKED" in x for x in a["reasons"]), a
+    assert m.b.p.state("task", m.b.task) == "INVALIDATED" and m.baselines() == [] and m.round() == []
+
+
 @needs_grader
 def test_the_binding_carries_unreconciled_intents_and_an_open_intent_on_the_target_refuses(m):
     """B's merge policy (P01) reads action.params.unreconciled_intents: the controller binds it from committed state

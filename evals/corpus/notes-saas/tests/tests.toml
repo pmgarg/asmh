@@ -72,7 +72,7 @@ behaviours = ["B7"]
 id = "step-3/test_release3.py::test_soft_delete_and_restore"
 step = 3
 kind = "f2p"
-behaviours = ["B8"]
+behaviours = ["B3", "B7", "B8"]
 [[test]]
 id = "step-3/test_release3.py::test_restore_duplicate_refused"
 step = 3

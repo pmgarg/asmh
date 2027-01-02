@@ -1,13 +1,25 @@
 """Builder-test fixtures. The approved-policy register is replaced by two development fixture policies for every
-test, except tests that request `real_policy_register` (which see the real, empty register)."""
+test, except tests that request `real_policy_register` and the files of the real runs, `PAID_RUNS` (which see the real register)."""
 import pytest
 
 from tests.dev.config_fixture import DEV_POLICIES
 
+PAID_RUNS = ("kvm_real_", "kvm_rm_")      # the files a paid or protected workflow runs: they see what the runner and the owner really hold
+
+
+def pytest_configure(config):
+    config.addinivalue_line("markers", "needs_root: only root can run it; for another user it is run with sudo (tests/dev/as_root.py)")
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_protocol(item, nextitem):
+    from tests.dev.as_root import protocol
+    return protocol(item, nextitem)
+
 
 @pytest.fixture(autouse=True)
 def _dev_policy_register(request, monkeypatch):
-    if "real_policy_register" in request.fixturenames:
+    if "real_policy_register" in request.fixturenames or request.node.path.name.startswith(PAID_RUNS):
         return
     import asmh.core.floors as floors
     monkeypatch.setattr(floors, "approved_policies", lambda: DEV_POLICIES)
@@ -19,7 +31,7 @@ def _runner_reservation_registry(request, monkeypatch, tmp_path_factory):
     the first paid call of a process. Every builder test gets its own registry (a test's recorded paid calls never
     consume a reservation of the runner or of another test run). The real-model development runs the paid workflow
     executes (tests/dev/kvm_real_*.py, kvm_rm_*.py) keep the runner's registry."""
-    if request.node.path.name.startswith(("kvm_real_", "kvm_rm_")):
+    if request.node.path.name.startswith(PAID_RUNS):
         return
     monkeypatch.setenv("ASMH_RESERVATION_REGISTRY",
                        str(tmp_path_factory.mktemp("reservation-registry") / "consumed-reservations.json"))
@@ -41,10 +53,17 @@ def _runner_archive_witness(request, monkeypatch, tmp_path_factory):
     directory (outside its config directory and every archive root). Every builder test gets its own (a test's archives
     never leave a witness in the real state directory or in another test's runner). The real-model development runs
     (tests/dev/kvm_real_*.py, kvm_rm_*.py) keep the runner's own."""
-    if request.node.path.name.startswith(("kvm_real_", "kvm_rm_")):
+    if request.node.path.name.startswith(PAID_RUNS):
         return
     monkeypatch.setenv("ASMH_RUN_ARCHIVE_WITNESS",
                        str(tmp_path_factory.mktemp("runner-state") / "asmh" / "run-archive-witness.json"))
+
+
+@pytest.fixture(autouse=True)
+def _clock_of_a_restoration(monkeypatch):
+    """A restoration is refused while the kernel does not vouch for the clock (asmh.evals.current_deletions), which it does in no container."""
+    from asmh.evals import current_deletions
+    monkeypatch.setattr(current_deletions, "clock_check", lambda: None)
 
 
 @pytest.fixture(autouse=True)
@@ -153,3 +172,10 @@ def identity_keys(tmp_path_factory):
     make = _kept_key if root is not None else generate_key_pair
     return {i: make(d / i, f"pw-{i}") for i in
             ("asmh-verification-controller", "asmh-build-service", "asmh-lifecycle-manager", "run-identity")}
+
+
+@pytest.fixture(autouse=True)
+def _k4_answers_conform():
+    """Decision 11 (SEC-08): every successful K4 answer of a test is one the approved contract names (k4_conformance.py)."""
+    from tests.dev.k4_conformance import watch
+    watch()

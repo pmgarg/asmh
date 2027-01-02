@@ -17,36 +17,73 @@ pipeline grading the repository's own reference code (`trusted_reference=True`, 
 tests/dev/test_grader_isolation.py checks that no other caller passes it). Hidden-test runs also ignore candidate
 pytest configuration: the interpreter starts with -P -s (no candidate sitecustomize, no user site), plugins are not
 auto-loaded, conftest files are not loaded and the pytest configuration is the grader's own.
-Residual risk (documented, not hidden): a candidate module imported by a hidden test runs in the pytest process and
-could tamper with that process's reporting; isolation keeps it away from the host, not from its own result file.
+
+Separation (P0EV-01, owner decision 31; FR-VR-01, FR-VR-15, FR-VR-16): the tests that grade a candidate run in one process of the
+container and the candidate in another, under another user (separate_grader.py, which says what the first believes of the second).
+Nothing of the candidate's is imported, and nothing it can write is read, where the assertions are made. So a grade is one of:
+  * `run_hidden_tests`: every hidden test, separated;
+  * `run_repo_tests`: the repository's own ORIGINAL tests that can be judged from outside, separated. Which these are is measured on the
+    controller's own trees (the start state and the reference), never on the candidate. Where they are only a part of the original
+    tests, their success does not establish REPO_INTEGRATION (`repo_integration`, V-UC-01).
+`run_repo_suite` (the repository's whole suite beside the candidate, as its developers run it) and `run_original_tests` (its original
+tests, put back as they were: P0A-02) are NOT grades: the candidate can write their result. The second chooses a best-of-N sample, as
+the visible tests do in the VM; a failure either reports counts against the candidate.
+A reference of a task not marked docker is checked with the host's interpreter as well; that every reference passes the separated grader
+in the image, as candidates must, is proved by tests/dev/test_ir2_p0ev01_forged_results.py.
+A report names the method in `grading` (runner.GRADING); one that does not was graded in the candidate's process and is descriptive.
+Limits: what a hidden test learns about an object of the candidate's own (`isinstance`, which object, the parameters of a function, the
+audit events of its process) the candidate's process answers, as it answers every call.
 """
 from __future__ import annotations
 
+import io
 import json
+import logging
+import math
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import sys
-import tempfile
+import tarfile
+import threading
+import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Iterable
 
-from asmh.core.api import ValidationError, record_digest
+from asmh.core.api import holes, workdirs
+from asmh.core.api import ValidationError, named_in, record_digest
 from asmh.evals.corpus import TaskPackage, apply_solution, materialise_start, spec_coverage
+from asmh.core.api import bounded
 
 FLAKE_RUNS = 5
 HIDDEN_DIR = "_asmh_hidden_tests"
 RUNNER_IMAGE = os.environ.get("ASMH_EVAL_RUNNER_IMAGE", "asmh-eval-runner:dev")
+ORPHAN_S = 30                      # a grader container whose controller was killed lives this much longer than a run may
 DOCKER_FLAGS = ("--rm", "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
                 "--memory", "2g", "--memory-swap", "2g", "--cpus", "2", "--pids-limit", "512", "--ipc", "none",
                 "--read-only", "--tmpfs", "/tmp:rw,size=256m", "--user", "10001:10001", "--env-file", "/dev/null")
 # Started with -P -s: no script directory on sys.path at start-up and no user site, so a candidate sitecustomize.py
 # or .pth file is never imported; the candidate's import paths are added only after start-up.
-GRADER_BOOT = ("import sys; sys.path[:0] = [p for p in sys.argv[1].split(':') if p]; import pytest; "
-               "sys.exit(pytest.main(sys.argv[2:]))")
+# The boot of `run_repo_suite`: what the process compares after the run is said in grader_boot.py. Changed: exit TAMPERED_EXIT.
+GRADER_BOOT = Path(__file__).with_name("grader_boot.py").read_text(encoding="utf-8")
+TAMPERED_EXIT = 97
+STARTED = b"asmh-grader-started\n"      # the first thing both graders say, before any candidate code
 GRADER_INI = "[pytest]\n"            # the grader's own pytest configuration for hidden tests
+# The separated grader: two files of the repository, mounted read-only. It starts as uid 0 with nothing but the right to become the
+# tests' user in one process and the candidate's in the other, which both lose it, and to end them: without KILL `timeout` cannot stop
+# another user's process, and a container whose controller was killed never ended (V-QAA-07). The hidden tests arrive on standard input.
+SEPARATE_FILES = {"separate_grader.py": Path(__file__).with_name("separate_grader.py"),
+                  "inproc_runner.py": Path(__file__).resolve().parents[1] / "verify" / "inproc_runner.py"}
+SEPARATE_FLAGS = (*("0:0" if f == "10001:10001" else f for f in DOCKER_FLAGS), "--cap-add", "SETUID", "--cap-add", "SETGID", "--cap-add", "KILL",
+                  "--tmpfs", f"/ws/{HIDDEN_DIR}:rw,size=64m,mode=0700,uid=10001,gid=10001")
+REPO_TEST_SLACK = 5                  # every limit of the controller's own trees is this many times the usual one, and a candidate's this many
+REPO_TEST_S = 20                     # times what they took: a slow machine takes longer, it does not have fewer tests. The usual time of one test
+REPO_TEST_ASKS = 2_000               # requests of one repository test to the candidate: a longer one is not judged from outside
+CONTAINER_ENV = {"PYTHONHASHSEED": "0", "PYTHONDONTWRITEBYTECODE": "1", "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1", "TZ": "UTC", "HOME": "/tmp"}
 
 
 def grader_identity() -> dict:
@@ -57,7 +94,16 @@ def grader_identity() -> dict:
     except (OSError, subprocess.TimeoutExpired):
         img = ""
     return {"image": RUNNER_IMAGE, "image_id": img or None, "flags": list(DOCKER_FLAGS), "boot": GRADER_BOOT,
-            "ini": GRADER_INI}
+            "ini": GRADER_INI, "separate_flags": list(SEPARATE_FLAGS),
+            "separate": {n: p.read_text(encoding="utf-8") for n, p in SEPARATE_FILES.items()}}
+
+
+class GraderTampered(RuntimeError):
+    """The run ended with pytest or the tests changed, or without its comparison: whatever it reported is no result (P0EV-01)."""
+
+
+class TimedOut(Exception):
+    """A separated run did not end within its limits (time, memory, output): no test of it has a result."""
 
 
 class GraderUnavailable(RuntimeError):
@@ -82,44 +128,112 @@ def _real_dirs(root: Path) -> list[Path]:
     return out
 
 
+def run_limit(task: TaskPackage) -> int:
+    return int(task.run["timeout_s"]) + 60
+
+
+def _container(flags, mounts: list[str], argv: list[str], task: TaskPackage, stdin: bytes | None = None, *,
+               within: float | None = None, **env):
+    """One run in a grader container, which is gone when this returns, also after a timeout. `within`: another limit than the task's."""
+    require_grader()
+    limit = run_limit(task) if within is None else math.ceil(within)
+    name = f"asmh-grader-{secrets.token_hex(8)}"
+    host = {"PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(Path.home())}
+    cmd = ["docker", "run", "-i", "--name", name, *flags, *mounts, "-w", "/ws",
+           *(x for k, v in {**CONTAINER_ENV, **env}.items() for x in ("-e", f"{k}={v}")), RUNNER_IMAGE,
+           "timeout", "-s", "KILL", str(limit + ORPHAN_S), *argv]        # when this process was killed, it ends by itself (--rm)
+    try:
+        return bounded.run(cmd, env=host, timeout=limit, stdin=stdin)
+    finally:
+        try:
+            subprocess.run(["docker", "rm", "-f", name], env=host, capture_output=True, timeout=60)
+        except subprocess.TimeoutExpired:                         # of the removal, not of the run, which has its own result (FR-10-7)
+            logging.getLogger(__name__).warning("the grader container %s was not removed within 60 s; it ends by itself", name)
+
+
+PYTEST_ARGS = ("-q", "-p", "no:cacheprovider", "--continue-on-collection-errors", "-o", "junit_family=xunit1", "--import-mode=importlib")
+
+
+def _run_separate(task: TaskPackage, ws: Path, out: Path, tests: Path, targets: list[str], *, own_config: bool = False,
+                  asks: int | None = None, seconds: int | None = None, leave: Iterable[str] = (), sealed: bool = False,
+                  within: float | None = None) -> ET.Element | None:
+    """Run `targets` of the directory `tests` with the candidate `ws` in another process (separate_grader.py). The report, or None when
+    the run made none; :class:`TimedOut` when it did not end in time, or wrote or used too much. `own_config`: the tests come with their conftest files, of the controller's tree. `sealed`: the kernel ends the candidate's process
+    when it starts a program, opens a connection or writes a file. No conftest file above the tests' own directory is read (V-UC-02, 03)."""
+    if (ws / "__init__.py").is_symlink() or (ws / "__init__.py").is_file():
+        (ws / "__init__.py").unlink()                 # pytest would take the workspace for a package of the tests' and import this
+    for d in [ws, *_real_dirs(ws)]:                   # never through a symlink (it could point at the host)
+        os.chmod(d, 0o777)
+    os.chmod(out, 0o1777)                             # sticky: the candidate cannot rename or replace the tests' report directory
+    packed = io.BytesIO()
+    with tarfile.open(fileobj=packed, mode="w") as tar:
+        tar.add(tests, ".", filter=lambda m: None if "__pycache__" in m.name or not (m.isreg() or m.isdir()) else m)
+    args = [*PYTEST_ARGS, *(() if own_config else ("--noconftest",)), "-c", "/dev/null", "--rootdir", "/ws",
+            "--confcutdir", f"/ws/{HIDDEN_DIR}",
+            *(f"--deselect={HIDDEN_DIR}/{t}" for t in sorted(leave)), *(f"{HIDDEN_DIR}/{t}" for t in targets)]
+    mounts = ["-v", f"{ws}:/ws", "-v", f"{out}:/out", *(x for n, p in SEPARATE_FILES.items() for x in ("-v", f"{p}:/grader/{n}:ro"))]
+    try:
+        r = _container(SEPARATE_FLAGS, mounts, ["python", "-P", "-s", "/grader/separate_grader.py", ":".join(
+            task.run.get("pythonpath", ["."])), *args], task, packed.getvalue(), within=within, **{k: str(v) for k, v in
+                            (("ASMH_MAX_ASKS", asks), ("ASMH_MAX_SECONDS", seconds), ("ASMH_SEALED", int(sealed))) if v})
+    except subprocess.TimeoutExpired:
+        raise TimedOut from None
+    _started(r)
+    if isinstance(r, bounded.Flooded) or r.returncode == 137:
+        raise TimedOut
+    return _report(out / "res" / "junit.xml")
+
+
+def _started(r: subprocess.CompletedProcess) -> None:
+    """What tells a grader that never ran (no fault of the candidate, GraderUnavailable) from one the candidate ended: the line said
+    before any candidate code, not the exit code, which a candidate chooses."""
+    if not r.stdout.startswith(STARTED):
+        raise GraderUnavailable(f"the grader container did not start (exit {r.returncode}): {r.stderr[-300:].decode('utf-8', 'replace')}")
+
+
+def _report(path: Path) -> ET.Element | None:
+    """The root of a junit file; None for none, a link, a file past the bound, or one that is no XML."""
+    text = bounded.read_file(path)
+    try:
+        return None if text is None else ET.fromstring(text)
+    except ET.ParseError:
+        return None
+
+
 def _run_pytest(task: TaskPackage, ws: Path, out: Path, targets: list[str], *, isolated: bool = True,
-                hidden: Path | None = None) -> bool:
-    """Run pytest on `targets` in workspace `ws`, junit XML to out/junit.xml. Returns False on timeout.
+                hidden: Path | None = None, canary: Path | None = None, within: float | None = None) -> bool:
+    """Run pytest on `targets` in workspace `ws` beside its code, junit XML to out/junit.xml. Returns False on timeout.
     `isolated` (the default, and the only mode for candidate code): the grader container. A task whose run says
     isolation "docker" (third-party code) always uses it. Local subprocess only for the repository's own reference
-    code of a non-docker task. `hidden`: a directory of hidden tests, mounted read-only at /ws/HIDDEN_DIR and run
-    under the grader's own pytest configuration."""
+    code of a non-docker task; `hidden`: a directory of hidden tests copied into it for such a run. `canary`: a directory with a
+    must-fail test, mounted at the same place for a run of the repository's own tests under its own configuration. `within`: another limit
+    than the task's."""
     paths = list(task.run.get("pythonpath", ["."]))
-    args = ["-q", "-p", "no:cacheprovider", "--continue-on-collection-errors", "-o", "junit_family=xunit1",
-            "--import-mode=importlib"]
-    if hidden is not None:
-        args += ["--noconftest"]
+    word = secrets.token_hex(16)
+    args = [*PYTEST_ARGS, *(["--noconftest"] if hidden is not None else [])]
     if isolated or task.run.get("isolation") == "docker":
-        require_grader()
         for d in [ws, *_real_dirs(ws), out]:          # never through a symlink (it could point at the host)
             os.chmod(d, 0o777)
-        mounts = ["-v", f"{ws}:/ws", "-v", f"{out}:/out"]
-        if hidden is not None:
-            (out / "grader.ini").write_text(GRADER_INI)
-            mounts += ["-v", f"{hidden}:/ws/{HIDDEN_DIR}:ro", "-v", f"{out / 'grader.ini'}:/grader/pytest.ini:ro"]
-            args += ["-c", "/grader/pytest.ini"]
-        cmd = ["docker", "run", *DOCKER_FLAGS, *mounts, "-w", "/ws", "-e", "PYTHONHASHSEED=0",
-               "-e", "PYTHONDONTWRITEBYTECODE=1", "-e", "PYTEST_DISABLE_PLUGIN_AUTOLOAD=1", "-e", "TZ=UTC",
-               "-e", "HOME=/tmp", RUNNER_IMAGE, "python", "-P", "-s", "-c", GRADER_BOOT,
-               ":".join(f"/ws/{p}" for p in paths), *args, "--rootdir", "/ws", "--junitxml=/out/junit.xml",
-               *targets]
-        env = {"PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(Path.home())}
-    else:
-        if hidden is not None:
-            shutil.copytree(hidden, ws / HIDDEN_DIR, dirs_exist_ok=True)
-        cmd = [sys.executable, "-m", "pytest", *args, "--rootdir", str(ws), f"--junitxml={out / 'junit.xml'}",
-               *targets]
-        env = {"PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(out),
-               "PYTHONPATH": os.pathsep.join(str(ws / p) for p in paths), "PYTHONHASHSEED": "0",
-               "PYTHONDONTWRITEBYTECODE": "1", "LANG": "C.UTF-8", "TZ": "UTC"}
+        mounts = ["-v", f"{ws}:/ws", "-v", f"{out}:/out", *(["-v", f"{canary}:/ws/{HIDDEN_DIR}:ro"] if canary is not None else [])]
+        try:
+            r = _container(DOCKER_FLAGS, mounts, ["python", "-P", "-s", "-c", GRADER_BOOT, ":".join(f"/ws/{p}" for p in paths), *args,
+                                                  "--rootdir", "/ws", "--junitxml=/out/junit.xml", *targets], task, f"{word}\n".encode(), within=within)
+        except subprocess.TimeoutExpired:
+            return False
+        _started(r)                                   # from here every exit code can be the candidate's choice
+        if not isinstance(r, bounded.Flooded) and r.returncode != 137 and (
+                r.returncode == TAMPERED_EXIT or r.stdout.split()[-1:] != [word.encode()]):
+            raise GraderTampered("the candidate changed pytest or its tests while they ran, or ended the run early")
+        return not isinstance(r, bounded.Flooded) and r.returncode != 137          # 137: killed for its memory
+    if hidden is not None:
+        shutil.copytree(hidden, ws / HIDDEN_DIR, dirs_exist_ok=True)
+    cmd = [sys.executable, "-m", "pytest", *args, "--rootdir", str(ws), f"--junitxml={out / 'junit.xml'}", *targets]
+    env = {"PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(out),
+           "PYTHONPATH": os.pathsep.join(str(ws / p) for p in paths), "PYTHONHASHSEED": "0",
+           "PYTHONDONTWRITEBYTECODE": "1", "LANG": "C.UTF-8", "TZ": "UTC"}
     try:
-        r = subprocess.run(cmd, cwd=ws, env=env, capture_output=True, timeout=task.run["timeout_s"] + 60)
-        return r.returncode != 137          # 137: killed by the in-container timeout
+        r = bounded.run(cmd, cwd=ws, env=env, timeout=within or run_limit(task))
+        return not isinstance(r, bounded.Flooded) and r.returncode != 137
     except subprocess.TimeoutExpired:
         return False
 
@@ -140,7 +254,8 @@ _SYMBOL_PATTERNS = (
 # failures, import/attribute failures of undeclared symbols) says nothing about the missing behaviour.
 VALID_FAIL_BEFORE = ("failed", "missing_implementation")
 OUTCOMES = ("passed", "failed", "missing_implementation", "unexpected_missing", "collection_error", "error", "skipped",
-            "missing", "timeout", "infrastructure")
+            "missing", "timeout", "infrastructure", "tampered")
+CANARY = "def test_canary():\n    assert False\n"      # P0EV-01: must be reported `failed`, or the run says nothing
 
 
 def missing_symbol(text: str) -> str | None:
@@ -166,13 +281,11 @@ def _classify_missing(text: str, expected: frozenset[str], otherwise: str) -> st
     return "unexpected_missing"
 
 
-def _junit_outcomes(xml_path: Path, root: str, expected: frozenset[str] = frozenset()) -> tuple[dict[str, str],
+def _junit_outcomes(report: ET.Element, root: str, expected: frozenset[str] = frozenset()) -> tuple[dict[str, str],
                                                                                                   dict[str, str]]:
-    """(test node -> outcome, test module file -> collection outcome) from a pytest junit file."""
+    """(test node -> outcome, test module file -> collection outcome) from the root of a pytest junit file."""
     out, modules = {}, {}
-    if not xml_path.exists():
-        return out, modules
-    for tc in ET.parse(xml_path).getroot().iter("testcase"):
+    for tc in report.iter("testcase"):
         cls, name = tc.get("classname", ""), tc.get("name", "")
         if not cls:                                     # collection failure of a whole module
             parts = name.split(".")
@@ -202,92 +315,360 @@ def _junit_outcomes(xml_path: Path, root: str, expected: frozenset[str] = frozen
                 status = "error"                        # setup/teardown error: a test or fixture defect
             elif child.tag == "skipped":
                 status = "skipped"
-        out[node] = status
+        if out.get(node, "passed") == "passed":          # one node reported twice (a subtest): what did not pass stays
+            out[node] = status
     return out, modules
 
 
+def _canary_dir(d: Path, ws: Path) -> Path:
+    """An empty directory for a must-fail test, and its place in the workspace `ws` (whatever lies there is replaced)."""
+    at = ws / HIDDEN_DIR
+    if at.is_symlink() or at.is_file():
+        at.unlink()
+    elif at.exists():
+        workdirs.remove_tree(at)
+    at.mkdir()
+    d.mkdir()
+    return d
+
+
 def run_repo_suite(workspace: Path, task: TaskPackage, *, trusted_reference: bool = False,
-                   targets: list[str] | None = None) -> dict[str, int]:
-    """The repository's own test suite (REPO_INTEGRATION): counts of passed, failed, errors and skipped tests
-    (IR17: skipped tests are recorded separately, never counted as passed); `ran` is 0 when the run itself failed.
-    `targets` (default: the task's repo_tests) lets the benchmark executor run the task's original visible tests."""
-    with tempfile.TemporaryDirectory(prefix="asmh-repo-") as tmp:
+                   targets: list[str] | None = None, within: float | None = None) -> dict[str, int]:
+    """The repository's own test suite, run beside the candidate, which could write this result: no grade (module doc). Counts of passed, failed, errors and skipped tests
+    (IR17: skipped tests are recorded separately, never counted as passed); `ran` is 0 when the run itself failed, or was
+    `tampered` with (P0EV-01, as for the hidden tests).
+    `targets`: other tests than the task's repo_tests; `within`: another limit than the task's."""
+    return _beside(workspace, task, trusted_reference=trusted_reference, targets=targets, within=within)[0]
+
+
+def _beside(workspace: Path, task: TaskPackage, *, trusted_reference: bool = False,
+            targets: list[str] | None = None, within: float | None = None) -> tuple[dict[str, int], dict[str, str]]:
+    """`run_repo_suite` with what each test was: (counts, "class.name" -> passed | failed | errors | skipped)."""
+    with workdirs.held("repo") as tmp:
         ws = Path(tmp) / "ws"
-        shutil.copytree(workspace, ws, symlinks=True)      # a candidate symlink is copied, never followed
+        shutil.copytree(workspace, ws, symlinks=True, copy_function=holes.copy_file)      # a candidate symlink is copied, never followed
         out = Path(tmp) / "out"
         out.mkdir()
         empty = {"ran": 0, "passed": 0, "failed": 0, "errors": 0, "skipped": 0}
         tg = list(targets) if targets is not None else list(task.run.get("repo_tests", []))
         if not tg:
-            return empty
-        if not _run_pytest(task, ws, out, tg, isolated=not trusted_reference):
-            return {**empty, "timeout": 1}
-        xml = out / "junit.xml"
-        if not xml.exists():
-            return empty
-        res = {**empty, "ran": 1}
-        for c in ET.parse(xml).getroot().iter("testcase"):
+            return empty, {}
+        canary = None if trusted_reference else _canary_dir(Path(tmp) / "canary", ws)
+        name = f"test_{secrets.token_hex(8)}"                # P0EV-01: must not pass, like the canary of the hidden tests
+        if canary is not None:
+            (canary / f"{name}.py").write_text(CANARY)
+            tg.append(f"{HIDDEN_DIR}/{name}.py")
+        try:
+            if not _run_pytest(task, ws, out, tg, isolated=not trusted_reference, canary=canary, within=within):
+                return {**empty, "timeout": 1}, {}
+        except GraderTampered:
+            return {**empty, "tampered": 1}, {}
+        report = _report(out / "junit.xml")
+        if report is None:
+            return empty, {}
+        res, canaries, tests = {**empty, "ran": 1}, [], {}
+        for c in report.iter("testcase"):
             tags = {ch.tag for ch in c}
             key = "failed" if "failure" in tags else "errors" if "error" in tags else \
                 "skipped" if "skipped" in tags else "passed"
-            res[key] += 1
-        return res
+            test = f"{c.get('classname')}.{c.get('name')}"
+            if name in test:
+                canaries.append(key)
+            else:
+                res[key] += 1
+                if tests.get(test, "passed") == "passed":           # one test reported twice: what did not pass stays
+                    tests[test] = key
+        if canary is not None and canaries not in (["failed"], ["errors"]):      # errors: a fixture of the repository's own conftest
+            return {**empty, "tampered": 1}, {}
+        return res, tests
+
+
+def _with_original_tests(workspace: Path, start: Path, targets: list[str], ws: Path) -> None:
+    """`workspace` copied to `ws` with the test files and folders `targets`, and the conftest files above them, as `start` has them:
+    what the candidate changed or added there is gone."""
+    def put(rel: Path) -> None:
+        at = ws / rel
+        if at.is_symlink() or at.is_file():
+            at.unlink()
+        elif at.is_dir():
+            workdirs.remove_tree(at)
+        if (start / rel).is_dir():
+            shutil.copytree(start / rel, at, symlinks=True)
+        elif (start / rel).is_file():
+            shutil.copy2(start / rel, at)
+
+    shutil.copytree(workspace, ws, symlinks=True, copy_function=holes.copy_file)
+    for t in targets:
+        for up in [*Path(t).parents][::-1]:                          # a folder on the way that is a link or a file of the candidate's
+            if (ws / up).is_symlink() or not (ws / up).is_dir():
+                (ws / up).unlink(missing_ok=True)
+                (ws / up).mkdir()
+            put(up / "conftest.py")
+        put(Path(t))
+
+
+def run_original_tests(workspace: Path, task: TaskPackage, start: Path, targets: list[str]) -> dict[str, str]:
+    """The original repository tests `targets` (files or folders of the controller's `start`) beside the candidate, by name; no other
+    test the candidate brings is among them. Like `run_repo_suite` this is no grade: {} when the run has no result."""
+    if not targets:
+        return {}
+    with workdirs.held("repo") as tmp:
+        _with_original_tests(workspace, Path(start), targets, Path(tmp) / "with")
+        known = _original_names(task, Path(start), tuple(targets))[0]
+        got = _beside(Path(tmp) / "with", task, targets=targets, within=_beside_limit(task, tuple(targets)))[1]
+    return {t: o for t, o in got.items() if t in known}
+
+
+_NAMES: dict[tuple, tuple[frozenset[str], frozenset[str]]] = {}
+_BESIDE_TOOK: dict[tuple, float] = {}                                # and how long the slower of its two runs took here
+
+
+def _beside_limit(task: TaskPackage, targets: tuple[str, ...]) -> float:
+    """A candidate's limit in a run of the repository's tests beside it: what the controller's trees took is known by then."""
+    return max(run_limit(task), REPO_TEST_SLACK * _BESIDE_TOOK.get((task_digest(task), targets), 0.0))
+
+
+def _original_names(task: TaskPackage, start: Path, targets: tuple[str, ...]) -> tuple[frozenset[str], frozenset[str]]:
+    """(the tests that `targets` hold on the start state, those of them that pass there and on the reference): measured once, on the
+    controller's trees, with REPO_TEST_SLACK times the usual limit. A run without a result is no measurement (V-YC-02)."""
+    key = (task_digest(task), targets)
+    with _MEASURING:
+        if key in _NAMES:
+            return _NAMES[key]
+        with workdirs.held("states") as tmp:
+            ref = Path(tmp) / "R"
+            shutil.copytree(start, ref, symlinks=True)
+            for n in range(1, task.steps + 1):
+                apply_solution(task, n, ref)
+            _with_original_tests(ref, start, list(targets), Path(tmp) / "with")
+            found, took = {}, 0.0
+            for name, tree in (("start state", start), ("reference", Path(tmp) / "with")):
+                at = time.monotonic()
+                found[name] = _beside(tree, task, targets=list(targets), within=REPO_TEST_SLACK * run_limit(task))[1]
+                took = max(took, time.monotonic() - at)
+                if not found[name]:
+                    raise GraderUnavailable(f"the repository's tests on the {name} of {task.id} gave no result")
+        before, after = found.values()
+        _BESIDE_TOOK[key] = took
+        _NAMES[key] = frozenset(before), frozenset(t for t, o in before.items() if o == "passed" and after.get(t) == "passed")
+    return _NAMES[key]
+
+
+def original_tests_hold(workspace: Path, task: TaskPackage, start: Path, targets: list[str]) -> bool:
+    """Whether every original repository test that passes on the start state and on the reference still passes beside the candidate.
+    True alone is no grade (`run_repo_tests` is); False speaks against the candidate."""
+    must = _original_names(task, Path(start), tuple(targets))[1] if targets else frozenset()
+    got = run_original_tests(workspace, task, start, targets) if must else {}
+    return all(got.get(t) == "passed" for t in must)
+
+
+def _copy_tests(source: Path, tests: Path, targets: list[str]) -> None:
+    """The test files `targets` of a repository with what lies beside them, and the conftest files above; none of its product."""
+    for t in targets:
+        rel = Path(t) if (source / t).is_dir() or Path(t).parent == Path(".") else Path(t).parent
+        if (source / rel).is_dir():
+            shutil.copytree(source / rel, tests / rel, dirs_exist_ok=True)
+        elif (source / rel).is_file():
+            shutil.copy2(source / rel, tests / rel)
+        for up in rel.parents:
+            if (source / up / "conftest.py").is_file():
+                (tests / up).mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source / up / "conftest.py", tests / up / "conftest.py")
+            if (source / up / "__init__.py").is_file():             # tests inside the package: its name, not its code
+                (tests / up / "__init__.py").touch()
+
+
+def _repo_tests(workspace: Path, task: TaskPackage, source: Path, targets: list[str], seconds: int = REPO_TEST_S * REPO_TEST_SLACK, *,
+                leave: Iterable[str] = (), within: float | None = None) -> dict[str, str] | None:
+    """test node -> outcome of the test files `targets` of the controller's tree `source`, separated from the code of `workspace`;
+    None when the run ended without a report, {} when it did not end `within` its time. `stalled`: the test did not end in `seconds`. `leave`: tests that are not run."""
+    with workdirs.held("repo") as tmp:
+        ws, out, tests = Path(tmp) / "ws", Path(tmp) / "out", Path(tmp) / "tests"
+        shutil.copytree(workspace, ws, symlinks=True, copy_function=holes.copy_file)
+        out.mkdir()
+        tests.mkdir()
+        _copy_tests(source, tests, targets)
+        _canary_dir(Path(tmp) / "place", ws)
+        try:
+            report = _run_separate(task, ws, out, tests, targets, own_config=True, asks=REPO_TEST_ASKS, seconds=seconds, leave=leave,
+                                   within=within)
+        except TimedOut:
+            return {}
+        if report is None:
+            return None
+        outcomes = _junit_outcomes(report, HIDDEN_DIR)[0]
+        for tc in [tc for tc in report.iter("testcase") if any(re.match(STALLED, c.get("message") or "") for c in tc)]:
+            only = ET.Element("testsuite")
+            only.append(tc)
+            outcomes |= dict.fromkeys(_junit_outcomes(only, HIDDEN_DIR)[0], "stalled")
+        return outcomes
+
+
+STALLED = r"refused in the test process: more than [\d.]+ seconds in one test"      # separate_grader.Tests.late
+_JUDGED: dict[tuple, tuple[frozenset[str], frozenset[str]]] = {}
+_TOOK: dict[tuple, float] = {}       # and how long the slowest of these runs took here
+_MEASURING = threading.RLock()       # trials at once ask for the same: measured once, and not beside each other
+
+
+def _judged_from_outside(task: TaskPackage, start: Path, targets: tuple[str, ...]) -> tuple[frozenset[str], frozenset[str]]:
+    """(The original repository tests that say something about a candidate from outside, those that are not to be run): the first pass,
+    separated, on the start state (twice) and on the reference, and do not pass where there is no product at all. The second do not end
+    there and could take the others with them (V-UC-04). Measured once, on the controller's trees only, with REPO_TEST_SLACK times the
+    usual limits, that of one test too."""
+    key = (task_digest(task), targets)
+
+    def run(tree):
+        at = time.monotonic()
+        got = _repo_tests(tree, task, start, list(targets), leave=leave, within=REPO_TEST_SLACK * run_limit(task))
+        if tree is not nothing:
+            _TOOK[key] = max(_TOOK.get(key, 0.0), time.monotonic() - at)
+        return got
+    with _MEASURING:
+        if key in _JUDGED:
+            return _JUDGED[key]
+        with workdirs.held("states") as tmp:
+            ref, nothing = Path(tmp) / "R", Path(tmp) / "nothing"
+            nothing.mkdir()
+            shutil.copytree(start, ref, symlinks=True)
+            for n in range(1, task.steps + 1):
+                apply_solution(task, n, ref)
+            leave: set[str] = set()
+            while True:
+                clean = run(start)
+                stalled = {t for t, o in (clean or {}).items() if o == "stalled"} - leave
+                if not stalled:
+                    break
+                leave |= stalled                      # at least one test less each time
+            runs = [clean, *(run(tree) for tree in (start, ref, nothing))]
+            if None in runs or not all(runs[:3]):     # the controller's trees: measured again next time, never taken for "no such tests"
+                raise GraderUnavailable("the separated run of the repository's tests on the controller's trees left no report, "
+                                       f"or did not end in {REPO_TEST_SLACK * run_limit(task)} s")
+            first, *more, empty = runs
+        _JUDGED[key] = (frozenset(t for t, o in first.items() if o == "passed" and all(r.get(t) == "passed" for r in more)
+                                  and empty.get(t) != "passed"), frozenset(leave))
+    return _JUDGED[key]
+
+
+def run_repo_tests(workspace: Path, task: TaskPackage, start: Path, targets: list[str]) -> dict[str, int]:
+    """Of the original repository tests `targets` (files of the controller's start state) that can be judged from outside, how many pass
+    on `workspace`. `judged` 0: this task has none. See `repo_integration` for what that establishes."""
+    judged, leave = _judged_from_outside(task, Path(start), tuple(targets)) if targets else (frozenset(), frozenset())
+    within = max(run_limit(task), REPO_TEST_SLACK * _TOOK.get((task_digest(task), tuple(targets)), 0.0))
+    got = (_repo_tests(workspace, task, start, targets, REPO_TEST_S * REPO_TEST_SLACK ** 2, leave=leave, within=within) if judged else None) or {}
+    return {"judged": len(judged), "passed": sum(got.get(t) == "passed" for t in judged)}
+
+
+def measure_original_tests(task: TaskPackage, start: Path, targets: list[str]) -> tuple[float, list[str]]:
+    """What `repo_integration` needs to know of the controller's own trees, measured before a candidate is paid for: (the seconds that the
+    slowest run took, the tests that never ended here and are therefore not judged). GraderUnavailable when this machine cannot."""
+    if not targets:
+        return 0.0, []
+    _original_names(task, Path(start), tuple(targets))
+    left = _judged_from_outside(task, Path(start), tuple(targets))[1]
+    return _TOOK[task_digest(task), tuple(targets)], sorted(left)
+
+
+def _as_reported(node: str) -> str:
+    """`a/test_b.py::C::test_d[x]` as the suite's own report names it, `a.test_b.C.test_d[x]`."""
+    name, bracket, values = node.partition("[")
+    return name.replace(".py::", ".", 1).replace("::", ".").replace("/", ".") + bracket + values
+
+
+def repo_integration(workspace: Path, task: TaskPackage, start: Path, targets: list[str]) -> tuple[bool | None, dict[str, int]]:
+    """(REPO_INTEGRATION, what it rests on). `original`: the original tests that pass on the start state and on the reference, `judged`:
+    those of them that the separated grader can judge, `passed`: of the judged on `workspace`.
+
+    True only when every original test is judged there and passes (V-UC-01). A failure anywhere is False: a candidate does not forge its
+    own failure. All else is None, not established: what only the suite beside the candidate says for it, the candidate could write."""
+    judged = run_repo_tests(workspace, task, start, targets)
+    original = _original_names(task, Path(start), tuple(targets))[1] if targets else frozenset()
+    rests_on = {"original": len(original), **judged}
+    if judged["passed"] < judged["judged"]:
+        return False, rests_on
+    suite = run_repo_suite(workspace, task, within=_beside_limit(task, tuple(targets)))
+    if not (suite["ran"] and suite["passed"] > 0 and suite["failed"] == 0 and suite["errors"] == 0
+            and original_tests_hold(workspace, task, start, targets)):
+        return False, rests_on
+    seen = {_as_reported(t) for t in _judged_from_outside(task, Path(start), tuple(targets))[0]} if targets else set()
+    return (True if original and seen >= set(original) else None), rests_on
 
 
 def run_build_check(workspace: Path, task: TaskPackage) -> bool:
     """BUILD_SUCCESS for a Python workspace: every source file byte-compiles, checked in the isolated grader (the
     candidate's code is compiled, never imported or run). False on any error or timeout."""
-    with tempfile.TemporaryDirectory(prefix="asmh-build-") as tmp:
+    with workdirs.held("build") as tmp:
         ws = Path(tmp) / "ws"
-        shutil.copytree(workspace, ws, symlinks=True)
+        shutil.copytree(workspace, ws, symlinks=True, copy_function=holes.copy_file)
         for d in [ws, *_real_dirs(ws)]:
             os.chmod(d, 0o777)
-        require_grader()
-        cmd = ["docker", "run", *DOCKER_FLAGS, "-v", f"{ws}:/ws:ro", "-w", "/ws", "-e", "PYTHONDONTWRITEBYTECODE=1",
-               "-e", "HOME=/tmp", RUNNER_IMAGE, "python", "-P", "-s", "-c",
-               "import sys, pathlib; ok = True\n"
+        cmd = ["python", "-P", "-s", "-c",
+               f"import sys, pathlib; ok = True; print({STARTED.decode().strip()!r}, flush=True)\n"
                "for f in sorted(pathlib.Path('/ws').rglob('*.py')):\n"
-               "    if f.is_symlink() or '.asmh' in f.parts: continue\n"
+               "    if f.is_symlink() or not f.is_file() or '.asmh' in f.parts: continue\n"
                "    try: compile(f.read_bytes(), str(f), 'exec')\n"
                "    except (SyntaxError, ValueError) as e: ok = False; print('BUILD', f, e)\n"
                "sys.exit(0 if ok else 1)"]
         try:
-            r = subprocess.run(cmd, capture_output=True, timeout=task.run["timeout_s"] + 60,
-                               env={"PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(Path.home())})
-            return r.returncode == 0
+            r = _container(DOCKER_FLAGS, ["-v", f"{ws}:/ws:ro"], cmd, task)
         except subprocess.TimeoutExpired:
             return False
+        _started(r)
+        return r.returncode == 0
 
 
 def run_hidden_tests(workspace: Path, task: TaskPackage, steps: list[int], *,
                      trusted_reference: bool = False) -> dict[str, str]:
-    """Copy `workspace` to scratch, add the hidden tests of `steps` (read-only), run them in the isolated grader;
-    return node id -> passed|failed|skipped|missing|... (OUTCOMES). A module that fails to collect gives its tests
-    that module's outcome. A workspace file or directory named like the hidden-test directory is replaced."""
-    with tempfile.TemporaryDirectory(prefix="asmh-validity-") as tmp:
+    """Copy `workspace` to scratch and run the hidden tests of `steps` on it in the isolated grader, the candidate in another process
+    than the tests (P0EV-01, separate_grader.py); return node id -> passed|failed|skipped|missing|... (OUTCOMES). A module that fails to
+    collect gives its tests that module's outcome. A workspace file or directory named like the hidden-test directory is replaced.
+    In each step's directory a test of the grader's own must fail, under a name made for this run: one that is not reported `failed`
+    makes every test of the run `tampered`.
+    Test files that listen to audit events (they check that a product has no side effects) run on their own, `sealed` (V-UC-05): what the
+    candidate's process would say about itself is not all they rest on."""
+    selected = [t for t in task.tests if t.step in steps]
+    files = {t.id.split("::")[0] for t in selected}
+    listening = set() if trusted_reference and task.run.get("isolation") != "docker" else {
+        f for f in files if b"addaudithook" in (task.root / "tests" / f).read_bytes()}
+    out: dict[str, str] = {}
+    for group, sealed in ((files - listening, False), (listening, True)):
+        if group:
+            out |= _run_hidden(workspace, task, steps, [t for t in selected if t.id.split("::")[0] in group],
+                               trusted_reference=trusted_reference, sealed=sealed)
+    return {t.id: out[t.id] for t in selected}
+
+
+def _run_hidden(workspace: Path, task: TaskPackage, steps: list[int], selected: list, *, trusted_reference: bool,
+                sealed: bool) -> dict[str, str]:
+    """`run_hidden_tests` for the tests `selected`, in one run on a copy of its own."""
+    with workdirs.held("validity") as tmp:
         ws = Path(tmp) / "ws"
-        shutil.copytree(workspace, ws, symlinks=True)
-        if (ws / HIDDEN_DIR).is_symlink() or (ws / HIDDEN_DIR).is_file():
-            (ws / HIDDEN_DIR).unlink()
-        elif (ws / HIDDEN_DIR).exists():
-            shutil.rmtree(ws / HIDDEN_DIR)
-        (ws / HIDDEN_DIR).mkdir()                    # mount point
-        hid = Path(tmp) / "hidden"
-        hid.mkdir()
+        shutil.copytree(workspace, ws, symlinks=True, copy_function=holes.copy_file)
+        hid = _canary_dir(Path(tmp) / "hidden", ws)
         for s in steps:
             shutil.copytree(task.root / "tests" / f"step-{s}", hid / f"step-{s}")
         for d in [hid, *hid.iterdir()]:
             (d / "__init__.py").touch()
+        canaries = [f"step-{s}/test_{secrets.token_hex(8)}.py" for s in steps]
+        for c in canaries:
+            (hid / c).write_text(CANARY)
         out = Path(tmp) / "out"
         out.mkdir()
-        selected = [t for t in task.tests if t.step in steps]
-        if not _run_pytest(task, ws, out, sorted({f"{HIDDEN_DIR}/{t.id.split('::')[0]}" for t in selected}),
-                           isolated=not trusted_reference, hidden=hid):
+        targets = [*sorted({t.id.split("::")[0] for t in selected}), *canaries]
+        try:
+            if trusted_reference and task.run.get("isolation") != "docker":
+                if not _run_pytest(task, ws, out, [f"{HIDDEN_DIR}/{t}" for t in targets], isolated=False, hidden=hid):
+                    raise TimedOut
+                report = _report(out / "junit.xml")
+            else:
+                report = _run_separate(task, ws, out, hid, targets, sealed=sealed)
+        except TimedOut:
             return {t.id: "timeout" for t in selected}
-        if not (out / "junit.xml").exists():
-            return {t.id: "infrastructure" for t in selected}
+        if report is None:                            # it ran (_started) and ended without one: not a result, and not the harness's fault
+            return {t.id: "infrastructure" if trusted_reference else "error" for t in selected}
         expected = frozenset(sym for st in steps for sym in task.expected_missing_of(st))
-        got, modules = _junit_outcomes(out / "junit.xml", HIDDEN_DIR, expected)
+        got, modules = _junit_outcomes(report, HIDDEN_DIR, expected)
+        if any(got.get(f"{c}::test_canary") != "failed" for c in canaries):
+            return {t.id: "tampered" for t in selected}
         return {t.id: got.get(t.id) or modules.get(t.id.split("::")[0], "missing") for t in selected}
 
 
@@ -343,7 +724,7 @@ def check_validity(task: TaskPackage, cache: Path, flake_runs: int = FLAKE_RUNS)
     problems = spec_coverage(task)
     steps = []
     repo_suite = {}
-    with tempfile.TemporaryDirectory(prefix="asmh-states-") as tmp:
+    with workdirs.held("states") as tmp:
         state = Path(tmp) / "S1"
         materialise_start(task, state, cache)
         if task.run.get("repo_tests"):
@@ -421,14 +802,14 @@ def relevance_review(task: TaskPackage, trust=None, admitted=None) -> dict:
       because a negative signal can only lower admission.
     Returns {"status": ABSENT | INVALID | UNSIGNED | SIGNED_UNVERIFIED | CONFIRMED | REJECTED, "problems": [...]};
     only CONFIRMED makes a VALID task eligible for acceptance-grade use."""
-    from asmh.core.api import PolicyDenied, ValidationError
+    from asmh.core.api import PolicyDenied, ValidationError, documents
     signed = task.root / RELEVANCE_RECORD_FILE
     tests = sorted(admitted if admitted is not None else (t.id for t in task.tests))
     if signed.exists():
         try:
-            rec = json.loads(signed.read_text(encoding="utf-8"))
-        except ValueError:
-            return {"status": "INVALID", "problems": ["signed relevance record is not JSON"]}
+            rec = documents.read(signed, "the signed relevance record")
+        except ValidationError as e:
+            return {"status": "INVALID", "problems": [str(e)]}
         if rec.get("task_id") != task.id:
             return {"status": "INVALID", "problems": ["signed record names another task"]}
         if trust is None:
@@ -446,16 +827,16 @@ def relevance_review(task: TaskPackage, trust=None, admitted=None) -> dict:
     if not path.exists():
         return {"status": "ABSENT", "problems": []}
     try:
-        rec = json.loads(path.read_text(encoding="utf-8"))
-    except ValueError:
-        return {"status": "INVALID", "problems": ["relevance review is not JSON"]}
+        rec = documents.read(path, "the relevance review")
+    except ValidationError as e:
+        return {"status": "INVALID", "problems": [str(e)]}
     p = []
     if rec.get("task_id") != task.id:
         p.append("review names another task")
     if rec.get("task_digest") != task_digest(task):
         p.append("review is bound to a different task digest (task changed after review)")
     reviewer = str(rec.get("reviewer") or "")
-    if not reviewer or reviewer.lower() in BUILDER_IDENTITIES:
+    if not reviewer or named_in(reviewer, BUILDER_IDENTITIES):
         p.append("review must be by an independent reviewer, not the builder")
     verdicts = rec.get("tests") or {}
     ids = {t.id for t in task.tests}
@@ -483,11 +864,13 @@ def admission(validity: ValidityRecord, review: dict) -> str:
 
 def classify_failed_attempt(validity: ValidityRecord, attempt: dict[str, str], infra_error: bool = False) -> str:
     """FR-EV-09: a failed attempt is a MODEL_ERROR when the task is VALID and the harness ran; it is a TASK_DEFECT
-    when the task is not VALID; INFRASTRUCTURE when the run itself failed (counted as zero, C17.3)."""
+    when the task is not VALID; INFRASTRUCTURE when the run itself failed (counted as zero, C17.3). That is known only from the harness
+    (`infra_error`, or a run without any outcome of its own): a timeout, a missing test or a run that ended early is something a
+    candidate can bring about, so it is the candidate's."""
     if infra_error:
         return "INFRASTRUCTURE"
     if validity.status != "VALID":
         return "TASK_DEFECT"
-    if all(v in ("missing", "infrastructure", "timeout") for v in attempt.values()):
+    if all(v == "infrastructure" for v in attempt.values()):
         return "INFRASTRUCTURE"
     return "MODEL_ERROR"

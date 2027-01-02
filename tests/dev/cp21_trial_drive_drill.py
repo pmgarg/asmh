@@ -22,6 +22,14 @@ Environment (set by the parent test):
   stand-ins, so the project waits at REQUIREMENTS for the owner's signed map and review.
 - ASMH_DRILL_ADVANCE_S=s: the plane clock moves s seconds before every conductor round (time passes as in a real
   run, whose polls move the plane clock), so the maintenance jobs fall due.
+- ASMH_DRILL_FAULT (internal review CORE-01/02; the trial then counts as witnessed by the owner's archive checkpoint, and
+  carries what the paid Pi trial carries): `diag` = a diagnostics reader fails; `archive` = every archive write fails;
+  `archive-once` = the first one fails; `sigint`/`sigterm` = the signal arrives in the third conductor round, and again while
+  the generation ends; `kill` = the process dies in that round (os._exit, as SIGKILL); `cancel` = the parent
+  signals this process as a cancelled job does, and the end stays an error (tests/dev/test_ir_cancellation.py); `none` = no fault.
+- ASMH_DRILL_HOLD_S=s: the first verification container only waits s seconds, and a file `holding` next to the state says so
+  (tests/dev/kvm_real_cancel_drill.py: a person cancels the job meanwhile); nothing is verified by it.
+- ASMH_DRILL_OWNER_WITNESS=1: the paid driver's own witness check (the owner's signed archive checkpoint, CR-0070) decides a resume.
 The result (`result-<ledger run>.json`, next to the state) holds the report's identity, spend and reconciliation."""
 import json
 import os
@@ -46,6 +54,8 @@ FAIL_BEFORE_MODEL = os.environ.get("ASMH_DRILL_FAIL_BEFORE_MODEL") == "1"
 KILL_AFTER = int(os.environ.get("ASMH_DRILL_KILL_AFTER_COMMITS") or 0)
 REQUIREMENT_REVIEW = os.environ.get("ASMH_DRILL_REQUIREMENT_REVIEW") == "1"
 ADVANCE_S = float(os.environ.get("ASMH_DRILL_ADVANCE_S") or 0.0)
+FAULT = os.environ.get("ASMH_DRILL_FAULT", "")
+OWNER_WITNESS = os.environ.get("ASMH_DRILL_OWNER_WITNESS") == "1"
 KILLED = 86
 ROUNDS = 200
 WAIT = {"human_wait_s": 0.0, "durable_limits": True}
@@ -93,9 +103,22 @@ def plane(allowance: float, trial_budget: float, gateways: list) -> dict:
     (STATE.parent / f"plane-composed-{LEDGER_RUN}").write_text("composed")
     if SPEND:
         call = SimpleNamespace(at=time.time(), charged_usd=SPEND, status="SETTLED", input_tokens=0,
-                               cache_read_input_tokens=0, cache_creation_input_tokens=0, output_tokens=0)
+                               cache_read_input_tokens=0, cache_creation_input_tokens=0, output_tokens=0, usage_problem=None, usage_status="COMPLETE",
+                               refused=None)
         gateways.append(SimpleNamespace(records=[call], budget=SimpleNamespace(reserved=0.0)))
     return {}
+
+
+def protocol():
+    """ASMH_DRILL_PROTOCOL_REVIEW: the owner's signed review of the evaluation protocol for this ledger run, read as the paid driver reads
+    it from the governance ref; unset: a development run on a synthetic review."""
+    f = os.environ.get("ASMH_DRILL_PROTOCOL_REVIEW")
+    if not f:
+        return None
+    from tests.dev.owner_protocol import PaidRun, owner_signed_protocol
+    return owner_signed_protocol(PaidRun(K.base_reservation(LEDGER_RUN), float(os.environ["ASMH_DRILL_BUDGET_USD"]), "tests/dev/cp21_trial_drive_drill.py",
+                                         settings={"request": K.request_variant()}), record=Path(f).read_bytes(),
+                                 register=Path(os.environ[TR.REVIEWER_REGISTER_ENV]).read_bytes())
 
 
 def requirement_review(report: dict, state: Path):
@@ -121,7 +144,7 @@ def _advance_every_round(monkeypatch, seconds: float) -> None:
 def carry_of(p, agents):
     """The scripted double's memory is what a scripted trial carries (the real-model trial carries none)."""
     if agents is None:
-        return None
+        return K._pi_carry(p, None) if FAULT else None
     return {k: v for k, v in F.carried(p, agents).items() if k != "protected"}
 
 
@@ -156,11 +179,64 @@ def _die_after_commits(monkeypatch, k: int) -> None:
     monkeypatch.setattr(SqliteStateStore, "transaction", transaction)
 
 
+def _inject(monkeypatch, fault: str) -> None:
+    import signal
+    from asmh.evals import run_archive as RA
+    from asmh.evals.conductor import Conductor
+    if fault == "diag":
+        def broken(*_a):
+            raise RuntimeError("injected: one diagnostics reader failed")
+        monkeypatch.setattr(K, "_diagnostics", broken)
+    elif fault.startswith("archive"):
+        real, calls = RA.write_archive, []
+
+        def full(*a, **kw):
+            calls.append(1)
+            if fault == "archive-once" and len(calls) > 1:
+                return real(*a, **kw)
+            raise OSError(28, "No space left on device")
+        monkeypatch.setattr(RA, "write_archive", full)
+        monkeypatch.setattr(K, "ANCHOR_ENTRY_WAITS_S", (0.0, 0.0, None))
+    elif fault in ("sigint", "sigterm", "kill"):
+        real_round, rounds, sent = Conductor.round, [], getattr(signal, fault.upper().replace("KILL", "SIGKILL"))
+
+        def round_(self, rec):
+            rounds.append(1)
+            if len(rounds) == 3:
+                if fault == "kill":
+                    os._exit(KILLED)
+                os.kill(os.getpid(), sent)
+            return real_round(self, rec)
+        monkeypatch.setattr(Conductor, "round", round_)
+        real_end = K._end_generation
+
+        def end(*a, **kw):
+            os.kill(os.getpid(), sent)                  # the runner's second signal, while the state is being kept
+            return real_end(*a, **kw)
+        monkeypatch.setattr(K, "_end_generation", end)
+
+
+def _hold(monkeypatch, seconds: int) -> None:
+    from asmh.verify.service import DockerExecutor
+    real = DockerExecutor._run
+
+    def run(self, mounts, _argv, _timeout, out, profile, *flags):
+        (STATE.parent / "holding").write_text("")
+        real(self, mounts, ["python", "-c", f"import time; time.sleep({seconds})"], seconds + 60, out, profile, *flags)
+        raise RuntimeError("the drill held its container and nobody cancelled the job")
+    monkeypatch.setattr(DockerExecutor, "_run", run)
+
+
 def test_generation(producer, verifier, policy_trust, signed_base, monkeypatch, tmp_path):  # noqa: F811
+    if os.environ.get("ASMH_DRILL_ARCHIVE_WITNESS"):          # conftest gives every test one of its own; a runner has one
+        monkeypatch.setenv("ASMH_RUN_ARCHIVE_WITNESS", os.environ["ASMH_DRILL_ARCHIVE_WITNESS"])
     if KILL_AFTER:
         _die_after_commits(monkeypatch, KILL_AFTER)
     elif ADVANCE_S:
         _advance_every_round(monkeypatch, ADVANCE_S)
+    _inject(monkeypatch, FAULT)
+    if float(os.environ.get("ASMH_DRILL_HOLD_S") or 0):
+        _hold(monkeypatch, int(os.environ["ASMH_DRILL_HOLD_S"]))
     report_path = STATE.parent / f"report-{LEDGER_RUN}.json"
     err = None
     try:
@@ -168,18 +244,21 @@ def test_generation(producer, verifier, policy_trust, signed_base, monkeypatch, 
                                producer=producer, verifier=verifier, policy_bundle=(policy_trust, signed_base),
                                monkeypatch=monkeypatch, environment=environment, plane=plane, carry_of=carry_of,
                                source_review=source_review, rounds=ROUNDS, conductor_opts=WAIT,
-                               requirement_review=requirement_review)
-    except Exception as exc:
-        if not FAIL_BEFORE_MODEL:
+                               requirement_review=requirement_review, protocol=protocol(),
+                               anchor_witness=K.owner_checkpointed_anchor_problems if OWNER_WITNESS
+                               else (lambda state, reservation: []) if FAULT else None)
+    except (Exception, KeyboardInterrupt) as exc:
+        if FAULT == "cancel" or not (FAIL_BEFORE_MODEL or FAULT):
             raise
         err = f"{type(exc).__name__}: {exc}"
-        report = json.loads(report_path.read_text())
+        report = json.loads(report_path.read_text()) if report_path.exists() else {}      # refused before the generation opened
     if FAIL_BEFORE_MODEL:
         assert err is not None, "the drill's failure before any model call did not happen"
     keep = ("outcome", "errors", "exception", "trial_status", "resumable", "charged_usd", "charged_upper_usd",
             "charged_usd_cumulative", "generation", "reservation_id", "continuation", "resumed_from",
             "carry_reconciled", "budget_usd", "trial_budget_usd", "budget_account_usd", "model_calls",
-            "plane_report_error", "store_spend")
+            "plane_report_error", "store_spend", "resume_blocked", "run_archive", "log_anchor", "tasks",
+            "data_admission", "protocol_review")
     out = {"report": {k: report.get(k) for k in keep}, "error": err,
            "requirement_review": report.get("requirement_review"), "final_state": report.get("final_state"),
            "source_review": report.get("source_review"), "record": TR.read_record(STATE)}

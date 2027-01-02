@@ -31,7 +31,7 @@ from typing import Any, Mapping
 import yaml
 
 from asmh.core.interfaces import ValidationError, new_id
-from asmh.schemas import k5
+from asmh.schemas import k5, validator_for
 
 DIALECT = "https://json-schema.org/draft/2020-12/schema"
 # FR-RT-12 (owner, 2026-12-24; CR-0049): a builder is offered at most six tools, so the body schema of a kind is a
@@ -103,16 +103,21 @@ def _ref_overlay(key: str) -> dict[str, Any] | None:
 @lru_cache(maxsize=None)
 def overlay_validator(kind: str):
     """Validator of the overlay in force for `kind` (resolving its references in K5), or None."""
-    from jsonschema import Draft202012Validator
     ov = _overlay(kind)
-    return None if ov is None else Draft202012Validator(ov, registry=k5().registry)
+    return None if ov is None else validator_for(ov, registry=k5().registry)
+
+
+def _controller_only(schema: Any) -> bool:
+    der = schema.get("x-asmh-derived") if isinstance(schema, dict) else None
+    return isinstance(der, dict) and der.get("agent_may_set") is None
 
 
 @lru_cache(maxsize=None)
 def _body_schema(kind: str, frozen: bool = False) -> str:
     """Self-contained copy of the kind's body schema (its overlay when one is in force, unless `frozen`): every
     reference (other files, local `$defs`) becomes an entry of the root `$defs` and a `#/$defs/<name>` reference, so
-    recursive definitions stay exact."""
+    recursive definitions stay exact. Unless `frozen`, a field that only the control plane sets (SR-00, SW4-09) is left
+    out: an agent that sends one is refused, so it is not offered."""
     schemas = k5()
     root_key = schema_key(kind)
     root = None if frozen else _overlay(kind)
@@ -142,6 +147,8 @@ def _body_schema(kind: str, frozen: bool = False) -> str:
                     out[k] = f"#/$defs/{name}"
                 elif k in ("$defs", "$id", "$schema"):
                     continue                                    # local $defs are reached through references only
+                elif k == "properties" and isinstance(v, dict) and not frozen:
+                    out[k] = {n: rewrite(s, base_key) for n, s in v.items() if not _controller_only(s)}
                 else:
                     out[k] = rewrite(v, base_key)
             return out
@@ -173,10 +180,12 @@ def proposal_config(role: str, task_kind: str, composed: Collection[str] | None 
 
 
 def envelope_ids(run_id: str, kind: str, target: Mapping[str, Any], body: Mapping[str, Any],
-                 rationale: str | None = None) -> tuple[str, str]:
+                 rationale: str | None = None, refused: int = 0) -> tuple[str, str]:
     """(proposal_id, idempotency_key) as a function of the run and everything the message carries: the endpoint
-    answers a reused key with a different request with 409, (reason IDEMPOTENCY_KEY_REUSED), which refuses that delivery only (sdk.lease_lost)."""
-    canon = json.dumps({"kind": kind, "target": target, "body": body, "rationale": rationale}, sort_keys=True,
+    answers a reused key with a different request with 409, (reason IDEMPOTENCY_KEY_REUSED), which refuses that delivery only (sdk.lease_lost).
+    `refused`: how often the control plane has REJECTED exactly this in this run. A delivery repeated by the shim keeps its key; the same
+    proposal sent again after a refusal is a new request, because its cause may lie elsewhere and be put right by now (FR-13-4)."""
+    canon = json.dumps({"kind": kind, "target": target, "body": body, "rationale": rationale, **({"refused": refused} if refused else {})}, sort_keys=True,
                        separators=(",", ":"),
                        ensure_ascii=False)
     h = hashlib.sha256(f"{run_id}\0{canon}".encode()).digest()

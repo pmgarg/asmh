@@ -32,12 +32,13 @@ Nothing here calls an adapter directly: only the adapter manager does, from the 
 from __future__ import annotations
 
 import json
+import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Iterable, Mapping, Protocol
 
-from asmh.core.api import (Command, Conflict, EventDraft, NotFound, PreconditionFailed, ReadView, StateStore,
-                           TransitionEngine, thaw)
+from asmh.core.api import (AsmhError, Command, Conflict, EventDraft, NotFound, PreconditionFailed, ReadView, StateStore,
+                           TransitionEngine, Unavailable, thaw)
 from asmh.core.interfaces import PolicyDenied, ValidationError, new_id
 from asmh.adapters.conformance import ProbeLedger, effective_capabilities, subagents_off_problem
 from asmh.adapters.endpoints import RunView
@@ -321,7 +322,7 @@ class RunLauncher:
         chosen = run.data.get("runtime")
         if chosen:                    # selected before (e.g. by an earlier process): still qualified now? (C1)
             why = self.catalogue.qualification_problem(self.catalogue.declaration(chosen.get("adapter_digest", "")))
-            if why:
+            if why:                   # nothing started on it (no R01): never used; its lease ends the run (SW3-06)
                 raise PolicyDenied(f"R01 {run_id}: runtime {chosen.get('name')} not qualified: {why}")
         if not chosen:
             sel = self.catalogue.select(task.data)
@@ -341,9 +342,22 @@ class RunLauncher:
                                        fencing_token=token))
 
     def launch_all(self, project_id: str) -> list[str]:
-        out = self.requested(project_id)
-        for rid in out:
-            self.launch(rid)
+        """R01 for every REQUESTED run; the ids of those launched. SW3-06: a run that cannot start (its runtime is gone, no
+        route for its task type) never keeps the others from starting: it is logged and tried again next time, and its
+        lease ends it (LeaseManager.reap). When nothing could start, the first refusal is raised: the caller's launcher
+        turn failed. An outage of the plane itself ends the turn at once, as before."""
+        out, refused = [], []
+        for rid in self.requested(project_id):
+            try:
+                self.launch(rid)
+                out.append(rid)
+            except Unavailable:
+                raise
+            except AsmhError as e:
+                logging.getLogger("asmh.runflow").warning("run %s cannot start: %s: %s", rid, type(e).__name__, e)
+                refused.append(e)
+        if refused and not out:
+            raise refused[0]
         return out
 
     def relaunch_requested(self) -> list[str]:
@@ -453,8 +467,9 @@ class EngineRunSink:
                  monitor: Any = None, trajectory: TrajectoryRecorder | None = None,
                  task_context: Callable[[Mapping[str, Any]], Any] | None = None,
                  renew: Callable[[str, Any], Any] | None = None,
-                 admission: Callable[[str], str | None] | None = None):
+                 admission: Callable[[str], str | None] | None = None, loops: Any = None):
         self.engine, self.pipeline, self._telemetry = engine, pipeline or RejectAllProposals(), telemetry
+        self._loops = loops                    # the loop monitor: it learns what the control plane or a result establishes (CR-0075)
         self._renew, self._admission = renew, admission
         self._log = log or (lambda rec: None)
         self._monitor, self._trajectory, self._task_context = monitor, trajectory, task_context
@@ -515,6 +530,8 @@ class EngineRunSink:
                                                  "kind": p.get("kind"), "idempotency_key": p["idempotency_key"],
                                                  "ack": ack},
                                project_id=run.project_id, actor=SINK_ACTOR, idempotency_key=p["idempotency_key"])
+        if self._loops is not None and prior is None and ack["status"] == "ACCEPTED":
+            self._loops.accepted(run.run_id, str(p.get("kind")))
         return ack
 
     def _current_admission_refusal(self, run: RunView, what: str) -> str | None:
@@ -671,6 +688,8 @@ class EngineRunSink:
     def telemetry(self, uow, run, batch) -> None:
         if self._telemetry is not None:
             self._telemetry.telemetry(uow, run, batch)
+        if self._loops is not None:
+            self._loops.telemetry(run.run_id, batch["spans"])
 
     def proposal(self, uow, run, proposal):
         raise ValidationError("EngineRunSink records proposals in prepare(); the endpoint must call it first")
@@ -754,11 +773,13 @@ def stored_trajectory_event(event: Mapping[str, Any]) -> dict[str, Any]:
     its command text, paths and written content pass B's shared telemetry redaction pipeline (asmh.security
     telemetry: secret shapes, registered secret values, personal data) BEFORE storage. Pre-fix the raw tool
     parameters were stored, so a canary key in a shell command or PII in a written file reached record:run_trajectory.
+    The event says how many values were replaced (`redactions`), so a reader never takes the stored copy for the original.
     The monitor's shortcut patterns (URLs, git commands, paths, skip markers, test names, grader hints) do not depend
     on secret or personal-data text."""
     from asmh.security.api import TELEMETRY_REDACTOR
-    return {**dict(event), "value": TELEMETRY_REDACTOR.text(str(event.get("value", "")))[0],
-            "content": TELEMETRY_REDACTOR.text(str(event.get("content", "")))[0]}
+    value, n = TELEMETRY_REDACTOR.text(str(event.get("value", "")))
+    content, k = TELEMETRY_REDACTOR.text(str(event.get("content", "")))
+    return {**dict(event), "value": value, "content": content, **({"redactions": n + k} if n + k else {})}
 
 
 class TrajectoryRecorder:
@@ -952,14 +973,25 @@ class RequestBuilder:
 
     def _restart_checkpoint(self, r: Mapping[str, Any]) -> dict[str, Any] | None:
         """K1 start `checkpoint` of a RESTART run: the RUN checkpoint `checkpoint_seq` of the run it restarts
-        (record:checkpoint). None when nothing was checkpointed (seq 0) or the checkpoint is bundle-only (a read-only
-        run, C-SW-03): a plain START on a fresh context. A seq without its record refuses."""
+        (record:checkpoint), or of the run that one was itself to restart when it wrote none. None when nothing was
+        checkpointed (seq 0) or the checkpoint is bundle-only (a read-only run, C-SW-03): a plain START on a fresh
+        context. A seq without its record refuses."""
         seq, of = int(r.get("checkpoint_seq") or 0), r.get("restart_of")
         if seq <= 0 or not of:
             return None
         with self._store.read() as u:
-            recs = [p for p in u.projections.list("record:checkpoint")
-                    if p.data.get("scope") == "RUN" and p.data.get("key") == of and p.data.get("seq") == seq]
+            runs = [p for p in u.projections.list("record:checkpoint") if p.data.get("scope") == "RUN"]
+            keys, seen = {p.data.get("key") for p in runs}, set()
+            # a RESTART run that ended before its own first checkpoint (its start was refused, its lease ran out) still names the
+            # checkpoint it was to start from: of the run that wrote it, never its own
+            while of not in keys and of not in seen:
+                seen.add(of)
+                prev = u.projections.get("execution_run", of)
+                if prev is None or prev.data.get("mode") != "RESTART" or prev.data.get("checkpoint_seq") != seq \
+                        or prev.data.get("task_id") != r.get("task_id") or not prev.data.get("restart_of"):
+                    break
+                of = prev.data["restart_of"]
+            recs = [p for p in runs if p.data.get("key") == of and p.data.get("seq") == seq]
         if len(recs) == 1 and recs[0].data.get("bundle_only") is True and not recs[0].data.get("workspace_commit"):
             return None             # C-SW-03: a read-only run's bundle-only checkpoint restarts as a plain START
         if len(recs) != 1 or not recs[0].data.get("workspace_commit"):
@@ -1124,7 +1156,7 @@ def routing_gate(engine: Any, routed: Any, *, accepted: Mapping[str, Any] | None
         data = {"run_id": run_id, "task_id": task.entity_id, "table_digest": routed.digest,
                 "task_type": d.task_type, "model": d.model(),
                 "model_profile": {"ref": d.model_profile_ref, "digest": d.model_profile_digest},
-                "diversity": d.diversity}
+                "diversity": d.diversity, **({"params": dict(d.params)} if d.params else {})}
         if prior is not None:
             if {k: v for k, v in thaw(prior.data).items() if k != "project_id"} == data:
                 return prior

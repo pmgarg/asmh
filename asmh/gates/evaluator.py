@@ -69,6 +69,8 @@ class ItemEvidence:
     status: str                  # CURRENT | STALE | REVOKED (derived, never taken from the signed record)
     signature_verified: bool     # DSSE signature, canonical form and signer checked by the evidence store
     verifier: str                # signer identity
+    created_at: str = ""         # when the record was signed ("": unknown, it supersedes nothing and is not superseded)
+    suite: str = ""              # its test suite id
 
     def __post_init__(self):
         if self.outcome not in EVIDENCE_OUTCOMES:
@@ -178,13 +180,24 @@ def _allowed(spec) -> frozenset[str]:
 def _item_outcome(item: GateItem, evs: list[ItemEvidence], trusted: frozenset[str]) -> tuple[ItemOutcome, bool]:
     """-> (outcome, stale). Only CURRENT, signature-verified evidence by a trusted verifier decides an item; a REVOKED
     record makes the item UNVERIFIABLE (K3 section 4: the gate turns STALE or FAIL); STALE evidence makes the gate
-    STALE. Several CURRENT records: the worst outcome wins (a FAIL is never hidden by a later PASS)."""
+    STALE. Several CURRENT records: the worst outcome wins (a FAIL is never hidden by a later PASS). VER-03: new evidence
+    replaces what decided nothing: a REVOKED, STALE or UNVERIFIABLE record is superseded by a CURRENT one of the same
+    suite recorded strictly later (FR-VR-11); never a CURRENT FAIL."""
     notes, ids, stale = [], [], False
     usable = []
+    latest: dict[str, datetime] = {}                     # per suite, the newest trusted CURRENT record
+    for e in evs:
+        if e.signature_verified and e.verifier in trusted and e.status == "CURRENT" and e.suite and e.created_at:
+            latest[e.suite] = max(latest.get(e.suite, parse_time(e.created_at)), parse_time(e.created_at))
     for e in sorted(evs, key=lambda x: x.evidence_id):
         ids.append(e.evidence_id)
         if not e.signature_verified or e.verifier not in trusted:
             notes.append(f"{e.evidence_id}: not signed by a trusted verifier, ignored")
+            continue
+        undecided = e.status != "CURRENT" or e.outcome not in ("PASS", "FAIL")
+        if undecided and e.created_at and e.suite in latest and parse_time(e.created_at) < latest[e.suite]:
+            notes.append(f"{e.evidence_id}: {e.outcome if e.status == 'CURRENT' else e.status}, superseded by later "
+                         "evidence of the same suite")
             continue
         if e.status == "STALE":
             stale = True
@@ -222,6 +235,25 @@ def _valid_waivers(waivers: Iterable[WaiverView], gate: str, items_by_id: Mappin
         else:
             ok.append(w)
     return ok, notes
+
+
+def _weighted_score(scored: list[ItemOutcome], passed: frozenset[str], by_id: Mapping[str, GateItem]) -> tuple[float, str]:
+    """The lowest weighted score that the core's items reach with any of the additions, and with which. An addition only adds (FR-AD-01): items
+    that pass easily never lift what the gate says without them (V-P0-02), and the order of the additions says nothing (V-QAA-04)."""
+    def share(of: list[ItemOutcome]) -> float:
+        total = sum(float(o.weight or 0) for o in of)
+        return 1.0 if total == 0 else sum(float(o.weight or 0) for o in of if o.item in passed) / total
+    by: dict[str, list[ItemOutcome]] = {}
+    for o in scored:
+        by.setdefault(by_id[o.item].source, []).append(o)
+    used, named = by.pop("core", []), ["core"]
+    if not used and by:
+        named = [min(by, key=lambda s: (share(by[s]), s))]
+        used = by.pop(named[0])
+    for s in sorted(by, key=lambda s: (share(by[s]), s)):          # one that does worse than what is counted so far lowers it, no other does
+        if share(by[s]) < share(used):
+            used, named = used + by.pop(s), [*named, s]
+    return share(used), f" (items of {', '.join(named)} alone)" if len(used) < len(scored) else ""
 
 
 def evaluate_gate(catalogue: GateCatalogue, records: GateRecords, now: str | datetime) -> GateEvaluation:
@@ -293,8 +325,7 @@ def evaluate_gate(catalogue: GateCatalogue, records: GateRecords, now: str | dat
 
     mandatory_ok = all(o.result == "PASS" for o in outcomes if o.mandatory)
     scored = [o for o in outcomes if not o.mandatory]
-    total = sum(float(o.weight or 0) for o in scored)
-    score = 1.0 if not scored or total == 0 else sum(float(o.weight or 0) for o in scored if o.result == "PASS") / total
+    score, among = _weighted_score(scored, frozenset(o.item for o in scored if o.result == "PASS"), by_id)
     if mandatory_ok and score >= threshold:
         return out("PASS", ["every mandatory item PASS", f"weighted score {score:.4f} >= threshold {threshold}"],
                    outcomes, score, True)
@@ -304,7 +335,7 @@ def evaluate_gate(catalogue: GateCatalogue, records: GateRecords, now: str | dat
         failing += [o.item for o in scored if o.result != "PASS"]
     reasons = [f"mandatory item {o.item} {o.result}" for o in outcomes if o.mandatory and o.result != "PASS"]
     if score < threshold:
-        reasons.append(f"weighted score {score:.4f} < threshold {threshold}")
+        reasons.append(f"weighted score {score:.4f}{among} < threshold {threshold}")
     valid, wnotes = _valid_waivers(records.waivers, records.gate, by_id, now_dt)
     covered = {i for w in valid for i in w.items}
     if failing and all(by_id[i].waivable for i in failing) and set(failing) <= covered:

@@ -21,17 +21,23 @@ from __future__ import annotations
 
 import copy
 import json
-from typing import Callable, Mapping
+from typing import Any, Callable, Iterable, Mapping
 
+from asmh.core.api import same_json
 from asmh.verify import oracles as OR
 from asmh.verify.manifest import PURE_KINDS, file_expectation, has_restart_check, needs_restart_check
+from asmh.verify.partial_views import ShownSoFar, narrowed_lists
 
 PHASES = ("BUILD", "INSTALL", "START", "READY", "HEALTH", "DEPENDENCIES")
 READ_KINDS = ("list", "get", "read", "search", "health")
 VIEW_KINDS = ("list", "search", "get", "read")
-LIST_ANSWER_KEYS = ("code", "items", "records", "error")
+LIST_ANSWER_KEYS = ("code", "items", "records", "error", "twice")
 RECORD_ANSWER_KEYS = ("code", "record", "error", "id")
-PAGE_PROTOCOL_KEYS = ("status", "controls", "error")
+PAGE_PROTOCOL_KEYS = ("status", "controls", "error", "twice", "shown_again")
+TWICE = "shown more than once"
+UNIQUENESS = "record_uniqueness"       # the family of the question whether a doubling breaks an approved criterion (asmh.verify.judged_review)
+SHOWS_TWICE = " shows a record more than once. "
+NO_STORE = "no database at the store path of the manifest"
 EFFECTS = {"create": "create", "update": "merge", "patch": "merge", "put": "merge", "edit": "merge", "upsert": "upsert",
            "delete": "delete", "remove": "delete"}
 DEFECT_ROUTES = {
@@ -44,6 +50,7 @@ DEFECT_ROUTES = {
     "EXPECTATION_UNCLEAR": "REQUIREMENT_CLARIFICATION", "UNKNOWN_TECHNOLOGY_BEHAVIOUR": "RESEARCH",
 }
 EXPLORE_ACTIONS_PER_SURFACE = 12      # threshold site: action allowance per discovered page or control
+MIN_PAGE = 5                          # a list that leaves records out is taken for one page only when it shows this many
 EXPLORE_MAX_ACTIONS = 5000            # hard cap; exhausting it makes the exploration INCOMPLETE (UNVERIFIABLE), never PASS
 
 
@@ -123,6 +130,65 @@ def journey_restart_ops(manifest) -> set:
     return out
 
 
+def _operation_of(manifest, ops: Mapping) -> Callable[[Mapping], str | None]:
+    """action -> the name of the operation that it asks for, by its control, its name or its method and path (None: not known)."""
+    ctl = _controls(manifest)
+    by_path = {(str(o["http"].get("method") or "POST").upper(), o["http"].get("path")): n for n, o in ops.items() if isinstance(o.get("http"), dict)}
+
+    def name(a: Mapping) -> str | None:
+        if a.get("op") == "click":
+            return ctl.get(a.get("control"))
+        return a["name"] if a.get("name") is not None else by_path.get((str(a.get("method") or "GET").upper(), a.get("path")))
+    return name
+
+
+def check_writes(manifest, ops: Mapping) -> set:
+    """The effects of the actions of QA's checks that may write ("create", "merge", "upsert", "delete"; None: it may be any of them)."""
+    name, out = _operation_of(manifest, ops), set()
+    for c in (manifest or {}).get("checks") or []:
+        for a in (c.get("actions") if isinstance(c, dict) else None) or []:
+            a = a if isinstance(a, dict) else {}
+            kind, method = a.get("op"), str(a.get("method") or "GET").upper()
+            if kind in ("page", "restart") or kind == "api" and a.get("name") is None and method in ("GET", "HEAD", "OPTIONS"):
+                continue
+            out.add(effect_of(ops.get(name(a))))
+    return out - {"read", "pure"}
+
+
+def watched(act: Callable[[dict], dict], manifest, model: "ShadowModel") -> Callable[[dict], dict]:
+    """``act`` for QA's checks: the model looks before a record is changed and hears of every write that was accepted."""
+    name = _operation_of(manifest, model.ops)
+
+    def f(a: dict) -> dict:
+        op = name(a) if a.get("op") in ("api", "click") else None
+        model.look(act, op)
+        o = act(a)
+        resp = o.get("response") or o
+        if isinstance(resp, dict) and o.get("status") not in ("DOWN", "FAIL") and (resp.get("code") or 0) < 400:
+            model.note(op, a.get("body"), resp)
+        return o
+    return f
+
+
+def merged_operations(approved, reported) -> dict:
+    """The operations by name: the APPROVED manifest's, plus those only the running product's sitemap reports (VER-01). The
+    sitemap is the candidate's own answer: it may ADD an operation to verify, never redefine an approved one."""
+    named = [[o for o in ops or [] if isinstance(o, dict) and o.get("name")] for ops in (reported, approved)]
+    return {o["name"]: o for ops in named for o in ops}
+
+
+def redefined_operations(approved, reported) -> list[tuple[str, str]]:
+    """(name, what differs) of each approved operation the sitemap states another kind, entity or required fields for."""
+    out, own = [], merged_operations(approved, ())
+    for n, o in sorted(merged_operations((), reported).items()):
+        said = {k: o[k] for k in ("kind", "entity", "required") if n in own and o.get(k) is not None}
+        diff = {k: v for k, v in said.items() if (sorted(map(str, v)) != sorted(map(str, own[n].get(k) or ()))
+                                                  if isinstance(v, list) else not same_json(v, own[n].get(k)))}
+        if diff:
+            out.append((n, f"the sitemap states {diff}, the approved manifest { {k: own[n].get(k) for k in diff} }"))
+    return out
+
+
 class ShadowModel:
     def __init__(self, ops, pages=(), page_views=None, transforms=None):
         self.ops = {o["name"]: o for o in ops if isinstance(o, dict) and o.get("name")}
@@ -134,6 +200,12 @@ class ShadowModel:
         self.dirty_since_restart: set = set()
         self.unverified: set = set()
         self.failed_reads: set = set()
+        self.twice: list = []                      # what the last reads showed more than once
+        self.no_store = None                       # the store's path, when the last look found no file there
+        self.again: dict = {}                      # page -> {record: how often it is shown}, where only a person can say if that is meant
+        self.shown = ShownSoFar()                  # what each view showed: some views show only some records (V-RE-02)
+        self.checks_made: set = set()              # (entity, record) that QA's checks made, and that they changed
+        self.checks_changed: set = set()
 
     def views_of(self, ent):
         out = []
@@ -147,7 +219,8 @@ class ShadowModel:
         return out
 
     def _full_views(self, ent):
-        return [n for n in self.views_of(ent)
+        narrow = narrowed_lists(self.ops.values())
+        return [n for n in self.views_of(ent) if n not in narrow
                 if self.ops[n].get("kind") == "list" or (self.ops[n].get("kind") == "search" and not self.ops[n].get("required"))]
 
     def entities(self):
@@ -160,15 +233,90 @@ class ShadowModel:
 
     def read_view(self, do, view, ent):
         o = do({"op": "api", "name": view}) if view != "db" else do({"op": "db", "entity": ent})
+        self.no_store = o.get("path") if view == "db" and isinstance(o, dict) and o.get("error") == OR.NO_DATABASE else None
+        if self.no_store is not None:
+            return {}                              # no fault before the first write; :meth:`diff` says so where records are expected
         if not isinstance(o, dict) or o.get("status") in ("DOWN", "FAIL") or (o.get("code") or 200) >= 400:
             self.failed_reads.add(view)
             return {}
         if view != "db":
             self._ans(view, o, LIST_ANSWER_KEYS)
+            self.twice += shown_twice(view, o)
         rec = o.get("records")
         if not isinstance(rec, dict):
             rec = {i: None for i in (o.get("items") if view != "db" else o.get("rows")) or []}
         return rec
+
+    def snapshot(self, do) -> dict:
+        """{entity: its records as its first full view, or else the store, shows them now}, without an entity that could not be read."""
+        kept, out = (set(self.failed_reads), list(self.twice)), {}
+        for ent in self.entities():
+            view = (self._full_views(ent) or ["db"])[0]
+            self.failed_reads = set()
+            got = self.read_view(do, view, ent)
+            if not self.failed_reads:
+                out[ent] = {k: {f: x for f, x in v.items() if f != "id"} if isinstance(v, dict) else {} for k, v in got.items()}
+        self.failed_reads, self.twice = kept
+        return out
+
+    def look(self, do, name) -> None:
+        """Before the operation ``name`` changes a record: what the lists and pages of its entity show now. A view that shows only some
+        records leaves the changed one out afterwards; only a view that was seen to show it before is known to do so on purpose."""
+        op = self.ops.get(name)
+        if effect_of(op) not in ("merge", "upsert"):
+            return
+        ent, kept = op.get("entity"), (set(self.failed_reads), list(self.twice), self.no_store, set(self.unverified))
+        for v in self.views_of(ent):
+            if self.ops[v].get("kind") == "list":
+                self.failed_reads = set()
+                got = self.read_view(do, v, ent)
+                if not self.failed_reads:
+                    self.shown.show(ent, v, got)
+        for p in self.pages:
+            o = do({"op": "page", "page": p})
+            if isinstance(o, dict) and self.page_entity(p, o.get("controls")) == ent:
+                self.shown.show(ent, f"page:{p}", [i for k, x in o.items() if k not in PAGE_PROTOCOL_KEYS and isinstance(x, (list, dict))
+                                                   for i in x if isinstance(i, str)])
+        self.failed_reads, self.twice, self.no_store, self.unverified = kept
+
+    def note(self, name, body, resp) -> None:
+        """An accepted write of one of QA's checks. The expected state itself is taken over at their end (:meth:`adopt`)."""
+        op, body = self.ops.get(name), body if isinstance(body, dict) else {}
+        eff, ent, rid = effect_of(op), (op or {}).get("entity"), resp.get("id") or body.get("id")
+        if eff not in ("create", "merge", "upsert", "delete") or rid is None:
+            return
+        known = rid in self.state.get(ent, {}) or (ent, rid) in self.checks_made
+        if eff == "delete":
+            self.checks_made.discard((ent, rid))
+            self.checks_changed.discard((ent, rid))
+        elif known and eff != "create":
+            self.shown.change(ent, rid, body, name)
+            self.checks_changed.add((ent, rid))
+        elif not known and eff != "merge":
+            self.shown.make(ent, rid)
+            self.checks_made.add((ent, rid))
+
+    def adopt(self, before: Mapping, after: Mapping, writes: set, do=None) -> None:
+        """V-F1-5: what the product's records became between two snapshots while QA's checks wrote (``writes``: their effects) belongs to
+        the expected state. Only that: a record that was lost or wrong before the checks is in neither snapshot and stays a fault, and a
+        check that only creates explains no lost and no changed record."""
+        for ent in before.keys() & after.keys():
+            old, new, st = before[ent], after[ent], self.state.setdefault(ent, {})
+            for rid in new.keys() - old.keys():
+                st.setdefault(rid, copy.deepcopy(new[rid]))
+            if writes - {"create"}:
+                for rid in new.keys() & old.keys() & st.keys():
+                    st[rid].update({f: copy.deepcopy(x) for f, x in new[rid].items() if f not in old[rid] or old[rid][f] != x})
+            if writes & {"delete", None}:
+                for rid in old.keys() - new.keys():
+                    if (ent, rid) not in self.checks_changed:      # a changed one may be left out on purpose, and a lost one is a fault
+                        st.pop(rid, None)
+        for ent in {e for e, rid in self.checks_made if rid not in self.state.get(e, {})} if do is not None else ():
+            kept, held = (set(self.failed_reads), self.no_store), self.read_view(do, "db", ent)       # made and closed by the checks: in no list now
+            self.failed_reads, self.no_store = kept
+            for e, rid in self.checks_made:
+                if e == ent and rid in held:
+                    self.state.setdefault(ent, {}).setdefault(rid, {})
 
     def baseline(self, do):
         for ent in self.entities():
@@ -198,9 +346,11 @@ class ShadowModel:
             if not (resp or {}).get("id") and eff == "create":
                 return "NO_ID"
             st[rid] = dict(b)
+            self.shown.make(ent, rid)
         elif eff in ("merge", "upsert"):
             if rid in st:
                 st[rid].update(b)
+                self.shown.change(ent, rid, body, name)
         elif eff == "delete":
             st.pop(rid, None)
         self.dirty_since_restart.add(ent)
@@ -227,11 +377,12 @@ class ShadowModel:
 
     def diff(self, do, ent, durable=False):
         out = []
+        self.twice = []
         exp = self.state.get(ent, {})
-        full = self._full_views(ent)
+        full, narrow = self._full_views(ent), narrowed_lists(self.ops.values())
         for v in self.views_of(ent):
             k = self.ops[v].get("kind")
-            if v in full:
+            if v in full or v in narrow:
                 self._cmp_set(v, exp, self.read_view(do, v, ent), out)
             elif k == "search":
                 for rid, vals in sorted(exp.items()):
@@ -241,6 +392,7 @@ class ShadowModel:
                         continue
                     o = do({"op": "api", "name": v, "body": q})
                     self._ans(v, o, LIST_ANSWER_KEYS)
+                    self.twice += shown_twice(v, o)
                     got = o.get("records") if isinstance(o.get("records"), dict) else {i: None for i in o.get("items") or []}
                     self._cmp_set(v, {rid: vals}, got, out, exact=False)
             else:
@@ -270,6 +422,9 @@ class ShadowModel:
                 continue
             if pe != ent:
                 continue
+            self.twice += shown_twice(f"page:{p}", o)
+            if o.get("shown_again"):
+                self.again.setdefault(p, {}).update(o["shown_again"])
             for k, x in shown.items():
                 if isinstance(x, list) and all(isinstance(i, str) for i in x):
                     self._cmp_set(f"page:{p}", exp, {i: None for i in x}, out)
@@ -278,15 +433,19 @@ class ShadowModel:
                 else:
                     self.unverified.add((f"page:{p}", f"displayed part {k!r} is not a list of record ids or a map of records"))
         if durable or not full:
-            self._cmp_set("db", exp, self.read_view(do, "db", ent), out)
+            stored = self.read_view(do, "db", ent)
+            if self.no_store is not None and exp:
+                out.append(("db", self.no_store, NO_STORE))
+            else:
+                self._cmp_set("db", exp, stored, out)
         out += [(v, None, "observation failed") for v in sorted(self.failed_reads)]
         self.failed_reads = set()
-        return out
+        return out + list(dict.fromkeys(self.twice))
 
 
-def run_journeys(act: Callable[[dict], dict], manifest: Mapping, model: ShadowModel | None = None) -> list[dict]:
-    """The manifest's journeys through the product's own interfaces; the model is SESSION-wide."""
-    ctl_op = _controls(manifest)
+def run_journeys(act: Callable[[dict], dict], manifest: Mapping, model: ShadowModel | None = None, names: Iterable[str] | None = None) -> list[dict]:
+    """The manifest's journeys through the product's own interfaces; the model is SESSION-wide. ``names``: as in OR.run_checks."""
+    ctl_op, known = _controls(manifest), None if names is None else OR.known_names(manifest, names)
     if model is not None:
         model.baseline(act)
     out = []
@@ -294,6 +453,8 @@ def run_journeys(act: Callable[[dict], dict], manifest: Mapping, model: ShadowMo
         trace, ok, why, obs_j, unv = [], True, "", [], False
         for st in j.get("steps", []):
             d = st["do"]
+            if model is not None and d in ("ui", "api"):
+                model.look(act, st.get("op") if d == "api" else ctl_op.get(st.get("control")))
             if d == "ui":
                 o = act({"op": "click", "control": st["control"], "body": st.get("body")})
                 trace.append(("click", st["control"], o.get("status")))
@@ -351,7 +512,7 @@ def run_journeys(act: Callable[[dict], dict], manifest: Mapping, model: ShadowMo
                 obs_j.append({"action": st.get("action"), "observation": o, "t_ms": o.get("t_ms"), "latency_ms": o.get("latency_ms"),
                               "unauthenticated": bool((st.get("action") or {}).get("unauthenticated"))})
             elif d == "check":
-                v, w = OR.evaluate(st.get("oracle"), obs_j)
+                v, w = OR.decide(st.get("oracle"), obs_j, known)
                 trace.append(("check", (st.get("oracle") or {}).get("type"), v))
                 if v != "PASS":
                     ok, why, unv = False, f"check {(st.get('oracle') or {}).get('type')}: {v} {w}", unv or v == "UNVERIFIABLE"
@@ -390,6 +551,12 @@ def run_journeys(act: Callable[[dict], dict], manifest: Mapping, model: ShadowMo
     return out
 
 
+def shown_twice(view, answer) -> list[tuple]:
+    """FR-06-3: the records that a list, a search or a page shows more than once, as the adapter found them (``twice``), as differences from the
+    expected state. The records themselves reach the model by id, where a second one can no longer be seen."""
+    return [(view, str(r), TWICE) for r in (answer.get("twice") if isinstance(answer, dict) else None) or []]
+
+
 class _Exhausted(Exception):
     pass
 
@@ -400,9 +567,14 @@ class Explorer:
     def __init__(self, act, surfaces, budget=None):
         self.act, self.surfaces, self.budget = act, surfaces, budget
         self.trajectory, self.findings = [], []
+        self.questions: list[dict] = []                         # {page, its remark}: only a person can say whether that is meant
         self.complete = self.exhausted = False
         self.used = 0
         self.write_ops, self.verified_writes, self.unclassified = set(), set(), set()
+        self._sizes: dict[str, tuple[set, set]] = {}            # list view -> how many records it showed: all it should, or fewer
+        self._wents: dict[str, str] = {}                        # write -> its entity
+        self._clicks: dict[int, tuple] = {}                     # index in _later -> the finding of the control whose write it was
+        self._later: list[tuple] = []                           # what a view that never showed an unchanged record leaves out: judged at the end
 
     def _do(self, a):
         if self.budget is not None and self.used >= self.budget:
@@ -413,10 +585,13 @@ class Explorer:
         self.trajectory.append({"action": a, "observation": {k: v for k, v in o.items() if k != "lines"}})
         return o
 
-    def _find(self, cls, where, repro, detail=""):
-        if any(f["class"] == cls and f["where"] == where for f in self.findings):
-            return
-        self.findings.append({"class": cls, "where": where, "reproduction": copy.deepcopy(repro), "mandatory": True,
+    def _find(self, cls, where, repro, detail="", mandatory=True):
+        same = next((f for f in self.findings if f["class"] == cls and f["where"] == where), None)
+        if same is not None and (same["mandatory"] or not mandatory):
+            return                                              # one finding per class and place
+        if same is not None:
+            self.findings.remove(same)                          # a failure is never hidden behind a remark (V-PA-01)
+        self.findings.append({"class": cls, "where": where, "reproduction": copy.deepcopy(repro), "mandatory": mandatory,
                               "detail": str(detail)[:300]})
 
     def run(self):
@@ -425,10 +600,25 @@ class Explorer:
             self.complete = not self.exhausted
         except _Exhausted:
             self.complete = False
+        self._judge_later()
+        for page, n in sorted(self.M.again.items()):
+            self._find("VIEW_MISMATCH", f"records shown more than once on {page}", [
+                {"record": r, "times": k, "question": f"{r} is shown {k} times on {page}: intended?"} for r, k in sorted(n.items())[:20]],
+                "a question for the person who reviews the product", mandatory=False)
+            self.questions.append({"page": page, "finding": self.findings[-1]})
         return self
 
     def _check(self, ent, where, cls_missing="NOT_PERSISTED", durable=False):
         d = self.M.diff(self._do, ent, durable=durable)
+        for view in dict.fromkeys(x[0] for x in d if x[2] == TWICE):              # a wrong view; what was written is stored all the same
+            self._find("VIEW_MISMATCH", view.removeprefix("page:"), self.trajectory[-4:], [x for x in d if x[0] == view and x[2] == TWICE][:3])
+        for x in d:
+            if x[2] == NO_STORE:                                                  # the store named in the manifest, not data the product lost
+                self._find("OBSERVATION_FAILED", where, self.trajectory[-4:], [x])
+        whole = not any(x[2] == NO_STORE for x in d)
+        d = self._explained(ent, where, [x for x in d if x[2] not in (TWICE, NO_STORE)], durable)
+        if not d and not whole:
+            return False
         if not d:
             return True
         failed = [x for x in d if x[2] == "observation failed"]
@@ -454,6 +644,91 @@ class Explorer:
                 self.M.state.get(ent, {}).pop(rid, None)
         return False
 
+    def _explained(self, ent, where, d, durable):
+        """`d` without the records a view leaves out for a reason (V-RE-02, asmh.verify.partial_views; :meth:`_beyond_pages`). What only
+        the rest of the exploration can explain is put aside for :meth:`_judge_later`."""
+        shown, narrow = self.M.shown, narrowed_lists(self.M.ops.values())
+        shown.know(self.M.ops.values())
+        failed = {x[0] for x in d if x[2] == "observation failed"}
+        exp, short = self.M.state.get(ent, {}), {}
+        for v, rid, why in d:
+            if why == "missing":
+                short.setdefault(v, set()).add(rid)
+        views = [v for v in [*self.M.views_of(ent), *(f"page:{p}" for p in self.M.pages)] if v not in failed]
+        lists = [v for v in views if v.startswith("page:") or self.M.ops[v].get("kind") == "list"]
+        rest = self._beyond_pages(ent, d)
+        later, pages = [], self._pages_of(ent)
+        whole = [v for v in views if v in pages or (not v.startswith("page:") and self.M.ops[v].get("kind") != "search")]
+        gone = [x for x in rest if x[2] == "missing" and x[0] in lists]
+        if gone:
+            full = {*self.M._full_views(ent), *(v for v in views if v not in lists and self.M.ops[v].get("kind") != "search")}
+            o = self._do({"op": "db", "entity": ent})
+            rows = (o.get("records") if isinstance(o.get("records"), dict) else o.get("rows")) or ()
+            held = {x[1] for x in gone if x[1] in rows or any(v not in failed and x[1] not in short.get(v, ()) for v in full - {x[0]})}
+            for x in [x for x in gone if x[1] in held]:
+                if x[0] in narrow or shown.left(ent, x[0], x[1], any(v != x[0] and x[1] not in short.get(v, ()) for v in whole)):
+                    self._find("VIEW_MISMATCH", f"view {x[0]}", self.trajectory[-4:], f"it shows only some records: {x[1]} is left out "
+                               + ("(its name says so)" if x[0] in narrow else "since it was changed"), mandatory=False)
+                    rest.remove(x)
+                elif shown.old(ent, x[1]) or (x[0].startswith("page:") and not shown.seen_unchanged(ent, x[0])):
+                    later.append(x)
+        if any(x[2] == "unexpected record" and x[0] == "db" and shown.old(ent, x[1]) for x in rest) and (full := self.M._full_views(ent)):
+            later += [x for x in rest if x[2] == "unexpected record" and x[0] == "db" and shown.old(ent, x[1])]
+            for x in later:                                    # the store has older records than the list the exploration started from
+                self.M.state.setdefault(ent, {}).setdefault(x[1], {})
+                short.setdefault(full[0], set()).add(x[1])
+        for x in later:
+            rest.remove(x)
+            self._later.append((ent, where, x, shown.changed(ent, x[1]), copy.deepcopy(self.trajectory[-4:]), durable))
+        for v in lists:
+            shown.show(ent, v, [i for i in exp if i not in short.get(v, ())] if v in short or not v.startswith("page:") or v in pages
+                       else ())
+        return rest
+
+    def _pages_of(self, ent):
+        """The pages known to show the entity (a page of something else has no difference to report, and shows nothing of it)."""
+        out = set()
+        for e in reversed(self.trajectory):
+            a, o = e["action"], e["observation"]
+            if a.get("op") == "page" and self.M.page_entity(a.get("page"), o.get("controls")) == ent:
+                out.add(f"page:{a.get('page')}")
+        return out
+
+    def _judge_later(self):
+        """What the exploration showed until its end explains a record that was left out, or it is the finding it was."""
+        for n, (ent, where, (v, rid, why), changed, repro, durable) in enumerate(self._later):
+            full = self.M._full_views(ent)
+            if self.M.shown.explains(ent, full[0] if v == "db" and full else v, rid, changed):
+                self._find("VIEW_MISMATCH", f"view {full[0] if v == 'db' else v}", repro, f"it shows only some records: {rid} is left out",
+                           mandatory=False)
+                continue
+            core = v == "db" or v in full
+            self._find("UNEXPECTED_STATE" if why != "missing" else "VIEW_MISMATCH" if not core else
+                       "STATE_LOST_ON_RESTART" if durable else "NOT_PERSISTED", where, repro, [(v, rid, why)])
+            if n in self._clicks:
+                self._find(self._clicks[n][0], where, repro, self._clicks[n][1])
+            self.verified_writes -= {w for w, e in self._wents.items() if e == ent} if durable else {where}
+
+    def _beyond_pages(self, ent, d):
+        """`d` without the records a list or a page does not show although the product has them: a list may be one page (the rule of
+        asmh.verify.explorer_job). A page that leaves records out is full, so it always shows the same number, MIN_PAGE or more; the
+        durable store says that the product has them (the check after a restart needs it too). Anything else is still a finding, as in
+        the reference: in a shorter list a hidden record is a lost one, which nobody would find if it were taken for a page."""
+        lists = [v for v in {*self.M._full_views(ent), *(f"page:{p}" for p in self.M.pages)} if (v, None, "observation failed") not in d]
+        short: dict[str, list] = {v: [x[1] for x in d if x[0] == v and x[2] == "missing"] for v in lists}
+        for v in lists:
+            n = len(self.M.state.get(ent, {})) - len(short[v]) + sum(x[0] == v and x[2] == "unexpected record" for x in d)
+            if v.startswith("page:") and not short[v]:
+                continue                                       # nothing is missing, or it is a page of something else
+            self._sizes.setdefault(v, (set(), set()))[bool(short[v])].add(n)
+        full = {v for v in lists if short[v] and len(self._sizes[v][1]) == 1
+                and min(self._sizes[v][1]) >= max(MIN_PAGE, *self._sizes[v][0], 0)}
+        if not full:
+            return d
+        o = self._do({"op": "db", "entity": ent})
+        rows = o.get("records") if isinstance(o.get("records"), dict) else o.get("rows")
+        return [x for x in d if not (x[0] in full and x[2] == "missing" and x[1] in (rows or ()))]
+
     def _restart_check(self, wrote_by):
         self._do({"op": "restart"})
         for ent in self.M.entities():
@@ -462,7 +737,10 @@ class Explorer:
 
     def _run(self):
         sm = self._do({"op": "sitemap"})
-        apis = {o["name"]: o for o in list(self.surfaces.get("api", [])) + list(sm.get("api") or [])}
+        apis = merged_operations(self.surfaces.get("api"), sm.get("api"))
+        for name, why in redefined_operations(self.surfaces.get("api"), sm.get("api")):
+            # reported, not a failure by itself: every check below holds the product to the approved definition
+            self._find("INTERFACE_MISMATCH", f"sitemap:{name}", self.trajectory[-1:], why, mandatory=False)
         self.stateful = isinstance(self.surfaces.get("state"), ShadowModel)
         self.M = self.surfaces.get("state") if self.stateful else ShadowModel(list(apis.values()))
         self.M.ops.update(apis)
@@ -566,14 +844,16 @@ class Explorer:
                     if fields and eff is None and self.stateful:
                         self.unclassified.add(c.get("op") or c["id"])
                     continue
-                t = self.M.apply(c.get("op"), body, r.get("response") or {})
-                if t == "NO_ID" or not self._check(ent, c["id"]):
+                t, aside = self.M.apply(c.get("op"), body, r.get("response") or {}), len(self._later)
+                kept = t != "NO_ID" and self._check(ent, c["id"])
+                if not kept or len(self._later) > aside:
                     after = {lv: sorted(self.M.read_view(self._do, lv, None)) for lv in lists}
-                    if t == "NO_ID" or after == snap:
-                        self._find("CONTROL_NO_EFFECT", c["id"], self.trajectory[-3:], "request had no visible effect")
-                    else:
-                        self._find("NOT_PERSISTED", c["id"], self.trajectory[-3:], "views differ from the expected state")
-                    continue
+                    said = ("CONTROL_NO_EFFECT", "request had no visible effect") if t == "NO_ID" or after == snap else \
+                        ("NOT_PERSISTED", "views differ from the expected state")
+                    if not kept:
+                        self._find(said[0], c["id"], self.trajectory[-3:], said[1])
+                        continue
+                    self._clicks.update({k: said for k in range(aside, len(self._later))})     # judged with what was put aside
                 self._wents[c["id"]] = ent
                 wrote_by[ent] = c["id"]
                 e = self._do({"op": "click", "control": c["id"], "body": {}})
@@ -586,21 +866,36 @@ class Explorer:
             self._restart_check(wrote_by)
 
 
-def validate(manifest: Mapping, act: Callable[[dict], dict], judge=None, lifecycle=None) -> dict:
-    """One validation session over act(): lifecycle, journeys, checks and exploration, sharing ONE expected-state model."""
+def replay(manifest: Mapping, act: Callable[[dict], dict], names: Iterable[str] | None = None) -> dict:
+    """Only the lifecycle and the listed journeys and checks: the replay of replaced obligations (VER-04). No judge: what a person has to
+    judge is UNVERIFIABLE here."""
+    from asmh.verify.product_runtime import run_lifecycle
+    ph = run_lifecycle(act, manifest)
+    if ph.get("START") != "PASS":
+        return {"phases": ph, "journeys": [], "checks": []}
+    return {"phases": ph, "journeys": run_journeys(act, manifest, names=names), "checks": OR.run_checks(act, manifest, names=names)}
+
+
+def validate(manifest: Mapping, act: Callable[[dict], dict], judge=None, lifecycle=None, names: Iterable[str] | None = None) -> dict:
+    """One validation session over act(): lifecycle, journeys, checks and exploration, sharing ONE expected-state model. ``names``: the words of the
+    approved criteria (OR.words_of)."""
     from asmh.verify.product_runtime import run_lifecycle
     ph = (lifecycle or run_lifecycle)(act, manifest)
     obs = {"phases": ph, "journeys": [], "exploration": None}
     if ph.get("START") == "PASS":
         sm = act({"op": "sitemap"})
         approved = list(manifest["interfaces"].get("api", []))
-        model = ShadowModel(approved + list(sm.get("api") or []),
+        model = ShadowModel(merged_operations(approved, sm.get("api")).values(),
                             pages=set(manifest["interfaces"].get("pages", {})) | set(sm.get("pages") or []),
                             page_views=manifest["interfaces"].get("page_views"),
                             transforms={o["name"]: dict(o.get("transform") or {}) for o in approved if isinstance(o, dict) and o.get("name")}) \
             if state_model_applies(manifest) else None
-        obs["journeys"] = run_journeys(act, manifest, model)
-        obs["checks"] = OR.run_checks(act, manifest, judge)
+        obs["journeys"] = run_journeys(act, manifest, model, names)
+        writes = check_writes(manifest, model.ops) if model is not None else set()
+        before = model.snapshot(act) if writes else {}
+        obs["checks"] = OR.run_checks(watched(act, manifest, model) if writes else act, manifest, judge, names)
+        if writes:
+            model.adopt(before, model.snapshot(act), writes, act)
         if ph.get("HEALTH") == "PASS":
             act({"op": "restart"})
         ex = Explorer(act, {"pages": sorted(manifest["interfaces"].get("pages", {})), "api": manifest["interfaces"].get("api", []),
@@ -610,20 +905,64 @@ def validate(manifest: Mapping, act: Callable[[dict], dict], judge=None, lifecyc
         obs["persistence_check_declared"] = has_restart_check(manifest) or not needs_restart_check(manifest, sm, rep_deps)
         obs["unverified_writes"] = sorted((set(ex.write_ops) - set(ex.verified_writes) - journey_restart_ops(manifest)) | set(ex.unclassified))
         obs["unverified_views"] = sorted(f"{v}: {why}" for v, why in model.unverified) if model is not None else []
-        obs["exploration"] = {"completed": ex.complete or bool(ex.findings), "incomplete": not ex.complete, "budget": ex.budget,
+        obs["open_questions"] = uniqueness_questions(ex.questions, set(manifest["interfaces"].get("pages", {})), judge)
+        obs["exploration"] = {"completed": ex.complete or bool(_failing(ex.findings)), "incomplete": not ex.complete, "budget": ex.budget,
                               "actions": ex.used, "trajectory": ex.trajectory, "findings": ex.findings}
     obs["logs"] = act({"op": "logs"}).get("lines", [])
     return obs
 
 
+OTHER_PAGES = "another page of the product"            # the product's own sitemap names it, not the approved design
+
+
+def _told(page: str, said: Mapping) -> tuple[str, str, str | None]:
+    """(verdict, reason, the approval it waits for) of the judge's answer about one page, read from the person's items only."""
+    criteria, check = said.get("criteria"), said.get("check") if isinstance(said.get("check"), Mapping) else {}
+    items = (check.get("oracle") or {}).get("checklist") or []
+    if not criteria or len(items) != len(criteria) or not all(i.get("critical") is True and str(i.get("item")).startswith(page + SHOWS_TWICE) for i in items):
+        return "UNVERIFIABLE", str(said.get("reason") or "no review is composed here that knows the approved criteria and asks a person"), None
+    verdict, why = OR.judged_verdict(check["oracle"], said.get("answer"))
+    return verdict, why, OR.awaiting_review_of(said.get("answer")) if verdict == "UNVERIFIABLE" else None
+
+
+def uniqueness_questions(asked: list[dict], pages: set, judge) -> list[dict]:
+    """DEC28-C1 (FR-06-3): the pages that show a record more than once, where an approved mandatory criterion is about uniqueness and nobody has
+    decided yet: {page, criteria, reason, awaiting_review}; each keeps the session from PASS. The judge port, which stands beside the approved
+    criteria, says which criteria that are, and what a person decided for exactly this candidate, page and criteria: {criteria, check, answer}, `check` the JUDGED check that the person answered. A person who says that
+    the criterion is broken makes the remark a failure at that page; one who says it is kept leaves the remark."""
+    out, told = [], {}
+    for q in asked:
+        page = q["page"] if q["page"] in pages else OTHER_PAGES      # stable from run to run: a page of the product may be named by a new id
+        if page not in told:
+            told[page] = judge({"id": f"{UNIQUENESS}:{page}", "mandatory": True, "criteria": [], "actions": [],
+                                "oracle": {"type": "JUDGED", "family": UNIQUENESS, "checklist": [{"item": page, "critical": True}]}}, []) if judge else None
+        said = told[page] if isinstance(told[page], Mapping) else {}
+        if said.get("criteria") == []:                                 # no approved mandatory criterion is about uniqueness
+            continue
+        verdict, why, waits = _told(page, said)
+        if verdict == "FAIL":
+            q["finding"].update(mandatory=True, where=q["page"], detail=why[:300])
+        elif verdict != "PASS":
+            out.append({"page": page, "criteria": list(said.get("criteria") or ()), "reason": why[:600], **({OR.AWAITING_REVIEW: waits} if waits else {})})
+    return [q for i, q in enumerate(out) if q not in out[:i]]
+
+
+def _failing(findings) -> list:
+    """The findings that fail the product by themselves. Only these excuse an exploration that did not get to its end: a remark
+    (a sitemap that contradicts the approved interface) is no reason to believe the rest (V-PA-01)."""
+    return [f for f in findings or [] if f.get("mandatory", True)]
+
+
 def derive_product_verdict(obs, manifest) -> dict:
     """PASS only when every lifecycle phase PASSED, every mandatory journey and check ran and PASSED, the exploration completed with
-    no mandatory finding and nothing is unverified; a definite failure is FAIL; anything missing or not run is UNVERIFIABLE."""
-    reasons = []
+    no mandatory finding and nothing is unverified; a definite failure is FAIL; anything missing or not run is UNVERIFIABLE. What is
+    definite is read from the verdicts, never from the text of a reason, which holds names and values of the product (FR-06-2)."""
+    reasons, definite = [], False
     ph = (obs or {}).get("phases") or {}
     for p in PHASES:
         if ph.get(p) != "PASS":
             reasons.append(f"phase {p}: {ph.get(p, 'MISSING')}")
+            definite |= ph.get(p, "MISSING") not in OR.UNDECIDED
     js = {j.get("id"): j for j in (obs or {}).get("journeys") or [] if isinstance(j, dict)}
     for j in manifest.get("journeys", []):
         if j.get("mandatory", True):
@@ -631,9 +970,11 @@ def derive_product_verdict(obs, manifest) -> dict:
             if r is None:
                 reasons.append(f"journey {j['id']}: MISSING")
             elif r.get("verdict") != "PASS":
+                definite |= r.get("verdict") not in OR.UNDECIDED
                 reasons.append(f"journey {j['id']}: {'NOT_RUN (UNVERIFIABLE)' if r.get('verdict') == 'UNVERIFIABLE' else r.get('verdict')} {r.get('reason', '')}")
     for c in (obs or {}).get("checks") or []:
         if c.get("mandatory", True) and c.get("verdict") != "PASS":
+            definite |= c.get("verdict") not in OR.UNDECIDED
             reasons.append(f"check {c.get('id')}: {'NOT_RUN (UNVERIFIABLE)' if c.get('verdict') == 'UNVERIFIABLE' else c.get('verdict')} {c.get('reason', '')}")
     cj = {c.get("id") for c in (obs or {}).get("checks") or []}
     for c in manifest.get("checks") or []:
@@ -649,14 +990,18 @@ def derive_product_verdict(obs, manifest) -> dict:
     ex = (obs or {}).get("exploration")
     if not isinstance(ex, dict) or not ex.get("completed"):
         reasons.append("exploration: MISSING")
-    elif ex.get("incomplete") and not ex.get("findings"):
+    elif ex.get("incomplete") and not _failing(ex.get("findings")):
         reasons.append("exploration: NOT_RUN to completion (action budget exhausted)")
     else:
         for f in ex.get("findings") or []:
             if f.get("mandatory", True):
+                definite = True
                 reasons.append(f"exploration finding {f.get('class')} at {f.get('where')}")
-    definite = [r for r in reasons if not any(t in r for t in ("MISSING", "UNKNOWN", "NOT_RUN"))]
-    pending = OR.pending_review_reasons((obs or {}).get("checks"), reasons)
+    waiting = []
+    for q in (obs or {}).get("open_questions") or []:                  # DEC28-C1: never PASS over it, and no failure either
+        reasons.append(f"records shown more than once on {q['page']}: NOT_RUN (UNVERIFIABLE) criteria {q['criteria']}: {q['reason']}")
+        waiting += reasons[-1:] if q.get(OR.AWAITING_REVIEW) else []
+    pending = OR.pending_review_reasons((obs or {}).get("checks"), reasons) + waiting
     # cp30 (V06): the reasons that only wait on a requested human review (compare_sessions: not a regression); named only
     # when there are any, so a verdict without a pending review is exactly the reference kernel's
     return {"verdict": "PASS" if not reasons else ("FAIL" if definite else "UNVERIFIABLE"), "reasons": reasons,
@@ -703,8 +1048,9 @@ def exercised(obs, ticket, comparisons=()) -> bool:
         return life and where in set(comparisons)
     target = where.replace(" (invalid input)", "")
     done = life and bool(ex.get("completed")) and not ex.get("incomplete")
-    if target == "restart":
-        return done and any(t["action"].get("op") == "restart" for t in ex.get("trajectory") or [])
+    if target == "restart" or target.startswith("sitemap:"):
+        op = target.partition(":")[0]
+        return done and any(t["action"].get("op") == op for t in ex.get("trajectory") or [])
     acted = any(target in (t["action"].get("control"), t["action"].get("page"), t["action"].get("name") if t["action"].get("op") == "api" else None)
                 for t in ex.get("trajectory") or [])
     return done and acted

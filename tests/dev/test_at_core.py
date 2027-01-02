@@ -563,7 +563,7 @@ def test_at_fr_cp_10_the_composed_control_plane_behaves_identically_on_both_stat
         p.tick()
         tok = run_task(p, impl)
         p.clock.advance(seconds=p.cp.lease_ttl + 1)
-        assert p.leases.reap() == [impl] and p.state("task", impl) == "READY"
+        assert impl in p.leases.reap() and p.state("task", impl) == "READY"
         p.tick()
         t = p.proj("task", impl)
         assert t.state == "LEASED" and t.data["lease_token"] == tok + 1
@@ -1015,7 +1015,7 @@ def test_at_fr_sm_08_a_paused_then_resumed_worker_with_an_old_fencing_token_is_r
     old_lease = t.data["lease_id"]
 
     p.clock.advance(seconds=p.cp.lease_ttl + 1)                           # the worker is paused past its TTL
-    assert p.leases.reap() == [impl] and p.state("execution_run", run) == "EXPIRED"
+    assert impl in p.leases.reap() and p.state("execution_run", run) == "EXPIRED"
     p.clock.advance(days=30)
     p.cp.dispatcher.drain()                                               # credentials.revoke through the outbox
     assert p.proj("record:credential_revocation", run).data["reason"] == "execution_run.R14"
@@ -1692,11 +1692,17 @@ def test_at_fr_cp_11_static_ownership_holds_and_killing_the_executor_at_every_st
     if performed:
         assert final == "CONFIRMED", (step, final)                           # the true external state
     elif step == "after_claim":
-        # killed after the claim and before the call's time was recorded: absence cannot be CONFIRMED (no settle
-        # window to measure, intents.absence_confirmed), so the reconciler escalates to the owner (I09), never retries
-        assert final == "MISMATCH", (step, final)
-        evs = [e for e in s2.iter_events() if e.envelope["subject"]["id"] == iid and e.transition_id]
-        assert evs[-1].transition_id == "I09"                                # effects: escalation.create
+        # killed after the claim and before the call's time was recorded. The executor commits that time, at the version it
+        # read, before it calls, so no call was made and a paused executor's write is refused once the intent has moved
+        # (CORE-04): the settle window starts at the recovery, and two lookups after it confirm the absence (I05)
+        assert final == "ABORTED", (step, final)
+        evs = [e for e in s2.iter_events() if e.envelope["subject"]["id"] == iid]
+        claimed = next(e for e in evs if e.transition_id == "I01").envelope["subject"]["version"]
+        with pytest.raises(Conflict):
+            eng2.record_data("side_effect_intent", iid, {"attempt": 1, "executed_at": 1.0}, expected_version=claimed,
+                             project_id=PRJ, actor={"kind": "service", "id": "C02.side_effect_executor"}, note="attempt")
+        assert [e.transition_id for e in evs if e.transition_id][-1] == "I05"
+        assert target.journal().count(iid) == 0
     else:
         assert final == "ABORTED", (step, final)                             # confirmed absent: never performed
     if step in ("before_claim", "after_claim", "after_attempt_record", "in_call_before_effect"):

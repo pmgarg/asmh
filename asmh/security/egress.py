@@ -14,7 +14,7 @@ from __future__ import annotations
 import ipaddress
 import re
 from dataclasses import dataclass
-from typing import Iterable
+from typing import Any, Callable, Iterable, Sequence
 
 from asmh.core.api import ValidationError
 
@@ -24,7 +24,7 @@ METADATA_NAMES = frozenset({"metadata", "metadata.goog", "metadata.google.intern
 _EXTRA_DENY_V4 = [ipaddress.ip_network(n) for n in ("100.64.0.0/10", "192.0.0.0/24", "198.18.0.0/15",
                                                     "100.100.100.200/32")]
 _EXTRA_DENY_V6 = [ipaddress.ip_network(n) for n in ("fd00:ec2::254/128", "64:ff9b:1::/48")]
-_LABEL = re.compile(r"^(?!-)[a-z0-9-]{1,63}(?<!-)$")
+_LABEL = re.compile(r"^(?!-)[a-z0-9-]{1,63}(?<!-)\Z")
 
 
 @dataclass(frozen=True)
@@ -179,6 +179,20 @@ class EgressPolicy:
             if r:
                 return Decision(False, f"resolved address {a} refused ({r})", d.host)
         return Decision(True, "allow-listed; every resolved address public", d.host)
+
+
+def connect_any(addresses: Sequence[str], port: int, connect: Callable[[str, int], Any]) -> tuple[str, Any]:
+    """(the address that answered, its connection): each of the CHECKED addresses in turn (decide_resolved refuses the
+    whole set when one is not public). A host whose first address is IPv6 was unreachable from an IPv4-only machine
+    while only the first was tried (SEC-12). IPv4 comes first: a host without an IPv6 route that drops the packets instead of
+    refusing them would otherwise cost one connect timeout per IPv6 address (P2C-04). The last failure is raised when none answers."""
+    failed: OSError = OSError("no address to connect to")
+    for a in sorted(addresses, key=lambda x: ":" in x):
+        try:
+            return a, connect(a, port)
+        except OSError as e:
+            failed = e
+    raise failed
 
 
 # Deny floor for cloud instance-metadata endpoints (FR-POL-09 amendment A-P26-4; reference kernel semantic.is_metadata_host,

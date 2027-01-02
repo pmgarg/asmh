@@ -13,14 +13,15 @@ from asmh.policy.bundle import (REQUIRED_PACKAGES, BundleRefused, EngineBundleHi
 from asmh.policy.engine import (PLATFORM_DENIAL_LIMIT, RELEASE_SCOPE, PolicyEngine, platform_cause,  # noqa: F401
                                 redact, release_fact, settled_decision_id, superseding_decision_id, worst_of)
 from asmh.policy.floor import Confinement, deny_floor  # noqa: F401
+from asmh.policy.shell_text import parse as parse_shell  # noqa: F401
 from asmh.policy.pdp import OpaServer, PdpError  # noqa: F401
 from asmh.policy.pep import (ASK_SUBJECT, DEFAULT_REJECTION_LIMIT, ApprovalRequired, Deferred,  # noqa: F401
                              PolicyEnforcementPoint, RejectionLimitReached, ask_binds, policy_scope_binds)
 from asmh.policy.approvals import (APPROVER_ROLES, WAIVER_AUTHORITIES, ApprovalGuards, ApprovalService,  # noqa: F401
                                    Directory, binds_digest, canonical_binds, dispatch_by_machine, find_grant,
-                                   escalation_in_transaction, k5_view, make_effects, non_waivable,
+                                   escalation_in_transaction, gate_items, k5_view, make_effects, non_waivable,
                                    operator_overlay as approval_operator_overlay)
-from asmh.policy.authz import (ApiAuthorizer, Authorized, Forbidden, HumanToken, Operation,  # noqa: F401
+from asmh.policy.authz import (ApiAuthorizer, Authorized, Forbidden, HumanToken, Operation, known_roles,  # noqa: F401
                                K4_OVERLAYS, RunToken, api_request_schema_files, enforced_openapi, openapi, operations)
 from asmh.policy.autonomy import (AutonomyMatrix, MatrixRefused, check_rows, compile_into,  # noqa: F401
                                   load_matrix)
@@ -31,20 +32,20 @@ PROFILES = _Path(__file__).resolve().parent / "profiles"
 
 __all__ = ["REQUIRED_PACKAGES", "BundleRefused", "EngineBundleHighWater", "LoadedBundle", "PolicyBundleRegistry", "PolicyTrust", "SignerEntry",
            "bundle_digest", "read_bundle_files", "sign_bundle", "author_sign", "review_sign", "signed_statement",
-           "check_bundle_signature", "PolicyEngine", "PLATFORM_DENIAL_LIMIT", "platform_cause", "redact", "worst_of", "deny_floor", "Confinement",
+           "check_bundle_signature", "PolicyEngine", "PLATFORM_DENIAL_LIMIT", "platform_cause", "redact", "worst_of", "deny_floor", "parse_shell", "Confinement",
            "OpaServer", "PdpError", "ApprovalRequired", "Deferred", "PolicyEnforcementPoint", "BASE_BUNDLE",
            "ASK_SUBJECT", "DEFAULT_REJECTION_LIMIT", "RejectionLimitReached", "ask_binds", "policy_scope_binds", "APPROVER_ROLES",
            "WAIVER_AUTHORITIES", "ApprovalGuards", "ApprovalService", "Directory", "binds_digest", "canonical_binds",
-           "dispatch_by_machine", "find_grant", "k5_view", "approval_operator_overlay", "make_effects", "non_waivable", "ApiAuthorizer", "Authorized",
-           "Forbidden", "HumanToken", "Operation", "RunToken", "openapi", "operations", "K4_OVERLAYS", "api_request_schema_files",
+           "dispatch_by_machine", "find_grant", "k5_view", "approval_operator_overlay", "gate_items", "make_effects", "non_waivable", "ApiAuthorizer", "Authorized",
+           "Forbidden", "HumanToken", "Operation", "known_roles", "RunToken", "openapi", "operations", "K4_OVERLAYS", "api_request_schema_files",
            "enforced_openapi", "AutonomyMatrix",
            "MatrixRefused", "check_rows", "compile_into", "load_matrix", "PROFILES"]
-from asmh.policy.risk import (HIGH_RESIDUAL_CHECK, ConfigurationBaselines, RiskRegister,  # noqa: F401,E402
-                              SupplierRegister, high_residual_check, select_architecture)
+from asmh.policy.risk import (HIGH_RESIDUAL_CHECK, RISK_SUBJECT, ConfigurationBaselines, RiskRegister,  # noqa: F401,E402
+                              SupplierRegister, high_residual_check, risk_binds, select_architecture)
 
-__all__ += ["ConfigurationBaselines", "HIGH_RESIDUAL_CHECK", "RiskRegister", "SupplierRegister", "high_residual_check",
+__all__ += ["ConfigurationBaselines", "HIGH_RESIDUAL_CHECK", "RISK_SUBJECT", "RiskRegister", "risk_binds", "SupplierRegister", "high_residual_check",
             "select_architecture"]
-from asmh.policy.approvals import compose_binds, merge_binds  # noqa: F401,E402
+from asmh.policy.approvals import asker, compose_binds, merge_binds  # noqa: F401,E402
 
 __all__ += ["compose_binds", "merge_binds", "escalation_in_transaction"]
 from asmh.policy.approvals import (EVAL_OPERATOR_ACTOR, EVAL_OPERATOR_GRANTS, EVAL_OPERATOR_ID,  # noqa: F401,E402
@@ -68,14 +69,19 @@ __all__ += ["OWNER_RESOLUTION_KIND", "OWNER_RESOLUTION_ROLE", "OWNER_RESOLUTION_
 from asmh.policy.approvals import (TEST_REVIEW_AUTOMATED, TEST_REVIEW_HUMAN,  # noqa: F401,E402
                                    TEST_REVIEW_QUALIFICATION_SUBJECT, TEST_REVIEW_SUBJECT)
 __all__ += ["TEST_REVIEW_AUTOMATED", "TEST_REVIEW_HUMAN", "TEST_REVIEW_QUALIFICATION_SUBJECT", "TEST_REVIEW_SUBJECT"]
-from asmh.policy.waiver_authority import (LOG_ANCHOR_RECOVERY, PROJECT_KEY_CONTROL,  # noqa: F401,E402
+from asmh.policy.waiver_authority import (ATTESTATIONS, CONSULTATION, KEY_RECOVERY, EVIDENCE_REVOCATION, LOG_ANCHOR_RECOVERY, OWNER_OPERATIONS,  # noqa: F401,E402
+                                         LEGAL_HOLD, PLANE_OPERATIONS, PROJECT_KEY_CONTROL, PROTECTED_TEST, QA_REPLACEMENT, REQUIREMENT_CHANGE, RISK_ASSESSMENT, USAGE_RESOLUTION,
+                                         data_protection_authorizer, owner_operation_authorizer,
                                          log_anchor_recovery_authorizer, project_key_authorizer,
-                                         verify_owner_authorization)
-__all__ += ["LOG_ANCHOR_RECOVERY", "PROJECT_KEY_CONTROL", "log_anchor_recovery_authorizer", "project_key_authorizer",
-            "verify_owner_authorization"]
+                                         verify_attestation, verify_owner_authorization, operation_claims, sign_owner_operation)
+__all__ += ["PROTECTED_TEST", "asker", "QA_REPLACEMENT", "REQUIREMENT_CHANGE", "RISK_ASSESSMENT", "ATTESTATIONS", "KEY_RECOVERY", "verify_attestation", "CONSULTATION", "LEGAL_HOLD", "PLANE_OPERATIONS", "USAGE_RESOLUTION", "data_protection_authorizer", "EVIDENCE_REVOCATION", "OWNER_OPERATIONS", "owner_operation_authorizer", "LOG_ANCHOR_RECOVERY", "PROJECT_KEY_CONTROL", "log_anchor_recovery_authorizer", "project_key_authorizer",
+            "verify_owner_authorization", "operation_claims", "sign_owner_operation"]
 # checkpoint 30 (checkpoint 29 review R2b): the shared semantic resolver of the decision log (raw records -> settled)
 from asmh.policy.settled import SettledDecision  # noqa: F401,E402
 from asmh.policy.settled import authority_refusal as settled_authority_refusal  # noqa: F401,E402
 from asmh.policy.settled import final_decisions as final_settled_decisions  # noqa: F401,E402
 from asmh.policy.settled import settle as settle_decisions  # noqa: F401,E402
 __all__ += ["SettledDecision", "final_settled_decisions", "settle_decisions", "settled_authority_refusal"]
+from asmh.policy.waiver_authority import envelope_digest  # noqa: F401,E402
+
+__all__ += ["envelope_digest"]

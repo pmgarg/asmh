@@ -2,7 +2,7 @@
 
 A planner never creates tasks. Its run submits a `task_graph.update` proposal; the control plane admits it only if
 every check below passes, then commits all new tasks in one transaction (all or none); removals of unstarted tasks
-are recorded as cancel requests right after (the scheduler cancels them with T18):
+are recorded as cancel requests in the same commit (the scheduler cancels them with T18):
 
 1. authority of the submitter: the proposing task holds a live lease and the fencing token is current (FR-CP-15);
    its (role, task kind) pair is listed for `task_graph.update` in proposal-kinds.yaml; its project is the target;
@@ -44,7 +44,7 @@ import yaml
 
 from asmh.core.api import (BUDGET_DIMENSIONS, IDEMPOTENCY_SCOPE, Conflict, PolicyDenied, ReadView, TransitionEngine,
                            ValidationError, budget_amounts, budget_headroom, freeze, new_id, record_digest, thaw)
-from asmh.schemas import k5
+from asmh.schemas import k5, validator_for
 from asmh.sched.budget import first_call
 from asmh.sched.leases import LeaseManager
 
@@ -88,8 +88,7 @@ def overlay_schema() -> dict:
 
 @lru_cache(maxsize=1)
 def _overlay_validator():
-    from jsonschema import Draft202012Validator
-    return Draft202012Validator(overlay_schema(), registry=k5().registry)
+    return validator_for(overlay_schema(), registry=k5().registry)
 
 
 def body_problems(body: Mapping[str, Any]) -> list[str]:
@@ -211,6 +210,19 @@ def first_increment_errors(view, pid: str, add_tasks, ids: Mapping[str, str], ex
             f"carries the whole product, so that they extend it after it merges"]
 
 
+def _planned_already(planner: str, add_tasks, existing) -> list[str]:
+    """V-PAA-03: a planning task plans its work once. A second proposal of the same task that names the same criteria for a build again
+    would have the same product built, verified and merged twice. One that depends on the earlier build extends it, and another planning
+    task may plan it anew (a repair, a changed requirement)."""
+    mine = {frozenset(thaw(t.data).get("acceptance_criteria_refs") or ()): t for t in existing
+            if t.data.get("kind") == "IMPLEMENTATION" and (t.data.get("created_by") or {}).get("id") == planner and t.state not in DEAD}
+    return [f"FR-TG-01: {a['client_ref']}: an accepted proposal of this planning task already gave exactly these acceptance criteria to build task "
+            f"{t.entity_id} ({t.state}); leave this task out, let it depend on {t.entity_id}, or name that one in remove_task_ids to replace it while it has not started"
+            for a in add_tasks if a["kind"] == "IMPLEMENTATION"
+            and (t := mine.get(frozenset(a.get("acceptance_criteria_refs") or ()))) is not None
+            and t.entity_id not in a["depends_on"]]
+
+
 class _Planned:
     """A task as planned (not yet committed), for the T03 checks admission can already decide."""
 
@@ -258,9 +270,8 @@ class PlannerAdmission:
                                     actor={"id": task_id, "kind": "agent_role"}, idempotency_key=idempotency_key,
                                     scope_id=scope, request_digest=req,
                                     check=lambda uow: self.leases.check_live(
-                                        task_id, uow.projections.get("task", task_id), token))
-        for rid in body.get("remove_task_ids", []):                              # unstarted tasks: cancel request
-            self._request_cancel(rid, task_id)
+                                        task_id, uow.projections.get("task", task_id), token),
+                                    patches=lambda uow: self._cancel_requests(uow, body.get("remove_task_ids", []), task_id))
         return tasks
 
     # ------------------------------------------------------------------------------------------------ checks
@@ -302,6 +313,7 @@ class PlannerAdmission:
             t = existing.get(rid)
             if t is None or t.state not in UNSTARTED:
                 errs.append(f"FR-TG-01: remove {rid}: not an unstarted task of this project")
+        errs += _planned_already(planner.entity_id, body["add_tasks"], [t for i, t in existing.items() if i not in removed])
         ids = {r: new_id("tsk") for r in refs}
         live = {i for i, t in existing.items() if t.state not in DEAD and i not in removed}
         edges = []
@@ -430,16 +442,15 @@ class PlannerAdmission:
             est = {d: max(est[d], MIN_RUN_CALLS * per[d]) for d in BUDGET_DIMENSIONS}
         return est
 
-    def _request_cancel(self, task_id: str, by: str) -> None:
-        for _ in range(3):
-            with self.engine.store.read() as u:
-                t = u.projections.get("task", task_id)
-            if t.state not in UNSTARTED or t.data.get("cancel_requested") is True:     # replay: already asked
-                return
-            try:
-                self.engine.record_data("task", task_id, {"cancel_requested": True, "cancel_reason": f"{PROPOSAL} {by}"},
-                                        expected_version=t.version, project_id=t.data["project_id"],
-                                        actor={"id": by, "kind": "agent_role"}, note="cancel requested by planner")
-                return
-            except Conflict:
-                continue
+    @staticmethod
+    def _cancel_requests(u: Any, task_ids: list[str], by: str) -> list[tuple[str, str, Mapping[str, Any]]]:
+        """FR-01-7: the cancel requests of the replaced tasks, written with the new tasks. A task that was started since the plan was
+        checked refuses the whole proposal, so the old and the new one never both run."""
+        out = []
+        for task_id in sorted(set(task_ids)):
+            t = u.projections.get("task", task_id)
+            if t is None or t.state not in UNSTARTED:
+                raise Conflict(f"task {task_id} was started while the graph was planned: it cannot be replaced; plan again")
+            if t.data.get("cancel_requested") is not True:
+                out.append(("task", task_id, {"cancel_requested": True, "cancel_reason": f"{PROPOSAL} {by}"}))
+        return out

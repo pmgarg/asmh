@@ -31,6 +31,7 @@ from pathlib import Path
 import pytest
 
 from asmh.core.api import PolicyDenied, ValidationError, thaw
+from asmh.core.api import bounded as BOUNDED
 from asmh.verify import isolation as ISO
 from asmh.verify import service as SV
 from asmh.verify.service import DockerExecutor, VerifierService, freeze, snapshot_problems
@@ -92,15 +93,17 @@ class Launches:
     def __init__(self, monkeypatch, files: dict[str, str] | None = None):
         self.runs: list[dict] = []
         self.files = dict(files or {})
-        real = subprocess.run
+        for module in (subprocess, BOUNDED):            # the second runs what candidate code writes the output of
+            monkeypatch.setattr(module, "run", self._recorder(module.run))
 
+    def _recorder(self, real):
         def rec(cmd, *a, **kw):
             argv = [str(x) for x in cmd] if isinstance(cmd, (list, tuple)) else None
             if argv and argv[:2] == ["docker", "run"]:
                 self.runs.append({"argv": argv, "sites": self._sites(),
                                   "mounts": [(s, d, m, holds_candidate(s, self.files)) for s, d, m in mounts_of(argv)]})
             return real(cmd, *a, **kw)
-        monkeypatch.setattr(subprocess, "run", rec)
+        return rec
 
     @staticmethod
     def _sites() -> set[str]:
@@ -333,7 +336,9 @@ def test_the_product_build_writes_only_into_its_output_folder(tmp_path, monkeypa
         b = sb.act({"op": "build"})
         art = sb.artifact_path
         i = sb.act({"op": "install"})
-        (build,) = [r for r in seen.runs if "asmh.verify.product_runtime:ProductSandbox._build" in r["sites"]]
+        # beside the build only our own container that hands the output back to this user (asmh/core/handback.py) runs there
+        (build,) = [r for r in seen.runs if "asmh.verify.product_runtime:ProductSandbox._build" in r["sites"]
+                    and "asmh.core.handback:hand_back" not in r["sites"]]
         outs = [s for s, d, m, _c in build["mounts"] if d == "/out"]
         assert b["status"] == "PASS" and i["status"] == "PASS", (b, i)  # AT-FR-VR-14: POSITIVE product-build-output-folder
         assert art.name == "product.tar.gz" and not Path(art).is_relative_to(snap.root)

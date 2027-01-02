@@ -178,7 +178,7 @@ def confirmation_phrase(body: dict) -> str:
 def sign_verdict(req: dict, credential, *, verdict: str, notes: str, confirm) -> dict:
     """The reviewer's or owner's signature over one request, after they type the confirmation phrase. Run on the
     signer's own machine with their own credential (asmh.evals.reviewers.load_credential); tests use synthetic keys."""
-    from asmh.core.api import PolicyDenied, ValidationError
+    from asmh.core.api import PolicyDenied, ValidationError, screen
     if not isinstance(req, dict) or req.get("format") != REQUEST_FORMAT:
         raise ValidationError("not a requirement verdict request")
     if verdict not in VERDICTS:
@@ -188,9 +188,10 @@ def sign_verdict(req: dict, credential, *, verdict: str, notes: str, confirm) ->
     body = {"format": VERDICT_FORMAT, "request": req, "verdict": verdict, "notes": str(notes or ""),
             "reviewer": {"identity": credential.identity, "role": credential.role, "key_id": credential.key_id}}
     phrase = confirmation_phrase(body)
-    shown = [f"Requirement {req['requirement']} {req['at']} ({req['frozen']['method']})",
-             f"Pass condition: {req['frozen']['pass_condition']}", f"Candidate {req['candidate']}",
-             f"Manifest entry {req['manifest_entry_digest']}", f"Verdict {verdict}", f"Type exactly: {phrase}"]
+    q = screen.marked(req)                                                   # what is signed stays as it is
+    shown = [f"Requirement {q['requirement']} {q['at']} ({q['frozen']['method']})",
+             f"Pass condition: {q['frozen']['pass_condition']}", f"Candidate {q['candidate']}",
+             f"Manifest entry {q['manifest_entry_digest']}", f"Verdict {verdict}", f"Type exactly: {screen.quoted(phrase)}"]
     typed = confirm("\n".join(shown) + "\n")
     if not isinstance(typed, str) or typed.strip() != phrase:
         raise PolicyDenied("the signer did not confirm this exact verdict; nothing signed")
@@ -202,11 +203,11 @@ def load_trust(register_path: Path):
     """ReviewerTrust over the public register (no keys: only SSH-ED25519 entries can verify here), or (None, why)."""
     from asmh.evals.reviewers import ReviewerRegister, ReviewerTrust
     try:
+        if not Path(register_path).exists():
+            return None, f"no reviewer register at {register_path}"
         return ReviewerTrust(ReviewerRegister.load(register_path)), None
-    except FileNotFoundError:
-        return None, f"no reviewer register at {register_path}"
     except Exception as ex:                                       # noqa: BLE001 - any invalid register verifies nothing
-        return None, f"reviewer register invalid ({type(ex).__name__}: {str(ex)[:80]})"
+        return None, f"reviewer register invalid ({type(ex).__name__}: {str(ex)[:300]})"
 
 
 def _stale(field: str, want, got) -> str:
@@ -309,6 +310,9 @@ def main(argv: list[str]) -> int:
         return 0
     import requirement_checklist as RC
     rows = {r["requirement"]: r for r in RC.checklist("1")}
+    unknown = [rid for rid in a.requirement if rid not in rows]
+    if unknown:                                             # SW4-05: a name that means nothing is never "verified"
+        ap.error(f"not a phase 1 requirement: {', '.join(unknown)}")
     if a.cmd == "export":
         want = a.requirement or ([k for k, r in rows.items() if r["reached"] in ("BUILDER_VALIDATED",
                                                                               "INDEPENDENTLY_VERIFIED")] if a.all else [])
@@ -329,7 +333,8 @@ def main(argv: list[str]) -> int:
                   "verdict_problem": at["verdict_problem"]} for at in r["acceptance_tests"]]
            for rid, r in rows.items() if not a.requirement or rid in a.requirement}
     print(json.dumps(res, indent=1))
-    return 0 if all(x["independent_verdict"] for v in res.values() for x in v) else 1
+    # SW4-05: a requirement without an acceptance test is not verified, and nothing selected verifies nothing
+    return 0 if res and all(v and all(x["independent_verdict"] for x in v) for v in res.values()) else 1
 
 
 if __name__ == "__main__":

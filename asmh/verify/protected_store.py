@@ -29,7 +29,7 @@ import hashlib
 import secrets
 import subprocess
 from dataclasses import dataclass, field
-from typing import Callable, Iterable, Mapping
+from typing import Any, Callable, Iterable, Mapping
 
 from asmh.core.api import (Conflict, NotFound, PolicyDenied, ValidationError, bytes_digest, canonical_json,
                            record_digest, thaw)
@@ -93,9 +93,10 @@ class VacuityRun:
     job the store did not issue, a job used twice, and a test whose record or body changed since the job; the store
     writes the result's binding itself."""
 
-    __slots__ = ("handle", "_record", "_body", "_binding", "_ticket", "_ran")
+    __slots__ = ("handle", "_record", "_body", "_binding", "_ticket", "_ran", "_capacities")
 
-    def __init__(self, handle: str, record: Mapping, body: bytes, ticket: str) -> None:
+    def __init__(self, handle: str, record: Mapping, body: bytes, ticket: str, capacities: Iterable[Mapping] = ()) -> None:
+        self._capacities = tuple(capacities)              # the bounds of the criterion, from the recorded analysis of this body
         self.handle, self._record, self._body, self._ticket, self._ran = handle, record, body, ticket, None
         self._binding = vacuity_binding(record, body)
 
@@ -111,7 +112,7 @@ class VacuityRun:
             pythonpath: Iterable[str] = (".",)) -> dict:
         from asmh.verify.test_analysis import null_candidate_runs
         res = dict(null_candidate_runs(executor, self._record, self._body, port=port, timeout_s=timeout_s,
-                                       launch_env=launch_env, pythonpath=pythonpath),
+                                       launch_env=launch_env, pythonpath=pythonpath, capacities=self._capacities),
                    body_digest=bytes_digest(self._body))
         self._ran = {"result": res, "ran_with": {"port": int(port), "launch_env": dict(launch_env or {}),
                                                  "pythonpath": list(pythonpath), "timeout_s": int(timeout_s),
@@ -135,6 +136,16 @@ class _Entry:
     # CR-0024: {"semantic_review": "HUMAN" | "AUTOMATED_RULE" (of the bound TEST_REVIEW), "analysis": {...},
     # "vacuity": {...}} (the controller's deterministic checks; results only)
     notes: dict = field(default_factory=dict)
+
+
+def _analysis(e: _Entry) -> Mapping:
+    """The recorded analysis of the body as it is now, or {}."""
+    a = e.notes.get("analysis") or {}
+    return a if a.get("body_digest") == bytes_digest(e.body) else {}
+
+
+def _capacities(e: _Entry) -> list[dict]:
+    return copy.deepcopy(list(_analysis(e).get("capacities") or ()))
 
 
 @dataclass(frozen=True)
@@ -192,6 +203,9 @@ class ProtectedTestStore:
     # CR-0012 amendment 2 (owner, 2026-12-13): the evaluation operator may decide TEST_REVIEW as reviewer ONLY in an
     # evaluation project whose protocol binds the current rule. Default: never (production unchanged, fail closed).
     operator_allowed: Callable[[str], bool] = lambda _project_id: False
+    # DEC28-02: where the verification controller's service keeps the store, a test that decided its obligation leaves the suite by a signed
+    # requirement change or the owner's own signature only (`owner_retired`). Until then its obligation is not ready, whatever replaced it.
+    owner_retires: bool = False
 
     # ------------------------------------------------------------------ access control and logging
     def _who(self, principal: Mapping) -> str:
@@ -292,12 +306,14 @@ class ProtectedTestStore:
                                      authored_by=dict(authored_by) if authored_by is not None else None)
         return handle
 
-    def record_review(self, principal: Mapping, handle: str, approval: Mapping, *, purpose: str = "TEST_REVIEW"):
+    def record_review(self, principal: Mapping, handle: str, approval: Mapping, *, purpose: str = "TEST_REVIEW", signed: Any = None):
         """Bind a GRANTED TEST_REVIEW approval to a critical test (FR-VR-06). The store checks the approval's binding
         itself (as every other GRANTED reader does, S1.17.11 STR-08): the approval must bind the test's exact body
         digest and its requirement at the version in force now, with an intact binds_digest (asmh.gates
         binding_problems); a review of another body, of a superseded requirement version, or with no binding at all
-        is refused. A STALE test (new requirement version) therefore needs a review bound to the new version."""
+        is refused. A STALE test (new requirement version) therefore needs a review bound to the new version.
+        ``signed``: the person's own signature, which the verification controller's service demands before it calls this (asmh.verify.
+        controller_reviews); a store beside the approvals reads who decided from the approval itself."""
         self._gate(principal, "record_review", purpose, handle, {"controller"})
         e = self._entry(handle)
         if not e.critical:
@@ -311,6 +327,9 @@ class ProtectedTestStore:
                                "project whose protocol binds the rule, CR-0012 amendment 2)")
         if approval.get("subject") not in (None, handle):
             raise PolicyDenied("TEST_REVIEW approval is bound to another test")
+        if "retired" in e.notes:
+            raise PolicyDenied("the test's requirement or the design it was written for was replaced: it is retired and is never "
+                               "reviewed again (its replacement test is reviewed instead)")
         problems = self.review_binding_problems(handle, approval)
         if problems:
             raise PolicyDenied("TEST_REVIEW approval is not bound to this test as it is now: " + "; ".join(problems))
@@ -352,7 +371,8 @@ class ProtectedTestStore:
         self._gate(principal, "vacuity_check", purpose, handle, {"controller"})
         e = self._entry(handle)
         v = dict(null_candidate_runs(executor, e.record, e.body, port=port, timeout_s=timeout_s,
-                                     launch_env=launch_env, pythonpath=pythonpath), body_digest=bytes_digest(e.body))
+                                     launch_env=launch_env, pythonpath=pythonpath, capacities=_capacities(e)),
+                 body_digest=bytes_digest(e.body))
         e.notes["vacuity"] = v
         return copy.deepcopy(v)
 
@@ -366,7 +386,7 @@ class ProtectedTestStore:
         the test still has the body that ran. Results only, as ``vacuity_check``."""
         self._gate(principal, "vacuity_check", purpose, handle, {"controller"})
         e = self._entry(handle)
-        job = VacuityRun(handle, copy.deepcopy(e.record), bytes(e.body), secrets.token_hex(16))
+        job = VacuityRun(handle, copy.deepcopy(e.record), bytes(e.body), secrets.token_hex(16), _capacities(e))
         self._vacuity_tickets[job._ticket] = (handle, job.binding)
         return job
 
@@ -397,6 +417,20 @@ class ProtectedTestStore:
     def current_requirement_version(self, requirement_id: str, default: int) -> int:
         return self._req_versions.get(requirement_id, default)
 
+    def requirement_version_problems(self, versions: Mapping[str, int], handles: Iterable[str] | None = None) -> list[str]:
+        """Why evidence may not name these requirement versions (V-YAA-02: the caller's number was compared with itself). A test shows a
+        requirement at the version it was admitted for, or reviewed again for. ``handles``: the tests that ran; None: every test in force."""
+        out = {f"requirement {r} is at version {now}, not {v}" for r, v in versions.items() if (now := self.current_requirement_version(r, v)) != v}
+        for h in self._tests if handles is None else handles:
+            e = self._tests.get(h)
+            if e is None or handles is None and e.stale:
+                continue
+            r = e.record["requirement"]
+            of = r["version"] if e.stale else self.current_requirement_version(r["id"], r["version"])
+            if versions.get(r["id"], of) != of:
+                out.add(f"the protected tests of requirement {r['id']} are of its version {of}, not {versions[r['id']]}")
+        return sorted(out)
+
     def review_binding_problems(self, handle: str, approval: Mapping) -> list[str]:
         """Empty when `approval` binds exactly this test now (body digest + requirement at its current version)."""
         from asmh.gates.api import CurrentVersions, binding_problems
@@ -420,9 +454,10 @@ class ProtectedTestStore:
                                                         if isinstance(r, Mapping)]:
             p.append(f"requirement {req['id']}@{cur_v} is not bound")
         try:
+            # exactly the digests a TEST_REVIEW of this test binds, disk expectation included: with it left out, no test
+            # with a disk expectation could ever be reviewed (cp33 rehearsal of a "no persistence" requirement)
             p += binding_problems(approval, CurrentVersions(requirements={req["id"]: cur_v},
-                                                           artifact_digests=frozenset({body} | ({launch} if launch
-                                                                                                else set()))))
+                                                           artifact_digests=frozenset(_bound_digests(e.record, e.body))))
         except (KeyError, TypeError, ValueError) as x:       # malformed binds: refused, never admitted
             p.append(f"malformed binds ({type(x).__name__})")
         return p
@@ -442,34 +477,105 @@ class ProtectedTestStore:
                 out.append(h)
         return sorted(out)
 
-    def dispute(self, principal: Mapping, obligation_id: str, *, reason: Mapping) -> list[str]:
+    def requirement_superseded(self, principal: Mapping, requirement_id: str) -> list[str]:
+        """FR-SM-07 (exit candidate): ``requirement_id`` was superseded by a new version (C's new_version is a NEW
+        requirement entity; the old one takes Q04) or withdrawn (Q05). Its tests are STALE for good (retired): never
+        usable again and never re-reviewed, since a review would bind a requirement that is no longer in force. The
+        obligation they decided then reads MISSING, so the controller's authoring orders (keyed by the current
+        requirement versions) order a replacement test, admitted and, if critical, human-reviewed like any new test.
+        Retired tests stay in the store (inventory, context leak scans). Controller only; logged; idempotent: returns
+        the handles this call retired."""
+        self._gate(principal, "mark_stale", "requirement.superseded", requirement_id, {"controller"})
+        out = []
+        for h, e in sorted(self._tests.items()):
+            if e.record["requirement"]["id"] == requirement_id and "retired" not in e.notes:
+                e.stale, e.reviewed_by = True, None
+                e.notes.pop("semantic_review", None)
+                e.notes["retired"] = {"requirement": requirement_id, "reason": "REQUIREMENT_SUPERSEDED"}
+                out.append(h)
+        return out
+
+    def design_replaced(self, principal: Mapping, obligations: Iterable[Mapping], configuration: Iterable[Mapping] | None) -> list[str]:
+        """FR-07-5: the design in force has these test obligations and startup settings. A test of one of them that launches the
+        candidate in a way this design does not allow (a setting it dropped or narrowed, another set of settings) can neither be
+        run nor be bound to its review: it is retired like a test of a superseded requirement, and its obligation reads MISSING.
+        With ``owner_retires`` one that decided its obligation is set aside (disputed) instead, until the owner signs.
+        Controller only; logged; idempotent: returns the handles this call retired."""
+        now, declared = {o["id"]: o for o in obligations}, list(configuration or ())
+        self._gate(principal, "mark_stale", "design.replaced", ",".join(sorted(now)) or "*", {"controller"})
+        out = []
+        for h, e in sorted(self._tests.items()):
+            ob = now.get(e.record.get("obligation_id"))
+            why = LAUNCH.launch_problems(e.record, ob, declared) if ob is not None and "retired" not in e.notes else []
+            if why and self.owner_retires and (e.disputed is not None or self.usable_for_pass(h)):
+                if e.disputed is None:
+                    e.disputed = {"reason": "DESIGN_REPLACED", "problems": why, "at": self.clock()}
+                    out.append(h)
+            elif why:
+                e.stale, e.reviewed_by = True, None
+                e.notes.pop("semantic_review", None)
+                e.notes["retired"] = {"obligation": ob["id"], "reason": "DESIGN_REPLACED", "problems": why}
+                out.append(h)
+        return out
+
+    def owner_retired(self, principal: Mapping, handle: str, person: str) -> None:
+        """The owner signed that this test leaves the suite (the caller has checked the signature). Controller only; logged; idempotent."""
+        self._gate(principal, "retire", "PROTECTED_TEST retire", handle, {"controller"})
+        e = self._entry(handle)
+        if "retired" not in e.notes:
+            e.stale, e.reviewed_by = True, None
+            e.notes.pop("semantic_review", None)
+            e.notes["retired"] = {"reason": "OWNER", "person": person}
+
+    def _waits_for_owner(self, e: _Entry) -> bool:
+        return self.owner_retires and e.disputed is not None and "retired" not in e.notes
+
+    def dispute(self, principal: Mapping, obligation_id: str, *, reason: Mapping,
+                criteria: Iterable[str] | None = None) -> list[str]:
         """Run 35: the controller disputes the tests of ``obligation_id`` that decide it now (usable for a pass): a test
         that FAILED on distinct candidates of one build task whose builders could not make it pass may be unsatisfiable
         in the verification environment. A disputed test is no longer usable (P07, level 2 and 3 never run it) and the
         obligation reads MISSING, so the controller's authoring orders rework it and the new test needs its own
-        review. Nothing passes: the obligation stays mandatory and its build task waits for a usable test. Returns the
-        disputed handles (empty: nothing usable to dispute)."""
+        review. Nothing passes: the obligation stays mandatory and its build task waits for a usable test. ``criteria``
+        (E2E-04: an obligation has a test per criterion): only the tests filed under these. Returns the disputed handles
+        (empty: nothing usable to dispute)."""
+        only = None if criteria is None else set(criteria)
         self._gate(principal, "dispute", "verification.dispute", obligation_id, {"controller"})
         out = []
         for h, e in sorted(self._tests.items()):
-            if e.record.get("obligation_id") == obligation_id and self.usable_for_pass(h):
+            if e.record.get("obligation_id") == obligation_id and self.usable_for_pass(h) \
+                    and (only is None or e.record["criterion"] in only):
                 e.disputed = {**{str(k): v for k, v in dict(reason).items()}, "at": self.clock()}
                 out.append(h)
         return out
 
     def usable_tests(self, principal: Mapping, obligation_id: str, *, purpose: str) -> list[dict]:
-        """The tests that decide ``obligation_id`` now (usable for a pass), no bodies: handle and body digest, sorted.
+        """The tests that decide ``obligation_id`` now (usable for a pass), no bodies: handle, criterion, body digest, sorted.
         Controller only (the failure route binds a failure to the exact tests that failed)."""
         self._gate(principal, "usable_tests", purpose, obligation_id, {"controller"})
-        return [{"handle": h, "body_digest": bytes_digest(e.body)} for h, e in sorted(self._tests.items())
+        return [{"handle": h, "criterion": e.record["criterion"], "body_digest": bytes_digest(e.body)}
+                for h, e in sorted(self._tests.items())
                 if e.record.get("obligation_id") == obligation_id and self.usable_for_pass(h)]
+
+    def suite_parts(self, principal: Mapping, *, purpose: str) -> dict[str, dict[str, dict]]:
+        """{obligation: {handle: {criterion, body_digest, state, review}}} of every test of the store, no bodies. `state` USABLE: it decides the
+        obligation now; else why not (PROPOSED, STALE, RETIRED, DISPUTED). `review`: HUMAN, AUTOMATED_RULE, or NONE for a test that was admitted
+        as one of a requirement that is not critical. Controller only; logged."""
+        self._gate(principal, "suite_parts", purpose, "*", {"controller"})
+        out: dict[str, dict[str, dict]] = {}
+        for h, e in sorted(self._tests.items()):
+            state = "USABLE" if self.usable_for_pass(h) else "RETIRED" if "retired" in e.notes else self.status(h)
+            out.setdefault(str(e.record.get("obligation_id")), {})[h] = {
+                "criterion": e.record["criterion"], "body_digest": bytes_digest(e.body), "state": state,
+                "review": (self.semantic_review(h) or "NOT_REVIEWED") if e.critical else "NONE"}
+        return out
 
     def disputes(self, principal: Mapping, *, purpose: str) -> list[dict]:
         """Disputed tests (no bodies): handle, obligation, body digest, requirement, the dispute. Controller only."""
         self._gate(principal, "disputes", purpose, "*", {"controller"})
         return [{"handle": h, "obligation_id": e.record.get("obligation_id"), "body_digest": bytes_digest(e.body),
                  "requirement": dict(e.record["requirement"]), "dispute": dict(e.disputed)}
-                for h, e in sorted(self._tests.items()) if e.disputed is not None]
+                for h, e in sorted(self._tests.items()) if e.disputed is not None and (e.notes.get("retired") or {}).get("reason") != "OWNER"]
 
     # ------------------------------------------------------------------ reads
     def _entry(self, handle: str) -> _Entry:
@@ -529,12 +635,16 @@ class ProtectedTestStore:
             if wanted is not None and oid not in out:
                 continue
             out[oid] = out.get(oid, False) or self.usable_for_pass(h)
+        for e in self._tests.values():
+            if e.record.get("obligation_id") in out and self._waits_for_owner(e):
+                out[e.record["obligation_id"]] = False
         return dict(sorted(out.items()))
 
     def obligation_status(self, principal: Mapping, *, purpose: str, obligation_ids: Iterable[str]) -> dict[str, str]:
         """Per named obligation, for the controller's authoring orders (no bodies): READY (a usable test, as P07 counts it),
         AWAITING_TEST_REVIEW (a critical requirement's test is admitted, current or re-proposed after a requirement change,
-        and only lacks its human TEST_REVIEW), or MISSING (nothing usable and nothing awaiting review: a test must be
+        and only lacks its human TEST_REVIEW), AWAITING_RETIREMENT (ready but for a test that was set aside, which only the
+        owner takes out of the suite: ``owner_retires``), or MISSING (nothing usable and nothing awaiting review: a test must be
         authored). Controller only; logged like every other access."""
         wanted = sorted(set(obligation_ids))
         self._gate(principal, "obligation_status", purpose, ",".join(wanted) if wanted else "*", {"controller"})
@@ -545,8 +655,28 @@ class ProtectedTestStore:
                 continue
             if self.usable_for_pass(h):
                 out[oid] = "READY"
-            elif e.critical and e.record["status"] == "PROPOSED" and e.reviewed_by is None and e.disputed is None:
+            elif e.critical and e.record["status"] == "PROPOSED" and e.reviewed_by is None and e.disputed is None \
+                    and "retired" not in e.notes:
                 out[oid] = "AWAITING_TEST_REVIEW"
+        for e in self._tests.values():
+            if out.get(e.record.get("obligation_id")) == "READY" and self._waits_for_owner(e):
+                out[e.record["obligation_id"]] = "AWAITING_RETIREMENT"
+        return out
+
+    def criterion_status(self, principal: Mapping, *, purpose: str, obligation_ids: Iterable[str]) -> dict[str, dict[str, str]]:
+        """E2E-04, DEC28B-01: per named obligation, per criterion that a test OF THIS OBLIGATION is filed under (no bodies): READY (a
+        usable test of it) or AWAITING_TEST_REVIEW, as ``obligation_status`` says it of an obligation; a criterion no test of the
+        obligation exercises is not in its answer. Controller only; logged like every other access."""
+        wanted = set(obligation_ids)
+        self._gate(principal, "criterion_status", purpose, ",".join(sorted(wanted)) or "*", {"controller"})
+        out: dict[str, dict[str, str]] = {o: {} for o in wanted}
+        for h, e in self._tests.items():
+            if (of := out.get(e.record.get("obligation_id"))) is not None:
+                if self.usable_for_pass(h):
+                    of[e.record["criterion"]] = "READY"
+                elif e.critical and e.record["status"] == "PROPOSED" and e.reviewed_by is None and e.disputed is None \
+                        and "retired" not in e.notes:
+                    of.setdefault(e.record["criterion"], "AWAITING_TEST_REVIEW")
         return out
 
     def review_facts(self, principal: Mapping, handle: str, *, purpose: str) -> dict:
@@ -623,7 +753,7 @@ class ProtectedTestStore:
             raise ValidationError("a qualification review needs at least one candidate evidence id")
         if not isinstance(candidate, str) or not candidate.strip():
             raise ValidationError("the candidate the evidence is for is required")
-        ok, why = vacuity_verdict(e.record, e.notes.get("vacuity"), e.body)
+        ok, why = vacuity_verdict(e.record, e.notes.get("vacuity"), e.body, analysis=_analysis(e))
         if not ok:
             raise PolicyDenied(f"no qualification packet for a test whose vacuity is not verified (CP19-02): {why}")
         if not callable(evidence_problems):
@@ -645,7 +775,7 @@ class ProtectedTestStore:
         """CP19-02: test_analysis.vacuity_verdict over this test's recorded vacuity result (NOT_RUN when none)."""
         from asmh.verify.test_analysis import vacuity_verdict
         e = self._entry(handle)
-        return vacuity_verdict(e.record, e.notes.get("vacuity"), e.body)
+        return vacuity_verdict(e.record, e.notes.get("vacuity"), e.body, analysis=_analysis(e))
 
     def awaiting_review(self, principal: Mapping, *, purpose: str) -> list[dict]:
         """Critical tests that lack only their human TEST_REVIEW, with what a review must bind now (no bodies): handle,
@@ -653,7 +783,7 @@ class ProtectedTestStore:
         self._gate(principal, "awaiting_review", purpose, "*", {"controller"})
         out = []
         for h, e in sorted(self._tests.items()):
-            if e.critical and e.record["status"] == "PROPOSED" and e.reviewed_by is None:
+            if e.critical and e.record["status"] == "PROPOSED" and e.reviewed_by is None and "retired" not in e.notes:
                 r = e.record["requirement"]
                 out.append({"handle": h, "obligation_id": e.record.get("obligation_id"), "criterion": e.record["criterion"],
                             "mode": e.record.get("mode"),
@@ -664,6 +794,16 @@ class ProtectedTestStore:
 
     def suite_digest(self) -> str:
         return record_digest(sorted((h, bytes_digest(e.body)) for h, e in self._tests.items()))
+
+    def suite_grew_from(self, digest: str) -> bool:
+        """Whether the suite in force has every test of the suite with this digest, unchanged, and only later ones beside them. The store
+        is append-only and keeps its tests in the order of their admission, so an earlier suite is the first n of them."""
+        rows: list = []
+        for h, e in self._tests.items():
+            rows.append((h, bytes_digest(e.body)))
+            if record_digest(sorted(rows)) == digest:
+                return True
+        return False
 
     def inventory(self, principal: Mapping, *, purpose: str) -> list[dict]:
         """Every protected test the store holds, current AND stale, with its body digest (checkpoint 15: the

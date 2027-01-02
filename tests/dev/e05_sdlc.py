@@ -66,6 +66,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from asmh.core.api import SqliteStateStore, thaw
+from asmh.sched.task_effects import RUN_TERMINAL
 from tests.dev import test_integration_flow as IF
 from tests.dev.test_cp30_dag_regression import (CLOSED_BY_SCRIPTED_QA, REGRESSED_SERVER, ProcessLost, baselines_of, files_of, record,
                                                 scripted_qa_closes_pending_review_tickets, start_checkpoints_of)
@@ -262,6 +263,21 @@ def _product_sessions(p) -> list:
                     "phases": rec.get("phases"), "journeys": [(j.get("id"), j.get("verdict"))
                                                               for j in rec.get("journeys") or [] if isinstance(j, dict)]})
     return sorted(out, key=lambda s: s["order"] or 0)
+
+
+def unfinished_tasks(p, cut_off_runs) -> dict:
+    """The tasks that did not end as they must: SUCCEEDED. One other end is right, after the restart only: the stop of process 1 cut off
+    the task's run (`cut_off_runs`), the run EXPIRED, and the scheduler ended the task because that run's work was accepted before
+    (asmh.sched.accepted_work: the same work is not done, and the owner not asked, a second time)."""
+    out = {}
+    for t in p.tasks():
+        run = t.data.get("current_run_id")
+        kept = (t.state == "CANCELLED" and run in cut_off_runs and p.state("execution_run", run) == "EXPIRED"
+                and t.data.get("cancel_reason") in (f"its work was accepted before its run {run} was lost",
+                                                    *(["its discovery report is approved"] if t.data.get("kind") == "DISCOVERY" else ())))
+        if t.state != "SUCCEEDED" and not kept:
+            out[f"{t.data.get('kind')}:{t.entity_id}"] = {"state": t.state, "reason": t.data.get("cancel_reason")}
+    return out
 
 
 def _system_verifications(p) -> list:
@@ -697,6 +713,8 @@ def run_e05(*, producer, verifier, policy_bundle, monkeypatch, microvm=None, rep
                 prj = p1.prj
                 assert _approvals(p1)[waited["approval"]]["state"] == "REQUESTED"
                 w["stopped"] = dict(waited)
+                # the runs that the stop cuts off: only a task of one of these may end without a run that succeeded
+                w["cut_off_runs"] = sorted(r.entity_id for r in p1.listing("execution_run") if r.state not in RUN_TERMINAL)
                 carry = {"project": prj, "clock": p1.clock,
                          "agents": {"repos": dict(p1.repos), "done": set(), "outputs": {}, "results": {}}}
             finally:
@@ -728,7 +746,8 @@ def run_e05(*, producer, verifier, policy_bundle, monkeypatch, microvm=None, rep
                 assert rec2.outcome == "DONE" and rec2.final_state == "VERIFICATION", g["trial"]
                 kinds = {f"{t.data.get('kind')}:{t.entity_id}": t.state for t in p.tasks()}
                 g["tasks"] = kinds
-                assert set(kinds.values()) == {"SUCCEEDED"}, kinds
+                g["unfinished_tasks"] = unfinished_tasks(p, sc.out["wait_restart"]["cut_off_runs"])
+                assert kinds and not g["unfinished_tasks"], g["unfinished_tasks"]
                 (mr,) = [m for m in p.listing("record:merge_request") if m.data.get("project_id") == prj]
                 assert mr.data["status"] == "MERGED", thaw(mr.data)
                 gbls = baselines_of(p)
@@ -748,6 +767,7 @@ def run_e05(*, producer, verifier, policy_bundle, monkeypatch, microvm=None, rep
                                             for x in svs]
                 assert svs and svs[-1]["outcome"] == "PASS" and svs[-1]["level2_criteria"], g["system_verification"]
                 g["baseline"] = {k: gb.get(k) for k in ("sequence", "commit", "verified_commit")}
+                g["source_provenance"] = _source_provenance(p)
                 green = {"baseline": gb, "deps": _deps_of(p.product_repo, gb["commit"])}
                 # F13: the delivered product declares one admitted dependency (its closure), admitted by B's
                 # controller in product scope, and the merge boundary rechecked the merge tree's admissions
@@ -880,10 +900,16 @@ def run_e05(*, producer, verifier, policy_bundle, monkeypatch, microvm=None, rep
                         crit = ((v.record.get("subject") or {}).get("requirement") or {}).get("criterion_id")
                         signed.setdefault(crit, []).append(eid)
                 missing = sorted(set(sv["criteria"]) - set(signed))
-                iso = trial_state(p.cp, prj)["isolation"]
-                pe.update(signed_criteria=len(signed), missing=missing, signers=sorted(signers), isolation=iso)
-                if microvm:     # KVM: the agent runs and the verification behind this evidence ran in microVMs
-                    assert "MICROVM" in iso and "CONTAINER_NOT_MICROVM" not in iso, iso
+                from asmh.evals.api import isolation_problems
+                det = trial_state(p.cp, prj)["isolation_detail"]
+                iso = sorted(set(det.values()))
+                pe.update(signed_criteria=len(signed), missing=missing, signers=sorted(signers), isolation=iso, isolation_detail=det)
+                # CP33-IR01: every execution is authenticated wherever it ran, and on KVM every one of them ran in a microVM: agent
+                # runs, verification attempts and the whole-product sessions
+                assert not [k for k, v in det.items() if v.startswith("UNAUTHENTICATED")], det
+                if microvm:
+                    bad = isolation_problems(det, needs=("run", "attempt", "verification", "product-session"))
+                    assert bad == [], bad
                 assert signers and all(signers), signers
                 assert not missing, missing
             with sc.run("archive_replay") as ar:
@@ -971,3 +997,30 @@ def run_e05(*, producer, verifier, policy_bundle, monkeypatch, microvm=None, rep
     finally:
         E05Runtime.stop = E05Runtime.observe = E05Runtime.registry = None
         reg.close()
+
+def _source_provenance(p) -> dict:
+    """NFR-SE-09, phase 1 part (AT-NFR-SE-09: "a merge on a protected branch without the controller's source provenance
+    record is refused"), on this composed plane and its real product repository: every move of the protected main
+    branch carries the integration controller's source provenance record (written by the controller's own event),
+    the current head is one of them, and a move of main WITHOUT a record (a commit on the head with the same tree) is
+    refused by the protected-branch guard with the branch unchanged."""
+    from asmh.core.api import PolicyDenied
+    from asmh.sched.integration.githost import GitHost
+    from asmh.security.source_track import RECORD, guarded_update
+    host = GitHost(p.product_repo)
+    track = p.cp.merge_adapter(host, project_id=p.prj, repo="asmh-product", protected={"main"}).source
+    head = host.head("main")
+    recs = [thaw(r.data) for r in p.listing(f"record:{RECORD}")]
+    main = [r for r in recs if r.get("repo") == "asmh-product" and r.get("branch") == "main"]
+    by_controller = [track.log.recorded_by_controller(r) for r in main]
+    assert main and head in {r["new"] for r in main} and all(by_controller), (head, main)
+    rogue = host.commit_tree(host.tree_of(head), [head], "a move of main without source provenance\n")
+    refused = None
+    try:
+        guarded_update(track.guard, host.update_branch, repo="asmh-product", branch="main", new=rogue,
+                       expected_old=head)
+    except PolicyDenied as e:
+        refused = str(e)
+    assert refused and "no source provenance record" in refused and host.head("main") == head, refused
+    return {"merges_recorded": len(main), "head_recorded": True, "recorded_by_controller": all(by_controller),
+            "unrecorded_move": "REFUSED", "reason": refused[:200]}

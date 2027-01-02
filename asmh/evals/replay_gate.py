@@ -204,7 +204,8 @@ def sign_invalidation(body: Mapping, credential: Any, confirm: Callable[[str], s
     if credential.role not in INVALIDATION_SIGNER_ROLES:
         raise ValueError(f"a {credential.role} credential cannot sign a replay invalidation")
     phrase = invalidation_phrase(body)
-    typed = confirm(invalidation_summary(body) + f"\n\nType exactly: {phrase}\n")
+    from asmh.core.api import screen
+    typed = confirm(invalidation_summary(screen.marked(body)) + f"\n\nType exactly: {phrase}\n")
     if not isinstance(typed, str) or typed.strip() != phrase:
         raise ValueError("the owner did not confirm this exact invalidation; nothing signed")
     return {"body": dict(body), "confirmation": {"phrase": phrase, "method": "interactive"},
@@ -226,7 +227,7 @@ def invalidation_problems(entry: Mapping, case: Mapping, refused_by: Iterable[st
             if not _impl_ok(case.get(k)) or body.get(k) != case.get(k):
                 probs.append("bound to another check implementation than the one refusing the case now (a same-named "
                              "but changed check never inherits an owner decision: the owner decides again)")
-        elif body.get(k) != case.get(k):
+        elif _canonical(body.get(k)) != _canonical(case.get(k)):
             probs.append(f"bound to another {k} ({body.get(k)!r}, the case has {case.get(k)!r})")
     if not case.get("evidence_ids") or sorted(body.get("evidence_ids") or ()) != sorted(case.get("evidence_ids") or ()):
         probs.append("bound to other evidence than the case's signed evidence ids")
@@ -329,7 +330,8 @@ def sign_archive_op(body: Mapping, credential: Any, confirm: Callable[[str], str
     if credential.role not in ARCHIVE_OP_SIGNER_ROLES:
         raise ValueError(f"a {credential.role} credential cannot sign an archive-authority operation")
     phrase = archive_op_phrase(body)
-    typed = confirm(archive_op_summary(body) + f"\n\nType exactly: {phrase}\n")
+    from asmh.core.api import screen
+    typed = confirm(archive_op_summary(screen.marked(body)) + f"\n\nType exactly: {phrase}\n")
     if not isinstance(typed, str) or typed.strip() != phrase:
         raise ValueError("the owner did not confirm this exact operation; nothing signed")
     return {"body": dict(body), "confirmation": {"phrase": phrase, "method": "interactive"},
@@ -376,7 +378,7 @@ def archive_op_problems(entry: Any, request: Mapping, trust: Any, *, now: float 
     want = json.loads(_canonical(dict(request.get("binding") or {})))
     have = body.get("binding") if isinstance(body.get("binding"), dict) else {}
     for k in sorted(set(want) | set(have)):
-        if have.get(k) != want.get(k):
+        if k not in have or k not in want or _canonical(have[k]) != _canonical(want[k]):
             probs.append(f"bound to another {k} (the runner's {k} changed since the dry run, or another runner, root "
                          "or operation)")
     t, d, e = float(time.time() if now is None else now), _epoch(body.get("decided_at")), _epoch(body.get("expires_at"))
@@ -499,7 +501,8 @@ def sign_checkpoint(body: Mapping, credential: Any, confirm: Callable[[str], str
     if credential.role not in CHECKPOINT_SIGNER_ROLES:
         raise ValueError(f"a {credential.role} credential cannot sign an archive chain checkpoint")
     phrase = checkpoint_phrase(body)
-    typed = confirm(checkpoint_summary(body, extends) + f"\n\nType exactly: {phrase}\n")
+    from asmh.core.api import screen
+    typed = confirm(checkpoint_summary(screen.marked(screen.marked(body)), screen.marked(extends)) + f"\n\nType exactly: {phrase}\n")
     if not isinstance(typed, str) or typed.strip() != phrase:
         raise ValueError("the owner did not confirm this exact checkpoint; nothing signed")
     return {"body": dict(body), "confirmation": {"phrase": phrase, "method": "interactive"},

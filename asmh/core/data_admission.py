@@ -48,6 +48,7 @@ from typing import Any, Callable, Iterator, Mapping
 from asmh.core.frozen import thaw
 from asmh.core.interfaces.digests import record_digest
 from asmh.core.interfaces.errors import PolicyDenied, ValidationError
+from asmh.core.screen import marked, quoted
 from asmh.core.statemachines import MACHINES
 
 SYNTHETIC_FIXTURE = "SYNTHETIC_FIXTURE"
@@ -288,8 +289,8 @@ def sign_statement(packet: Mapping[str, Any], credential: Any, confirm: Callable
         raise PolicyDenied("a data admission is signed with an SSH-ED25519 key: the plane verifies it with the public "
                            "register alone (an HMAC key would have to be on the plane)")
     phrase = confirmation_phrase(st)
-    typed = confirm(f"{statement_summary(st)}\nSigner {credential.identity} ({credential.role}, {credential.key_id})\n"
-                    f"Type exactly: {phrase}\n")
+    typed = confirm(f"{statement_summary(marked(st))}\nSigner {credential.identity} ({credential.role}, {credential.key_id})\n"
+                    f"Type exactly: {quoted(phrase)}\n")
     if (typed or "").strip() != phrase:
         raise PolicyDenied("confirmation phrase not typed: nothing signed")
     body = {"format": STATEMENT_FORMAT, **st,

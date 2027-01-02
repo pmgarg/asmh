@@ -8,7 +8,9 @@ import copy
 import pytest
 
 from tests.dev.test_proposals import wd  # noqa: F401  (fixture)
-from tests.dev.test_integration_flow import store  # noqa: F401  (fixture)
+from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401  (fixtures)
+from tests.dev.test_integration_flow import evidence, store  # noqa: F401  (fixtures)
+from tests.dev.test_verify_service import needs_grader
 
 
 def test_the_envelope_sets_aside_the_disk_expectation_for_d_and_nothing_else(wd):  # noqa: F811
@@ -29,23 +31,49 @@ def test_the_envelope_sets_aside_the_disk_expectation_for_d_and_nothing_else(wd)
     ("no new files in the working directory", ("disk", "side_effects")),
     # checkpoint 19 review CP19-03 (D cp65): an effect not scoped to the candidate's working directory (here: no
     # location at all) is a capability gap, never a disk check of the working directory
-    ("no new files", ("no verification route can observe",))], ids=["working-directory", "unscoped"])
+    # (said for certain, V-P1B-03; by its words alone it goes back to the design's author, see the next test)
+    ("BROAD_PERSISTENCE: no new files", ("no verification route can observe",))], ids=["working-directory", "unscoped"])
 def test_run43_shape_a_black_box_test_for_a_side_effect_obligation_is_refused_when_written(store, effect,
                                                                                           why):  # noqa: F811
     """Runs 40, 41, 43: a BLACK_BOX test was admitted (and reported PASS) for an obligation whose contract declares
     side effects on the candidate's disk, because A never composed D's compilation_of port. Composed now: the scripted
-    trial's design declares expected.side_effects, and every TEST_AUTHORING submit without a CR-0022 `disk`
-    expectation is refused in run naming the missing capability, so no such PASS can be recorded."""
+    trial's design declares expected.side_effects. An effect no route can observe gets no test job at all; else every TEST_AUTHORING
+    submit without a CR-0022 `disk` expectation is refused in run naming the missing capability, so no such PASS can be recorded."""
     from tests.dev import test_integration_flow as IF
 
     def design(p, t):
         comp = IF.compilation(p, kind="API_OPERATION")
-        comp["test_obligations"] = [dict(o, contract=dict(o["contract"], expected={"side_effects": [effect]}))
-                                    for o in comp["test_obligations"]]
+        comp["test_obligations"] = [_with_effect(o, effect) for o in comp["test_obligations"]]
         return [("design_compilation.submit", "artifact", {"compilation": comp})]
 
     p, rec, op, agents = IF.trial(store, script={**IF.TRIAL_SCRIPT, "DESIGN": design}, rounds=25)
     refused = [e for k, kind, st, e in agents.acks if kind == "protected_test.submit" and st == "REJECTED"]
-    assert refused and all(any(w in str(e) for w in why) for e in refused), agents.acks
+    if why[0] == "disk":
+        assert refused and all(any(w in str(e) for w in why) for e in refused), agents.acks
+    else:                                               # no route at all: no author run is paid for a test that could only be refused
+        assert not [t for t in p.tasks("VERIFICATION_JOB") if t.data.get("test_order")] and not refused, agents.acks
+        assert p.listing("record:verifier_capability_gap"), rec.blockers
     assert not [k for k, kind, st, _ in agents.acks if kind == "protected_test.submit" and st == "ACCEPTED"]
     assert rec.outcome != "DONE"
+
+
+def _with_effect(o, *effects):
+    """The obligation of a served operation with these side effects; the one of the shipped scripts is a journey's and has none."""
+    return o if o["contract"]["trigger"]["kind"] == "CLI" else dict(o, contract=dict(o["contract"], expected={**(o["contract"].get("expected") or {}), "side_effects": list(effects)}))
+
+
+@needs_grader
+def test_a_design_whose_effect_is_open_is_corrected_in_the_same_run_and_the_owner_is_not_asked(store, evidence, base_registry, tmp_path):  # noqa: F811
+    """V-P1B-03: the author is refused with the words to use, says "none", and the trial ends DONE without a capability gap."""
+    from tests.dev import test_integration_flow as IF
+
+    def design(p, t):
+        comp = IF.compilation(p, kind="API_OPERATION")
+        return [("design_compilation.submit", "artifact", {"compilation": {**comp, "test_obligations": [
+            _with_effect(o, effect) for o in comp["test_obligations"]]}}) for effect in ("no new files", "none")]
+
+    p, rec, op, agents = IF.trial(store, script={**IF.TRIAL_SCRIPT, "DESIGN": design}, evidence=evidence, rounds=60, work=tmp_path / "w", merges=True,
+                                  policy_registry=base_registry)
+    designs = [(st, str(e)) for k, kind, st, e in agents.acks if kind == "design_compilation.submit"]
+    assert [st for st, _ in designs] == ["REJECTED", "ACCEPTED"] and "creates PATH in the working directory" in designs[0][1], designs
+    assert not p.listing("record:verifier_capability_gap") and rec.outcome == "DONE", (rec.outcome, rec.blockers)

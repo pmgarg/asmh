@@ -206,7 +206,8 @@ INVENTORY_HEAD_FORMAT = "asmh-run-archive-inventory-head/1"
 INVENTORY_GENESIS_PREV = "sha256:" + "0" * 64
 INVENTORY_GENESIS_OPS = ("genesis", "rekey")
 INVENTORY_OPS = INVENTORY_GENESIS_OPS + ("prepare", "commit", "abort", "baseline_root", "baseline", "retire",
-                                         "adopt", "retire_key", "migrate_root", "migrate")      # CP22-04: the last four
+                                         "adopt", "retire_key", "migrate_root", "migrate",       # CP22-04: these four
+                                         "anchor")       # CR-0072: a log anchor of a run whose content is not archived
 # CP22-04: the owner-operation entries of the chain; each written from CP23 carries the owner-signed authorization
 # (asmh.evals.replay_gate, OWNER_APPROVER of the governance register) that the gate re-verifies
 OWNER_ENTRY_OPS = ("baseline_root", "retire", "adopt", "retire_key", "migrate_root", "rekey")
@@ -1293,7 +1294,7 @@ def _known_roots(entries: Iterable[Mapping]) -> list[str]:
 
 def _has_history(entries: Iterable[Mapping]) -> bool:
     """Anything was ever committed or retired (NO_HISTORY: only a first bootstrap / adoption since)."""
-    return any(e.get("op") in ("prepare", "commit", "baseline", "retire", "migrate")
+    return any(e.get("op") in ("prepare", "commit", "baseline", "retire", "migrate", "anchor")
                or (e.get("op") == "rekey" and (e.get("previous") or e.get("lost_committed_archives")
                                                or e.get("retired_archives")))
                or (e.get("op") == "baseline_root" and e.get("replaces_lost_inventory")) for e in entries)
@@ -1712,11 +1713,15 @@ def first_bootstrap(root: Path, *, authorization: Any = None, trust: Any = None)
 
 # --------------------------------------------------------------------------------------------- write an archive
 def write_archive(root: Path, run: str, store: Any, project_id: str, protected: Any, controller: Mapping, *,
-                  evidence_store: Any = None) -> Path:
+                  evidence_store: Any = None, log_anchor: Mapping | None = None) -> Path:
     """Archive one run's committed state under ``root/run-<run>`` (replaced if it exists). Returns the directory.
     ``evidence_store``: B's signed evidence store of the project, whose revocations are archived with the run
     (CP19-04: revoked evidence never makes a positive replay case). CP21 P2-5: assembled in a staging directory,
-    every file written atomically and durably, sealed last (the commit point), then renamed into place."""
+    every file written atomically and durably, sealed last (the commit point), then renamed into place.
+    ``log_anchor`` (CR-0070, E02 external rollback witness): :func:`log_anchor_summary` of the run's event-log anchor
+    at archive time, recorded in the inventory's ``prepare`` entry, so the owner's signed checkpoint of the chain head
+    (governance/archive-chain-checkpoints.json) also fixes the anchor generation the store had reached."""
+    anchor_entry = _log_anchor_entry(log_anchor)
     if getattr(store, "content_cipher", None) is not None:
         from asmh.core.api import PolicyDenied
         # checkpoint 23 fix Fcold-05: an archive holds the run's projections and protected bodies OPENED, outside the
@@ -1724,6 +1729,10 @@ def write_archive(root: Path, run: str, store: Any, project_id: str, protected: 
         raise PolicyDenied("run archive refused: the store is under per-project encryption (data protection composed) "
                            "and an archive would copy its opened content outside that boundary (development runs "
                            "on synthetic data only)")
+    if protected is not None and not hasattr(protected, "read_body"):
+        from asmh.core.api import PolicyDenied
+        raise PolicyDenied("run archive refused: the protected tests lie with the verification controller's service (owner decision I) "
+                           "and no body leaves it")
     run = str(run)
     if not _RUN.fullmatch(run):
         raise ValueError("a run archive name is letters, digits, '.', '_' or '-'")
@@ -1764,12 +1773,41 @@ def write_archive(root: Path, run: str, store: Any, project_id: str, protected: 
         rid = _root_id(root)
         digest = _content_digest(stage)
         inv = _append(key, inv, {"op": "prepare", "root": rid, "run": run, "digest": digest, "format": FORMAT,
-                                 "key_id": _key_id(key)})
+                                 "key_id": _key_id(key), **anchor_entry})
         _write_head(root, key, inv["head"])
         final = _install(root, stage, run)
         inv = _append(key, inv, {"op": "commit", "root": rid, "run": run, "digest": digest})
         _write_head(root, key, inv["head"])
         return final
+
+
+def write_log_anchor_entry(root: Path | str, run: str, log_anchor: Mapping) -> int:
+    """CR-0072 (CR-0070 under per-project encryption): record ONLY the run's event-log anchor summary
+    (:func:`log_anchor_summary`: store id, generation, witness digest) as one ``anchor`` entry of the runner's archive
+    inventory, for a run whose store is under per-project encryption. Fcold-05 stands: no projection, protected body,
+    evidence or other content of the run is written or opened (:func:`write_archive` still refuses such a store). The
+    owner's signed archive chain checkpoint then covers the anchor exactly as it covers a ``prepare`` entry's
+    (:func:`anchors_under`), so a resume behind it is refused (CR-0070). Returns the entry's sequence number. The
+    inventory must already be VALID (an owner-signed first bootstrap made its genesis): an anchor never starts one."""
+    entry = _log_anchor_entry(log_anchor)
+    if not entry:
+        raise ValueError("an anchor entry needs the run's log anchor summary")
+    run = str(run)
+    if not _RUN.fullmatch(run):
+        raise ValueError("a run archive name is letters, digits, '.', '_' or '-'")
+    key, why = _seal_key(create=False)
+    if key is None:
+        raise SealKeyError(why)
+    root = _private_dir(Path(root))
+    with _inventory_lock(create=True):
+        inv = _read_inventory(key)
+        if inv["status"] != "VALID":
+            raise InventoryError("the runner's archive inventory does not verify (an anchor entry never starts or "
+                                 "repairs one): " + "; ".join(inv.get("problems") or [inv["status"]]))
+        inv = _append(key, inv, {"op": "anchor", "root": _root_id(root), "run": run, "key_id": _key_id(key),
+                                 "content": "NOT_ARCHIVED: per-project encryption (Fcold-05, CR-0072)", **entry})
+        _write_head(root, key, inv["head"])
+        return int(inv["head"]["seq"])
 
 
 def _install(root: Path, stage: Path, run: str) -> Path:
@@ -2061,13 +2099,15 @@ def _approved_versions(rows: list[dict]) -> dict[str, int]:
 def load_invalidations(path: Path | None) -> list[dict]:
     """The repository's list of results invalidated after their run (owner CR-0022 condition: keep the history, never
     count a vacuous result): entries {run, handle?, obligation?, evidence_ids?, test_digest?, defective_test?, reason,
-    ref}. Missing file: no invalidation."""
-    if path is None or not Path(path).is_file():
+    ref}. None: the caller names no list. A list that is named and not there, or not usable, is refused: read as "nothing was
+    invalidated" it would count the vacuous results again."""
+    from asmh.core.api import ValidationError, documents
+    if path is None:
         return []
-    d = json.loads(Path(path).read_text(encoding="utf-8"))
-    if d.get("format") != INVALIDATIONS_FORMAT:
-        raise ValueError(f"{path}: not a replay invalidation list")
-    return [dict(e) for e in d.get("entries") or ()]
+    d = documents.read(path, "the replay invalidation list")
+    if d.get("format") != INVALIDATIONS_FORMAT or not isinstance(d.get("entries"), list) or not all(isinstance(e, dict) for e in d["entries"]):
+        raise ValidationError(f"{path}: not a replay invalidation list")
+    return [dict(e) for e in d["entries"]]
 
 
 def _invalidated(inv: Iterable[Mapping], run: str, case: Mapping) -> list[Mapping]:
@@ -2263,7 +2303,7 @@ def replay_archive(a: Mapping, invalidations: Iterable[Mapping] = (), trust: Any
             out.append(case)
             continue
         fac = criterion_facets(crit)
-        pol = next((p for p in ("REFUSAL", "ERROR", "LIMIT") if p in (fac.get("polarity") or ())), None)
+        pol = next((p for p in ("REFUSAL", "ERROR") if p in (fac.get("polarity") or ())), None)
         r = analyse(rec, t["body"].encode("utf-8"), ob, comp, criteria_texts=crits,
                     values=list(fac.get("then_values") or ()), polarity=pol)
         refused_by = sorted(k for k, c in r["checks"].items() if c.get("ok") is False)
@@ -2315,7 +2355,7 @@ def archive_problems(d: Path) -> list[str]:
     try:
         fmt = json.loads((d / "archive.json").read_text(encoding="utf-8")).get("format") \
             if (d / "archive.json").is_file() else FORMAT
-    except (ValueError, AttributeError) as e:
+    except (ValueError, AttributeError, OSError) as e:
         return [f"unreadable: {type(e).__name__}"]
     missing = [f for f in (LEGACY_FILES if fmt in NO_EVIDENCE_FORMATS else FILES) if not (d / f).is_file()]
     if missing:
@@ -2332,7 +2372,7 @@ def archive_problems(d: Path) -> list[str]:
         return probs
     try:
         a = load(d)
-    except (ValueError, KeyError, json.JSONDecodeError) as e:
+    except (ValueError, KeyError, OSError, AttributeError, TypeError) as e:
         return [f"unreadable: {type(e).__name__}"]
     out = []
     if a.get("projections") != len(a["rows"]):
@@ -2609,4 +2649,97 @@ __all__ = ["HISTORY", "NO_HISTORY", "ROOT_UNKNOWN", "adopt_inventory", "migrate_
            "key_state", "legacy_manifest", "load", "load_invalidations", "public_summary", "record_inventory",
            "record_legacy", "recover", "replay", "replay_archive", "retire_archive", "retire_key", "retired_keys",
            "seal_key_path", "seal_status", "sealed_history", "first_bootstrap", "witness_path", "write_archive",
-           "write_private_report"]
+           "write_log_anchor_entry", "write_private_report"]
+
+
+# ------------------------------------------- CR-0070: the event-log anchor under the owner's archive chain checkpoint
+# The trial store's log anchor and its witness (asmh.core.log_anchor) are MACed with keys the runner's OS account
+# holds, so that account can roll back the store, the anchor and the witness together and every local check still
+# passes. The run archive's inventory chain is checkpointed by the owner on the protected governance ref, outside
+# runner authority (asmh.evals.replay_gate). Each archive's ``prepare`` entry carries the anchor summary of its store;
+# a resume compares its local anchor with the latest summary under the owner's signed head
+# (asmh.evals.trial_resume.anchor_rollback_problems): a store behind it was rolled back and is refused.
+LOG_ANCHOR_FIELDS = ("store_id", "generation", "digest")
+
+
+def log_anchor_summary(anchor: Any) -> dict | None:
+    """{store_id, generation, digest} of a VALID log anchor (``digest``: its witness's inventory digest); None when
+    the anchor is absent or does not verify."""
+    st = anchor.state()
+    w = st.witness or {}
+    if st.status != "VALID" or not isinstance(st.generation, int) or not isinstance(w.get("digest"), str):
+        return None
+    return {"store_id": str(anchor.store_id), "generation": int(st.generation), "digest": str(w["digest"])}
+
+
+def _log_anchor_entry(summary: Mapping | None) -> dict:
+    if summary is None:
+        return {}
+    ok = isinstance(summary, Mapping) and set(summary) == set(LOG_ANCHOR_FIELDS) \
+        and isinstance(summary.get("store_id"), str) and summary["store_id"] \
+        and isinstance(summary.get("generation"), int) and not isinstance(summary.get("generation"), bool) \
+        and summary["generation"] >= 1 and isinstance(summary.get("digest"), str) and summary["digest"]
+    if not ok:
+        raise ValueError("a run archive's log anchor is {store_id, generation >= 1, digest} (log_anchor_summary)")
+    return {"log_anchor": {k: summary[k] for k in LOG_ANCHOR_FIELDS}}
+
+
+def anchors_under(entries: list, signed_seq: int, store_id: str) -> dict | None:
+    """The latest log anchor summary of ``store_id`` that a COMMITTED archive recorded at or before the chain position
+    ``signed_seq`` (the owner's signed head): the ``prepare`` entry's summary, counted once its ``commit`` (or a
+    recovery commit of the same run and digest) is also inside the signed prefix."""
+    prepared: dict = {}
+    latest = None
+    for e in entries[:signed_seq + 1]:
+        op = e.get("op")
+        if op == "prepare" and isinstance(e.get("log_anchor"), Mapping):
+            prepared[(e.get("run"), e.get("digest"))] = e["log_anchor"]
+        elif op == "anchor" and isinstance(e.get("log_anchor"), Mapping):
+            # CR-0072: an encrypted store's run is never archived (Fcold-05); its anchor is one inventory entry
+            if e["log_anchor"].get("store_id") == store_id:
+                latest = dict(e["log_anchor"])
+        elif op == "commit":
+            a = prepared.get((e.get("run"), e.get("digest")))
+            if a is not None and a.get("store_id") == store_id:
+                latest = dict(a)
+    return latest
+
+
+def recorded_log_anchor(store_id: str) -> dict | None:
+    """The newest log anchor summary of ``store_id`` in this runner's archive inventory, signed by the owner or not yet; None when
+    there is none, and when the inventory cannot be read or does not verify (then nothing counts as recorded)."""
+    key, _why = _seal_key(create=False)
+    if key is None:
+        return None
+    with _inventory_lock():
+        inv = _read_inventory(key)
+    return anchors_under(list(inv["entries"]), len(inv["entries"]) - 1, store_id) if inv["status"] == "VALID" else None
+
+
+def checkpointed_log_anchor(root: Path, store_id: str, *, checkpoints: Any, trust: Any) -> tuple[dict | None, list]:
+    """(summary, problems): the latest anchor summary of ``store_id`` under the owner's latest VALID archive chain
+    checkpoint of this runner and ``root``. Problems when the inventory is not VALID or the chain is not anchored by a
+    current owner checkpoint (asmh.evals.replay_gate.archive_checkpoint_status): then nothing is trusted."""
+    from asmh.evals import replay_gate as RG
+    root = Path(root)
+    key, why = _seal_key(create=False)
+    if key is None:
+        return None, [f"no usable seal key: {why}"]
+    with _inventory_lock():
+        st = inventory_state(root)
+        if st["status"] != INV_VALID:
+            return None, [f"the archive inventory is {st['status']}: " + "; ".join(st["problems"])]
+        entries = list(st["_inv"]["entries"])
+    status = RG.archive_checkpoint_status(checkpoints, entries, runner=runner_binding(),
+                                          root=_rid_digest(_root_id(root)), key_id=_key_id(key), trust=trust)
+    if not status["ok"]:
+        return None, list(status["problems"])
+    signed = anchors_under(entries, int(status["head"]["seq"]), store_id)
+    newest = anchors_under(entries, len(entries) - 1, store_id)
+    if newest is not None and newest != signed:
+        # CR-0070 clause 4: the owner checkpoints the head that holds the PREVIOUS generation's archive before each
+        # resume; a later archive of this store in the unsigned tail would leave that generation unwitnessed
+        return None, [f"ANCHOR_NOT_CHECKPOINTED: an archive of store {store_id!r} (anchor generation "
+                      f"{newest.get('generation')}) lies after the owner's signed head; the owner checkpoints the "
+                      "current chain head before this resume"]
+    return signed, []

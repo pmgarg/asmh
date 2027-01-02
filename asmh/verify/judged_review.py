@@ -22,16 +22,21 @@ a phase 4 capability (calibrated_judge), so in phase 1 a HUMAN decides it:
   the verdicts) is superseded (:meth:`HumanJudgedReview.reopen_undecidable`): a new version of the record, status OPEN,
   the earlier verdict kept under ``superseded`` with the approval and its state. A fresh request is then answered by a
   fresh decision of a person; the earlier decision is never applied to it (never re-granted).
+* DEC28-C1 (FR-06-3): a page that shows a record more than once is a question of the family :data:`UNIQUENESS`. This port alone
+  stands beside the approved requirements, so it says which approved mandatory criteria are about uniqueness
+  (:func:`about_uniqueness`); with one, a person decides as above, and the session never PASSes before that.
 """
 from __future__ import annotations
 
 import hashlib
+import re
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Mapping
 
 from asmh.core.api import Conflict, PolicyDenied, ReadView, ValidationError, new_id, record_digest, thaw
 from asmh.policy.api import binds_digest
 from asmh.verify.jobs import CONTROLLER
+from asmh.verify.journeys import SHOWS_TWICE, UNIQUENESS
 
 RECORD = "judged_review"
 SUBJECT = "judged_review"
@@ -41,6 +46,32 @@ DECIDER_ROLES = frozenset({"reviewer", "qa"})
 VERDICTS = ("PASS", "FAIL", "UNVERIFIABLE")
 OPERATOR_ID = "asmh-eval-operator"
 EXPIRES_S = 7 * 86400
+# wide on purpose: a word too many costs a person one answer about a page that does show a record twice, a word too few lets a doubling pass
+UNIQUENESS_WORDS = re.compile(r"""\b(?:once|twice|thrice|uniq\w*|duplic\w*|dedup\w*|de-dup\w*|distinct\w*|doubl\w*|repeat\w*|repetit\w*|redundan\w*|cop(?:y|ies)|
+    same|identical|again|one|single|only|exactly|each|every|per|separate\w*|two|2|multiple|several|count\w*|number|total|times|already|exists?|existing|
+    collid\w*|collision\w*|conflict\w*|1)\b""", re.I | re.X)
+
+
+def about_uniqueness(text: Mapping) -> bool:
+    """Could this approved criterion ask that a record is there or shown only once? By its words and its requirement's; a text with letters
+    that are not English ones cannot be read that way, so it could."""
+    req = text.get("requirement") if isinstance(text.get("requirement"), Mapping) else {}
+    said = " ".join(str(v) for v in (*(text.get(k) for k in ("given", "when", "then")), req.get("statement"), req.get("target")) if v)
+    return bool(UNIQUENESS_WORDS.search(said)) or any(c.isalpha() and not c.isascii() for c in said)
+
+
+def uniqueness_question(check: Mapping, mandatory: Iterable[str], texts: Mapping[str, Mapping]) -> dict:
+    """{criteria: the approved mandatory criteria about uniqueness, check: what a person is asked}; ``criteria`` empty: no such criterion, and
+    nobody is asked. The question names the page and the criteria as approved, never the records: their ids are new in every run. The control plane
+    asks with its records, and the verification service with those it authenticated itself (DEC28-19): the same texts give the same question."""
+    # a mandatory criterion whose text is not on record cannot be read either
+    found = sorted(c for c in mandatory if c not in texts or about_uniqueness(texts[c]))
+    if not found:
+        return {"criteria": []}
+    said = {c: " ".join(f"{k} {texts[c][k]}" for k in ("given", "when", "then") if (texts.get(c) or {}).get(k)) or "(text not on record)" for c in found}
+    page = str((check["oracle"].get("checklist") or [{}])[0].get("item"))
+    return {"criteria": found, "check": {"id": check.get("id"), "criteria": found, "oracle": {"type": "JUDGED", "family": UNIQUENESS, "checklist": [
+        {"item": f"{page}{SHOWS_TWICE}Is {c} kept? {said[c]}", "critical": True} for c in found]}}}
 
 
 def checklist_digest(oracle: Mapping) -> str:
@@ -82,6 +113,20 @@ class HumanJudgedReview:
     def __call__(self, check: Mapping, observations: list) -> dict:
         if self.project_id is None or self.snapshot is None:
             return {"qualified": False, "reason": "the human judged review is not bound to a project and source snapshot"}
+        if (check.get("oracle") or {}).get("family") == UNIQUENESS:
+            return self._doubled(check)
+        return self._asked(check)
+
+    def _doubled(self, check: Mapping) -> dict:
+        """:func:`uniqueness_question` of the approved records, with the person's ``answer`` where there is one to ask."""
+        from asmh.verify.product_loop import criteria_texts, requirements_view
+        with self.engine.store.read() as u:
+            view = ReadView(u)
+            mandatory, texts = requirements_view(view, self.project_id).mandatory_criteria, thaw(criteria_texts(view, self.project_id))
+        asked = uniqueness_question(check, mandatory, texts)
+        return {**asked, "answer": self._asked(asked["check"])} if asked["criteria"] else asked
+
+    def _asked(self, check: Mapping) -> dict:
         oracle = check.get("oracle") or {}
         cl = checklist_digest(oracle)
         sd = self.snapshot.digest
@@ -115,7 +160,9 @@ class HumanJudgedReview:
 
     # ------------------------------------------------------------------ the human's decision
     def decide(self, project_id: str, record_id: str, principal: Mapping, items: Mapping[str, str], *,
-               notes: str = "") -> dict:
+               notes: str = "", signed: Mapping[str, Any] | None = None) -> dict:
+        """`signed`: the person's signed decision and the packet it answers (asmh.evals.source_review). It is kept with the verdict, for the
+        verification controller's service, which takes a PASS on the person's own signature only (DEC28-01)."""
         p = self._record(record_id, project_id)
         if p is None:
             raise ValidationError(f"no judged review {record_id} in project {project_id}")
@@ -150,7 +197,8 @@ class HumanJudgedReview:
         if d.get("status") != "DECIDED":
             n = len(d.get("superseded") or ())                # C1-10: one decision per round of the record
             self.engine.put_record(RECORD, record_id, {**d, "status": "DECIDED", "items": got, "decided_by": who,
-                                                       "approval": apr, "notes": str(notes)[:2000]},
+                                                       "approval": apr, "notes": str(notes)[:2000],
+                                                       **({"signed": thaw(dict(signed))} if signed else {})},
                                    project_id=project_id, actor=dict(CONTROLLER),
                                    idempotency_key=f"judged-review-decide:{record_id}" + (f":{n}" if n else ""),
                                    expected_version=p.version)
@@ -158,7 +206,7 @@ class HumanJudgedReview:
         if all(got[c] == "PASS" for c in crit):
             self.approvals.grant(apr, who, rec["binds_digest"])
         else:
-            self.approvals.deny(apr, who)
+            self.approvals.deny(apr, who, notes=str(self._record(record_id, project_id).data.get("notes") or ""))
         return {"review": record_id, "approval": apr, "items": got}
 
     def reopen_undecidable(self, project_id: str | None, record_id: str) -> bool:
@@ -189,7 +237,7 @@ class HumanJudgedReview:
         entry = {"approval": apr or None, "approval_state": state, "items": d.get("items"),
                  "decided_by": d.get("decided_by"), "notes": d.get("notes", ""),
                  "reason": f"the verdict was recorded but never decided: {why}; superseded, asked again (C1-10)"}
-        body = {k: v for k, v in d.items() if k not in ("status", "items", "decided_by", "approval", "notes",
+        body = {k: v for k, v in d.items() if k not in ("status", "items", "decided_by", "approval", "notes", "signed",
                                                         "superseded", "project_id")}
         body.update(status="OPEN", superseded=[*(d.get("superseded") or ()), entry])
         try:
@@ -242,7 +290,7 @@ class HumanJudgedReview:
                 or ad.get("binds_digest") != binds_digest(review_binds(d["snapshot_digest"], d["checklist_digest"])):
             return None
         return {"qualified": True, "items": dict(d["items"]), "judge": {"kind": "human", "id": who["id"]},
-                "review": rid, "approval": a.entity_id}
+                "review": rid, "approval": a.entity_id, **({"signed": d["signed"]} if d.get("signed") else {})}
 
     def _check_human(self, principal: Mapping) -> None:
         if not isinstance(principal, Mapping) or principal.get("kind") != "human" or not principal.get("id") \

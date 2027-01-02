@@ -62,7 +62,7 @@ def test_every_registered_site_exists():
     """Proves AT-FR-SM-16: every register entry names a real site (registers complete)."""
     missing = []
     for entry in list(RG.COMPARATORS) + list(RG.NOT_DECISIONS) + list(RG.PROVENANCE_STORES):
-        if entry.endswith("apv_items.item"):
+        if entry.endswith(("apv_items.item", "reference_runs.of")):
             continue                                             # nested helper, listed only so the scan can name it
         try:
             resolve(entry)
@@ -248,6 +248,15 @@ def _probe_derive_product_verdict():
         if J.derive_product_verdict(obs, m)["verdict"] == "PASS":
             bad.append(obs)
     return bad
+
+
+def _probe_recurrence():
+    """A replaced obligation's defect is NOT_RECURRED only where the replacement and the replaced obligation both PASS (decision 13)."""
+    from itertools import product
+
+    from asmh.verify.product_validation import _recurrence
+    return [f"{r}/{o} counted as gone" for r, o in product(("PASS", "FAIL", "NOT_RUN"), repeat=2)
+            if (_recurrence({"replacement": r, "original": o}) == "NOT_RECURRED") != (r == o == "PASS")]
 
 
 def _probe_exercised_regressions():
@@ -630,12 +639,14 @@ def _probe_validation():
     bad = []
     good_rows = [{"level": 1, "detected": 3, "missed": 0, "false_alarms": 0}, {"level": 2, "detected": 3, "missed": 0, "false_alarms": 0}]
     for rows, kg in ((good_rows, 0), (good_rows, None), (good_rows, NAN), (good_rows[:1], 3), ([], 3),
-                     ([dict(good_rows[0], detected=NAN), good_rows[1]], 3), ([dict(good_rows[0], level="1"), good_rows[1]], 3)):
+                     ([dict(good_rows[0], detected=NAN), good_rows[1]], 3), ([dict(good_rows[0], level="1"), good_rows[1]], 3),
+                     ([dict(good_rows[0], incomplete=1), good_rows[1]], 3), ([dict(good_rows[0], incomplete=None), good_rows[1]], 3)):
         if not non_positive(lambda: VA.derive_verifier_validation(rows, kg), lambda v: v[2] == "VALID"):
             bad.append((rows, kg))
-    for res in ([], [CheckResult(1, "c", "OK", None)], [CheckResult(1, "c", "PASS", None), CheckResult(1, "d", "UNVERIFIABLE", None)]):
-        if VA._level_ok(res, 1):
-            bad.append(("_level_ok", res))
+    for res in ([], [CheckResult(1, "c", "OK", None)], [CheckResult(1, "c", "PASS", None), CheckResult(1, "d", "UNVERIFIABLE", None)],
+                [CheckResult(1, "c", "ERROR", None)], [CheckResult(2, "c", "FAIL", None)]):
+        if VA._detected(res, 1):
+            bad.append(("_detected", res))
     vv = VA.VerifierValidation(TPV.PROJECT, TPV.CLOCK)
     for ver in ("never", None, NAN):
         if vv.promotable(ver)[0] or vv.level_usable(ver, 1) == "READY":
@@ -752,7 +763,7 @@ PROBES = {
     "verify.rubrics:RubricScorer.recheck": _probe_rubrics,
     "verify.mutation:mutation_outcome": _probe_mutation_outcome,
     "verify.validation:derive_verifier_validation": _probe_validation,
-    "verify.validation:_level_ok": _probe_validation,
+    "verify.validation:_detected": _probe_validation,
     "verify.validation:VerifierValidation.promotable": _probe_validation,
     "verify.validation:VerifierValidation.level_usable": _probe_validation,
     "verify.oracles:evaluate": _probe_oracles_evaluate,
@@ -768,6 +779,7 @@ PROBES = {
     "verify.journeys:journey_restart_ops": _probe_journey_restart_ops,
     "verify.product_runtime:runtime_verdict": _probe_runtime_verdict,
     "verify.product_runtime:sandbox_isolated": _probe_sandbox_isolated,
+    "verify.product_validation:_recurrence": _probe_recurrence,
     "verify.product_validation:ProductValidationService.validation_ok": _probe_validation_ok_and_apv,
     "verify.product_validation:ProductValidationService.apv_items": _probe_validation_ok_and_apv,
     "verify.manifest:runtime_manifest_current": _probe_runtime_manifest_current,

@@ -106,6 +106,8 @@ def test_a_channel_proposal_never_lands_between_the_operators_decision_and_its_a
     fails Q01's own optimistic check ("stale version"). The plane lock closes both."""
     from asmh.req import records
     p, b2, draft, op = _elicitation(serialized, tmp_path)
+    # the lock must hold by itself: the operator's own wait for the end of the live run is switched off here
+    monkeypatch.setattr(type(op), "_whole_set", staticmethod(lambda *a: True))
     first = draft("Approve expense")
     assert first.body["status"] == "ACCEPTED", first.body
     rid = first.body["committed"]["id"]
@@ -144,6 +146,9 @@ def test_an_operator_act_that_failed_is_decided_again_in_the_next_round(monkeypa
     from asmh.req import records
     p, b2, draft, op = _elicitation(True, tmp_path)
     rid = draft("Approve expense").body["committed"]["id"]
+    # paid run 51895543022: while the requirements run is live its set is not whole, so nothing is submitted
+    assert op.submit_specs(p.prj, p.cp.requirements) == [] and p.state("requirement", rid) == "DRAFT"
+    monkeypatch.setattr(type(op), "_whole_set", staticmethod(lambda *a: True))      # from here on: the failed act alone
     real, calls = records.spec_approval_request, []
 
     def refuse_once(*a, **kw):

@@ -62,21 +62,27 @@ def _sse(events: list[dict[str, Any]]) -> bytes:
 
 # Checkpoint 24 CP23-03: B's gateway settles a call below its maximum only when the reported output_tokens covers
 # the generated content the answer carries at no more than asmh.security.gateway.PROTOCOL.output_bytes_per_token
-# bytes a token (tests/dev/test_cp24_gateway_protocol.py checks the two stay equal). The scripted model reports 5
-# output tokens, or more when its content needs more, so its answers stay provider-plausible.
+# bytes a token (tests/dev/test_cp24_gateway_protocol.py checks the two stay equal). The scripted model reports what a
+# provider would: about 4 bytes a token, at least 5. CP33-IR07: it used to report the gateway's own limit exactly, without the
+# 2 bytes of a tool call's opening "input": {}, so 1 answer in 32 was refused as low usage and booked at its maximum.
 OUTPUT_BYTES_PER_TOKEN = 64
+TYPICAL_BYTES_PER_TOKEN = 4
 
 
-def output_tokens(events: list[dict[str, Any]]) -> int:
+def output_tokens(events: list[dict[str, Any]], most: Any = None) -> int:
+    """``most``: the request's max_tokens; no provider reports a longer answer than was asked for."""
     n = 0
     for e in events:
         d = e.get("delta") if e.get("type") == "content_block_delta" else None
         if isinstance(d, dict):
             n += len(str(d.get("text") or d.get("partial_json") or d.get("thinking") or "").encode("utf-8"))
-    return max(5, -(-n // OUTPUT_BYTES_PER_TOKEN))
+        if (e.get("content_block") or {}).get("type") == "tool_use":
+            n += len(json.dumps(e["content_block"]["input"]))
+    said = max(5, -(-n // TYPICAL_BYTES_PER_TOKEN))
+    return max(min(said, most), -(-n // OUTPUT_BYTES_PER_TOKEN)) if type(most) is int else said
 
 
-def turn_events(turn: dict[str, Any], n: int, model: str = "scripted") -> list[dict[str, Any]]:
+def turn_events(turn: dict[str, Any], n: int, model: str = "scripted", most: Any = None) -> list[dict[str, Any]]:
     """One assistant message as Anthropic Messages stream events: tool_use blocks, then an optional text block.
     `model`: the model the answer names; a provider names the model the request asked for (checkpoint 25 CP24-02:
     B's gateway settles measured only then), so ScriptedAgent.answer passes the request's."""
@@ -101,7 +107,7 @@ def turn_events(turn: dict[str, Any], n: int, model: str = "scripted") -> list[d
                {"type": "content_block_stop", "index": i}]
     stop = "tool_use" if turn.get("tools") else "end_turn"
     ev += [{"type": "message_delta", "delta": {"stop_reason": stop, "stop_sequence": None},
-            "usage": {"output_tokens": output_tokens(ev)}}, {"type": "message_stop"}]
+            "usage": {"output_tokens": output_tokens(ev, most)}}, {"type": "message_stop"}]
     return ev
 
 
@@ -235,7 +241,7 @@ class ScriptedAgent:
         n = sum(1 for x in req.get("messages", []) if x.get("role") == "assistant")
         if m is None:
             turn = {"text": "No task named in the prompt: nothing to do."}
-            return turn_events(turn, n, _model(req))
+            return turn_events(turn, n, _model(req), req.get("max_tokens"))
         kind, task_id = m.group(1), m.group(2)
         with self._lock:
             if (kind, task_id) not in self._plans:
@@ -244,7 +250,7 @@ class ScriptedAgent:
         turn = self._turn(actions, _issued(req), _tool_results(req))
         with self._lock:
             self.runs.setdefault(task_id, []).append(turn)
-        return turn_events(turn, n, _model(req))
+        return turn_events(turn, n, _model(req), req.get("max_tokens"))
 
     @staticmethod
     def _turn(actions: list[Action], issued: list[str] | int, results: dict[str, str]) -> dict[str, Any]:

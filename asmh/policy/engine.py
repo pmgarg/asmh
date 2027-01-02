@@ -119,7 +119,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Mapping
 
 from asmh.core.api import (Conflict, DuplicateEvent, EventDraft, ReadView, StateStore, Unavailable, ValidationError,
-                           new_id, record_digest, thaw)
+                           new_id, record_digest, same_json, thaw)
 from asmh.policy.bundle import PolicyBundleRegistry
 from asmh.policy.floor import Confinement, deny_floor
 from asmh.policy.pdp import PdpError
@@ -185,7 +185,7 @@ def platform_cause(payload: Mapping[str, Any]) -> str | None:
         stage = PLATFORM_CAUSES.get(cause) or next((s for p, s in PLATFORM_CAUSE_PREFIXES.items()
                                                     if cause.startswith(p)), None)
         enf = payload.get("enforcement")
-        if stage is None or not isinstance(enf, Mapping) or thaw(enf) != enforcement(stage):
+        if stage is None or not isinstance(enf, Mapping) or not same_json(thaw(enf), enforcement(stage)):
             return None
         if stage == "settlement":
             rec = payload.get("settlement")
@@ -1002,7 +1002,7 @@ class PolicyEngine:
                      lookup: Callable[..., Any]) -> tuple[dict[str, Any], str, dict[str, Any] | None]:
         """CR-0033 / CP27-03: an ASK whose approval scope has a known outcome is decided by it, in this decision: a
         grant is ALLOW (reason ask_approval_granted, the ASK's obligations kept), a refusal or expiry is DENY (reasons
-        ask_approval_denied|expired and ask_approval_denied_or_expired: expiry counts as deny, FR-POL-05). No known
+        ask_approval_denied|revoked|expired and ask_approval_denied_or_expired: expiry counts as deny, FR-POL-05). No known
         outcome: the ASK. A lookup that fails raises (the caller fails closed; nothing is logged as granted). The
         lookup (PolicyEnforcementPoint.known_ask_outcome) answers GRANTED only for a grant whose binds digest equals
         the ASK's current binds digest (approvals.find_grant), so the grant this ALLOW rests on is bound to it.
@@ -1017,7 +1017,7 @@ class PolicyEngine:
         if state == "GRANTED":
             return {**base, "decision": "ALLOW", "reasons": list(out["reasons"]) + ["ask_approval_granted"]}, \
                 "ask_outcome", ref
-        if state in ("DENIED", "EXPIRED"):
+        if state in ("DENIED", "REVOKED", "EXPIRED"):
             return {**base, "decision": "DENY", "obligations": [],
                     "reasons": list(out["reasons"]) + [f"ask_approval_{state.lower()}",
                                                        "ask_approval_denied_or_expired"]}, "ask_outcome", ref
@@ -1037,7 +1037,7 @@ class PolicyEngine:
     def _params_digest(inp: Mapping[str, Any]) -> str:
         a = inp.get("action") if isinstance(inp.get("action"), Mapping) else {}
         pd = a.get("params_digest")
-        return pd if isinstance(pd, str) and re.match(r"^sha256:[0-9a-f]{64}$", pd) else NO_BUNDLE["digest"]
+        return pd if isinstance(pd, str) and re.match(r"^sha256:[0-9a-f]{64}\Z", pd) else NO_BUNDLE["digest"]
 
     def _decide(self, inp: dict[str, Any], confinement: Confinement | None = None,
                 active: Any = None, deadline: float | None = None) -> tuple[Mapping[str, Any], str]:
@@ -1060,7 +1060,9 @@ class PolicyEngine:
         except Exception:  # noqa: BLE001 - the floor itself failed: fail closed
             return deny("fail_closed", "deny_floor_error"), "floor"
         if floor:
-            return deny("deny_floor", floor), "floor"
+            # what the reason is about (redacted, one line), so that the agent can tell which part of its call it is
+            part = " ".join(redact(getattr(floor, "matched", "")).split())[:120]
+            return deny("deny_floor", str(floor), *([f"at: {part}"] if part else [])), "floor"
         if active is None:
             return deny("fail_closed", "no_verified_bundle"), "no_bundle"
         if deadline is not None and time.perf_counter() >= deadline:
@@ -1070,6 +1072,7 @@ class PolicyEngine:
             if d2.get("decision") not in RANK or not d2.get("reasons"):
                 raise PdpError("malformed decision")
         except PdpError as e:
+            self.registry.revive()                              # FR-12-1: for the next decision; this one stays a DENY
             return deny("fail_closed", "pdp_error:" + str(e)[:80]), "pdp_error"
         d = d2
         if self.risk_hint is not None:

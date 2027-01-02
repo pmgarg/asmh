@@ -27,9 +27,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Iterator, Mapping
 
-from asmh.core.api import AsmhError, PolicyDenied, ReadView, record_digest, thaw
+from asmh.core.api import AsmhError, PolicyDenied, ReadView, ValidationError, check_proposal, record_digest, thaw
 from asmh.schemas import k5
 from asmh.sched.admission import PLANNING_MEMBERS, proposal_kinds
 from asmh.sched.leases import lease_of
@@ -59,6 +59,35 @@ class ProposalContext:
     @property
     def idempotency_key(self) -> str:
         return self.proposal["idempotency_key"]
+
+
+# FR-13-7: the sentences of a requirement and of a design's obligations are searched with word rules in the control plane's own process; their
+# time grows with the square of the length, so the length has a bound where such a text comes in. An ordinary sentence has 50 to 300 characters
+MAX_TEXT, MAX_TEXTS = 2_000, 20_000                          # characters: one text, and all texts of one requirement
+_PROSE = frozenset({"requirement.draft", "requirement.derive", "constraint.add"})
+
+
+def _texts(x: Any, at: str = "body") -> Iterator[tuple[str, str]]:
+    if isinstance(x, str):
+        yield at, x
+    elif isinstance(x, (Mapping, list, tuple)):
+        for k, v in x.items() if isinstance(x, Mapping) else enumerate(x):
+            yield from _texts(v, f"{at}/{k}")
+
+
+def too_long(kind: str, body: Any) -> str | None:
+    """Why a proposal's texts are not read at all: asked before the first check that reads them (the stage's own checks, the pipeline)."""
+    if kind == "design_compilation.submit":
+        of = body.get("compilation") if isinstance(body, Mapping) else None
+        texts = list(_texts(of.get("test_obligations"), "test_obligations")) if isinstance(of, Mapping) else []
+    elif kind in _PROSE:
+        texts = list(_texts(body))
+        if (n := sum(len(t) for _at, t in texts)) > MAX_TEXTS:
+            return f"the texts of this proposal have {n} characters together, more than {MAX_TEXTS}: propose several requirements"
+    else:
+        return None
+    return next((f"{at} has {len(t)} characters, more than {MAX_TEXT}: say it shorter, or in several criteria or obligations"
+                 for at, t in texts if len(t) > MAX_TEXT), None)
 
 
 Committer = Callable[[ProposalContext], Committed]
@@ -142,6 +171,12 @@ class ProposalPipeline:
                        for e in self._envelope.iter_errors(env)})
         if errs:
             return None, ["schema: " + e for e in errs[:10]]
+        try:
+            check_proposal(thaw(p))                    # SR-00 (FR-CP-13): no field the control plane derives
+        except ValidationError as e:
+            return None, [str(x) for x in (e.extensions or {}).get("errors") or [e.detail]][:10]
+        if long := too_long(p["kind"], p.get("body")):
+            return None, [long]
         # 2. the run and its lease
         if getattr(run, "revoked", True):
             return None, ["run is not live: its authority is revoked"]
@@ -343,12 +378,30 @@ def design_committers(engine: Any, clock: Callable[[], datetime]) -> dict[str, C
                         "accepted (requirements must be approved or the owner must resolve the part first): "
                         + "; ".join(uncovered[:8]))
         from asmh.verify.api import validate_design_compilation      # K5 + D's CR-0020 overlay (the envelope skips it)
-        errs += validate_design_compilation(content) or DS.configuration_problems(content)
+        shape = validate_design_compilation(content)
+        errs += shape or DS.configuration_problems(content)
+        refusal = _stable_id("art", "design.refusal", ctx.run.run_id, ctx.idempotency_key)
+        unsaid: list[dict[str, str]] = []
+        if not shape:                                # E2E-05: a contract its route cannot take as it is written
+            with engine.store.read() as u:
+                view = ReadView(u)
+                texts = DS.approved_criterion_texts(view, ctx.run.project_id)
+                slips, unsaid = DS.contract_slips(content, criteria_texts=texts), DS.unsaid_words(content, criteria_texts=texts)
+                codes = {getattr(why, "code", None) for why in DS.open_slips(content, criteria_texts=texts)}
+                # V-RCA-01: asked often enough what the effect is: the design is recorded as it is and the owner is asked (capability_gaps)
+                if errs or not codes <= DS.UNSAID or not DS.unsaid_too_often(view, ctx.run.project_id, refusal, unsaid):
+                    only_words = not errs and codes and codes <= DS.UNSAID
+                    errs += [DS.say_it_again(view, ctx.run.project_id, refusal), *slips] if only_words else slips
         if errs:                                     # told in run: only the author can fix what the design binds
+            DS.record_design_refusal(engine, ctx.run.project_id, refusal, content, errs, unsaid=unsaid,
+                                     run_id=ctx.run.run_id, actor=agent_of(ctx))
             raise ValidationError("; ".join(errs))
+        with engine.store.read() as u:
+            withdrawn = DS.said_then_withdrawn(ReadView(u), ctx.run.project_id, content)      # V-RCA-02: the reviewer sees it
         rid = cur.entity_id if cur is not None else new_id("art")      # one current record per project, versioned
         rec = engine.put_record("design_compilation", rid, {"project_id": ctx.run.project_id, "content": content,
-                                                             "submitted_by": agent_of(ctx)},
+                                                             "submitted_by": agent_of(ctx),
+                                                             **({"said_then_withdrawn": withdrawn} if withdrawn else {})},
                                 project_id=ctx.run.project_id, actor=agent_of(ctx), idempotency_key=ctx.idempotency_key,
                                 expected_version=cur.version if cur is not None else 0)
         return _committed("record:design_compilation", rec)

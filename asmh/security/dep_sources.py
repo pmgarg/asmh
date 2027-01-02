@@ -32,8 +32,8 @@ import urllib.parse
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import PolicyDenied, ValidationError
-from asmh.security.egress import EgressPolicy, canonical_host
+from asmh.core.api import Outage, PolicyDenied, ValidationError
+from asmh.security.egress import EgressPolicy, canonical_host, connect_any
 
 REDIRECTS = (301, 302, 303, 307, 308)
 PROVENANCE_KINDS = ("pep740", "none")
@@ -110,7 +110,7 @@ class GuardedFetcher:
     max_bytes: int = 512 * 1024 * 1024
     trail: list[dict[str, Any]] = field(default_factory=list)
 
-    def _check(self, url: str, *, api: bool) -> tuple[str, int, str, str]:
+    def _check(self, url: str, *, api: bool) -> tuple[str, int, list[str], str]:
         u = urllib.parse.urlsplit(url)
         if u.scheme != "https":
             raise PolicyDenied(f"{url}: dependency sources are reached over HTTPS only")
@@ -129,11 +129,13 @@ class GuardedFetcher:
             raise PolicyDenied(f"{url}: {host}:{port} is not an approved destination of registry "
                                f"{self.source.registry} ({d.reason})")
         addrs = self.resolve(d.host, port)
+        if not addrs:                   # an approved destination whose name does not resolve now: an outage, no decision
+            raise Outage(f"{url}: {d.host} does not resolve now")
         d = policy.decide_resolved(d.host, port, addrs)
         if not d.allowed:
             raise PolicyDenied(f"{url}: {d.reason}")
         path = (u.path or "/") + (f"?{u.query}" if u.query else "")
-        return d.host, port, addrs[0], path
+        return d.host, port, list(addrs), path
 
     def get(self, url: str, *, api: bool, accept: str = "*/*") -> tuple[int, bytes, str]:
         """(status, body, final URL). 404 and other statuses are returned; destinations that are not approved raise
@@ -141,12 +143,12 @@ class GuardedFetcher:
         for _hop in range(self.max_redirects + 1):
             entry: dict[str, Any] = {"url": url, "api": api}
             try:
-                host, port, addr, path = self._check(url, api=api)
+                host, port, addrs, path = self._check(url, api=api)
             except PolicyDenied as e:
                 self.trail.append({**entry, "decision": "REFUSED", "reason": str(e)[:300]})
                 raise
-            entry.update(host=host, port=port, address=addr, decision="ALLOWED")
-            sock = self.connect(addr, port)
+            entry.update(host=host, port=port, address=addrs[0], decision="ALLOWED")
+            entry["address"], sock = connect_any(addrs, port, self.connect)
             try:
                 sock.settimeout(self.timeout_s)
                 s = self.tls(sock, host)

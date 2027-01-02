@@ -83,6 +83,39 @@ def test_another_runs_members_are_not_part_of_this_runs_lock(env):
         commit(ctx(body(reg, "asmhdemo", "1.0.0", direct=True), key="p2"))
 
 
+def test_one_run_adds_two_direct_dependencies(env):
+    """FR-10-1: the second lock held the members of the first ("not required by the root"), whatever the second one needs."""
+    ctl, reg, _, _ = env
+    publish(reg)
+    reg.add("asmhnull", "1.0.0", "X = 'n'\n")
+    reg.add("asmhtop", "1.0.0", "X = 't'\n", requires=["asmhdemo[fast]", "asmhnull==1.0.0"])
+    reg.add("asmhextra", "1.0.0", "X = 'e'\n")
+    commit = dependency_committers(lambda pid: ctl)["dependency.add"]
+
+    def members(name, key):
+        return {a.name for a in ctl.admissions.load(commit(ctx(body(reg, name, "1.0.0", direct=True), key=key))["id"]).artifacts}
+    commit(ctx(body(reg, "asmhdep", "2.0.0", direct=False), key="p1"))
+    assert members("asmhdemo", "p2") == {"asmhdemo", "asmhdep"}
+    assert members("asmhnull", "p3") == {"asmhnull"}
+    with pytest.raises(InstallRefused, match="asmhextra.*not in the locked closure"):
+        members("asmhtop", "p4")                                        # its extra is a need as well, and was never proposed
+    commit(ctx(body(reg, "asmhextra", "1.0.0", direct=False), key="p5"))
+    assert members("asmhtop", "p6") == {"asmhtop", "asmhdemo", "asmhdep", "asmhnull", "asmhextra"}
+
+
+def test_a_member_proposed_at_a_wrong_version_is_corrected_by_proposing_it_again(env):
+    ctl, reg, _, _ = env
+    publish(reg)
+    reg.add("asmhdep", "1.0.0", "X = 'old'\n")
+    commit = dependency_committers(lambda pid: ctl)["dependency.add"]
+    commit(ctx(body(reg, "asmhdep", "1.0.0", direct=False), key="p1"))
+    with pytest.raises(InstallRefused, match="the lock has asmhdep 1.0.0"):
+        commit(ctx(body(reg, "asmhdemo", "1.0.0", direct=True), key="p2"))
+    commit(ctx(body(reg, "asmhdep", "2.0.0", direct=False), key="p3"))
+    got = ctl.admissions.load(commit(ctx(body(reg, "asmhdemo", "1.0.0", direct=True), key="p4"))["id"])
+    assert {(a.name, a.version) for a in got.artifacts} == {("asmhdemo", "1.0.0"), ("asmhdep", "2.0.0")}
+
+
 def test_an_ask_closure_is_rejected_with_the_pending_security_review(env, tmp_path):
     ctl, reg, w, _ = env
     publish(reg)

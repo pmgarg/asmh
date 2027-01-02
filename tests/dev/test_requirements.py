@@ -208,7 +208,7 @@ def test_draft_submit_and_approve_binds_the_version(env):
     assert svc.submit_spec(rid, review=GOOD_REVIEW, elicitation_report=report(), idempotency_key="s1") == "PROPOSED"
     (req,) = spec_requests
     data = svc.get("requirement", rid).data
-    assert req == {"kind": "SPEC", "subject": {"type": "requirement", "id": rid}, "must_acknowledge": []}
+    assert req == {"kind": "SPEC", "subject": {"type": "requirement", "id": rid}, "must_acknowledge": [], "authors": [ELICIT["id"]]}
     assert spec_grant_problems({"expected_binds_digest": spec_binding(data)}, data, "PROPOSED", {}) == []
     _approve(svc, rid)
     assert _state(svc, "requirement", rid) == "APPROVED"
@@ -775,7 +775,11 @@ def test_spec_approval_through_the_real_approval_effects_and_guards(tmp_path):
     rec = approvals.record(apr.entity_id)
     assert rec["kind"] == "SPEC" and rec["state"] == "REQUESTED"
     assert rec["binds"]["requirement_versions"] == [{"id": rid, "version": 1}]
-    assert sorted(rec["binds"]["artifact_digests"]) == sorted([spec_binding(data), record_digest(thaw(data["review"]))])
+    # CP33-IR03: the assumption it cites is part of what the owner approves (no report is recorded in this test, so it is bound
+    # as an id without a record, never left out)
+    assumed = {"assumptions": [{"id": "ASM-1", "statement": None}]}
+    assert sorted(rec["binds"]["artifact_digests"]) == sorted([spec_binding(data), record_digest(thaw(data["review"])),
+                                                               record_digest(assumed)])
     assert list(apr.data["required_acknowledgements"]) == ["ASM-1"]
     owner = {"id": "olivia", "kind": "human"}
     with pytest.raises(Conflict):

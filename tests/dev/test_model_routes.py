@@ -91,7 +91,7 @@ def test_at_nfr_pr_06_customer_data_goes_only_to_the_private_route_and_pinned_mo
 def test_secrets_and_emails_are_redacted_before_forwarding():
     up = Upstream()
     g = RoutedGateway(RUN, RunRequirements(frozenset({"SOURCE_CODE"})), (PUBLIC,), LEDGER, {"public": up})
-    text = "key sk-live-abcdefghijklmnopqrstuv mail jane.doe@example.com token ghp_" + "a" * 30
+    text = "key sk-live-abcdefghijklmnopqrstuv mail jane.doe@acme.io token ghp_" + "a" * 30
     assert g.handle("/v1/messages", {}, req("claude-haiku-5-5", text))[0] == 200
     sent = up.calls[0][2].decode()
     assert "sk-live" not in sent and "jane.doe" not in sent and "ghp_" not in sent and g.redactions == 3
@@ -101,7 +101,7 @@ def test_secrets_and_emails_are_redacted_before_forwarding():
 def test_reserved_harness_addresses_pass_and_a_redacted_body_is_not_inflated():
     """cp21 scale preflight: builder@asmh.invalid (every build run's pinned commit command) is no one's mailbox and
     reaches the model unchanged; a body re-serialised after a redaction stays UTF-8 and compact."""
-    text = "git -c user.email=builder@asmh.invalid commit; caf\u00e9 \u0141ukasz mail jane.doe@example.com"
+    text = "git -c user.email=builder@asmh.invalid commit; caf\u00e9 \u0141ukasz mail jane.doe@acme.io"
     body = req("claude-haiku-5-5", text)
     out, n = redact_request(body)
     sent = json.loads(out)
@@ -210,10 +210,10 @@ def test_unknown_closed_duplicated_and_mismatched_reservations_refuse_before_for
 def test_an_unreadable_ledger_file_refuses_a_paid_call(tmp_path):
     g, up, path = _paid(tmp_path, [_real()])
     path.write_text("{not json")
-    with pytest.raises(PolicyDenied, match="cannot be read"):
+    with pytest.raises(PolicyDenied, match="model-spend.json is empty, cut off or not JSON"):
         g.handle("/v1/messages", {}, req("claude-haiku-5-5"))
     path.unlink()
-    with pytest.raises(PolicyDenied, match="cannot be read"):
+    with pytest.raises(PolicyDenied, match="model-spend.json is not there"):
         g.handle("/v1/messages", {}, req("claude-haiku-5-5"))
     assert not up.calls
 

@@ -1,7 +1,10 @@
 """Sound schema compatibility (draft.5, final-audit J01), the C10.5 / SR-08 comparator.
 
-Ported verbatim from the frozen reference kernel (design/baseline/tools/asmh_ref/compat.py); tests/dev/test_design_stage.py
-checks it differentially against the reference. Used by asmh.sched.design_stage for data-flow compatibility (SR-01).
+Ported from the frozen reference kernel (design/baseline/tools/asmh_ref/compat.py); tests/dev/test_design_stage.py checks it
+differentially against the reference. One deviation (internal review P2C-02): the witness search is bounded. The reference builds
+strings and arrays of any declared length and matches any pattern on them, so an ordinary e-mail pattern or `maxLength` 2147483647
+hangs it or exhausts the memory. Here a candidate larger than MAX_CANDIDATE is not built and a pattern whose worst-case matching
+exceeds MATCH_BUDGET is not run, and one comparison ends after WORK steps: the pair is then UNKNOWN unless it is decided without it (never COMPATIBLE for that reason). Used by asmh.sched.design_stage for data-flow compatibility (SR-01).
 
 Contract. For a schema an interface ACCEPTS (INPUT) a change is compatible only if every instance the OLD schema accepts is still
 accepted by the NEW one (old is contained in new). For a schema an interface RETURNS (OUTPUT) a change is compatible only if every
@@ -25,6 +28,8 @@ from __future__ import annotations
 import json
 import math
 import re
+from contextvars import ContextVar
+from functools import lru_cache
 
 from jsonschema import Draft202012Validator
 
@@ -161,7 +166,87 @@ def _types(s):
     return set(ALL_TYPES) if t is None else ({t} if isinstance(t, str) else set(t))
 
 
+MAX_CANDIDATE = 65536           # characters and members of one candidate
+MAX_ITEMS = 1024                # items of one candidate array
+MATCH_BUDGET = 200_000          # backtracking paths of the patterns of one validation, worst case
+WORK = 5_000_000                # values that one comparison may meet, of schemas and of candidates: a few seconds (FR-14-4)
+_LEFT: ContextVar = ContextVar("work left of this comparison", default=None)
+
+
+class TooCostly(ValueError):
+    """The comparison used up its work: UNKNOWN."""
+
+
+def _spend(n):
+    left = _LEFT.get()
+    if left is not None:
+        left[0] -= n
+        if left[0] < 0: raise TooCostly("the comparison is larger than its bound")
+
+
+def _count(x):
+    """How many values there are in x: an `enum` of n values costs a validator n steps for each instance."""
+    if isinstance(x, dict): return 1 + sum(map(_count, x.values()))
+    if isinstance(x, list): return 1 + sum(map(_count, x))
+    return 1 + (len(x) // 100 if isinstance(x, str) else 0)
+
+
+def _ways(tree, length):
+    """An upper bound (MATCH_BUDGET + 1 at most) on the ways a parsed pattern can match within `length` characters: what a
+    backtracking matcher may try. A repeated group that itself matches in several ways grows exponentially."""
+    total = 1
+    for op, arg in tree:
+        name = str(op)
+        if name in ("LITERAL", "NOT_LITERAL", "ANY", "IN", "AT"): ways = 1
+        elif name == "SUBPATTERN": ways = _ways(arg[-1], length)
+        elif name == "BRANCH": ways = sum(_ways(t, length) for t in arg[1])
+        elif name in ("MAX_REPEAT", "MIN_REPEAT"):
+            lo, hi, body = arg
+            lo = int(lo); hi = min(int(hi), max(lo, length + 1))        # the first `lo` rounds may each match nothing
+            one = _ways(body, length)
+            if one == 1: ways = hi - lo + 1
+            else:
+                ways, power = 0, 1
+                for k in range(hi + 1):
+                    if k >= lo: ways += power
+                    if ways > MATCH_BUDGET or power > MATCH_BUDGET: ways = MATCH_BUDGET + 1; break
+                    power *= one
+        else: return MATCH_BUDGET + 1
+        total *= ways
+        if total > MATCH_BUDGET: return MATCH_BUDGET + 1
+    return total
+
+
+@lru_cache(maxsize=4096)
+def _match_cost(pattern, length):
+    try: tree = re._parser.parse(pattern)
+    except Exception: return MATCH_BUDGET + 1
+    anchored = len(tree) > 0 and str(tree[0][0]) == "AT" and str(tree[0][1]) == "AT_BEGINNING"
+    return _ways(tree, length) * (1 if anchored else length + 1)          # an unanchored search starts at every position
+
+
+def _affordable(schema, inst):
+    """Matching the schema's patterns on the instance's strings and keys stays within MATCH_BUDGET (each on each: an upper bound)."""
+    pats = set()
+    for d in _walk(schema):
+        if isinstance(d.get("pattern"), str): pats.add(d["pattern"])
+        if isinstance(d.get("patternProperties"), dict): pats |= {k for k in d["patternProperties"] if isinstance(k, str)}
+    if not pats: return True
+    texts = [*_strings(inst), *(k for d in _walk(inst) for k in d)]
+    longest = max(map(len, texts), default=0)
+    return sum(_match_cost(p, longest) for p in pats) * len(texts) <= MATCH_BUDGET
+
+
+def _size(x):
+    if isinstance(x, str): return len(x) + 1
+    if isinstance(x, dict): return 1 + sum(len(k) + _size(v) for k, v in x.items())
+    if isinstance(x, list): return 1 + sum(map(_size, x))
+    return 1
+
+
 def _valid(schema, inst):
+    _spend(100 + _count(schema) + _count(inst))                     # 100: what starting the validator costs
+    if not _affordable(schema, inst): return None                   # not decided (P2C-02), as a validator error
     try: return Draft202012Validator(schema).is_valid(inst)
     except Exception: return None
 
@@ -286,22 +371,25 @@ def _candidates(S, depth=0):
         v = S.get(k)
         if _num(v): out += [v, v + 1, v - 1, v + 0.5, v - 0.5, int(v)]
     for k in ("minLength", "maxLength"):
-        if isinstance(S.get(k), int): out += ["a" * S[k], "a" * max(0, S[k] - 1), "a" * (S[k] + 1)]
+        if isinstance(S.get(k), int): out += ["a" * n for n in (S[k], max(0, S[k] - 1), S[k] + 1) if n <= MAX_CANDIDATE]
     out += list(S.get("enum", [])) + ([S["const"]] if "const" in S else [])
     if "items" in S or "minItems" in S or "maxItems" in S:
         for v in _candidates(S.get("items", {}), depth + 1)[:40]:
             n = max(1, S.get("minItems", 1) if isinstance(S.get("minItems"), int) else 1)
-            out.append([v] * n)
+            if n <= MAX_ITEMS and n * _size(v) <= MAX_CANDIDATE: out.append([v] * n)
     props = S.get("properties", {}) if isinstance(S.get("properties"), dict) else {}
     base = {}
     for k in S.get("required", []):
         cs = [v for v in _candidates(props.get(k, {}), depth + 1) if _valid(props.get(k, {}), v)]
         base[k] = cs[0] if cs else None
+    whole = _size(base)
+    if whole > MAX_CANDIDATE: return out
     out.append(dict(base))
     keys = list(props) + ["zz_extra"]
     for k in keys:
         for v in _candidates(props.get(k, {}), depth + 1)[:60]:
-            out.append(dict(base, **{k: v}))
+            _spend(1 + len(base))
+            if whole + _size(v) <= MAX_CANDIDATE: out.append(dict(base, **{k: v}))
     return out
 
 
@@ -323,10 +411,14 @@ def compare(old, new, direction="INPUT"):
     if not isinstance(outer, (dict, bool)) or not isinstance(inner, (dict, bool)): return "UNKNOWN", None
     # review round 18: a schema that is not a valid 2020-12 schema, or uses a pattern outside the dialect-safe fragment, is never decided
     # (no proof and no witness from a validator that may disagree with the declared ECMA-262 dialect)
-    if not (well_formed(outer) and well_formed(inner)): return "UNKNOWN", None
+    token = _LEFT.set([WORK])
     try:
+        _spend(50 * (_count(outer) + _count(inner)))                # well_formed reads each part of both a few dozen times
+        if not (well_formed(outer) and well_formed(inner)): return "UNKNOWN", None
         if contains(outer, inner): return "COMPATIBLE", None
         w = witness(outer, inner)
-    except (TypeError, ValueError, OverflowError, RecursionError):
+    except (TypeError, ValueError, OverflowError, RecursionError, MemoryError):
         return "UNKNOWN", None          # input the checker cannot decide is never COMPATIBLE (fail closed, J07 type 7)
+    finally:
+        _LEFT.reset(token)
     return ("BREAKING", w) if w is not None else ("UNKNOWN", None)

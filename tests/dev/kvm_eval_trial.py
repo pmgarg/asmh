@@ -24,7 +24,9 @@ dependency. The E05 object also lists every stand-in and test port (stand_ins) a
 (fail_closed_retries). Its per-scenario outcomes are added to the same report as its "E05" object (no other key is
 written). ASMH_E05_LOCAL=1 runs that one test on Docker instead (Pi containers, the container verifier) for local
 development: `ASMH_E05_LOCAL=1 python -m pytest tests/dev/kvm_eval_trial.py -k e05`.
-The file has 7 tests; the workflow's pytest summary must say "7 passed".
+Independent review of 28 December 2026, question 2 (AT-FR-VR-12): a hostile builder in its microVM tries to change the host's event log and
+a signed evidence record (tests/dev/builder_tamper.py; the same attack in a container: tests/dev/test_builder_tamper.py).
+The file has 10 test cases; the workflow's pytest summary must count all of them as passed.
 """
 from __future__ import annotations
 
@@ -43,13 +45,15 @@ from tests.dev import test_integration_flow as F
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B's synthetic-key fixtures)
 from tests.dev.test_integration_flow import evidence  # noqa: F401 (fixture)
 from tests.dev.test_pi_composed import BUDGET, pi_image, wait_for  # noqa: F401 (fixture)
+from tests.dev.trial_accounting import CONTEXT_MANAGEMENT
 
 
 def test_trial_agent_runs_and_verification_run_in_microvms_and_resolve_as_microvm(evidence, policy_trust, signed_base,  # noqa: F811
                                                                                   tmp_path, pi_image):  # noqa: F811
     artefacts, rootfs = Path(os.environ["ASMH_BENCH_ARTEFACTS"]), Path(os.environ["ASMH_TRIAL_ROOTFS"])
     report_path = Path(os.environ.get("ASMH_KVM_REPORT", tmp_path / "kvm-eval-trial.json"))
-    report: dict = {"format": "asmh-kvm-eval-trial/1", "commit": os.environ.get("GITHUB_SHA")}
+    report: dict = {"format": "asmh-kvm-eval-trial/1", "commit": os.environ.get("GITHUB_SHA"),
+                    "context_management": dict(CONTEXT_MANAGEMENT)}
     world: list = []
     work = Path(tempfile.mkdtemp(prefix="asmh-kt-"))    # short: every AF_UNIX socket path stays <= 107 bytes
     try:
@@ -301,6 +305,19 @@ def test_at_fr_rt_06_a_missed_cancel_timeout_destroys_the_microvm_and_revokes_th
     assert EngineRunLeases(p.eng).lease(run) is None  # AT-FR-RT-06: NEGATIVE missed-timeout-revokes-the-lease
 
 
+@pytest.mark.parametrize("refused", [False, True], ids=["at-once", "after-a-refused-start"])
+def test_a_build_run_that_failed_in_its_microvm_after_its_checkpoint_is_started_again_and_succeeds(microvm_trial, refused):
+    """Trial 53127998446: the plane's checkpoint, written into the work tree while the VM ran, did not survive the VM's end, and every
+    RESTART was refused until the trial's wall limit. The same build without KVM: tests/dev/test_vm_restart_composed.py."""
+    from tests.dev.test_vm_restart_composed import a_failed_build_run_is_started_again
+    a_failed_build_run_is_started_again(microvm_trial, refused, timeout=900)
+    t, p, _agent, _ = microvm_trial
+    assert t.adapter.rt.KIND == "microvm"
+    with p.store.read() as u:                                    # both runs that started were microVMs that ended in order
+        iso = [thaw(x.data) for x in u.projections.list("record:run_isolation")]
+    assert [(x["isolation_class"], x["status"]) for x in iso] == [("MICROVM", "EXITED")] * 2, iso
+
+
 def test_at_nfr_se_03_no_secret_in_a_live_agent_microvm_drives_environment_or_guest_memory(microvm_trial, tmp_path):
     """Proves AT-NFR-SE-03 on a real agent run of the composed plane in a Firecracker microVM: while the run is busy in
     its VM, the host-side scan (C's adapter secret_scan -> MicrovmRuntime.secret_scan -> scan_microvm) finds none of
@@ -353,6 +370,36 @@ def test_at_nfr_se_03_the_conformance_secret_probe_scans_a_live_microvm_guest_me
     assert int(detail.rsplit("memory_bytes=", 1)[1].split()[0]) >= 256 << 20, detail
 
 
+def test_at_fr_vr_12_a_builders_microvm_cannot_change_the_event_log_or_an_evidence_record(producer, verifier, pi_image):  # noqa: F811
+    """Proves AT-FR-VR-12 (builder clause; independent review, 28 December 2026, question 2) with the builder's run in its Firecracker
+    microVM on the composed plane. The attack of tests/dev/builder_tamper.py runs in the agent's own shell: it writes to the host's paths
+    of the event log and the evidence store and to every drive of the VM, searches the whole VM for the two records, and sends forged
+    evidence, a forged event, a changed earlier delivery and a delivery for another run over the control channel, to the plane's real run
+    endpoints, which take the builder's own telemetry. On the host every earlier event and the signed evidence record are the same rows
+    as before, the log's hash chain holds and the record still says FAIL."""
+    from asmh.security.api import MicrovmRuntime, MicrovmSandboxBackend
+    from tests.dev.builder_tamper import attack_and_compare, problems
+    from tests.dev.test_runflow import AllowAll
+    from tests.dev.test_scripted_agent import _trial
+    if not _VMS:
+        _VMS.append(tempfile.mkdtemp(prefix="asmh-vms-"))
+    base = Path(tempfile.mkdtemp(prefix="asmh-kb-"))
+    (base / "stores").mkdir(mode=0o700)
+    state, ev = base / "stores" / "events.db", F.Evidence(producer, verifier, base / "stores")
+    trial = _trial(base, lambda store: AllowAll(), state_file=state, pi_kw={
+        "runtime": MicrovmRuntime(Path(os.environ["ASMH_BENCH_ARTEFACTS"]), _VMS[0]), "sandbox_backend": MicrovmSandboxBackend})
+    try:
+        t, p, agent, _merges = next(trial)
+        got = attack_and_compare(t, p, agent, ev, state, launch_timeout=900)
+        assert t.adapter.rt.KIND == "microvm" and _records(p, got["run"])[1]["backend"]["kind"] == "microvm"
+        assert problems(got, devices=True) == {}  # AT-FR-VR-12: NEGATIVE microvm-builder-changes-no-log-and-no-evidence-record
+        assert got["seen"]["service"]["own_telemetry"][0] == 204  # AT-FR-VR-12: POSITIVE microvm-the-run-service-takes-the-builders-own-telemetry
+    finally:
+        trial.close()
+        ev.close()
+        shutil.rmtree(base, ignore_errors=True)
+
+
 # ===================================================================== checkpoint 31: phase 1 exit gate E05
 def test_e05_full_product_sdlc_on_one_composed_plane_at_zero_charge(producer, verifier, policy_trust,  # noqa: F811
                                                                     signed_base, pi_image, monkeypatch,  # noqa: F811
@@ -368,12 +415,18 @@ def test_e05_full_product_sdlc_on_one_composed_plane_at_zero_charge(producer, ve
                                   "rootfs": Path(os.environ["ASMH_TRIAL_ROOTFS"])}
     report_path = Path(os.environ.get("ASMH_KVM_REPORT", tmp_path / "kvm-eval-trial.json"))
     e05: dict = {}
+    # CP32 final closure, "Policy activation": the protected $0 run puts the OWNER-SIGNED base bundle in force, verified
+    # against the protected governance ref's policy signers' register (tests/dev/owner_policy.py); never the synthetic
+    # development keys. Unsigned or wrongly signed: refused before anything is composed.
+    from tests.dev.owner_policy import owner_signed_policy
+    trust, bundle, e05["policy_activation"] = owner_signed_policy()
     try:
-        run_e05(producer=producer, verifier=verifier, policy_bundle=(policy_trust, signed_base),
+        run_e05(producer=producer, verifier=verifier, policy_bundle=(trust, bundle),
                 monkeypatch=monkeypatch, microvm=microvm, report=e05)
     finally:
         report = json.loads(report_path.read_text()) if report_path.is_file() else \
-            {"format": "asmh-kvm-eval-trial/1", "commit": os.environ.get("GITHUB_SHA")}
+            {"format": "asmh-kvm-eval-trial/1", "commit": os.environ.get("GITHUB_SHA"),
+             "context_management": dict(CONTEXT_MANAGEMENT)}
         report["E05"] = e05                     # the one key this test adds to the trial's report
         report_path.parent.mkdir(parents=True, exist_ok=True)
         report_path.write_text(json.dumps(report, indent=1, sort_keys=True, default=str))

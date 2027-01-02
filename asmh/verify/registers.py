@@ -25,6 +25,15 @@ POSITIVE_LITERALS = frozenset({"PASS", "COMPATIBLE", "CALIBRATED", "CLOSED", "NO
                                "SUFFICIENT", "WAIVED", "CONFIRMED", "VALID", "READY"})
 # (the gate state literal for "does not apply" is guarded separately: tools/check_gate_state_writers.py allows one producer)
 
+# VER-08: decision functions with no caller on a running path: their callers are the release and promotion stages (phase 4). Each
+# works on its own and is tested; none of them holds anything back in a plane today, so no status may count them as working there.
+RELEASE_TIME_ONLY = (
+    "verify.validation:VerifierValidation.level_usable", "verify.validation:VerifierValidation.promotable",
+    "verify.product_validation:ProductValidationService.validation_ok",
+    "verify.product_validation:ProductValidationService.apv_items",
+    "verify.product_validation:ProductValidationService.product_evidence_current",
+    "verify.product_validation:assurance_report")
+
 # ------------------------------------------------------------------------------------------------ type 5: store provenance
 PROVENANCE_STORES = {
     "verify.product_store:ProductEvidenceStore": {
@@ -120,6 +129,7 @@ COMPARATORS = {
     "verify.product_runtime:sandbox_isolated": "no problems",
     "verify.product_validation:ProductValidationService.validation_ok": True,
     "verify.product_validation:ProductValidationService.apv_items": "PASS items",
+    "verify.product_validation:_recurrence": "NOT_RECURRED",
     "verify.manifest:runtime_manifest_current": True,
     "verify.judges:derive_calibration": "CALIBRATED",
     "verify.judges:JudgeRegistry.qualification": True,
@@ -140,7 +150,7 @@ COMPARATORS = {
     "verify.monitor:audit_run": "PASS",
     "verify.mutation:mutation_outcome": "PASS",
     "verify.validation:derive_verifier_validation": "VALID",
-    "verify.validation:_level_ok": True,
+    "verify.validation:_detected": True,
     "verify.validation:VerifierValidation.promotable": True,
     "verify.validation:VerifierValidation.level_usable": "READY",
     "verify.test_plan:profile_check_outcomes": "PASS",
@@ -162,11 +172,26 @@ COMPARATORS = {
 
 # Functions the scan finds that return a positive literal but decide nothing on their own (reason given).
 NOT_DECISIONS = {
+    "verify.approved_records:methods_in_force": "which approvals of the verification methods have not ended, for the plane to show or to name as ended; the "
+                                                "controller checks signature, time and its own ledger (verify.controller_approved.methods_in_force)",
+    "verify.approved_records:shown_records": "picks from the plane's log what it shows to the verification controller; the controller verifies the "
+                                             "signatures itself and decides (verify.controller_approved)",
+    "verify.reference_run:reference_runs": "whether a test sees a bound; one input of verify.test_analysis:vacuity_verdict, which decides. A "
+                                           "run without a result leaves OPEN, a question, never SEES (tests/dev/test_reference_run.py)",
+    "verify.reference_run:reference_runs.of": "one run of reference_runs: whether its outcome is PASS",
+    "verify.test_analysis:_ran": "names a run without a result UNAVAILABLE; a PASS here is held against the test (VACUOUS), never for it",
     "verify.recovery_qualification:_main": "CLI exit code for the person running a report; the decision is "
                                            "verify.recovery_qualification:accuracy_report (registered)",
     "verify.qualification:_main": "CLI exit code (0 when the report is VALID) for the person running a suite; the "
                                   "decision is verify.qualification:qualification_problems over the written result",
     "verify.rubrics:_is_pass_band": "reads a band's meaning; reached only through verify.rubrics:item_verdict (registered)",
+    "verify.test_jobs:ProtectedTestJobs._uncovered": "names the further tests to order for an obligation that has its first one; the "
+                                                     "readiness decision is verify.test_jobs:suite_status over the store",
+    "verify.test_jobs:ProtectedTestJobs._unexercised": "returns the criteria that still lack a usable test (what to order); the "
+                                                       "readiness decision is verify.test_jobs:suite_status over the store",
+    "verify.env_currency:EnvironmentChange._finish": "completes a re-pin the owner's GRANTED escalation already decided (SW3-10); recover_environment checks it",
+    "verify.product_validation:ProductValidationService._not_recurred": "selects committed PASS sessions; close_ticket still needs a person's decision",
+    "verify.oracles:_left_out": "FR-06-1: true makes the verdict FAIL, never a pass",
     "verify.oracles:_expected_output": "per-type evaluator reached only through verify.oracles:evaluate (registered)",
     "verify.oracles:_numerical": "as above",
     "verify.oracles:_property": "as above",

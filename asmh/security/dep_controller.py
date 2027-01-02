@@ -9,8 +9,8 @@ One path, from a requested lockfile to installed files, with no fact, hash or de
    vulnerability fact unknown, so the decision is ASK, never ALLOW) and the first upload time. It downloads the chosen
    wheel into the controller's own wheelhouse and hashes the bytes. Binary wheels only (no install-time scripts).
 2. **The closure is checked, not trusted.** Each wheel's own Requires-Dist (environment markers evaluated for the
-   target interpreter) must be satisfied by exactly one locked member, and every locked member must be reachable from
-   the root. Anything else is refused.
+   target interpreter, and the extras it asks of a member followed) must be satisfied by exactly one locked member, and
+   every locked member must be reachable from the root. Anything else is refused.
 3. **Policy.** `dep.add` of the root artifact (name, exact version, registry sha256, registry) goes through the PEP.
    ALLOW proceeds. ASK proceeds only with a GRANTED approval for exactly that scope under the active bundle (the PEP's
    own FR-POL-08 path). Otherwise the PEP creates the request and the controller reports APPROVAL_REQUIRED.
@@ -29,6 +29,7 @@ One path, from a requested lockfile to installed files, with no fact, hash or de
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import re
 import urllib.parse
@@ -37,19 +38,19 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from email.parser import Parser
 from pathlib import Path
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any, Callable, Iterator, Mapping, Sequence
 
-from asmh.core.api import PolicyDenied, ValidationError, record_digest, thaw
-from asmh.security.admission import NA, OrgContext, admit_closure
+from asmh.core.api import Outage, PolicyDenied, ValidationError, record_digest, shown_path, thaw
+from asmh.security.admission import NA, OrgContext, admit_closure, licence_families
 from asmh.security.dep_sources import GuardedFetcher, RegistrySource
 from asmh.security.dep_install import (ADMIT_SCOPE, EngineDependencyAdmissions, InstallRefused, InstallReport,
                                        _EXACT, _norm, bind_closure, install_admitted)
 from asmh.security.pep740 import verify_provenance
-from asmh.security.pep508 import (default_environment, eval_marker, parse_requirement, satisfies,  # noqa: F401
-                                  version_key)
+from asmh.security.pep508 import (default_environment, eval_marker, parse_requirement, requirement_extras,  # noqa: F401
+                                  satisfies, version_key)
 
 CONTROLLER_ACTOR = {"id": "asmh-dependency-controller", "kind": "service"}
-_SHA_HEX = re.compile(r"^[0-9a-f]{64}$")
+_SHA_HEX = re.compile(r"^[0-9a-f]{64}\Z")
 
 
 # ------------------------------------------------------------------------------------------------ registry
@@ -60,18 +61,43 @@ def _wheel_tags(filename: str) -> tuple[str, str, str] | None:
     return (parts[-3], parts[-2], parts[-1]) if len(parts) >= 5 else None
 
 
+def _stated_licence(info: Mapping[str, Any]) -> str | None:
+    """What the registry says of the licence: the expression, else the free field with the classifiers where these name a restricted licence that the
+    field does not (V-WDD-03). Only an expression can be permitted; of a licence text its beginning is kept, which is where it says its name."""
+    lic = info.get("license_expression") or info.get("license")
+    if isinstance(lic, str) and lic == info.get("license_expression") and lic.strip() and len(lic) <= 200 and "\n" not in lic:
+        return lic
+    lic = lic if isinstance(lic, str) and lic.strip() else None
+    if lic and (len(lic) > 200 or "\n" in lic.strip()):
+        lic = "licence text beginning: " + " ".join(lic[:2000].split())[:80]
+    said = " or ".join(c for c in info.get("classifiers") or () if isinstance(c, str) and c.startswith("License ::") and c != "License :: OSI Approved")[:500]
+    if not lic:
+        return said or None
+    return f"{lic} ({said})" if licence_families(said) - licence_families(lic) else lic
+
+
+def _runs_on(py: str, abi: str, major: int, minor: int) -> bool:
+    """PEP 425: whether CPython major.minor imports a wheel with this python tag and abi tag. A stable-ABI wheel (cp39-abi3) runs on
+    every later minor version, a pure one (py3, py310) on its own and every later one. asmh/evals/trusted_manifest.py has the same
+    rule in its own words, because it may import nothing (test_dep_controller compares the two)."""
+    m = re.fullmatch(r"(py|cp)(\d)(\d*)", py)
+    if m is None or int(m[2]) != major or int(m[3] or 0) > minor:
+        return False
+    if m[1] == "py":
+        return abi == "none"
+    return abi == "abi3" or (m[3] == str(minor) and abi in ("none", f"cp{major}{minor}"))
+
+
 def wheel_supported(filename: str, env: Mapping[str, str]) -> bool:
     t = _wheel_tags(filename)
     if t is None:
         return False
-    py, abi, plat = t
-    major, minor = env["python_version"].split(".")[:2]
-    pys = {"py3", f"py{major}{minor}", f"cp{major}{minor}"}
-    abis = {"none", "abi3", f"cp{major}{minor}"}
+    pys, abis, plat = t[0].split("."), t[1].split("."), t[2]
+    major, minor = (int(x) for x in env["python_version"].split(".")[:2])
     plats = {"any"} if env.get("platform_machine") != "x86_64" else {"any", "linux_x86_64"}
     ok_plat = any(p in plats or (p.startswith("manylinux") and p.endswith("_x86_64")
                                  and env.get("platform_machine") == "x86_64") for p in plat.split("."))
-    return bool(set(py.split(".")) & pys) and bool(set(abi.split(".")) & abis) and ok_plat
+    return ok_plat and any(_runs_on(py, abi, major, minor) for py in pys for abi in abis)
 
 
 @dataclass(frozen=True)
@@ -104,12 +130,29 @@ class PypiRegistry:
         self.base = source.api
 
     def _json(self, path: str, accept: str = "application/json") -> dict[str, Any] | None:
-        status, body, _ = self.fetcher.get(self.base + path, api=True, accept=accept)
+        status, body, _ = self._get(self.base + path, api=True, accept=accept)
         if status == 404:
             return None
         if status != 200:
             raise PolicyDenied(f"registry {self.registry} answered {status} for {path} (facts unknown)")
-        return json.loads(body)
+        try:
+            doc = json.loads(body)
+        except ValueError as e:
+            raise Outage(f"registry {self.registry}: the answer for {path} is not JSON ({e})") from None
+        if not isinstance(doc, dict):
+            raise Outage(f"registry {self.registry}: the answer for {path} is not the registry's document")
+        return doc
+
+    def _get(self, url: str, *, api: bool, accept: str = "*/*") -> tuple[int, bytes, str]:
+        """The fetcher's answer; SW2-04: a registry that does not answer usably now (no connection, a cut answer, 5xx, a
+        rate limit) is an Outage. It is no fact about the dependency and no decision on it."""
+        try:
+            status, body, final = self.fetcher.get(url, api=api, accept=accept)
+        except (OSError, http.client.HTTPException) as e:
+            raise Outage(f"registry {self.registry} did not answer for {url}: {type(e).__name__}: {e}"[:500]) from e
+        if status in (408, 425, 429) or status >= 500:
+            raise Outage(f"registry {self.registry} answered {status} for {url}")
+        return status, body, final
 
     def _provenance(self, q: str, version: str, filename: str, sha_hex: str, pinned: str | None) -> dict[str, Any]:
         if self.source.provenance != "pep740":
@@ -167,12 +210,10 @@ class PypiRegistry:
         digest = str((w.get("digests") or {}).get("sha256") or "")
         if not _SHA_HEX.match(digest):
             raise PolicyDenied(f"{name} {version}: the registry publishes no sha256 for {w['filename']}")
-        lic = info.get("license_expression") or info.get("license") or None
-        if isinstance(lic, str) and (len(lic) > 200 or "\n" in lic):
-            lic = None                                        # a licence text, not an expression: unknown
+        lic = _stated_licence(info)
         wheelhouse.mkdir(parents=True, exist_ok=True)
         dest = wheelhouse / Path(w["filename"]).name
-        status, body, _final = self.fetcher.get(str(w.get("url") or ""), api=False)
+        status, body, _final = self._get(str(w.get("url") or ""), api=False)
         if status != 200:
             raise PolicyDenied(f"{name} {version}: download answered {status}")
         got = hashlib.sha256(body).hexdigest()
@@ -255,24 +296,44 @@ class DependencyController:
             self._check_closure(_norm(root), {f.name: f for f in fetched})
         return resolved, fetched
 
-    def _check_closure(self, root: str, by_name: Mapping[str, FetchedArtifact]) -> None:
+    def _needs(self, root: str, artifact: Callable[[str], FetchedArtifact | None]) -> Iterator[tuple[str, str, str, str]]:
+        """Every requirement in force of `root` and of what it needs: (the package that asks, its words, the package asked, the
+        specifier). `artifact(name)`: the locked artifact, or None for a package the lock does not have."""
         reached, todo = set(), [(root, ())]
         while todo:
             n, extras = todo.pop()
             if (n, extras) in reached:
                 continue
             reached.add((n, extras))
-            for text in by_name[n].requires:
+            f = artifact(n)
+            for text in f.requires if f is not None else ():
                 dep, spec, marker = parse_requirement(text)
-                env_ok = marker is None or any(eval_marker(marker, {**self.env, "extra": x}) for x in (extras or ("",)))
-                if not env_ok:
-                    continue
-                if dep not in by_name:
-                    raise InstallRefused(f"{n} requires {text!r}, which is not in the locked closure")
-                if spec and not satisfies(by_name[dep].version, spec):
-                    raise InstallRefused(f"{n} requires {text!r}; the lock has {dep} {by_name[dep].version}")
-                todo.append((dep, ()))
-        extra = sorted(set(by_name) - {n for n, _ in reached})
+                if marker is None or any(eval_marker(marker, {**self.env, "extra": x}) for x in (extras or ("",))):
+                    yield n, text, dep, spec
+                    todo.append((dep, requirement_extras(text)))     # SEC-10: the extras asked of it need their packages too
+
+    def lock_of(self, root: str, versions: Mapping[str, str]) -> list[str]:
+        """The names among `versions` (name -> exact version) that `root` needs, itself included, by the wheels' own
+        Requires-Dist. What `versions` does not have is left out: `request` then refuses the closure and names it."""
+        got: dict[str, FetchedArtifact | None] = {}
+
+        def artifact(n: str) -> FetchedArtifact | None:
+            if n not in got:
+                got[n] = self.registry.fetch(n, str(versions[n]), self.wheelhouse, self.env,
+                                             pinned_publisher=self.org.trusted_publishers.get(n)) if n in versions else None
+            return got[n]
+        root = _norm(root)
+        return sorted({root} | {dep for _, _, dep, _ in self._needs(root, artifact) if dep in versions})
+
+    def _check_closure(self, root: str, by_name: Mapping[str, FetchedArtifact]) -> None:
+        reached = {root}
+        for n, text, dep, spec in self._needs(root, by_name.get):
+            if dep not in by_name:
+                raise InstallRefused(f"{n} requires {text!r}, which is not in the locked closure")
+            if spec and not satisfies(by_name[dep].version, spec):
+                raise InstallRefused(f"{n} requires {text!r}; the lock has {dep} {by_name[dep].version}")
+            reached.add(dep)
+        extra = sorted(set(by_name) - reached)
         if extra:
             raise InstallRefused(f"locked members {extra} are not required by the root (not part of its closure)")
 
@@ -343,24 +404,27 @@ class DependencyController:
     def _admission_approval(self, view_digest: str, decision: Mapping[str, Any], subject) -> tuple[str | None, str]:
         """(granted id or None, pending/new request id)."""
         binds = {"policy_bundle_digest": decision["bundle"]["digest"]}
-        from asmh.policy.api import binds_digest
+        from asmh.policy.api import asker, binds_digest
         gid = self.approvals.find_grant(self.project_id, ADMIT_SCOPE[0], ADMIT_SCOPE[1], view_digest,
                                         binds_digest(binds))
         if gid:
             return gid, gid
         # cp22 Fpolicy-02: a review asked under a superseded bundle is STALE, never "waiting" or a refusal now
+        who, author = asker(subject), str(subject.get("principal") or "unknown")
         prior = self.approvals.scope_outcome(self.project_id, ADMIT_SCOPE[0], ADMIT_SCOPE[1], view_digest,
-                                             binds_digest(binds))
-        if prior and prior[1] in ("DENIED", "EXPIRED"):
+                                             binds_digest(binds), who)
+        if prior and prior[1] == "EXPIRED" and self.approvals.may_ask_again(prior[0], who):   # CR-0081
+            return None, self.approvals.ask_again(prior[0], asked_for=who, requested_by=dict(CONTROLLER_ACTOR), authors=[author])
+        if prior and prior[1] in ("DENIED", "REVOKED", "EXPIRED"):
             raise InstallRefused(f"the review of this exact dependency view was {prior[1].lower()} "
                                  "(expiry counts as deny)")
         if prior:
-            return None, prior[0]
+            return None, self.approvals.wait_for(prior[0], who, author)          # V-TA-02: its expiry is this run's DENY too
         rid = self.approvals.request(
             project_id=self.project_id, kind="ASK", required_role="security_approver",
             scope={"action": ADMIT_SCOPE[0], "target": ADMIT_SCOPE[1], "params_digest": view_digest},
             binds=binds, subject=("policy_scope", view_digest), requested_by=dict(CONTROLLER_ACTOR),
-            authors=[str(subject.get("principal") or "unknown")], expires_in_s=86400)
+            authors=[author], expires_in_s=86400, asked_for=who)
         return None, rid
 
     # ---- the two entry points
@@ -495,7 +559,50 @@ FOREIGN_MANIFESTS = frozenset({
     "pnpm-lock.yaml", "bun.lockb", "go.mod", "go.sum", "Cargo.toml", "Cargo.lock", "Gemfile", "Gemfile.lock",
     "composer.json", "composer.lock", "pom.xml", "build.gradle", "build.gradle.kts", "packages.config", "mix.exs",
     "pubspec.yaml", "Podfile", "vcpkg.json", "conanfile.txt", "conanfile.py", "deno.json", "deno.lock"})
-_FOREIGN_RE = re.compile(r"^(requirements|constraints)[^/]*\.(txt|in)$|\.(csproj|fsproj|vbproj)$")
+# pip's own names, alone or as a part (requirements-dev.txt, dev-requirements.txt, requirements/dev.txt), and .NET projects
+FOREIGN_RE = re.compile(r"(^|/)([^/]*[-_.])?(requirements|constraints)[^/]*\.(txt|in)$|(^|/)requirements(/[^/]+\.(txt|in))?$"
+                        r"|\.(csproj|fsproj|vbproj)$")
+_PIP_NAMES = frozenset({"requirements.txt", "requirements.in", "constraints.txt", "constraints.in"})
+_FOREIGN_FOLDED = frozenset(n.casefold() for n in FOREIGN_MANIFESTS)
+
+
+def _pip_reads(data: bytes) -> bool:
+    """Whether pip could read this as a requirements file: pip stops at the first line that is neither a requirement, an
+    option nor a path, so prose is no dependency declaration whatever its name (V-SB-10). pip reads other encodings too: what is
+    not UTF-8 counts as one (V-RB-05)."""
+    try:
+        text = re.sub(r"\\\r?\n", " ", data.decode("utf-8-sig"))
+    except UnicodeDecodeError:
+        return True
+    lines = [x for x in (re.sub(r"(^|\s)#.*$", "", raw).strip() for raw in text.splitlines()) if x]
+    return bool(lines) and all(_pip_line(x) for x in lines)
+
+
+def _pip_line(line: str) -> bool:
+    # an option, a path that may hold spaces, one word (a name, path or address), a URL
+    if line.startswith(("-", ".", "/")) or not re.search(r"\s", line) or "@" in line:
+        return True
+    try:
+        _name, spec, _marker = parse_requirement(re.split(r"\s--", line)[0])
+    except ValidationError:
+        return False
+    return not spec or re.fullmatch(r"\s*(~=|===?|!=|<=?|>=?)[^,]+(,\s*(~=|===?|!=|<=?|>=?)[^,]+)*,?\s*", spec) is not None
+
+
+def foreign_manifest(path: str, read: Callable[[str], bytes | None] | None = None) -> bool:
+    """Whether `path` declares dependencies of a tool the controller does not mediate. Read without regard to case: a
+    package manager on a file system that ignores case takes `Package.json` for package.json (SEC-12). A pyproject.toml
+    or asmh.deps.json in another case is one too: the checks read only the exact name. `read` gives the content of the
+    text files whose name only resembles pip's (docs/non-functional-requirements.txt); without it, or when it cannot be read,
+    such a file counts as a manifest."""
+    folded = path.casefold()
+    name, own = folded.rsplit("/", 1)[-1], path.rsplit("/", 1)[-1]
+    if name in _FOREIGN_FOLDED or name in _PIP_NAMES or (name in ("pyproject.toml", DEPS_FILE) and own != name):
+        return True
+    if not FOREIGN_RE.search(folded):
+        return False
+    data = read(path) if read is not None and name.endswith((".txt", ".in")) else None
+    return data is None or _pip_reads(data)
 
 
 def _pyproject_problems(path: Path) -> list[str]:
@@ -520,10 +627,10 @@ def _pyproject_problems(path: Path) -> list[str]:
 def merge_dependency_problems(tree: Path, ctl: "DependencyController", *, subject: Mapping[str, Any]) -> list[str]:
     problems: list[str] = []
     for p in sorted(tree.rglob("*")):
-        rel = p.relative_to(tree)
+        rel = Path(shown_path(str(p.relative_to(tree))))      # V-RD-04
         if ".git" in rel.parts or not p.is_file():
             continue
-        if p.name in FOREIGN_MANIFESTS or _FOREIGN_RE.search(p.name):
+        if foreign_manifest(rel.as_posix(), lambda _p, p=p: p.read_bytes()):
             problems.append(f"{rel}: a dependency manifest the controller does not mediate (unsupported ecosystem "
                             f"or installer): refused")
         elif p.name == "pyproject.toml":

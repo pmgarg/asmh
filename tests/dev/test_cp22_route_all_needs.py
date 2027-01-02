@@ -352,6 +352,7 @@ def test_p07_has_no_gap_for_the_same_design_without_the_unsupported_need():
     w = World()
     _world_design(w, [ob("TO-A", ["IF-API"], [AC[1], AC[2]], trigger=("CALL", "POST /readings"))],
                   {1: TEXTS[AC[10]], 2: text()})
+    w.sign_methods()
     ok, why = preds().design_coverage_complete(w.ctx())
     assert ok, why
     esc: list = []

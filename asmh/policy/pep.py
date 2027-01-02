@@ -7,7 +7,7 @@ under the current policy bundle (FR-POL-08). Otherwise:
 
 * ASK without a grant: an ASK approval request is created for the authorised human the decision names (once per
   scope) and `ApprovalRequired` is raised with its id; the caller suspends the run if it cannot continue (FR-POL-05).
-  A request for this scope that was DENIED or EXPIRED makes the action denied (expiry counts as deny).
+  A request for this scope that was DENIED or EXPIRED, or whose grant was REVOKED, makes the action denied (expiry counts as deny).
 * DEFER raises `Deferred`; DENY raises `PolicyDenied`, or `RejectionLimitReached` (with `suspend_run`) once the run has
   `rejection_limit` denials (default 3, FR-POL-08). The control plane counts the run's DENYs in the decision log itself
   and suspends the run (asmh.sched RejectionLimitSuspension on the composed run endpoints: K2 T07 with R05, reason
@@ -59,6 +59,11 @@ def policy_scope_binds(registry: Any) -> Callable[[Any, str], Mapping[str, Any] 
         active = registry.active()
         return None if active is None else {"policy_bundle_digest": active[0].ref()["digest"]}
     return provider
+
+
+def _requester(subj: Mapping[str, Any]) -> dict[str, str]:
+    return {"id": str(subj.get("principal") or "unknown"),
+            "kind": subj.get("kind") if subj.get("kind") in ("human", "agent_role", "service") else "service"}
 
 
 def _cite(d: Mapping[str, Any], decided: Callable[[Mapping[str, Any]], None],
@@ -204,7 +209,7 @@ class PolicyEnforcementPoint:
         if self.approvals is None:
             raise ApprovalRequired("the action needs an approval", decision=d)
         a, project = inp["action"], inp["project"]["id"]
-        from asmh.policy.approvals import binds_digest
+        from asmh.policy.approvals import asker, binds_digest
         current = binds_digest(ask_binds(d))
         gid = self.approvals.find_grant(project, a["type"], a["target"], a["params_digest"], current)
         if gid:
@@ -214,8 +219,11 @@ class PolicyEnforcementPoint:
             return self.admitted_effect(inp, lambda: execute(a), d)
         # cp22 Fpolicy-02: a request asked under a superseded bundle is STALE, not "waiting" (and its expiry is no
         # refusal of the current binding): only records bound to the current bundle are an outcome here
-        prior = self.approvals.scope_outcome(project, a["type"], a["target"], a["params_digest"], current)
-        if prior and prior[1] in ("DENIED", "EXPIRED"):
+        prior = self.approvals.scope_outcome(project, a["type"], a["target"], a["params_digest"], current,
+                                             asker(inp.get("subject") or {}))
+        if prior and prior[1] == "EXPIRED" and self._may_ask_again(prior[0], inp, d):
+            self._ask_again(prior[0], inp, d)
+        if prior and prior[1] in ("DENIED", "REVOKED", "EXPIRED"):
             # cp22 Fpolicy-03: the refusal is a DENY of this run's action: logged as its own policy.decided DENY so it
             # counts toward the run's rejection limit and the same parameters are not retried (FR-POL-08)
             denied = self.engine.derived_deny(inp, d, f"ask_approval_{prior[1].lower()}")
@@ -226,25 +234,52 @@ class PolicyEnforcementPoint:
                                             decision=denied, approval_id=prior[0], run_id=run_id, suspend_run=True)
             raise PolicyDenied(msg, decision=denied, approval_id=prior[0])
         if prior:
-            raise ApprovalRequired("the action is waiting for its approval", decision=d, approval_id=prior[0])
+            self._waits_for(prior[0], inp, d)
         self._request(inp, d)
 
     def known_ask_outcome(self, inp: Mapping[str, Any], d: Mapping[str, Any]) -> tuple[str, str] | None:
         """CR-0033 / CP27-03 (the run permission decider's `ask_outcome` for PolicyEngine.decide): the known outcome of
-        this ASK's exact scope under the bundle it is asked under: ("GRANTED", grant id), ("DENIED" | "EXPIRED",
+        this ASK's exact scope under the bundle it is asked under: ("GRANTED", grant id), ("DENIED" | "REVOKED" | "EXPIRED",
         approval id), or None (no approval service, nothing asked yet, or still waiting). The same lookups as `_ask`."""
         if self.approvals is None:
             return None
         a, project = inp["action"], inp["project"]["id"]
-        from asmh.policy.approvals import binds_digest
+        from asmh.policy.approvals import asker, binds_digest
         current = binds_digest(ask_binds(d))
         gid = self.approvals.find_grant(project, a["type"], a["target"], a["params_digest"], current)
         if gid:
             return "GRANTED", gid
-        prior = self.approvals.scope_outcome(project, a["type"], a["target"], a["params_digest"], current)
-        if prior and prior[1] in ("DENIED", "EXPIRED"):
+        prior = self.approvals.scope_outcome(project, a["type"], a["target"], a["params_digest"], current,
+                                             asker(inp.get("subject") or {}))
+        if prior and prior[1] in ("DENIED", "REVOKED", "EXPIRED"):
+            if prior[1] == "EXPIRED" and self._may_ask_again(prior[0], inp, d):
+                return None                          # CR-0081: another run's expiry: this run's ASK is asked again
             return prior[1], prior[0]
         return None
+
+    def _may_ask_again(self, rid: str, inp: Mapping[str, Any], d: Mapping[str, Any]) -> bool:
+        """The approval service's rule; and a run that asked this scope before `d` waited for the request that expired: its DENY."""
+        from asmh.policy.approvals import asker
+        a, run_id = inp["action"], (inp.get("subject") or {}).get("run_id")
+        if run_id and any(x.decision == "ASK" and x.decision_id != d.get("decision_id") and x.params_digest == a["params_digest"]
+                          and x.action_type == a["type"] for x in self.engine.run_decisions(run_id)):
+            return False
+        return self.approvals.may_ask_again(rid, asker(inp.get("subject") or {}))
+
+    def _waits_for(self, rid: str, inp: Mapping[str, Any], d: Mapping[str, Any]) -> None:
+        """Another run opened the request: its expiry is this run's DENY too, also after a third run asked again (V-TA-02)."""
+        from asmh.policy.approvals import asker
+        subj = inp.get("subject") or {}
+        raise ApprovalRequired("the action is waiting for its approval", decision=d,
+                               approval_id=self.approvals.wait_for(rid, asker(subj), _requester(subj)["id"]))
+
+    def _ask_again(self, rid: str, inp: Mapping[str, Any], d: Mapping[str, Any]) -> None:
+        from asmh.policy.approvals import asker
+        subj = inp.get("subject") or {}
+        who = _requester(subj)
+        new = self.approvals.ask_again(rid, asked_for=asker(subj), requested_by=who, authors=[who["id"]])
+        raise ApprovalRequired("the action needs an approval (nobody answered the earlier request)", decision=d,
+                               approval_id=new)
 
     def request_approval(self, inp: Mapping[str, Any], d: Mapping[str, Any]) -> None:
         """The ASK has no outcome yet: its approval request for the authorised human it names, once per scope (an
@@ -256,21 +291,23 @@ class PolicyEnforcementPoint:
             raise ApprovalRequired("the action's approval was decided after this request", decision=d,
                                    approval_id=known[1])
         a, project = inp["action"], inp["project"]["id"]
-        from asmh.policy.approvals import binds_digest
+        from asmh.policy.approvals import asker, binds_digest
         prior = self.approvals.scope_outcome(project, a["type"], a["target"], a["params_digest"],
-                                             binds_digest(ask_binds(d)))
+                                             binds_digest(ask_binds(d)), asker(inp.get("subject") or {}))
+        if prior and prior[1] == "EXPIRED":         # not a known outcome above, so this run may ask it again
+            self._ask_again(prior[0], inp, d)
         if prior:
-            raise ApprovalRequired("the action is waiting for its approval", decision=d, approval_id=prior[0])
+            self._waits_for(prior[0], inp, d)
         self._request(inp, d)
 
     def _request(self, inp: Mapping[str, Any], d: Mapping[str, Any]) -> None:
         a, project = inp["action"], inp["project"]["id"]
         ask, subj = d["ask"], inp.get("subject") or {}
-        requester = {"id": str(subj.get("principal") or "unknown"),
-                     "kind": subj.get("kind") if subj.get("kind") in ("human", "agent_role", "service") else "service"}
+        requester = _requester(subj)
+        from asmh.policy.approvals import asker
         rid = self.approvals.request(
             project_id=project, kind=ask["approval_kind"], required_role=ask["required_role"],
             scope={"action": a["type"], "target": a["target"], "params_digest": a["params_digest"]},
             binds=ask_binds(d), subject=(ASK_SUBJECT, a["params_digest"]), requested_by=requester,
-            authors=[requester["id"]], expires_in_s=ask["expires_in_s"])
+            authors=[requester["id"]], expires_in_s=ask["expires_in_s"], asked_for=asker(subj))
         raise ApprovalRequired("the action needs an approval", decision=d, approval_id=rid)

@@ -8,7 +8,7 @@ import pathlib
 import pytest
 
 from asmh.core.api import PolicyDenied, ValidationError
-from asmh.evals.api import (AdmissionAuthority, AdmissionVerifier, ComparisonSpec, EvalConfiguration,
+from asmh.evals.api import (GRADING, AdmissionAuthority, AdmissionVerifier, ComparisonSpec, EvalConfiguration,
                             ReviewerCredential, TrialResult, render_markdown, run_comparison)
 from tests.dev.config_fixture import BASE
 
@@ -46,6 +46,8 @@ def admit(task, sealed=False):
 
 def cspec(id_, cand, cfgs, tasks, purpose="DESCRIPTIVE", **kw):
     adm = tuple(admit(t, sealed=purpose == "ACCEPTANCE") for t in tasks)
+    kw.setdefault("grading", GRADING)
+    kw.setdefault("own_report", ())
     return ComparisonSpec(id_, cand, tuple(cfgs), tuple(tasks), purpose=purpose, admissions=adm, **kw)
 
 
@@ -87,12 +89,61 @@ class Table:
     def run(self, c, task, trial, budget, admitted):
         self.calls.append((c.id, task, trial, budget))
         if (c.id, task, trial) in self.infra:
-            return TrialResult({t: "passed" for t in admitted}, 0.2, "INFRA_FAILURE", "runner lost", ENV)
+            return TrialResult({t: "passed" for t in admitted}, 0.2, "INFRA_FAILURE", "runner lost", ENV, grading=GRADING)
         ok = (trial / 5) <= self.rates[c.id] + 1e-9
-        return TrialResult({t: "passed" if ok else "failed" for t in admitted}, self.spend, environment_digest=ENV)
+        return TrialResult({t: "passed" if ok else "failed" for t in admitted}, self.spend, environment_digest=ENV,
+                           grading=GRADING)
 
 
 RATES = {"asmh": 0.8, "plain": 0.4, "bon": 0.6, "seq": 0.6}
+
+
+EQUAL = dict.fromkeys(("asmh", "plain", "bon", "seq"), 0.6)
+
+
+def _verdicts(rates, infra=()):
+    rep = run(spec(purpose="ACCEPTANCE"), Table(rates, infra=infra))
+    return rep, {x["baseline"]: x["verdict"] for x in rep["comparisons"]}
+
+
+def test_no_configuration_is_better_because_the_other_ones_trials_were_lost():
+    """V-WAA-02: two equal configurations, one of five trials of the baseline lost in each task: it said BETTER, +0.20."""
+    assert set(_verdicts(EQUAL)[1].values()) == {"NO_DIFFERENCE"}
+    rep, said = _verdicts(EQUAL, {("plain", t, 1) for t in TASKS})
+    assert said == {"plain": "NOT_ESTABLISHED", "bon": "NO_DIFFERENCE", "seq": "NO_DIFFERENCE"}
+    (x,) = [x for x in rep["comparisons"] if x["baseline"] == "plain"]
+    assert x["mean_difference"] > 0.1 and x["p_holm"] < 0.05                 # the zeros stay in the numbers (C17.3)
+    assert "NOT_ESTABLISHED: the difference is claimed for neither side" in render_markdown(rep)
+    # the other direction: the candidate lost them, and no baseline is better for it
+    rep, said = _verdicts(EQUAL, {("asmh", t, 1) for t in TASKS})
+    assert set(said.values()) == {"NOT_ESTABLISHED"}
+
+
+def test_a_difference_that_lost_trials_cannot_explain_is_still_claimed():
+    assert _verdicts({**EQUAL, "plain": 0.0}, {("plain", TASKS[0], 1)})[1]["plain"] == "BETTER"
+    assert _verdicts({**EQUAL, "asmh": 0.0}, {("asmh", TASKS[0], 1)})[1]["plain"] == "WORSE"
+    assert _verdicts({**EQUAL, "asmh": 1.0, "plain": 0.4}, {("asmh", t, 1) for t in TASKS})[1]["plain"] == "BETTER"   # its own losses only hurt it
+
+
+METRICS = {"sequence": {"strict_sequence_success": True, "final_state_success": True, "recovered": False, "per_step_success_rate": 1.0,
+                        "cumulative_regression_rate": 0.0, "cumulative_regression": []},
+           "project": {"REQUIREMENT_COVERAGE": 1.0, "BUILD_SUCCESS": True, "PUBLIC_INTERFACE_COMPATIBILITY": None, "REPO_INTEGRATION": None,
+                       "COMPLETE_PRODUCT_SUCCESS": True, "required_obligations": ["BUILD_SUCCESS"]}}
+
+
+def test_the_report_names_the_tasks_where_best_of_n_had_nothing_to_choose_by():
+    """V-P0-03: four corpus tasks have no visible test, so every sample scores 0 and the first is graded; the figure's name says more."""
+    import dataclasses
+
+    class Samples(Table):
+        def run(self, c, task, trial, budget, admitted):
+            seen = {"samples": 2, "visible_tests": 0 if task in TASKS[:2] else 3}
+            return dataclasses.replace(super().run(c, task, trial, budget, admitted), metrics={
+                **METRICS, **({"choice": seen} if c.id == "bon" else {})})
+    rep = run(spec(), Samples(RATES))
+    assert {c["id"]: c.get("no_choice") for c in rep["configurations"]} == {"asmh": None, "plain": None, "seq": None, "bon": list(TASKS[:2])}
+    assert f"no visible test, so its first sample that ended was graded and the others bought nothing: {', '.join(TASKS[:2])}." in render_markdown(rep)
+    assert "visible test" not in render_markdown(run(spec(), Table(RATES)))
 
 
 def test_report_has_n_means_intervals_paired_tests_and_matched_values():
@@ -110,6 +161,8 @@ def test_report_has_n_means_intervals_paired_tests_and_matched_values():
                 for c in rep["configurations"]}) == 1
     md = render_markdown(rep)
     assert "95% interval" in md and "p (Holm)" in md and "| asmh | CANDIDATE | 12 | 60 |" in md
+    assert "1 of 60 trials of asmh were lost by the infrastructure and count 0 in its score" in md and "* task-00/trial-1: " in md
+    assert "trials of plain" not in md
     json.dumps(rep)
     assert run(spec(purpose="ACCEPTANCE"), Table(RATES, infra={("asmh", "task-00", 1)}))["report_digest"] \
         == rep["report_digest"]
@@ -163,7 +216,7 @@ class OneOversized(Table):
     def run(self, c, task, trial, budget, admitted):
         r = super().run(c, task, trial, budget, admitted)
         if (c.id, task, trial) == ("bon", "task-05", 3):
-            return TrialResult(r.outcomes, 45.0, environment_digest=ENV)
+            return TrialResult(r.outcomes, 45.0, environment_digest=ENV, grading=GRADING)
         return r
 
 
@@ -303,7 +356,7 @@ def test_public_issuer_cannot_admit_sealed_and_public_reviews_cannot_authorise_a
                      admitted_tests=_tests_of("t"), manifest=manifest("t", "SEALED"))
     s = spec()                                                    # public TRAINING admissions
     acc = ComparisonSpec(s.id, s.candidate, s.configurations, s.tasks, purpose="ACCEPTANCE", admissions=s.admissions,
-                         environment_digest=ENV)
+                         environment_digest=ENV, grading=GRADING, own_report=())
     with pytest.raises(PolicyDenied, match="ACCEPTANCE needs SEALED"):
         run(acc, Table(RATES))
     with pytest.raises(PolicyDenied, match="never count toward acceptance"):
@@ -353,7 +406,7 @@ class Subset(Table):
             out.pop(admitted[0])
         else:
             out["extra::t9"] = "passed"
-        return TrialResult(out, r.spend_usd)
+        return TrialResult(out, r.spend_usd, grading=GRADING)
 
 
 @pytest.mark.parametrize("mode", ["subset", "extra"])
@@ -402,7 +455,8 @@ def test_sealed_comparison_needs_the_registry(tmp_path):
 def test_descriptive_run_on_sealed_tasks_also_consumes_the_set(tmp_path):
     reg, cred = sealed_registry(TASKS, tmp_path)
     s = _acc()
-    desc = ComparisonSpec(s.id, s.candidate, s.configurations, s.tasks, purpose="DESCRIPTIVE", admissions=s.admissions)
+    desc = ComparisonSpec(s.id, s.candidate, s.configurations, s.tasks, purpose="DESCRIPTIVE", admissions=s.admissions,
+                          grading=GRADING)
     run_comparison(desc, Table(RATES), VERIFIER, sets=reg, set_credential=cred)
     assert reg.get(SID).state == "RETIRED"
 
@@ -453,7 +507,7 @@ def test_trial_in_other_environment_invalidates_comparison():
         def run(self, c, task, trial, budget, admitted):
             r = super().run(c, task, trial, budget, admitted)
             if (c.id, task, trial) == ("plain", "task-03", 2):
-                return TrialResult(r.outcomes, r.spend_usd, r.status, r.detail, "sha256:" + "f" * 64)
+                return TrialResult(r.outcomes, r.spend_usd, r.status, r.detail, "sha256:" + "f" * 64, grading=GRADING)
             return r
     rep = run(spec(purpose="ACCEPTANCE"), Drift(RATES))
     assert rep["status"] == "INVALID" and rep["comparisons"] == []
@@ -492,7 +546,7 @@ class SlowTable(Table):
                 raise RuntimeError("provider key found in guest output")
             tr = super().run(c, task, trial, budget, admitted)
             if (c.id, task, trial) == self.overspend:
-                tr = TrialResult(tr.outcomes, budget * 3, tr.status, tr.detail, tr.environment_digest)
+                tr = TrialResult(tr.outcomes, budget * 3, tr.status, tr.detail, tr.environment_digest, grading=GRADING)
                 with self.lock:
                     self.started_at_overspend_return = len(self.calls)
             return tr
@@ -545,3 +599,62 @@ def test_parallel_reservations_never_exceed_the_matched_budget():
 def test_parallel_bound(bad):
     with pytest.raises(ValidationError):
         run_comparison(spec(), Table(RATES), VERIFIER, parallel=bad)
+
+
+# ---------------------------------------------------------------- P0EV-01 (owner decision 31): how a result was graded
+def test_an_acceptance_comparison_needs_the_separated_grading_and_every_trial_says_it():
+    with pytest.raises(PolicyDenied, match="needs grading SEPARATE_PROCESS"):
+        run(spec(purpose="ACCEPTANCE", grading=None), Table(RATES))
+    with pytest.raises(ValidationError, match="unknown grading method"):
+        run(spec(grading="MY_OWN/1"), Table(RATES))
+
+    class Beside(Table):
+        def run(self, c, task, trial, budget, admitted):
+            r = super().run(c, task, trial, budget, admitted)
+            return TrialResult(r.outcomes, r.spend_usd, environment_digest=ENV) if (task, trial) == ("task-03", 2) else r
+    rep = run(spec(purpose="ACCEPTANCE"), Beside(RATES))
+    assert rep["status"] == "INVALID" and rep["comparisons"] == [] and "graded by None" in rep["budget_violations"][0]["reason"]
+    good = run(spec(purpose="ACCEPTANCE"), Table(RATES))
+    assert good["status"] == "COMPLETE" and good["grading"] == GRADING and "QUARANTINED" not in render_markdown(good)
+    assert spec(grading=None).digest() != spec().digest()
+
+
+@pytest.mark.parametrize("own, why", [(None, "nobody measured"), (("task-00::test_x",), "task-00::test_x")])
+def test_a_separate_process_alone_qualifies_no_score(own, why):
+    """External review of 28 December, CR-0097: what rests only on the candidate's own report is not established."""
+    from asmh.evals.api import grading_problem, sr23_promotion
+    from asmh.evals.protocol import require_separated_grader
+    from asmh.router.api import check_routing_change
+    from tests.dev.test_router import table
+    with pytest.raises(PolicyDenied, match=why):
+        run(spec(purpose="ACCEPTANCE", own_report=own), Table(RATES))
+    rep = run(spec(own_report=own), Table(RATES))                       # a descriptive report may be made, and says so
+    assert why in grading_problem(rep) and "QUARANTINED scores" in render_markdown(rep) and any(why in e for e in sr23_promotion(rep, "asmh")["errors"])
+    new = copy.deepcopy(table())
+    new["entries"]["IMPLEMENTATION"]["model_version"] = "2026-12-01"
+    new["eval_report_ref"] = rep["report_digest"]
+    assert any("own report" in e for e in check_routing_change(table(), new, reports=lambda r: rep, verify_report=lambda r: True))
+    grader = type("G", (), {"grading": GRADING, **({} if own is None else {"own_report": own})})()
+    with pytest.raises(PolicyDenied, match="own report"):
+        require_separated_grader(grader)
+    assert spec(own_report=own).digest() != spec().digest() and grading_problem(run(spec(), Table(RATES))) is None
+
+
+@pytest.mark.parametrize("path", ["candidates/cr-0006-baseline/report.json", "candidates/review-05/regrade-report.json",
+                                  "candidates/review-05/multistep-report.json"])
+def test_the_scores_of_phase_0_are_quarantined(path):
+    """Their digests still verify, they are shown as descriptive, and no way of reading them makes them decide something."""
+    from asmh.evals.api import grading_problem, sr23_promotion, verify_report_digest
+    from asmh.router.api import check_routing_change
+    from tests.dev.test_router import table
+    rep = json.loads((ROOT / path).read_text())
+    assert verify_report_digest(rep) and "quarantined" in grading_problem(rep) and "QUARANTINED scores" in render_markdown(rep)
+    assert any("quarantined" in e for e in sr23_promotion(rep, "plain_agent")["errors"])
+    old = table()
+    new = copy.deepcopy(old)
+    new["entries"]["IMPLEMENTATION"]["model_version"] = "2026-12-01"
+    new["eval_report_ref"] = rep["report_digest"]
+    assert any("descriptive only" in e for e in check_routing_change(old, new, reports=lambda r: rep, verify_report=verify_report_digest))
+    relabelled = {**rep, "grading": GRADING}                         # the label is under the digest: it cannot be added afterwards
+    assert not verify_report_digest(relabelled)
+    assert (ROOT / path).parent.joinpath("QUARANTINE.md").is_file()

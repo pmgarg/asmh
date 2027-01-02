@@ -1,29 +1,9 @@
 {
   "purpose": "Requirements whose frozen acceptance test is NOT fully proven on the candidate, from the checkpoint 24 per-AT pass (workers w1-w5) and the builder. tools/requirement_checklist.py keeps every row listed here at most PARTIAL, even when a test names its AT id. blocked_on: CODE = builder work still to do; KVM = needs the KVM runner job; OWNER = needs an owner key, setting, threshold or decision; CR = needs an owner-approved change request; REVIEW = only the independent reviewer can decide whether the evidence kind suffices; PHASE = the clause belongs to a later phase's component by the frozen plan.",
   "rows": {
-    "FR-RT-06": {
-      "blocked_on": "KVM",
-      "reason": "cancel within the timeout, the conformance cancel deadline and the timeout path (sandbox destroyed, lease revoked) are proven on the container runtime (test_at_recovery_cancel.py); the microVM timeout path is built (MicrovmRuntime.destroy: forced kill, VMM reaped and isolation record ended before R11; host-side tests in test_cp24_microvm_cancel_scan.py) and waits for its KVM run (kvm-eval-trial, kvm-role-sandbox; cells per AT in candidates/integration/cp24-kvm-cells.md)"
-    },
-    "FR-POL-07": {
-      "blocked_on": "KVM",
-      "reason": "needs the kvm-role-sandbox workflow run on the candidate (cells per AT in candidates/integration/cp24-kvm-cells.md)"
-    },
-    "FR-RT-10": {
-      "blocked_on": "KVM",
-      "reason": "needs the kvm-role-sandbox workflow run on the candidate (cells per AT in candidates/integration/cp24-kvm-cells.md)"
-    },
     "NFR-SE-01": {
-      "blocked_on": "KVM",
-      "reason": "needs the kvm-role-sandbox workflow run on the candidate (cells per AT in candidates/integration/cp24-kvm-cells.md); the clause 'on every release of the harness' has no release gate in phase 1 (owner/CR decision)"
-    },
-    "FR-RL-05": {
-      "blocked_on": "KVM",
-      "reason": "needs the kvm-role-sandbox workflow run on the candidate (cells per AT in candidates/integration/cp24-kvm-cells.md)"
-    },
-    "NFR-SE-03": {
-      "blocked_on": "KVM",
-      "reason": "host-side filesystem, environment and memory-dump scans of live container sandboxes are composed into the conformance probe and proven (test_at_secrets.py); the microVM scan (scan_microvm: the VMM's memory with the guest's, environments, drive images, mounts) is built and composed into the adapter's secret_scan and live_scan (host-side tests in test_cp24_microvm_cancel_scan.py) and waits for its KVM run (kvm-eval-trial, kvm-role-sandbox; cells per AT in candidates/integration/cp24-kvm-cells.md)"
+      "blocked_on": "OWNER",
+      "reason": "the escape and egress suite passes in every Z4 role microVM on the candidate (kvm-role-sandbox; map PROVES for this release); the clause 'on every release of the harness' needs a release gate that phase 1 does not have: owner disposition (release-phase gate) required"
     },
     "FR-RT-12": {
       "blocked_on": "REVIEW",
@@ -38,8 +18,8 @@
       "reason": "owner decision 11 (2026-12-23), CR-0046: deployment target chosen in phase 4; CR-0052 (2026-12-24): the GitHub product-repository adapter moves to phase 4 (phase 1 uses a local Git repository on the controller's host). Phase 1 inspection (CR-0052 cl.3) in tests/dev/test_cp30_at_d1.py::test_at_fr_ad_03_*: exactly Pi, Anthropic, the local Git product repository and Web/SaaS, no deployment target; a second runtime, provider, repository or profile fails. Reported: \"GitHub adapter deferred to phase 4 (CR-0052)\", deployment target \"chosen in phase 4 (CR-0046)\""
     },
     "FR-VR-14": {
-      "blocked_on": "KVM",
-      "reason": "CR-0043 (APPROVED, owner decision 8, 2026-12-23, \"Approve all ten\"): the candidate is read-only in every verifier role and builds write to a separate output folder; container and composed evidence in tests/dev/test_cp30_vr14_readonly.py (real Docker and the composed plane; map row PROVES at COMPOSED level). The microVM observation is the KVM cell kvm:kvm-verify-executor:own_tests_isolation, which passes only when its guest probe test_read_only_root_and_no_protected_tests passes (asmh/verify/microvm_selftest.py:89: a write to /ws/x is refused, decision 8); that probe was added after the last ingested kvm-verify-executor run (commit 27b772c7), so it waits for a kvm-verify-executor run on the candidate; the independent reviewer must accept CR-0043 (mandatory row)"
+      "blocked_on": "REVIEW",
+      "reason": "CR-0043 (APPROVED, owner decision 8): the candidate is read-only in every verifier role and builds write to a separate output folder; composed evidence tests/dev/test_cp30_vr14_readonly.py and the microVM observation kvm:kvm-verify-executor:own_tests_isolation (guest probe test_read_only_root_and_no_protected_tests; PASSED in CP32 kvm-verify-executor run 51679910989 on 7252da42). Remaining: the independent reviewer reviews the second clause (unsupported claims recorded as gaps) with the composed evidence and accepts CR-0043"
     },
     "FR-VR-21": {
       "blocked_on": "REVIEW",

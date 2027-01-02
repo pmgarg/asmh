@@ -15,6 +15,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import parse_qsl, urlsplit
 
+from asmh.core.api import BodyTooLarge, body_length
+from asmh.core.interfaces import parse_json
+
 MAX_BODY = 4 * 1024 * 1024
 
 
@@ -58,13 +61,19 @@ def make_server(app: Any, host: str = "127.0.0.1", port: int = 0, *,
 
         def _go(self) -> None:
             u = urlsplit(self.path)
-            n = int(self.headers.get("Content-Length") or 0)
-            if n > MAX_BODY:
+            try:
+                n = body_length(self.headers, MAX_BODY)
+            except BodyTooLarge as e:
+                self.close_connection = True         # the body stays unread: it is not the next request
                 return self._send(413, {"type": "urn:asmh:problem:validation", "title": "Payload too large",
-                                        "status": 413, "detail": f"body above {MAX_BODY} bytes"}, problem=True)
+                                        "status": 413, "detail": str(e)}, problem=True)
+            except ValueError as e:
+                self.close_connection = True
+                return self._send(400, {"type": "urn:asmh:problem:validation", "title": "Validation failed",
+                                        "status": 400, "detail": str(e)}, problem=True)
             raw = self.rfile.read(n) if n else b""
             try:
-                body = json.loads(raw) if raw else None
+                body = parse_json(raw) if raw else None
             except ValueError:
                 return self._send(400, {"type": "urn:asmh:problem:validation", "title": "Validation failed",
                                         "status": 400, "detail": "request body is not JSON"}, problem=True)

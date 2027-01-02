@@ -28,20 +28,24 @@
 """
 from __future__ import annotations
 
+import logging
+import subprocess
 import threading
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Mapping
 
-from asmh.core.api import (AsmhError, Command, Conflict, NotFound, PolicyDenied, PreconditionFailed, ReadView, Unavailable,
+from asmh.core.api import (AsmhError, Command, Conflict, NotFound, Outage, PolicyDenied, PreconditionFailed, ReadView, Unavailable,
                            ValidationError, new_id, record_digest, thaw)
 from asmh.verify.enforcement import monitor_open, unaudited_run
-from asmh.verify.attempts import (attempt_regression, attempt_tests, executor_of, finish_attempt, recover_attempts,
+from asmh.verify.attempts import (level_selection, attempt_regression, attempt_tests, executor_of, finish_attempt, recover_attempts,
                                    start_attempt)
 from asmh.verify.environments import record_environment
 from asmh.verify.jobs import CONTROLLER, order_verification_job
 from asmh.verify.obligations import BUILD_TASK_KINDS
-from asmh.verify.service import LEVEL4_PENDING, own_test_failures
+from asmh.verify.service import LEVEL4_PENDING, ExecutorUnavailable, own_test_failures
 from asmh.thread.api import obligation_set_problem
+
+log = logging.getLogger("asmh.verify.flow")
 
 MAX_VERIFY_ERRORS = 2     # controller refusals of one run's verification job before T10 (run 31)
 
@@ -254,31 +258,23 @@ class VerificationController:
             if cur is not None and not cur.done.is_set():
                 raise Conflict(f"a verification job of task {task_id} is running")
             self._jobs[task_id] = job
-        pid = p.data["project_id"]
-        expected = [dict(e) for e in expected]
-        from asmh.verify.build_jobs import committed_task_expected, current_unrouted, expected_set_problem
-        # Fverify-02: the expected set is derived from committed state (task + current design), never the caller's
-        committed = committed_task_expected(self.engine, task_id)
-        mismatch = expected_set_problem(expected, committed) if committed is not None else None
-        if mismatch:
-            job.done.set()
-            with self._lock:
-                if self._jobs.get(task_id) is job:
-                    self._jobs.pop(task_id, None)
-            raise PolicyDenied(f"verification refused: {mismatch} (Fverify-02: the committed set is verified, "
-                               "never a caller's)")
-        unrouted = current_unrouted(self.engine, pid, committed if committed is not None
-                                    else [e.get("id") for e in expected])
-        if unrouted:
-            # CP22-05: re-checked here from committed state whoever built the job (no alternate route): refused before
-            # any attempt or verifier call; the worker takes the bounded refusal route (_verification_error)
-            job.done.set()
-            with self._lock:
-                if self._jobs.get(task_id) is job:
-                    self._jobs.pop(task_id, None)
-            raise PolicyDenied(f"verification refused: obligations without a verification route under the current "
-                               f"approved criteria (CP22-05): {unrouted}")
-        try:
+        try:                                       # FR-05-3: an error in these questions closes the job as well
+            pid = p.data["project_id"]
+            expected = [dict(e) for e in expected]
+            from asmh.verify.build_jobs import committed_task_expected, current_unrouted, expected_set_problem
+            # Fverify-02: the expected set is derived from committed state (task + current design), never the caller's
+            committed = committed_task_expected(self.engine, task_id)
+            mismatch = expected_set_problem(expected, committed) if committed is not None else None
+            if mismatch:
+                raise PolicyDenied(f"verification refused: {mismatch} (Fverify-02: the committed set is verified, "
+                                   "never a caller's)")
+            unrouted = current_unrouted(self.engine, pid, committed if committed is not None
+                                        else [e.get("id") for e in expected])
+            if unrouted:
+                # CP22-05: re-checked here from committed state whoever built the job (no alternate route): refused before
+                # any attempt or verifier call; the worker takes the bounded refusal route (_verification_error)
+                raise PolicyDenied(f"verification refused: obligations without a verification route under the current "
+                                   f"approved criteria (CP22-05): {unrouted}")
             # review CP16-01: every execution is its own immutable attempt, committed BEFORE the verifier is called
             aid = start_attempt(self.engine, pid, subject={"kind": "task", "id": task_id}, run_id=run_id,
                                 candidate=candidate, clock=self.clock)
@@ -350,7 +346,7 @@ class VerificationController:
         record_environment(self.engine, pid, dict(run.executor))     # N03/N04: resolvable isolation
         finish_attempt(self.engine, pid, aid, "EXECUTED", clock=self.clock, executor=dict(run.executor),
                        evidence_ids=ids, outcome=run.outcome, tests=attempt_tests(run),
-                       regression=attempt_regression(run))             # checkpoint 24: FR-VR-07
+                       regression=attempt_regression(run), levels=level_selection(run))      # FR-VR-07; VER-06
         job_rec = dict(thaw(p.data.get("verification_job")) or {})
         if job_rec.get("run_id") == run_id and job_rec.get("by") == CONTROLLER["id"]:
             # what this run verified against (B's current_versions_of reads it back: verification_versions)
@@ -499,13 +495,18 @@ class VerificationController:
                                 note="verification controller: empty obligation set (non-build task)")
         return obs
 
-    def complete(self, task_id: str) -> dict:
+    def complete(self, task_id: str, *, again: bool = False) -> dict:
         """K2 T12 (VERIFYING -> SUCCEEDED, trigger verifier.done) as the controller, once an obligation set of the current
-        run is recorded. The composed guards decide; a refusal is returned with its failed guards, never retried around."""
+        run is recorded. The composed guards decide; a refusal is returned with its failed guards, never retried around.
+        ``again``: a later turn over a task refused before looks first and records no second rejection: an event per round
+        would pass for progress, so a run that only waits for a person would never be seen waiting."""
         p = self._task(task_id)
+        cmd = Command("task", task_id, "T12", p.version, dict(CONTROLLER),
+                      f"T12:{task_id}:{p.data.get('current_run_id')}", p.data["project_id"])
+        if again and (failed := self.engine.check(cmd)):
+            return {"task": task_id, "action": "T12_REFUSED", "reason": "T12: guard failed", "failed": [str(f) for f in failed]}
         try:
-            self.engine.transition(Command("task", task_id, "T12", p.version, dict(CONTROLLER),
-                                           f"T12:{task_id}:{p.data.get('current_run_id')}", p.data["project_id"]))
+            self.engine.transition(cmd)
         except PreconditionFailed as e:
             return {"task": task_id, "action": "T12_REFUSED", "reason": str(e),
                     "failed": thaw(e.extensions.get("failed"))}
@@ -517,19 +518,26 @@ class VerificationController:
         :meth:`settle_non_build` then :meth:`complete`. Build kinds: ``build_job(request)`` returns the keyword arguments of
         :meth:`verify_task` (candidate, repo, plan, builder, ...) or None when it cannot serve the request yet; then
         :meth:`complete`. A request it cannot serve stays pending and is reported (action WAITING), never settled."""
-        out = []
+        out: list[dict] = []
+        outage: BaseException | None = None      # SW2-05: an outage met for one task: raised once the others had theirs
         self.recover(project_id)                 # CP16-01: no STARTED attempt outlives a controller crash unrecorded
         for tid in self.settled_unfinished(project_id):
-            # a build task whose obligation set of the current run is recorded but which is still VERIFYING (the
-            # controller stopped between recording and T12, or an earlier T12 was refused without a route)
+            # a task whose obligation set of the current run is recorded but which is still VERIFYING (the controller
+            # stopped between recording and T12, a person had to decide first, or an earlier T12 was refused without a route)
             if self.waits is not None and self.waits.held(project_id, f"task-verification:{tid}"):
                 # checkpoint 23 F-core-03 audit: an escalated verification is not completed either until released
                 out.append({"task": tid, "action": "HELD",
                             "reason": "the owner's escalation of this verification's wait is open (not run until released)"})
                 continue
-            res = self.complete(tid)
-            if res["action"] == "T12_REFUSED":
-                res = self._route_or_wait(project_id, tid, res)
+            try:
+                res = self.complete(tid, again=True)
+                if res["action"] == "T12_REFUSED":
+                    res = self._route_or_wait(project_id, tid, res)
+            except (ExecutorUnavailable, Outage, OSError, subprocess.SubprocessError) as e:
+                outage = outage or e
+                continue
+            except Exception as e:  # noqa: BLE001 - SW2-05: contained to this task, counted, never a success
+                res = self._contained(project_id, tid, e)
             out.append(res)
         for r in self.pending(project_id):
             tid = r["subject"]["id"]
@@ -560,6 +568,13 @@ class VerificationController:
                     except (ValidationError, PolicyDenied) as e:
                         out.append(self._verification_error(tid, e))
                         continue
+                    except (AsmhError, ExecutorUnavailable, OSError, subprocess.SubprocessError):
+                        raise
+                    except Exception as e:  # noqa: BLE001 - SW2-05: an input nobody foresaw is met again by every repeat
+                        # of the same verification: recorded and bounded like a job the controller refuses (T10, owner)
+                        log.exception("verification of task %s raised", tid)
+                        out.append(self._verification_error(tid, e))
+                        continue
                     res = self.complete(tid)
                     res["run_outcome"] = getattr(run, "outcome", None)
                     if res["action"] == "T12_REFUSED":
@@ -569,17 +584,37 @@ class VerificationController:
                 else:
                     self.settle_non_build(tid, expected_of=expected_of)
                     res = self.complete(tid)
+                    if res["action"] == "T12_REFUSED":
+                        res = self._route_or_wait(project_id, tid, res)
+            except Outage as e:
+                outage = outage or e
+                continue
             except (Unavailable, Conflict, ValidationError) as e:
                 res = {"task": tid, "action": "WAITING", "reason": f"{type(e).__name__}: {e}"}
             except AsmhError as e:
                 res = {"task": tid, "action": "ERROR", "reason": f"{type(e).__name__}: {e}"}
+            except (ExecutorUnavailable, OSError, subprocess.SubprocessError) as e:
+                outage = outage or e
+                continue
+            except Exception as e:  # noqa: BLE001 - SW2-05: contained to this task, counted, never a success
+                res = self._contained(project_id, tid, e)
             out.append(res)
         if self.waits is not None:
             out = [self._bounded(project_id, res) for res in out]
         if self.checkpoint is not None:
             from asmh.verify.verification_checkpoints import checkpoint_verifying
             self.checkpoint_report = checkpoint_verifying(self.engine, self.checkpoint, project_id)
+        if outage is not None:
+            raise outage
         return out
+
+    @staticmethod
+    def _contained(project_id: str, task_id: str, e: Exception) -> dict:
+        """SW2-05: a refusal or fault of ONE task's turn: logged and reported as that task's ERROR (a counted wait: the
+        owner is asked at the bound); the tasks after it have their turn."""
+        log.warning("verification turn of task %s (project %s): %s: %s", task_id, project_id, type(e).__name__, e,
+                    exc_info=not isinstance(e, AsmhError))
+        return {"task": task_id, "action": "ERROR", "reason": f"{type(e).__name__}: {e}"[:1000]}
 
     def _bounded(self, project_id: str, res: dict) -> dict:
         """Checkpoint 23 B7: a WAITING verification of a task is counted (escalated at the bound); progress clears it."""
@@ -590,7 +625,9 @@ class VerificationController:
         # checkpoint 23 F-core-03 N1: an ERROR, a refused T12 left unrouted or a ROUTE_ERROR is no progress: it counts
         # toward the bound like WAITING and never resets it (an alternating WAITING / error task is still escalated)
         if res.get("action") in COUNTED_VERIFICATION_WAITS:
-            b = self.waits.observe(project_id, key, str(res.get("reason") or "waiting"), details={"task": tid})
+            # a standing refusal is bounded by the clock alone: a record per round would pass for progress, and a trial with
+            # nothing left to do would run to its round limit instead of saying STALLED
+            b = self.waits.observe(project_id, key, str(res.get("reason") or "waiting"), details={"task": tid}, count=not res.get("standing"))
             res = dict(res, bound=b)
             if b["action"] != "WAIT_COUNTED":
                 res["action"] = b["action"]
@@ -615,6 +652,8 @@ class VerificationController:
         if unaudited:
             return dict(res, action="WAITING", monitor=unaudited,
                         reason=f"T12 refused while the builder run has no trusted trajectory audit: {unaudited}")
+        if self._task(task_id).data.get("kind") not in BUILD_TASK_KINDS:
+            return dict(res, standing=True)      # no candidate, so nothing to repair: the refusal stands until a recorded fact changes
         res["route"] = self.route_failure(task_id, f"{res.get('reason')}: {res.get('failed')}")
         return res
 
@@ -645,8 +684,9 @@ class VerificationController:
                 "limit": MAX_VERIFY_ERRORS}
 
     def settled_unfinished(self, project_id: str) -> list[str]:
-        """Build tasks of the project still VERIFYING whose current run already has the controller's obligation set
-        (and was not stopped): T12 must be decided for them, then the failure route if refused. Checkpoint 30 cold
+        """Tasks of the project still VERIFYING whose current run already has the controller's obligation set (and was not
+        stopped): T12 must be decided for them, then the failure route if refused. A task that is no build is one of them:
+        a discovery refused only until the owner answered was never looked at again. Checkpoint 30 cold
         review C1 (finding 5): the controller's OWN record (obligation_set_problem, as the T12 guard), not a set whose
         `by` merely names it."""
         out = []
@@ -654,7 +694,7 @@ class VerificationController:
             view = ReadView(u)
             for t in u.projections.list("task"):
                 d = t.data
-                if t.state != "VERIFYING" or d.get("project_id") != project_id or d.get("kind") not in BUILD_TASK_KINDS:
+                if t.state != "VERIFYING" or d.get("project_id") != project_id:
                     continue
                 obs, stop = d.get("obligation_set"), d.get("verification_stop")
                 run_id = d.get("current_run_id")

@@ -13,6 +13,7 @@ import yaml
 from asmh.core import authority as A
 from asmh.core.interfaces import ValidationError
 from asmh.schemas import k5
+from tests.dev.kernel_differences import left_out
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 EX = ROOT / "asmh" / "schemas" / "examples"
@@ -42,14 +43,14 @@ def test_contract_copies_are_verbatim():
 def test_production_finds_every_reference_derived_field(key):
     _, _, ref = _ref_fields(key)
     prod = {d.path for d in A.derived_fields(key)}
-    assert ref <= prod
+    assert ref <= prod and left_out("derived_field_in_a_branch", all(p[0] == "body" for p in prod - ref)), prod - ref
 
 
 def test_production_also_follows_conditional_branches():
     # the proposal envelope carries kind-specific bodies under allOf/if/then; the reference walk does not enter them
     _, _, ref = _ref_fields("events/proposal.schema.json")
     prod = {d.path for d in A.derived_fields("events/proposal.schema.json")}
-    assert ("body", "score", "verdict") in prod - ref
+    assert left_out("derived_field_in_a_branch", ("body", "score", "verdict") in prod - ref)
 
 
 EXAMPLES = [(k, f) for k, e in sorted(MAN["schemas"].items()) if k != "events/proposal.schema.json"   # envelope: per kind

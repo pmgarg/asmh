@@ -33,16 +33,16 @@ import os
 import shutil
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
-from asmh.core.api import ValidationError, bytes_digest, canonical_json, record_digest
+from asmh.core.api import AsmhError, ValidationError, bytes_digest, canonical_json, documents, record_digest
 from asmh.thread.api import EvidenceRejected
 from asmh.verify.protected_store import CONTROLLER, ProtectedTestStore
 from asmh.verify.service import DockerExecutor, VerificationPlan, VerifierService
 from asmh.verify.typed_records import sign_typed_record, verify_typed_record
-from asmh.verify.validation import MANDATORY_LEVELS, SEEDING_METHODS, SuiteCandidate, VerifierValidation
+from asmh.verify.validation import MANDATORY_LEVELS, SEEDING_METHODS, SuiteCandidate, VerifierValidation, derive_verifier_validation
+from asmh.core.api import workdirs
 
 SUITE_FORMAT = "asmh-verifier-suite/1"
 RESULT_FORMAT = "asmh-verifier-qualification/1"
@@ -54,12 +54,23 @@ QUALIFICATION_PROJECT = "prj_01J00000000000000000000Q01"     # the report's proj
 QUALIFICATION_TASK = "tsk_01J00000000000000000000Q02"
 
 
+# asmh packages besides asmh/verify whose code or contracts decide a verdict: the commit's tree and digests (core), the
+# K5 shapes a result must have (schemas), design facts (arch), the evidence it is signed as (thread)
+# checks and gate bindings (gates), signatures and the microVM plan (security), the limits and approval bindings (policy), the
+# requirement bindings (req), the secret patterns a redaction mark is judged by (context), the recorded checkout a
+# task's work began with (adapters), whose order revokes evidence (evals: the register of owners). Every package asmh/verify imports; a test keeps the list equal to its imports.
+VERDICT_ROOTS = ("adapters", "arch", "context", "core", "evals", "gates", "policy", "req", "schemas", "security", "thread")
+
+
 def verifier_version(executor: Any) -> str:
-    """Digest of the verifier's code (every asmh/verify source, by relative path) and of the executor's identity."""
+    """Digest of the verifier's code (every asmh/verify source, by relative path), of the code and contracts outside it
+    that also decide a verdict (VERDICT_ROOTS, VER-08) and of the executor's identity (its image digest covers the runner
+    image's files)."""
     h = hashlib.sha256()
-    for p in sorted(VERIFY_ROOT.rglob("*")):
-        if p.is_file() and p.suffix in (".py", ".json", ".sh") and "__pycache__" not in p.parts:
-            h.update(str(p.relative_to(VERIFY_ROOT)).encode() + b"\0" + p.read_bytes() + b"\0")
+    for root in (VERIFY_ROOT, *(VERIFY_ROOT.parent / r for r in VERDICT_ROOTS)):
+        for p in sorted(root.rglob("*")):
+            if p.is_file() and p.suffix in (".py", ".json", ".sh", ".yaml") and "__pycache__" not in p.parts:
+                h.update(str(p.relative_to(VERIFY_ROOT.parent)).encode() + b"\0" + p.read_bytes() + b"\0")
     ident = dict(executor.identity())
     return f"asmh-verifier@sha256:{hashlib.sha256(h.digest() + canonical_json(ident)).hexdigest()}"
 
@@ -77,7 +88,7 @@ def suite_digest(root: Path) -> str:
 
 
 def load_manifest(root: Path) -> dict:
-    m = json.loads((root / "suite.json").read_text(encoding="utf-8"))
+    m = documents.read(root / "suite.json", "the verifier suite")
     if m.get("format") != SUITE_FORMAT:
         raise ValidationError(f"not a verifier suite ({SUITE_FORMAT})")
     if m.get("kind") not in SUITE_KINDS or not isinstance(m.get("id"), str) or not m["id"]:
@@ -187,7 +198,7 @@ def _store(root: Path, m: Mapping) -> ProtectedTestStore:
 
 def _git(cwd: Path, *a: str) -> str:
     return subprocess.run(["git", "-c", "user.name=qualification", "-c", "user.email=q@asmh", *a], cwd=cwd, check=True,
-                          capture_output=True, text=True).stdout.strip()
+                          capture_output=True, text=True, errors="backslashreplace").stdout.strip()
 
 
 def candidates(root: Path, m: Mapping, executor: Any, work: Path) -> list[SuiteCandidate]:
@@ -228,11 +239,8 @@ def remove_tree(path: Path, executor: Any) -> None:
     release = getattr(executor, "release", None)
     if release is not None:
         release(path)
-    for dirpath, dirnames, _files in os.walk(path):
-        for d in [dirpath, *(os.path.join(dirpath, n) for n in dirnames)]:
-            if not os.path.islink(d) and os.stat(d).st_uid == os.getuid():
-                os.chmod(d, 0o700)
-    shutil.rmtree(path)
+    if not workdirs.remove_tree(path):
+        raise OSError(f"{path} could not be removed")
 
 
 def run_suite(root: Path, *, executor: Any = None, clock=lambda: "2026-12-13T00:00:00Z") -> dict:
@@ -242,7 +250,7 @@ def run_suite(root: Path, *, executor: Any = None, clock=lambda: "2026-12-13T00:
     m = load_manifest(root)
     digest_before = suite_digest(root)
     version = verifier_version(executor)
-    tmp = Path(tempfile.mkdtemp(prefix="asmh-qualify-"))
+    tmp = Path(workdirs.make("qualify"))
     try:
         rep, detail = VerifierValidation(QUALIFICATION_PROJECT, clock).validate(
             version, candidates(root, m, executor, tmp))
@@ -280,9 +288,36 @@ def qualification_problems(envelope: Mapping, executor: Any, approved_suites: It
         rep, b, _who = verify_typed_record(envelope, verifier, REPORT_SCHEMA)
     except EvidenceRejected as e:
         return [f"the qualification is not authenticated K3 evidence: {e}"]
+    return result_problems(rep, b, executor, approved_suites, required_isolation=required_isolation)
+
+
+def count_problems(rep: Mapping) -> list[str]:
+    """VIR-02: the status recomputed from the report's own signed counts (SR-18, the policy's thresholds or stricter ones the
+    report names). A status, a rate or a threshold that the counts do not give is never believed."""
+    try:
+        rows, th, status = derive_verifier_validation(rep.get("per_level") or [], (rep.get("suite") or {}).get("known_good_candidates"),
+                                                      rep.get("thresholds"))
+        levels = [r["level"] for r in rows]
+        same = rows == [{k: r.get(k) for k in ("level", "detected", "missed", "false_alarms", "fnr", "fpr")} for r in rep["per_level"]] \
+            and th == dict(rep.get("thresholds") or {}) and len(set(levels)) == len(levels)
+        seeded = sum(r["detected"] + r["missed"] for r in rows)
+    except (AsmhError, AttributeError, KeyError, TypeError, ValueError) as e:
+        return [f"the qualification's counts are malformed ({type(e).__name__})"]
+    out = [] if status == "VALID" else ["the qualification's counts do not meet the policy's thresholds: its status is INVALID"]
+    if not same:
+        out.append("the qualification's rates or thresholds are not the ones its counts and the policy give")
+    if seeded != (rep.get("suite") or {}).get("seeded_defect_candidates"):
+        out.append("the qualification's levels do not count every seeded candidate of its suite")
+    return out
+
+
+def result_problems(rep: Mapping, b: Mapping, executor: Any, approved_suites: Iterable[str], *, required_isolation: str) -> list[str]:
+    """Why an AUTHENTICATED report ``rep``, bound to ``b`` (suite, verifier_version, executor), does not qualify the current
+    verifier. The caller has verified the signature over both (K3 evidence here, the owner's in asmh.evals.heldout_approval)."""
     out = []
     if rep.get("status") != "VALID":
         out.append(f"the qualification is not VALID ({rep.get('status')})")
+    out += count_problems(rep)
     if rep.get("verifier_version") != b.get("verifier_version") or b.get("verifier_version") != verifier_version(executor):
         out.append("the qualification was measured on another verifier version (code or executor changed since)")
     ex = dict(b.get("executor") or {})
@@ -338,6 +373,10 @@ def _main(argv: list[str] | None = None) -> int:
     rows = {x["level"]: x for x in res["report"]["per_level"]}
     print(f"{res['suite']['kind']} {res['suite']['id']} {res['suite']['digest']}: {res['report']['status']} "
           + " ".join(f"L{lv} det={x['detected']} miss={x['missed']} fa={x['false_alarms']}" for lv, x in sorted(rows.items())))
+    incomplete = {c for d in res["detail"].values() for c in d["incomplete"]}
+    if incomplete:                      # counts only: a held-out suite's candidate ids stay in the owner's result file
+        print(f"INCOMPLETE: the verifier did not complete on {len(incomplete)} candidate(s) (a missing level or an ERROR): "
+              "an infrastructure failure, not a verdict; repair it and run the suite again")
     return 0 if res["report"]["status"] == "VALID" else 1
 
 
@@ -345,5 +384,5 @@ if __name__ == "__main__":
     sys.exit(_main())
 
 
-__all__ = ["RESULT_FORMAT", "SUITE_FORMAT", "load_manifest", "qualification_problems", "result_digest", "run_suite",
+__all__ = ["RESULT_FORMAT", "SUITE_FORMAT", "load_manifest", "qualification_problems", "result_digest", "result_problems", "run_suite",
            "sign_result", "suite_digest", "verifier_version"]

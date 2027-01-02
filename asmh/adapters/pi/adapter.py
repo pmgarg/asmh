@@ -21,7 +21,6 @@ from __future__ import annotations
 import hashlib
 import json
 import shutil
-import tempfile
 import threading
 from pathlib import Path
 from typing import Any, Callable, Collection, Mapping, Sequence
@@ -38,12 +37,13 @@ from asmh.adapters.tools import TOOLS, admit_tools
 from asmh.context.api import select_strategy
 from asmh.adapters.proposal_tool import TOOL_NAMES as PROPOSAL_TOOLS, proposal_config
 from asmh.core.interfaces import PolicyDenied, bytes_digest, record_digest
+from asmh.core.api import workdirs
 
 IMAGE = "asmh-pi-runtime:dev"
 PI_VERSION = "0.73.1"
 SRC = Path(__file__).resolve().parents[2]                     # the asmh package directory
 CODE_FILES = ("adapters/pi/runtime.py", "adapters/pi/channel.py", "adapters/pi/asmh_extension.ts",
-              "adapters/pi/adapter.py", "adapters/tools.py", "adapters/shim.py", "adapters/sdk.py",
+              "adapters/pi/adapter.py", "adapters/tools.py", "adapters/proposal_tool.py", "adapters/shim.py", "adapters/sdk.py",
               "adapters/middleware.py", "adapters/contracts/middleware-baseline.yaml", "context/loop.py",
               "context/bundle.py", "adapters/container/stores.py")
 HOOKS = [{"hook": h, "native_event": n, "mode": "BLOCKING", "may_mutate": m} for h, n, m in (
@@ -104,16 +104,19 @@ def default_prompt(request: Mapping[str, Any], bundle: bytes, *, kinds: Sequence
 
 def model_provenance(gateway: Any, model_id: str | None = None) -> dict[str, Any]:
     """What actually answers a run's model calls (C6, checkpoint 12), read from the run's composed gateway, not from
-    any declaration: PROVIDER when B's gateway forwards through PinnedHTTPS to the provider host (a real model), else
+    any declaration: PROVIDER when B's gateway forwards through PinnedHTTPS to the provider host (a real model), or through the
+    broker's service that does so for it (asmh.security.broker_zone), else
     TEST_DOUBLE (a scripted model such as ScriptedAgent or the model double, on another transport). Evidence built
     from a TEST_DOUBLE run is integration evidence about the harness, never evidence about model behaviour."""
-    from asmh.security.api import PinnedHTTPS
+    from asmh.security.api import BrokerTransport, PinnedHTTPS
     inner = getattr(gateway, "gateway", None)
     t = getattr(inner, "transport", None)
     route = getattr(gateway, "route", None)
     out: dict[str, Any] = {"route": getattr(route, "name", None), "model_id": model_id}
     if isinstance(t, PinnedHTTPS):
         return {**out, "model_source": "PROVIDER", "upstream": f"{t.host}:{t.port}"}
+    if isinstance(t, BrokerTransport) and t.upstream:
+        return {**out, "model_source": "PROVIDER", "upstream": t.upstream, "through": "asmh-broker"}
     return {**out, "model_source": "TEST_DOUBLE",
             "transport": getattr(t, "__qualname__", None) or type(t).__qualname__}
 
@@ -186,8 +189,8 @@ class PiAdapter(ContainerAdapter):
         self.tool_admissions: dict[str, dict[str, str]] = {}
         self._runs: dict[str, dict[str, Any]] = {}
         self._runs_lock = threading.Lock()
-        self._runs_root = Path(tempfile.mkdtemp(prefix="asmh-pi-runs-"))
-        self._outputs_root = Path(tempfile.mkdtemp(prefix="asmh-pi-outputs-"))
+        self._runs_root = Path(workdirs.make("pi-runs"))
+        self._outputs_root = Path(workdirs.make("pi-outputs"))
         self.criteria_of = criteria_of
         # the kinds the plane's proposal pipeline commits (PiTrial.bind: its committers); None: the contract's kinds
         self.composed_kinds = composed_kinds
@@ -204,6 +207,8 @@ class PiAdapter(ContainerAdapter):
         self.usage_errors: dict[str, list[str]] = {}
         # run 20: (start request) -> the run's pinned K5 model profile; Pi's maxTokens/contextWindow come from it
         self.model_profile_of = model_profile_of
+        # RUN-04: (start request) -> the parameters of the route the run is pinned to ({"effort": ...}); none: no effort
+        self.route_params_of: Callable[[Mapping[str, Any]], Mapping[str, Any] | None] | None = None
 
     def _declaration(self) -> dict[str, Any]:
         d = super()._declaration()
@@ -307,7 +312,8 @@ class PiAdapter(ContainerAdapter):
                "idle_s": lim["cmd_idle_s"], "absolute_s": lim["cmd_abs_s"], "output_cap_tokens": lim["output_cap_tokens"],
                "control_sock": "/asmh/sock/control.sock", "model_sock": model_sock, "canaries": self.canaries,
                "run_timeout_s": self.run_timeout_s, "runtime_version": PI_VERSION,
-               "context_strategy": strategy, **self.model_limits(request, gw_max, gw_bytes)}
+               "context_strategy": strategy, **self.model_limits(request, gw_max, gw_bytes),
+               **self.model_reasoning(request)}
         (run_dir / "config.json").write_text(json.dumps(cfg))
         (run_dir / "config.json").chmod(0o644)
         with self._runs_lock:
@@ -339,6 +345,19 @@ class PiAdapter(ContainerAdapter):
             # near its context window, so it is told the window the gateway can carry (recorded with both inputs)
             out.update(context_window=gateway_bytes // GATEWAY_BYTES_PER_TOKEN, gateway_max_request_bytes=gateway_bytes)
         return out
+
+    def model_reasoning(self, request: Mapping[str, Any]) -> dict[str, Any]:
+        """RUN-04: how the run's calls ask for reasoning, from the pinned model profile and the pinned route. A model that
+        reasons by effort level gets adaptive thinking (its thinking then stays in the conversation from one tool step to the
+        next) and the route's `effort`, when it names one; an effort the profile does not list refuses the start."""
+        prof = (self.model_profile_of(request) if self.model_profile_of is not None else None) or {}
+        effort = ((self.route_params_of(request) if self.route_params_of is not None else None) or {}).get("effort")
+        reasoning = prof.get("reasoning") or {}
+        by_effort = reasoning.get("supported") is True and reasoning.get("control") == "EFFORT_LEVEL"
+        if effort is not None and not (by_effort and effort in (reasoning.get("levels") or ())):
+            raise LaunchRefused(f"MODEL_EFFORT_UNSUPPORTED: the route names effort {effort!r}, which the pinned model profile "
+                                "does not list")
+        return {"adaptive_thinking": True, **({"effort": effort} if effort else {})} if by_effort else {}
 
     def _observed(self, rid: str, gw: Any) -> Callable[[str, Mapping[str, str], bytes], Any]:
         """The gateway's handle, telling `on_model_calls` the gateway records (B's RoutedGateway `gateway.records`)

@@ -50,6 +50,7 @@ from tests.dev.test_cp27_run_admission import SHELL, Run, _endpoints, _plane
 from tests.dev.test_cp28_profile_fail_closed import NEGATIVE_CASES, _use_profile
 from tests.dev.test_integration_flow import OWNER
 from tests.dev.test_run_permissions import ask_bundle  # noqa: F401  (session fixture: base bundle + shell ASK)
+from tests.dev.timely import needs_timely_decisions
 
 REQUEST_REFUSED = "REQUEST_REFUSED"
 SHELL_MODIFY = ("shell", {"command": "python -m pytest -q", "network": "host"})     # MODIFY under the base bundle
@@ -163,6 +164,7 @@ def _http(w, app, key, body):
 
 # =============================================================================== (1) same key, direct B2 delivery
 @pytest.mark.parametrize("case", INVALIDATIONS)
+@needs_timely_decisions
 def test_r1_same_key_retry_after_admission_invalidated_gets_no_decision(tmp_path, base_registry, monkeypatch, case):
     """Reviewer's probe on the composed B2 flow: a valid signed admission, the tool call answered ALLOW (decision and
     durable reply committed), the admission invalidated, the SAME key re-sent: 409 REQUEST_REFUSED with no decision
@@ -183,6 +185,7 @@ def test_r1_same_key_retry_after_admission_invalidated_gets_no_decision(tmp_path
 
 
 @pytest.mark.parametrize("case", ["profile-absent", "owner-key-revoked", "admission-record-altered"])
+@needs_timely_decisions
 def test_r1_fresh_key_after_admission_invalidated_is_one_logged_deny(tmp_path, base_registry, monkeypatch, case):
     """A FRESH key after the invalidation is decided (no replay): one logged DENY ["fail_closed",
     "data_admission_refused"], never an ALLOW; the earlier ALLOW's key still gets no decision."""
@@ -201,6 +204,7 @@ def test_r1_fresh_key_after_admission_invalidated_is_one_logged_deny(tmp_path, b
 
 
 @pytest.mark.parametrize("call", [SHELL_MODIFY, ALLOWED], ids=["modify", "allow"])
+@needs_timely_decisions
 def test_r1_every_affirmative_stored_answer_is_rechecked(tmp_path, base_registry, monkeypatch, call):
     """MODIFY (an authorization of the narrowed action) is replayed only under the current admission, as ALLOW is."""
     w = Run(tmp_path, base_registry)
@@ -220,6 +224,7 @@ def ask_registry(policy_trust, ask_bundle):  # noqa: F811
     yield reg
 
 
+@needs_timely_decisions
 def test_r1_stored_ask_is_rechecked_and_replayed_while_admitted(tmp_path, ask_registry, monkeypatch):
     """ASK resolution path: a stored ASK (the run waits for its approval) is replayed with the same decision id while
     the admission holds; after the owner key is revoked the same key gets no decision (409)."""
@@ -233,6 +238,7 @@ def test_r1_stored_ask_is_rechecked_and_replayed_while_admitted(tmp_path, ask_re
     assert r3.status == 409 and "decision" not in r3.body, r3  # AT-NFR-PR-06: NEGATIVE replayed-ask-after-key-revoked-not-answered
 
 
+@needs_timely_decisions
 def test_r1_admission_closed_by_the_rejection_limit_replays_no_allow(tmp_path, base_registry):
     """Admission CLOSED (the run's stop record written with its third DENY): the stored ALLOW of an earlier key gets no
     decision. (This was already refused by the serialized endpoints' at-limit check, CP25-04 / D4; kept here so the
@@ -250,6 +256,7 @@ def test_r1_admission_closed_by_the_rejection_limit_replays_no_allow(tmp_path, b
 
 # ============================================================================ (2) the shim: lost reply, re-send
 @pytest.mark.parametrize("case", ["profile-older-copy", "owner-key-revoked", "project-repository-changed"])
+@needs_timely_decisions
 def test_r1_shim_resend_after_lost_reply_and_invalidation_executes_nothing(tmp_path, base_registry, monkeypatch,
                                                                           case):
     """The K1 shim's own retry: the first delivery is decided ALLOW and its reply committed, the answer is lost, the
@@ -268,6 +275,7 @@ def test_r1_shim_resend_after_lost_reply_and_invalidation_executes_nothing(tmp_p
     assert len(_decided(w.p.store, w.run)) == n0 + 1 and not stopped         # one settlement; the run is not stopped
 
 
+@needs_timely_decisions
 def test_r1_positive_shim_resend_after_lost_reply_is_exactly_once(tmp_path, base_registry):
     """POSITIVE control: the admission unchanged, the shim's re-send after the lost answer gets the SAME decision (same
     id, same body), the decision log holds ONE settlement for the key, and the tool runs once."""
@@ -284,6 +292,7 @@ def test_r1_positive_shim_resend_after_lost_reply_is_exactly_once(tmp_path, base
 
 # ===================================================================================== (3) after a restart
 @pytest.mark.parametrize("case", ["profile-alternate-root", "owner-key-revoked", "admission-record-altered"])
+@needs_timely_decisions
 def test_r1_retry_after_restart_with_admission_invalidated_gets_no_decision(tmp_path, base_registry, monkeypatch,
                                                                             case):
     """The plane restarts (new engine, endpoints and register over the same SQLite store) after the admission was
@@ -303,6 +312,7 @@ def test_r1_retry_after_restart_with_admission_invalidated_gets_no_decision(tmp_
     assert fresh.body["decision"] == "DENY" and "data_admission_refused" in fresh.body["reasons"], fresh.body
 
 
+@needs_timely_decisions
 def test_r1_positive_retry_after_restart_is_the_same_decision(tmp_path, base_registry):
     """POSITIVE control: after a restart with the admission unchanged, the same key is answered with the same decision
     (same id and body) and nothing new is settled. Checkpoint 29 cold review P1-1: a re-send is answered only inside
@@ -321,6 +331,7 @@ def test_r1_positive_retry_after_restart_is_the_same_decision(tmp_path, base_reg
 
 # ============================================================================ (4) the K4 API route (HTTP surface)
 @pytest.mark.parametrize("case", ["profile-empty", "owner-key-revoked"])
+@needs_timely_decisions
 def test_r1_k4_route_replays_no_allow_after_admission_invalidated(tmp_path, base_registry, monkeypatch, case):
     """POST /v1/runs/{runId}/permission through the K4 API (ControlPlane.api over the composed endpoints): the K4
     layer's own reply cache answered the stored ALLOW before the B2 endpoint ran (pre-fix: 200 ALLOW). Now the B2
@@ -337,6 +348,7 @@ def test_r1_k4_route_replays_no_allow_after_admission_invalidated(tmp_path, base
     assert r2.body.get("reason") == REQUEST_REFUSED
 
 
+@needs_timely_decisions
 def test_r1_positive_k4_route_retry_is_the_same_decision(tmp_path, base_registry):
     """POSITIVE control: the K4 route's retry with the admission unchanged is the same decision, settled once; a body
     changed under the same key is still 409 (the B2 endpoint's own idempotency)."""

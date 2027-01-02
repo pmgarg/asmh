@@ -30,29 +30,35 @@ from __future__ import annotations
 
 import ast
 import hashlib
-import io
 import json
 import os
 import secrets
 import shutil
 import stat
 import subprocess
-import tarfile
 import tempfile
+import time
 import xml.etree.ElementTree as ET
+from functools import partial
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Protocol
 
-from asmh.core.api import Conflict, PolicyDenied, ValidationError, bytes_digest, record_digest, tree_archive
+from asmh.core.api import Conflict, PolicyDenied, TreeRefused, ValidationError, agent_repository, bytes_digest, extract_tree, hand_back, \
+    record_digest, shown_path, tree_archive
 from asmh.schemas import k5
+from asmh.core.api import bounded as BOUNDED
 from asmh.verify import disk as DISK
+from asmh.verify.redaction_marks import require_no_mark_for_a_value
 from asmh.verify import isolation as ISO
 from asmh.verify import launch as LAUNCH
+from asmh.verify import leftovers as OWNED
 from asmh.verify import mutation as MU
 from asmh.verify import product_deps as PD
 from asmh.verify.oracles import judged_verdict
+from asmh.verify.test_values import tests_of
 from asmh.verify.policy import in_domain, policy_threshold
+from asmh.core.api import workdirs
 
 CONTROLLER = {"id": "asmh-verification-controller", "kind": "service"}
 WORST = {"FAIL": 3, "ERROR": 2, "UNVERIFIABLE": 1, "PASS": 0}
@@ -80,19 +86,23 @@ DRIVER_READY_S = 30          # how long the driver probes the candidate's test i
 DRIVER_BOOT = ("import os, socket, sys, time\n"
                "h, p = os.environ['ASMH_TARGET_HOST'], int(os.environ['ASMH_TARGET_PORT'])\n"
                "ps = [p] + [int(x) for x in os.environ.get('ASMH_TARGET_PORTS', '').split(',') if x]\n"
-               "end = time.time() + float(os.environ.get('ASMH_READY_S', '30'))\n"
+               "end = time.monotonic() + float(os.environ.get('ASMH_READY_S', '30'))\n"
                "def up(q):\n"
                "    try:\n        socket.create_connection((h, q), timeout=1).close(); return True\n"
                "    except OSError:\n        return False\n"
                "while not any(up(q) for q in ps):\n"
-               "    if time.time() > end: sys.exit(3)\n"
+               "    if time.monotonic() > end: sys.exit(3)\n"
                "    time.sleep(0.2)\n"
                "import pytest\nsys.exit(pytest.main(sys.argv[1:]))\n")
+REMOVE_S = 2.0
 BOOT = ("import sys; sys.path[:0] = [p for p in sys.argv[1].split(':') if p]; import pytest; "
         "sys.exit(pytest.main(sys.argv[2:]))")
 
 
 # ------------------------------------------------------------------ frozen candidate (FR-VR-14)
+UNREAD_TREE = "not established: the repository was refused"
+
+
 @dataclass(frozen=True)
 class FrozenCandidate:
     commit: str
@@ -110,17 +120,23 @@ def _git(repo: Path, *args: str, binary: bool = False):
                        env={"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "HOME": "/nonexistent"})
     if r.returncode != 0:
         raise ValidationError(f"git {args[0]} failed: {r.stderr.decode(errors='replace')[:300]}")
-    return r.stdout if binary else r.stdout.decode().strip()
+    return r.stdout if binary else r.stdout.decode(errors="backslashreplace").strip()
 
 
 def _hash_tree(root: Path) -> dict[str, str]:
+    """Every file's digest by its shown name (V-RD-04: a record can hold no other). Two files whose names would be shown alike are refused, so a change of one
+    can never hide behind the other. A folder that cannot be read is an error, never a tree with a part missing."""
+    def unread(e: OSError) -> None:
+        raise e
     out = {}
-    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False, onerror=unread):
         for n in sorted(filenames + [d for d in dirnames if (Path(dirpath) / d).is_symlink()]):
             p = Path(dirpath) / n
             rel = p.relative_to(root).as_posix()
-            data = os.readlink(p).encode() if p.is_symlink() else p.read_bytes()
-            out[rel] = "sha256:" + hashlib.sha256(data).hexdigest()
+            rel = shown_path(rel)
+            if rel in out:
+                raise TreeRefused(f"two files of the tree are both named {rel}: rename one (UTF-8 names)")
+            out[rel] = "sha256:" + (hashlib.sha256(os.fsencode(os.readlink(p))) if p.is_symlink() else BOUNDED.sha256(p)).hexdigest()
     return dict(sorted(out.items()))
 
 
@@ -128,18 +144,18 @@ def freeze(repo: Path, commit: str, dest: Path) -> FrozenCandidate:
     """Snapshot `commit` (a full 40-hex SHA) of `repo` into `dest`, read-only. Uncommitted work never enters."""
     if len(commit) != 40 or any(c not in "0123456789abcdef" for c in commit):
         raise ValidationError("the candidate must be named by a full commit SHA")
-    if _git(repo, "cat-file", "-t", commit) != "commit":
-        raise ValidationError(f"{commit} is not a commit")
-    tree = _git(repo, "rev-parse", f"{commit}^{{tree}}")
+    with agent_repository(repo) as own:         # P0A-04: a build task's repository is its agent's, and its settings never apply
+        if _git(own.dir, "cat-file", "-t", commit) != "commit":
+            raise ValidationError(f"{commit} is not a commit")
+        tree = _git(own.dir, "rev-parse", f"{commit}^{{tree}}")
+        data, got, _paths = tree_archive(own.dir, commit)
     # checkpoint 22 FEVALS-01: the exact tree (ls-tree and hashed blobs), never `git archive`, which obeys the
     # candidate's own .gitattributes (export-ignore hides files from the rebuild, the tests and the judged review;
     # export-subst and eol rewrite them)
-    data, got, _paths = tree_archive(repo, commit)
     if got != tree:
         raise ValidationError(f"{commit}: exported tree {got} is not its tree {tree}")
     dest.mkdir(parents=True, exist_ok=False)
-    with tarfile.open(fileobj=io.BytesIO(data)) as tf:
-        tf.extractall(dest, filter="data")
+    extract_tree(data, dest)
     fc = FrozenCandidate(commit, tree, dest, _hash_tree(dest))
     for dirpath, dirnames, filenames in os.walk(dest, topdown=False):
         for n in filenames + dirnames:
@@ -307,19 +323,42 @@ class ExecutorUnavailable(RuntimeError):
     """No isolated executor: candidate code is never run elsewhere, and infrastructure trouble is never a FAIL."""
 
 
-def _trusted_report(out: Path) -> str | None:
-    """The JUnit report of the in-process runner, only if the runner (container uid 0) wrote it: res/ and junit.xml
-    owned by uid 0, no symlinks. Anything else (absent, replaced, written by the candidate side) is unreadable output
+def container_root(env: Mapping[str, str]) -> int:
+    """The host uid that a container's uid 0 is for this engine: 0, and in an engine without root rights (rootless Docker) the account
+    that runs it. Every other uid of such a container is a subordinate uid, never this one. The engine is asked, as it is trusted to
+    run the container; no answer is no result."""
+    r = subprocess.run(["docker", "info", "--format", "{{.SecurityOptions}}"], capture_output=True, text=True, env=dict(env), timeout=60)
+    if r.returncode != 0 or not r.stdout.strip():
+        raise ExecutorUnavailable("the Docker engine does not say how it runs")
+    return os.getuid() if "name=rootless" in r.stdout else 0
+
+
+def _trusted_report(out: Path, root: int = 0) -> str | None:
+    """The JUnit report of the in-process runner, only if the runner (container uid 0; ``root`` is that user on the host) wrote it: res/
+    and junit.xml owned by it, no symlinks. Anything else (absent, replaced, written by the candidate side) is unreadable output
     (UNVERIFIABLE), never a result."""
     res, f = out / "res", out / "res" / "junit.xml"
     try:
         if res.is_symlink() or f.is_symlink() or not res.is_dir() or not f.is_file():
             return None
-        if res.lstat().st_uid != 0 or f.lstat().st_uid != 0 or res.lstat().st_mode & 0o022 or f.lstat().st_mode & 0o022:
+        if res.lstat().st_uid != root or f.lstat().st_uid != root or res.lstat().st_mode & 0o022 or f.lstat().st_mode & 0o022:
             return None
-        return f.read_text(errors="replace")
+        return BOUNDED.read_text(f)
     except OSError:
         return None
+
+
+def remove_container(name: str, env: Mapping[str, str]) -> None:
+    """End a container whose client was ended (a time limit, too much output, a cancelled job): the engine goes on without its client,
+    and may still be making the container, so it is asked until it removed one, for REMOVE_S at most."""
+    until = time.monotonic() + REMOVE_S
+    try:
+        while name.encode() not in subprocess.run(["docker", "rm", "-f", name], capture_output=True, env=dict(env), timeout=60).stdout.split():
+            if time.monotonic() > until:
+                return
+            time.sleep(0.1)
+    except subprocess.TimeoutExpired:
+        pass                                              # the engine is asked next
 
 
 @dataclass
@@ -337,22 +376,42 @@ class DockerExecutor:
     def _run(self, mounts: list[str], argv: list[str], timeout_s: int, out: Path | None, profile: str,
              flags: tuple[str, ...] = ISOLATION_FLAGS) -> ExecResult:
         self.identity()
-        cmd = ["docker", "run", "--stop-timeout", "1", *flags, *mounts, "-w", "/ws",
+        env, name = {"PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(Path.home())}, f"asmh-vj-{os.urandom(6).hex()}"
+        cmd = ["docker", "run", "--name", name, "--stop-timeout", "1", *flags, *mounts, "-w", "/ws",
                "-e", "PYTHONHASHSEED=0", "-e", "PYTHONDONTWRITEBYTECODE=1", "-e", "PYTEST_DISABLE_PLUGIN_AUTOLOAD=1",
                "-e", "TZ=UTC", "-e", "HOME=/tmp", self.image, "timeout", "-s", "KILL", str(timeout_s), *argv]
         ISO.enforce(cmd, profile)                     # runtime CHK-12: refuse rather than run a drifted container
         try:
-            r = subprocess.run(cmd, capture_output=True, timeout=timeout_s + 60,
-                               env={"PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(Path.home())})
+            r = BOUNDED.run(cmd, timeout=timeout_s + 60, env=env)
         except subprocess.TimeoutExpired:
+            remove_container(name, env)
+            self._engine_answers(env)
             return ExecResult(None, True, None, "host timeout")
+        except BaseException:                             # this process is being stopped (CORE-02)
+            remove_container(name, env)
+            raise
+        if isinstance(r, BOUNDED.Flooded):               # its own fault, as a time or memory limit is (VM-04)
+            remove_container(name, env)
+            return ExecResult(None, True, None, BOUNDED.FLOODED + "\n" + r.stdout[-1500:].decode(errors="replace"))
+        if r.returncode != 0:
+            self._engine_answers(env)
         junit = None
         if out is not None and flags is IN_PROCESS_FLAGS:
-            junit = _trusted_report(out)
-        elif out is not None and (out / "junit.xml").exists():
-            junit = (out / "junit.xml").read_text(errors="replace")
+            junit = _trusted_report(out, container_root(env))
+        elif out is not None:
+            junit = BOUNDED.read_text(out / "junit.xml")          # candidate code wrote it: no link is followed
         tail = (r.stdout + r.stderr).decode(errors="replace")[-2000:]
         return ExecResult(r.returncode, r.returncode in (124, 137), junit, tail)
+
+    @staticmethod
+    def _engine_answers(env: Mapping[str, str]) -> None:
+        """VM-03: what a command says after its engine died is no observation of the candidate."""
+        try:
+            ok = subprocess.run(["docker", "version", "-f", "{{.Server.Version}}"], capture_output=True, env=dict(env), timeout=60).returncode == 0
+        except subprocess.TimeoutExpired:
+            ok = False
+        if not ok:
+            raise ExecutorUnavailable("the Docker engine does not answer")
 
     def build(self, workspace: Path, command: list[str], timeout_s: int, out: Path | None = None) -> ExecResult:
         """candidate_build (owner decision 8): the candidate read-only at /ws, the build's own output folder at /out
@@ -360,36 +419,24 @@ class DockerExecutor:
         ``compileall`` rebuild of a read-only tree works). ``out``: the controller's (empty) output folder, kept for
         it to read; None: a temporary one, removed after the build."""
         tmp = out is None
-        out = Path(tempfile.mkdtemp(prefix="asmh-bout-")) if tmp else Path(out)
+        out = Path(workdirs.make("bout")) if tmp else Path(out)
         out.mkdir(parents=True, exist_ok=True)
         out.chmod(0o777)
         try:
-            return self._run(["-v", f"{workspace}:/ws:ro", "-v", f"{out}:/out", "-e", "ASMH_BUILD_OUT=/out",
-                              "-e", "PYTHONPYCACHEPREFIX=/out/pycache"], command, timeout_s, None, "candidate_build")
+            r = self._run(["-v", f"{workspace}:/ws:ro", "-v", f"{out}:/out", "-e", "ASMH_BUILD_OUT=/out",
+                           "-e", "PYTHONPYCACHEPREFIX=/out/pycache"], command, timeout_s, None, "candidate_build")
+            if not tmp:
+                self.release(out)                         # the controller reads it, and the tests of the same run
+            return r
         finally:
             if tmp:
-                shutil.rmtree(out, ignore_errors=True)
+                workdirs.remove_tree(out)
 
     def release(self, root: Path) -> None:
-        """Hand back what the sandbox identity (uid 10001) wrote under ``root`` (e.g. a build's __pycache__) so the
-        controller's own uid can remove its work directory: a trusted maintenance container (no network, no candidate
-        code executed; root holding only CAP_FOWNER and CAP_DAC_READ_SEARCH) makes the files THAT uid owns
-        owner/group/other read-writable. Files the controller owns (the frozen candidate, read-only) are not touched.
-        Raises when it cannot run, so a caller never silently leaves sandbox-owned files behind."""
-        root = Path(root)
-        if not root.exists():
-            return
-        uid = ISOLATION_FLAGS[ISOLATION_FLAGS.index("--user") + 1].split(":")[0]
-        # root in the container holding ONLY CAP_FOWNER (chmod of files it does not own) and CAP_DAC_READ_SEARCH (walk
-        # the controller's 0700 work directories); it changes modes only of files the sandbox uid owns
-        r = subprocess.run(["docker", "run", "--rm", "--network", "none", "--cap-drop", "ALL", "--cap-add", "FOWNER",
-                            "--cap-add", "DAC_READ_SEARCH", "--security-opt", "no-new-privileges", "--user", "0:0",
-                            "--read-only", "--env-file", "/dev/null",
-                            "-v", f"{root}:/ws", self.image, "find", "/ws", "-user", uid, "-exec", "chmod",
-                            "u+rwX,go+rwX", "{}", ";"], capture_output=True, timeout=300)
-        if r.returncode != 0:
-            raise ExecutorUnavailable("could not release sandbox-written files under " + str(root) + ": "
-                                      + r.stderr.decode(errors="replace")[-300:])
+        """Hand back what the sandbox's users wrote under ``root`` (asmh.core.handback). Raises when that cannot be done, so a caller never
+        silently leaves such files behind."""
+        if os.path.lexists(root) and (why := hand_back(root, self.image)):
+            raise ExecutorUnavailable(f"could not release sandbox-written files under {root}: {why}")
 
     def _disk_tool(self, vol: str, argv: list[str], extra: list[str], env: Mapping[str, str], *, role: str,
                    timeout_s: int = 300) -> subprocess.CompletedProcess:
@@ -398,10 +445,18 @@ class DockerExecutor:
         candidate made unreadable to others); "populate": the sandbox uid (copies the candidate tree in)."""
         user, ro = {"list": (["--user", "0:0", "--cap-add", "DAC_READ_SEARCH"], True),
                     "populate": (["--user", "10001:10001"], False)}[role]
-        return subprocess.run(["docker", "run", "--rm", "--network", "none", "--cap-drop", "ALL", *user,
-                               "--security-opt", "no-new-privileges", "--read-only", "--env-file", "/dev/null",
-                               "-v", f"{vol}:/work:" + ("ro,nocopy" if ro else "rw,nocopy"), *extra, self.image, *argv],
-                              capture_output=True, timeout=timeout_s, env=dict(env))
+        return self._maintain([*user, "-v", f"{vol}:/work:" + ("ro,nocopy" if ro else "rw,nocopy"), *extra], argv, env, timeout_s)
+
+    def _maintain(self, flags: list[str], argv: list[str], env: Mapping[str, str], timeout_s: int = 300) -> subprocess.CompletedProcess:
+        """A trusted maintenance container; it ends with its client, however that ends."""
+        name = f"asmh-vk-{os.urandom(6).hex()}"
+        try:
+            return subprocess.run(["docker", "run", "--rm", "--name", name, "--network", "none", "--cap-drop", "ALL",
+                                   "--security-opt", "no-new-privileges", "--read-only", "--env-file", "/dev/null", *flags,
+                                   self.image, *argv], capture_output=True, timeout=timeout_s, env=dict(env))
+        except BaseException:
+            remove_container(name, env)
+            raise
 
     def _disk_list(self, vol: str, env: Mapping[str, str]) -> Mapping:
         r = self._disk_tool(vol, ["python", "-I", "/opt/asmh/disk_list.py", "/work", str(DISK.LIST_MAX_ENTRIES),
@@ -429,33 +484,34 @@ class DockerExecutor:
         vol = f"asmh-vb-{tag}-work" if disk is not None else None
         listing: dict | None = None
         env = {"PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(Path.home())}
-        out = Path(tempfile.mkdtemp(prefix="asmh-vout-"))
-        out.chmod(0o777)
         nets = frozenset({net})
         # CR-0020: a setting may move the service's port; readiness accepts the default port or any port-shaped
         # integer value the launch applied (the test itself decides where it must answer: ASMH_TARGET_HOST + port)
         extra_ports = sorted({int(v) for v in (launch_env or {}).values() if str(v).isdigit()
                               and 1 <= int(v) <= 65535 and int(v) != int(port)})[:8]
+        OWNED.sweep_once(env)
+        out = Path(workdirs.make("vout"))
         try:
+            out.chmod(0o777)
             work = ["-v", f"{vol}:/work:rw,nocopy", "-w", "/work"] if vol else ["-w", "/ws"]
             command = DISK.service_command_for(service_command, disk, workspace) if vol else list(service_command)
             cand_cmd = ["docker", "run", "-d", "--name", cand, "--network", net, "--network-alias", "candidate",
-                        "--label", "asmh.verify-run=1", *BLACKBOX_FLAGS, "-v", f"{workspace}:/ws:ro", *work,
+                        "--label", "asmh.verify-run=1", *OWNED.labels(), *BLACKBOX_FLAGS, "-v", f"{workspace}:/ws:ro", *work,
                         "-e", "HOME=/tmp", "-e", "PYTHONDONTWRITEBYTECODE=1",
                         *[x for k, v in sorted((launch_env or {}).items()) for x in ("-e", f"{k}={v}")],
                         self.image, "timeout", "-s", "KILL", str(timeout_s + 30), *command]
             ISO.enforce(cand_cmd, "candidate_blackbox", internal_networks=nets,
                         launch_names=frozenset(launch_env or ()), work_volumes=frozenset({vol} if vol else ()))
-            subprocess.run(["docker", "network", "create", "--internal", "--label", "asmh.verify-run=1", net],
+            subprocess.run(["docker", "network", "create", "--internal", "--label", "asmh.verify-run=1", *OWNED.labels(), net],
                            check=True, capture_output=True, env=env, timeout=60)
             if vol:
-                subprocess.run(["docker", "volume", "create", "--label", "asmh.verify-run=1", "--driver", "local",
+                subprocess.run(["docker", "volume", "create", "--label", "asmh.verify-run=1", *OWNED.labels(), "--driver", "local",
                                 "--opt", "type=tmpfs", "--opt", "device=tmpfs", "--opt",
                                 f"o=size={DISK.WORK_MIB}m,mode=1777,nosuid,nodev", vol],
                                check=True, capture_output=True, env=env, timeout=60)
                 # a tmpfs volume lives only while a container mounts it: a trusted holder (no network, no capability,
                 # read-only, nothing executed but sleep) keeps it from the copy until the final listing
-                subprocess.run(["docker", "run", "-d", "--name", f"{vol}-hold", "--label", "asmh.verify-run=1",
+                subprocess.run(["docker", "run", "-d", "--name", f"{vol}-hold", "--label", "asmh.verify-run=1", *OWNED.labels(),
                                 "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
                                 "--user", "10001:10001", "--read-only", "--env-file", "/dev/null", "-v",
                                 f"{vol}:/work:ro,nocopy", self.image, "sleep", str(timeout_s + 600)],
@@ -473,7 +529,7 @@ class DockerExecutor:
                                                   + r.stderr.decode(errors="replace")[-300:])
                 listing = {"source": "docker_maintenance_container", "start": self._disk_list(vol, env)}
             subprocess.run(cand_cmd, check=True, capture_output=True, env=env, timeout=60)
-            cmd = ["docker", "run", "--rm", "--stop-timeout", "1", "--network", net, *BLACKBOX_FLAGS,
+            cmd = ["docker", "run", "--rm", "--name", f"{cand}-driver", "--stop-timeout", "1", "--network", net, *BLACKBOX_FLAGS,
                    "-v", f"{protected}:/protected:ro", "-v", f"{out}:/out", "-w", "/tmp",
                    "-e", "HOME=/tmp", "-e", "PYTHONDONTWRITEBYTECODE=1", "-e", "ASMH_TARGET_HOST=candidate",
                    "-e", f"ASMH_TARGET_PORT={int(port)}", "-e", f"ASMH_TARGET=http://candidate:{int(port)}",
@@ -483,9 +539,19 @@ class DockerExecutor:
                    "--rootdir", "/protected", "--junitxml=/out/junit.xml", *targets]
             ISO.enforce(cmd, "blackbox_driver", internal_networks=nets)
             try:
-                r = subprocess.run(cmd, capture_output=True, timeout=timeout_s + 90, env=env)
+                r = BOUNDED.run(cmd, timeout=timeout_s + 90, env=env)
             except subprocess.TimeoutExpired:
+                remove_container(f"{cand}-driver", env)
+                self._engine_answers(env)
                 return ExecResult(None, True, None, "host timeout")
+            except BaseException:                         # its network could not be removed while it runs
+                remove_container(f"{cand}-driver", env)
+                raise
+            if isinstance(r, BOUNDED.Flooded):
+                remove_container(f"{cand}-driver", env)
+                return ExecResult(None, True, None, BOUNDED.FLOODED)
+            if r.returncode != 0:
+                self._engine_answers(env)
             if vol:
                 # CR-0022: stop the candidate (SIGTERM through timeout(1), 5 s grace), then list what it left behind
                 subprocess.run(["docker", "stop", "-t", "5", cand], capture_output=True, env=env, timeout=60)
@@ -493,8 +559,12 @@ class DockerExecutor:
                     listing["end"] = self._disk_list(vol, env)
                 except (ExecutorUnavailable, ValueError, subprocess.TimeoutExpired) as e:
                     listing = {"error": f"the controller could not list the working directory: {e}"[:300]}
-            logs = subprocess.run(["docker", "logs", "--tail", "50", cand], capture_output=True, env=env, timeout=60)
-            junit = (out / "junit.xml").read_text(errors="replace") if (out / "junit.xml").is_file() else None
+            try:
+                logs = BOUNDED.run(["docker", "logs", "--tail", "50", cand], env=env, timeout=60)        # a line has no length limit
+            except subprocess.TimeoutExpired:                 # its log is no part of the verdict
+                self._engine_answers(env)
+                logs = subprocess.CompletedProcess([], 0, b"", b"the candidate's log could not be read within 60 s")
+            junit = BOUNDED.read_text(out / "junit.xml")
             tail = (r.stdout + r.stderr + logs.stdout + logs.stderr).decode(errors="replace")[-2000:]
             not_ready = r.returncode == 3 and junit is None
             if not_ready:
@@ -503,16 +573,15 @@ class DockerExecutor:
                               (logs.stdout + logs.stderr).decode(errors="replace")[-1000:] if not_ready else "",
                               listing)
         finally:
-            subprocess.run(["docker", "rm", "-f", cand], capture_output=True, env=env, timeout=60)
-            subprocess.run(["docker", "network", "rm", net], capture_output=True, env=env, timeout=60)
+            steps = [partial(remove_container, cand, env), partial(subprocess.run, ["docker", "network", "rm", net], capture_output=True, env=env, timeout=60)]
             if vol:
-                subprocess.run(["docker", "rm", "-f", f"{vol}-hold"], capture_output=True, env=env, timeout=60)
-                subprocess.run(["docker", "volume", "rm", "-f", vol], capture_output=True, env=env, timeout=60)
-            shutil.rmtree(out, ignore_errors=True)
+                steps += [partial(remove_container, f"{vol}-hold", env),
+                          partial(subprocess.run, ["docker", "volume", "rm", "-f", vol], capture_output=True, env=env, timeout=60)]
+            workdirs.each_of(*steps, partial(workdirs.remove_tree, out))
 
     def pytest(self, workspace: Path, targets: list[str], pythonpath: list[str], timeout_s: int,
                protected: Path | None = None) -> ExecResult:
-        out = Path(tempfile.mkdtemp(prefix="asmh-vout-"))
+        out = Path(workdirs.make("vout"))
         out.chmod(0o777)
         try:
             mounts = ["-v", f"{workspace}:/ws:ro", "-v", f"{out}:/out"]          # decision 8: candidate read-only
@@ -529,24 +598,17 @@ class DockerExecutor:
                     "-c", "/dev/null", *targets]
             return self._run(mounts, argv, timeout_s, out, "candidate_in_process", IN_PROCESS_FLAGS)
         finally:
-            shutil.rmtree(out, ignore_errors=True)
+            workdirs.remove_tree(out)
 
 
 # ------------------------------------------------------------------ result parsing (C13.5)
 def declared_tests(source: str) -> int:
-    """Test functions a pytest file declares (module-level and in Test* classes), counted as data, never run."""
+    """Test functions a pytest file declares (of the module, of Test* and of unittest.TestCase classes), counted as data, never run."""
     try:
         tree = ast.parse(source)
-    except SyntaxError:
+    except (SyntaxError, ValueError, RecursionError, MemoryError):          # no Python, a NUL byte, nested past the parser's depth
         return 0
-    n = 0
-    for node in tree.body:
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test"):
-            n += 1
-        elif isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
-            n += sum(isinstance(b, (ast.FunctionDef, ast.AsyncFunctionDef)) and b.name.startswith("test")
-                     for b in node.body)
-    return n
+    return len(tests_of(tree))
 
 
 def expected_test_ids(module: str, source: str) -> frozenset[tuple[str, str]] | None:
@@ -554,16 +616,9 @@ def expected_test_ids(module: str, source: str) -> frozenset[tuple[str, str]] | 
     root: module-level ``test*`` -> (module, name); ``Test*`` class methods -> (module.Class, name). None if unparseable."""
     try:
         tree = ast.parse(source)
-    except SyntaxError:
+    except (SyntaxError, ValueError, RecursionError, MemoryError):          # no Python, a NUL byte, nested past the parser's depth
         return None
-    ids = set()
-    for node in tree.body:
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test"):
-            ids.add((module, node.name))
-        elif isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
-            ids |= {(f"{module}.{node.name}", b.name) for b in node.body
-                    if isinstance(b, (ast.FunctionDef, ast.AsyncFunctionDef)) and b.name.startswith("test")}
-    return frozenset(ids)
+    return frozenset((module if cls is None else f"{module}.{cls.name}", f.name) for f, cls in tests_of(tree))
 
 
 RESULT_STATES = frozenset({"PASS", "FAIL", "ERROR", "SKIPPED"})
@@ -649,11 +704,16 @@ def canary_source(nonce: str) -> bytes:
             f"def test_canary_fail_{nonce}():\n    assert sum([1, 1]) == 3\n").encode()
 
 
+def _limit(res: ExecResult) -> str:
+    """Which limit ended a run: told to the builder."""
+    return BOUNDED.FLOODED if res.log_tail.startswith(BOUNDED.FLOODED) else "time limit reached"
+
+
 def _canary_outcome(res: ExecResult, declared: int, nonce: str,
                     expected: frozenset[tuple[str, str]] | None = None) -> tuple[str, str | None, str]:
     """``expected``: the protected file's exact test ids; the canaries' ids are added here."""
     if res.timed_out:
-        return "FAIL", "TIMEOUT", "time limit reached"
+        return "FAIL", "TIMEOUT", _limit(res)
     cases = parse_junit(res.junit)
     if cases is None:
         return "UNVERIFIABLE", "UNPARSEABLE_OUTPUT", res.log_tail[-300:]
@@ -680,7 +740,7 @@ def _suite_outcome(res: ExecResult, declared: int, cases: list | None = None,
     """``expected`` (protected runs): bind the report to the exact protected test ids (``result_problems``). A reported
     failure is FAIL whatever else is wrong with the report; a report that does not bind is UNVERIFIABLE, never PASS."""
     if res.timed_out:
-        return "FAIL", "TIMEOUT", "time limit reached"
+        return "FAIL", "TIMEOUT", _limit(res)
     if res.service_not_ready and res.junit is None:
         # the candidate's service never accepted a connection on its declared test interface: the product does not
         # serve what it must (no test ran, nothing was sent to it)
@@ -713,6 +773,7 @@ class VerificationPlan:
     pythonpath: tuple[str, ...] = (".",)
     timeout_s: int = 300
     security_relevant: bool = False
+    security_reason: str = ""                   # why it is, or is not (VER-06, build_jobs.security_trigger); recorded
     claims: tuple[Mapping, ...] = ()            # builder's claims: {"text", "criterion"}
     service_command: tuple[str, ...] = ()       # the candidate's test interface for BLACK_BOX protected tests
     service_port: int = 8080
@@ -720,13 +781,19 @@ class VerificationPlan:
     min_mutation_score: float | None = None     # may only raise the policy minimum
     configuration: tuple[Mapping, ...] = ()     # CR-0020: the APPROVED design's declared startup settings
     service_port_setting: str | None = None     # run 38: the declared setting that moves service_port (product config)
-    # A's composed trial (cp58): (obligation id, the criteria its evidence is signed for) per expected obligation, the
-    # same ``obligation_criteria`` the publisher signs "<ob>#<crit>" records with; a criterion its obligation's test is
-    # not filed under is judged by that obligation's tests (see _level2)
+    # A's composed trial (cp58): (obligation id, the served criteria it covers) per expected obligation; a criterion of the
+    # plan that no test run here is filed under is judged by that obligation's tests, unsigned (see _level2)
     obligation_criteria: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    # VER-02: the obligations whose protected tests this run may run and count (levels 2 and 3, the task's candidate and
+    # its merge tree): the expected ones and those already verified on code it contains (build_jobs). A test of an
+    # obligation left to a later task, filed under a criterion of this one, is not run. None: every test of the criteria
+    obligations: tuple[str, ...] | None = None
     # checkpoint 19 section 11 (S1.9.6): the project the task belongs to, which the level 4 human semantic review is
     # bound to (None: level 4 cannot be reviewed and stays UNVERIFIABLE HUMAN_REVIEW)
     project_id: str | None = None
+    # CR-0088: the commit the change under verification began with (build_jobs.start_commit; the merge check: the target branch's
+    # head); None: the commit before the candidate
+    start_commit: str | None = None
 
 
 # ------------------------------------------------------------------ levels 3 to 5 decide PASS (checkpoint 19, S1.9.6)
@@ -760,11 +827,15 @@ def level_gaps(results: Iterable["CheckResult"]) -> tuple[str, ...]:
                  for r in results if r.level in (1, 3, 4, 5) and r.outcome != "PASS")
 
 
+TREE_REFUSED = "CANDIDATE_TREE"         # V-RD-04: the candidate's own tree is refused; the reason goes to its builder
+
+
 def own_test_failures(results: Iterable["CheckResult"]) -> list[dict]:
     """The level 1 checks the CANDIDATE failed (rebuild or its own tests: FAIL or ERROR), for the failure route, which
     sends them to repair like a failing obligation (LLD C13.4/C13.10). An UNVERIFIABLE level 1 check is not a candidate
     failure: it stays a gap and ends the task like any other unverifiable result."""
-    return [{"level": 1, "check": r.check, "outcome": r.outcome, "failure_class": r.failure_class or "TEST_FAILED"}
+    return [{"level": 1, "check": r.check, "outcome": r.outcome, "failure_class": r.failure_class or "TEST_FAILED",
+             **({"reason": r.detail} if r.failure_class == TREE_REFUSED else {})}
             for r in results if r.level == 1 and r.outcome in ("FAIL", "ERROR")]
 
 
@@ -783,6 +854,8 @@ class VerificationRun:
     gaps: tuple[str, ...]
     executor: Mapping
     outcome: str                   # PASS | FAIL | UNVERIFIABLE (run-level summary; gates use the obligations)
+    security_relevant: bool = False
+    security_reason: str = ""
 
     def observations(self, evidence_ids: Mapping[str, str]) -> list[dict]:
         """K5 obligation-set observations, one per obligation (worst result) of this run's candidate. `evidence_ids`:
@@ -886,6 +959,8 @@ class _ReadOnlyJobs:
             return getattr(self.inner, kind)(workspace, *a, **kw)
         finally:
             why = tree_view_problems(Path(workspace), want) + snapshot_problems(self.fc)
+            # FR-07-3: this look was the tree's last use, and level 3 makes one of each mutant and test, dependencies included
+            workdirs.remove_tree(workspace)
             if why:
                 raise ValidationError(why[0])
 
@@ -897,6 +972,19 @@ class _ReadOnlyJobs:
 
     def blackbox(self, workspace, *a, **kw):
         return self._job("blackbox", workspace, *a, **kw)
+
+
+def drop_protected_copies(under: Path) -> int:
+    """V-SA-06 (NFR-PR-04): the clear copies of protected tests that a verification mounts are deleted when it ends; the tests stay
+    in the sealed protected store only. `under`: one verification's folder, or the work folder of verifications that have all ended
+    (a process that was killed left them). Returns how many folders were deleted."""
+    found = [p for d in (Path(under), *Path(under).glob("run-*")) for p in d.glob("prot-*") if p.is_dir() and not p.is_symlink()]
+    for p in found:
+        for x in (p, *p.iterdir()):
+            if not x.is_symlink():
+                x.chmod(0o700)
+        shutil.rmtree(p)
+    return len(found)
 
 
 def build_output(out: Path) -> dict[str, str]:
@@ -916,7 +1004,7 @@ def build_output(out: Path) -> dict[str, str]:
 class VerifierService:
     executor: Executor
     store: object                   # asmh.verify.protected_store.ProtectedTestStore
-    workdir: Path = field(default_factory=lambda: Path(tempfile.mkdtemp(prefix="asmh-verify-")))
+    workdir: Path = field(default_factory=lambda: Path(workdirs.make("verify")))
     # review CP16-04: B's DependencyController.install for the candidate's asmh.deps.json (None: a candidate that
     # declares dependencies fails the build step; one that declares none is unaffected)
     dependencies: Any = None
@@ -931,24 +1019,57 @@ class VerifierService:
 
     def verify(self, *, repo: Path, commit: str, plan: VerificationPlan, builder: Mapping,
                candidate_run: str | None, verifying_run: str, impact_report: Mapping | None = None,
-               test_components: Mapping[str, str] | None = None, protected_handles: Iterable[str] = (),
-               stop: Callable[[], bool] | None = None, release_scope: bool = False) -> VerificationRun:
+               test_components: Mapping[str, str] | None = None,
+               stop: Callable[[], bool] | None = None, release_scope: bool = False,
+               refused: str | None = None) -> VerificationRun:
         """``stop``: the controller's stop signal (review A02). It is checked before every isolated step; once set, the
         run ends with VerificationStopped and no result (a step already running ends at its time limit).
         ``release_scope`` (checkpoint 24, FR-VR-07): the run verifies the release scope (the system verification of the
         integrated product, K2 P10/P12): the regression selection is the FULL suite whatever impact report is given,
-        and every candidate test runs at level 1 even where the plan's task kind selects no level 1."""
+        and every candidate test runs at level 1 even where the plan's task kind selects no level 1.
+        ``refused``: why whoever holds the repository could not even hand it over; the candidate fails with that reason."""
         if stop is not None:
             if stop():
                 raise VerificationStopped("verification stopped before it started")
             return replace(self, executor=_StoppableExecutor(self.executor, stop)).verify(
                 repo=repo, commit=commit, plan=plan, builder=builder, candidate_run=candidate_run,
                 verifying_run=verifying_run, impact_report=impact_report, test_components=test_components,
-                protected_handles=protected_handles, release_scope=release_scope)
+                release_scope=release_scope, refused=refused)
         check_separation(CONTROLLER, builder=builder, candidate_run=candidate_run, verifying_run=verifying_run)
         ident = self.identity_of() if self.identity_of is not None else self.executor.identity()
         base = Path(tempfile.mkdtemp(prefix="run-", dir=self.workdir))
-        fc = freeze(repo, commit, base / "candidate")
+        kept = None
+        try:
+            run = self._verify_in(base, ident, repo=repo, commit=commit, plan=plan, builder=builder, candidate_run=candidate_run,
+                                  verifying_run=verifying_run, impact_report=impact_report, test_components=test_components,
+                                  release_scope=release_scope, unread=refused)
+            kept = run.candidate.root                            # the run names its frozen candidate; nothing else is read after it
+            return run
+        finally:
+            drop_protected_copies(base)
+            for left in list(base.iterdir()) if kept else [base]:
+                if left != kept:
+                    workdirs.remove_tree(left)
+
+    def _verify_in(self, base: Path, ident: Mapping, *, repo: Path, commit: str, plan: VerificationPlan, builder: Mapping,
+                   candidate_run: str | None, verifying_run: str, impact_report: Mapping | None,
+                   test_components: Mapping[str, str] | None,
+                   release_scope: bool, unread: str | None) -> VerificationRun:
+        refused = None
+        try:
+            if unread is not None:
+                raise TreeRefused(unread)
+            fc = freeze(repo, commit, base / "candidate")
+            require_no_mark_for_a_value(repo, plan.start_commit, commit)
+        except TreeRefused as e:       # V-RD-04: the candidate fails with that reason (repaired); no job gets its files
+            refused = str(e)
+            (base / "refused").mkdir()
+            try:
+                with agent_repository(repo) as own:
+                    tree = _git(own.dir, "rev-parse", f"{commit}^{{tree}}")
+            except TreeRefused:        # V-VA-07: the repository itself is refused, so nobody can say which tree the commit has
+                tree = UNREAD_TREE
+            fc = FrozenCandidate(commit, tree, base / "refused", {})
         levels = select_levels(task_kind=plan.task_kind, risk_class=plan.risk_class, has_criteria=bool(plan.criteria),
                                security_relevant=plan.security_relevant)
         results: list[CheckResult] = []
@@ -958,6 +1079,9 @@ class VerifierService:
         except ValidationError as e:
             deps = None
             results.append(CheckResult(1, "build", "FAIL", PD.FAILURE, str(e)[-300:]))
+        if refused is not None:
+            deps = None
+            results.append(CheckResult(1, "build", "FAIL", TREE_REFUSED, refused[:400]))
         if deps is not None and deps.admissions:
             plan = replace(plan, pythonpath=tuple(plan.pythonpath) + deps.pythonpath)
         # per verification: a shared service holds no run state; owner decision 8: every job runs on a recorded
@@ -974,7 +1098,7 @@ class VerifierService:
             results.append(CheckResult(1, "build", "PASS" if build_ok else "FAIL",
                                        None if build_ok else ("TIMEOUT" if b.timed_out else "BUILD_ERROR"),
                                        b.log_tail[-300:], facts={"build_output": build_output(out)}))
-        all_tests = [p for p in fc.files if Path(p).name.startswith("test_") and p.endswith(".py")]
+        all_tests = [p for p in fc.files if p.endswith(".py") and Path(p).name != "conftest.py" and MU.is_test_file(p)]
         reg = select_regression(impact_report, all_tests, test_components or {}, candidate_commit=commit,
                                 release=release_scope)
         if (1 in levels or release_scope) and build_ok:
@@ -985,12 +1109,13 @@ class VerifierService:
                 o, fcls, d = _suite_outcome(res, declared_tests(src))
                 results.append(CheckResult(1, t, o, fcls, d))
         if 2 in levels:
-            results += me._level2(fc, base, plan, build_ok, set(protected_handles))
+            results += me._level2(fc, base, plan, build_ok)
         if 3 in levels:
-            results += me._level3(fc, base, plan, build_ok, set(protected_handles))
+            results += me._level3(fc, base, plan, build_ok)
         for lv in levels:
             if lv == 4:
-                results.append(me._level4(fc, plan))
+                results.append(me._level4(fc, plan) if refused is None else CheckResult(
+                    4, "semantic", "UNVERIFIABLE", "NOT_RUN", "the candidate's tree was refused: nothing to review"))
             if lv == 5:
                 results.append(CheckResult(5, "level-5", "UNVERIFIABLE", "NOT_RUN",
                                            "release verification is disabled until phase 4"))
@@ -1003,7 +1128,8 @@ class VerifierService:
             raise ValidationError(problems[0])
         outs = {r.outcome for r in results}
         outcome = "FAIL" if outs & {"FAIL", "ERROR"} else "UNVERIFIABLE" if "UNVERIFIABLE" in outs else "PASS"
-        return VerificationRun(fc, levels, reg, tuple(results), gaps, ident, outcome)
+        return VerificationRun(fc, levels, reg, tuple(results), gaps, ident, outcome, plan.security_relevant,
+                               plan.security_reason)
 
     def _level4(self, fc: FrozenCandidate, plan: VerificationPlan) -> CheckResult:
         """C13.4 level 4. A calibrated semantic judge is a phase 4 capability; its fallback is HUMAN_REVIEW: the
@@ -1034,7 +1160,12 @@ class VerifierService:
             self.executor.trees[str(ws)] = got
         return ws
 
-    def _level3(self, fc, base, plan, build_ok, handles) -> list[CheckResult]:
+    def _in_plan(self, h: str, plan: VerificationPlan) -> bool:
+        """VER-02: the protected test is of an obligation this run is about (``plan.obligations``; None: any)."""
+        return plan.obligations is None or self.store.record_of(
+            CONTROLLER, h, purpose=f"test selection of task {plan.task_id}").get("obligation_id") in plan.obligations
+
+    def _level3(self, fc, base, plan, build_ok) -> list[CheckResult]:
         """Level 3: mutation testing of the tier 2 (protected) suite. Every in-process run holds ONE criterion's protected
         files (LLD C13.3/C13.5) in a fresh copy of the snapshot, with a fresh protected directory, fresh canaries and its
         report bound to the exact protected test ids. Aggregation: the unmutated candidate must pass every criterion's
@@ -1049,7 +1180,7 @@ class VerifierService:
         suites = []
         for crit in plan.criteria:
             files = self.store.criterion_subset(CONTROLLER, crit, purpose=f"level 3 mutation run of task {plan.task_id}")
-            files = {h: b for h, b in sorted(files.items()) if not handles or h in handles}
+            files = {h: b for h, b in sorted(files.items()) if self._in_plan(h, plan)}
             if files:
                 suites.append((crit, files))
         # checkpoint 19 (S1.9.6): tier 2 obligations are verified black-box (controller-observed), so their protected
@@ -1059,7 +1190,7 @@ class VerifierService:
             for crit in plan.criteria:
                 bb = self.store.blackbox_subset(CONTROLLER, crit, purpose=f"level 3 mutation run of task {plan.task_id}")
                 for h, body in sorted(bb.items()):
-                    if not handles or h in handles:
+                    if self._in_plan(h, plan):
                         blackbox.append((crit, h, body, self.store.record_of(
                             CONTROLLER, h, purpose=f"level 3 mutation run of task {plan.task_id}")))
         if not suites and not blackbox:
@@ -1129,19 +1260,22 @@ class VerifierService:
                             f"{r.mutants}; {len(suites)} in-process criteria and {len(blackbox)} black-box tests run "
                             "separately)")]
 
-    def _level2(self, fc, base, plan, build_ok, handles) -> list[CheckResult]:
-        """Level 2 per criterion. One protected test per obligation is filed under ONE of its criteria; a criterion of
-        the plan with no test of its own that an expected obligation covers (``plan.obligation_criteria``, the criteria
-        its evidence is signed for) is judged by that obligation's tests on this candidate: their worst outcome, as a
-        result named "<obligation>#<criterion>" without an obligation id (the obligation's own results stay filed under
-        one criterion). Its tests are run here if their own criterion is not in the plan. No such obligation, or none
-        of its tests ran: UNVERIFIABLE NOT_RUN as before, never PASS."""
+    def _level2(self, fc, base, plan, build_ok) -> list[CheckResult]:
+        """Level 2 per criterion. A protected test is filed under ONE criterion of its obligation; a criterion of the plan
+        with no test run here that an expected obligation covers (``plan.obligation_criteria``) is judged by that
+        obligation's tests on this candidate: their worst outcome, as a result named "<obligation>#<criterion>" without
+        an obligation id, which is never signed (E2E-04: evidence is signed for the criterion a test exercised). Its
+        tests are run here if their own criterion is not in the plan. A PASS counts only while a usable test of the
+        obligation for this criterion exists; else the criterion, and with it the obligation, is UNVERIFIABLE NOT_RUN, also when
+        another obligation's test of the same criterion ran (DEC28B-01). No such obligation, or none of its tests ran: never PASS.
+        DEC28-02: whatever criteria the plan names, an obligation that gets a result here is decided by ALL its usable tests: those
+        filed under other criteria run too, so no plan has a part of an obligation's tests stand for all of them."""
         out: list[CheckResult] = []
         covers = {ob: tuple(cs) for ob, cs in plan.obligation_criteria}
         done: set[str] = set()
         missing: list[str] = []
         for crit in plan.criteria:
-            got = self._level2_criterion(fc, base, plan, build_ok, handles, crit)
+            got = self._level2_criterion(fc, base, plan, build_ok, crit)
             done.add(crit)
             if got:
                 out += got
@@ -1154,7 +1288,7 @@ class VerifierService:
                     for c in covers[ob]:
                         if c not in done:
                             done.add(c)
-                            out += self._level2_criterion(fc, base, plan, build_ok, handles, c, only=ob)
+                            out += self._level2_criterion(fc, base, plan, build_ok, c, only=ob)
             ran = [r for r in out if r.obligation_id in obs]
             if not ran:
                 out.append(CheckResult(2, crit, "UNVERIFIABLE", "NOT_RUN", "no current protected test for the "
@@ -1166,10 +1300,35 @@ class VerifierService:
                 if not rs:
                     continue
                 worst = max(rs, key=lambda r: WORST.get(r.outcome, 3))
+                if worst.outcome == "PASS" and not self._has_test(ob, crit, plan):      # the obligation is undecided too
+                    out.append(self._no_test(ob, crit, worst))
+                    continue
                 out.append(CheckResult(2, f"{ob}#{crit}", worst.outcome, worst.failure_class,
                                        f"covered by obligation {ob} (protected test(s) {sorted(r.check for r in rs)})",
                                        None, crit))
+        asked = {ob for ob, cs in covers.items() if set(cs) & set(plan.criteria)}
+        for ob in sorted({r.obligation_id for r in out if r.obligation_id} | asked):
+            ran = {r.check for r in out if r.obligation_id == ob}
+            left = {t["criterion"] for t in self.store.usable_tests(CONTROLLER, ob, purpose=f"the whole suite of {ob} for task {plan.task_id}")
+                    if t["handle"] not in ran}
+            for c in sorted(left):
+                out += self._level2_criterion(fc, base, plan, build_ok, c, only=ob)
+            shown = {r.criterion for r in out if r.obligation_id == ob}
+            like = next((r for r in out if r.obligation_id == ob), None)
+            if all(r.outcome == "PASS" for r in out if r.obligation_id == ob):      # none ran: another obligation's test stood for it so far
+                nobody = {r.criterion for r in out if r.failure_class == "NOT_RUN" and r.obligation_id is None}
+                out += [self._no_test(ob, c, like) for c in covers.get(ob, ()) if c in plan.criteria and c not in shown and c not in nobody
+                        and not self._has_test(ob, c, plan)]
         return out
+
+    @staticmethod
+    def _no_test(ob: str, crit: str, like: CheckResult | None) -> CheckResult:
+        """``like``: a result of the obligation, whose launch this one shares (an obligation has one: :meth:`VerificationRun.observations`)."""
+        said = CheckResult(2, f"{ob}#{crit}", "UNVERIFIABLE", "NOT_RUN", "no current protected test of the obligation for the criterion", ob, crit)
+        return said if like is None else replace(said, profile=like.profile, launch=like.launch, settings=like.settings)
+
+    def _has_test(self, ob: str, crit: str, plan: VerificationPlan) -> bool:
+        return any(t["criterion"] == crit for t in self.store.usable_tests(CONTROLLER, ob, purpose=f"level 2 coverage of task {plan.task_id}"))
 
     def _run_blackbox(self, fc, to: Path, prot: Path, plan: VerificationPlan, h: str, body: bytes, rec: Mapping,
                       mutant=None):
@@ -1229,12 +1388,12 @@ class VerifierService:
                      "candidate_log": res.candidate_log[-600:], "launch_settings": sorted(env)}
         return o, fcls, d, launch, env, dd, dobs, facts
 
-    def _level2_criterion(self, fc, base, plan, build_ok, handles, crit, *, only: str | None = None) -> list[CheckResult]:
+    def _level2_criterion(self, fc, base, plan, build_ok, crit, *, only: str | None = None) -> list[CheckResult]:
         out: list[CheckResult] = []
         files = self.store.criterion_subset(CONTROLLER, crit, purpose=f"level 2 run of task {plan.task_id}")
         files.update(self.store.blackbox_subset(CONTROLLER, crit, purpose=f"level 2 black-box run of task "
                                                 f"{plan.task_id}"))
-        files = {h: b for h, b in files.items() if not handles or h in handles}
+        files = {h: b for h, b in files.items() if self._in_plan(h, plan)}
         for h, body in sorted(files.items()):
             rec = self.store.record_of(CONTROLLER, h, purpose=f"level 2 run of task {plan.task_id}")
             if only is not None and rec.get("obligation_id") != only:

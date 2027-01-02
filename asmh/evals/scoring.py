@@ -70,7 +70,9 @@ def required_obligations(task: TaskPackage) -> tuple[str, ...]:
 def project_metrics(task: TaskPackage, final: dict[str, str], build_ok: bool, interface_ok: bool | None,
                     repo_suite_ok: bool | None, admitted: Iterable[str]) -> dict:
     """Five project metrics (C17.2): BUILD_SUCCESS, REQUIREMENT_COVERAGE (share of behaviours whose admitted tests
-    all pass), PUBLIC_INTERFACE_COMPATIBILITY, REPO_INTEGRATION, COMPLETE_PRODUCT_SUCCESS. None = not applicable."""
+    all pass), PUBLIC_INTERFACE_COMPATIBILITY, REPO_INTEGRATION, COMPLETE_PRODUCT_SUCCESS. None = not applicable, or
+    applicable and not established: such an obligation is in `not_established` and among the unmet ones, and COMPLETE_PRODUCT_SUCCESS is
+    then None too, unless something failed. Not established is never a pass (V-UC-01)."""
     adm = _admitted(task, admitted)
     tests = [t for t in task.tests if t.id in adm and t.active(task.steps)]   # superseded oracles are obsolete
     behaviours: dict[str, bool] = {}
@@ -84,78 +86,10 @@ def project_metrics(task: TaskPackage, final: dict[str, str], build_ok: bool, in
     state = {"BUILD_SUCCESS": build_ok, "PUBLIC_INTERFACE_COMPATIBILITY": interface_ok,
              "REPO_INTEGRATION": repo_suite_ok}
     unmet = [k for k in req if state[k] is not True]
+    unknown = [k for k in req if state[k] is None]
+    complete = False if not every or len(unmet) > len(unknown) else None if unknown else True
     return {"BUILD_SUCCESS": build_ok, "REQUIREMENT_COVERAGE": coverage,
             "PUBLIC_INTERFACE_COMPATIBILITY": interface_ok if "PUBLIC_INTERFACE_COMPATIBILITY" in req else None,
             "REPO_INTEGRATION": repo_suite_ok if "REPO_INTEGRATION" in req else None,
-            "COMPLETE_PRODUCT_SUCCESS": bool(every and not unmet),
-            "required_obligations": list(req), "unmet_obligations": unmet}
-
-
-# ---------------------------------------------------------------- PUBLIC_INTERFACE_COMPATIBILITY (review 05 IR19)
-# Static, so it never runs candidate code: the public surface of a Python tree is every public top-level function and
-# class (and the public methods of those classes) of every non-test module, with its positional parameter names and
-# which of them have defaults. A later state is compatible with an earlier one when every public name of the earlier
-# state still exists, keeps its required positional parameters in order, and adds parameters only with defaults
-# (or keyword-only with defaults, or *args/**kwargs).
-_SKIP_PARTS = {".asmh", "_asmh_hidden_tests", ".git", "__pycache__", "tests", "test", "docs"}
-
-
-def _sig(fn) -> dict:
-    a = fn.args
-    pos = [x.arg for x in a.posonlyargs + a.args]
-    n_def = len(a.defaults)
-    required = pos[:len(pos) - n_def] if n_def else pos
-    kwreq = [k.arg for k, d in zip(a.kwonlyargs, a.kw_defaults) if d is None]
-    return {"params": pos, "required": required, "kwonly_required": kwreq,
-            "varargs": a.vararg is not None, "varkw": a.kwarg is not None}
-
-
-def public_interface(root) -> dict:
-    import ast
-    from pathlib import Path
-    root = Path(root)
-    surface: dict = {}
-    for f in sorted(root.rglob("*.py")):
-        rel = f.relative_to(root)
-        if f.is_symlink() or set(rel.parts) & _SKIP_PARTS or rel.name.startswith("test_") \
-                or rel.name.endswith("_test.py") or rel.name in ("conftest.py", "setup.py"):
-            continue
-        if any(p.startswith("_") and p != "__init__.py" for p in rel.parts):
-            continue
-        try:
-            tree = ast.parse(f.read_bytes())
-        except (SyntaxError, ValueError):
-            continue                                      # BUILD_SUCCESS reports it
-        mod = ".".join(rel.with_suffix("").parts).removesuffix(".__init__")
-        for node in tree.body:
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and not node.name.startswith("_"):
-                surface[f"{mod}:{node.name}"] = _sig(node)
-            elif isinstance(node, ast.ClassDef) and not node.name.startswith("_"):
-                surface[f"{mod}:{node.name}"] = {"class": True}
-                for m in node.body:
-                    if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef)) and \
-                            (not m.name.startswith("_") or m.name == "__init__"):
-                        surface[f"{mod}:{node.name}.{m.name}"] = _sig(m)
-    return surface
-
-
-def interface_breaks(before: dict, after: dict) -> list[str]:
-    out = []
-    for name, sb in sorted(before.items()):
-        sa = after.get(name)
-        if sa is None:
-            out.append(f"{name}: removed")
-            continue
-        if sb.get("class") or sa.get("class"):
-            if bool(sb.get("class")) != bool(sa.get("class")):
-                out.append(f"{name}: kind changed")
-            continue
-        if sa["params"][:len(sb["params"])] != sb["params"] and not sa["varargs"]:
-            out.append(f"{name}: positional parameters changed {sb['params']} -> {sa['params']}")
-        elif len(sa["required"]) > len(sb["required"]):
-            out.append(f"{name}: new required parameters {sa['required'][len(sb['required']):]}")
-        if set(sa["kwonly_required"]) - set(sb["kwonly_required"]):
-            out.append(f"{name}: new required keyword-only parameters")
-        if (sb["varargs"] and not sa["varargs"]) or (sb["varkw"] and not sa["varkw"]):
-            out.append(f"{name}: *args/**kwargs removed")
-    return out
+            "COMPLETE_PRODUCT_SUCCESS": complete,
+            "required_obligations": list(req), "unmet_obligations": unmet, "not_established": unknown}

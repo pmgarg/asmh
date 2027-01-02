@@ -11,6 +11,8 @@ REQUEST_REF = {"artifact_id": "art_" + "0" * 26, "digest": "sha256:" + "0" * 64}
 BUDGET = {"tokens": 1_000_000, "cost_usd": 10.0, "wall_seconds": 36_000}
 ROLE_OF = {"DISCOVERY": "planner", "ELICITATION": "planner", "PLANNING": "planner", "RESEARCH": "research",
            "VERIFICATION_JOB": "verifier"}
+# V-VD-01: a signed owner operation counts only from an owner the project was created with; this is owner_signing.owner_key's
+SIGNING_OWNER = {"id": "olivia-owner", "kind": "human"}
 PRE_SPEC = ("DISCOVERY", "ELICITATION", "PLANNING", "RESEARCH")
 FILLER_REQ = "req_" + "0" * 26
 KIND_OF = {"builder": "IMPLEMENTATION", "planner": "PLANNING", "research": "RESEARCH", "verifier": "VERIFICATION_JOB"}
@@ -22,7 +24,8 @@ def k5_project(**data: Any) -> dict[str, Any]:
     owner = data.get("owner")
     out = {"name": "test project", "scope": "test scope", "kind": "GREENFIELD", "risk_class": "LOW",
            "on_hold": False,
-           "owners": [{"id": owner if isinstance(owner, str) and owner else "owner", "kind": "human"}]}
+           "owners": [{"id": owner if isinstance(owner, str) and owner else "owner", "kind": "human"},
+                      dict(SIGNING_OWNER)]}
     if data.get("request_accepted") is True:
         out["request_ref"] = dict(REQUEST_REF)      # an accepted request is always recorded with its reference
     out.update(data)
@@ -182,15 +185,14 @@ def synthetic_owner_key(identity: str) -> tuple[dict, Any]:
     """CR-0029: a SYNTHETIC OWNER_APPROVER SSH-ED25519 key for `identity`, made once per test process by ssh-keygen in
     a private temporary directory (removed at exit). Never the owner's key: the owner's key is never generated, read or
     used by any test. Returns (public register entry, loaded credential)."""
-    import atexit
-    import shutil
-    import tempfile
     from pathlib import Path
     from asmh.evals.reviewers import OWNER_APPROVER, _provision_ssh, load_credential
     if identity not in _SYNTHETIC_OWNER_KEYS:
         if not _SYNTHETIC_KEY_DIR:
-            d = Path(tempfile.mkdtemp(prefix="asmh-synthetic-owner-keys-"))     # mode 0700
-            atexit.register(shutil.rmtree, d, True)
+            # owner-marked (asmh.core.workdirs, mode 0700): never swept or counted as a leftover while this process
+            # runs; removed when it exits
+            from asmh.core.api import workdirs
+            d = Path(workdirs.make("synthetic-owner-keys"))
             _SYNTHETIC_KEY_DIR.append(d)
         path = _SYNTHETIC_KEY_DIR[0] / f"{identity}.json"
         entry = _provision_ssh(path, identity, OWNER_APPROVER, now=None, passphrase="")

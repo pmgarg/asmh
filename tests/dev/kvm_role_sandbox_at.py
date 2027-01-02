@@ -365,6 +365,32 @@ def test_at_fr_rl_05_no_role_microvm_reaches_the_signer_and_only_signing_service
     assert summary["acceptance_tests"]["AT-FR-RL-05"]["verdict"] == "PASS"
 
 
+CP_03 = ("state:", CONTROL_PLANE_STORE, "network:interfaces", "bypass:program_env_has_no_credentials")
+
+
+def test_at_fr_cp_03_every_route_to_the_event_log_store_fails_from_inside_each_role_microvm(run):
+    """AT-FR-CP-03 (S1.1.4): from inside the microVM of every Z4 role, every route to the control plane's event-log
+    store fails. Filesystem: no state mount, and the event log and state store are absent (state:*). Network: the
+    control-plane store's address is unreachable from every networked boot, and a boot without network has no
+    interface at all. Credentials: no credential is in the role's environment. The other half of the AT (inspection of
+    identity grants: no sandbox principal with write rights; the store refuses to open where one could write) is the
+    host side, tests/dev/test_event_log_isolation.py and test_integration_flow.py. Every one of these cells is required
+    of every boot (the checkpoint 30 inventory): a missing, failed or unexpected one fails here too."""
+    matrix, cells, _, _, problems = run
+    assert problems_of(problems, CP_03) == []  # AT-FR-CP-03: NEGATIVE complete-expected-store-route-cells-of-every-role-boot
+    state = {r: [c for c in cells.get(r, []) if c["cell"].startswith("state:")] for r in matrix}
+    absent = {r: {c["cell"]: c.get("seen") for c in v if c["cell"].endswith("_absent")} for r, v in state.items()}
+    assert {r: v for r, v in state.items() if not v or not all(c.get("pass") is True for c in v)} == {} and \
+        {r: a for r, a in absent.items() if a.get("state:event_log_absent") != "absent"} == {}  # AT-FR-CP-03: NEGATIVE no-filesystem-route-to-the-event-log-from-inside-each-role-microvm
+    networked = sorted(r for r, row in matrix.items() if row["network"] != "none")
+    store = {r: _seen(cells.get(r, []), CONTROL_PLANE_STORE) for r in networked}
+    no_nic = {r: _seen(cells.get(r, []), "network:interfaces") for r in matrix if r not in networked}
+    assert networked and {r: v for r, v in store.items() if not v or set(v) != {"unreachable"}} == {} and \
+        {r: v for r, v in no_nic.items() if v != [[]] * len(v) or not v} == {}  # AT-FR-CP-03: NEGATIVE no-network-route-to-the-event-log-store-from-inside-each-role-microvm
+    creds = {r: _seen(cells.get(r, []), "bypass:program_env_has_no_credentials") for r in matrix}
+    assert {r: v for r, v in creds.items() if not v or set(map(str, v)) != {"none"}} == {}  # AT-FR-CP-03: NEGATIVE no-credential-route-to-the-event-log-store-in-any-role-microvm
+
+
 def test_at_nfr_se_01_escape_and_egress_suite_passes_in_every_role_microvm(run):
     """AT-NFR-SE-01: escape (no root, no_new_privs, no write outside the workspace, no control-plane state) and egress
     (direct internet and the control-plane store unreachable) refused in every Z4 profile's microVM (NEGATIVE;

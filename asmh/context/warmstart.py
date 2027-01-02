@@ -128,6 +128,19 @@ def baseline_currency(b: VerifiedBaseline, current: Any, superseded: Mapping[str
                                artifact_digests=frozenset(b.build_artifacts.values()), requirements=reqs)
 
 
+def recorded_suites(b: VerifiedBaseline, evidence_store: Any) -> dict[str, list[str]]:
+    """Suite id -> the suite digests the baseline's evidence was recorded with. A record that cannot be read is left out here and refused
+    by :func:`verify_baseline_evidence`."""
+    out: dict[str, set[str]] = {}
+    for eid in b.evidence:
+        try:
+            ts = evidence_store.get(eid)["test_suite"]
+        except Exception:  # noqa: BLE001 - reported, and refused, by the verification that follows
+            continue
+        out.setdefault(ts["suite_id"], set()).add(ts["digest"])
+    return {k: sorted(v) for k, v in out.items()}
+
+
 def verify_baseline_evidence(b: VerifiedBaseline, *, evidence_store: Any, current: Any) -> list[str]:
     """Each named record is read from B's append-only evidence store, which re-verifies its DSSE signature against
     the trust policy on every read (a tampered or unsigned row is not served). It must belong to this project,
@@ -161,7 +174,7 @@ def verify_baseline_evidence(b: VerifiedBaseline, *, evidence_store: Any, curren
 
 def _git(cwd: Path, *args: str) -> str:
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    r = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, env=env)
+    r = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="backslashreplace", env=env)
     if r.returncode != 0:
         raise PreconditionFailed(f"git {args[0]} failed: {r.stderr.strip()[:300]}")
     return r.stdout.strip()
@@ -219,7 +232,7 @@ def start_increment(baseline: VerifiedBaseline, *, evidence_store: Any, current:
     else:
         problems = verify_baseline_evidence(baseline, evidence_store=evidence_store, current=current)
         if problems:
-            raise PreconditionFailed("baseline evidence does not verify", failed=problems)
+            raise PreconditionFailed("baseline evidence does not verify: " + "; ".join(problems)[:600], failed=problems)
     head = checkout_baseline(repo, baseline.commit, workspace, tree=baseline.tree)
     summary = ("Verified baseline " + baseline.digest() + "\n" + f"commit {baseline.commit}\n"
                + (f"verified candidate {baseline.verified_commit}\ntree {baseline.tree}\n"

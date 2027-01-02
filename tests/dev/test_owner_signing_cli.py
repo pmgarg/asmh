@@ -53,6 +53,18 @@ def test_the_owner_signs_the_protocol_approval_and_only_that_record_authorises(e
         verify_protocol_review(rec, env["trust"])
 
 
+def test_a_no_to_the_protocol_is_a_record_the_verifier_reads_and_authorises_nothing(env):
+    from asmh.evals.protocol import REVIEW_DECISIONS
+    out = env["tmp"] / "no.json"
+    (no,) = set(REVIEW_DECISIONS) - {"APPROVED"}
+    assert reviewer_cli.main(["protocol-review", "--credential-file", str(env["tmp"] / "owner.cred"), "--decision", no,
+                              "--decision-ref", "owner card", "--out", str(out)], confirm=typed()) == 0
+    review = verify_protocol_review(json.loads(out.read_text()), env["trust"])
+    assert review.verified and review.decision == no and not review.closed_items
+    with pytest.raises(PolicyDenied):
+        run_authorised(load_protocol(), review, "SLICE-1")
+
+
 def test_nothing_is_signed_without_the_typed_phrase_or_with_another_role(env):
     out = env["tmp"] / "r.json"
     assert reviewer_cli.main(["protocol-review", "--credential-file", str(env["tmp"] / "owner.cred"),

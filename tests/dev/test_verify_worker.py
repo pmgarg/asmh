@@ -118,3 +118,31 @@ def test_t12_still_needs_the_composed_guards(producer, verifier, tmp_path):  # n
         assert pl.p.state("task", t) == "VERIFYING" and pl.obligation_set(t)["expected"] == []
     finally:
         pl.close()
+
+
+def test_a_task_without_a_build_whose_end_was_missed_is_met_again(pl):
+    """The controller stopped between the obligation set and T12: nobody looked at a task without a build again, and the run stood still."""
+    t = elicitation(pl)
+    pl.vc.settle_non_build(t)
+    assert pl.vc.pending(pl.p.prj) == []
+    assert pl.vc.work(pl.p.prj) == [{"task": t, "action": "T12"}] and pl.p.state("task", t) == "SUCCEEDED"
+    assert pl.vc.work(pl.p.prj) == []
+
+
+def test_a_refusal_no_person_can_lift_is_met_again_and_escalated(producer, verifier, tmp_path):  # noqa: F811
+    pl = Plane(producer, verifier, tmp_path, evidence=False)
+    t = elicitation(pl)
+    seen = [pl.vc.work(pl.p.prj)[0]["action"] for _ in range(3)]
+    assert seen == ["T12_REFUSED"] * 3 and pl.p.state("task", t) == "VERIFYING"
+    pl.vc.waits = pl.p.cp.waits
+    pl.vc.work(pl.p.prj)
+    with pl.p.store.read() as u:
+        before = u.events.last_seq()
+    for _ in range(5):                                          # the refusal itself is no progress: a trial must still see that it stalled
+        assert pl.vc.work(pl.p.prj)[0]["action"] == "WAITING"
+    with pl.p.store.read() as u:
+        assert u.events.last_seq() == before
+    pl.p.clock.advance(hours=5)
+    (act,) = pl.vc.work(pl.p.prj)
+    assert act["action"] == "WAIT_ESCALATED", act                                            # the owner is asked; before, it stood still unseen
+    assert [a for a in pl.p.listing("approval") if a.state == "REQUESTED" and a.data["kind"] == "ESCALATION"]

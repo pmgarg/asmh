@@ -28,6 +28,7 @@ TSK = new_id("tsk")
 SECRET = "s3cr3t-" + "x" * 24
 PUBLIC = {"api.example.com": "93.184.216.34", "pypi.org": "151.101.0.223", "files.example.com": "93.184.216.35",
           "rebind.example.com": "169.254.169.254", "evil.example.com": "93.184.216.36"}
+UNREACHABLE = {"api.example.com": ["2606:2800:220:1::1"]}      # SEC-12: its first address answers nobody; the next one is used
 
 
 class Upstream(BaseHTTPRequestHandler):
@@ -120,7 +121,7 @@ def env(upstreams, certs):
         allowlist=lambda p, r: ["api.example.com:443", "api.example.com:80", "files.example.com:80",
                                 "rebind.example.com:80"] if p == PRJ else [],
         registries=lambda p: ["pypi.org:443"], log=log.append, broker=broker,
-        resolve=lambda h, p: [PUBLIC[h]] if h in PUBLIC else [], connect=connect,
+        resolve=lambda h, p: [*UNREACHABLE.get(h, ()), PUBLIC[h]] if h in PUBLIC else [], connect=connect,
         tls=lambda s, h: ca.wrap_socket(s, server_hostname=h))
     srv = proxy.serve("127.0.0.1", 0)
     Upstream.seen.clear()

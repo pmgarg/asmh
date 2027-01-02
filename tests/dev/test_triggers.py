@@ -77,7 +77,8 @@ def test_tables_name_only_condition_triggered_transitions_of_the_right_machines_
 
 def test_event_triggers_are_never_polled():
     """P06, P08, P09, P11 read standing facts or the triggering report: polled, P05/P08 would loop while the project
-    is new and P06 while any requirement is superseded. Their sources fire them."""
+    is new and P06 while any requirement is superseded. Their sources fire them (P06 only for a change after the project
+    left REQUIREMENTS: test_cp33_h2_small_rows)."""
     polled = {t for ts in PROJECT.values() for t in ts}
     assert not polled & {"P06", "P08", "P09", "P11"}
     eng = FakeEngine(project("DESIGN"), enabled={"P06", "P08", "P09"})
@@ -127,6 +128,23 @@ def test_a_lost_race_is_skipped_and_the_rest_still_advance():
     ents[("task", "tsk_1")] = P(entity_id="tsk_1", state="SUSPENDED", version=1, data={"project_id": "prj_1"})
     eng = FakeEngine(ents, enabled={"P07", "T11"}, race={"P07"})
     assert TriggerRouter(eng).advance("prj_1") == [("task", "tsk_1", "T11")]
+
+
+@pytest.mark.parametrize("state, transition, kind", [("DISCOVERY", "P02", "DISCOVERY"), ("IMPLEMENTATION", "P10", "DESIGN"),
+                                                    ("IMPLEMENTATION", "P10", "ELICITATION")])
+def test_the_project_waits_for_a_task_that_could_not_run_after_it_moved_on(state, transition, kind):
+    """KVM run 52094790818: the plane stopped after the discovery report was approved and before its run ended. The project moved on, the
+    task whose run was lost could not run in REQUIREMENTS, and the finished trial ended STALLED."""
+    def fired(task_state, kind=kind, prj="prj_1"):
+        ents = project(state)
+        ents[("task", "tsk_1")] = P(entity_id="tsk_1", state=task_state, version=1, data={"project_id": prj, "kind": kind})
+        return [f[2] for f in TriggerRouter(FakeEngine(ents, enabled={transition})).advance("prj_1")]
+    for s in ("PENDING", "BLOCKED", "READY", "LEASED", "RUNNING", "FAILED_RETRYABLE", "FAILED_TERMINAL"):
+        assert fired(s) == [], s
+    assert fired("VERIFYING") == ([transition] if kind == "DISCOVERY" else [])      # its run is over; sent back, it is ended (test_accepted_work.py)
+    for s in ("SUCCEEDED", "CANCELLED", "INVALIDATED"):
+        assert fired(s) == [transition], s
+    assert fired("READY", kind="RESEARCH") == [transition] == fired("READY", prj="prj_other")      # it can go on there; not ours
 
 
 @pytest.mark.parametrize("state", ["INTAKE", "RELEASE", "OPERATIONS", "RETIRING", "RETIRED"])

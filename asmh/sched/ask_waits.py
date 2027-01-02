@@ -27,7 +27,8 @@ RUNNING task of the project and its current run, independently of any decision o
    (`stopped`, RejectionLimitSuspension.suspend). A refused T07 is logged by the engine and tried again at the next
    tick (the condition is read from the durable log, never from memory).
 
-A GRANTED request is not an outcome here: the run's next request of the scope is ALLOW (PEP). A run that went on with
+A GRANTED request is not an outcome here: the run's next request of the scope is ALLOW (PEP). Nor is a REVOKED one: the run may have acted
+under the grant already, so only its next request is refused (PEP). A run that went on with
 other decisions after its ASK is not waiting: it is not suspended, but the expiry still counts as its DENY at once.
 """
 from __future__ import annotations
@@ -76,8 +77,10 @@ class AskExpiry:
         for ask in [d for d in own if d.decision == "ASK"]:
             if not ask.target:
                 continue
-            out = self.approvals.scope_outcome(project_id, ask.action_type, ask.target, ask.params_digest,
-                                               binds_digest({"policy_bundle_digest": ask.bundle_digest}))
+            scope = (project_id, ask.action_type, ask.target, ask.params_digest,
+                     binds_digest({"policy_bundle_digest": ask.bundle_digest}))
+            # CR-0081: another run may have asked the question again meanwhile: that is no answer to this run's own request
+            out = self.approvals.expired_for(run_id, *scope) or self.approvals.scope_outcome(*scope)
             if not out or out[1] not in OUTCOME_REASON:
                 continue
             approval_id, state = out

@@ -28,29 +28,30 @@ from asmh.security.privacy import DATA_CLASSES
 
 # K2 machines (design/baseline/05-contracts/state-machines.yaml)
 MACHINE_CLASSES: Mapping[str, str] = {
-    "project": "SPEC", "task": "SPEC", "requirement": "SPEC", "execution_run": "PROMPT_TRACE",
+    "project": "SPEC", "task": "SPEC", "requirement": "SPEC", "execution_run": "EVIDENCE_AUDIT",
     "gate": "EVIDENCE_AUDIT", "approval": "EVIDENCE_AUDIT", "waiver": "EVIDENCE_AUDIT",
     "side_effect_intent": "EVIDENCE_AUDIT", "release": "EVIDENCE_AUDIT", "effect_registry": "EVIDENCE_AUDIT"}
 
 _SPEC = ("architecture_comparison", "architecture_decision", "adr_acceptance", "architecture_checks", "change_request",
-         "constraint", "design_compilation", "elicitation_report", "increment_exclusion", "interface_contract",
+         "constraint", "design_compilation", "verification_methods", "signed_verification_methods", "design_refusal", "requirement_words_asked", "elicitation_report", "increment_exclusion", "interface_contract",
          "project_request", "refused_constraint", "request_resolution", "research_plan", "threat_model",
-         "stage_rework", "context_scan", "risk", "supplier", "config_baseline",
+         "stage_rework", "context_scan", "risk", "risk_assessment", "supplier", "config_baseline",
          # checkpoint 23 fix Fcold-01: the C06.7 requirement review and its stakeholder map (cp23 B2)
-         "stakeholder_map", "requirement_review",
+         "stakeholder_map", "requirement_review", "withdrawal_proposal",
          "requirement_review_settlement")   # CP23-04: the recorded-not-yet-settled row of a review decision
-_PROMPT_TRACE = ("run_context", "run_context_strategy", "run_isolation", "run_model", "run_result", "run_route",
-                 "run_trajectory", "arm_session", "arm_session_history", "arm_trial", "loop_warning", "model_routing",
-                 "usage_record")
+# V-UB-01: what the model was shown, answered and did, sealed by day of writing (it ends with its period, project in use or not).
+_PROMPT_TRACE = ("run_context", "run_context_strategy", "run_result", "run_trajectory", "arm_session_history", "loop_warning")
 _PROJECT_MEMORY = ("memory_entry", "note")
-_TEST_DATA = ("test_dispute", "test_rework", "verification_environment", "protected_inputs", "calibration_item_set")
+_TEST_DATA = ()                 # the tests themselves are in the protected test store; a record that holds test data says so itself
 _EVIDENCE_AUDIT = (
+    "content_expiry",      # SEC-01: the deletion of content at the end of its retention period (asmh.sched.content_expiry)
     "ai_model", "backup", "budget_account", "budget_reservation", "capability_register", "checkpoint", "claim_ledger",
     "credential_revocation", "defect_ticket", "deletion_proof", "dependency_admission",
     "dependency_admission_revocation", "dependency_proposal", "dependency_version", "gate_status",
     "increment_workspace", "integration_return", "integration_verification", "judge_calibration", "judge_revocation",
-    "judged_review", "last_good", "maintenance_job", "merge_request", "obligation_attestation", "operator_decision",
-    "policy_bundle_high_water", "product_validation_session", "proposal_ack", "qualification_evidence",
+    "judged_review", "last_good", "legal_hold", "maintenance_job", "merge_request", "obligation_attestation", "operator_decision",
+    "replacement_request",
+    "owner_operation", "policy_bundle_high_water", "product_validation_session", "proposal_ack", "qualification_evidence",
     "qualification_review",
     "restore_drill", "kms_custody_backup", "project_key_status", "rubric_score", "runtime_manifest", "sandbox", "source_provenance",
     "system_verification", "trace_link", "trial_authorization", "trial_execution", "trial_limits",
@@ -58,6 +59,11 @@ _EVIDENCE_AUDIT = (
     # checkpoint 23 fix Fcold-01: B7 bounded waits, the Fverify-07 environment pin, the failure route's defect report
     # and its delivery (every type written in asmh/ is classified: tests/dev/test_cp23_fix_data.py static scan)
     "persistent_wait", "verification_environment_pin", "defect_report", "defect_report_delivery")
+# V-UB-01 (CR-0086 clause 3): the machine state and the figures of runs, and the controller's decisions about tests: ids, states, digests,
+# figures and reasons, never a prompt, an answer or a test's body. Later guards, the cost ledger and the evidence rest on them, so
+# they are records of the audit, not traces (LLD C19.4 "keep digests and metadata for retained evidence").
+_EVIDENCE_AUDIT += ("run_isolation", "run_model", "run_route", "arm_session", "arm_trial", "model_routing", "usage_record",
+                    "test_dispute", "test_rework", "verification_environment", "protected_inputs", "calibration_item_set")
 # events appended without a projection (the subject type is the written entity type): checkpoint 23 fix Fcold-01
 # (policy/engine.py's decision log was refused on every protected plane, so every proposal failed closed)
 EVENT_SUBJECT_CLASSES: Mapping[str, str] = {"policy_decision": "EVIDENCE_AUDIT"}
@@ -66,6 +72,8 @@ _EVIDENCE_AUDIT += ("store_genesis", "parked_effect_disposition")
 # checkpoint 26 CR-0027 (FR-POL-08): the rejection limit bound to a run (asmh.sched.rejection_limit) and the deadline
 # of a run cancelled by a task's own failure (asmh.sched.cancellation, K2 R09 coupled to T10/T20)
 _EVIDENCE_AUDIT += ("rejection_limit", "run_cancel")
+# DEC28-06: the gate items that a project's configuration closes to waivers (asmh.core.plane_config)
+_EVIDENCE_AUDIT += ("gate_restrictions",)
 # checkpoint 27 CP26-02 (CR-0025): a project owner's write-once attestation of the provenance of the project's data
 _EVIDENCE_AUDIT += ("data_admission",)
 # checkpoint 27 (CP26-05, FR-VR-09): the tree a task was leased on, recorded by C02.checkpoints (asmh.core.checkpoints)
@@ -82,6 +90,10 @@ _EVIDENCE_AUDIT += ("usage_gap",)
 # runtime for its required policies; asmh.sched.scheduler). Unclassified, it was refused on every protected plane, so the
 # rejection was never logged there (found by the Fcold-01 scan in the checkpoint 30 precheck CI)
 _EVIDENCE_AUDIT += ("runtime_rejection",)
+# V-TA-02 (CR-0081): a further run that waited for an open approval request (asmh.policy.approvals.wait_for)
+_EVIDENCE_AUDIT += ("approval_waiter",)
+# V-VB-03: the limits an owner stated for a failed task before granting its escalation (asmh.sched.lapsed)
+_EVIDENCE_AUDIT += ("reopen_limits",)
 RECORD_CLASSES: Mapping[str, str] = {
     **{n: "SPEC" for n in _SPEC}, **{n: "PROMPT_TRACE" for n in _PROMPT_TRACE},
     **{n: "PROJECT_MEMORY" for n in _PROJECT_MEMORY}, **{n: "TEST_DATA" for n in _TEST_DATA},

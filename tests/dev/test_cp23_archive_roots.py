@@ -298,7 +298,8 @@ def test_separate_config_and_witness_is_a_fresh_runner_that_never_passes_the_gat
     there replays, but never records a gate pass (no owner-signed root of trust)."""
     _root_a_regressing(run, owner)
     signed_for_real = owner.sign(RA.owner_op_request("first_bootstrap", run.tmp / "root-b"))
-    monkeypatch.setenv(RA.SEAL_KEY_ENV, str(tmp_path / "other-config" / "asmh" / "run-archive-seal.key"))
+    # not by monkeypatch: undone after the `seal_key` fixture, it left this test's key set for every later test (CI 53032448249)
+    os.environ[RA.SEAL_KEY_ENV] = str(tmp_path / "other-config" / "asmh" / "run-archive-seal.key")
     monkeypatch.setenv(RA.WITNESS_ENV, str(tmp_path / "other-state" / "asmh" / RA.WITNESS))
     b = run.tmp / "root-b"
     r = replay(b, trust=owner.trust)

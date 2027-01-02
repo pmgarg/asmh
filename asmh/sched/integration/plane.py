@@ -22,13 +22,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import ValidationError
+from asmh.core.api import ReadView, ValidationError
 from asmh.sched.integration.controller import IntegrationController
 from asmh.sched.turns import sandbox_worker
 from asmh.sched.integration.worker import IntegrationWorker, merge_checks
-from asmh.verify.api import (EnvironmentCurrency, EvidencePublisher, HumanJudgedReview, ProductValidation,
-                             SystemVerification, VerifierService, build_jobs, product_qualification, system_evidence,
+from asmh.verify.api import (EnvironmentChange, EnvironmentCurrency, EvidencePublisher, HumanJudgedReview, ProductValidation,
+                             RemoteProduct, RemotePublisher, RemoteVerifier, SystemVerification, VerifierService, build_jobs, product_qualification, system_evidence,
                              system_jobs, test_plan, verification_versions)
+from asmh.verify.api import PRODUCT_SESSION_IMAGES, PlaneEngine, live_tasks
 
 PLANE_FORMAT = "asmh-verification-plane/1"
 
@@ -52,6 +53,7 @@ class VerificationPlane:
     checks: Any = None
     # cp22 Fverify-07: the project's verification environment currency (live identity, pin, owner recovery)
     environment: Any = None
+    environment_change: Any = None      # SW3-10: EnvironmentChange (the owner's question and its recovery)
     integration: IntegrationController | None = None
     worker: IntegrationWorker | None = None
     composed: dict = field(default_factory=dict)
@@ -59,14 +61,23 @@ class VerificationPlane:
     def workers(self) -> dict[str, Callable[[str], list]]:
         """{name: fn(project_id) -> actions} for one conductor round: verification of build tasks, system verification
         and, when merges are composed, the integration worker (merge requests, product validation, merge)."""
+        # SW3-10: while the live environment is not the pinned one nothing is verified, so no worker counts a wait of its own;
+        # the owner has the one question about it, and a granted one is recovered before the verification turn
+        def turn(fn: Callable[[str], Any], ask: bool = False) -> Callable[[str], list]:
+            def run(pid: str) -> list:
+                change = self.environment_change
+                said = change.step() if change is not None and ask else []
+                return said if change is not None and change.blocked() else said + list(fn(pid))
+            return sandbox_worker(run)
+
         # each runs sandboxes in its turn (candidate builds and suites, the system suite, the merge's product
         # validation): its turn is taken without the plane's mutation lock (asmh.sched.turns, CP19-01)
         out: dict[str, Callable[[str], list]] = {
-            "verification": sandbox_worker(lambda pid: list(self.controller.work(pid, build_job=self.build_job))),
-            "system": sandbox_worker(lambda pid: list(self.system.work(pid, system_job=self.system_job))),
+            "verification": turn(lambda pid: self.controller.work(pid, build_job=self.build_job), ask=True),
+            "system": turn(lambda pid: self.system.work(pid, system_job=self.system_job)),
         }
         if self.worker is not None:
-            out["integration"] = sandbox_worker(lambda pid: list(self.worker.work(pid)))
+            out["integration"] = turn(lambda pid: self.worker.work(pid))
         return out
 
 
@@ -76,7 +87,12 @@ def _need(**ports: Any) -> None:
         raise ValidationError(f"verification plane: ports {missing} are required (fail closed)")
 
 
-def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path, evidence_producer: Any,
+def _tasks_in_force(cp: Any, project_id: str) -> dict[str, dict]:
+    with cp.store.read() as u:
+        return live_tasks(ReadView(u), project_id)
+
+
+def verification_plane(cp: Any, project_id: str, *, executor: Any = None, workdir: Path, evidence_producer: Any,
                        evidence_store_of: Callable[[str], Any], evidence_status: Callable[..., str],
                        policy: Mapping[str, str], harness_version: str,
                        product_of: Callable[[str], Mapping], repo_of: Callable[[Mapping], Any],
@@ -90,7 +106,7 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
                        services_of: Callable[[str], Mapping] = lambda _pid: {},
                        dependency_lockfile: Path | None = None,
                        verification_config_of: Callable[[], Mapping] | None = None,
-                       environment_ttl_s: float | None = None) -> VerificationPlane:
+                       environment_ttl_s: float | None = None, service: Any = None) -> VerificationPlane:
     """Compose the plane of ``project_id`` on ``cp`` (module doc). ``policy`` = {"version", "digest"} of the policy
     bundle in force (the evidence binds it); ``repo_of(task data)`` the candidate repository of a build task;
     ``system_repo_of(pid)`` the integrated product repository; ``dependencies`` B's dependency controller install port
@@ -104,7 +120,19 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
     configuration in force with ``harness_version``)), pinned for the project at its first verification, bound by every
     new evidence record (VerifierService ``identity_of``) and passed as ``environment_digest_of`` to every composed
     currency reader (task/T12 and merge versions, P12 system evidence, product qualification), so evidence of another
-    environment reads STALE at every gate; ``environment_ttl_s`` bounds how long a read identity is reused."""
+    environment reads STALE at every gate; ``environment_ttl_s`` bounds how long a read identity is reused.
+
+    ``service`` (owner decision I of 2026-12-27, HLD section 8): the verification controller runs as a process of its own user
+    (asmh.verify.api.VerificationService). The verifier, its executor, the protected store (``cp.verification_service``) and the evidence's
+    signature are then the service's, and ``executor`` must not be given. Without it they are this process's own: development only."""
+    if service is not None:
+        if executor is not None:
+            raise ValidationError("verification plane: with the verification controller's service, candidates run in the service's sandboxes only")
+        if dependencies is not None:
+            raise ValidationError("verification plane: the verification controller's service installs no product dependencies yet (fail closed)")
+        if getattr(cp, "verification_service", None) is not service or service.project != project_id:
+            raise ValidationError("verification plane: the control plane's protected tests are not this service's (fail closed)")
+        executor = service.executor
     _need(executor=executor, workdir=workdir, evidence_producer=evidence_producer, evidence_store_of=evidence_store_of,
           evidence_status=evidence_status, policy=policy, harness_version=harness_version, product_of=product_of,
           repo_of=repo_of, run_result_of=run_result_of, system_repo_of=system_repo_of,
@@ -125,23 +153,30 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
         prod = product_of(pid)
         return int(prod["service_port"]) if isinstance(prod, Mapping) and prod.get("service_port") is not None else 8080
     cp.register_vacuity(project_id, executor, _vacuity_port)
+    cp.evidence_producers[project_id] = evidence_producer    # SW4-02: signs an owner's evidence revocation
     work = Path(workdir)
     (work / "verify").mkdir(parents=True, exist_ok=True)
     # S1.9.6 (checkpoint 19): level 4 falls back to a human semantic review (no calibrated judge before phase 4); with
     # no human role records there is no reviewer and level 4 stays UNVERIFIABLE (never PASS)
     semantic = HumanJudgedReview(cp.engine, cp.approvals, human_roles=human_roles) if human_roles is not None else None
+    # a product session runs where the verifier does: with the microVM executor in a microVM of its own, and never elsewhere
+    runs_on = PlaneEngine(executor, lambda: [
+        *PRODUCT_SESSION_IMAGES, *sorted({s.image for s in (services_of(project_id) or {}).values()})]) if service is None else None
     env = EnvironmentCurrency(cp.engine, project_id, executor, lockfile=dependency_lockfile,
                               config_of=verification_config_of, harness_version=harness_version, clock=cp.clock.iso,
                               **({"ttl_s": environment_ttl_s} if environment_ttl_s is not None else {}))
     verifier = VerifierService(executor, store, work / "verify",
                                **({"dependencies": dependencies} if dependencies is not None else {}),
-                               semantic_review=semantic, identity_of=env.verification_identity)
+                               semantic_review=semantic, identity_of=env.verification_identity) if service is None else \
+        RemoteVerifier(service, store, env.verification_identity, semantic, tasks_of=lambda pid: _tasks_in_force(cp, pid))
     # FR-POL-04: with a policy engine on the plane, every record binds the signed bundle in force when it is made (a
     # later activation is bound by later records); `policy` is used only by a plane without a policy engine
     in_force = getattr(cp, "policy_bundle_in_force", None) if getattr(cp, "policy_engine", None) is not None else None
     bundle_of = in_force if callable(in_force) else (lambda: {"version": policy["version"], "digest": policy["digest"]})
     publisher = EvidencePublisher(evidence_producer, evidence_store_of(project_id), project_id, cp.clock.iso,
-                                  bundle_of, harness_version)
+                                  bundle_of, harness_version) if service is None else \
+        RemotePublisher(service, evidence_store_of(project_id), project_id, cp.clock.iso, bundle_of, harness_version,
+                        repo=getattr(host, "repo", None))
     vc = controller if controller is not None else cp.verification(verifier, publisher)
     if getattr(vc, "checkpoint", None) is None and getattr(cp, "checkpoints", None) is not None:
         vc.checkpoint = cp.checkpoints.write          # S1.3.1: VERIFICATION checkpoints of verifying tasks
@@ -159,6 +194,7 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
     # checkpoint 23 B7: UNVERIFIABLE (no K2 transition) is re-run once, then held and escalated by the control plane;
     # a request whose inputs stay missing is a bounded, durable wait
     system.on_limitation = getattr(cp, "route_system_limitation", None)
+    system.on_stale = getattr(cp, "route_system_staleness", None)     # CORE2-09: a PASS that is no longer CURRENT
     system.waits = getattr(cp, "waits", None)
     # checkpoint 24 (S1.17.6, FR-VR-29): the release-scope run applies the project's risk-based test plan (risks from B's
     # RiskRegister, NFRs from asmh.req, the active executable domain profile read from committed project state) with the
@@ -173,6 +209,9 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
     env_of = env.current_digest              # Fverify-07: the live, pinned environment, never the record's own
     plane = VerificationPlane(project_id, verifier, publisher, vc, build_job, system, system_job,
                               composed={"format": PLANE_FORMAT, "merges": bool(merges)}, environment=env)
+    roles = human_roles or getattr(getattr(cp, "directory", None), "human_roles", None)
+    if getattr(cp, "waits", None) is not None and roles is not None:
+        plane.environment_change = EnvironmentChange(env, cp.waits, human_roles=roles)
     plane.versions = verification_versions(cp.engine, store_of, policy_digest_of=policy_digest_of,
                                            environment_digest_of=env_of)
     plane.system_evidence = system_evidence(evidence_store_of=evidence_store_of, protected_store_of=store_of,
@@ -181,6 +220,7 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
     plane.product_qualification = product_qualification(evidence_store_of=evidence_store_of,
                                                         protected_store_of=store_of, evidence_status=evidence_status,
                                                         policy_digest_of=policy_digest_of,
+                                                        confirmed_methods=cp.engine.confirmed_methods,
                                                         environment_digest_of=env_of)
     if not merges:
         _register_currency(cp, plane)
@@ -189,11 +229,15 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
     (work / "product").mkdir(parents=True, exist_ok=True)
     pv = ProductValidation(cp.engine, cp.clock.iso, services_of=services_of, human_roles=human_roles,
                            workdir=work / "product", qa_signers=qa_signers,
+                           owner_entries=cp.owner_entries,               # CR-0091: whether an owner is another person than a check's author
                            judge=HumanJudgedReview(cp.engine, cp.approvals, human_roles=human_roles),
                            publisher=publisher,                          # run 32 (CR-0018) CLI-only criteria evidence
-                           dependencies=dependencies)                    # B section 9: PV installs admitted deps too
+                           dependencies=dependencies,                    # B section 9: PV installs admitted deps too
+                           runs_on=runs_on, remote=RemoteProduct(service) if service is not None else None)
     system.product = pv                                                  # run 37: CLI-only criteria of the merge tree
     plane.product = pv
+    if isinstance(getattr(cp, "products", None), dict):
+        cp.products[project_id] = pv                                     # VER-04: the owner's decisions about its defect tickets
     # the product-validation suite is in force only in its own environment (B's suite_environments): P12 and the merge
     # checks read the CLI records with it
     plane.system_evidence = system_evidence(evidence_store_of=evidence_store_of, protected_store_of=store_of,
@@ -202,10 +246,12 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
     plane.product_qualification = product_qualification(evidence_store_of=evidence_store_of,
                                                         protected_store_of=store_of, evidence_status=evidence_status,
                                                         policy_digest_of=policy_digest_of,
+                                                        confirmed_methods=cp.engine.confirmed_methods,
                                                         environment_digest_of=env_of,
                                                         product_suite_of=pv.product_suite)
     plane.versions = verification_versions(cp.engine, store_of, policy_digest_of=policy_digest_of,
-                                           environment_digest_of=env_of, product_suite_of=pv.product_suite)
+                                           environment_digest_of=env_of, product_suite_of=pv.product_suite,
+                                           product_suite_was=pv.product_suite_was)
     versions = plane.versions
     plane.checks = merge_checks(cp.engine, evidence_store_of=evidence_store_of, evidence_status=evidence_status,
                                 current_versions_of=lambda pid, d: versions(pid, d), policy_allows=policy_allows,

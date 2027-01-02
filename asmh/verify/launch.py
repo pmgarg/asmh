@@ -30,22 +30,42 @@ Rules (refusals name the reason):
 from __future__ import annotations
 
 import copy
+import json
 import re
 from functools import lru_cache
 from typing import Any, Iterable, Mapping
 
-from asmh.core.api import ValidationError, record_digest
-from asmh.schemas import k5
+from asmh.core.api import ValidationError, canonical_json, patterns, record_digest, thaw
+from asmh.schemas import k5, validator_for
 from asmh.verify.disk import DISK_SCHEMA
 
 CR = "CR-0020"
-NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
+NAME_PATTERN = "^[A-Z][A-Z0-9_]{0,63}$"          # as a JSON Schema writes it (there `$` is the end of the value)
+NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,63}\Z")
 CHANNELS = ("ENV",)
 TYPES = ("string", "integer", "boolean")
 RESERVED_LAUNCH_NAMES = frozenset({"PATH", "HOME", "USER", "LOGNAME", "SHELL", "PWD", "OLDPWD", "TMPDIR", "HOSTNAME",
                                    "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "FTP_PROXY", "TZ", "TERM"})
 RESERVED_LAUNCH_PREFIXES = ("LD_", "PYTHON", "ASMH_", "DOCKER_", "SSL_", "REQUESTS_CA", "CURL_CA", "GIT_", "PIP_")
 RESERVED_LAUNCH_MARKERS = ("KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL")
+# SW1-08: a name is read by its parts. A tool's own variables (closed lists, the documented names of git and Python) and a part
+# that is a credential are reserved; "GIT_REPO_NAME", "MONKEY_COUNT", "SORT_KEY" and "MAX_TOKENS" are the product's. TZ stays
+# reserved: the sandbox sets it, in the guest image too, and a setting never replaces a variable of the sandbox.
+_TOOL_VARIABLES = {
+    "GIT_": re.compile(r"GIT_(DIR|WORK_TREE|INDEX\w*|OBJECT\w*|ALTERNATE\w*|CONFIG\w*|EXEC_PATH|TEMPLATE_DIR|SSH\w*|ASKPASS|EDITOR|SEQUENCE_EDITOR|"
+                       r"PAGER\w*|PROXY\w*|SSL\w*|CURL\w*|HTTP\w*|TRACE\w*|TERMINAL\w*|ALLOW\w*|PROTOCOL\w*|NO_\w+|CEILING\w*|DISCOVERY\w*|COMMON\w*|"
+                       r"NAMESPACE|DEFAULT\w*|EXTERNAL\w*|DIFF\w*|MERGE\w*|ATTR\w*|REPLACE\w*|GRAFT\w*|SHALLOW\w*|LITERAL\w*|GLOB\w*|NOGLOB\w*|"
+                       r"ICASE\w*|REFLOG\w*|REF_\w+|OPTIONAL\w*|REDIRECT\w*|PRINT\w*|ADVICE|FLUSH|AUTHOR\w*|COMMITTER\w*|LFS\w*|HOOKS?\w*)"),
+    "PYTHON": re.compile(r"PYTHON([A-Z0-9]\w*|_(COLORS|HISTORY|GIL|JIT|BASIC_REPL|CPU_COUNT|FROZEN_MODULES|PERF\w*|PRESITE|DISABLE\w*|THREAD\w*|"
+                         r"CONTEXT\w*|STDLIB\w*|TLBC|UOPS\w*|PATH|HOME)|)$")}
+_CREDENTIAL_PARTS = frozenset(("SECRET", "SECRETS", "PASSWORD", "PASSWORDS", "PASSWD", "PWD", "PASSPHRASE", "PASSCODE", "CREDENTIAL", "CREDENTIALS",
+                               "CREDS", "APIKEY", "ACCESSKEY", "PRIVATEKEY", "SECRETKEY", "AUTHTOKEN"))
+# a word after a credential part that makes the name a rule about it, not the thing (PASSWORD_MIN_LENGTH, TOKEN_TTL)
+_ABOUT = re.compile(r"(?:_(?:MIN|MAX|LENGTH|LEN|SIZE|TTL|LIFETIME|EXPIRY|EXPIRES|COUNT|LIMIT|POLICY|REQUIRED|ENABLED|DAYS|HOURS|MINUTES|SECONDS|"
+                    r"ROUNDS|HINT|LABEL|ATTEMPTS|RETRIES|FORMAT|TYPE|COLUMN|FIELD|HEADER))+$")
+# a KEY or a TOKEN is a credential unless the word before it says what else it is
+_DATA_KEY = re.compile(r"^(?:SORT|PRIMARY|FOREIGN|PARTITION|GROUP|INDEX|LOOKUP|CACHE|ROW|MAP|HOT|SHORTCUT|MENU|ORDER|DEFAULT_SORT|SEARCH)$")
+_DATA_TOKEN = re.compile(r"^(?:MAX|MIN|NUM|TOTAL|STOP|CONTEXT|OUTPUT|INPUT|LIMIT|COUNT)$")
 MAX_VALUE = 1024
 DEFAULT_LAUNCH = record_digest({})
 
@@ -58,14 +78,30 @@ def reserved_launch_name(name: str, sandbox_names: Iterable[str] = ()) -> str | 
     up = name.upper()
     if up in RESERVED_LAUNCH_NAMES:
         return f"{name} is reserved (process, user or network environment)"
-    p = next((x for x in RESERVED_LAUNCH_PREFIXES if up.startswith(x)), None)
+    p = next((x for x in RESERVED_LAUNCH_PREFIXES if up.startswith(x) and (x not in _TOOL_VARIABLES or _TOOL_VARIABLES[x].match(up))), None)
     if p:
         return f"{name} is reserved (prefix {p}: loader, interpreter, harness or tool environment)"
-    m = next((x for x in RESERVED_LAUNCH_MARKERS if x in up), None)
+    m = _credential_part(up)
     if m:
         return f"{name} is reserved (credential-like name, contains {m}): secrets are never test launch settings"
     if up in {str(s).upper() for s in sandbox_names}:
         return f"{name} is set by the controller's sandbox profile"
+    return None
+
+
+def _credential_part(up: str) -> str | None:
+    """The part of an upper-case name that makes it a credential (API_KEY, SESSION_SECRET, GITHUBTOKEN), or None."""
+    if _ABOUT.search(up) and _ABOUT.sub("", up):
+        return None
+    parts = [x for x in up.split("_") if x]
+    for i, x in enumerate(parts):
+        before = parts[i - 1] if i else ""
+        one = x[:-1] if x.endswith("S") and x[:-1] in ("KEY", "TOKEN") else x
+        if x in _CREDENTIAL_PARTS or one == "KEY" and not _DATA_KEY.match(before) or one == "TOKEN" and not _DATA_TOKEN.match(before):
+            return one
+        # written together: GITHUBTOKEN, MYAPIKEY, DBPASSWORD (a word that only begins or ends alike is not one: KEYBOARD, MONKEY)
+        if m := re.fullmatch(r"\w+?(TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?|(?:API|ACCESS|PRIVATE|SIGNING|AUTH|SSH|ENCRYPTION|MASTER)KEY)", x):
+            return m[1]
     return None
 
 
@@ -78,7 +114,7 @@ _SETTING = {
     "type": "object", "additionalProperties": False,
     "required": ["name", "channel", "type", "criteria", "sensitive"],
     "properties": {
-        "name": {"type": "string", "pattern": NAME_RE.pattern},
+        "name": {"type": "string", "pattern": NAME_PATTERN},
         "channel": {"type": "string", "enum": list(CHANNELS)},
         "type": {"type": "string", "enum": list(TYPES)},
         "pattern": {"type": "string", "minLength": 1, "maxLength": 512},
@@ -97,7 +133,7 @@ _SETTING = {
 }
 _LAUNCH = {"type": "object", "additionalProperties": False, "required": ["settings"],
            "properties": {"settings": {"type": "object", "minProperties": 1, "maxProperties": 16,
-                                       "propertyNames": {"pattern": NAME_RE.pattern},
+                                       "propertyNames": {"pattern": NAME_PATTERN},
                                        "additionalProperties": {"type": "string", "maxLength": MAX_VALUE}}}}
 
 
@@ -109,7 +145,7 @@ def overlay_schemas() -> dict[str, dict]:
     dc["title"] = f"{dc.get('title', '')} ({CR} overlay)"
     dc["properties"]["configuration"] = {"type": "array", "items": _SETTING}
     item = dc["properties"]["test_obligations"]["items"]
-    item["properties"]["launch_settings"] = {"type": "array", "items": {"type": "string", "pattern": NAME_RE.pattern},
+    item["properties"]["launch_settings"] = {"type": "array", "items": {"type": "string", "pattern": NAME_PATTERN},
                                              "uniqueItems": True}
     pt = copy.deepcopy(k5().schema("artifacts/protected-test.schema.json"))
     pt["$id"] = pt["$id"].replace("protected-test.schema.json", "protected-test.cr-0020.schema.json")
@@ -153,7 +189,7 @@ def _cached(key: str):
     from jsonschema import Draft202012Validator
     s = overlay_schemas()[key]
     Draft202012Validator.check_schema(s)
-    return Draft202012Validator(s, registry=k5().registry)
+    return validator_for(s, registry=k5().registry)
 
 
 OVERLAY_KEYS = {"design-compilation": "artifacts/design-compilation.cr-0020.schema.json",
@@ -200,9 +236,11 @@ def value_problem(setting: Mapping, value: Any) -> str | None:
     pat = setting.get("pattern")
     if pat is not None:
         try:
-            if not re.fullmatch(pat, value):
+            if not patterns.matches(pat, [value], whole=True)[0]:
                 return f"{n}: {value!r} does not match the declared pattern"
-        except re.error:
+        except patterns.PatternTooSlow as e:
+            return f"{n}: {e}"
+        except ValidationError:
             return f"{n}: the declared pattern is not a valid regular expression"
     return None
 
@@ -233,8 +271,25 @@ def declaration_problems(configuration: Iterable[Mapping] | None) -> list[str]:
 
 
 def validate_design_compilation(content: Mapping) -> list[str]:
-    """K5 design-compilation (with the CR-0020 overlay) + the declaration checks. Empty: valid."""
+    """K5 design-compilation (with the CR-0020 overlay) + the declaration checks. Empty: valid.
+
+    The same design is asked about in every guard and by every worker of every round, partly under the store's lock, where the
+    permission answers of a live run wait for it (five late ones in a row end the run: CI 51743478241). The answer is a pure function
+    of the content, so it is kept per CONTENT (its whole canonical JSON is the key: another content is another question)."""
+    try:
+        key = canonical_json(content if isinstance(content, dict) else thaw(content))
+    except (ValueError, TypeError, RecursionError):             # what JCS cannot represent is judged as it is
+        return _design_errors(content)
+    return list(_kept_design_errors(key))
+
+
+def _design_errors(content: Mapping) -> list[str]:
     return schema_errors("design-compilation", content) + declaration_problems(content.get("configuration"))
+
+
+@lru_cache(maxsize=64)
+def _kept_design_errors(canonical: bytes) -> tuple[str, ...]:
+    return tuple(_design_errors(json.loads(canonical)))
 
 
 # ------------------------------------------------------------------ test side

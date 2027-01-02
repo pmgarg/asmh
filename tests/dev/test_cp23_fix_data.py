@@ -35,7 +35,7 @@ TRUST ANCHORS (owner standing rule). What each check trusts and who can write it
   against the signed log anchor before a reinstate rebuild;
 * the KMS file (KMS service user): never its own witness for which keys existed: the sealed headers in the state store
   name the key ids that must exist;
-* the protected store's hold table (written by humans only: place_hold requires kind=human);
+* the protected store's hold table (and the owner's signed holds in the log, SEC-04);
 * the custodian directory (custodian key): files that do not open are reported, never silently skipped.
 Probes: ABSENT (no authorization / no verifier composed / KMS rows deleted / witness consumed list absent on an old
 witness), EMPTY (empty nonce, empty projects), OLDER COPY (the same authorization replayed after the state moved on;
@@ -65,7 +65,6 @@ from tests.dev.test_cp23_project_encryption import world, _svc, _note, _V, _evid
 
 OK_ENC = lambda path, **kw: {"encrypted": True}                      # noqa: E731
 AGENT = {"kind": "agent_role", "id": "coder"}
-HUMAN = {"kind": "human", "id": "legal-officer"}
 REPO = Path(__file__).resolve().parents[2]
 
 
@@ -94,13 +93,23 @@ def key_authorization(w, operation, project, *, nonce=None, decided_by="olivia-o
 
 
 def _install_owner_authorizer(w, **trust_kw):
-    """The composition's owner-authorization verifier (getattr: the pre-fix source has none, so the pre-fix run of
-    the negative tests below reaches the defect itself)."""
-    from asmh.policy import api as P
+    """The composition's owner-authorization verifier, as a deployment composes it (SEC-04)."""
+    from asmh.policy.api import data_protection_authorizer
     from tests.dev.test_approvals import owner_trust
-    make = getattr(P, "project_key_authorizer", None)
-    w.dp.owner_authorizer = make(owner_trust(**trust_kw)) if make else None
+    trust = owner_trust(**trust_kw)
+    w.dp.owner_authorizer = data_protection_authorizer(lambda: trust)
+    who = w.p.cp.directory                                                    # P0B-01: the signer is also an owner of this plane
+    w.p.cp.directory = type(who)({**who.principals, "olivia-owner": {"kind": "human", "roles": ["owner"]}})
     return w
+
+
+def hold(w, operation, project, scope, reason="litigation", **override):
+    """The owner places or releases a legal hold with their own signature (SEC-04)."""
+    cp = w.p.cp
+    env = key_authorization(w, operation, project, capability="LEGAL_HOLD",
+                            **{"target": {"plane": w.dp.project, "scope": scope, "reason": reason}, **override})
+    return {"place": cp.place_legal_hold, "release": cp.release_legal_hold}[operation](
+        project, scope, reason=reason, authorization=env)
 
 
 @pytest.fixture
@@ -116,7 +125,7 @@ def _status(w, pid):
 def test_fpolicy01_shred_refuses_a_caller_actor_and_a_project_under_legal_hold(w):
     """Probe P1. Pre-fix: an agent_role actor shred the whole project, the held record became SHREDDED."""
     rid = w.dp.store.write(w.a, "SPEC", b"HELD CONTENT")
-    w.dp.store.place_hold(w.a, rid, by=HUMAN, reason="litigation")
+    hold(w, "place", w.a, rid, "litigation")
     with pytest.raises(PolicyDenied):
         w.p.cp.shred_project(w.a, reason="agent says so", actor=AGENT)
     with pytest.raises(PolicyDenied):                            # a human-looking caller dict is no authority either
@@ -125,11 +134,11 @@ def test_fpolicy01_shred_refuses_a_caller_actor_and_a_project_under_legal_hold(w
         w.p.cp.shred_project(w.a, reason="erasure", authorization=key_authorization(w, "shred", w.a))
     assert w.dp.store.get(rid).status == "ACTIVE" and w.dp.store.read(w.a, rid) == b"HELD CONTENT"
     assert w.dp.kms.project_status(w.a) == "ACTIVE" and _status(w, w.a) == []
-    w.dp.store.release_hold(w.a, rid, by=HUMAN)
-    w.dp.store.place_hold(w.a, "class:SPEC", by=HUMAN, reason="litigation")    # a class-scope hold also blocks
+    hold(w, "release", w.a, rid)
+    hold(w, "place", w.a, "class:SPEC", "litigation")    # a class-scope hold also blocks
     with pytest.raises(PolicyDenied, match="legal hold"):
         w.p.cp.shred_project(w.a, reason="erasure", authorization=key_authorization(w, "shred", w.a))
-    w.dp.store.release_hold(w.a, "class:SPEC", by=HUMAN)
+    hold(w, "release", w.a, "class:SPEC")
     out = w.p.cp.shred_project(w.a, reason="erasure", authorization=key_authorization(w, "shred", w.a))
     assert out["status"] == "SHREDDED" and w.dp.store.get(rid).status == "SHREDDED"
 
@@ -245,12 +254,15 @@ def test_fpolicy04_shred_completes_past_an_unopenable_custodian_file_and_reports
     good = [n for n in w.dp.custody.backups() if n != bad.name]
     still = sum(1 for n in good if any(e[1] == w.a for e in w.dp.custody._open(n)["dek"]))
     assert still == 0
-    assert w.dp.kms.project_status(w.a) == "SHREDDED" and _status(w, w.a)[-1] == "SHREDDED"
-    assert w.dp.store.get(rid).status == "SHREDDED"
+    assert w.dp.kms.project_status(w.a) == "SHREDDED" and w.dp.store.get(rid).status == "SHREDDED"
     assert out["custody_unreadable"] == [bad.name]
+    assert _status(w, w.a)[-1] == "SHRED_PENDING" and "proof_id" not in out                    # DEC28-05: that file may hold the key
+    assert any(bad.name in x for x in out["proof_withheld"])
     probs = w.p.cp.data_protection_problems(encryption_status=OK_ENC)
     assert any(bad.name in p and "custodian" in p for p in probs), probs
     bad.unlink()                                                   # owner action: the unusable copy is removed
+    w.p.cp.maintenance(w.ops).jobs["data_lifecycle"].fn()          # and the daily job signs the proof
+    assert _status(w, w.a)[-1] == "SHREDDED"
     assert w.p.cp.data_protection_problems(encryption_status=OK_ENC) == []
 
 

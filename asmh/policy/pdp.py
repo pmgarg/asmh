@@ -11,12 +11,17 @@ decision point answering a byte at a time held a decision for seconds.
 """
 from __future__ import annotations
 
+import ctypes
 import http.client
 import json
+import os
+import signal
 import socket
 import subprocess
 import threading
 import time
+import weakref
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -89,6 +94,29 @@ def _free_port() -> int:
         return s.getsockname()[1]
 
 
+# The kernel ends a server when the THREAD that started it ends, so one thread that lasts as long as this process starts them all.
+_LIBC = ctypes.CDLL(None)
+
+
+def _new_starter() -> None:
+    global _STARTER
+    _STARTER = ThreadPoolExecutor(max_workers=1, thread_name_prefix="asmh-opa-starter")
+
+
+_new_starter()
+os.register_at_fork(after_in_child=_new_starter)
+
+
+def _end_with_starter() -> None:
+    _LIBC.prctl(1, signal.SIGKILL)                              # PR_SET_PDEATHSIG
+
+
+def _end(proc: subprocess.Popen) -> None:
+    if proc.poll() is None:
+        proc.kill()
+        proc.wait()
+
+
 class OpaServer:
     def __init__(self, serve_dir: Path, *, timeout_s: float = DEFAULT_TIMEOUT_S, startup_s: float = 10.0):
         self.serve_dir = Path(serve_dir)
@@ -97,11 +125,14 @@ class OpaServer:
         opa = tool_path("opa")
         self.port = _free_port()
         paths = [str(self.serve_dir / "policy"), str(self.serve_dir / "data.json")]
-        self._proc = subprocess.Popen(
-            [opa, "run", "--server", "--disable-telemetry", "--log-level", "error",
+        self._proc = _STARTER.submit(
+            subprocess.Popen, [opa, "run", "--server", "--disable-telemetry", "--log-level", "error",
              "--addr", f"127.0.0.1:{self.port}", *paths],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-            env={"PATH": "/usr/bin:/bin", "HOME": str(self.serve_dir)})
+            env={"PATH": "/usr/bin:/bin", "HOME": str(self.serve_dir)}, preexec_fn=_end_with_starter).result()
+        # the registry stops servers explicitly; a server whose owner is dropped, or whose process ends first (a cancelled job), is ended
+        # here, and by the kernel when the process is killed: it has an empty environment, so nothing else would find it (CORE-02, V-UD-03)
+        weakref.finalize(self, _end, self._proc)
         deadline = time.monotonic() + startup_s
         while True:
             if self._proc.poll() is not None:
@@ -177,13 +208,6 @@ class OpaServer:
                 self._proc.wait()
         if self._proc.stderr:
             self._proc.stderr.close()
-
-    def __del__(self) -> None:  # best effort; the registry stops servers explicitly
-        try:
-            if getattr(self, "_proc", None) is not None and self._proc.poll() is None:
-                self._proc.kill()
-        except Exception:  # noqa: BLE001 - interpreter shutdown
-            pass
 
 
 def opa_run(args: list[str], cwd: Path, timeout_s: float = 120) -> subprocess.CompletedProcess:

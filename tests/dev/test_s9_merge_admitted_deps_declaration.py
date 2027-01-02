@@ -28,6 +28,10 @@ class Host:
         assert cand == CAND
         return list(self.changed)
 
+    def file_reader(self, treeish):
+        assert treeish == CAND
+        return lambda path: None
+
 
 def _undeclared(monkeypatch, changed, controller):
     monkeypatch.setattr(W, "_task", lambda engine, tid: SimpleNamespace(

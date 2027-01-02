@@ -21,19 +21,24 @@ reported separately.
 """
 from __future__ import annotations
 
+import copy
 import hashlib
 from dataclasses import dataclass, field
-from typing import Callable, Iterable, Mapping
+from types import MappingProxyType
+from typing import Any, Callable, Iterable, Mapping
 
 from asmh.core.api import PolicyDenied, ValidationError, canonical_json, new_id, refusal, thaw
 from asmh.schemas import k5
 from asmh.verify import journeys as J
+from asmh.verify.attempts import ETYPE as ATTEMPT, finish_attempt, start_attempt
+from asmh.verify.environments import record_environment
 from asmh.verify.integration import Reason
+from asmh.verify.jcs_values import encode
 from asmh.verify import oracles as OR
 from asmh.verify.manifest import RequirementsView, RuntimeManifestRegistry, require_active
 from asmh.verify.product_runtime import BROWSER_IMAGE, ProductSandbox, ServiceSpec, compare_sessions, sandbox_isolated
 from asmh.verify.product_store import ProductEvidenceStore
-from asmh.verify.service import CONTROLLER, FrozenCandidate
+from asmh.verify.service import CONTROLLER, ExecutorUnavailable, FrozenCandidate
 
 SESSION_RECORD = "product_validation_session"
 TICKET_RECORD = "defect_ticket"
@@ -43,8 +48,11 @@ ASSURANCE_KINDS = ("CODE_VERIFICATION", "AUTOMATED_TEST_EXECUTION", "INTERACTIVE
                    "COMPLETE_PRODUCT_VALIDATION", "STAKEHOLDER_ACCEPTANCE", "OPERATIONAL_VERIFICATION")
 
 
+LIVE: set[str] = set()              # the product attempts this process is running (never aborted by its own recovery)
+
+
 def digest(obj) -> str:
-    return "sha256:" + hashlib.sha256(canonical_json(obj)).hexdigest()
+    return "sha256:" + hashlib.sha256(canonical_json(encode(obj))).hexdigest()
 
 
 def defect_key(d: Mapping) -> str:
@@ -63,6 +71,14 @@ class Ticket:
     version: int = 0
 
 
+def _recurrence(r: Mapping) -> str:
+    """The regression state of a replaced obligation's ticket: only the replaced obligation itself, passing on this build beside its
+    replacement, shows that the defect did not recur."""
+    if "FAIL" in (r["replacement"], r["original"]):
+        return "RECURRED"
+    return "NOT_RECURRED" if r["replacement"] == r["original"] == "PASS" else "NOT_CHECKED"
+
+
 @dataclass
 class Session:
     id: str
@@ -73,10 +89,33 @@ class Session:
     # run 39: the human judged-review approvals still REQUESTED when this session ended; once any of them is decided the
     # session no longer stands for the source review (asmh.verify.judged_review), so the merge tree is validated again
     judged_pending: tuple = ()
+    attempt_id: str | None = None     # CP33-IR01: the verification attempt this session is
+    executed: bool = True             # that attempt is EXECUTED; a session it never finished for is not current
 
     @property
     def verdict(self) -> str:
         return self.record["verdict"]
+
+
+def run_product(snapshot: FrozenCandidate, manifest: Mapping, packaged: bool, replay: bool, *, engine: Any = None, judge: Callable | None = None,
+                services: Mapping[str, ServiceSpec] = MappingProxyType({}), image: str | None = None, browser_image: str | None = None,
+                dependencies: Callable | None = None, names: Iterable[str] | None = None) -> tuple:
+    """(observations, verdict, separation, artifact, log) of one fresh product sandbox. ``names``: the words of the approved criteria."""
+    kw: dict[str, Any] = {k: v for k, v in (("image", image), ("dependencies", dependencies), ("engine", engine)) if v is not None}
+    with ProductSandbox(snapshot, manifest, services, packaged=packaged, browser_image=browser_image, **kw) as sb:
+        if replay:
+            obs, sep = J.replay(manifest, sb.act, names), sb.separation()
+            if sandbox_isolated(sep, sb.session):
+                obs = {**obs, "journeys": [], "checks": []}           # ran elsewhere than it should: nothing was replayed
+            return obs, {}, sep, sb.artifact, list(sb.log)
+        obs = J.validate(manifest, sb.act, judge, names=names)
+        v = J.derive_product_verdict(obs, manifest)
+        sep = sb.separation()
+        problems = sandbox_isolated(sep, sb.session) + screenshot_problems(sb.log, browser=bool(browser_image))
+        if problems:
+            v = {**v, "verdict": "UNVERIFIABLE" if v["verdict"] == "PASS" else v["verdict"],
+                 "reasons": v["reasons"] + [f"product sandbox separation or runtime evidence NOT_RUN: {p}" for p in problems]}
+        return obs, v, sep, sb.artifact, list(sb.log)
 
 
 @dataclass
@@ -91,6 +130,7 @@ class ProductValidationService:
     browser_image: str | None = BROWSER_IMAGE   # S1.18.3: pages are captured in a real browser; None only for API-only products
     judge: Callable | None = None
     runner: Callable | None = None          # (snapshot, manifest, packaged) -> (obs, verdict, separation, artifact, log); default: sandbox
+    runs_on: object | None = None           # asmh.verify.product_vm engine of the sessions; None: this machine's Docker engine
     dependencies: Callable | None = None    # B's DependencyController.install: the product's admitted dependencies (section 9)
     sessions: list[Session] = field(default_factory=list)
     tickets: dict[str, Ticket] = field(default_factory=dict)
@@ -98,6 +138,10 @@ class ProductValidationService:
     # A TransitionEngine: sessions and tickets are persisted as record:product_validation_session / record:defect_ticket
     # by the verification controller and reloaded on construction, so a restarted conductor reads the same currency
     engine: object | None = None
+    # the verification controller's service, which then runs every session (asmh.verify.controller_client.RemoteProduct), and the repository
+    # that holds the commits it is handed
+    remote: Any = None
+    repo: Any = None
 
     def __post_init__(self):
         if self.engine is None:
@@ -105,30 +149,44 @@ class ProductValidationService:
         with self.engine.store.read() as u:
             ss = [(p.entity_id, thaw(p.data)) for p in u.projections.list(f"record:{SESSION_RECORD}")
                   if p.data.get("project_id") == self.project_id]
+            done = {p.entity_id for p in u.projections.list(ATTEMPT) if p.data.get("status") == "EXECUTED"}
             ts = [(p.entity_id, p.version, thaw(p.data)) for p in u.projections.list(f"record:{TICKET_RECORD}")
                   if p.data.get("project_id") == self.project_id]
         self.sessions = [Session(d["record"]["session"], d["record"], d["order"], d["manifest_digest"], d["environment"],
-                                 tuple(d.get("judged_pending") or ()))
+                                 tuple(d.get("judged_pending") or ()), d.get("attempt_id"), d.get("attempt_id") in done)
                          for _rid, d in sorted(ss, key=lambda x: x[1]["order"])]
         self._seq = max((s.order for s in self.sessions), default=0)
         self.tickets = {d["ticket_id"]: Ticket(d["ticket_id"], d["record"], d["status"], d["order"], rid, v)
                         for rid, v, d in sorted(ts, key=lambda x: x[2]["order"])}
 
-    def _save_session(self, s: Session) -> None:
+    def _save_session(self, s: Session, tickets: list[Ticket]) -> None:
+        """The session and the tickets it opened or changed, in one transaction (P2B-07): a session never names a ticket that was
+        lost with the process, because a current session is not run again."""
         if self.engine is None:
             return
+        rids = [t.rid or new_id("art") for t in tickets]
+
+        def put_tickets(ctx) -> None:
+            for t, rid in zip(tickets, rids):
+                ctx.put_entity(f"record:{TICKET_RECORD}", rid, "RECORDED", {**self._ticket_data(t), "project_id": self.project_id}, t.version)
         self.engine.put_record(SESSION_RECORD, new_id("art"),
                                {"record": s.record, "order": s.order, "manifest_digest": s.manifest_digest,
-                                "environment": s.environment, "judged_pending": list(s.judged_pending)},
+                                "environment": s.environment, "judged_pending": list(s.judged_pending),
+                                "attempt_id": s.attempt_id},
                                project_id=self.project_id, actor=dict(CONTROLLER),
-                               idempotency_key=f"pvs:{self.project_id}:{s.order}")
+                               idempotency_key=f"pvs:{self.project_id}:{s.order}", then=put_tickets)
+        for t, rid in zip(tickets, rids):
+            t.rid, t.version = rid, t.version + 1
+
+    @staticmethod
+    def _ticket_data(t: Ticket) -> dict:
+        return {"ticket_id": t.id, "record": t.record, "status": t.status, "order": t.order}
 
     def _save_ticket(self, t: Ticket) -> None:
         if self.engine is None:
             return
         rid = t.rid or new_id("art")
-        p = self.engine.put_record(TICKET_RECORD, rid, {"ticket_id": t.id, "record": t.record, "status": t.status,
-                                                        "order": t.order},
+        p = self.engine.put_record(TICKET_RECORD, rid, self._ticket_data(t),
                                    project_id=self.project_id, actor=dict(CONTROLLER),
                                    idempotency_key=f"dt:{t.id}:{t.version}", expected_version=t.version)
         t.rid, t.version = rid, p.version
@@ -147,22 +205,30 @@ class ProductValidationService:
         return callable(live) and bool(set(s.judged_pending) - set(live(self.project_id)))
 
     # ------------------------------------------------------------------ one sandboxed run
-    def _run(self, snapshot: FrozenCandidate, manifest: Mapping, packaged: bool):
+    def _run(self, snapshot: FrozenCandidate, ma: Any, packaged: bool, replay: Mapping | None = None):
+        """``replay``: run these obligations in place of those of the registered manifest ``ma``."""
+        manifest = ma.manifest if replay is None else replay
         if self.runner is not None:
             return self.runner(snapshot, manifest, packaged)
-        kw = {"image": self.image} if self.image else {}
-        if self.dependencies is not None:
-            kw["dependencies"] = self.dependencies
-        with ProductSandbox(snapshot, manifest, self.services, packaged=packaged, browser_image=self.browser_image, **kw) as sb:
-            judge = self.judge.bind(self.project_id, snapshot) if hasattr(self.judge, "bind") else self.judge
-            obs = J.validate(manifest, sb.act, judge)
-            v = J.derive_product_verdict(obs, manifest)
-            sep = sb.separation()
-            problems = sandbox_isolated(sep, sb.session) + screenshot_problems(sb.log, browser=bool(self.browser_image))
-            if problems:
-                v = {**v, "verdict": "UNVERIFIABLE" if v["verdict"] == "PASS" else v["verdict"],
-                     "reasons": v["reasons"] + [f"product sandbox separation or runtime evidence NOT_RUN: {p}" for p in problems]}
-            return obs, v, sep, sb.artifact, list(sb.log)
+        judge = self.judge.bind(self.project_id, snapshot) if hasattr(self.judge, "bind") else self.judge
+        if self.remote is not None:
+            if self.repo is None or self.services or self.dependencies is not None or self.image is not None:
+                raise ValidationError("the verification controller's service runs a product from its repository, without dependency services and "
+                                      "under its own image (fail closed)")
+            return self.remote.run(self.repo, snapshot.commit, {**ma.record, "manifest": manifest}, ma.signed, packaged=packaged,
+                                   replay=replay is not None, judge=judge, browser=bool(self.browser_image))
+        return run_product(snapshot, manifest, packaged, replay is not None, services=self.services, image=self.image,
+                           browser_image=self.browser_image, dependencies=self.dependencies, engine=self.runs_on, judge=judge,
+                           names=self._names())
+
+    def _names(self) -> list[str] | None:
+        """The words of the project's approved criteria and requirements, from committed records; None without them (development)."""
+        if self.engine is None:
+            return None
+        from asmh.core.api import ReadView
+        from asmh.verify.product_loop import criteria_texts
+        with self.engine.store.read() as u:
+            return sorted(OR.words_of(thaw(criteria_texts(ReadView(u), self.project_id))))
 
     def _refuse_stage(self, stage: str) -> None:
         if stage not in STAGES:
@@ -178,37 +244,75 @@ class ProductValidationService:
                  subject: str | None = None, candidate_alone: FrozenCandidate | None = None) -> Session:
         self._refuse_stage(stage)
         ma = require_active(self.registry, req.digest)
-        m = ma.manifest
         subject = subject or snapshot.commit
-        obs, v, sep, artifact, log = self._run(snapshot, m, packaged=stage in ("RELEASE_CANDIDATE", "STAGING"))
+        if self.engine is None:
+            return self._validate(snapshot, stage, ma, environment, subject, candidate_alone, None)
+        # CP33-IR01: a session builds, installs and runs candidate code, so it is a verification attempt like any other: committed
+        # before anything runs, under the registered identity (isolation class included) of the environment it runs in
+        env = dict(environment)
+        aid = start_attempt(self.engine, self.project_id, subject={"kind": "product_session", "id": subject}, run_id=None,
+                            candidate=snapshot.commit, clock=self.clock)
+        LIVE.add(aid)
+        try:
+            record_environment(self.engine, self.project_id, env)
+            s = self._validate(snapshot, stage, ma, environment, subject, candidate_alone, aid)
+        except BaseException as e:
+            finish_attempt(self.engine, self.project_id, aid, "ABORTED", clock=self.clock, reason=f"{type(e).__name__}: {e}",
+                           executor=env)
+            raise
+        finally:
+            LIVE.discard(aid)
+        finish_attempt(self.engine, self.project_id, aid, "EXECUTED", clock=self.clock, executor=env, evidence_ids={},
+                       outcome=s.verdict, product_session={"id": s.id, "evidence_digest": s.record["evidence_digest"],
+                                                           "verdict": s.verdict})
+        return s
+
+    def _validate(self, snapshot: FrozenCandidate, stage: str, ma: Any, environment: Mapping, subject: str,
+                  candidate_alone: FrozenCandidate | None, attempt_id: str | None) -> Session:
+        m = ma.manifest
+        obs, v, sep, artifact, log = self._run(snapshot, ma, packaged=stage in ("RELEASE_CANDIDATE", "STAGING"))
+        # the sandbox says where it really ran; an attempt registered as something else is no evidence (CP33-IR01)
+        ran, registered = sep.get("isolation"), environment.get("isolation")
+        if ran is not None and registered is not None and ran != registered:
+            raise ExecutorUnavailable(f"the product sandbox ran as {ran}, not as the registered {registered}")
         defects = J.defects_from(obs)
         extra, comps = {}, set()
         if stage in ("RELEASE_CANDIDATE", "STAGING"):
-            _, dv, _, dart, _ = self._run(snapshot, m, packaged=False)
+            _, dv, _, dart, _ = self._run(snapshot, ma, packaged=False)
             extra["development_build"] = {"artifact": dart, **dv}
             defects += compare_sessions(dv, v, "PACKAGING")
             comps.add("packaging")
         if stage == "MERGE_CANDIDATE":
             if candidate_alone is None:
                 raise ValidationError("MERGE_CANDIDATE validation compares the merge tree with the candidate alone")
-            _, bv, _, _, _ = self._run(candidate_alone, m, packaged=False)
+            _, bv, _, _, _ = self._run(candidate_alone, ma, packaged=False)
             extra["candidate_alone"] = bv
             defects += compare_sessions(bv, v, "INTEGRATION")
             comps.add("integration")
         verdict = v["verdict"] if v["verdict"] != "PASS" or not any(d.get("mandatory", True) for d in defects) else "FAIL"
-        earlier = [dict(t.record, id=t.id) for t in sorted(self.tickets.values(), key=lambda t: t.order)]
+        earlier = [dict(copy.deepcopy(t.record), id=t.id) for t in sorted(self.tickets.values(), key=lambda t: t.order)]
         regs = J.regressions(obs, earlier, comps)
+        replaced = self._replaced_obligations(obs, earlier, ma)
+        if verdict == "PASS":
+            log = log + self._replay_originals(snapshot, ma, stage, [replaced[t["regression_test"]] for t in earlier if t["regression_test"] in replaced
+                                                                    and self.tickets[t["id"]].status == "OPEN"])
+            if replaced:
+                extra["replaced_obligations"] = {rt: {k: v for k, v in r.items() if k != "old"} for rt, r in replaced.items()}
+        regs.update({rt: _recurrence(r) for rt, r in replaced.items()})
         replayable = lambda c: c not in ("PACKAGING_DIFFERENCE", "REGRESSION_AFTER_INTEGRATION") or \
             (c == "PACKAGING_DIFFERENCE" and "packaging" in comps) or (c == "REGRESSION_AFTER_INTEGRATION" and "integration" in comps)  # noqa: E731
         not_replayed = sorted(t["regression_test"] for t in earlier if self.tickets[t["id"]].status == "OPEN" and t.get("mandatory", True)
                               and subject not in t.get("affected", [t["subject"]]) and replayable(t.get("class"))
-                              and regs.get(t["regression_test"]) == "NOT_CHECKED")
+                              and regs.get(t["regression_test"]) == "NOT_CHECKED"
+                              and (replaced.get(t["regression_test"]) or {}).get("replacement") != "PASS")
         reasons = list(v["reasons"])
         if verdict == "PASS" and not_replayed and obs["phases"].get("START") == "PASS":
             verdict = "UNVERIFIABLE"
             reasons.append(f"regression replay: NOT_RUN for {not_replayed[:5]}")
         self._seq += 1
         sid = f"pvs-{self._seq}"
+        # what the product answered may hold numbers and text that canonical JSON refuses (a time in nanoseconds, NaN)
+        defects, extra = encode(defects), encode(extra)
         tickets = self._tickets(sid, subject, stage, defects)
         if verdict == "PASS":
             for t in earlier:
@@ -217,10 +321,22 @@ class ProductValidationService:
                     fx = tk.record.setdefault("verified_fixed_in", [])
                     if subject not in fx:
                         fx.append(subject)
+                rep = replaced.get(t["regression_test"])
+                if rep is None or tk.status != "OPEN":
+                    continue
+                if rep["original"] != "PASS":
+                    # the replacement passes and the replaced obligation does not: whether that is a wrong obligation or the defect is
+                    # still there is a person's decision (closable_tickets), and until then the ticket is about this build too
+                    if subject not in tk.record["affected"]:
+                        tk.record["affected"].append(subject)
+                elif rep["shown"] and stage == tk.record["stage"] and subject in tk.record.get("verified_fixed_in", []):
+                    tk.status = "CLOSED"
+                    tk.record.update(closed_by=sid, closed_by_human=dict(rep["decided_by"]),
+                                     close_reason=f"OBLIGATION_REPLACED by {', '.join(rep['by'])}: {rep['reason']}")
         ex = obs.get("exploration") or {}
-        evidence = {"session": sid, "subject": subject, "artifact": artifact, "observations": log, "logs": obs.get("logs", []),
+        evidence = encode({"session": sid, "subject": subject, "artifact": artifact, "observations": log, "logs": obs.get("logs", []),
                     "journeys": obs.get("journeys"), "checks": obs.get("checks"), "exploration": ex, "comparisons": extra,
-                    "separation": sep}
+                    "separation": sep})
         ev_digest = digest(evidence)
         rec = {"artifact_type": "ProductValidationSession", "schema_version": "1.0.0-draft.3", "project_id": self.project_id,
                "version": 1, "created_at": self.clock(), "produced_by": {"principal": dict(CONTROLLER)}, "session": sid, "stage": stage,
@@ -245,12 +361,83 @@ class ProductValidationService:
         k5().validate("artifacts/product-validation-session.schema.json", rec)
         self.store.put(CONTROLLER, "evidence", ev_digest, evidence, purpose=f"evidence bundle of {sid}")
         self.store.put(CONTROLLER, "session", sid, rec, purpose=f"record {sid}")
-        s = Session(sid, rec, self._seq, ma.digest, digest(dict(environment)), self._judged_pending())
-        self._save_session(s)
-        for tid in {*tickets, *(t["id"] for t in earlier if subject in self.tickets[t["id"]].record.get("verified_fixed_in", []))}:
-            self._save_ticket(self.tickets[tid])
+        s = Session(sid, rec, self._seq, ma.digest, digest(dict(environment)), self._judged_pending(), attempt_id)
+        changed = {*tickets, *(t["id"] for t in earlier if self.tickets[t["id"]].record != {k: v for k, v in t.items() if k != "id"})}
+        self._save_session(s, [self.tickets[tid] for tid in sorted(changed)])
         self.sessions.append(s)
         return s
+
+    def _replaced_obligations(self, obs: Mapping, earlier: Iterable[Mapping], ma: Any) -> dict[str, dict]:
+        """VER-04 (FR-VR-36, K08, K09; owner decision 13): {regression test: what is known} of each ticket whose journey or check
+        QA replaced since the ticket last occurred (the ACTIVE manifest lists the replacement with its human QA or owner decision and
+        reason, covers every criterion the old one showed, and no longer has that definition). `replacement`: how the listed
+        replacements did in this session; `original`: how the replaced obligation itself does on this build (:meth:`_replay_originals`).
+        `shown`: the replacement has seen this defect itself (:meth:`_has_seen`).
+        The ticket closes by the replacement decision only where both PASS on a build the defect was not seen on, in a session of the
+        ticket's stage, and the replacement is `shown`: a passing replacement alone shows neither that the defect is gone nor that it
+        would be found again. Every other one waits for a person (closable_tickets), and until then both are run on every build."""
+        obligations = lambda m: {o.get("id"): (k, o) for k in ("journeys", "checks") for o in m.get(k) or []}  # noqa: E731
+        decision = ma.manifest.get("replacement_decision") or {}
+        listed = {r.get("obligation"): r for r in ma.manifest.get("replacements") or [] if isinstance(r, Mapping)}
+        now, versions = obligations(ma.manifest), {v.version: v for v in self.registry.versions()}
+        ran = {x.get("id"): x.get("verdict") for k in ("journeys", "checks") for x in obs.get(k) or []}
+        bound = {s.id: s.record["binding"]["manifest"]["version"] for s in self.sessions}
+        out = {}
+        for t in earlier:
+            where = t.get("where")
+            if t.get("class") not in ("JOURNEY_FAILED", "CHECK_FAILED") or where not in (decision.get("replaced") or ()):
+                continue
+            seen = versions.get(max((bound.get(o.get("session"), 0) for o in t.get("occurrences") or ()), default=0))
+            kind, old = (obligations(seen.manifest).get(where) if seen is not None else None) or (None, None)
+            if old is None or seen.version >= ma.version or digest(old) == digest(now.get(where, (None, None))[1]):
+                continue
+            by = list((listed.get(where) or {}).get("by") or ())
+            got = {ran.get(b) for b in by} or {None}
+            out[t["regression_test"]] = {
+                "obligation": where, "of_manifest": seen.version, "by": by, "manifest": ma.version, "decided_by": dict(decision["by"]),
+                "reason": str((listed.get(where) or {}).get("reason") or decision["reason"]), "old": (kind, old),
+                "replacement": "FAIL" if "FAIL" in got else "PASS" if got == {"PASS"} else "NOT_RUN", "original": "NOT_RUN",
+                "shown": self._has_seen(t, [now[b] for b in by if b in now], versions)}
+        return out
+
+    def _has_seen(self, t: Mapping, by: list[tuple[str, Mapping]], versions: Mapping) -> bool:
+        """Equivalent coverage, demonstrated (V-UA-05, owner decision 13): one of the replacements, defined as it is now, FAILED on a build this
+        ticket's defect was seen on, and none of the sessions saw the replacement pass where the replaced obligation failed."""
+        want, seen = {digest(o) for _, o in by}, False
+        for s in self.sessions:
+            did = replacement_of(s, t["regression_test"])
+            if did.get("replacement") == "PASS" and did.get("original") == "FAIL":
+                return False
+            m = versions.get(s.record["binding"]["manifest"]["version"])
+            if m is None or s.record["binding"]["artifact"] not in t.get("affected", [t["subject"]]):
+                continue
+            failed = {x["id"] for k in ("journeys", "checks") for x in s.record.get(k) or [] if x.get("verdict") == "FAIL"}
+            seen = seen or any(o.get("id") in failed and digest(o) in want for k in ("journeys", "checks") for o in m.manifest.get(k) or [])
+        return seen
+
+    def _replay_originals(self, snapshot: FrozenCandidate, ma: Any, stage: str, replaced: Iterable[dict]) -> list:
+        """Run each replaced obligation of an OPEN ticket as it was, on this session's build in a sandbox of its own, and note how it did (`original`).
+        Returns the log of what ran, for the session's evidence. Equal definitions of several tickets run once."""
+        due: dict[str, tuple[str, Mapping, list[dict]]] = {}
+        for r in replaced:
+            if r["replacement"] == "PASS":
+                kind, old = r["old"]
+                due.setdefault(digest(old), (kind, old, []))[2].append(r)
+        log: list = []
+        while due:
+            now = {}                                     # one run holds an obligation id once; another version of it takes the next run
+            for d, (kind, old, rows) in list(due.items()):
+                if old["id"] not in now:
+                    now[old["id"]] = (kind, old, rows)
+                    del due[d]
+            manifest = {**ma.manifest, **{k: [dict(old) for kind, old, _ in now.values() if kind == k] for k in ("journeys", "checks")}}
+            obs, _, _, _, ran = self._run(snapshot, ma, packaged=stage in ("RELEASE_CANDIDATE", "STAGING"), replay=manifest)
+            log += ran
+            did = {x.get("id"): x.get("verdict") for k in ("journeys", "checks") for x in obs.get(k) or []}
+            for oid, (_, _, rows) in now.items():
+                for r in rows:
+                    r["original"] = did[oid] if did.get(oid) in ("PASS", "FAIL") else "NOT_RUN"
+        return log
 
     def _tickets(self, sid: str, subject: str, stage: str, defects: list[dict]) -> list[str]:
         out = []
@@ -283,7 +470,7 @@ class ProductValidationService:
         if ma is None:
             return None
         s = next((x for x in reversed(self.sessions) if x.record["stage"] == stage and x.record["binding"]["artifact"] == subject), None)
-        if s and s.manifest_digest == ma.digest and s.record["binding"]["requirements_digest"] == req.digest \
+        if s and s.executed and s.manifest_digest == ma.digest and s.record["binding"]["requirements_digest"] == req.digest \
                 and s.environment == digest(dict(environment)):
             return s
         return None
@@ -296,17 +483,37 @@ class ProductValidationService:
         s = self.current(subject, stage, req, environment)
         return bool(s and s.verdict == "PASS" and not self.open_mandatory_defects(subject))
 
+    def open_defect_obligations(self) -> set[str]:
+        """The journeys and checks an OPEN mandatory defect ticket is about."""
+        return {t.record["where"] for t in self.tickets.values() if t.status == "OPEN" and t.record.get("mandatory", True)
+                and t.record.get("class") in ("JOURNEY_FAILED", "CHECK_FAILED") and isinstance(t.record.get("where"), str)}
+
+    def _not_recurred(self, t: Ticket) -> list[Session]:
+        """The later PASS sessions of the ticket's stage that a person can close it on: of its subject, where the defect did not recur;
+        of any build, where QA's replacement of the obligation passed (whatever the replaced one did there is in the session's record)."""
+        r = t.record
+        born = max(s.order for s in self.sessions if s.id in {r["session"], *(o.get("session") for o in r.get("occurrences") or ())})
+        later = [s for s in self.sessions if s.record["stage"] == r["stage"] and s.verdict == "PASS" and s.order > born]
+        rt = r["regression_test"]
+        return [s for s in later if replacement_of(s, rt).get("replacement") == "PASS" or s.record["binding"]["artifact"] == r["subject"]
+                and (s.record.get("regressions") or {}).get(rt) == "NOT_RECURRED"]
+
+    def closable_tickets(self) -> list[tuple[Ticket, Session]]:
+        """The OPEN mandatory tickets only a person's decision still keeps open, each with the PASS session that decision is about
+        (FR-VR-38: the same artifact passed after its manifest was corrected, or a build passed QA's replacement of the obligation and
+        the replaced one failed there, or nothing shows that the replacement finds this defect; nothing else ever closes such a ticket)."""
+        return [(t, later[-1]) for t in self.tickets.values() if t.status == "OPEN" and t.record.get("mandatory", True)
+                for later in [self._not_recurred(t)] if later]
+
     def close_ticket(self, ticket_id: str, principal: Mapping, reason: str) -> Ticket:
         t = self.tickets.get(ticket_id)
         if t is None or t.status != "OPEN":
             raise ValidationError("not an OPEN defect ticket")
         r = t.record
-        born = next(s.order for s in self.sessions if s.id == r["session"])
-        later = [s for s in self.sessions if s.record["stage"] == r["stage"] and s.record["binding"]["artifact"] == r["subject"]
-                 and s.verdict == "PASS" and s.order > born and (s.record.get("regressions") or {}).get(r["regression_test"]) == "NOT_RECURRED"]
+        later = self._not_recurred(t)
         if not later:
-            raise ValidationError("FR-VR-38: a defect ticket closes only on a later PASS session of the same stage and subject in which "
-                                  "the defect did not recur")
+            raise ValidationError("FR-VR-38: a defect ticket closes only on a later PASS session of the same stage in which the defect did not "
+                                  "recur on the same subject or QA's replacement of its obligation passed")
         roles = set(self.human_roles(str(principal.get("id")))) if isinstance(principal, Mapping) and principal.get("kind") == "human" else set()
         if not CLOSE_ROLES & roles or not str(reason or "").strip():
             raise PolicyDenied("FR-VR-38: closing a defect ticket on the same artifact needs a QA, reviewer or owner decision with a "
@@ -367,6 +574,11 @@ class ProductValidationService:
                                      f"{self.open_mandatory_defects(tree)}"), None
             return True, "", {"session": s.id, "evidence_digest": s.record["evidence_digest"]}
         return check
+
+
+def replacement_of(s: Session, regression_test: str) -> Mapping:
+    """What the session recorded about the replaced obligation of this ticket ({}: nothing)."""
+    return ((s.record.get("comparisons") or {}).get("replaced_obligations") or {}).get(regression_test) or {}
 
 
 def screenshot_problems(log: Iterable[Mapping], *, browser: bool) -> list[str]:

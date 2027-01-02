@@ -52,7 +52,7 @@ from asmh.evals import reviewers as R
 from asmh.evals.protocol import (protocol_review_body, slice_qualification_body, verify_protocol_review,
                                  verify_slice_qualification)
 
-_DIR = _Path(_tempfile.mkdtemp(prefix="asmh-test-owner-"))
+_DIR = _Path(_tempfile.mkdtemp(prefix="test-owner-"))
 _CREDS = {}
 
 
@@ -894,6 +894,15 @@ def test_acceptance_only_with_review_bound_to_this_digest():
     r = analyse(p, None, None, resolved=close, review=good, qualifications=all_qualified(p, batch_configurations(p)),
                 trust=trust())
     assert r["qualification"] == "ACCEPTANCE" and all(c.verdict == "NO_DIFFERENCE" for c in r["comparisons"]), r["qualification_reason"]
+    # V-WAA-02: F is not better than an equal arm A because the infrastructure lost one of five trials of A in every task
+    first = {}
+    for e in World(p).pre.inventory:
+        first.setdefault((e["arm"], e["task"]), e["trial_id"])
+    lost = World(p, grade=lambda e: None if e["arm"] == "A" and first["A", e["task"]] == e["trial_id"] else 4).seal().resolve()
+    r = analyse(p, None, None, resolved=lost, review=good, qualifications=all_qualified(p, batch_configurations(p)),
+                trust=trust())
+    said = {c.baseline: (c.verdict, round(c.mean_difference, 2)) for c in r["comparisons"]}
+    assert said["A"] == ("NOT_ESTABLISHED", 0.2) and said["B"] == ("NO_DIFFERENCE", 0.0), said
     # CP17-03: slice qualifications observed on other arm configurations than the batch preregistered never qualify
     r = analyse(p, None, None, resolved=close, review=good, qualifications=all_qualified(p), trust=trust())
     assert r["qualification"] == "DESCRIPTIVE" and "CP17-03" in r["qualification_reason"], r["qualification_reason"]

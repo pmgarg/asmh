@@ -336,6 +336,9 @@ class TransitionEngine:
         # transitions and put entities, never patch the record). The control plane registers the approval re-check:
         # a live approval or waiver whose subject is the record just versioned is offered A04 / W05 there.
         self.record_observers: list[EffectFn] = []
+        # E07-IR01: (view, project id) -> the signed answers in force to how each criterion is verified, each signature checked at
+        # every question (asmh.verify.observation.confirmed_by_signature). Set by the control plane; None: nothing is confirmed
+        self.confirmed_methods: Callable[[ReadView, str], list] | None = None
         unknown = set(self.effects) - set(self.k2.effect_registry)
         if unknown:
             raise ValidationError(f"effect handlers for effects not in the K2 effect registry: {sorted(unknown)}")
@@ -385,24 +388,26 @@ class TransitionEngine:
 
     def create_many(self, items: list[tuple[str, str, Mapping[str, Any]]], *, project_id: str,
                     actor: Mapping[str, str], idempotency_key: str, scope_id: str,
-                    request_digest: str | None = None, check: Callable[[Any], None] | None = None
-                    ) -> TransitionResult:
+                    request_digest: str | None = None, check: Callable[[Any], None] | None = None,
+                    patches: Callable[[Any], list[tuple[str, str, Mapping[str, Any]]]] | None = None) -> TransitionResult:
         return self._logged(lambda: self._create_many(items, project_id=project_id, actor=actor,
                                                       idempotency_key=idempotency_key, scope_id=scope_id,
-                                                      request_digest=request_digest, check=check),
+                                                      request_digest=request_digest, check=check, patches=patches),
                             actor=actor, project_id=project_id, what="create_many", key=idempotency_key)
 
     def _create_many(self, items: list[tuple[str, str, Mapping[str, Any]]], *, project_id: str,
                      actor: Mapping[str, str], idempotency_key: str, scope_id: str,
-                     request_digest: str | None = None, check: Callable[[Any], None] | None = None
-                     ) -> TransitionResult:
+                     request_digest: str | None = None, check: Callable[[Any], None] | None = None,
+                     patches: Callable[[Any], list[tuple[str, str, Mapping[str, Any]]]] | None = None) -> TransitionResult:
         """Create several entities (machine, id, data) in their initial states in ONE transaction: all or none
         (an accepted proposal that commits a task graph). Idempotent on (scope_id, idempotency_key).
 
         `request_digest`: the digest of the caller's REQUEST the key is bound to (default: of the items), for a
         caller whose items carry ids minted per attempt (FR-SM-09: the same request replays, checkpoint 22 Fcore-04).
         `check(unit_of_work)`: runs in the committing transaction before anything is written and raises to refuse
-        (FR-CP-15: the lease and fencing check in the same step as the commit, Fcore-05)."""
+        (FR-CP-15: the lease and fencing check in the same step as the commit, Fcore-05).
+        `patches(unit_of_work)`: what the same commit changes on entities that exist, as (machine, id, patch) without a change of their
+        state (FR-01-7: the cancel request of the tasks that the new ones replace); it may raise to refuse everything."""
         req = request_digest or record_digest({"create_many": [[m, e, thaw(d)] for m, e, d in items],
                                                "project": project_id})
         key = f"{scope_id}:{idempotency_key}"
@@ -421,6 +426,11 @@ class TransitionEngine:
                 events.append(self._write_entity(u, cmd, machine, entity_id, m.initial,
                                                  {**thaw(data), "project_id": project_id}, 0, causation_id=None,
                                                  note="created", idempotency_key=f"{key}:{entity_id}")[1])
+            for machine, entity_id, patch in patches(u) if patches is not None else ():
+                cur = u.projections.get(machine, entity_id)
+                cmd = Command(machine, entity_id, "", cur.version, actor, idempotency_key, project_id)
+                events.append(self._write_entity(u, cmd, machine, entity_id, cur.state, {**thaw(cur.data), **thaw(patch)}, cur.version,
+                                                 causation_id=None, note="changed with what was created", idempotency_key=f"{key}:{entity_id}")[1])
             resp = {"events": events, "entities": [e for _, e, _ in items]}
             u.idempotency.put(IDEMPOTENCY_SCOPE, key, req, resp)
         return TransitionResult(False, freeze(resp))
@@ -850,20 +860,31 @@ def _jsonable(value: Any) -> Any:
 
 # ------------------------------------------------------------------------------------------- rebuild, recovery
 
+def _latest_after_states(store: StateStore, events: Any) -> dict[tuple[str, str], tuple[int, Mapping[str, Any]]]:
+    """(entity type, id) -> (seq, after-state) of the last event of each entity whose content is readable. Withheld content (a
+    revoked or shredded project's, cp23 B1; expired, SEC-01) is skipped, and so is an entity whose last version is withheld: an
+    older version of it that is still readable is not its state."""
+    latest: dict[tuple[str, str], tuple[int, Mapping[str, Any]]] = {}
+    for ev in events:
+        if not store.event_readable(ev):
+            subject = ev.envelope["subject"]
+            latest.pop((subject["type"], subject["id"]), None)
+            continue
+        after = ev.payload.get("projection")
+        if after is not None:
+            latest[(after["entity_type"], after["entity_id"])] = (ev.seq, after)
+    return latest
+
+
 def rebuild(store: StateStore) -> str:
-    """LLD C02.3: truncate projections and replay every event carrying an after-state, in seq order. Returns the
-    projections digest."""
-    events = list(store.iter_events())
+    """LLD C02.3: truncate projections and replay every event carrying an after-state, in seq order (an entity's last after-state is
+    all of its state). Returns the projections digest."""
+    latest = _latest_after_states(store, store.iter_events())
     with store.transaction() as u:
         u.projections.clear()
-        for ev in events:
-            if not store.content_readable(ev.project_id):
-                continue                            # cp23 B1: a revoked or shredded project's content is withheld
-            after = ev.payload.get("projection")
-            if after is None:
-                continue
+        for seq, after in sorted(latest.values(), key=lambda x: x[0]):
             u.projections.put(projection(after["entity_type"], after["entity_id"], after["state"], after["version"],
-                                         thaw(after["data"]), ev.seq))
+                                         thaw(after["data"]), seq))
         return u.projections.digest()
 
 
@@ -892,18 +913,11 @@ class ProjectionDivergence:
 
 
 def projection_divergence(store: StateStore) -> ProjectionDivergence:
-    latest: dict[tuple[str, str], tuple[int, Mapping[str, Any]]] = {}
     with store.read() as u:
         events = u.events.since(0)
         live = {(p.entity_type, p.entity_id): p for p in u.projections.list()}
-    head = 0
-    for ev in events:
-        head = max(head, ev.seq)
-        if not store.content_readable(ev.project_id):
-            continue                                # cp23 B1: withheld content (its projections are not listed)
-        after = ev.payload.get("projection")
-        if after is not None:
-            latest[(after["entity_type"], after["entity_id"])] = (ev.seq, after)
+    head = max((ev.seq for ev in events), default=0)
+    latest = _latest_after_states(store, events)
     behind = 0
     ahead: list[str] = []
     for k, (seq, after) in latest.items():

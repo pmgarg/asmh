@@ -1,7 +1,7 @@
 """Reviewer provisioning and signing CLI (review 04). Run on the owner's separate evaluation account, never by the
 builder. No command accepts a key: keys live only in credential files (mode 0600) or a secret-manager mount.
 
-  reviewer_cli.py provision --role ROLE --identity ID --credential-file PATH [--algorithm SSH-ED25519]
+  reviewer_cli.py provision --role ROLE --identity ID --credential-file PATH [--algorithm SSH-ED25519] [--person NAME]
         create a new key in PATH (never overwritten) and print the PUBLIC register entry to add to
         governance/reviewers/register.json (HMAC-SHA256 by default; SSH-ED25519 makes a new dedicated OpenSSH key
         next to PATH, so anyone can verify from the register alone). Then
@@ -18,8 +18,13 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
         verify against the current registry and register (HMAC: the verifier needs the key)
   reviewer_cli.py revoke --register PATH --key-id KID --reason TEXT
         mark a key REVOKED in the register file
-  reviewer_cli.py protocol-review --credential-file PATH --decision APPROVED|REJECTED --decision-ref REF --out FILE
-        [--protocol YAML]
+  reviewer_cli.py person --register PATH --person NAME (--identity ID | --key-id KID)
+        write who holds a key into its entry, in governance/reviewers/register.json or qa-signers.json (CR-0083, CR-0091): all entries of
+        ID, or the one of KID. The same human is written with the same NAME in both files; an author never approves their own work, whatever
+        key they use, and a key whose entry names nobody approves no replacement and no changed requirement. It needs no key and signs
+        nothing: the owner puts the changed file on the protected branch by a request of their own, and it counts from its merge
+  reviewer_cli.py protocol-review --credential-file PATH --decision APPROVED|CHANGES_REQUESTED --decision-ref REF --out FILE
+        [--protocol YAML] [--scope RESERVATION,usd=USD,program=PATH,model=MODEL[,SETTING=VALUE...]]...
         OWNER_APPROVER only (checkpoint 12 review E07): show the protocol digest and version, ask for the confirmation
         phrase, and write the signed asmh-protocol-review/2 record (an APPROVED review closes every open item)
   reviewer_cli.py audit-resolution --credential-file PATH --completion COMPLETION.json --decision ID
@@ -48,12 +53,18 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
         on the terminal when --verdict is not given), type the confirmation phrase, and the decision is signed with
         your own INDEPENDENT_VERIFIER or OWNER_APPROVER key and written to DECISION.json (the trial reads it there).
         --wait DIR (the runner's review folder, default ~/asmh-source-reviews): start it when the run starts; it waits
-        (up to 90 minutes) for the run's first undecided packet, unpacks source.tar into <packet dir>/source for you
+        (up to 90 minutes) for the run's first undecided packet, unpacks source.tar into a new folder, which it names, for you
         to read, then asks for the verdicts and writes <packet dir>/decision.json
         Checkpoint 24 CP23-05: run it on your own signing machine against a COPY of the packet folder (packet.json
         and source.tar), never on a runner: --wait only where that folder is synced to your machine.
         Checkpoint 22 FEVALS-01: source.tar must be the packet's archive (sha256) and hash to the packet's git tree
         (every tracked file, byte for byte) before it is unpacked, listed or signed for; otherwise refused.
+  reviewer_cli.py approval-review --packet PACKET.json --out DECISION.json --credential-file PATH
+        [--verdict APPROVE|DENY] [--acknowledge ID ...] [--notes TEXT]
+        your decision of one approval a real-model trial waits for (asmh.evals.approval_review): the packet's approval and
+        the content under review are printed, then the verdict and the confirmation phrase are asked for. Run it on your
+        own machine on a copy of packet.json, then copy only DECISION.json back beside the packet on the runner. An
+        approval of the role owner needs your OWNER_APPROVER key, one of the role reviewer also takes INDEPENDENT_VERIFIER
   reviewer_cli.py source-review-verify --packet PACKET.json --decision DECISION.json [--register PATH]
         check a signed source review against its packet and the reviewer register (default
         governance/reviewers/register.json): prints the reviewer and verdicts; non-zero exit when it does not verify
@@ -67,7 +78,8 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
         check a signed test review against its packet and the reviewer register
 
   reviewer_cli.py requirement-review --packet PACKET.json --out DECISION.json --credential-file PATH
-        [--verdict "ITEM=VERDICT:EVIDENCE" ...] [--notes TEXT]
+        [--verdict "ITEM=VERDICT:EVIDENCE" ...] [--notes TEXT] [--withdraw REQ_ID ...]
+        [--security "REQ_ID=yes|no:REASON" ...]
         Checkpoint 23 fix wave Fruntime-01 (C06.7, FR-RQ-13): the person's REQUIREMENT_REVIEW of a project's submitted
         requirement set (the packet the controller writes to <review dir>/<project>/<review id>/packet.json). Each
         requirement is shown; give PASS, FAIL or UNVERIFIABLE AND the evidence for every item (each requirement x the
@@ -75,11 +87,20 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
         given; type the confirmation phrase; the decision is signed with your own INDEPENDENT_VERIFIER or
         OWNER_APPROVER key. Write it as decision.json next to the packet: the controller verifies it against the
         reviewer register and records it as a HUMAN review by you (never a stand-in). FAIL/UNVERIFIABLE send the
-        defective requirements back for revision
+        defective requirements back for revision. The packet shows what an agent proposes to withdraw; only OWNER_APPROVER answers it:
+        --withdraw accepts, signing without it refuses. --withdraw REQ_ID (OWNER_APPROVER only) takes a requirement out of the
+        set for good instead (an invented feature, a duplicate): give it a FAIL on one of its own items, such as
+        REQ_ID:necessary, and judge the SET items as the set will be without it. You also sign for each requirement whether it is
+        security-relevant (CR-0084): the packet proposes an answer from words and misses some, so a no counts only when you
+        give it with your own reason (asked on the terminal, or --security); no answer counts as yes
   reviewer_cli.py stakeholder-map --packet MAP-PACKET.json --out FILE --credential-file PATH
         Fruntime-01: OWNER_APPROVER only. Confirm the project's stakeholder map (every class CONSULTED, SIMULATED or
         NOT_APPLICABLE, C06.7) shown from the packet (<review dir>/<project>/stakeholder-map-packet.json); write it as
         stakeholder-map.json there
+  reviewer_cli.py sign-again --signed DECISION.json --out FILE --credential-file PATH
+        after your key was revoked: your own signed requirement review or stakeholder map (the plane keeps the file beside its packet as
+        ...json.ingested-*), shown and signed again word for word with your new registered key. Place FILE as decision.json or
+        stakeholder-map.json in that folder; it changes no decision
   reviewer_cli.py requirement-review-verify --packet PACKET.json --decision DECISION.json [--register PATH]
         check a signed requirement review against its packet and the reviewer register
 
@@ -101,6 +122,12 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
         archive root, the runner's current inventory and witness bytes and the listed archives; valid 24 h at most and
         once. The runner verifies it against the governance ref's reviewer register
 
+  reviewer_cli.py heldout-approve --request REQUEST.json --days N --reason TEXT --ref REF --credential-file PATH --out FILE
+  reviewer_cli.py heldout-revoke --approval APPROVAL.json --reason TEXT --ref REF --credential-file PATH --out FILE
+  reviewer_cli.py heldout-result --aggregate AGGREGATE.json --approval APPROVAL.json --credential-file PATH --out FILE
+        CR-0073 (FR-VR-19): OWNER_APPROVER only. Approve a held-out verifier suite (identity, digest and counts) for one
+        exact verifier version, revoke an approval, or sign the aggregate counts of a run (asmh.evals.heldout_approval)
+
   reviewer_cli.py archive-checkpoint --request REQUEST.json --generation N [--max-tail K] --reason TEXT --ref REF
         --checkpoints GOVERNANCE-CHECKPOINTS.json --register GOVERNANCE-REGISTER.json [--reroot]
         --credential-file PATH --out FILE
@@ -116,6 +143,73 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
         extend) signs an explicit re-root for a key retirement or migration YOU made: a runner-side rebuild looks the
         same. Add the record to the "checkpoints" list of governance/archive-chain-checkpoints.json on
         governance/phase1-controls: the paid gate fails closed without a current one
+
+  reviewer_cli.py owner-operation --capability EVIDENCE_REVOCATION --operation revoke --project prj_...
+        --target evidence_id=evd_... --target reason=VERIFIER_DEFECT --ref REF [--hours 24] --credential-file PATH --out FILE
+  reviewer_cli.py owner-operation --capability USAGE_RESOLUTION --operation accept --project prj_...
+        --target usage_record=art_... --target digest=sha256:... --target reason=TEXT --ref REF --credential-file PATH --out FILE
+  reviewer_cli.py owner-operation --capability CONSULTATION --operation answer --project prj_...
+        --target consultation=evd_... --target digest=sha256:... --target choice=OPTION --ref REF --credential-file PATH --out FILE
+        agents read the option you choose, in full, and it becomes a source of the specification: choose none that names a protected
+        test or tells a value only a test holds
+  reviewer_cli.py owner-operation --capability DEFECT_TICKET --operation close --project prj_...
+        --target ticket=dt-... --target session=pvs-... --target reason=TEXT --ref REF --credential-file PATH --out FILE
+        a defect ticket whose own tree passes now is closed, or one whose journey or check QA replaced: the list of pending items
+        holds both values and says whether the replaced obligation itself passes on the new build (FAIL: the defect may still be there)
+  reviewer_cli.py owner-operation --capability WAIT_ESCALATION --operation reopen --project prj_...
+        --target wait=KEY --target escalation=apr_... --target reason=TEXT --ref REF --credential-file PATH --out FILE
+        a wait whose escalation you DENIED counts from zero again (both values are in the run's list of pending items)
+  reviewer_cli.py owner-operation --capability REQUIREMENT_REVIEW_CONTROL --operation reopen --project prj_...
+        --target review=art_... --target approval=apr_... --target reason=TEXT --ref REF --credential-file PATH --out FILE
+        a requirement review whose grant you revoked is asked again; you then sign a new review decision
+  reviewer_cli.py owner-operation --capability INCREMENT_EXCLUSION --operation exclude --project prj_...
+        --target task=tsk_... --target candidate=COMMIT --target reason=TEXT --ref REF --credential-file PATH --out FILE
+        a verified build whose merge is refused for good is left out of the product (values: the DONE check's message)
+  reviewer_cli.py owner-operation --capability TASK_BUDGET --operation raise --project prj_...
+        --target task=tsk_... --target digest=sha256:... --target cost_usd=2.5 --target reason=TEXT --ref REF --credential-file PATH --out FILE
+        a task stopped by its own budget goes on with a higher one (also tokens=, wall_seconds=; values: the run's list of pending items)
+  reviewer_cli.py owner-operation --capability PROTECTED_TEST --operation accept --project prj_...
+        --target test=HANDLE --target digest=sha256:... --target reason=TEXT --ref REF --credential-file PATH --out FILE
+        your yes to one protected test, or to the questions open about it; the verification controller counts a person's yes in this
+        form only (values and the whole command: "tests" in questions.json; read the test where the question says it lies)
+        --operation retire, the same targets: the test leaves the suite for good (only for one that "tests" lists for it)
+  reviewer_cli.py owner-operation --capability QA_REPLACEMENT --operation approve --project prj_...
+        --target signed=sha256:... --target reason=TEXT --ref REF --credential-file PATH --out FILE
+        a signed QA manifest that changes or drops an earlier check waits for a person who did not write it (value: the run's list of
+        pending items; replacement-request.json on the runner shows each check as it was and as it is now). Refused when the
+        registers do not say that your key and the author's belong to two people
+  reviewer_cli.py owner-operation --capability RISK_ASSESSMENT --operation record --project prj_...
+        --target assessment=@assessment.json --target reason=TEXT --ref REF --credential-file PATH --out FILE
+        the risks of the project were assessed: {"scope": "what was looked at", "requirements": "sha256:...", "outcome":
+        "NO_RISK_IDENTIFIED" or "RISKS_IDENTIFIED", "owner": {"id": "...", "kind": "human"}, "review_date": "...Z", "risks": [...]}; the
+        run's list of pending items holds the requirements digest. --operation accept --target risk=KEY --target digest=sha256:...
+        --target reason=TEXT accepts what is left of one risk you own
+  reviewer_cli.py owner-operation --capability REQUIREMENT_CHANGE --operation propose --project prj_...
+        --target requirement=req_... --target version=1 --target change=@change.json --target reason=TEXT --ref REF --credential-file PATH --out FILE
+        the next version of an approved requirement; change.json holds only the fields that change ({"statement": "..."}). Another
+        person with the owner role reviews and approves it, never you; --operation withdraw --target requirement=req_... --target reason=TEXT drops it before that
+  reviewer_cli.py owner-operation --capability LEGAL_HOLD --operation place|release --project prj_... --status status.txt
+        --target scope=project|class:SPEC|art_... --target reason=TEXT --ref REF --credential-file PATH --out FILE
+  reviewer_cli.py owner-operation --capability PROJECT_KEY_CONTROL --operation revoke|reinstate|shred --project prj_...
+        --status status.txt --target reason=TEXT --ref REF --credential-file PATH --out FILE
+  reviewer_cli.py owner-operation --capability KEY_RECOVERY --operation attest --project prj_... --status key-recovery.json
+        --target kept=TEXT --target backup_kept=TEXT --target custody_passphrase=own --target older_backups=destroyed|kept
+        --ref REF --credential-file PATH --out key-recovery.signed.json
+        SEC-09, choice A: you made the recovery copy of the wrapping keys and the backup away from the computer, tried both together
+        (tools/restore.md), keep them where the two TEXTs say, and the custody volume opens with a passphrase of its own, which is not
+        stored on the computer. older_backups=destroyed: every backup from before this one, and every copy of it, is destroyed; deletions that waited for
+        that are then proved. Say kept while one may still exist: they wait on. The signed file goes beside the runner's data-protection file and counts for seven days from the
+        backup, and until one of the two keys changes.
+        --operation reconcile --project prj_... --target backup=sha256:... --target deleted=none --target revoked=none --target held=none
+        DEC28-05: before a restoration whose present state no independent record on the computer shows, you say what you ordered until now: every
+        project you had crypto-shredded, revoked or put under a legal hold, with commas between them, or none. It counts for this one backup, for 24
+        hours; give the signed file with --reconciliation. The refused command prints this one with the project and the digest
+        SW4-02, SEC-04: ON THE OWNER'S OWN MACHINE, OWNER_APPROVER SSH-ED25519 only. One operation on a running plane: shows
+        exactly what is authorized, asks for the confirmation phrase and writes the signed file. Put it into the plane's
+        directory <owner-operations>/<project>/ (a legal hold or key operation: <owner-operations>/<operations project>/, whose
+        status.txt you pass with --status: it names the plane and the key status the signature is bound to). The plane applies
+        it at its next maintenance round and moves it aside as applied, or as refused with the reason in refused.txt. Valid
+        for at most 24 h, for this project and target only, once. A shredded project cannot be recovered by anybody.
 
   reviewer_cli.py replay-invalidation --report REPLAY-REPORT.json --run RUN --handle HANDLE --reason TEXT --ref REF
         [--defective-test] --credential-file PATH --out FILE
@@ -156,7 +250,7 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
         no runner state, no register, no key): well formed, packet digest, scope, expiry, and the digest the runner
         printed. Prints what it asks for; non-zero exit when it does not verify
   reviewer_cli.py sign-offline --request REQUEST.json --expect-digest sha256:... --credential-file PATH
-        --out DECISION.json [--verdict ...] [--notes TEXT]
+        --out DECISION.json [--verdict ...] [--notes TEXT] [--withdraw REQ_ID ...]
         ON THE OWNER'S OWN MACHINE: verify-request, then the usual stakeholder-map / requirement-review signing of the
         request's packet (shown, verdicts, confirmation phrase), sealed to exactly this request with the same key
         (SSH-ED25519 only: the runner verifies with the register alone). Transfer ONLY DECISION.json back
@@ -183,12 +277,17 @@ runner or the builder machine; the runner side of every owner decision is export
 import argparse
 import json
 import os
+import re
 import sys
+from typing import Mapping, Sequence
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from asmh.core.api import PolicyDenied, ValidationError  # noqa: E402
+from asmh.core.api import PolicyDenied, ValidationError, check_expiry, check_name, documents, one_person  # noqa: E402
+from asmh.core.screen import marked, quoted, safe_screen  # noqa: E402
+from asmh.evals.api import write_text_atomic  # noqa: E402
+from asmh.verify.api import QaSignerRegister  # noqa: E402
 from asmh.evals.reviewers import (ALGORITHMS, EVALUATION_SERVICE, HMAC, OWNER_APPROVER, ROLES, VERDICTS, ReviewerRegister,  # noqa: E402
                                   ReviewerTrust, load_credential, prepare_record, provision, sign_record,
                                   verify_record)
@@ -245,23 +344,44 @@ def _owner_sign(cred, fmt: str, body: dict, summary: str, phrase: str, confirm) 
     """Sign `body` with an OWNER_APPROVER credential after the owner types `phrase` on the terminal."""
     if cred.role != OWNER_APPROVER:
         raise PolicyDenied(f"{cred.identity} holds {cred.role}, not {OWNER_APPROVER}: this record needs the owner's key")
-    typed = confirm(f"{summary}\nType exactly: {phrase}\n")
+    typed = confirm(f"{summary}\nType exactly: {quoted(phrase)}\n")
     if (typed or "").strip() != phrase:
         raise PolicyDenied("confirmation phrase not typed: nothing signed")
     return {"format": fmt, "body": body, "signer": {"identity": cred.identity, "key_id": cred.key_id},
             "signature": cred.sign(body)}
 
 
-def protocol_review(cred, *, decision: str, decision_ref: str, protocol_path: str | None, confirm) -> dict:
+def run_scope(text: str) -> dict:
+    """One --scope: the run as named, on exactly the commit, tree and policy bundle of the checkout this tool runs from."""
+    from asmh.evals.protocol import checkout_scope
+    reservation, *rest = text.split(",")
+    named = dict(x.partition("=")[::2] for x in rest)
+    if not reservation or len(named) != len(rest) or not {"usd", "program", "model"} <= set(named) or not all(k and v for k, v in named.items()):
+        raise ValidationError(f"--scope is RESERVATION,usd=USD,program=PATH,model=MODEL[,SETTING=VALUE...], not {text!r}")
+    try:
+        usd = float(named["usd"])
+    except ValueError:
+        raise ValidationError(f"--scope {text!r}: usd is a number") from None
+    return checkout_scope(ROOT, reservation=reservation, budget_usd=usd, program=named.pop("program"), model=named.pop("model"),
+                          settings={k: v for k, v in named.items() if k != "usd"})
+
+
+def protocol_review(cred, *, decision: str, decision_ref: str, protocol_path: str | None, confirm, scope: Sequence[Mapping] = ()) -> dict:
     import yaml
     from asmh.evals.protocol import PROTOCOL_REVIEW_FORMAT, load_protocol, protocol_digest, protocol_review_body
     proto = yaml.safe_load(Path(protocol_path).read_text(encoding="utf-8")) if protocol_path else load_protocol()
     closed = [o["id"] for o in proto.get("open_items") or []] if decision == "APPROVED" else []
     body = protocol_review_body(proto, reviewer=cred.identity, decision=decision, reviewed_at=_now(),
-                                decision_ref=decision_ref, closed_items=closed)
+                                decision_ref=decision_ref, closed_items=closed, scope=scope)
     d = protocol_digest(proto)
-    summary = (f"Protocol {proto.get('version')} digest {d}\nDecision {decision} by {cred.identity}; "
-               f"closes {closed or 'nothing'}; reference {decision_ref}")
+    runs = "".join(f"\n  {e['reservation']}: at most USD {e['budget_usd']:g} for the whole trial; runs {e['execution']['program']} with model "
+                   f"{e['execution']['model']} and {', '.join(f'{k} {v}' for k, v in e['execution']['settings'].items()) or 'no setting'}"
+                   f"\n    for project {e['project_id']}, which follows from the reservation\n"
+                   f"    on candidate {e['candidate']['commit']} (tree {e['candidate']['tree']})\n"
+                   f"    under policy {e['policy_digest']}" for e in marked(body.get("scope") or []))
+    summary = (f"Protocol {quoted(proto.get('version'))} digest {d}\nDecision {decision} by {cred.identity}; "
+               f"closes {closed or 'nothing'}; reference {quoted(decision_ref)}\n"
+               f"Runs it is for: {runs or 'none'}")
     return _owner_sign(cred, PROTOCOL_REVIEW_FORMAT, body, summary, f"{decision.lower()} {d[7:19]}", confirm)
 
 
@@ -283,9 +403,9 @@ def audit_resolution(cred, *, completion: dict, decision: str, evidence: dict, o
         raise ValidationError("re-validated trials must be affected trials of the disagreement")
     body = resolution_body(dis, outcome=outcome, revalidated_trials=revalidated, resolver=cred.identity,
                            resolved_at=_now(), affected_evidence={t: evidence[t] for t in dis.trials})
-    summary = (f"Audit batch {dis.batch_id}, operator decision {decision} version {dis.decision_version}, trials "
+    summary = (f"Audit batch {quoted(dis.batch_id)}, operator decision {quoted(decision)} version {dis.decision_version}, trials "
                f"{list(dis.trials)}\nOutcome {outcome}; re-validated trials {revalidated or 'none'}; disagreement "
-               f"{dis.digest}")
+               f"{quoted(dis.digest)}")
     return _owner_sign(cred, RESOLUTION_FORMAT, body, summary, f"resolve {dis.digest[7:19]}", confirm)
 
 
@@ -302,10 +422,11 @@ def audit_completion(cred, *, sheet: dict, confirm) -> dict:
     if isinstance(m, bool) or not isinstance(m, (int, float)) or m < 0:
         raise ValidationError("fill in audit_minutes (your own measured audit time)")
     dis = [e for e in body["sampled"] if e["verdict"] == "DISAGREE"]
+    b = marked(body)
     summary = "\n".join([
-        f"Audit batch {body.get('batch_id')}: {len(body['sampled'])} sampled of {body.get('population')} operator acts",
-        f"protocol {body.get('protocol_digest')}", f"register {body.get('register_digest')}",
-        f"population {body.get('population_digest')}",
+        f"Audit batch {b.get('batch_id')}: {len(body['sampled'])} sampled of {b.get('population')} operator acts",
+        f"protocol {b.get('protocol_digest')}", f"register {b.get('register_digest')}",
+        f"population {b.get('population_digest')}",
         f"AGREE {len(body['sampled']) - len(dis)}, DISAGREE {len(dis)} "
         f"({sum(1 for e in dis if e.get('material'))} material); {m} minutes"])
     return _owner_sign(cred, COMPLETION_FORMAT, body, summary, f"audited {str(body.get('population_digest'))[7:19]}",
@@ -347,23 +468,64 @@ def qualification_evidence(cred, *, protocol: dict, slice_id: str, item: str, ru
              "signer": {"identity": cred.identity, "key_id": cred.key_id}, "signature": cred.sign(body)}, report)
 
 
+# V-SDD-04: said where the words are written (asmh.context.task_context words_reveal checks them)
+NOTES_HELP = ("why, in your own words. After a denial an agent reads them to correct its work, so name no protected test and no "
+              "value only a test holds: such sentences are withheld from the agent")
+
+
+def _keys_of(register: Path) -> list[Mapping]:
+    """The entries of either register, checked by its own rules."""
+    body = documents.read(register, "the register")
+    return (QaSignerRegister if str(body.get("format")).startswith("asmh-qa-signer-register/") else ReviewerRegister).load(register).entries
+
+
+def state_person(register: Path, person: str, *, identity: str | None = None, key_id: str | None = None) -> str:
+    """Write `person` into the entries of one identity or key and say which keys that person holds now, in both registers."""
+    check_name(person, "--person")
+    body = documents.read(register, "the register")
+    _keys_of(register)                                     # a register that is damaged is not made worse
+    hit = [e for e in body["entries"] if key_id is not None and e["key_id"] == key_id
+           or identity is not None and one_person(e["identity"]) == one_person(identity)]
+    if not hit:
+        raise ValidationError(f"{register} has no entry of {identity or key_id}")
+    for e in hit:
+        in_order = list(e) == sorted(e)
+        e["person"] = person
+        for k in sorted(e) if in_order else ():            # the owner's request shows one new line, not a new file
+            e[k] = e.pop(k)
+    tried = register.with_name(register.name + ".new")
+    write_text_atomic(tried, json.dumps(body, indent=1, ensure_ascii=False) + "\n")
+    try:
+        _keys_of(tried)
+        os.replace(tried, register)
+    finally:
+        tried.unlink(missing_ok=True)
+    said = [f"{person} holds, by {register.name} and the register beside it:"]
+    for f in sorted({register, *(p for n in ("register.json", "qa-signers.json") if (p := register.with_name(n)).is_file())}):
+        said += [f"  {f.name}: {e['identity']} ({e['role']}, {e['status']}) {e['key_id']}" for e in _keys_of(f)
+                 if one_person(e.get("person", "")) == one_person(person)]
+        said += [f"  {f.name}: {e['identity']} ({e['role']}) names nobody yet" for e in _keys_of(f) if "person" not in e and e["status"] == "ACTIVE"]
+    return "\n".join(said)
+
+
 def _ask_verdict(item: str) -> str:
     if not sys.stdin.isatty():
         raise PolicyDenied("give --verdict ITEM=VERDICT for every item, or run on an interactive terminal")
-    sys.stderr.write(f"Verdict for: {item}\n  (PASS, FAIL or UNVERIFIABLE) ")
+    sys.stderr.write(f"Verdict for: {quoted(item)}\n  (PASS, FAIL or UNVERIFIABLE) ")
     sys.stderr.flush()
     return input("> ").strip().upper()
 
 
-def _checked_packet(pf: Path) -> tuple[dict, list[str]]:
-    """The packet at `pf` and the paths of its source.tar, once source.tar is checked to be the packet's archive and
+def _checked_packet(pf: Path) -> tuple[dict, list[str], bytes]:
+    """The packet at `pf`, the paths of its source.tar and its bytes, once source.tar is checked to be the packet's archive and
     the exact git tree the packet names (asmh.evals.source_review.verify_source_archive, checkpoint 22 FEVALS-01)."""
     from asmh.evals.source_review import verify_source_archive
     packet = json.loads(Path(pf).read_text(encoding="utf-8"))
     tar = Path(pf).with_name("source.tar")
     if not tar.is_file():
         raise ValidationError(f"no source.tar next to {pf}: there is no source to review")
-    return packet, verify_source_archive(packet, tar.read_bytes())
+    raw = tar.read_bytes()
+    return packet, verify_source_archive(packet, raw), raw
 
 
 def checked_source(pf: Path) -> list[str]:
@@ -373,8 +535,11 @@ def checked_source(pf: Path) -> list[str]:
 
 
 def await_packet(root: Path, *, timeout_s: float = 5400.0, poll_s: float = 5.0, sleep=None, clock=None) -> Path:
-    """The first packet under `root` (any depth) without a decision; its source.tar unpacked next to it."""
+    """The first packet under `root` (any depth) without a decision; its source.tar unpacked into a new folder of the person's own at every
+    call: a source/ beside the packet can be another text than the one the signature covers (FR-17-4)."""
+    import io
     import tarfile
+    import tempfile
     import time
     sleep, clock = sleep or time.sleep, clock or time.monotonic
     t0, told = clock(), False
@@ -384,15 +549,14 @@ def await_packet(root: Path, *, timeout_s: float = 5400.0, poll_s: float = 5.0, 
                        key=lambda p: p.stat().st_mtime)
         if open_:
             pf = open_[0]
-            src = pf.with_name("source")
-            packet, paths = _checked_packet(pf)   # FEVALS-01: the exact tree the packet names, before anything is shown
-            if not src.exists():
-                with tarfile.open(pf.with_name("source.tar")) as t:
-                    t.extractall(src, filter="data")
-            sys.stderr.write(f"\nSource review packet {pf}\nCommit {packet.get('commit')}\nTree {packet.get('tree')} "
+            packet, paths, raw = _checked_packet(pf)   # FEVALS-01: the exact tree the packet names, before anything is shown
+            src = Path(tempfile.mkdtemp(prefix="asmh-source-to-read-"))
+            with tarfile.open(fileobj=io.BytesIO(raw)) as t:
+                t.extractall(src, filter="data")
+            sys.stderr.write(f"\nSource review packet {quoted(pf)}\nCommit {quoted(packet.get('commit'))}\nTree {quoted(packet.get('tree'))} "
                              f"(source.tar checked: every tracked file, {len(paths)} paths)\nSource to read: {src}\n"
-                             "Tracked paths:\n" + "".join(f"  {x}\n" for x in paths) +
-                             "Checklist:\n" + "".join(f"  - {i['item']}{' (critical)' if i.get('critical') else ''}\n"
+                             "Tracked paths:\n" + "".join(f"  {quoted(x)}\n" for x in paths) +
+                             "Checklist:\n" + "".join(f"  - {quoted(i['item'])}{' (critical)' if i.get('critical') else ''}\n"
                                                     for i in packet.get("checklist") or ()) +
                              "Read the source, then answer each item.\n")
             return pf
@@ -413,6 +577,9 @@ def source_review(cred, packet: dict, *, verdicts: list[str], notes: str, confir
         if not sep or not item:
             raise ValidationError(f"--verdict {v!r}: expected ITEM=VERDICT")
         given[item] = verdict.strip().upper()
+    if packet.get("questions"):
+        sys.stderr.write("The product validation could not decide these. They need no verdict; if one is not intended, deny the item it breaks or say so "
+                         "in --notes:\n" + "".join(f"  ? {quoted(q)}\n" for q in packet["questions"]))
     items = {i["item"]: given[i["item"]] if i["item"] in given else ask(i["item"])
              for i in packet.get("checklist") or ()}
     extra = sorted(set(given) - set(items))
@@ -422,9 +589,59 @@ def source_review(cred, packet: dict, *, verdicts: list[str], notes: str, confir
     return sign_decision(body, cred, confirm)
 
 
+def _ask_methods(table: dict, ask=None) -> tuple[str, list[str], str]:
+    """How each criterion is verified: one answer for the whole table. Anything but the full yes is a DENY that names the criteria."""
+    from asmh.verify.api import observation
+    if ask is None:
+        if not sys.stdin.isatty():
+            raise PolicyDenied("give --verdict, and --acknowledge for every criterion, or run on an interactive terminal")
+        ask = input
+    rows = observation.shown(marked(table))                   # marked value by value: no text can look like another row
+    sys.stderr.write("\nHOW EACH CRITERION IS CHECKED\n\n" + "\n\n".join(f"{n}. {r['text']}" for n, r in enumerate(rows, 1)) + "\n\n")
+    while True:
+        sys.stderr.write(f"Can each of these {len(rows)} checks show what its criterion means, without anything the check cannot do?\n"
+                         f"Type ALL {len(rows)} for yes to every one. Otherwise the numbers that it cannot show OR that you are not sure of, and why on the "
+                         "same line (for example: 3 5 the rate comes from a bank) ")
+        sys.stderr.flush()
+        said = ask("> ").split()
+        if [w.upper() for w in said] == ["ALL", str(len(rows))]:
+            return "APPROVE", [r["criterion"] for r in rows], ""
+        numbers = []
+        while said and re.fullmatch(r"[0-9]{1,5},?", said[0]):
+            numbers.append(int(said.pop(0).rstrip(",")))
+        if numbers and all(1 <= n <= len(rows) for n in numbers):
+            which = ", ".join(rows[n - 1]["criterion"] for n in dict.fromkeys(numbers))
+            return "DENY", [], f"the check named for these criteria cannot show them, or I am not sure: {which}. {' '.join(said)}".strip()
+        sys.stderr.write(f"Not understood: nothing is signed yet. The numbers go from 1 to {len(rows)}.\n")
+
+
+def approval_review(cred, packet: dict, *, verdict: str | None, acknowledged: list[str], notes: str, confirm) -> dict:
+    """The person's signed decision of one open approval (see asmh.evals.approval_review)."""
+    from asmh.evals.approval_review import VERDICTS, decision_body, methods_of, sign_decision
+    sys.stderr.write(json.dumps(packet, indent=1, sort_keys=True) + "\n")
+    sys.stderr.write("Your signature covers every field shown above, and the verdict, words and acknowledgements you give below.\n")
+    methods = methods_of(packet)
+    if methods is not None and verdict is None:
+        verdict, acknowledged, notes = _ask_methods(methods)
+    if verdict is None:
+        if not sys.stdin.isatty():
+            raise PolicyDenied("give --verdict, or run on an interactive terminal")
+        sys.stderr.write(f"Your verdict on this approval ({' or '.join(VERDICTS)}) ")
+        sys.stderr.flush()
+        verdict = input("> ").strip().upper()
+        if verdict == "DENY" and not notes:
+            sys.stderr.write("What is wrong? The agent that corrects it reads your words (one line; Enter alone gives none) ")
+            sys.stderr.flush()
+            notes = input("> ").strip()
+    body = decision_body(packet, verdict, identity=cred.identity, role=cred.role, key_id=cred.key_id, notes=notes,
+                         acknowledged=acknowledged)
+    return sign_decision(body, cred, confirm)
+
+
 def _ask_test_verdict(test: dict) -> str:
     if not sys.stdin.isatty():
         raise PolicyDenied("give --verdict HANDLE=VERDICT for every test, or run on an interactive terminal")
+    test = marked(test)
     c = test.get("criterion") or {}
     sys.stderr.write(f"\nTest {test['handle']} (obligation {test.get('obligation_id')}, {test.get('mode')})\n"
                      f"Criterion {c.get('id')}\n  Given {c.get('given')}\n  When  {c.get('when')}\n  Then  {c.get('then')}\n"
@@ -440,7 +657,8 @@ def _ask_test_verdict(test: dict) -> str:
 
 def test_review(cred, packet: dict, *, verdicts: list[str], notes: str, confirm, ask=_ask_test_verdict) -> dict:
     """The person's signed review of a qualification test-review packet (see asmh.evals.test_review_packet)."""
-    from asmh.evals.test_review_packet import decision_body, sign_decision
+    from asmh.evals.test_review_packet import check_bodies, decision_body, sign_decision
+    check_bodies(packet)                                      # before the first one is shown
     given = {}
     for v in verdicts:
         item, sep, verdict = v.rpartition("=")
@@ -455,15 +673,40 @@ def test_review(cred, packet: dict, *, verdicts: list[str], notes: str, confirm,
     return sign_decision(body, cred, confirm)
 
 
+def _requirement_lines(req: dict) -> list[str]:
+    """Every bound field of one requirement of the packet, for a person (CP33-IR03). A field without a line of its own is
+    printed as it is, so nothing the decision signs stays unseen."""
+    req = marked(req)
+    def text(v):
+        return v if isinstance(v, str) else json.dumps(v, sort_keys=True, ensure_ascii=False)
+    out = [f"Requirement {req['id']} v{req.get('version')}: {req.get('title')}", f"  {req.get('statement')}",
+           f"  Kind: {req.get('kind')}, priority {req.get('priority')}{', critical' if req.get('critical') else ''}, "
+           f"data class {req.get('data_class')}"]
+    for c in req.get("acceptance_criteria") or ():
+        out.append(f"  Criterion {c.get('id')}: given {c.get('given')}; when {c.get('when')}; then {c.get('then')}")
+        out += [f"    {k}: {text(v)}" for k, v in sorted(c.items()) if k not in ("id", "given", "when", "then")]
+    out += [f"  Must not: {p.get('rule')}" for p in req.get("prohibitions") or ()]
+    if req.get("quality_characteristic") or req.get("target"):
+        out.append(f"  Quality: {req.get('quality_characteristic')}, target {req.get('target')}")
+    out += [f"  Clarified: {c.get('text')} (answer {text(c.get('answer'))}; criterion {c.get('criterion') or 'none'})"
+            for c in req.get("clarifications") or ()]
+    out += [f"  Assumes {a.get('id')}: {a.get('statement')} ({a.get('validation_status', 'UNVALIDATED')})"
+            for a in req.get("assumptions") or ()]
+    out += [f"  Source: {text(s)}" for s in req.get("source_refs") or ()]
+    shown = {"id", "version", "title", "statement", "kind", "priority", "critical", "data_class", "acceptance_criteria", "criteria",
+             "prohibitions", "quality_characteristic", "target", "clarifications", "assumptions", "assumption_ids",
+             "source_refs", "spec_binding", "authors"}
+    return out + [f"  {k.replace('_', ' ').capitalize()}: {text(v)}" for k, v in sorted(req.items()) if k not in shown]
+
+
 def _ask_requirement_item(item: str, packet: dict) -> dict:
     if not sys.stdin.isatty():
         raise PolicyDenied("give --verdict ITEM=VERDICT:EVIDENCE for every item, or run on an interactive terminal")
     rid = item.split(":", 1)[0]
     req = next((r for r in packet.get("requirements") or () if r["id"] == rid), None)
     if req is not None:
-        sys.stderr.write(f"\nRequirement {rid} v{req.get('version')}: {req.get('title')}\n  {req.get('statement')}\n"
-                         f"  Criteria: {json.dumps(req.get('acceptance_criteria'), sort_keys=True)}\n")
-    sys.stderr.write(f"Item {item}\n  (PASS, FAIL or UNVERIFIABLE) ")
+        sys.stderr.write("\n" + "\n".join(_requirement_lines(req)) + "\n")
+    sys.stderr.write(f"Item {quoted(item)}\n  (PASS, FAIL or UNVERIFIABLE) ")
     sys.stderr.flush()
     verdict = input("> ").strip().upper()
     sys.stderr.write("  Evidence (what you checked): ")
@@ -471,9 +714,26 @@ def _ask_requirement_item(item: str, packet: dict) -> dict:
     return {"verdict": verdict, "evidence": input("> ").strip()}
 
 
+def _ask_security(p: dict) -> dict | None:
+    """CR-0084 clause 4: the person's own answer where the rule found nothing. No terminal, an empty answer or no reason: no answer (yes)."""
+    if not sys.stdin.isatty():
+        return None
+    sys.stderr.write(f"  {p['requirement']}: {p['why']}\n  Is it security-relevant? (yes or no; empty counts as yes) ")
+    sys.stderr.flush()
+    said = input("> ").strip().lower()
+    if said not in ("yes", "no"):
+        return None
+    sys.stderr.write("  Your reason: ")
+    sys.stderr.flush()
+    why = input("> ").strip()
+    return {"relevant": said == "yes", "why": why} if why else None
+
+
 def requirement_review(cred, packet: dict, *, verdicts: list[str], notes: str, confirm,
-                       ask=_ask_requirement_item) -> dict:
-    """The person's signed REQUIREMENT_REVIEW of one packet (see asmh.req.signed_review)."""
+                       ask=_ask_requirement_item, withdraw=(), security=(), ask_security=_ask_security) -> dict:
+    """The person's signed REQUIREMENT_REVIEW of one packet (see asmh.req.signed_review). `withdraw`: requirements the owner
+    takes out for good (RUN-09); each needs a FAIL verdict on one of its own items, the SET items are judged without it. `security`
+    (CR-0084): REQ_ID=yes|no:REASON, the person's answers; a "no" exists only when the person gives it with a reason."""
     from asmh.req.api import review_decision_body, sign_review_decision
     given = {}
     for v in verdicts:
@@ -485,9 +745,33 @@ def requirement_review(cred, packet: dict, *, verdicts: list[str], notes: str, c
     extra = sorted(set(given) - set(packet.get("items") or ()))
     if extra:
         raise ValidationError(f"verdicts for items not in the review: {extra}")
+    answers = {}
+    for v in security:
+        rid, sep, rest = v.partition("=")
+        said, sep2, why = rest.partition(":")
+        if not sep or not rid.strip() or not sep2 or said.strip().lower() not in ("yes", "no") or not why.strip():
+            raise ValidationError(f"--security {v!r}: expected REQ_ID=yes|no:REASON")
+        answers[rid.strip()] = {"relevant": said.strip().lower() == "yes", "why": why.strip()}
+    if packet.get("security"):
+        sys.stderr.write("\nIs each requirement security-relevant, or does it affect what crosses a trust boundary (what the server takes from outside)? Yes gives its tasks the hardest tests. You sign these answers:\n")
+        for p in marked(packet["security"]):
+            rid, mine = p["requirement"], p["requirement"] in answers
+            if not mine and not p["relevant"] and (said := ask_security(p)):
+                answers[rid], mine = said, True
+            x = {**p, **answers.get(rid, {})}
+            sys.stderr.write(f"  {'YES' if x['relevant'] or not mine else 'NO '} {rid}: "
+                             + (f"{x['why']}{' (your answer)' if mine else ''}\n" if mine or x["relevant"] else "you gave no answer, which counts as yes\n"))
+        sys.stderr.write("A no needs your own reason. Give or correct an answer with --security REQ_ID=yes:REASON or --security REQ_ID=no:REASON.\n")
+    for q in marked(packet.get("questions") or ()):         # what the request coverage check could not decide
+        sys.stderr.write(f"\nPlease check part {q['part']} of the request, \"{q['text']}\": {q['question']}\n")
+    for p in marked(packet.get("withdrawal_proposals") or ()):      # decision 14: shown before any verdict is asked for
+        sys.stderr.write(f"\nAn agent proposes to withdraw {p['requirement']} version {p['version']} for good: {p['reason']}\n  "
+                         + ("(you refused this before for the same content)\n" if p.get("status") != "OPEN" else
+                            "accepted with --withdraw and a FAIL verdict on one of its items" if p["requirement"] not in withdraw else "you accept it")
+                         + ("" if p["requirement"] in withdraw or p.get("status") != "OPEN" else "; signing without that refuses it\n"))
     items = {i: given[i] if i in given else ask(i, packet) for i in packet.get("items") or ()}
     body = review_decision_body(packet, items, identity=cred.identity, role=cred.role, key_id=cred.key_id,
-                                notes=notes)
+                                notes=notes, withdraw=withdraw, security=answers)
     return sign_review_decision(body, cred, confirm)
 
 
@@ -586,7 +870,75 @@ def classifier_labels(cred, packet: dict, labels: dict, *, confirm) -> dict:
         raise PolicyDenied(f"{cred.identity} holds {cred.role}, not {OWNER_APPROVER}: the classifier labels are the "
                            "owner's")
     body = CA.labels_body(packet, labels, identity=cred.identity, key_id=cred.key_id, labelled_at=_now())
-    return _owner_sign(cred, CA.LABELS_FORMAT, body, CA.labels_summary(body), CA.labels_phrase(body), confirm)
+    return _owner_sign(cred, CA.LABELS_FORMAT, body, CA.labels_summary(marked(body)), CA.labels_phrase(body), confirm)
+
+
+def _plane_status(args) -> tuple[str, dict]:
+    """The plane and the project's entry of the status file the plane wrote for the owner."""
+    if not args.status:
+        raise ValidationError(f"{args.capability} needs --status: the status.txt of the plane's operations project")
+    try:
+        doc = json.loads(Path(args.status).read_text(encoding="utf-8"))
+        return str(doc["plane"]), dict(doc["projects"][args.project])
+    except KeyError:
+        raise ValidationError(f"the status file names no project {args.project}") from None
+    except (OSError, ValueError, TypeError):
+        raise ValidationError("the status file is not the one the plane wrote (or it states why it has none)") from None
+
+
+def owner_operation_predicate(args, now) -> dict:
+    """The exact operation the owner authorizes: capability, operation, project, target and, for the plane's operations, what
+    its status file says they are bound to."""
+    import uuid
+    from datetime import timedelta
+
+    from asmh.policy.api import (ATTESTATIONS, KEY_RECOVERY, LEGAL_HOLD, OWNER_OPERATIONS, PLANE_OPERATIONS, PROJECT_KEY_CONTROL,
+                                 REQUIREMENT_CHANGE, RISK_ASSESSMENT)
+    known = {**OWNER_OPERATIONS, **ATTESTATIONS}
+    if args.operation not in known.get(args.capability, ()):
+        raise ValidationError(f"no operation {args.capability} {args.operation}; one of { {k: list(v) for k, v in known.items()} }")
+    if not 0 < args.hours <= 24:
+        raise ValidationError("--hours is above 0 and at most 24")
+    target = dict(t.split("=", 1) for t in args.target if "=" in t)
+    for capability, name in ((REQUIREMENT_CHANGE, "change"), (RISK_ASSESSMENT, "assessment")):   # the file's content is what is signed
+        if args.capability == capability and target.get(name, "").startswith("@"):
+            target[name] = json.dumps(json.loads(Path(target[name][1:]).read_text(encoding="utf-8")), ensure_ascii=False, sort_keys=True)
+    if len(target) != len(args.target) or not target:
+        raise ValidationError("--target is name=value, each name once")
+    bound = {}
+    if args.capability == KEY_RECOVERY and args.operation == "reconcile":
+        from asmh.evals.current_deletions import statement_target
+        target = statement_target(target)
+    elif args.capability == KEY_RECOVERY:
+        from asmh.evals.key_recovery import attestation_target
+        if not args.status:
+            raise ValidationError(f"{KEY_RECOVERY} names --status key-recovery.json")
+        project, target = attestation_target(args.status, target)
+        if project != args.project:
+            raise ValidationError(f"the demonstration is of the operations project {project}, not {args.project}")
+    if args.capability in PLANE_OPERATIONS:
+        plane, entry = _plane_status(args)
+        want = {"reason", "scope"} if args.capability == LEGAL_HOLD else {"reason"}
+        if set(target) != want or not all(v.strip() for v in target.values()):
+            raise ValidationError(f"{args.capability} names the targets {sorted(want)}")
+        if args.capability == PROJECT_KEY_CONTROL:
+            bound = {"plane": plane, "prior": entry["prior"]}
+        else:
+            target["plane"] = plane
+
+    def iso(d) -> str:
+        return d.strftime("%Y-%m-%dT%H:%M:%SZ")
+    return {"capability": args.capability, "operation": args.operation, "projects": [args.project], "target": target, **bound,
+            "decision_ref": args.ref, "nonce": uuid.uuid4().hex,
+            "granted_at": iso(now), "expires_at": iso(now + timedelta(hours=args.hours))}
+
+
+def owner_operation(cred, args, *, confirm) -> dict:
+    """The owner's signed operation for a running plane (asmh.sched.owner_operations). OWNER_APPROVER SSH-ED25519 only."""
+    from datetime import datetime, timezone
+
+    from asmh.policy.api import sign_owner_operation
+    return sign_owner_operation(owner_operation_predicate(args, datetime.now(timezone.utc)), cred, confirm)
 
 
 def archive_op(cred, request: dict, *, reason: str, ref: str, confirm) -> dict:
@@ -659,18 +1011,25 @@ def _governance_checkpoint_list(path: str) -> list:
 
 
 def main(argv=None, confirm=_tty_confirm) -> int:
+    with safe_screen():
+        return _main(argv, confirm)
+
+
+def _main(argv, confirm) -> int:
     ap = argparse.ArgumentParser(prog="reviewer_cli.py", description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("provision")
     p.add_argument("--role", required=True, choices=ROLES)
     p.add_argument("--identity", required=True)
+    p.add_argument("--expires-at", help="the key counts until this time (YYYY-MM-DDTHH:MM:SSZ); without it, until it is revoked")
     p.add_argument("--credential-file", required=True)
     p.add_argument("--algorithm", default=HMAC, choices=ALGORITHMS)
+    p.add_argument("--person", help="the human who holds the key, as in every other entry of theirs")
     p = sub.add_parser("prepare")
     for a in ("--registry", "--task", "--review-author", "--review-ref", "--signer", "--key-id", "--out"):
         p.add_argument(a, required=True)
     p.add_argument("--verdict", required=True, choices=VERDICTS)
-    p.add_argument("--notes", default="")
+    p.add_argument("--notes", default="", help=NOTES_HELP)
     p = sub.add_parser("sign")
     p.add_argument("--credential-file")
     p.add_argument("--record", required=True)
@@ -684,11 +1043,20 @@ def main(argv=None, confirm=_tty_confirm) -> int:
     p.add_argument("--register", required=True)
     p.add_argument("--key-id", required=True)
     p.add_argument("--reason", required=True)
+    p = sub.add_parser("person")
+    p.add_argument("--register", required=True)
+    p.add_argument("--person", required=True)
+    of = p.add_mutually_exclusive_group(required=True)
+    of.add_argument("--identity")
+    of.add_argument("--key-id")
     p = sub.add_parser("protocol-review")
     p.add_argument("--credential-file")
-    p.add_argument("--decision", required=True, choices=("APPROVED", "REJECTED"))
+    p.add_argument("--decision", required=True, choices=("APPROVED", "CHANGES_REQUESTED"))          # asmh.evals.protocol.REVIEW_DECISIONS
     p.add_argument("--decision-ref", required=True)
     p.add_argument("--protocol")
+    p.add_argument("--scope", action="append", default=[], metavar="RESERVATION,usd=USD,program=PATH,model=MODEL[,SETTING=VALUE...]",
+                   help="a run the approval is for, on the candidate this checkout holds (repeatable; model=none: no provider; settings: what the program is told, "
+                        "such as request=full; its refusal shows the whole line)")
     p.add_argument("--out", required=True)
     p = sub.add_parser("audit-resolution")
     p.add_argument("--credential-file")
@@ -720,6 +1088,13 @@ def main(argv=None, confirm=_tty_confirm) -> int:
     p.add_argument("--out")
     p.add_argument("--wait", nargs="?", const=str(Path.home() / "asmh-source-reviews"))
     p.add_argument("--verdict", action="append", default=[])
+    p.add_argument("--notes", default="", help=NOTES_HELP)
+    p = sub.add_parser("approval-review")
+    p.add_argument("--credential-file")
+    p.add_argument("--packet", required=True)
+    p.add_argument("--out", required=True)
+    p.add_argument("--verdict", choices=("APPROVE", "DENY"))
+    p.add_argument("--acknowledge", action="append", default=[])
     p.add_argument("--notes", default="")
     p = sub.add_parser("test-review-verify")
     p.add_argument("--packet", required=True)
@@ -730,16 +1105,22 @@ def main(argv=None, confirm=_tty_confirm) -> int:
     p.add_argument("--packet", required=True)
     p.add_argument("--out", required=True)
     p.add_argument("--verdict", action="append", default=[])
-    p.add_argument("--notes", default="")
+    p.add_argument("--notes", default="", help=NOTES_HELP)
     p = sub.add_parser("requirement-review")
     p.add_argument("--credential-file")
     p.add_argument("--packet", required=True)
     p.add_argument("--out", required=True)
     p.add_argument("--verdict", action="append", default=[])
-    p.add_argument("--notes", default="")
+    p.add_argument("--notes", default="", help=NOTES_HELP)
+    p.add_argument("--withdraw", action="append", default=[], metavar="REQ_ID", help="take this requirement out for good")
+    p.add_argument("--security", action="append", default=[], metavar="REQ_ID=yes|no:REASON", help="your answer whether it is security-relevant; a no needs your reason")
     p = sub.add_parser("stakeholder-map")
     p.add_argument("--credential-file")
     p.add_argument("--packet", required=True)
+    p.add_argument("--out", required=True)
+    p = sub.add_parser("sign-again")
+    p.add_argument("--credential-file")
+    p.add_argument("--signed", required=True)
     p.add_argument("--out", required=True)
     p = sub.add_parser("requirement-review-verify")
     p.add_argument("--packet", required=True)
@@ -756,6 +1137,13 @@ def main(argv=None, confirm=_tty_confirm) -> int:
     for a in ("--report", "--run", "--handle", "--reason", "--ref", "--out"):
         p.add_argument(a, required=True)
     p.add_argument("--defective-test", action="store_true")
+    p = sub.add_parser("owner-operation")
+    p.add_argument("--credential-file")
+    for a in ("--project", "--capability", "--operation", "--ref", "--out"):
+        p.add_argument(a, required=True)
+    p.add_argument("--target", action="append", default=[], required=True)
+    p.add_argument("--status")
+    p.add_argument("--hours", type=float, default=24)
     p = sub.add_parser("archive-op")
     p.add_argument("--credential-file")
     for a in ("--request", "--reason", "--ref", "--out"):
@@ -767,6 +1155,19 @@ def main(argv=None, confirm=_tty_confirm) -> int:
     p.add_argument("--generation", type=int, required=True)
     p.add_argument("--max-tail", type=int, default=0)
     p.add_argument("--reroot", action="store_true")
+    p = sub.add_parser("heldout-approve")
+    p.add_argument("--credential-file")
+    for a in ("--request", "--reason", "--ref", "--out"):
+        p.add_argument(a, required=True)
+    p.add_argument("--days", type=int, required=True)
+    p = sub.add_parser("heldout-revoke")
+    p.add_argument("--credential-file")
+    for a in ("--approval", "--reason", "--ref", "--out"):
+        p.add_argument(a, required=True)
+    p = sub.add_parser("heldout-result")
+    p.add_argument("--credential-file")
+    for a in ("--aggregate", "--approval", "--out"):
+        p.add_argument(a, required=True)
     p = sub.add_parser("export-request")
     p.add_argument("--kind", required=True, choices=("stakeholder-map", "requirement-review", "data-admission"))
     for a in ("--packet", "--runner", "--out"):
@@ -780,7 +1181,9 @@ def main(argv=None, confirm=_tty_confirm) -> int:
     for a in ("--request", "--expect-digest", "--out"):
         p.add_argument(a, required=True)
     p.add_argument("--verdict", action="append", default=[])
-    p.add_argument("--notes", default="")
+    p.add_argument("--notes", default="", help=NOTES_HELP)
+    p.add_argument("--withdraw", action="append", default=[], metavar="REQ_ID", help="as for requirement-review")
+    p.add_argument("--security", action="append", default=[], metavar="REQ_ID=yes|no:REASON", help="as for requirement-review")
     p = sub.add_parser("data-admission-packet")
     for a in ("--project", "--dataset-description", "--out"):
         p.add_argument(a, required=True)
@@ -806,7 +1209,12 @@ def main(argv=None, confirm=_tty_confirm) -> int:
     from asmh.evals.trial_resume import TrialStateError
     try:
         if args.cmd == "provision":
-            entry = provision(Path(args.credential_file), args.identity, args.role, algorithm=args.algorithm)
+            until = {"expires_at": args.expires_at} if args.expires_at is not None else {}
+            check_expiry(until)                                    # before a key is made
+            if args.person is not None:
+                check_name(args.person, "--person")
+                until["person"] = args.person
+            entry = {**provision(Path(args.credential_file), args.identity, args.role, algorithm=args.algorithm), **until}
             print(json.dumps(entry, indent=1, sort_keys=True))
         elif args.cmd == "prepare":
             reg = json.loads(Path(args.registry).read_text(encoding="utf-8"))
@@ -837,6 +1245,14 @@ def main(argv=None, confirm=_tty_confirm) -> int:
             _write_new(args.out + ".partial", signed)        # a running trial reads only the complete file
             _publish_new(args.out + ".partial", args.out)
             print(f"signed source review written to {args.out}")
+        elif args.cmd == "approval-review":
+            signed = approval_review(load_credential(_cred_path(args)), _read_json(args.packet), verdict=args.verdict,
+                                     acknowledged=args.acknowledge, notes=args.notes, confirm=confirm)
+            if Path(args.out).exists():
+                raise ValidationError(f"{args.out} exists: nothing written")
+            _write_new(args.out + ".partial", signed)
+            _publish_new(args.out + ".partial", args.out)
+            print(f"signed approval decision written to {args.out}")
         elif args.cmd == "test-review-verify":
             from asmh.evals.test_review_packet import verify_decision as verify_tests
             body = verify_tests(json.loads(Path(args.decision).read_text(encoding="utf-8")),
@@ -854,10 +1270,12 @@ def main(argv=None, confirm=_tty_confirm) -> int:
             _write_new(args.out + ".partial", signed)
             _publish_new(args.out + ".partial", args.out)
             print(f"signed test review written to {args.out}")
-        elif args.cmd in ("requirement-review", "stakeholder-map"):
+        elif args.cmd in ("requirement-review", "stakeholder-map", "sign-again"):
+            from asmh.req.api import sign_again
             cred = load_credential(_cred_path(args))
-            packet = json.loads(Path(args.packet).read_text(encoding="utf-8"))
-            signed = (requirement_review(cred, packet, verdicts=args.verdict, notes=args.notes, confirm=confirm)
+            packet = json.loads(Path(args.signed if args.cmd == "sign-again" else args.packet).read_text(encoding="utf-8"))
+            signed = (sign_again(packet, cred, confirm) if args.cmd == "sign-again" else requirement_review(cred, packet, verdicts=args.verdict, notes=args.notes, confirm=confirm,
+                                         withdraw=args.withdraw, security=args.security)
                       if args.cmd == "requirement-review" else stakeholder_map(cred, packet, confirm=confirm))
             if Path(args.out).exists():
                 raise ValidationError(f"{args.out} exists: nothing written")
@@ -884,6 +1302,9 @@ def main(argv=None, confirm=_tty_confirm) -> int:
                                          ReviewerTrust(ReviewerRegister.load(Path(args.register))), expect=expect)
             print(json.dumps({"verified": True, "project_id": body["project_id"], "provenance": body["provenance"],
                               "attested_by": body["attested_by"], "attested_at": body["attested_at"]}, indent=1))
+        elif args.cmd == "owner-operation":
+            _write_new(args.out, owner_operation(load_credential(_cred_path(args)), args, confirm=confirm))
+            print(f"signed owner operation written to {args.out}: put it into the plane's owner-operations directory")
         elif args.cmd == "export-request":
             from asmh.evals import owner_decision as OD
             req = OD.build_request(args.kind, _read_json(args.packet), runner=args.runner,
@@ -910,7 +1331,8 @@ def main(argv=None, confirm=_tty_confirm) -> int:
             if req["kind"] == OD.DATA_ADMISSION:          # CR-0029: the owner's signed data-admission statement
                 inner = data_admission(cred, req["packet"], confirm=ask)
             elif req["kind"] == OD.REQUIREMENT_REVIEW:
-                inner = requirement_review(cred, req["packet"], verdicts=args.verdict, notes=args.notes, confirm=ask)
+                inner = requirement_review(cred, req["packet"], verdicts=args.verdict, notes=args.notes, confirm=ask,
+                                           withdraw=args.withdraw, security=args.security)
             else:
                 inner = stakeholder_map(cred, req["packet"], confirm=ask)
             _write_new(args.out, OD.seal(req, inner, cred))
@@ -967,6 +1389,21 @@ def main(argv=None, confirm=_tty_confirm) -> int:
             _write_new(args.out, signed)
             print(f"signed archive chain checkpoint written to {args.out}: add it to the \"checkpoints\" list of "
                   "governance/archive-chain-checkpoints.json on governance/phase1-controls")
+        elif args.cmd in ("heldout-approve", "heldout-revoke", "heldout-result"):
+            from asmh.evals import heldout_approval as HA
+            cred = load_credential(_cred_path(args))
+            read = lambda p: json.loads(Path(p).read_text(encoding="utf-8"))  # noqa: E731
+            if args.cmd == "heldout-approve":
+                signed = HA.sign_approval(cred, read(args.request), days=args.days, reason=args.reason, ref=args.ref, confirm=confirm)
+                where = f'the "approvals" list of {HA.APPROVALS_GOVERNANCE_PATH} on governance/phase1-controls'
+            elif args.cmd == "heldout-revoke":
+                signed = HA.sign_revocation(cred, read(args.approval), reason=args.reason, ref=args.ref, confirm=confirm)
+                where = f'the "revocations" list of {HA.APPROVALS_GOVERNANCE_PATH} on governance/phase1-controls'
+            else:
+                signed = HA.sign_result(cred, read(args.aggregate), read(args.approval), confirm=confirm)
+                where = "the qualification evidence (keep the raw result private)"
+            _write_new(args.out, signed)
+            print(f"signed record written to {args.out}: add it to {where}")
         elif args.cmd == "reconcile":
             out = Path(args.out or Path(args.state) / "reconciliation.json")
             if out.exists():
@@ -991,7 +1428,7 @@ def main(argv=None, confirm=_tty_confirm) -> int:
                   f"signer={att.reviewer} author={att.review_author}")
         elif args.cmd == "protocol-review":
             rec = protocol_review(load_credential(_cred_path(args)), decision=args.decision,
-                                  decision_ref=args.decision_ref, protocol_path=args.protocol, confirm=confirm)
+                                  decision_ref=args.decision_ref, protocol_path=args.protocol, confirm=confirm, scope=[run_scope(x) for x in args.scope])
             _write_new(args.out, rec)
             print(f"signed protocol review written to {args.out}")
         elif args.cmd == "audit-resolution":
@@ -1038,6 +1475,8 @@ def main(argv=None, confirm=_tty_confirm) -> int:
             new = ReviewerRegister.load(path).revoke(args.key_id, args.reason)
             path.write_text(json.dumps(new.dump(), indent=1, sort_keys=True) + "\n", encoding="utf-8")
             print(f"revoked {args.key_id}")
+        elif args.cmd == "person":
+            print(state_person(Path(args.register), args.person, identity=args.identity, key_id=args.key_id))
     except (PolicyDenied, ValidationError, TrialStateError, FileExistsError, FileNotFoundError) as e:
         print(f"REFUSED: {e}", file=sys.stderr)
         return 2

@@ -55,12 +55,13 @@ def admit_under(b, crit, oid, obligation_criteria, *, requirement):
 
 
 def shared_obligation(b, rid2):
-    """Run 31's shape: TO-HEALTH covers the task's criterion and one of another requirement; its only protected test is
-    filed under the other requirement's criterion."""
+    """Run 31's shape: TO-HEALTH covers the task's criterion and one of another requirement; its first protected test is
+    filed under the other requirement's criterion, a further one (E2E-04) under the task's own."""
     other = f"{rid2}.AC1"
     b.design([("TO-HEALTH", 2, [b.crit, other])])
     rec_req = {"id": rid2, "version": 1}
     admit_under(b, other, "TO-HEALTH", [b.crit, other], requirement=rec_req)
+    admit_under(b, b.crit, "TO-HEALTH", [b.crit, other], requirement={"id": b.rid, "version": 1})
     b.result = {"commit": b.sha, "claims": []}
     return other
 

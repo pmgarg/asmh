@@ -104,6 +104,7 @@ def composed(producer, verifier, tmp_path, base_registry, monkeypatch):  # noqa:
             s.adapter = p.cp.merge_adapter(s.host, project_id=p.prj, repo="asmh-product", protected={"main"})
             p.cp.external_operations({"MERGE": s.adapter})
             s.pipeline = p.cp.proposal_pipeline(decide=p.cp.policy_engine.decide)
+            s.unchanged = unchanged_head_proposal(s)
             s.h08n = h08n_proposal(s)
         return tok
 
@@ -120,18 +121,33 @@ def composed(producer, verifier, tmp_path, base_registry, monkeypatch):  # noqa:
         b.evidence.close()
 
 
-def h08n_proposal(s) -> dict:
-    """AU7-H08n: the RUNNING builder proposes merge.request through the plane's composed pipeline."""
+def propose_merge(s, key: str, branch: str, sha: str) -> dict:
+    """The RUNNING builder's merge.request through the plane's composed pipeline."""
     p = s.p
     t = p.proj("task", s.task)
     assert t.state == "RUNNING"
     run = SimpleNamespace(run_id=t.data["current_run_id"], task_id=s.task, lease_id=t.data["lease_id"],
                           fencing_token=s.tok, project_id=p.prj, revoked=False)
-    head_before = s.host.head("main")
-    ack = s.pipeline.accept(run, {"run_id": run.run_id, "lease_id": run.lease_id, "fencing_token": s.tok,
-                                  "idempotency_key": "k-merge-0001", "task_id": s.task, "proposal_id": new_id("prp"),
-                                  "kind": "merge.request", "target": {"entity": "task"},
-                                  "body": {"source_branch": "cand", "target_branch": "main", "commit": s.sha}})
+    return s.pipeline.accept(run, {"run_id": run.run_id, "lease_id": run.lease_id, "fencing_token": s.tok,
+                                   "idempotency_key": key, "task_id": s.task, "proposal_id": new_id("prp"),
+                                   "kind": "merge.request", "target": {"entity": "task"},
+                                   "body": {"source_branch": branch, "target_branch": "main", "commit": sha}})
+
+
+def unchanged_head_proposal(s) -> dict:
+    """The builder committed nothing and asks for a merge of the commit main already points at."""
+    p, main = s.p, s.host.head("main")
+    ack = propose_merge(s, "k-merge-0000", "nothing-new", main)
+    t = p.proj("task", s.task)
+    return {"ack": ack, "requests": len(p.listing("record:merge_request")), "intents": len(p.listing("side_effect_intent")),
+            "task_state": t.state, "run_state": p.state("execution_run", t.data["current_run_id"]), "asked_for": main,
+            "head_after": s.host.head("main"), "branch_after": s.host.head("nothing-new")}
+
+
+def h08n_proposal(s) -> dict:
+    """AU7-H08n: the RUNNING builder proposes merge.request through the plane's composed pipeline."""
+    p, t, head_before = s.p, s.p.proj("task", s.task), s.host.head("main")
+    ack = propose_merge(s, "k-merge-0001", "cand", s.sha)
     return {"ack": ack, "owner": p.cp.proposal_owners.get("merge.request"), "head_before": head_before,
             "head_after": s.host.head("main"), "intents": len(p.listing("side_effect_intent")),
             "task_state": t.state}
@@ -227,6 +243,40 @@ def test_at_fr_tg_12_h08n_cases_then_merge_positive_on_the_composed_plane(compos
         ctl.authorise(mr2)
     assert ctl.requests[mr2].intent is None and ctl.requests[mr2].status in ("SUPERSEDED", "REFUSED")  # AT-FR-TG-12: NEGATIVE h08n2-other-commit-gets-no-intent
     assert s.host.head("main") == head and thaw(p.proj("task", s.task).data).get("verification_job")
+
+
+@needs_grader
+def test_a_merge_request_for_the_unchanged_head_is_refused_while_the_builder_can_correct_it_then_its_change_merges(composed):
+    """AT-FR-TG-12 (independent review, 28 December 2026, finding 9, DEC28C-01): the RUNNING builder asks to merge the commit the
+    target branch already points at. The request is refused in the answer to that proposal, with the reason; its task and run go
+    on, no merge request is recorded, no intent is created and main stays. The same run then proposes its real change, which is
+    verified and merged by the unchanged path: one request, one intent, a merge commit with both parents, provenance checked by
+    the protected branch guard."""
+    s = composed
+    p, ctl, u = s.p, s.ctl, s.unchanged
+    assert u["asked_for"] == s.base
+    assert u["ack"]["status"] == "REJECTED" and "nothing to merge" in str(u["ack"]), u["ack"]  # AT-FR-TG-12: NEGATIVE unchanged-head-merge-request-refused-in-its-answer
+    assert (u["task_state"], u["run_state"]) == ("RUNNING", "RUNNING"), u  # AT-FR-TG-12: NEGATIVE unchanged-head-refused-while-the-run-can-correct-it
+    assert (u["requests"], u["intents"]) == (0, 0) and u["head_after"] == s.base and u["branch_after"] is None  # AT-FR-TG-12: NEGATIVE unchanged-head-creates-no-request-and-no-merge-intent
+    assert s.h08n["ack"]["status"] == "ACCEPTED", s.h08n["ack"]           # the same run, corrected
+    comp = compilation(p.prj, s.b.rid, [("TO-ADD", 2, [s.b.crit])])
+    comp["interfaces"] = [dict(i, kind="LIBRARY_API") for i in comp["interfaces"]]
+    IF.manual_design(p, comp, review=False)
+    (act,) = s.b.vc.work(p.prj, build_job=s.b.jobs())
+    assert act["action"] == "T12" and p.state("task", s.task) == "SUCCEEDED", act
+    build_job = s.b.jobs()
+    worker = IntegrationWorker(lambda pid: ctl if pid == p.prj else None, s.b.verifier,
+                               job_of=lambda t: build_job({"subject": {"id": t}}), clock=p.clock.iso)
+    assert [a["action"] for a in worker.work(p.prj)] == ["AUTHORISED"]
+    drain(s)
+    assert [a["action"] for a in worker.work(p.prj)] == ["MERGED"]
+    (mr,) = ctl.requests
+    assert ctl.requests[mr].status == "MERGED" and intents(s) == {ctl.requests[mr].intent: ("MERGE", "CONFIRMED")}
+    head = s.host.head("main")
+    assert s.host.parents_of(head) == [s.base, s.sha]  # AT-FR-TG-12: POSITIVE changed-candidate-of-the-same-run-merges-with-both-parents
+    assert s.adapter.source.guard.check("asmh-product", "main", s.base, head)["merge_request"] == mr
+    with pytest.raises(PolicyDenied):                                     # the guard is as strict as before
+        s.adapter.source.guard.check("asmh-product", "main", head, s.base)
 
 
 @pytest.mark.parametrize("found, status", [

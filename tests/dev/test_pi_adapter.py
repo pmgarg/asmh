@@ -3,6 +3,7 @@
 The Pi runtime, the ASMH Pi extension, the shim, the harness tools, the sandbox and the B2 endpoints are real. Only
 the model is scripted (tests/dev/scripted_model.py), so these tests show the plumbing and enforcement, never model
 quality. The Pi image is built by tools/build_pi_image.sh when missing (pinned Node, Pi lockfile, pyflakes hash)."""
+import os
 import re
 import json
 import shutil
@@ -17,6 +18,7 @@ from asmh.adapters import middleware
 from asmh.adapters.endpoints import RunEndpoints
 from asmh.adapters.pi.adapter import IMAGE, PiAdapter
 from asmh.adapters.pi.model_channel import unix_transport
+from asmh.context.api import LoopDetector
 from asmh.security.gateway import GatewayConfig, Price
 from asmh.security.model_routes import ModelRoute, RoutedGateway, RunRequirements, ScriptedTransport
 from asmh.adapters.sdk import start_idempotency_key
@@ -147,6 +149,13 @@ class Env:
         self.ep.close()
 
 
+def out_tokens(turn: dict) -> int:
+    """What the scripted model reports for one answer (CP33-IR07): 4 bytes a token over the text and each tool call's input with
+    its opening "{}", at least 5."""
+    said = len(turn.get("text") or "") + sum(len(json.dumps(t["input"])) + 2 for t in turn.get("tools") or ())
+    return max(5, (said + 3) // 4)
+
+
 def test_pi_run_end_to_end_with_harness_tools(pi_image, tmp_path):
     script = [
         {"tools": [{"name": "view", "input": {"path": "calc.py"}}]},
@@ -180,9 +189,12 @@ def test_pi_run_end_to_end_with_harness_tools(pi_image, tmp_path):
         assert len(b.reserved) == len(env.model.requests) == 6 and not b.released
         assert {r[0] for r in b.reserved} == {env.view.run_id} and {r[2] for r in b.reserved} == {"model"}
         assert len({r[3] for r in b.reserved}) == 6
-        assert all(b.settled[f"rsv-{i}"]["tokens"] == 15 for i in range(1, 7))
-        assert all(b.settled[f"rsv-{i}"]["cost_usd"] == pytest.approx((10 * 1.0 + 5 * 5.0) / 1e6) for i in range(1, 7))
-        assert all(r[1]["cost_usd"] > b.settled["rsv-1"]["cost_usd"] for r in b.reserved)   # worst case reserved
+        out = [out_tokens(t) for t in script]
+        assert len(set(out)) > 1 and [b.settled[f"rsv-{i}"]["tokens"] for i in range(1, 7)] == [10 + o for o in out]
+        assert [b.settled[f"rsv-{i}"]["cost_usd"] for i in range(1, 7)] == \
+            [pytest.approx((10 * 1.0 + o * 5.0) / 1e6) for o in out]
+        dearest = max(s["cost_usd"] for s in b.settled.values())
+        assert all(r[1]["cost_usd"] > dearest for r in b.reserved)                          # worst case reserved
     finally:
         env.close()
 
@@ -347,7 +359,7 @@ def test_pi_run_produces_one_complete_trace_tree(pi_image, tmp_path):
     from asmh.api.telemetry import Collector, completeness, overhead, root_span_id
     script = [{"tools": [{"name": "view", "input": {"path": "calc.py"}}]},
               {"tools": [{"name": "shell", "input": {"command": "echo sk-ant-" + "A" * 30}}]},
-              {"text": "done", "stop": "max_tokens"}]
+              {"text": "do", "stop": "max_tokens"}, {"text": "done"}]       # RUN-02: a cut answer is asked to go on
     # checkpoint 25 CP24-02: the scripted model names the request's model (as a provider does), the route's one
     col = Collector(pricing=lambda m: (1.0, 5.0, 0.1, 1.25) if m == "claude-haiku-5-5" else None)
     env = Env(tmp_path, script, sink=TracingSink(col))
@@ -359,15 +371,16 @@ def test_pi_run_produces_one_complete_trace_tree(pi_image, tmp_path):
         spans = col.trace(task)
         assert completeness(col.spans, tasks=[task], runs={run: task}) == [], (spans, logs, env.sink.calls)
         names = [s.name for s in spans]
-        assert names.count("asmh.run") == 1 and names.count("gen_ai.client") == 3
+        assert names.count("asmh.run") == 1 and names.count("gen_ai.client") == 4
         assert names.count("asmh.tool") == 2 and names.count("asmh.policy") == 2
         model = [s for s in spans if s.name == "gen_ai.client"]
         # run 20: the stop reason and the per-call output limit are on every model span (a truncation is visible)
-        assert [s.attributes["asmh.stop_reason"] for s in model] == ["tool_use", "tool_use", "max_tokens"]
+        assert [s.attributes["asmh.stop_reason"] for s in model] == ["tool_use", "tool_use", "max_tokens", "end_turn"]
         assert {s.attributes["asmh.max_tokens"] for s in model} == {4096}       # the run profile's limit
         assert env.model.requests[0]["max_tokens"] == 4096 and "stopped at max_tokens" in logs
-        assert all(s.attributes["gen_ai.usage.input_tokens"] == 10 and s.attributes["gen_ai.usage.output_tokens"] == 5
-                   and s.attributes["asmh.cost_usd"] == round((10 * 1 + 5 * 5) / 1e6, 8) for s in model)
+        assert [(s.attributes["gen_ai.usage.input_tokens"], s.attributes["gen_ai.usage.output_tokens"],
+                 s.attributes["asmh.cost_usd"]) for s in model] == \
+            [(10, o, round((10 * 1 + o * 5) / 1e6, 8)) for o in (out_tokens(t) for t in script)]
         (r,) = [s for s in spans if s.name == "asmh.run"]
         assert r.parent_id == root_span_id(task) and r.attributes["asmh.status"] == "COMPLETED"
         assert "sk-ant-AAAA" not in json.dumps(col.otlp_json())          # redacted before storage
@@ -651,15 +664,19 @@ def test_any_runtime_crash_submits_a_failed_result_instead_of_waiting_for_the_le
                                       ({"status": 413, "error": "http_413"}, "POLICY"),
                                       ({"status": 403, "error": "gateway_refused"}, "POLICY"),
                                       ({"status": 200, "error": "request_too_large"}, "POLICY"),
-                                      ({"status": 429, "error": "http_429"}, "BUDGET_EXHAUSTED"),
+                                      ({"status": 429, "error": "budget_exhausted"}, "BUDGET_EXHAUSTED"),
+                                      ({"status": 429, "error": "rate_limit_error"}, "INFRASTRUCTURE"),
+                                      ({"status": 529, "error": "http_529"}, "INFRASTRUCTURE"),
+                                      ({"status": 401, "error": "authentication_error"}, "ENVIRONMENT"),
+                                      ({"status": 400, "error": "invalid_request_error"}, "UNKNOWN"),
                                       ({"status": 502, "error": "http_502"}, "INFRASTRUCTURE"),
-                                      ({"status": 200, "error": "overloaded_error"}, "UNKNOWN")])
+                                      ({"status": 200, "error": "overloaded_error"}, "INFRASTRUCTURE")])
 def test_a_run_whose_last_model_call_failed_is_never_completed(call, cls):
     """cp21 scale preflight (A): Pi 0.73 exits 0 with no output after a failed context-overflow recovery (a 413 from
     the model channel), so the runtime judges the last model call it observed, not only Pi's exit code."""
     from asmh.adapters.pi.runtime import Runtime
     rt = Runtime.__new__(Runtime)
-    rt.last_model_call = call
+    rt.last_model_call, rt._last_asked, rt._taps = call, 0, []
     got = rt.failed_last_call()
     assert (got or {}).get("class") == cls
     if got:
@@ -671,8 +688,55 @@ def test_the_model_tap_keeps_the_last_call_and_a_later_success_clears_a_failure(
     from asmh.adapters.pi.runtime import Runtime
     rt = Runtime.__new__(Runtime)
     rt.cfg, rt._spans, rt._lock, rt.run_span = {"model_id": "m"}, [], __import__("threading").Lock(), "0" * 16
+    rt.loop, rt.suspended, rt.pi = LoopDetector(), None, None
+    rt._last_asked, rt._taps = 0, []
+    rt._answered, rt._answers = {}, __import__("threading").Condition()
     rt.span = lambda *a, **k: None
-    rt.model_call({"start": 0, "end": 1, "status": 413, "error": "http_413"})
+    rt.model_call({"asked": 1, "start": 0, "end": 1, "status": 413, "error": "http_413"})
     assert rt.failed_last_call()["class"] == "POLICY"
-    rt.model_call({"start": 1, "end": 2, "status": 200, "error": None, "stop_reason": "end_turn"})
+    rt.model_call({"asked": 2, "start": 1, "end": 2, "status": 200, "error": None, "stop_reason": "end_turn"})
     assert rt.failed_last_call() is None
+
+
+@pytest.mark.parametrize("options, user", [("[name=seccomp,profile=builtin]", None), ("[name=seccomp,profile=builtin name=rootless]", "0:0")])
+def test_a_run_is_this_account_on_the_host_whatever_daemon_runs_it(monkeypatch, options, user):
+    """Shown for real on Dec 27 2026 with Docker 29.10 without root rights; the microVM launcher keeps the flags as they are."""
+    import subprocess
+    from asmh.adapters.container import compat
+    asked = []
+
+    def docker(args, timeout=60.0):
+        asked.append(list(args))
+        return subprocess.CompletedProcess(args, 0, options if args[0] == "info" else "", "")
+    monkeypatch.setattr(compat, "_run", docker)
+    own = f"{os.getuid()}:{os.getgid()}"
+    flags = compat.sandbox_flags(network="none", workspace=Path("/tmp"), workspace_mode="rw", bundle=None)
+    assert flags[flags.index("--user") + 1] == own
+    compat.start_detached("n", "image", ["true"], flags)
+    compat.run_once("image", ["true"], [*flags, "-e", "A=1"], 5.0)
+    for run in (a for a in asked if a[0] == "run"):
+        assert run[run.index("--user") + 1] == (user or own) and "ALL" in run and "no-new-privileges" in run
+    other = compat.for_daemon(["--user", "10001:10001"])
+    assert other == ["--user", "10001:10001"]
+
+
+def test_what_a_probe_prints_is_the_programs_choice(monkeypatch, tmp_path):
+    """FR-13-3: one byte that is no UTF-8 raised in the control plane, and all output was kept in its memory. A container whose client
+    was ended for its output is removed."""
+    from asmh.adapters.container import compat
+    from asmh.core.api import bounded
+    docker, removed = tmp_path / "docker", tmp_path / "removed"
+    docker.write_text(f"""#!/bin/sh
+case "$1" in
+info) echo '[]';;
+rm) echo "$3" >> {removed};;
+run) case "$*" in *flood*) while :; do printf '%01000d' 0; done;; *) printf 'caf\\351'; exit 3;; esac;;
+esac
+""")
+    docker.chmod(0o755)
+    monkeypatch.setattr(compat, "DOCKER", str(docker))
+    monkeypatch.setattr(bounded, "MAX_OUTPUT", 200_000)
+    assert compat.run_once("image", ["cat", "page"], [], 20) == (3, "caf\ufffd") and not removed.exists()
+    code, text = compat.run_once("image", ["flood"], [], 20)
+    assert code == bounded.OUTPUT_LIMIT and len(text) < 400_000 and bounded.FLOODED in text
+    assert removed.read_text().startswith("asmh-once-")

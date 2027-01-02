@@ -58,14 +58,17 @@ def _of_project(view, machine: str, project_id: str):
 def open_planning_task(ctx: EffectContext, pid: str, kind: str | None, *, reason: list | None = None,
                        dedupe: bool = False) -> str | None:
     """Create a control-plane task of `kind` for project `pid` in the effect's transaction (C03.planner_queue).
-    With `dedupe`, an existing unstarted control-plane task of the kind is reused (its id is returned)."""
+    With `dedupe`, an existing unstarted control-plane task of the kind is reused (its id is returned), but not one that the
+    scheduler ends without another run (V-SBA-02: its run was lost after its result, which knows nothing of this reason)."""
+    from asmh.sched.accepted_work import accepted_work
     kinds = task_kinds()
     if kind not in kinds["pre_specification"] + kinds["specification_bound"]:
         raise PolicyDenied(f"planning_task.create: unknown task kind {kind!r}")
     if dedupe:
         for t in _of_project(ctx.view, "task", pid):
             if (t.data.get("kind") == kind and is_control_plane_task(t.data)
-                    and t.state in ("PENDING", "BLOCKED", "READY") and not t.data.get("cancel_requested")):
+                    and t.state in ("PENDING", "BLOCKED", "READY") and not t.data.get("cancel_requested")
+                    and accepted_work(ctx.view, t) is None):
                 return t.entity_id
     prj = ctx.view.projection("project", pid)                # S1.3.4: a control-plane task runs under a budget
     pdata = {} if prj is None else thaw(prj.data)
@@ -208,7 +211,9 @@ class ProjectLifecycle:
         if missing:
             why = {t: sorted(f"{m.entity_id}:{m.data.get('status')}" for m in requests if m.data.get("task") == t)
                    or ["no merge request"] for t in missing}
-            return False, f"SUCCEEDED build tasks not merged into the product (N2-16): {why}"
+            return False, (f"SUCCEEDED build tasks not merged into the product (N2-16): {why}; candidates "
+                           f"{ {t: built[t] for t in missing} } (the owner leaves one out for good with a signed "
+                           f"INCREMENT_EXCLUSION exclude: task, candidate, reason)")
         return (done and not bad), f"implementation tasks not SUCCEEDED: {bad}"
 
     @staticmethod

@@ -42,13 +42,17 @@ from __future__ import annotations
 import hashlib
 import os
 import re
-import subprocess
 import tempfile
+import threading
 import time
 from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Iterable, Mapping
 
+from asmh.core import workdirs
+from asmh.core.agent_repo import agent_repository
+from asmh.core.handback import close_again, open_to_owner
 from asmh.core.frozen import thaw
+from asmh.core.gittree import TreeRefused
 from asmh.core.interfaces import Conflict, NotFound, ValidationError
 from asmh.core.transitions import GuardContext, ReadView
 
@@ -64,8 +68,7 @@ VERIFIED_BASELINE = "verified_baseline"
 SETTLED_BY = "asmh-verification-controller"
 _CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 _GIT_ENV = {"GIT_AUTHOR_NAME": "asmh-checkpoints", "GIT_AUTHOR_EMAIL": "checkpoints@asmh.invalid",
-            "GIT_COMMITTER_NAME": "asmh-checkpoints", "GIT_COMMITTER_EMAIL": "checkpoints@asmh.invalid",
-            "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0"}
+            "GIT_COMMITTER_NAME": "asmh-checkpoints", "GIT_COMMITTER_EMAIL": "checkpoints@asmh.invalid"}
 
 
 def checkpoint_id(run_or_task: str, seq: int) -> str:
@@ -142,45 +145,170 @@ def verified_baseline_at(engine: Any, project_id: str, commit: str | None, tree:
 
 
 def _git(repo: Path, *args: str, env: Mapping[str, str] | None = None, input: bytes | None = None) -> str:
-    e = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    e.update(_GIT_ENV)
-    e.update(env or {})
-    r = subprocess.run(["git", "-C", str(repo), *args], env=e, input=input, capture_output=True, timeout=120)
+    return _git_bytes(repo, *args, env=env, input=input).decode(errors="backslashreplace")
+
+
+def _git_bytes(repo: Path, *args: str, env: Mapping[str, str] | None = None, input: bytes | None = None) -> bytes:
+    """Git on a run's work tree, whose repository settings are the agent's and never apply (P0A-04)."""
+    try:
+        with agent_repository(repo) as own:
+            r = own.run(*args, env={**_GIT_ENV, **(env or {})}, input=input)
+    except TreeRefused as exc:
+        raise Conflict(str(exc)) from None
     if r.returncode != 0:
         raise Conflict(f"git {' '.join(args[:2])} failed: {r.stderr.decode(errors='replace').strip()[:300]}")
-    return r.stdout.decode()
+    return r.stdout
+
+
+def _head(repo: Path) -> str | None:
+    """The commit the work tree's HEAD names (None: no commit yet)."""
+    try:
+        with agent_repository(repo) as own:
+            return own.run("rev-parse", "--verify", "-q", "HEAD^{commit}").stdout.decode().strip() or None
+    except TreeRefused as exc:
+        raise Conflict(str(exc)) from None
 
 
 def tree_digest(repo: Path, commit: str) -> str:
     """sha256 over the sorted (mode, path, blob) listing of the commit's tree (independent of the commit hash)."""
-    rows = _git(repo, "ls-tree", "-r", "--full-tree", commit).splitlines()
-    listing = sorted((r.split("\t", 1)[1], r.split()[0], r.split()[2]) for r in rows if "\t" in r)
-    return "sha256:" + hashlib.sha256("\n".join("\x1f".join(x) for x in listing).encode()).hexdigest()
+    rows = _git_bytes(repo, "ls-tree", "-r", "-z", "--full-tree", commit).split(b"\0")          # -z: names unquoted (V-IA-05)
+    return _listing_digest((os.fsdecode(name), *(x.decode() for x in meta.split()[0:3:2]))
+                           for meta, _, name in (r.partition(b"\t") for r in rows if r))
+
+
+def _listing_digest(rows: Iterable[tuple[str, str, str]]) -> str:
+    return "sha256:" + hashlib.sha256("\n".join("\x1f".join(x) for x in sorted(rows)).encode("utf-8", "surrogateescape")
+                                      ).hexdigest()
 
 
 def dir_digest(root: Path) -> str:
     """The same digest computed from files on disk (blob = git hash-object of the content)."""
     listing = []
     for p in sorted(root.rglob("*")):
-        if p.is_dir() or ".git" in p.relative_to(root).parts:
+        if (p.is_dir() and not p.is_symlink()) or ".git" in p.relative_to(root).parts:
             continue
         rel = p.relative_to(root).as_posix()
         mode = "120000" if p.is_symlink() else ("100755" if os.access(p, os.X_OK) else "100644")
-        data = os.readlink(p).encode() if p.is_symlink() else p.read_bytes()
+        data = os.fsencode(os.readlink(p)) if p.is_symlink() else p.read_bytes()
         blob = hashlib.sha1(b"blob %d\x00" % len(data) + data).hexdigest()
         listing.append((rel, mode, blob))
-    return "sha256:" + hashlib.sha256("\n".join("\x1f".join(x) for x in sorted(listing)).encode()).hexdigest()
+    return _listing_digest(listing)
 
 
-def snapshot(repo: Path, ref: str, parent: str | None, message: str) -> str:
+def _is_empty_dir(repo: Path, name: str) -> bool:
+    at = repo / name
+    try:
+        return at.resolve() == repo.resolve() / name and at.is_dir() and next(at.iterdir(), None) is None
+    except OSError:
+        return False
+
+
+def snapshot(repo: Path, ref: str, parent: str | None, message: str, left_out: list[str] | None = None) -> str:
     """Commit the whole work tree (tracked, modified, untracked; ignored files excepted) to `ref` through a private
-    index. HEAD, branches, the real index and the work tree are left as they were."""
+    index. HEAD, branches, the real index and the work tree are left as they were. What the agent closed against its own user is
+    open while git reads it (V-YDD-02: a closed folder was left out without a word). `left_out` receives the paths git cannot take (_add)."""
+    with tree_lock(repo):
+        was = open_to_owner(repo)
+        was += open_to_owner(repo / ".git", write=True)          # V-XCC-06: after `chmod -R a-w .` git could not write its objects
+        try:
+            return _snapshot(repo, ref, parent, message, left_out)
+        finally:
+            close_again(was)
+
+
+_SWAPS: dict[str, threading.RLock] = {}
+_SWAPS_GUARD = threading.Lock()
+
+
+def tree_lock(tree: Path) -> threading.RLock:
+    """One lock per work tree of this process: a snapshot is written into the tree's repository while no other thread replaces that
+    repository (the copy back of a microVM's drive), so no checkpoint is written into a folder that is being removed."""
+    with _SWAPS_GUARD:
+        return _SWAPS.setdefault(os.path.realpath(tree), threading.RLock())
+
+
+def keep_checkpoints(old: Path, new: Path) -> None:
+    """``refs/asmh`` of the work tree ``new``, which is about to replace ``old``, becomes that of ``old``: the plane's checkpoints, start
+    trees and last-good tags, with their commits. A microVM works on a copy of the run's tree made when it starts, while the plane writes
+    these into the tree on the host: they were gone when the copy came back, and no run that failed or was suspended in a microVM could
+    be restarted (FR-CP-04, FR-SM-11, FR-VR-09). Nothing the run itself wrote under these names stays. Conflict: they could not be kept."""
+    try:
+        with agent_repository(old) as mine:
+            was = open_to_owner(new / ".git", write=True)
+            try:
+                with agent_repository(new) as its:
+                    left = new / ".git" / "refs" / "asmh"          # first as files: a symbolic, broken or misplaced one would stand in the way
+                    if left.is_dir():
+                        if not workdirs.remove_tree(left):
+                            raise Conflict("what the run wrote as refs/asmh could not be removed")
+                    elif os.path.lexists(left):
+                        left.unlink()
+
+                    def git(*args: str, input: bytes | None = None) -> bytes:
+                        r = its.run(*args, input=input)
+                        if r.returncode != 0:
+                            raise Conflict(f"git {args[0]} failed: {r.stderr.decode(errors='replace').strip()[:300]}")
+                        return r.stdout
+                    packed = git("for-each-ref", "--format=delete %(refname)", "refs/asmh")
+                    if packed.strip():
+                        git("update-ref", "--no-deref", "--stdin", input=packed)
+                    git("fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", str(mine.dir), "+refs/asmh/*:refs/asmh/*")
+            finally:
+                close_again(was)
+    except TreeRefused as exc:
+        raise Conflict(str(exc)) from None
+
+
+def _add(repo: Path, env: Mapping[str, str]) -> list[str]:
+    """`git add -A .`; returns the paths left out. FR-01-4: one path git cannot take (a nested repository without a commit, a file its
+    `.gitattributes` encoding does not fit) refused the whole tree, so the run got no checkpoint at all while it was there. Such a path stays
+    what the last commit says. Any other failure (no space, a file that cannot be read) still refuses the snapshot."""
+    try:
+        _git(repo, "add", "-A", ".", env=env)
+        return []
+    except Conflict:
+        rows = _git_bytes(repo, "ls-files", "-o", "--exclude-standard", "-z", env=env) + _git_bytes(repo, "diff-files", "--name-only", "-z", env=env)
+    out: list[str] = []
+
+    def take(names: list[bytes]) -> None:
+        try:
+            _git(repo, "--literal-pathspecs", "add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul", env=env, input=b"\0".join(names))
+            return
+        except Conflict:
+            if len(names) > 1:
+                take(names[:len(names) // 2])
+                take(names[len(names) // 2:])
+                return
+            if not names[0].endswith(b"/"):                          # git lists a nested repository, and only that, as a folder
+                _git(repo, "hash-object", "-w", "--no-filters", "--", os.fsdecode(names[0]))       # its bytes can be stored: only the rules cannot
+            elif _head(repo / os.fsdecode(names[0])) is not None:
+                raise
+        out.append(os.fsdecode(names[0]).encode(errors="backslashreplace").decode())
+    names = sorted({n for n in rows.split(b"\0") if n})
+    if names:
+        take(names)
+    return out
+
+
+def _snapshot(repo: Path, ref: str, parent: str | None, message: str, left_out: list[str] | None = None) -> str:
     with tempfile.TemporaryDirectory() as d:
         env = {"GIT_INDEX_FILE": str(Path(d) / "index")}
-        head = subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", "-q", "HEAD"], capture_output=True)
-        if head.returncode == 0:
+        nested = []
+        if _head(repo) is not None:
             _git(repo, "read-tree", "HEAD", env=env)
-        _git(repo, "add", "-A", ".", env=env)
+            nested = [row for row in _git_bytes(repo, "ls-files", "-s", "-z", env=env).split(b"\0") if row.startswith(b"160000 ")]
+        # V-VA-01: for a nested repository in the index, `git add` runs `git status` inside it, under that repository's own settings. It
+        # is taken out first: `add` then records the commit the nested repository is at, and runs nothing there.
+        names = [row.partition(b"\t")[2] for row in nested]
+        if names:
+            _git(repo, "update-index", "-z", "--force-remove", "--stdin", env=env, input=b"\0".join(names) + b"\0")
+        out = _add(repo, env)
+        if left_out is not None:
+            left_out += out
+        # a submodule that was never fetched is an empty directory: it stays what the last commit says
+        kept = [row for row, name in zip(nested, names) if _is_empty_dir(repo, os.fsdecode(name))]
+        if kept:
+            _git(repo, "update-index", "-z", "--index-info", env=env, input=b"\0".join(kept) + b"\0")
         tree = _git(repo, "write-tree", env=env).strip()
     args = ["commit-tree", tree, "-m", message] + (["-p", parent] if parent else [])
     commit = _git(repo, *args).strip()
@@ -272,10 +400,11 @@ class Checkpoints:
             repo = workspace or (self.workspace_of({**thaw(run.data), "id": run_id}) if self.workspace_of else None)
             if repo is None:
                 raise Conflict(f"no workspace located for run {run_id}: no checkpoint (fail closed)")
+            left_out: list[str] = []
             commit = snapshot(Path(repo), shadow_ref(run_id, seq), prev and prev.get("workspace_commit"),
-                              f"asmh checkpoint {run_id} #{seq}")
+                              f"asmh checkpoint {run_id} #{seq}", left_out)
             rec.update(workspace_commit=commit, workspace_snapshot_digest=tree_digest(Path(repo), commit),
-                       workspace=str(repo))
+                       workspace=str(repo), **({"left_out": left_out[:50]} if left_out else {}))
             if adapter_resume_token:
                 rec["adapter_resume_token"] = adapter_resume_token
         else:
@@ -643,14 +772,13 @@ class Checkpoints:
         if repo is None:
             raise Conflict(f"no work tree located for run {run_id}: no start tree (fail closed)")
         commit = snapshot(Path(repo), start_tree_ref(task_id), None, f"asmh start tree {task_id}")
-        head = subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", "-q", "HEAD"], capture_output=True,
-                              text=True)
+        head = _head(Path(repo))
         tree = _git(Path(repo), "rev-parse", f"{commit}^{{tree}}").strip()
         # CR-0030: the verified integration baseline the work tree is a clean checkout of (None: none)
-        vb = verified_baseline_at(self.engine, pid, head.stdout.strip() or None, tree)
+        vb = verified_baseline_at(self.engine, pid, head, tree)
         data = {"task_id": task_id, "run_id": run_id, "lease_seq": first[0], "workspace_commit": commit,
                 "workspace_snapshot_digest": tree_digest(Path(repo), commit), "tree": tree,
-                "head": head.stdout.strip() or None, "workspace": str(repo), "project_id": pid,
+                "head": head, "workspace": str(repo), "project_id": pid,
                 **({"verified_baseline": vb} if vb is not None else {})}
         version = task.version
 

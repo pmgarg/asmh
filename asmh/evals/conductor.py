@@ -27,16 +27,18 @@ test store: suite digest and the tests still awaiting review). What a worker say
 
 CP25-05: "nothing moved" and "nothing to wait for" are decided together under the plane's mutation lock, on the state
 the round measured its progress on: a run channel's commit that waited for the lock through the round (a result, a
-lease renewal) and lands after that measure is progress, never part of a stall. Besides live runs and retry backoffs,
+lease renewal) and lands after that measure is progress, never part of a stall. Besides live runs and retry backoffs
+(of tasks and of failed outbox effects, both judged against the time at which the round began: V-P1A-04),
 a held lease of a run that is not live (a channel that closed before the handoff) is waited for, at most until it
 expires and the next round's reaper reclaims it (R14 + T05/T08/T10, the retry policy of LLD C03.3); a run whose lease
 ran out before a round and that the round did not reclaim is LOST (an infrastructure failure, never a stall).
 
 When nothing moved and no run is live the conductor classifies why (E09), in this order:
-BUDGET_EXHAUSTED (a task is suspended for budget: at matched budget that is the arm's result), INFRASTRUCTURE_FAILURE
+BUDGET_EXHAUSTED (a task is suspended for budget: at matched budget that is the arm's result; AWAITING_HUMAN where the owner can
+raise it, CR-0082), INFRASTRUCTURE_FAILURE
 (the launcher raised, a task failed for an infrastructure class, or a run was lost), AWAITING_HUMAN (an open approval of the project
 or a declared human dependency such as the slice's QA manifest: the conductor keeps waiting, within `human_wait_s`
-and the wall limit, for a person to answer through the API; past it the record says AWAITING_HUMAN with the pending
+(and, for one process, `process_wait_s`) and the wall limit, for a person to answer through the API; past it the record says AWAITING_HUMAN with the pending
 items, the trial is resumable by a new conductor on the same project, and the human waiting time is reported), else
 STALLED (the report names the project's state and the failed guards of each transition the router could take).
 It also stops when the project reaches a terminal or exit state, or when the round or wall budget is spent.
@@ -54,16 +56,20 @@ import time
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime
+from types import SimpleNamespace
 from typing import Any, Callable, Mapping, Protocol
 
 from asmh.context.api import PROTECTED_DECLARATION, declare_protected_inputs_from_records
-from asmh.sched.api import SANDBOX_WORKER
-from asmh.core.api import (TRIAL_RUNNER, AsmhError, Command, Conflict, PolicyDenied, ReadView, budget_account,
+from asmh.evals.open_requests import needless, put_otherwise
+from asmh.sched.api import SANDBOX_WORKER, LockOrderViolation, left_behind, maintenance_questions, wait_question
+from asmh.core.api import (TRIAL_RUNNER, AsmhError, Command, Conflict, Outage, PolicyDenied, ReadView, Unavailable, budget_account,
                            evaluation_of, record_digest, thaw)
 
 CONDUCTOR = {"id": "asmh-trial-conductor", "kind": "service"}
 LIVE_RUN_STATES = frozenset({"REQUESTED", "STARTING", "RUNNING", "RESUMING", "CANCELLING"})
 TASK_DONE = frozenset({"SUCCEEDED", "CANCELLED", "INVALIDATED"})
+# E2E-08: the states whose recorded failure is the task's present one; a retry keeps the record of the attempt before it
+TASK_FAILED = frozenset({"FAILED_RETRYABLE", "FAILED_TERMINAL"})
 BUDGET_REASONS = frozenset({"BUDGET_EXHAUSTED", "budget.exhausted"})
 # cp22 Fe2e-03: ENVIRONMENT counts toward the infra limit (LLD C03.5) and D routes it to T10 INFRA_LIMIT
 INFRA_FAILURES = frozenset({"SANDBOX_OR_INFRA", "INFRA_LIMIT", "INFRASTRUCTURE", "ENVIRONMENT"})
@@ -72,16 +78,24 @@ PHASE_REFUSAL = "is disabled until phase"          # asmh.core.enablement refusa
 COMPLETION_FACTS = ("project_in_verification", "p12_guards_pass", "verified_baseline", "system_verification_of_baseline",
                     "no_open_mandatory_defects", "all_tasks_done", "no_live_runs", "no_open_approvals")
 LIMITS_RECORD = "trial_limits"
+UNREADABLE_NEED = "NEED_UNREADABLE"              # what a person must do could not be read this round: a wait, never a crash
 AUTHORIZATION_RECORD = "trial_authorization"     # CP16-03: the authority a registered trial started under
 AUTHORITY_WITHDRAWN = "AUTHORITY_WITHDRAWN"      # its authority failed a recheck after it started: never a result
 
 
 def _infrastructure_errors() -> tuple[type[BaseException], ...]:
     """Fe2e-04: exceptions that are infrastructure failures of the plane, not refusals: D's ExecutorUnavailable (no
-    isolated executor), and the operating-system and subprocess failures of the executors' own tooling."""
+    isolated executor), the operating-system and subprocess failures of the executors' own tooling, and (SW2-03) the
+    store's own operational failures (a full disk, a locked or restarting database)."""
+    import sqlite3
     import subprocess
     from asmh.verify.api import ExecutorUnavailable
-    return ExecutorUnavailable, OSError, subprocess.SubprocessError
+    return ExecutorUnavailable, OSError, subprocess.SubprocessError, sqlite3.OperationalError
+
+
+def unforeseen(exc: BaseException) -> bool:
+    """FR-08-1: a fault nobody planned for (a parser's ValueError), neither a refusal, an outage nor a defect the lock checker reports."""
+    return isinstance(exc, Exception) and not isinstance(exc, (AsmhError, LockOrderViolation, *_infrastructure_errors()))
 
 
 def _head_event(store: Any, project_id: str) -> dict | None:
@@ -125,6 +139,11 @@ KEPT_OUTCOMES = FINAL_OUTCOMES | ENDING_OUTCOMES
 # INFRASTRUCTURE_FAILURE even when the aborted attempts committed events (a transient error of one or two rounds is
 # retried by the next round)
 INFRA_ERROR_ROUNDS = 3
+# SW2-03: rounds alone say nothing about how long an outage lasted (three rounds pass within a second while the container
+# engine restarts). The trial ends only when the outage also lasted INFRA_OUTAGE_S; between the rounds of an outage the
+# conductor pauses INFRA_PAUSES_S (the last one repeats), so an outage costs few rounds of the trial's round limit.
+INFRA_OUTAGE_S = 600.0
+INFRA_PAUSES_S = (5.0, 10.0, 20.0, 40.0, 60.0)
 # Router candidates from each project state (asmh/sched/triggers.py PROJECT), used only to explain a stall.
 STALL_PROBES = {"DISCOVERY": ("P02",), "REQUIREMENTS": ("P03", "P04"), "RESEARCH": ("P05",), "DESIGN": ("P07",),
                 "IMPLEMENTATION": ("P10",)}
@@ -172,6 +191,7 @@ class TrialRecord:
     blockers: list[dict] = field(default_factory=list)      # at a stall: {"transition", "failed"}
     errors: list[dict] = field(default_factory=list)        # {"round", "actor", "error"} (an actor raised)
     pending_human: list[dict] = field(default_factory=list) # what a person still has to do (E09)
+    waited_rounds: int = 0                                   # of `rounds`: nothing moved and the pause after it was waited out
     human_wait_s: float = 0.0                                # time spent waiting for people (cost accounting)
     human_decisions: int = 0                                 # approvals answered through the human port
     completion: dict = field(default_factory=dict)          # phase 1 completion facts at the end: fact -> problem
@@ -180,14 +200,16 @@ class TrialRecord:
     # checkpoint 24 round 2: the eval-suite audit of the trial project at its end (asmh.evals.suite_audit:
     # ledger/billing reconciliation, trace completeness, control-plane overhead, digital-thread backward queries)
     audit: dict | None = None
+    # CR-0024 amendment 1: tests the owner accepted although a question about them was open: {test, criterion, approval, person, questions}
+    accepted_questions: list[dict] = field(default_factory=list)
 
     def as_dict(self) -> dict:
         return {"project_id": self.project_id, "outcome": self.outcome, "final_state": self.final_state,
-                "rounds": self.rounds, "actions": list(self.actions), "blockers": list(self.blockers),
+                "rounds": self.rounds, "waited_rounds": self.waited_rounds, "actions": list(self.actions), "blockers": list(self.blockers),
                 "errors": list(self.errors), "pending_human": list(self.pending_human),
                 "human_wait_s": self.human_wait_s, "human_decisions": self.human_decisions,
                 "completion": dict(self.completion), "progress": list(self.progress), "labels": dict(self.labels),
-                "audit": self.audit}
+                "audit": self.audit, "accepted_questions": list(self.accepted_questions)}
 
 
 class Conductor:
@@ -196,11 +218,16 @@ class Conductor:
     `launcher`: C's RunLauncher over cp.engine (None = no agent runs: the trial can only advance as far as the
     humans and controllers take it). `human`: the HumanPort answering approvals. `jobs`: the project's periodic
     maintenance (lease reaper, approval and waiver expiry, intent reconciliation); None = cp.maintenance(project_id)
-    when the plane composes it (a trial without them left a run with no accepted result RUNNING forever: real-model
-    run 9). `stop_states`: project states that end the trial without a verified increment (the terminal states).
+    when the plane composes it, with the plane's data-protection jobs (trial_maintenance). (A trial without them left a
+    run with no accepted result RUNNING forever: real-model run 9.) `stop_states`: project states that end the trial without a verified increment (the terminal states).
     The trial is DONE when the increment is verified: the project is in VERIFICATION and P12's
     ``system_evidence_current`` holds (CURRENT system-level evidence, all PASS). P12 itself (RELEASE) stays disabled
-    until phase 4, so phase 1 ends there. `wait(seconds)` sleeps while runs are live."""
+    until phase 4, so phase 1 ends there. `wait(seconds)` sleeps while runs are live.
+
+    `max_rounds` bounds the rounds in which something can happen, not the time (P0A-07): a round in which nothing moved, and whose pause
+    was waited out, does not count to it. What bounds the waiting is `wall_limit_s`, `human_wait_s` and `outage_limit_s`. (With every
+    default, 500 polls of 5 s ended a trial after 42 minutes that gave a person 4 hours.) A pause that returns at once still counts, so
+    a driver whose clock stands still ends too."""
 
     def __init__(self, cp: Any, project_id: str, *, human: HumanPort, launcher: Any = None, jobs: Any = None,
                  stop_states: frozenset[str] = frozenset({"RETIRED", "CANCELLED"}),
@@ -209,7 +236,7 @@ class Conductor:
                  workers: Mapping[str, Callable[[str], list[str]]] | None = None,
                  progress_sources: Mapping[str, Callable[[str], Any]] | None = None,
                  human_dependencies: Mapping[str, Callable[[str], list[dict]]] | None = None,
-                 human_wait_s: float | None = None,
+                 human_wait_s: float | None = None, process_wait_s: float | None = None,
                  provenance: Callable[[str], Mapping[str, str]] | None = None,
                  clock: Callable[[], datetime] | None = None,
                  protected_sources: Mapping[str, Any] | None = None,
@@ -218,9 +245,14 @@ class Conductor:
                  execution_of: Callable[[], Mapping[str, Any]] | None = None, idle_limit_s: float | None = None,
                  durable_limits: bool = False, qualification: Callable[[str], list[str]] | None = None,
                  keep_ending_outcomes: bool = False, signed_requirement_reviews: bool = False,
-                 audit: Callable[[str], Mapping[str, Any]] | None = None):
+                 audit: Callable[[str], Mapping[str, Any]] | None = None,
+                 outage_limit_s: float = INFRA_OUTAGE_S):
         if jobs is None and callable(getattr(cp, "maintenance", None)):
-            jobs = cp.maintenance(project_id)
+            from asmh.evals.deployment import trial_maintenance
+            # SEC-07: every trial on a plane with data protection runs its backup, drill and retention jobs, not only a
+            # qualified one (a paid development run made no backup at all)
+            jobs = cp.maintenance(project_id) if getattr(cp, "data_protection", None) is None \
+                else trial_maintenance(cp, project_id)
         self.cp, self.project_id, self.human, self.launcher, self.jobs = cp, project_id, human, launcher, jobs
         self.workers = dict(workers or {})      # other composed actors with a turn per round (e.g. the verification
         #                                         worker): name -> fn(project_id) -> actions taken (recorded only)
@@ -233,6 +265,10 @@ class Conductor:
         # its end and failing only at the qualification gate)
         self.signed_requirement_reviews = bool(signed_requirement_reviews)
         self.human_wait_s = wall_limit_s if human_wait_s is None else human_wait_s
+        # how long THIS process waits for people of the trial's human_wait_s, which counts over all its processes. It then ends
+        # AWAITING_HUMAN with the rest left for the next one. None: all of it. Not a limit of the trial, so not in its record
+        self.process_wait_s = float("inf") if process_wait_s is None else float(process_wait_s)
+        self.process_waited_s = 0.0
         self.provenance = provenance        # project -> {"isolation": ..., "model": ...} read from the run records
         self.stop_states, self.max_rounds, self.wall_limit_s, self.poll_s = stop_states, max_rounds, wall_limit_s, poll_s
         self.wait, self.monotonic = wait, monotonic
@@ -241,6 +277,7 @@ class Conductor:
         # trial ends NO_PROGRESS with its blockers. Committed events alone (budget reservations, refused proposals,
         # telemetry) are not milestones: an agent looping on refusals produces them without progress.
         self.idle_limit_s = idle_limit_s
+        self.outage_limit_s = float(outage_limit_s)     # SW2-03: how long an outage lasts before it ends the trial
         # checkpoint 19 review CP19-01: a development trial that may wait for a person across processes keeps its
         # limits and counts in committed state too (record:trial_limits), so a restart after AWAITING_HUMAN continues
         # them, never resets them. A registered trial always does (M08).
@@ -258,9 +295,11 @@ class Conductor:
         # plane's clock, so a crash and restart never extends a trial's deadline
         self.clock = clock if clock is not None else getattr(getattr(cp, "clock", None), "dt", None)
         self._answered: set[str] = set()
+        self._said: set[tuple[str, str]] = set()
         self._tokens: dict[str, Any] = {}
         self._round_seq: int | None = None          # CP25-05: last event seq a round measured its progress on
         self._round_started_at: float | None = None  # CP25-05: lease clock when the last round started
+        self._round_plane_time: float | None = None   # V-P1A-04: the plane's clock then
         # checkpoint 16 review CP16-06: the project's protected-input declaration is resolved from authenticated
         # records only (C's asmh.context declare_protected_inputs_from_records): `protected_sources` = {protocol,
         # preregistration (owner-signed), owner_trust, qa_attestation (signed), qa_register, held_out (the evaluator's
@@ -300,6 +339,7 @@ class Conductor:
         lim = self._durable_limits()
         if lim is not None:                     # M08: a restart continues the trial's counts, never resets them
             rec.rounds, rec.human_wait_s = int(lim["rounds"]), float(lim["human_wait_used_s"])
+            rec.waited_rounds = int(lim.get("waited_rounds") or 0)
             if lim.get("round_open") or lim.get("wait_open_at"):
                 # CP15-05: work interrupted by a crash. The open round already counts as used; an open human wait is
                 # charged up to now on the plane's clock (the whole remaining wait budget when there is no clock).
@@ -311,7 +351,62 @@ class Conductor:
                 return self._end(rec)
         self._tokens = self._read_tokens(rec)
         rec.progress.clear()
-        last_mark, last_moved = None, self.monotonic()
+        s = SimpleNamespace(started=started, last_mark=None, last_moved=self.monotonic(),
+                            outage_since=None, outage_paused=0.0, outage_n=0)       # SW2-03: the outage it is in now
+        while True:
+            try:
+                if s.outage_n:
+                    if (self._durable_limits() or {}).get("outcome") in KEPT_OUTCOMES:
+                        return self._end(rec)       # the refused write was the one after the outcome: it stands
+                    self._save(rec, round_open=None, wait_open_at=None)     # this process still counts: nothing is open
+                return self._loop(rec, s)
+            except (Outage, *_infrastructure_errors()) as exc:
+                # V-H2-03: the store refuses the conductor's OWN reads and writes (a full disk, a locked database), not
+                # an actor's: the same outage, waited out the same way. Every such write is a compare-and-set of what
+                # is committed, so doing it again after a refusal, or after a commit whose answer was lost, is safe.
+                logging.getLogger("asmh.evals.conductor").warning("trial %s: the store refused the conductor: %s: %s",
+                                                                  self.project_id, type(exc).__name__, exc)
+                rec.errors.append({"round": rec.rounds, "actor": "conductor", "infrastructure": True,
+                                   "error": f"{type(exc).__name__}: {exc}"[:2000]})
+                rec.outcome, rec.blockers = "RUNNING", []
+                s.outage_since = self.monotonic() if s.outage_since is None else s.outage_since
+                if self._outage_lasted(s):
+                    return self._end_unrecorded(rec, exc)
+                self._outage_pause(s)
+
+    def _outage_lasted(self, s: Any) -> bool:
+        # the pauses asked for count too: the clock of a driver whose wait returns early never stretches the limit
+        return max(self.monotonic() - s.outage_since, s.outage_paused) >= self.outage_limit_s
+
+    def _rounds_used(self, rec: TrialRecord) -> int:
+        return rec.rounds - rec.waited_rounds
+
+    def _waits(self, rec: TrialRecord, pause: Callable[[], None], seconds: float) -> None:
+        """The pause after a round in which nothing moved: waited out, the round does not count to `max_rounds`."""
+        t0 = self.monotonic()
+        pause()
+        if self.monotonic() - t0 >= seconds / 2 > 0:
+            rec.waited_rounds += 1
+
+    def _outage_pause(self, s: Any) -> None:
+        pause = INFRA_PAUSES_S[min(s.outage_n, len(INFRA_PAUSES_S) - 1)]
+        s.outage_n, s.outage_paused = s.outage_n + 1, s.outage_paused + pause
+        self.wait(pause)
+        s.last_moved += pause                   # the outage's own pause is no idling of the agents (idle_limit_s)
+
+    def _end_unrecorded(self, rec: TrialRecord, exc: BaseException) -> TrialRecord:
+        """V-H2-03: the outage lasted and the store still refuses, so the outcome cannot be committed: the caller gets it,
+        with a completion fact that fails, and the committed limits stay as they are (a later conductor continues them)."""
+        try:
+            return self._end_outage(rec)
+        except (Outage, *_infrastructure_errors()):
+            why = f"{type(exc).__name__}: {exc}"[:2000]
+            rec.outcome, rec.blockers = "INFRASTRUCTURE_FAILURE", [{"infrastructure": "conductor", "error": why}]
+            rec.completion = {"store": f"the store refused the conductor's writes: {why}"}
+            rec.labels = {"isolation": "UNDECLARED", "model": "UNDECLARED", **rec.labels}
+            return rec
+
+    def _loop(self, rec: TrialRecord, s: Any) -> TrialRecord:
         while True:
             self._save(rec)
             state = self._project_state()
@@ -332,34 +427,45 @@ class Conductor:
                 except Conflict:
                     rec.outcome = None
                     continue
-            if rec.rounds >= self.max_rounds:
-                rec.outcome = "ROUND_LIMIT"
-                return self._end(rec)
-            if self.monotonic() - started > self.wall_limit_s or self.past_deadline():
-                rec.outcome = "WALL_LIMIT"
+            limit = "ROUND_LIMIT" if self._rounds_used(rec) >= self.max_rounds else \
+                "WALL_LIMIT" if self.monotonic() - s.started > self.wall_limit_s or self.past_deadline() else None
+            if limit is not None:
+                if self._infrastructure_rounds(rec) >= INFRA_ERROR_ROUNDS:
+                    return self._end_outage(rec)        # reached inside an outage: never the arm's own result
+                rec.outcome = limit
                 return self._end(rec)
             rec.rounds += 1
-            self._save(rec, round_open=rec.rounds)      # CP15-05: the round is committed as used before any work
+            try:
+                self._save(rec, round_open=rec.rounds)  # CP15-05: the round is committed as used before any work
+            except BaseException:
+                rec.rounds -= 1                         # V-H2-03: not committed, so not used: no work was done
+                raise
+            round_began = self.monotonic()
             moved = self.round(rec)
             self._save(rec, round_open=None)
-            if self._infrastructure_rounds(rec) >= INFRA_ERROR_ROUNDS:
-                # Fe2e-04: the plane's infrastructure kept failing (each attempt it aborts may commit events, which
-                # would otherwise count as progress until the round limit graded the arm for an outage)
-                rec.final_state = self._project_state()
-                rec.outcome = "INFRASTRUCTURE_FAILURE"
-                rec.blockers = self.blockers() + [{"infrastructure": e["actor"], "error": e["error"]}
-                                                  for e in rec.errors if e["round"] == rec.rounds
-                                                  and e.get("infrastructure")]
-                return self._end(rec)
+            infra_rounds = self._infrastructure_rounds(rec)
+            # SW2-03: a dependency that answers Unavailable while nothing else moves is waited for the same way; what it
+            # means when it lasts is decided as before (no_progress_reason)
+            unavailable = not moved and any(e["round"] == rec.rounds and e.get("unavailable") for e in rec.errors)
+            if not infra_rounds and not unavailable:
+                s.outage_since, s.outage_paused, s.outage_n = None, 0.0, 0
+            else:
+                s.outage_since = round_began if s.outage_since is None else s.outage_since
+                # the pauses asked for count too: the clock of a driver whose wait returns early never stretches the limit
+                if not self._outage_lasted(s) or 0 < infra_rounds < INFRA_ERROR_ROUNDS:
+                    self._waits(rec, lambda: self._outage_pause(s), INFRA_PAUSES_S[0])
+                    continue
+            if infra_rounds:
+                return self._end_outage(rec)
             if self.idle_limit_s is not None:
                 mark = self.milestones()
-                if mark != last_mark:
-                    last_mark, last_moved = mark, self.monotonic()
-                elif self.monotonic() - last_moved > self.idle_limit_s and self.live_runs():
+                if mark != s.last_mark:
+                    s.last_mark, s.last_moved = mark, self.monotonic()
+                elif self.monotonic() - s.last_moved > self.idle_limit_s and self.live_runs():
                     # checked before `moved`: committed events alone (an agent looping on refusals) are not progress
                     rec.final_state = self._project_state()
                     rec.outcome = "NO_PROGRESS"
-                    rec.blockers = self.blockers() + [{"live_run": r, "idle_s": round(self.monotonic() - last_moved)}
+                    rec.blockers = self.blockers() + [{"live_run": r, "idle_s": round(self.monotonic() - s.last_moved)}
                                                       for r in self.live_runs()]
                     return self._end(rec)
             if moved:
@@ -376,7 +482,7 @@ class Conductor:
                 # run 23: a retry backoff is a timed wait; CP25-05: so is a held lease of a run that is not live (it
                 # ends at its expiry, when the reaper reclaims it), and a live run whose lease the reaper should have
                 # ended already is a LOST run, not a reason to wait
-                timed = bool(self._live_runs_to_wait_for() or self.pending_retries())
+                timed = bool(self._live_runs_to_wait_for() or self.pending_retries() or self.pending_effects())
                 leases = [] if timed else self.pending_leases()
                 waiting = timed or bool(leases)
                 if leases:
@@ -390,25 +496,33 @@ class Conductor:
                     why = self.no_progress_reason(rec)
                     lost = self.lost_runs()
             if waiting:
-                self.wait(pause)
+                self._waits(rec, lambda: self.wait(pause), pause)
                 continue
             if late:
                 continue
             if why == "AWAITING_HUMAN":
                 rec.pending_human = self.pending_human()
-                if rec.human_wait_s < self.human_wait_s:
+                nobody = self._nobody_answers(rec.pending_human)
+                if nobody:                       # P2C-05: nobody can answer any of it, so waiting is no use: end now and say who is needed
+                    rec.blockers = [{"needed": why} for why in nobody]
+                    logging.getLogger("asmh.evals.conductor").warning("the run stops for a person: %s", "; ".join(nobody))
+                elif rec.human_wait_s < self.human_wait_s and self.process_waited_s < self.process_wait_s:
                     t0 = self.monotonic()
                     # CP15-05: the open wait is committed (with its start on the plane's clock) before waiting, so a
                     # crash mid-wait is charged up to the restart, never forgotten
                     self._save(rec, wait_open_at=self._now_iso())
-                    self.wait(self.poll_s)
-                    rec.human_wait_s += max(self.monotonic() - t0, 0.0)
+                    self._waits(rec, lambda: self.wait(self.poll_s), self.poll_s)
+                    waited = max(self.monotonic() - t0, 0.0)
+                    rec.human_wait_s += waited
+                    self.process_waited_s += waited
                     self._save(rec, wait_open_at=None)
                     continue
             rec.outcome = why
             if why in ("STALLED", "BUDGET_EXHAUSTED"):     # run 15: a budget stop said nothing of which budget
                 rec.blockers = self.blockers() + [{"worker": a["actor"], "report": a["action"]} for a in rec.actions
                                                   if a["round"] == rec.rounds and a["actor"] in self.workers]
+                rec.blockers += [{"unexpected_error": e["actor"], "error": e["error"]} for e in rec.errors
+                                 if e["round"] == rec.rounds and e.get("unexpected")]
             elif why == "INFRASTRUCTURE_FAILURE" and lost:  # CP25-05: which run was lost and what nothing reclaimed
                 rec.blockers = self.blockers() + lost
             try:
@@ -562,7 +676,7 @@ class Conductor:
         if cur is None:
             t0 = self.trial_started_at()
             self.cp.engine.put_record(LIMITS_RECORD, self.project_id,
-                                      {**self._limits_config(), "rounds": 0, "human_wait_used_s": 0.0,
+                                      {**self._limits_config(), "rounds": 0, "waited_rounds": 0, "human_wait_used_s": 0.0,
                                        "started_at": t0.isoformat() if t0 else None, "outcome": None,
                                        "completed_at": None, "completion_event": None, "round_open": None,
                                        "wait_open_at": None, "interrupted": 0}, project_id=self.project_id, actor=dict(TRIAL_RUNNER),
@@ -579,7 +693,7 @@ class Conductor:
         if cur is None:
             return
         d = thaw(cur.data)
-        new = {**d, "rounds": int(rec.rounds), "human_wait_used_s": round(float(rec.human_wait_s), 6), **extra}
+        new = {**d, "rounds": int(rec.rounds), "waited_rounds": int(rec.waited_rounds), "human_wait_used_s": round(float(rec.human_wait_s), 6), **extra}
         if new != d:
             self.cp.engine.put_record(LIMITS_RECORD, self.project_id, new, project_id=self.project_id,
                                       actor=dict(TRIAL_RUNNER), expected_version=cur.version,
@@ -620,7 +734,7 @@ class Conductor:
         wall_limit_s of the trial's first event (a completion exactly at the deadline counts)."""
         t0 = self.trial_started_at()
         t1 = datetime.fromisoformat(str(snap["event"]["ts"]).replace("Z", "+00:00"))
-        return rec.rounds <= self.max_rounds and t0 is not None and (t1 - t0).total_seconds() <= self.wall_limit_s
+        return self._rounds_used(rec) <= self.max_rounds and t0 is not None and (t1 - t0).total_seconds() <= self.wall_limit_s
 
     def completed_within_limits(self, rec: TrialRecord) -> bool:
         snap = self.completion_snapshot()
@@ -651,6 +765,7 @@ class Conductor:
         else:
             self._save(rec)
         rec.completion = self.completion()
+        rec.accepted_questions = self.accepted_questions()
         if self.audit is not None and rec.outcome in FINAL_OUTCOMES:
             try:
                 rec.audit = thaw(self.audit(self.project_id))
@@ -661,6 +776,23 @@ class Conductor:
                       **(dict(self.provenance(self.project_id)) if self.provenance else {}),
                       **({"data_protection": dp} if dp else {})}
         return rec
+
+    def accepted_questions(self) -> list[dict]:
+        """The open questions the owner's yes accepted, from the decisions that were granted on it (they stay in the trial's result)."""
+        with self.cp.store.read() as u:
+            rows = [(r.entity_id, thaw(r.data)) for r in u.projections.list("record:operator_decision")
+                    if r.data.get("project_id") == self.project_id and r.data.get("outcome") == "GRANT" and r.data.get("accepted_questions")]
+            tests = {i: (u.projections.get("approval", i).data.get("subject") or {}).get("id") for i, _ in rows}
+        return [{"test": tests[i], "review": i, **d["accepted_questions"]} for i, d in sorted(rows)]
+
+    def _end_outage(self, rec: TrialRecord) -> TrialRecord:
+        """Fe2e-04: the plane's infrastructure kept failing (each attempt it aborts may commit events, which would
+        otherwise count as progress until the round limit graded the arm for an outage)."""
+        rec.final_state = self._project_state()
+        rec.outcome = "INFRASTRUCTURE_FAILURE"
+        rec.blockers = self.blockers() + [{"infrastructure": e["actor"], "error": e["error"]} for e in rec.errors
+                                          if e["round"] == rec.rounds and e.get("infrastructure")]
+        return self._end(rec)
 
     @staticmethod
     def _infrastructure_rounds(rec: TrialRecord) -> int:
@@ -676,10 +808,10 @@ class Conductor:
         with self.cp.store.read() as u:
             tasks = [t for t in u.projections.list("task") if t.data.get("project_id") == self.project_id]
         if any(t.state == "SUSPENDED" and t.data.get("suspension_reason") in BUDGET_REASONS for t in tasks):
-            return "BUDGET_EXHAUSTED"
+            return "AWAITING_HUMAN" if self._budget_needs(self.project_id) else "BUDGET_EXHAUSTED"
         if any(e["round"] == rec.rounds and (e["actor"] == "launcher" or e.get("infrastructure"))
                for e in rec.errors) or any(
-                t.state not in TASK_DONE and t.data.get("last_failure_class") in INFRA_FAILURES for t in tasks) \
+                t.state in TASK_FAILED and t.data.get("last_failure_class") in INFRA_FAILURES for t in tasks) \
                 or self.lost_runs():
             # CP25-05: a run whose lease ran out and that nothing reclaimed (no reaper, or the reaper refused) is a
             # lost runtime: an infrastructure failure, never a stall of the product's work
@@ -692,14 +824,23 @@ class Conductor:
         """What only a person can do now: the project's open approvals and each declared human dependency. A SPEC
         approval held back by the requirement review (never put to anyone until the review allows it) is not a
         person's pending work (checkpoint 23 fix wave Fruntime-02)."""
+        settled = needless(self.cp, self.project_id)
         out = [{"approval": a["id"], "kind": a.get("kind"), "required_role": a.get("required_role"),
-                "expires_at": a.get("expires_at")} for a in self.open_approvals()
-               if not self._held_for_requirement_review(a)]
-        for name, fn in self.builtin_human_dependencies().items():
-            out += [{"dependency": name, **dict(d)} for d in (fn(self.project_id) or [])]
-        for name, fn in self.human_dependencies.items():
-            out += [{"dependency": name, **dict(d)} for d in (fn(self.project_id) or [])]
+                "expires_at": a.get("expires_at"), **({"question": a["question"]} if a.get("question") else {})} for a in self.open_approvals()
+               if a["id"] not in settled and not self._held_for_requirement_review(a)
+               and not put_otherwise(self.cp, self.project_id, a)]
+        for name, fn in [*self.builtin_human_dependencies().items(), *self.human_dependencies.items()]:
+            try:
+                out += [{"dependency": name, **dict(d)} for d in (fn(self.project_id) or [])]
+            except AsmhError as exc:         # EV2-01: this runs outside every actor's turn; a refusal here ended the whole run
+                out.append({"dependency": name, "kind": UNREADABLE_NEED, "action": f"could not be read: {type(exc).__name__}: {exc}"[:500]})
         return out
+
+    def _nobody_answers(self, pending: list[dict]) -> list[str]:
+        """Who or what is needed, when the human port says that nobody can answer ANY of the pending items here; else []."""
+        ask = getattr(self.human, "unanswerable", None)
+        said = [ask(d) for d in pending] if callable(ask) else []
+        return sorted(set(said)) if said and all(said) else []
 
     def builtin_human_dependencies(self) -> dict[str, Callable[[str], list[dict]]]:
         """Checkpoint 23 pass 2 P2-RV-01 / P3-RV-07: what a person must do that is not an open approval, read from the
@@ -711,16 +852,53 @@ class Conductor:
         req = getattr(self.cp, "requirements", None)
         if callable(getattr(req, "review_needs", None)):
             out["requirement review"] = req.review_needs
+            out["refused constraint"] = req.constraint_needs                # SW3-05
+        if callable(getattr(req, "open_questions", None)):
+            out["question to the owner"] = lambda pid: [*req.open_questions(pid), *req.denied_questions(pid)]      # RUN-05, V-SEE-03
+            from asmh.req.api import pending_owner_changes
+            out["refused requirement change"] = lambda pid: pending_owner_changes(req, pid)       # CR-0083
         ds = getattr(self.cp, "design_stage", None)
         if callable(getattr(ds, "human_needs", None)):
             out["verifier capability gap"] = ds.human_needs                 # P2-RV-04: the owner's change
+        if callable(getattr(ds, "refused_work", None)):
+            out["stage work refused"] = ds.refused_work                     # V-RCA-01
+        out["task budget to raise"] = self._budget_needs                    # SW3-12, CR-0082
+        out["protected test to accept"] = self._test_needs                  # CR-0093, DEC28-01
+        pv = (getattr(self.cp, "products", None) or {}).get(self.project_id)
+        if callable(getattr(pv, "human_needs", None)):
+            out["defect ticket to close"] = pv.human_needs                  # VER-04
+        stops = getattr(self.cp, "lapsed_questions", None)
+        if callable(getattr(stops, "refused_stops", None)):
+            out["owner-denied stop"] = stops.refused_stops                  # SW3-02: a denied task escalation
+        if callable(getattr(self.cp, "intent_needs", None)):
+            out["unresolved side effect"] = self.cp.intent_needs            # SW3-11
+        if callable(getattr(self.cp, "charge_needs", None)):
+            out["model charge without proof"] = self.cp.charge_needs        # CR-0074
         waits = getattr(self.cp, "waits", None)
         if callable(getattr(waits, "denied", None)):
             out["owner-denied escalation"] = lambda pid: [
                 {"kind": "OWNER_DENIED_ESCALATION", **d,
-                 "action": "the owner re-opens it (ControlPlane.reopen_wait) or changes the subject"}
+                 "action": "the owner re-opens it (tools/reviewer_cli.py owner-operation, WAIT_ESCALATION reopen, targets "
+                           f"wait={d['key']}, escalation={d['escalation']}, reason) or changes the subject"}
                 for d in waits.denied(pid)]
+        if callable(getattr(waits, "other_hold", None)):
+            out["project on hold"] = lambda pid: [{**d, "action": "whoever holds the project releases it (K4 release-hold)"}
+                                                  for d in waits.other_hold(pid)]                   # V-SDD-05
         return out
+
+    def _budget_needs(self, project_id: str) -> list[dict]:
+        """The tasks stopped by their own budget that the owner can raise on this plane; none where no signed operation is taken."""
+        if getattr(self.cp, "owner_operations", None) is None:
+            return []
+        return self.cp.budget_raises.needs(project_id)
+
+    def _test_needs(self, project_id: str) -> list[dict]:
+        """The protected tests that wait for a person's signature; none where no signed operation is taken."""
+        reviews = getattr(self.cp, "test_reviews", None)
+        if reviews is None or getattr(self.cp, "owner_operations", None) is None:
+            return []
+        return [{"kind": "PROTECTED_TEST", "action": n["sign"], **{k: n[k] for k in ("test", "digest", "criterion", "question")}}
+                for n in reviews.needs(project_id)]
 
     def _seq(self) -> int:
         with self.cp.store.read() as u:
@@ -733,9 +911,16 @@ class Conductor:
         round limit."""
         n0, seq0 = len(rec.actions), self._seq()
         self._round_started_at = self._lease_now()      # CP25-05: a lease that ran out before this, the reaper had
+        self._round_plane_time = self.clock().timestamp() if self.clock is not None else None
         pid = self.project_id                           # this round to reclaim (lost_runs)
         self._turn(rec, "dispatcher", lambda: _dispatched(self.cp.dispatcher.drain()))
         self._turn(rec, "triggers", lambda: [f"{m} {e} {t}" for m, e, t in self.cp.triggers.advance(pid)])
+        waits = getattr(self.cp, "waits", None)
+        if callable(getattr(waits, "release_holds", None)):       # V-SDD-05: the owner answered what the project was held for
+            self._turn(rec, "answered holds", lambda: [f"hold of {k} released" for k in waits.release_holds(pid)])
+        stops = getattr(self.cp, "lapsed_questions", None)
+        if callable(getattr(stops, "reopen_granted", None)):      # V-RD-01: T17 of a granted FAILED_TERMINAL escalation
+            self._turn(rec, "granted reopens", lambda: [f"T17 {t}" for t in stops.reopen_granted(pid)])
         self._turn(rec, "design_stage", lambda: self.cp.design_stage.step(pid))
         if callable(getattr(self.cp, "diagnose_run_failures", None)):
             # CP19-01: a failed agent run is diagnosed before the scheduler's tick, so its retry (T14) or escalation
@@ -771,10 +956,16 @@ class Conductor:
             # FR-CP-04: live runs are checkpointed during RUNNING. Bookkeeping, not progress: a stuck run checkpointed
             # every interval must still be classified as stuck. A refusal carries its reason (real-model run 46 logged
             # "CHECKPOINT_REFUSED <run> interval" 200 times without saying the run's lease had expired)
-            before = self._seq()
-            self._turn(rec, "checkpoints", lambda: [" ".join(str(a.get(k)) for k in ("action", "run", "why", "reason")
-                                                             if a.get(k)) for a in self.cp.checkpoint_live_runs(pid)])
-            bookkeeping += self._seq() - before
+            # counted inside the turn, under the plane's lock: a run's result that waited for the lock and is committed right before or right
+            # after this turn is progress, not bookkeeping (CP25-05 once more: CI run 52888144159 ended STALLED so)
+            def checkpoints() -> list[str]:
+                nonlocal bookkeeping
+                before = self._seq()
+                try:
+                    return [" ".join(str(a.get(k)) for k in ("action", "run", "why", "reason") if a.get(k)) for a in self.cp.checkpoint_live_runs(pid)]
+                finally:
+                    bookkeeping += self._seq() - before
+            self._turn(rec, "checkpoints", checkpoints)
         if callable(getattr(self.cp, "anchor_due", None)):
             # checkpoint 23 F-core-01: the head is signed into the log anchor at every round (writes no event), so a
             # store-only writer can cut at most what the current round committed
@@ -799,7 +990,7 @@ class Conductor:
         for name, fn in self.progress_sources.items():
             try:
                 out[name] = fn(self.project_id)
-            except AsmhError as exc:         # a source that cannot be read reports no progress (never a false one)
+            except Exception as exc:  # noqa: BLE001 - a source that cannot be read reports no progress (never a false one)
                 rec.errors.append({"round": rec.rounds, "actor": f"progress:{name}", "error": f"{type(exc).__name__}: {exc}"})
                 out[name] = self._tokens.get(name)
         return out
@@ -820,7 +1011,10 @@ class Conductor:
         except AsmhError as exc:         # an actor refused: recorded, the loop goes on (the guard said no)
             failed = thaw((getattr(exc, "extensions", None) or {}).get("failed"))
             rec.errors.append({"round": rec.rounds, "actor": actor, "error": f"{type(exc).__name__}: {exc}",
+                               **({"infrastructure": True} if isinstance(exc, Outage) else       # SW2-04
+                                  {"unavailable": True} if isinstance(exc, Unavailable) else {}),
                                **({"failed": failed} if failed else {})})
+            self._say_error(rec.errors[-1])
             return
         except _infrastructure_errors() as exc:
             # checkpoint 22 full review Fe2e-04: an outage of the plane's own infrastructure inside an actor's turn
@@ -829,20 +1023,43 @@ class Conductor:
             # else moves (E09), instead of the exception aborting the conductor and its runner with no outcome
             rec.errors.append({"round": rec.rounds, "actor": actor, "error": f"{type(exc).__name__}: {exc}"[:2000],
                                "infrastructure": True})
+            self._say_error(rec.errors[-1])
+            return
+        except LockOrderViolation:      # the debug lock-order checker reports a defect of the plane: never contained
+            raise
+        except Exception as exc:  # noqa: BLE001 - SW2-03: contained to this turn, recorded and logged, never a success
+            # an input or a fault nobody foresaw in ONE actor's turn (a parser's ValueError) never ends the trial for all
+            # the others: the turn is recorded as failed and, when nothing else moves, the trial ends with this error
+            # among its blockers. A process stop (KeyboardInterrupt, SystemExit) still leaves the loop.
+            logging.getLogger("asmh.evals.conductor").exception("trial %s: the turn of %s raised", self.project_id, actor)
+            rec.errors.append({"round": rec.rounds, "actor": actor, "error": f"{type(exc).__name__}: {exc}"[:2000],
+                               "unexpected": True})
             return
         rec.actions.extend({"round": rec.rounds, "actor": actor, "action": a} for a in done)
+
+    def _say_error(self, e: Mapping[str, Any]) -> None:
+        """Who watches the run reads an actor's error when it first happens (review 4 R4B-7: a launcher that raised every round
+        was repeated about 75 times and said so only in the final report). Each different error of an actor once."""
+        key = (e["actor"], e["error"])
+        if key not in self._said:
+            self._said.add(key)
+            logging.getLogger("asmh.evals.conductor").warning("round %s: %s: %s (said once; the report lists every round)", e["round"],
+                                                              e["actor"], e["error"][:500])
 
     # ------------------------------------------------------------------------------------------------ humans
     def open_approvals(self) -> list[dict]:
         with self.cp.store.read() as u:
-            return [{**thaw(a.data), "id": a.entity_id, "state": a.state} for a in u.projections.list("approval")
-                    if a.state == "REQUESTED" and a.data.get("project_id") == self.project_id]
+            view = ReadView(u)
+            return [{**thaw(a.data), "id": a.entity_id, "state": a.state, **({"question": q} if (q := wait_question(view, a.data)) else {})}
+                    for a in u.projections.list("approval") if a.state == "REQUESTED" and a.data.get("project_id") == self.project_id]
 
     def _answer_approvals(self) -> list[str]:
         # CP23-04: a requirement review decision recorded but not (fully) settled (a crash, an error) is settled from
         # C's store before anyone is asked: the same current ask never needs a second human decision
         settle = getattr(getattr(self.cp, "requirements", None), "reconcile_quality_reviews", None)
         out = list(settle(self.project_id)) if settle is not None else []
+        own = getattr(self.human, "settle", None)            # what the person's signed decisions still have to do
+        out += list(own(self.project_id)) if own is not None else []
         # C06.7 (checkpoint 23 B2): the human REQUIREMENT_REVIEW of the set is asked first, and a SPEC approval is not
         # put to anyone while that review does not allow it (B's A01 would refuse the grant): it is asked once the
         # review is granted, never answered on the way there
@@ -852,8 +1069,16 @@ class Conductor:
             key = f"{a['id']}:{a['binds_digest']}" + self._review_gate_key(a)
             if key in self._answered:
                 continue                 # asked once per (approval, binds): no re-asking the human every round
+            try:
+                d = self.human.decide(a)
+            except Exception as exc:     # not answered: this one is asked again next round, the others now  # noqa: BLE001
+                if not isinstance(exc, AsmhError):
+                    if not unforeseen(exc):
+                        raise
+                    logging.getLogger("asmh.evals.conductor").exception("trial %s: the reviewer of %s raised", self.project_id, a["id"])
+                out.append(f"left open {a['id']}: its reviewer could not decide: {type(exc).__name__}: {exc}"[:2000])
+                continue
             self._answered.add(key)
-            d = self.human.decide(a)
             if d is None:
                 if getattr(self.human, "reask_open", False):
                     # checkpoint 19 review CP19-01/05: a port that reads the person's signed decision from a file
@@ -864,14 +1089,26 @@ class Conductor:
                 continue
             if _requirement_review(a):
                 out.append(self._decide_requirement_review(a, d))
+                if out[-1].startswith("left open") and getattr(self.human, "reask_open", False):
+                    self._answered.discard(key)          # CORE-06: refused once is not answered
                 continue
-            if d.grant:
-                self.cp.approvals.grant(a["id"], dict(d.principal), a["binds_digest"],
-                                        acknowledged_assumptions=d.acknowledged_assumptions)
-                out.append(f"granted {a['id']} by {d.principal.get('id')}")
-            else:
-                self.cp.approvals.deny(a["id"], dict(d.principal))
-                out.append(f"denied {a['id']} by {d.principal.get('id')}")
+            try:
+                if d.grant:
+                    self.cp.approvals.grant(a["id"], dict(d.principal), a["binds_digest"],
+                                            acknowledged_assumptions=d.acknowledged_assumptions)
+                else:
+                    self.cp.approvals.deny(a["id"], dict(d.principal), notes=d.reason)
+            except AsmhError as exc:
+                # the guards refused this decision: the approval is still open and the others are still asked. A port that
+                # takes a person's answer is asked again (it puts to the person what its operator could not decide); before,
+                # the approval counted as answered, so nobody was ever asked and the trial stopped for good
+                if getattr(self.human, "reask_open", False):
+                    self._answered.discard(key)
+                failed = thaw((getattr(exc, "extensions", None) or {}).get("failed"))
+                out.append(f"left open {a['id']}: the decision by {d.principal.get('id')} was refused: {exc}"
+                           f"{f' {failed}' if failed else ''}"[:2000])
+                continue
+            out.append(f"{'granted' if d.grant else 'denied'} {a['id']} by {d.principal.get('id')}")
         return out
 
     def _review_gate_key(self, a: Mapping[str, Any]) -> str:
@@ -936,17 +1173,37 @@ class Conductor:
     # ------------------------------------------------------------------------------------------------ state
     def pending_retries(self) -> list[str]:
         """FAILED_RETRYABLE tasks of the project whose retry backoff (the scheduler's committed `retry_backoff`,
-        C03.5) has not elapsed yet on the plane's clock: the scheduler fires T14 once it has, so nothing has stalled.
+        C03.5) had not elapsed yet on the plane's clock when the last round began: the scheduler fires T14 once it has, so
+        nothing has stalled. V-P1A-04: a backoff that ends after the scheduler's turn of a round, before this question, is
+        for the next round's scheduler (judged against the time now, the trial ended STALLED).
         Real-model run 49620859955 was reported STALLED one round after its first build task failed verification
         (T13), inside that backoff. Without a plane clock there is no backoff to wait for."""
         if self.clock is None:
             return []
-        now = self.clock().timestamp()
+        now = self._since_round_began()
         with self.cp.store.read() as u:
             return sorted(t.entity_id for t in u.projections.list("task")
                           if t.state == "FAILED_RETRYABLE" and t.data.get("project_id") == self.project_id
                           and isinstance((t.data.get("retry_backoff") or {}).get("not_before"), (int, float))
                           and now < float(t.data["retry_backoff"]["not_before"]))
+
+    def _since_round_began(self) -> float:
+        """The plane's time at which the last round began (now, before any round): what was still to come then, no actor of
+        that round can have dealt with."""
+        return self.clock().timestamp() if self._round_plane_time is None else self._round_plane_time
+
+    def pending_effects(self) -> list[str]:
+        """Outbox effects of the project that failed and are tried again after a pause (C02.8): the dispatcher performs them
+        once it is over, at most `max_outbox_attempts` times (then the owner is asked), so nothing has stalled. The dispatcher's
+        turn says only what it completed: one failed enqueue of a verification ended the trial STALLED."""
+        dispatcher = getattr(self.cp, "dispatcher", None)
+        if self.clock is None or dispatcher is None:
+            return []
+        now = self._since_round_began()
+        with self.cp.store.read() as u:
+            later = [i for i in u.outbox.items("PENDING") if i.attempts and i.next_at > now and dispatcher.owns(i)]
+            return sorted(f"{i.event_id}/{i.effect}" for i in later
+                          if (e := u.events.get(i.event_id)) is not None and e.envelope.get("project_id") == self.project_id)
 
     def milestones(self) -> tuple:
         """What counts as progress for idle_limit_s: the project's state, its tasks' and runs' states, and how many of
@@ -1066,7 +1323,9 @@ class Conductor:
         for tid in STALL_PROBES.get(p.state, ()):
             cmd = Command("project", self.project_id, tid, p.version, CONDUCTOR, f"probe:{tid}:{p.version}",
                           self.project_id)
-            out.append({"transition": tid, "failed": [str(f) for f in (self.cp.engine.check(cmd) or [])]})
+            waits = [f"{t.data.get('kind')} task {t.entity_id} is {t.state} and could not run after it"
+                     for t in left_behind(self.cp.engine.k2, tasks, self.project_id, p.state, tid)]
+            out.append({"transition": tid, "failed": [str(f) for f in (self.cp.engine.check(cmd) or [])] + waits})
         for a in self.open_approvals():
             out.append({"approval": a["id"], "kind": a.get("kind"), "required_role": a.get("required_role"),
                         "subject": thaw(a.get("subject"))})
@@ -1092,6 +1351,21 @@ class Conductor:
         return out
 
 
+def _still_defective(ticket: Mapping[str, Any], base: Mapping[str, Any] | None, sessions: list[Mapping[str, Any]]) -> bool:
+    """CORE2-11 (LLD C13.23, FR-VR-38 "a fixed build is a new subject"): whether an OPEN ticket is about the current
+    product. Its subject is the merge tree the session saw, so a ticket of a rejected merge candidate stays OPEN for
+    good (it closes only on the same subject, by a person). It no longer speaks of the product exactly when the verified
+    baseline's own tree PASSED the same whole-product session (which replays every earlier defect it can, and is not a
+    PASS when one was not replayed) and the defect was not found in that tree. Anything else counts: no baseline, no PASS
+    session of its tree, another stage, a ticket without its subject."""
+    rec = ticket.get("record") or {}
+    affected, tree = rec.get("affected") or ([rec["subject"]] if rec.get("subject") else []), (base or {}).get("tree")
+    if not affected or not tree or tree in affected or rec.get("stage") != "MERGE_CANDIDATE":
+        return True
+    own = [s for s in sessions if s.get("stage") == "MERGE_CANDIDATE" and (s.get("binding") or {}).get("artifact") == tree]
+    return not own or own[-1].get("verdict") != "PASS"
+
+
 def completion_facts(cp: Any, project_id: str) -> dict[str, str]:
     """The phase 1 completion facts, each read from committed state: fact -> problem ("" = holds).
 
@@ -1102,9 +1376,11 @@ def completion_facts(cp: Any, project_id: str) -> dict[str, str]:
     * verified_baseline: a verified baseline of sequence >= 1 whose merge request is MERGED and reconciled (MATCH);
     * system_verification_of_baseline: the latest system verification PASSED on exactly that baseline's commit,
       with no gaps and no criterion without evidence;
-    * no_open_mandatory_defects: no OPEN mandatory defect ticket;
+    * no_open_mandatory_defects: no OPEN mandatory defect ticket of the product the verified baseline holds
+      (`_still_defective`; a ticket of an earlier merge candidate that a later build replaced is history);
     * all_tasks_done: every task SUCCEEDED (or CANCELLED/INVALIDATED), at least one IMPLEMENTATION SUCCEEDED;
-    * no_live_runs; no_open_approvals."""
+    * no_live_runs; no_open_approvals (V-RD-03: a question about the plane's own maintenance jobs is none of the
+      product's)."""
     pid = project_id
     with cp.store.read() as u:
         p = u.projections.get("project", pid)
@@ -1115,6 +1391,9 @@ def completion_facts(cp: Any, project_id: str) -> dict[str, str]:
         systems = sorted((thaw(x.data) for x in mine("record:system_verification")),
                          key=lambda d: str(d.get("verified_at")))
         tickets = [thaw(x.data) for x in mine("record:defect_ticket")]
+        upkeep = maintenance_questions(ReadView(u), pid) | needless(cp, pid)
+        sessions = [d.get("record") or {} for d in sorted(
+            (thaw(x.data) for x in mine("record:product_validation_session")), key=lambda d: d.get("order") or 0)]
     out = dict.fromkeys(COMPLETION_FACTS, "")
     if p is None:
         return {k: "no such project" for k in COMPLETION_FACTS}
@@ -1142,7 +1421,7 @@ def completion_facts(cp: Any, project_id: str) -> dict[str, str]:
     elif base is None or sv.get("candidate") != base.get("commit"):
         out["system_verification_of_baseline"] = "the system verification is not of the verified baseline commit"
     open_defects = [t.get("ticket_id") for t in tickets if t.get("status") == "OPEN"
-                    and (t.get("record") or {}).get("mandatory", True)]
+                    and (t.get("record") or {}).get("mandatory", True) and _still_defective(t, base, sessions)]
     if open_defects:
         out["no_open_mandatory_defects"] = f"OPEN mandatory defects {sorted(open_defects)}"
     not_done = sorted(f"{t.data.get('kind')}:{t.state}" for t in tasks if t.state not in TASK_DONE)
@@ -1153,7 +1432,7 @@ def completion_facts(cp: Any, project_id: str) -> dict[str, str]:
     live = sorted(r.entity_id for r in runs if r.state in LIVE_RUN_STATES)
     if live:
         out["no_live_runs"] = f"live runs {live}"
-    waiting = sorted(a.entity_id for a in approvals if a.state == "REQUESTED")
+    waiting = sorted(a.entity_id for a in approvals if a.state == "REQUESTED" and a.entity_id not in upkeep)
     if waiting:
         out["no_open_approvals"] = f"open approvals {waiting}"
     return out

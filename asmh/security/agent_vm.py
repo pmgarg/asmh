@@ -21,8 +21,10 @@ a container, it boots one fresh Firecracker microVM per run:
 * record: for every run (names made by `name_for(run_id)`), `IsolationRecorder` writes `record:run_isolation`
   (actor asmh-sandbox-manager). Version 1 is BOOTING, written before the VM starts, with every digest of what is
   booted. Version 2 is EXITED, written after the VM has ended, only if the rootfs and read-only drives still hash to
-  the recorded digests. Otherwise the record becomes TAMPERED and the run is refused. EXIT's result resolver requires
-  EXITED + MICROVM for every agent run.
+  the recorded digests. Otherwise the record becomes TAMPERED and the run is refused. A VM this runtime killed itself
+  is FAILED and names why (`destroyed`), what the same check after its end found (`read_only_unchanged`) and whether its
+  guest had started (`guest_ready`). EXIT's result resolver requires MICROVM of every agent run, EXITED or killed by the
+  plane (`execution_isolation_problems`).
 
 `MicrovmSandboxBackend` is the C19 SandboxManager backend for runs launched on this runtime: `host_paths` names the
 adapter's directories, and `create` records `{kind: "microvm"}` so the adapter starts this runtime only on a
@@ -35,6 +37,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -43,10 +46,12 @@ import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
-from asmh.core.api import Conflict, PolicyDenied, Unavailable, ValidationError, record_digest, thaw
+from asmh.security.drive_tree import MadeOfHoles, NoFolder, dump_tree
+from asmh.core.api import AsmhError, Conflict, PolicyDenied, Unavailable, ValidationError, documents, holes, keep_checkpoints, record_digest, thaw, tree_lock, workdirs
 
 KIND = "microvm"
 ISOLATION_CLASS = "MICROVM"
@@ -66,11 +71,13 @@ DEFAULT_VM = {"vcpu": 2, "mem_mib": 2048}
 REMOVE_GRACE_S = 20.0           # remove(): how long a running guest may take to finish its own exit
 # FR-RT-06 (checkpoint 24 round 3): the destroys of a run that missed its cancel deadline (the cancellation
 # controller's K2 R11 timeout guard, the adapter manager's K1 s7 forced cancel). The run already had its K1 cancel
-# deadline plus grace: its VMM is killed at once, with no further grace for a guest exit.
-FORCED_DESTROY_REASONS = frozenset({"cancel.timeout", "cancel deadline missed", "invalid cancel-result"})
+# deadline plus grace: its VMM is killed at once, with no further grace for a guest exit. TRIAL_STOPPED: the whole trial is being
+# stopped by a signal, and a cancelled job leaves it about ten seconds (CORE-02).
+TRIAL_STOPPED = "the trial was stopped"
+FORCED_DESTROY_REASONS = frozenset({"cancel.timeout", "cancel deadline missed", "invalid cancel-result", TRIAL_STOPPED})
 DESTROY_WAIT_S = 120.0          # destroy(): how long the VMM may take to be reaped and the run's record to end
 MAX_UNIX_PATH = 107                    # sun_path is 108 bytes including the terminating NUL
-_RUN_NAME = re.compile(r"^asmh-run_([0-9a-z]{26})$")
+_RUN_NAME = re.compile(r"^asmh-run_([0-9a-z]{26})\Z")
 
 
 def sha256_file(path: Path) -> str:
@@ -94,20 +101,30 @@ def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
+# What an agent may add to a folder it writes: a virtual environment, a C++ build tree and their many small files (VM-08). The image is
+# sparse, so the host gives only what is written.
+WORK_SPARE_MIB = 4096
+
+
+MAX_CLAIMED_MIB = 4096                 # of what the files of a folder only claim: a drive does not grow with their holes session by session
+
+
 def _tree_mib(root: Path) -> int:
-    n = 0
+    """Room for the folder's files: twice what they take of the disk, and what they claim up to ``MAX_CLAIMED_MIB``."""
+    real = claimed = 0
     for dp, _dn, fn in os.walk(root):
         for f in fn:
             try:
-                n += os.lstat(os.path.join(dp, f)).st_size
+                st = os.lstat(os.path.join(dp, f))
             except OSError:
-                pass
-    return n // (1 << 20)
+                continue
+            real, claimed = real + holes.on_disk(st), claimed + st.st_size
+    return max(2 * real >> 20, min(2 * claimed >> 20, MAX_CLAIMED_MIB))
 
 
 def make_drive(path: Path, seed: Path | None, *, spare_mib: int = 64) -> None:
     """ext4 image of `seed` (or empty) without root (mke2fs -d)."""
-    size = max(16, (_tree_mib(seed) if seed else 0) * 2 + spare_mib)
+    size = max(16, (_tree_mib(seed) if seed else 0) + spare_mib)
     cmd = ["mkfs.ext4", "-q", "-F", "-E", "root_owner=%d:%d" % (os.getuid(), os.getgid())]
     if seed is not None:
         cmd += ["-d", str(seed)]
@@ -271,6 +288,25 @@ def isolation_problems(rec: Mapping[str, Any] | None) -> list[str]:
     return out
 
 
+def killed_by_the_plane(rec: Mapping[str, Any] | None) -> bool:
+    """The run's VM was running when this runtime killed it (the trial was stopped, a cancel deadline passed, FR-RT-06), its guest had
+    started (DEC28-20: the pinned guest init said so on the status drive, with the digest of this run's specification, before the
+    run's command began), and everything it could only read was unchanged after its end. A VM that ended by itself without an exit
+    code, an altered one, one killed before its guest had started or a harvest that failed is none of these."""
+    d = rec or {}
+    return (d.get("status") == "FAILED" and bool(d.get("destroyed")) and d.get("read_only_unchanged") is True
+            and d.get("guest_ready") is True and d.get("firecracker_exit") == -signal.SIGKILL and d.get("exit_code") is None)
+
+
+def execution_isolation_problems(rec: Mapping[str, Any] | None) -> list[str]:
+    """Why it is not shown that what an agent run executed was executed in the pinned microVM. Whether a run ended in order and whether
+    it was isolated are two questions: the runtime's own kill is how a stop and a missed cancel deadline end a run, so a run it
+    killed answers for everything `isolation_problems` asks except the guest's own exit. Its result still never counts."""
+    if killed_by_the_plane(rec):
+        return isolation_problems({**dict(rec or {}), "status": "EXITED"})
+    return isolation_problems(rec)
+
+
 # ------------------------------------------------------------------------- builder exposure (re-review CP17-03)
 def exposed_host_paths(spec: RunSpec) -> list[str]:
     """Every host path an agent VM booted from `spec` can read or write: each mounted directory or file (copied into
@@ -360,6 +396,9 @@ class _Vm:
     exit_code: int | None = None
     output: str = ""
     error: str | None = None
+    destroyed: str | None = None      # why this runtime killed the VM while it ran (None: it ended by itself)
+    spec_sha256: str = ""             # what the guest says on its status drive once it has started (DEC28-20)
+    not_kept: str | None = None       # why the workspace of a run that ended in order was left on its drive: the run's own doing
     relays: list[socket.socket] = field(default_factory=list)
     done: threading.Event = field(default_factory=threading.Event)
     removed: threading.Event = field(default_factory=threading.Event)
@@ -373,6 +412,12 @@ class _Vm:
     mem_mib: int = 0
     _cleaned: threading.Lock = field(default_factory=threading.Lock)
 
+    def kill(self, reason: str) -> None:
+        """End a running VM at once. Said before the kill, so that the harvest that follows it records it."""
+        if self.proc is not None and self.proc.poll() is None:
+            self.destroyed = reason
+            self.proc.kill()
+
     def cleanup(self) -> None:
         """Delete the run directory once (after the harvest); a failed VM's console is kept beside it."""
         if not self._cleaned.acquire(blocking=False):
@@ -383,7 +428,7 @@ class _Vm:
                 shutil.copyfile(con, self.keep_console)
             except OSError:
                 pass
-        shutil.rmtree(self.dir, ignore_errors=True)
+        workdirs.remove_tree(self.dir)
 
 
 class MicrovmRuntime:
@@ -443,52 +488,66 @@ class MicrovmRuntime:
         img, meta = d / "rootfs.ext4", d / "rootfs.json"
         with self._rootfs_lock:
             if img.is_file() and meta.is_file():
-                m = json.loads(meta.read_text())
+                try:
+                    m = documents.read(meta, "the record of the cached image")
+                except ValidationError:                       # cut off or altered: rebuilt below, like an altered image
+                    m = {}
                 if m.get("image_id") == image_id and sha256_file(img) == m.get("sha256"):
                     return img, m["sha256"], image_id
-            shutil.rmtree(d, ignore_errors=True)
-            d.mkdir(parents=True)
-            tree = d / "tree"
-            tree.mkdir()
-            cid = subprocess.run([*self.docker, "create", image, "/bin/true"], capture_output=True, text=True,
-                                 timeout=120)
-            if cid.returncode != 0:
-                raise ValidationError(f"docker create failed: {cid.stderr.strip()[:200]}")
+            workdirs.remove_tree(d)
             try:
-                exp = subprocess.Popen([*self.docker, "export", cid.stdout.strip()], stdout=subprocess.PIPE)
-                tar = subprocess.run(["tar", "-x", "--no-same-owner", "--no-same-permissions", "--delay-directory-restore",
-                                      "--exclude=dev/*", "-C", str(tree)], stdin=exp.stdout, capture_output=True,
-                                     timeout=1200)
-                exp.wait(timeout=60)
-            finally:
-                subprocess.run([*self.docker, "rm", "-f", cid.stdout.strip()], capture_output=True, timeout=60)
-            if exp.returncode != 0 or tar.returncode not in (0, 2):
-                raise ValidationError(f"image export failed: {tar.stderr.decode(errors='replace')[-300:]}")
-            py = self._guest_python(tree, self._image_config(image))
-            init = in_tree(tree, INIT_PATH)
-            if os.path.lexists(init):
-                raise ValidationError(f"the image already has {INIT_PATH}")
-            init.write_text(f"#!{py}\n" + INIT_SRC.read_text())
-            os.chmod(init, 0o755)
-            for p in ("spec", "status", "proc", "sys", "dev", "tmp"):
-                in_tree(tree, "/" + p, make=True)
-            for kind, guest in targets:
-                t = in_tree(tree, guest)
-                if kind == "file":
-                    in_tree(tree, str(Path(guest).parent), make=True)
-                    if not os.path.lexists(t):
-                        t.write_bytes(b"")
-                    elif not t.is_file() or t.is_symlink():
-                        raise ValidationError(f"file mount point {guest} is not a regular file in the image")
-                else:
-                    in_tree(tree, guest, make=True)
-            for i in range(12):
-                in_tree(tree, f"/asmh-files/vd{chr(ord('d') + i)}", make=True)
-            make_drive(img, tree, spare_mib=256)
-            shutil.rmtree(tree, ignore_errors=True)
-            digest = sha256_file(img)
-            meta.write_text(json.dumps({"image_id": image_id, "sha256": digest}))
+                digest = self._build_rootfs(d, image, targets)
+                meta.write_text(json.dumps({"image_id": image_id, "sha256": digest}))
+            except BaseException:                             # DEC28-12: a half-unpacked image is not left on the disk until somebody asks again
+                workdirs.remove_tree(d)
+                raise
             return img, digest, image_id
+
+    def _build_rootfs(self, d: Path, image: str, targets: Sequence[tuple[str, str]]) -> str:
+        """The image's files with B's init and the mount points as `d`/rootfs.ext4; its digest."""
+        img, tree = d / "rootfs.ext4", d / "tree"
+        tree.mkdir(parents=True)
+        cid = subprocess.run([*self.docker, "create", image, "/bin/true"], capture_output=True, text=True,
+                             timeout=120)
+        if cid.returncode != 0:
+            raise ValidationError(f"docker create failed: {cid.stderr.strip()[:200]}")
+        exp = None
+        try:
+            exp = subprocess.Popen([*self.docker, "export", cid.stdout.strip()], stdout=subprocess.PIPE)
+            tar = subprocess.run(["tar", "-x", "--no-same-owner", "--no-same-permissions", "--delay-directory-restore",
+                                  "--exclude=dev/*", "-C", str(tree)], stdin=exp.stdout, capture_output=True,
+                                 timeout=1200)
+            exp.wait(timeout=60)
+        finally:
+            if exp is not None and exp.poll() is None:        # tar broke off: the export would wait for a reader for ever
+                exp.kill()
+                exp.wait()
+            subprocess.run([*self.docker, "rm", "-f", cid.stdout.strip()], capture_output=True, timeout=60)
+        if exp.returncode != 0 or tar.returncode not in (0, 2):
+            raise ValidationError(f"image export failed: {tar.stderr.decode(errors='replace')[-300:]}")
+        py = self._guest_python(tree, self._image_config(image))
+        init = in_tree(tree, INIT_PATH)
+        if os.path.lexists(init):
+            raise ValidationError(f"the image already has {INIT_PATH}")
+        init.write_text(f"#!{py}\n" + INIT_SRC.read_text())
+        os.chmod(init, 0o755)
+        for p in ("spec", "status", "proc", "sys", "dev", "tmp"):
+            in_tree(tree, "/" + p, make=True)
+        for kind, guest in targets:
+            t = in_tree(tree, guest)
+            if kind == "file":
+                in_tree(tree, str(Path(guest).parent), make=True)
+                if not os.path.lexists(t):
+                    t.write_bytes(b"")
+                elif not t.is_file() or t.is_symlink():
+                    raise ValidationError(f"file mount point {guest} is not a regular file in the image")
+            else:
+                in_tree(tree, guest, make=True)
+        for i in range(12):
+            in_tree(tree, f"/asmh-files/vd{chr(ord('d') + i)}", make=True)
+        make_drive(img, tree, spare_mib=256)
+        workdirs.remove_tree(tree)
+        return sha256_file(img)
 
     @staticmethod
     def _guest_python(tree: Path, config: Mapping[str, Any]) -> str:
@@ -519,7 +578,7 @@ class MicrovmRuntime:
         if vm is None or vm.proc is None:
             return
         if not vm.done.wait(timeout=max(0, grace_s)):
-            vm.proc.kill()
+            vm.kill("stopped")
             vm.done.wait(timeout=60)
 
     def remove(self, name: str) -> None:
@@ -539,7 +598,7 @@ class MicrovmRuntime:
         vm.removed.set()
         if vm.proc is not None and vm.proc.poll() is None:
             if not vm.done.wait(timeout=max(0.0, self.remove_grace_s)):
-                vm.proc.kill()
+                vm.kill("removed")
         if vm.done.is_set():
             vm.cleanup()
 
@@ -564,7 +623,7 @@ class MicrovmRuntime:
         killed = False
         if proc is not None and proc.poll() is None:
             if reason in FORCED_DESTROY_REASONS or not vm.done.wait(timeout=max(0.0, self.remove_grace_s)):
-                proc.kill()
+                vm.kill(reason)
                 killed = True
         if not vm.done.wait(timeout=max(0.0, wait_s)) or (proc is not None and proc.returncode is None):
             raise Unavailable(f"microVM {name} not destroyed: its VMM (pid {getattr(proc, 'pid', None)}) is still "
@@ -617,7 +676,7 @@ class MicrovmRuntime:
                 return True, "already started"
         try:
             vm = self._boot(name, image, argv, parse_flags(flags))
-        except (PolicyDenied, ValidationError, OSError, subprocess.SubprocessError) as e:
+        except (AsmhError, OSError, RuntimeError, subprocess.SubprocessError) as e:      # RuntimeError: no thread could be started
             return False, f"microVM not started: {e}"
         with self._lock:
             self._vms[name] = vm
@@ -640,7 +699,8 @@ class MicrovmRuntime:
     def status(self, name: str) -> dict[str, Any] | None:
         with self._lock:
             vm = self._vms.get(name)
-        return None if vm is None else {"state": vm.state, "exit_code": vm.exit_code, "error": vm.error}
+        return None if vm is None else {"state": vm.state, "exit_code": vm.exit_code, "error": vm.error,
+                                       **({"not_kept": vm.not_kept} if vm.not_kept else {})}
 
     # ---- boot and harvest
     def _boot(self, name: str, image: str, argv: Sequence[str], spec: RunSpec) -> _Vm:
@@ -652,7 +712,52 @@ class MicrovmRuntime:
             raise PolicyDenied("agent microVMs boot a read-only root filesystem (--read-only required)")
         rootfs, rootfs_sha, image_id = self.rootfs(image, rootfs_targets(spec))
         d = Path(tempfile.mkdtemp(prefix=f"{name}-", dir=self.root))
-        os.chmod(d, 0o700)
+        vm = _Vm(name, run_id, d, keep_console=self.root / f"{name}.console.log", rootfs=rootfs)
+        con, rec, recorded = None, {}, False
+        try:                                              # DEC28-12: until the harvest owns the VM, whatever fails takes its folder, drives and relays with it
+            os.chmod(d, 0o700)
+            rec, drives = self._prepare(vm, image, argv, spec, kernel, rootfs, rootfs_sha, image_id)
+            if run_id is not None:
+                try:
+                    recorded = True                       # said before the write: whether an interrupted one arrived, nobody knows
+                    self.recorder.write(run_id, rec)
+                except Conflict:                          # another run's record stands there: it is not ours to end
+                    recorded = False
+                    raise
+            con = open(d / "console.log", "wb")
+            vm.proc = subprocess.Popen([str(fc), "--no-api", "--config-file", str(d / "vm.json"), "--level",
+                                        "Warning"], stdout=con, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                       env={"PATH": "/usr/bin:/bin"}, cwd=str(d))
+            vm.state = "running"
+            threading.Thread(target=self._harvest, args=(vm, rec, rootfs, drives, con), daemon=True).start()
+        except BaseException as e:
+            vm.error, vm.state = f"{'the VM was not prepared' if con is None else 'firecracker did not start'}: {e}", "failed"
+            try:
+                self._undo(vm, con)
+            finally:
+                if recorded:                              # the BOOTING record never stays: the boot failed
+                    self._final(vm, rec, "FAILED")
+            raise
+        return vm
+
+    @staticmethod
+    def _undo(vm: _Vm, con: Any) -> None:
+        """What a boot that failed has made: its process, its relays, its folder with the drives. Every step, also after one that fails."""
+        steps: list[Callable[[], Any]] = [partial(_close_relay, s) for s in vm.relays]
+        if vm.proc is not None:
+            steps[:0] = [vm.proc.kill, vm.proc.wait]
+        if con is not None:
+            steps.append(con.close)
+        for step in [*steps, vm.cleanup]:
+            try:
+                step()
+            except OSError as e:
+                sys.stderr.write(f"asmh agent_vm {vm.name}: a failed boot was not cleaned up whole: {e!r}\n")
+
+    def _prepare(self, vm: _Vm, image: str, argv: Sequence[str], spec: RunSpec, kernel: Path, rootfs: Path, rootfs_sha: str,
+                 image_id: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        """Drives, configuration and relays of a VM in its folder: (its isolation record, its drives)."""
+        d = vm.dir
         env = {k.split("=", 1)[0]: k.split("=", 1)[1] for k in (self._image_config(image).get("Env") or [])
                if "=" in k}
         env.update(spec.env)
@@ -683,7 +788,7 @@ class MicrovmRuntime:
                                 "name": Path(m["guest"]).name})
                 ro = True
             else:
-                make_drive(img, Path(m["host"]), spare_mib=512 if m["mode"] == "rw" else 16)
+                make_drive(img, Path(m["host"]), spare_mib=WORK_SPARE_MIB if m["mode"] == "rw" else 16)
                 gmounts.append({"dev": devname, "guest": m["guest"], "mode": m["mode"], "kind": "dir"})
                 ro = m["mode"] == "ro"
             drives.append({"drive_id": devname, "guest_path": m["guest"], "read_only": ro, "image": str(img),
@@ -691,10 +796,12 @@ class MicrovmRuntime:
                            **({"sha256": sha256_file(img)} if ro else {})})
         specdir = d / "spec.seed"
         specdir.mkdir()
-        (specdir / "spec.json").write_text(json.dumps({
+        said = json.dumps({
             "mounts": gmounts, "sockets": [{"guest": s["guest"], "port": s["port"]} for s in sockets],
             "socket_dirs": sock_dirs, "env": env, "workdir": spec.workdir, "argv": list(argv), "uid": spec.uid,
-            "gid": spec.gid, "tmpfs": [list(t) for t in spec.tmpfs]}, sort_keys=True))
+            "gid": spec.gid, "tmpfs": [list(t) for t in spec.tmpfs]}, sort_keys=True).encode()
+        (specdir / "spec.json").write_bytes(said)
+        vm.spec_sha256 = hashlib.sha256(said).hexdigest()
         make_drive(d / "spec.ext4", specdir)
         shutil.rmtree(specdir)
         drives.insert(0, {"drive_id": "spec", "guest_path": "/spec", "read_only": True, "image": str(d / "spec.ext4"),
@@ -716,10 +823,8 @@ class MicrovmRuntime:
         if problems:
             raise PolicyDenied(f"agent VM config refused: {problems}")
         (d / "vm.json").write_text(json.dumps(cfg, indent=1))
-        vm = _Vm(name, run_id, d, keep_console=self.root / f"{name}.console.log", rootfs=rootfs,
-                 drives=[{"drive_id": "status", "image": str(d / "status.ext4")}]
-                 + [{"drive_id": x["drive_id"], "image": x["image"]} for x in drives],
-                 env=dict(env), hosts=[m["host"] for m in spec.mounts if m["kind"] in ("dir", "file")], mem_mib=mem)
+        vm.drives = [{"drive_id": "status", "image": str(d / "status.ext4")}] + [{"drive_id": x["drive_id"], "image": x["image"]} for x in drives]
+        vm.env, vm.hosts, vm.mem_mib = dict(env), [m["host"] for m in spec.mounts if m["kind"] in ("dir", "file")], mem
         for s in sockets:
             vm.relays.append(_relay(f"{d / 'v.sock'}_{s['port']}", s["host"]))
         rec = {"status": "BOOTING", "isolation_class": ISOLATION_CLASS, "executor": EXECUTOR,
@@ -736,41 +841,19 @@ class MicrovmRuntime:
         rec["identity_digest"] = identity_digest(rec)
         if sha256_file(rootfs) != rootfs_sha:
             raise PolicyDenied("rootfs changed after it was checked (fail closed)")
-        if run_id is not None:
-            self.recorder.write(run_id, rec)
-        con = open(d / "console.log", "wb")
-        try:
-            vm.proc = subprocess.Popen([str(fc), "--no-api", "--config-file", str(d / "vm.json"), "--level",
-                                        "Warning"], stdout=con, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                                       env={"PATH": "/usr/bin:/bin"}, cwd=str(d))
-        except OSError as e:                          # the BOOTING record never stays: the boot failed
-            con.close()
-            vm.error = f"firecracker did not start: {e}"
-            for s in vm.relays:
-                s.close()
-            try:
-                if run_id is not None:
-                    self._final(vm, rec, "FAILED")
-            finally:
-                vm.cleanup()
-            raise
-        vm.state = "running"
-        threading.Thread(target=self._harvest, args=(vm, rec, rootfs, drives, con), daemon=True).start()
-        return vm
+        return rec, drives
 
     def _harvest(self, vm: _Vm, rec: dict[str, Any], rootfs: Path, drives: list[dict[str, Any]], con) -> None:
-        written = False
+        written = ready = False
         changed: list[str] = []
         try:
             vm.proc.wait()
             con.close()
             vm.state = "harvesting"
             for s in vm.relays:
-                try:
-                    s.close()
-                except OSError:
-                    pass
+                _close_relay(s)
             code = _debugfs_cat(vm.dir / "status.ext4", "/exit_code")
+            ready = _debugfs_cat(vm.dir / "status.ext4", "/ready") == vm.spec_sha256
             vm.output = (_debugfs_cat(vm.dir / "status.ext4", "/output.log") or "")[-200_000:]
             vm.exit_code = int(code) if code and code.strip().lstrip("-").isdigit() else None
             changed = [] if sha256_file(rootfs) == rec["rootfs"]["sha256"] else ["rootfs"]
@@ -782,10 +865,15 @@ class MicrovmRuntime:
             if vm.error is None:
                 for x in drives:
                     if x["kind"] == "dir" and not x["read_only"]:
-                        _copy_back(Path(x["image"]), Path(x["host"]), vm.dir / f"{x['drive_id']}.out")
+                        try:
+                            _copy_back(Path(x["image"]), Path(x["host"]), vm.dir / f"{x['drive_id']}.out")
+                        except (MadeOfHoles, NoFolder) as e:
+                            vm.not_kept = str(e)
             if vm.run_id is not None and self.recorder is not None:
-                self._final(vm, rec, "EXITED" if vm.error is None else ("TAMPERED" if changed else "FAILED"))
+                self._final(vm, rec, "EXITED" if vm.error is None else ("TAMPERED" if changed else "FAILED"), checked=not changed, ready=ready)
                 written = True
+            if vm.not_kept is not None:                  # it ended in order, and whoever waits for its work gets an error, never the old files
+                vm.error = f"the run's workspace was not taken over: {vm.not_kept}"
             vm.state = "done" if vm.error is None else "failed"
         except Exception as e:  # noqa: BLE001 - a harvest failure must end the run as failed, never as success
             vm.error, vm.state = f"harvest failed: {e!r}", "failed"
@@ -800,10 +888,11 @@ class MicrovmRuntime:
             if vm.removed.is_set():
                 vm.cleanup()
 
-    def _final(self, vm: _Vm, rec: dict[str, Any], status: str) -> None:
+    def _final(self, vm: _Vm, rec: dict[str, Any], status: str, *, checked: bool = False, ready: bool = False) -> None:
         final = {**rec, "status": status, "exited_at": _now(), "exit_code": vm.exit_code,
                  "firecracker_exit": vm.proc.returncode if vm.proc is not None else None,
-                 **({"error": vm.error} if vm.error else {})}
+                 **({"destroyed": vm.destroyed, "read_only_unchanged": checked, "guest_ready": ready} if vm.destroyed else {}),
+                 **({"error": vm.error} if vm.error else {}), **({"workspace_not_kept": vm.not_kept} if vm.not_kept else {})}
         last: Exception | None = None
         for attempt in range(5):                      # a concurrent writer can move the version: re-read, retry
             try:
@@ -833,10 +922,17 @@ def _guest_mapped(pid: int, size: int) -> bool:
     return False
 
 
+def _close_relay(srv: socket.socket) -> None:
+    """A close alone does not wake the thread that waits in accept(): it would stay, and the socket with it."""
+    for step in (partial(srv.shutdown, socket.SHUT_RDWR), srv.close):
+        try:
+            step()
+        except OSError:
+            pass
+
+
 def _relay(listen_path: str, target: str) -> socket.socket:
     srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    srv.bind(listen_path)
-    srv.listen(64)
 
     def loop():
         while True:
@@ -851,26 +947,38 @@ def _relay(listen_path: str, target: str) -> socket.socket:
                 c.close()
                 continue
             threading.Thread(target=_pump, args=(c, t), daemon=True).start()
-            threading.Thread(target=_pump, args=(t, c), daemon=True).start()
-    threading.Thread(target=loop, daemon=True).start()
+            threading.Thread(target=_pump, args=(t, c, True), daemon=True).start()
+    try:
+        srv.bind(listen_path)
+        srv.listen(64)
+        threading.Thread(target=loop, daemon=True).start()
+    except BaseException:
+        srv.close()
+        raise
     return srv
 
 
-def _pump(a: socket.socket, b: socket.socket) -> None:
+def _pump(a: socket.socket, b: socket.socket, answer: bool = False) -> None:
+    """One direction of a relayed connection. The side that answers may refuse a request before it has read all of it and close: the rest
+    is then read and dropped, so that the refusal still arrives, and its end is passed on after its last byte (`answer`: this is the
+    direction to the side that asked). When the side that asked is gone, both ends are closed."""
+    taken = True
     try:
-        while True:
-            data = a.recv(65536)
-            if not data:
-                break
-            b.sendall(data)
+        while data := a.recv(65536):
+            if taken:
+                try:
+                    b.sendall(data)
+                except OSError:
+                    taken = False
+                    if answer:
+                        break
     except OSError:
         pass
-    finally:
-        for s in (a, b):
-            try:
-                s.shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass
+    for s, how in ((a, socket.SHUT_RDWR), (b, socket.SHUT_WR if answer and taken else socket.SHUT_RDWR)):
+        try:
+            s.shutdown(how)
+        except OSError:
+            pass
 
 
 def _debugfs_cat(image: Path, path: str) -> str | None:
@@ -881,24 +989,36 @@ def _debugfs_cat(image: Path, path: str) -> str | None:
 
 
 def _copy_back(image: Path, host_dir: Path, scratch: Path) -> None:
-    """Replace the contents of `host_dir` with the drive's tree (rootless debugfs rdump)."""
-    scratch.mkdir()
-    ls = subprocess.run(["debugfs", "-R", "ls -p /", str(image)], capture_output=True, text=True, timeout=120)
-    names = [ln.split("/")[5] for ln in ls.stdout.splitlines() if ln.count("/") >= 6]
-    for n in names:
-        if n in (".", "..", "lost+found", ""):
-            continue
-        r = subprocess.run(["debugfs", "-R", f'rdump "/{n}" "{scratch}"', str(image)], capture_output=True,
-                           text=True, timeout=1200)
-        if r.returncode != 0:
-            raise ValidationError(f"copy-back of {n} failed: {r.stderr[-200:]}")
-    for p in list(host_dir.iterdir()):
-        if p.is_dir() and not p.is_symlink():
-            shutil.rmtree(p)
-        else:
-            p.unlink()
-    for p in scratch.iterdir():
-        shutil.move(str(p), host_dir / p.name)
+    """Replace the contents of `host_dir` with the drive's tree. VM-06: the whole tree is copied and compared with the drive's own
+    listing first, and brought beside the host folder (on its disk); only then does the folder's old content go. On any fault nothing of
+    it is touched and the run fails. The checkpoints the plane wrote into a work tree while the VM ran on its copy are kept. What is on
+    its way is never inside the folder (E07-IR04): the plane may write a checkpoint of the folder at any moment until the swap."""
+    dump_tree(image, "/", scratch)
+    if (scratch / "lost+found").is_dir():
+        shutil.rmtree(scratch / "lost+found")
+    incoming = host_dir.parent / f".asmh-incoming-{os.urandom(6).hex()}"
+    incoming.mkdir(mode=0o700)
+    try:
+        for p in scratch.iterdir():
+            shutil.move(p, incoming / p.name, copy_function=holes.copy_file)
+    except BaseException:
+        workdirs.remove_tree(incoming)
+        raise
+    with tree_lock(host_dir):
+        if (host_dir / ".git").is_dir() and (incoming / ".git").is_dir():
+            try:
+                keep_checkpoints(host_dir, incoming)
+            except (Conflict, OSError, subprocess.SubprocessError) as e:      # the run's work still counts; a RESTART would be refused, never wrong
+                sys.stderr.write(f"asmh agent_vm: the plane's checkpoints in {host_dir} were not kept: {e}\n")
+        for p in list(host_dir.iterdir()):
+            if p.is_dir() and not p.is_symlink():
+                if not workdirs.remove_tree(p):                          # also what a run closed against its owner
+                    raise OSError(f"the workspace's old folder {p.name!r} could not be removed; its new content is in {incoming}")
+            else:
+                p.unlink()
+        for p in list(incoming.iterdir()):
+            shutil.move(p, host_dir / p.name)
+    incoming.rmdir()
     scratch.rmdir()
 
 

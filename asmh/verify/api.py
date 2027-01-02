@@ -15,7 +15,7 @@ from asmh.verify.jobs import (ASSURANCE, Mount, allowed_proposals, assurance_inp
 from asmh.verify.diagnosis import (DIAG_CONFIDENCE, DIAG_MARGIN, DIAG_TABLE, MAST_LABEL_ONLY, build_diagnosis,
                                    check_diagnosis, map_diagnosis, rule_label)
 from asmh.verify.sanitizer import CapReached, Observation, ProtectedMaterial, SanitizedReport, leaks, sanitize
-from asmh.verify.monitor import MonitorVerdict, TaskContext, TrajectoryEvent, audit_run, scan
+from asmh.verify.monitor import MonitorVerdict, TaskContext, TrajectoryEvent, audit_run, run_context, scan
 from asmh.verify.protected_store import EVAL_OPERATOR, AccessRecord, ProtectedTestStore, sr15_problems
 from asmh.verify.service import (CheckResult, DockerExecutor, Executor, ExecutorUnavailable, FrozenCandidate,
                                  RegressionSelection, VerificationPlan, VerificationRun, VerifierService,
@@ -53,7 +53,7 @@ __all__ = ["ObligationDerivation", "VerificationOutcome", "build_obligation_set"
            "refuse_job_proposal", "DIAG_CONFIDENCE", "DIAG_MARGIN", "DIAG_TABLE", "MAST_LABEL_ONLY", "build_diagnosis",
            "check_diagnosis", "map_diagnosis", "rule_label",
            "CapReached", "Observation", "ProtectedMaterial", "SanitizedReport", "leaks", "sanitize",
-           "MonitorVerdict", "TaskContext", "TrajectoryEvent", "audit_run", "scan",
+           "MonitorVerdict", "TaskContext", "TrajectoryEvent", "audit_run", "run_context", "scan",
            "AccessRecord", "ProtectedTestStore", "sr15_problems",
            "ACTION_TRANSITION", "RECOVERY_GUARDS", "RULE_FAILURE_LABELS", "AccuracyReport", "DiagnosisBook",
            "FailureFacts", "RecordedDiagnosis", "Route", "canonical_labels", "classifier_accuracy", "failure_key",
@@ -78,7 +78,7 @@ from asmh.verify.signed_evidence import (EvidencePublisher, StoreHeldEvidence,  
 __all__ += ["EvidencePublisher", "StoreHeldEvidence", "criterion_requirement"]
 
 from asmh.verify.flow import ENQUEUE_EFFECT, REVIEW_FAMILIES, ReviewJobService, VerificationController  # noqa: E402
-from asmh.verify.service import VerificationStopped  # noqa: E402
+from asmh.verify.service import VerificationStopped, drop_protected_copies  # noqa: E402,F401
 
 __all__ += ["REVIEW_FAMILIES", "ReviewJobService", "VerificationController", "VerificationStopped"]
 
@@ -119,10 +119,11 @@ from asmh.verify.build_jobs import SUITE_ID as PROTECTED_SUITE_ID  # noqa: E402 
 __all__ += ["build_jobs", "verification_versions", "PROTECTED_SUITE_ID"]
 # system-level verification (K2 P10 effect, P11/P12 readers; batch 27)
 from asmh.verify.system import (SystemVerification, request_system_rerun, system_evidence, system_failed,  # noqa: E402
-                                system_failure, system_jobs, system_limitation, system_scope)
+                                system_failure, system_jobs, system_limitation, system_scope,
+                                system_staleness)
 
 __all__ += ["SystemVerification", "request_system_rerun", "system_evidence", "system_failed", "system_failure",
-            "system_jobs", "system_limitation", "system_scope"]
+            "system_jobs", "system_limitation", "system_scope", "system_staleness"]
 # product validation inside the build loop (durable sessions, merge-tree session; batch 27)
 from asmh.verify.product_loop import (PRODUCT_SUITE_ID, RUNTIME_INTERFACE_KINDS, ProductValidation,  # noqa: E402
                                      criteria_texts, requirements_view)
@@ -135,17 +136,22 @@ from asmh.verify.test_jobs import _compilation as design_compilation  # noqa: E4
 
 __all__ += ["MONITOR_AUDIT", "design_compilation", "monitor_open"]
 # signed human QA pre-attestation (checkpoint 12 review D1-D4; batch 28)
-from asmh.verify.qa_signers import (QaSignerRegister, attestation_body, register_entry,  # noqa: E402
-                                    sign_attestation, template_digests, verify_attestation)
+from asmh.verify.qa_signers import (PROJECT_FORMAT, VERDICT_FORMAT, QaSignerRegister, attestation_body,  # noqa: E402
+                                    parse_public_key, persons_problem, project_attestation_body, register_entry, replacement_approval_body,
+                                    sign_attestation, template_digest, template_digests,
+                                    verdict_body, verify_attestation)
 
-__all__ += ["QaSignerRegister", "attestation_body", "register_entry", "sign_attestation", "template_digests",
-            "verify_attestation"]
-from asmh.verify.manifest import manifest_attestation  # noqa: E402  (owner point 8: QA use of the active manifest)
-__all__ += ["manifest_attestation"]
+__all__ += ["PROJECT_FORMAT", "VERDICT_FORMAT", "QaSignerRegister", "attestation_body", "parse_public_key", "persons_problem",
+            "project_attestation_body", "register_entry", "replacement_approval_body", "template_digest", "sign_attestation", "template_digests", "verdict_body", "verify_attestation"]
+# owner point 8: QA use of the active manifest; CR-0091: a replacement waits for an independent person
+from asmh.verify.manifest import (REPLACEMENT_REQUEST_FORMAT, ReplacementApprovalNeeded, manifest_attestation, withheld,  # noqa: E402
+                                  manifest_obligations, replaced_obligations)
+__all__ += ["REPLACEMENT_REQUEST_FORMAT", "ReplacementApprovalNeeded", "withheld", "manifest_attestation", "manifest_obligations", "replaced_obligations"]
 # persistent tier-2 protected test store (checkpoint 12 review RC3/A4; batch 29)
-from asmh.verify.protected_persist import PersistentProtectedTestStore, persistent_protected_store  # noqa: E402
+from asmh.verify.protected_persist import (PersistentProtectedTestStore, persistent_protected_store, retire_store,  # noqa: E402
+                                           store_path, stored_content, unsealed_content)
 
-__all__ += ["PersistentProtectedTestStore", "persistent_protected_store"]
+__all__ += ["PersistentProtectedTestStore", "persistent_protected_store", "retire_store", "store_path", "stored_content", "unsealed_content"]
 # verifier qualification bound to verifier version and suite (S1.9.9, review D5; batch 30)
 from asmh.verify.qualification import qualification_problems, run_suite, suite_digest, verifier_version  # noqa: E402
 
@@ -153,10 +159,18 @@ __all__ += ["qualification_problems", "run_suite", "suite_digest", "verifier_ver
 # signed typed records, signed qualification, execution environments (review N07, N03/N04; batch 35)
 from asmh.verify.environments import environment_of, isolation_of, record_environment  # noqa: E402
 # cp22 Fverify-07 (owner decision 2026-12-18): live verification environment identity, per-project pin, bounded recovery
-from asmh.verify.env_currency import (EnvironmentCurrency, environment_identity, pinned,  # noqa: E402
+from asmh.verify.env_currency import (EnvironmentChange, EnvironmentCurrency, environment_identity, pinned,  # noqa: E402
                                       recover_environment, verification_config)
-__all__ += ["EnvironmentCurrency", "environment_identity", "pinned", "recover_environment", "verification_config"]
+__all__ += ["EnvironmentChange", "EnvironmentCurrency", "environment_identity", "pinned", "recover_environment", "verification_config"]
 from asmh.verify.qualification import sign_result as sign_qualification  # noqa: E402
+# the owner's signed approval and aggregate result of a held-out suite (CR-0073, asmh.evals.heldout_approval)
+from asmh.verify.validation import MANDATORY_LEVELS as QUALIFICATION_MANDATORY_LEVELS  # noqa: E402
+from asmh.verify.qualification import (REPORT_SCHEMA as QUALIFICATION_REPORT_SCHEMA,  # noqa: E402
+                                       RESULT_FORMAT as QUALIFICATION_RESULT_FORMAT,
+                                       approval_packet as qualification_approval_packet,
+                                       result_problems as qualification_result_problems)
+__all__ += ["QUALIFICATION_MANDATORY_LEVELS", "QUALIFICATION_REPORT_SCHEMA", "QUALIFICATION_RESULT_FORMAT", "qualification_approval_packet",
+            "qualification_result_problems"]
 from asmh.verify.typed_records import sign_typed_record, verify_typed_record  # noqa: E402
 
 __all__ += ["environment_of", "isolation_of", "record_environment", "sign_qualification", "sign_typed_record",
@@ -174,13 +188,22 @@ from asmh.verify.judged_review import HumanJudgedReview, judged_review_binds  # 
 
 __all__ += ["HumanJudgedReview", "judged_review_binds"]
 
+# the signed check of how each criterion is verified: what is asked, what it binds, and why nothing may rest on the routes yet
+from asmh.verify.methods import methods_binds, methods_problem, methods_question  # noqa: E402
+
+__all__ += ["methods_binds", "methods_problem", "methods_question"]
+
 # real-model run 19: a refused T12 routes to T13 (one sanitized defect report) or T10; defect_report.deliver owner
 from asmh.verify.failure_route import (DELIVERY_RECORD, DefectDelivery, delivered_reports, failed_obligations,  # noqa: E402
                                        route_failed_verification)
-from asmh.verify.build_jobs import task_expected  # noqa: E402
+from asmh.verify.approved_records import Presenter  # noqa: E402
+from asmh.verify.build_jobs import live_tasks, task_expected  # noqa: E402
+from asmh.verify.controller_service import PURE as PROTECTED_LOOK_UPS  # noqa: E402
+from asmh.verify.owner_test_review import OwnerTestReviews  # noqa: E402
+from asmh.verify.test_jobs import accepted_test, suite_status  # noqa: E402
 
 __all__ += ["DELIVERY_RECORD", "DefectDelivery", "delivered_reports", "failed_obligations", "route_failed_verification",
-            "task_expected"]
+            "PROTECTED_LOOK_UPS", "Presenter", "live_tasks", "task_expected", "suite_status", "accepted_test"]
 from asmh.verify.proposals import BLACKBOX_TARGET_VARS, blackbox_target_problem, mode_problem  # noqa: E402
 
 __all__ += ["BLACKBOX_TARGET_VARS", "blackbox_target_problem", "mode_problem"]
@@ -206,9 +229,9 @@ from asmh.verify.capabilities import (BLACK_BOX_TEST, CAPABILITIES, HUMAN_REVIEW
                                       PRODUCT_JOURNEY, ROUTE_UNRESOLVED, UNRESOLVED, design_defect, design_routes,
                                       obligation_route, register, route_problem_for_test, route_reason_kind,
                                       unroutable, route_coverage, unrouted_obligations, NEED_CLASSES,
-                                      criterion_text_entry)
+                                      criterion_states, criterion_text_entry, requirement_needs, unsaid_entries)
 
-__all__ += ["ROUTE_UNRESOLVED", "design_defect", "route_reason_kind", "UNRESOLVED", "BLACK_BOX_TEST", "CAPABILITIES", "HUMAN_REVIEW", "IN_PROCESS_TEST", "PRODUCT_JOURNEY", "design_routes",
+__all__ += ["criterion_states", "requirement_needs", "unsaid_entries", "ROUTE_UNRESOLVED", "design_defect", "route_reason_kind", "UNRESOLVED", "BLACK_BOX_TEST", "CAPABILITIES", "HUMAN_REVIEW", "IN_PROCESS_TEST", "PRODUCT_JOURNEY", "design_routes",
             "obligation_route", "register", "route_problem_for_test", "unroutable",
             "route_coverage", "unrouted_obligations", "NEED_CLASSES", "criterion_text_entry"]
 
@@ -247,3 +270,27 @@ from asmh.verify.attempts import attempt_regression, attempt_tests, evidence_tes
 __all__ += ["attempt_regression", "attempt_tests", "evidence_tests", "regression_problems"]
 from asmh.verify.attempts import recover_attempts  # noqa: E402  (CR-0030: the integration worker recovers its attempts)
 __all__ += ["recover_attempts"]
+# where product sessions run, and the images one may use
+from asmh.verify.product_vm import PlaneEngine, engine_for  # noqa: E402
+from asmh.verify.service import RUNNER_IMAGE  # noqa: E402
+PRODUCT_SESSION_IMAGES = (RUNNER_IMAGE, BROWSER_IMAGE)
+__all__ += ["PRODUCT_SESSION_IMAGES", "PlaneEngine", "engine_for"]
+from asmh.verify.acceptance_suite import ANSWER_FORMAT, SUITE_FORMAT, filled_in, load_suite, suite_checks, suite_problems  # noqa: F401,E402
+from asmh.verify.controller_client import RemoteProduct, RemotePublisher, RemoteStore, RemoteVerifier, VerificationService  # noqa: F401,E402
+from asmh.verify.controller_bodies import body_text, packet_test, test_bodies  # noqa: F401,E402
+
+__all__ += ["ANSWER_FORMAT", "SUITE_FORMAT", "load_suite", "suite_checks", "suite_problems", "RemoteProduct", "RemotePublisher", "RemoteStore", "RemoteVerifier", "VerificationService"]
+from asmh.verify.controller_backup import kept_tests  # noqa: F401,E402
+from asmh.verify.controller_restored import end_restored  # noqa: F401,E402
+from asmh.verify.controller_records import SERVICE as ENDED_BY_SERVICE  # noqa: F401,E402
+from asmh.verify.controller_records import note_backup_away  # noqa: F401,E402
+from asmh.verify.controller_records import of as deletion_records_of  # noqa: F401,E402
+__all__ += ["ENDED_BY_SERVICE", "deletion_records_of", "end_restored", "kept_tests", "note_backup_away"]
+from asmh.verify.controller_orders import SHRED_DAYS  # noqa: E402
+
+__all__ += ["SHRED_DAYS"]
+
+# which way verifies each criterion, as one table that a person signs (review of 48bfbd9f)
+from asmh.verify import observation  # noqa: E402
+
+__all__ += ["observation"]

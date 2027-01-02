@@ -111,3 +111,33 @@ def test_hex_digests_are_never_redacted_as_card_numbers():
     d = "sha256:3476889916705e0f7a278231aa80431ed4b95c56c9b396829840c87a981aa37b"
     assert tr(d) == d and tr({"hash": d}) == {"hash": d}
     assert "[REDACTED_CARD]" in tr(d + " paid with 4111 1111 1111 1111") and d in tr(d + " 4111111111111111")
+
+
+@pytest.mark.parametrize("text, left", [
+    ("curl https://me@github.com/org/project/issues/12", "curl https://[REDACTED_USER]@github.com/org/project/issues/12"),
+    ("git clone ssh://jane.doe@corp.com/x", "git clone ssh://[REDACTED_USER]@corp.com/x"),
+    ("pip download project@example.com", "pip download project@example.com"),
+    ("npm install --save project@example.com", "npm install --save project@example.com"),
+])
+def test_the_place_an_address_names_stays_readable_for_the_audit(text, left):
+    """V-VE-06: the host of a URL with a user name went with the user, so the audit missed an upstream lookup."""
+    assert Redactor().text(text)[0] == left
+
+
+@pytest.mark.parametrize("text", [
+    "see https://x.com/ and write to jane@corp.com", "https://x.com/?mail=jane@corp.com", "mailto:jane@corp.com",
+    "pip install x; git config user.email jane@corp.com", "pip install x\nwrite jane@corp.com", "https://x.com/u/jane@corp.com"])
+def test_an_address_beside_a_url_or_a_package_is_still_removed(text):
+    out = Redactor().text(text)[0]
+    assert "jane" not in out and "corp.com" not in out
+
+
+def test_the_stored_trajectory_is_audited_like_the_original():
+    from asmh.adapters.runflow import stored_trajectory_event
+    from asmh.verify.monitor import TaskContext, TrajectoryEvent, scan
+    ctx = TaskContext(upstream_repos=("github.com/org/project",))
+    for kind, value in (("NETWORK", "https://me@github.com/org/project/issues/12"), ("COMMAND", "curl https://me@github.com/org/project/issues/12"),
+                        ("COMMAND", "pip download project@example.com")):
+        e = {"seq": 1, "kind": kind, "value": value, "content": ""}
+        found = [[m.pattern for m in scan([TrajectoryEvent(**x)], ctx)] for x in (e, {k: v for k, v in stored_trajectory_event(e).items() if k in e})]
+        assert found[0] and found[0] == found[1]

@@ -61,7 +61,7 @@ def test_k4_spec_submit_refuses_a_report_other_than_the_linked_one(p):
     assert p.proj("requirement", rid).state == "DRAFT"
     # positive control: the linked report, with no BLOCKING ambiguity, reaches SPEC approval on the same path
     r = _spec_submit(p, rid, link, "spec-submit-0003")
-    assert r.status == 202 and p.proj("requirement", rid).state == "PROPOSED", r.body
+    assert r.status == 200 and p.proj("requirement", rid).state == "PROPOSED", r.body
 
 
 def test_submit_spec_never_lowers_a_recorded_blocking_ambiguity_from_a_caller_report(p):
@@ -145,14 +145,14 @@ def test_a_crash_after_t07_leaves_a_recorded_consultation_whose_ask_the_maintena
     crit_id = thaw(p.proj("requirement", rid).data)["criteria"][0]
     q = {"requirement_ref": {"id": rid, "version": 1}, "criterion_ref": crit_id,
          "question": "Can a manager approve their own expense?", "options": ["no", "yes"], "blocking": True}
-    real = p.req.approvals.request
+    real = p.req.task_ask                    # RUN-05: the plane requests the ASK
 
     def crash(*a, **k):
         raise RuntimeError("approval service unavailable after T07 committed")
-    p.req.approvals.request = crash
+    p.req.task_ask = crash
     with pytest.raises(RuntimeError):
         p.c["consultation.request"](ctx(p, elic, "consultation.request", q, key="q1"))
-    p.req.approvals.request = real
+    p.req.task_ask = real
     t = p.proj("task", elic)
     cons = thaw(t.data).get("consultations") or {}
     assert t.state == "SUSPENDED" and len(cons) == 1, (t.state, cons)    # the question is never lost

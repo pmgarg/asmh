@@ -26,9 +26,10 @@ from typing import Any, Mapping, Protocol
 import yaml
 from jsonschema import Draft202012Validator
 
-from asmh.core.api import PolicyDenied, ValidationError, config_model, freeze, thaw
+from asmh.core.api import PolicyDenied, ValidationError, config_model, freeze, named_in, thaw
 from asmh.evals.capabilities import CapabilityRegistry
-from asmh.evals.stats import Interval, qualified_verdict
+from asmh.evals.stats import Interval, established, qualified_verdict
+from asmh.schemas import validator_for
 
 SECTIONS = ("mandatory_acceptance", "functional_acceptance", "optimisation_target")
 CATEGORIES = ("AGENT", "MULTI_STEP", "PROJECT", "PRODUCT", "DELIVERY", "BUSINESS", "COST_TELEMETRY")
@@ -66,7 +67,7 @@ def metric_catalogue() -> Mapping:
 def _validator() -> Draft202012Validator:
     schema = json.loads(_read("phase-exit-report.schema.json"))
     Draft202012Validator.check_schema(schema)
-    return Draft202012Validator(schema)
+    return validator_for(schema)
 
 
 @lru_cache(maxsize=1)
@@ -128,6 +129,24 @@ def template(phase: int) -> dict:
                                     "statistics": {"mmi": 0.03, "comparisons": []}, "removable_or_rework": []}}
 
 
+def _with_lost_trials(c: Mapping[str, Any], supported: str, mmi: float, any_lost: bool) -> tuple[str, str | None]:
+    """V-SBX-01 (FR-EV-13; owner, 27 December 2026: no superiority from incomplete measurements): (what the figures support once lost trials
+    are looked at, what the report still has to say). The figures are the evaluation report's, as the rest of a comparison is."""
+    if "lost_trials" not in c:
+        return supported, "a difference needs lost_trials, how many trials of each side the infrastructure lost (0 when none)"
+    second = c.get("if_lost_passed")
+    if second is None:
+        return supported, ("trials were lost, so a difference needs if_lost_passed, the same analysis with the lost trials of the side that comes "
+                           "off worse counted as passed (the evaluation report has it)") if any_lost else None
+    low, high = second["corrected_interval"]
+    first, then = c["mean_difference"], second["mean_difference"]
+    lost = c["lost_trials"]["baseline" if first > 0 else "candidate"]
+    if low > high or first * then > 0 and (abs(then) >= abs(first) if lost else abs(then) > abs(first)):
+        return supported, ("if_lost_passed cannot be right: a lost trial of the side that comes off worse, counted as passed, makes the difference "
+                           "smaller (V-QAA-05)")
+    return established(supported, second, mmi, c["n_tasks"], c["qualification"]), None
+
+
 def check_exit_report(report: Mapping[str, Any], registry: CapabilityRegistry | None = None) -> None:
     """Structural validity (see module docstring). Raises ValidationError (schema) or PolicyDenied (rules)."""
     report = thaw(report)
@@ -168,6 +187,7 @@ def check_exit_report(report: Mapping[str, Any], registry: CapabilityRegistry | 
                             f"reworked")
     stats = opt.get("statistics")
     if stats:
+        any_lost = any(sum(c.get("lost_trials", {}).values()) for c in stats["comparisons"])
         for c in stats["comparisons"]:
             lo, hi = c["corrected_interval"]
             if lo > hi:
@@ -175,6 +195,11 @@ def check_exit_report(report: Mapping[str, Any], registry: CapabilityRegistry | 
                 continue
             supported = qualified_verdict(c["mean_difference"], Interval(lo, hi, 0.95), stats["mmi"], c["p_holm"],
                                           c["n_tasks"], c["qualification"])
+            if supported in ("BETTER", "WORSE"):
+                supported, missing = _with_lost_trials(c, supported, stats["mmi"], any_lost)
+                if missing:
+                    problems.append(f"{c['candidate']} vs {c['baseline']}: {missing}")
+                    continue
             if c["claimed"] != supported:
                 problems.append(f"{c['candidate']} vs {c['baseline']}: claimed {c['claimed']} but the statistics "
                                 f"support {supported} (minimum meaningful improvement {stats['mmi']}, "
@@ -198,10 +223,15 @@ class EvidenceRecord:
     verified_at: datetime
     verifier: str                   # identity that produced and signed the verification
     trusted: bool                   # the resolver verified provenance (signature, store, chain)
+    problems: tuple[str, ...] = ()  # why the record's own observations do not support its outcome (P0EV-06)
 
 
 class EvidenceResolver(Protocol):
     def resolve(self, ref: str) -> EvidenceRecord | None: ...
+
+    def trusted_failures(self, obligation_id: str, candidate_digest: str) -> list[str]:
+        """Refs of every trusted FAIL of the obligation at the candidate, cited by the report or not."""
+        ...
 
 
 def phase_exit_decision(report: Mapping[str, Any], candidate_digest: str, resolver: EvidenceResolver | None = None,
@@ -226,6 +256,9 @@ def phase_exit_decision(report: Mapping[str, Any], candidate_digest: str, resolv
             if resolver is None:
                 unverifiable.append(f"{item['id']}: no trusted evidence resolver available")
                 continue
+            failed = resolver.trusted_failures(item["id"], candidate_digest)
+            if failed:                          # P0EV-06: a trusted FAIL is never outvoted by a PASS beside it
+                reasons.append(f"{item['id']}: trusted FAIL evidence for this candidate ({', '.join(failed)})")
             if not item.get("evidence"):
                 reasons.append(f"{item['id']}: PASS without evidence")
                 continue
@@ -244,7 +277,8 @@ def phase_exit_decision(report: Mapping[str, Any], candidate_digest: str, resolv
                     bad.append("bound to another candidate")
                 if rec.outcome != "PASS":
                     bad.append(f"outcome {rec.outcome}")
-                if rec.verifier in BUILDER_IDENTITIES:
+                bad += rec.problems
+                if named_in(rec.verifier, BUILDER_IDENTITIES):
                     bad.append("produced by the builder")
                 if not (now - max_age <= rec.verified_at <= now):
                     bad.append("stale or from the future")

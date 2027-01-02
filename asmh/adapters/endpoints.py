@@ -403,7 +403,7 @@ class RunEndpoints:
                     stored: dict[str, Any] = {"status": reply.status, "body": reply.body}
                     if endpoint == "permission":       # checkpoint 29 cold review P1-1: the answer window's end
                         stored["answer_by"] = self._answer_by()
-                    uow.idempotency.put(scope, body["idempotency_key"], digest, stored)
+                    uow.idempotency.put(scope, body["idempotency_key"], digest, stored, project_id=run.project_id)
             if won is not None:                       # checkpoint 29 R1: replayed outside the transaction
                 return self._replay(endpoint, run, body, won)
             return reply

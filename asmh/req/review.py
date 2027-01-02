@@ -17,8 +17,8 @@ from __future__ import annotations
 import hashlib
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
-from asmh.core.api import ValidationError, new_id, record_digest, thaw
-from asmh.req.linter import VAGUE, lint_criteria
+from asmh.core.api import ValidationError, named_in, new_id, record_digest, thaw
+from asmh.req.linter import lint_criteria, vague_words
 
 CHARACTERISTICS_29148 = ("necessary", "unambiguous", "complete", "singular", "feasible", "verifiable", "correct",
                          "conforming")
@@ -46,7 +46,8 @@ def check_set(drafts: Sequence[Mapping[str, Any]], report: Mapping[str, Any] | N
         for e in lint_criteria(crit):
             (f["unambiguity"] if "vague" in e else f["testability"]).append(f"{rid} {e}")
         stmt = _norm(r.get("statement", ""))
-        vague = [w for w in VAGUE if f" {w} " in f" {stmt} "]
+        vague = [w for w in vague_words(str(r.get("statement", "")), " ".join(str(v) for c in crit for v in c.values()))
+                 if f" {w} " in f" {stmt} "]
         if vague and not any(ch.isdigit() for ch in stmt):
             f["unambiguity"].append(f"{rid} statement: vague term without a number: {', '.join(vague)}")
         if not crit:
@@ -115,7 +116,7 @@ def apply_quality_review(requirements: Mapping[str, Mapping[str, Any]], result: 
         raise ValidationError("quality review must come from a REQUIREMENT_REVIEW verification job")
     reviewer = result.get("reviewer") or {}
     for rid, d in requirements.items():
-        if (d.get("created_by") or {}).get("id") == reviewer.get("id"):
+        if named_in(reviewer.get("id"), [(d.get("created_by") or {}).get("id")]):
             raise ValidationError(f"the author of {rid} cannot review it (independent review, C06.7)")
     verdicts = result.get("verdicts") or {}
     expected = quality_items(requirements)
@@ -258,15 +259,38 @@ def requirement_authors(data: Mapping[str, Any]) -> list[str]:
     return sorted(a for a in out if isinstance(a, str) and a)
 
 
-def set_entries(members: Iterable[tuple[str, Mapping[str, Any]]], binding: Callable[[Mapping[str, Any]], str]
-                ) -> list[dict[str, Any]]:
-    """The reviewed set: (id, version, spec_binding, authors) of each member, sorted by id."""
-    return [{"id": d["id"], "version": d["version"], "spec_binding": binding(d), "authors": requirement_authors(d)}
+def human_author(data: Mapping[str, Any]) -> str | None:
+    """The owner who wrote this next version of an approved requirement (CR-0083)."""
+    by = data.get("created_by") or {}
+    return str(by.get("id")) if data.get("supersedes") and by.get("kind") == "human" else None
+
+
+def authors_under_review(members: Iterable[tuple[str, Mapping[str, Any]]]) -> list[str]:
+    """Who wrote what the review of this set decides about: its members that nobody approved yet. An APPROVED one was reviewed and
+    approved by another person than its author; it bars nobody from reviewing the next change (V-ZA-01)."""
+    return sorted({a for state, d in members if state != "APPROVED" for a in requirement_authors(d)})
+
+
+def barred(rec: Mapping[str, Any]) -> set[str]:
+    """Who may not decide the recorded review: fixed when it was opened. A record from before that names the authors of the whole set."""
+    if isinstance(rec.get("independent_of"), (list, tuple)):
+        return set(rec["independent_of"])
+    return {a for e in rec.get("set") or () for a in e.get("authors") or ()}
+
+
+def set_entries(members: Iterable[tuple[str, Mapping[str, Any]]], binding: Callable[[Mapping[str, Any]], str],
+                assumptions: Callable[[Mapping[str, Any]], list[dict[str, Any]]]) -> list[dict[str, Any]]:
+    """The reviewed set: (id, version, spec_binding, authors, the assumption records it cites) of each member, by id."""
+    return [{"id": d["id"], "version": d["version"], "spec_binding": binding(d), "authors": requirement_authors(d),
+             "assumptions": assumptions(d)}
             for _, d in sorted(((s, thaw(d)) for s, d in members), key=lambda x: x[1]["id"])]
 
 
-def set_digest(entries: Sequence[Mapping[str, Any]], map_digest: str | None) -> str:
-    return record_digest({"requirements": [thaw(e) for e in entries], "stakeholder_map": map_digest})
+def set_digest(entries: Sequence[Mapping[str, Any]], map_digest: str | None, proposals: Sequence[Mapping[str, Any]] = ()) -> str:
+    """``proposals``: the withdrawals proposed for members as they are now (asmh/req/withdrawal.py), so a decision answers them."""
+    from asmh.req.withdrawal import bound
+    more = {"withdrawal_proposals": bound(proposals)} if proposals else {}
+    return record_digest({"requirements": [thaw(e) for e in entries], "stakeholder_map": map_digest, **more})
 
 
 def verdict_of(v: Any) -> Any:

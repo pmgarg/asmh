@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import tempfile
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
@@ -16,6 +15,7 @@ import subprocess
 from asmh.adapters.container.sandbox import plan_mount_problems
 from asmh.adapters.container.stores import STORE_FILE, STORE_MOUNT, link_problems, store_of, workspace_problems
 from asmh.adapters.sdk import AdapterBase, CancelDeadlineMissed, LaunchRefused, ResumeImpossible, utcnow
+from asmh.core.api import TreeRefused, agent_repository, workdirs
 
 ADAPTER_NAME = "asmh-container-cli"
 ADAPTER_VERSION = "0.1.0"
@@ -58,8 +58,8 @@ class ContainerAdapter(AdapterBase):
         self._version = (self.rt.engine_version() if hasattr(self.rt, "engine_version") else self.isolation)
         if hasattr(self.rt, "version_supported") and not self.rt.version_supported(self._version):
             raise LaunchRefused(f"container engine {self._version} outside the supported range")
-        self._bundles = Path(tempfile.mkdtemp(prefix="asmh-bundles-"))
-        self._stores = Path(tempfile.mkdtemp(prefix="asmh-stores-"))
+        self._bundles = Path(workdirs.make("bundles"))
+        self._stores = Path(workdirs.make("stores"))
         # CR-0014: the run's execution profile, from committed state (composition); without it the request's role
         # names the profile (planner, builder, research); a role with no Z4 profile (verifier) is refused.
         self.profile_of = profile_of
@@ -169,31 +169,33 @@ class ContainerAdapter(AdapterBase):
         so the restarted run commits on top. Checkpoint 30 (CP26-05): before, the container and Pi adapters ignored the
         checkpoint and a regression's repair booted on the regressed work tree. A commit the work tree does not hold, or
         a tree that does not come out equal, refuses the launch (fail closed: never a restart on unrestored work)."""
-        # the work tree is the agent's (rw mount): its repository configuration never runs anything on this host
-        env = {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")}, "GIT_CONFIG_NOSYSTEM": "1",
-               "GIT_TERMINAL_PROMPT": "0"}
-
-        def git(*a: str) -> subprocess.CompletedProcess:
-            return subprocess.run(["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
-                                   "-c", "core.untrackedCache=false", "-C", str(ws), *a],
-                                  capture_output=True, text=True, env=env, timeout=120)
+        # the work tree is the agent's (rw mount): nothing its repository's settings name ever runs on this host (P0A-04)
         if not (ws / ".git").exists():
             raise LaunchRefused(f"RESTART: the work tree {ws.name} is no Git work tree: checkpoint not restored")
         if not isinstance(commit, str) or not commit:
             raise LaunchRefused("RESTART: the checkpoint names no work-tree commit (fail closed: never a restart on "
                                 "unrestored work)")
-        kind = git("cat-file", "-t", commit)
-        if kind.returncode != 0 or kind.stdout.strip() != "commit":
-            raise LaunchRefused(f"RESTART: checkpoint commit {commit[:12]} is not a commit of the run's work tree "
-                                "(fail closed: never a restart on unrestored work)")
-        for argv in (("read-tree", "--reset", "-u", commit), ("clean", "-f", "-d", "-q")):
-            r = git(*argv)
-            if r.returncode != 0:
-                raise LaunchRefused(f"RESTART: checkpoint {commit[:12]} not restored ({r.stderr.strip()[:200]})")
-        want = git("rev-parse", f"{commit}^{{tree}}").stdout.strip()
-        if git("write-tree").stdout.strip() != want or git("diff", "--quiet").returncode != 0 \
-                or git("ls-files", "--others", "--exclude-standard").stdout.strip():
-            raise LaunchRefused(f"RESTART: the work tree does not equal checkpoint {commit[:12]} after the restore")
+        try:
+            with agent_repository(ws) as own:
+                def git(*a: str) -> tuple[int, str, str]:
+                    r = own.run(*a)
+                    return r.returncode, r.stdout.decode(errors="backslashreplace").strip(), r.stderr.decode(errors="replace").strip()
+                code, kind, _err = git("cat-file", "-t", commit)
+                if code != 0 or kind != "commit":
+                    raise LaunchRefused(f"RESTART: checkpoint commit {commit[:12]} is not a commit of the run's work tree "
+                                        "(fail closed: never a restart on unrestored work)")
+                # -ff: a nested repository too (CORE2-08: a scaffolder's `git init` in a folder refused every later restart). One the
+                # checkpoint itself names (a gitlink) and that moved since stays a refusal: the snapshot does not hold its files
+                for argv in (("read-tree", "--reset", "-u", commit), ("clean", "-ffdq")):
+                    code, _out, err = git(*argv)
+                    if code != 0:
+                        raise LaunchRefused(f"RESTART: checkpoint {commit[:12]} not restored ({err[:200]})")
+                want = git("rev-parse", f"{commit}^{{tree}}")[1]
+                if git("write-tree")[1] != want or git("diff", "--quiet", "--ignore-submodules=dirty")[0] != 0 \
+                        or git("ls-files", "--others", "--exclude-standard")[1]:
+                    raise LaunchRefused(f"RESTART: the work tree does not equal checkpoint {commit[:12]} after the restore")
+        except TreeRefused as exc:
+            raise LaunchRefused(f"RESTART: checkpoint {commit[:12]} not restored ({exc})") from None
 
     def _run_mount_flags(self, request: Mapping[str, Any]) -> list[str]:
         """Extra container flags for one run (mounts, environment), computed without side effects; none for the plain
@@ -235,8 +237,7 @@ class ContainerAdapter(AdapterBase):
         for store in STORE_MOUNT:
             d = self._stores / store / run_id
             if d.is_dir() and not d.is_symlink():
-                import shutil
-                shutil.rmtree(d, ignore_errors=True)
+                workdirs.remove_tree(d)
 
     def exec(self, argv: list[str], *, workspace: Path, workspace_mode: str, timeout_s: float) -> tuple[int, str]:
         flags = compat.sandbox_flags(network=self.network, workspace=workspace, workspace_mode=workspace_mode,

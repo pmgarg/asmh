@@ -7,6 +7,8 @@ Roles and people
 * Two roles with separate credentials: RELEVANCE_REVIEWER (attests that admitted tests are relevant to the task's
   stated behaviour) and HELDOUT_TASK_AUTHOR (signs held-out task packages for Z6 ingestion). A key id is registered
   for one role only, and one role's credential cannot act for the other.
+* One registered identity never holds both OWNER_APPROVER and INDEPENDENT_VERIFIER (owner decision H of 2026-12-27). Two names in the
+  register do not show that two people reviewed: who did the technical review is the record's `review_author`, never the key's name.
 
 Secrets
 * A credential file holds the key. It is created with O_EXCL and mode 0600 by `provision`, and `load_credential`
@@ -53,7 +55,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
-from asmh.core.api import PolicyDenied, ValidationError, record_digest
+from asmh.core.api import PolicyDenied, ValidationError, check_expiry, check_name, documents, expired, key_counts, named_in, one_person, record_digest, screen, utc_of
 
 RELEVANCE_REVIEWER = "RELEVANCE_REVIEWER"
 HELDOUT_TASK_AUTHOR = "HELDOUT_TASK_AUTHOR"
@@ -61,7 +63,9 @@ EVALUATION_SERVICE = "EVALUATION_SERVICE"           # review 05 IR20: signs eval
 INDEPENDENT_VERIFIER = "INDEPENDENT_VERIFIER"       # review 05 IR21: signs phase exit-obligation evidence
 OWNER_APPROVER = "OWNER_APPROVER"                   # checkpoint 12 E04/E07: signs the owner's benchmark decisions
 #   (protocol digest approvals, resolutions of material audit disagreements); a human, never the evaluation service
-ROLES = (RELEVANCE_REVIEWER, HELDOUT_TASK_AUTHOR, EVALUATION_SERVICE, INDEPENDENT_VERIFIER, OWNER_APPROVER)
+SECURITY_APPROVER = "SECURITY_APPROVER"             # CR-0079 (phase 2): answers the ASK approvals of the role security_approver.
+#   Both phases read one register: phase 1 knows the role so that it can still read it, and takes no signature of it
+ROLES = (RELEVANCE_REVIEWER, HELDOUT_TASK_AUTHOR, EVALUATION_SERVICE, INDEPENDENT_VERIFIER, OWNER_APPROVER, SECURITY_APPROVER)
 HMAC, SSH_ED25519 = "HMAC-SHA256", "SSH-ED25519"
 ALGORITHMS = (HMAC, SSH_ED25519)
 SSH_NAMESPACE = "asmh-review"                       # SSHSIG namespace: a signature for anything else never verifies
@@ -170,12 +174,13 @@ def _ssh_verify_once(key: str, message: bytes, signature: str) -> bool:
 
 
 def _check_identity(identity: str, role: str) -> None:
-    if not isinstance(identity, str) or not identity.strip() or len(identity) > 128:
-        raise ValidationError("identity must be a non-empty string of at most 128 characters")
-    if identity.lower() in BUILDER_IDENTITIES:
+    check_name(identity, "identity")
+    if len(identity) > 128:
+        raise ValidationError("identity must be a string of at most 128 characters")
+    if named_in(identity, BUILDER_IDENTITIES):
         raise PolicyDenied("a builder identity cannot hold a reviewer or author credential")
-    if role == OWNER_APPROVER and identity.lower() in ("asmh-eval-operator", "asmh-evaluation-service"):
-        raise PolicyDenied("the owner approver is a human, never the evaluation operator or service")
+    if role in (OWNER_APPROVER, SECURITY_APPROVER) and named_in(identity, ("asmh-eval-operator", "asmh-evaluation-service")):
+        raise PolicyDenied(f"the {role.lower().replace('_', ' ')} is a human, never the evaluation operator or service")
     if role not in ROLES:
         raise ValidationError(f"role must be one of {ROLES}")
 
@@ -308,7 +313,9 @@ def load_credential(path: Path) -> LoadedCredential:
             return c
         key = base64.b64decode(body["key_b64"], validate=True)
         ident, role, alg, kid = body["identity"], body["role"], body["algorithm"], body["key_id"]
-    except (ValueError, KeyError, TypeError):
+    except OSError as e:
+        raise ValidationError(f"credential file cannot be read ({type(e).__name__})") from None
+    except (ValueError, KeyError, TypeError, AttributeError):
         raise ValidationError("credential file is malformed") from None
     if body.get("format") != CREDENTIAL_FORMAT or alg != HMAC:
         raise ValidationError("credential file has an unknown format or algorithm")
@@ -320,7 +327,7 @@ def load_credential(path: Path) -> LoadedCredential:
 
 # ------------------------------------------------------------------ public register
 class ReviewerRegister:
-    """Public list of signer identities, roles, key ids and their status (ACTIVE or REVOKED). No secrets."""
+    """Public list of signer identities, roles, key ids, their status (ACTIVE or REVOKED) and, where given, their `expires_at`. No secrets."""
 
     def __init__(self, entries: list[Mapping[str, Any]]):
         seen: dict[str, str] = {}
@@ -328,8 +335,11 @@ class ReviewerRegister:
         for e in entries:
             e = dict(e)
             _check_identity(e.get("identity"), e.get("role"))
+            if "person" in e:                                  # the human who holds the key, by the owner's statement (CR-0091)
+                check_name(e["person"], f"register entry {e.get('key_id')}: person")
             if e.get("algorithm") not in ALGORITHMS or e.get("status") not in ("ACTIVE", "REVOKED"):
                 raise ValidationError(f"register entry {e.get('key_id')}: unknown algorithm or status")
+            check_expiry(e)
             kid = e.get("key_id")
             if e["algorithm"] == SSH_ED25519:
                 key, want = parse_ssh_public_key(e.get("public_key", ""))
@@ -342,25 +352,27 @@ class ReviewerRegister:
             seen[kid] = e["role"]
             self.entries.append(e)
         for role in ROLES:
-            active = [e["identity"] for e in self.entries if e["role"] == role and e["status"] == "ACTIVE"]
+            active = [one_person(e["identity"]) for e in self.entries if e["role"] == role and e["status"] == "ACTIVE"]
             if len(active) != len(set(active)):
                 raise ValidationError(f"an identity has two ACTIVE {role} keys; revoke the old one first")
         def holders(role):
-            return {e["identity"] for e in self.entries if e["role"] == role and e["status"] == "ACTIVE"}
+            return {one_person(e["identity"]) for e in self.entries if e["role"] == role and e["status"] == "ACTIVE"}
         both = (holders(RELEVANCE_REVIEWER) & holders(HELDOUT_TASK_AUTHOR)) | \
             (holders(INDEPENDENT_VERIFIER) & (holders(HELDOUT_TASK_AUTHOR) | holders(EVALUATION_SERVICE))) | \
-            (holders(OWNER_APPROVER) & holders(EVALUATION_SERVICE))
+            (holders(OWNER_APPROVER) & (holders(EVALUATION_SERVICE) | holders(INDEPENDENT_VERIFIER))) | \
+            (holders(SECURITY_APPROVER) & (holders(OWNER_APPROVER) | holders(EVALUATION_SERVICE)))
         if both:
             raise ValidationError(f"the same identity holds conflicting roles {sorted(both)}: the held-out task author "
                                   "and the relevance reviewer, and the independent verifier and the author or the "
-                                  "evaluation service, and the owner approver and the evaluation service, must be separate signers")
+                                  "evaluation service, and the owner approver and the evaluation service or the "
+                                  "independent verifier, and the security approver and the owner approver or the evaluation service, must be separate signers")
 
     @classmethod
     def load(cls, path: Path) -> "ReviewerRegister":
-        body = json.loads(Path(path).read_text(encoding="utf-8"))
-        if body.get("format") != REGISTER_FORMAT:
+        body = documents.read(path, "the reviewer register")
+        if body.get("format") != REGISTER_FORMAT or not isinstance(body.get("entries"), list):
             raise ValidationError("not a reviewer register")
-        return cls(body.get("entries", []))
+        return cls(body["entries"])
 
     def dump(self) -> dict:
         return {"format": REGISTER_FORMAT, "entries": self.entries}
@@ -373,7 +385,7 @@ class ReviewerRegister:
 
     def active(self, identity: str | None, role: str) -> Mapping[str, Any] | None:
         for e in self.entries:
-            if e["identity"] == identity and e["role"] == role and e["status"] == "ACTIVE":
+            if e["identity"] == identity and e["role"] == role and key_counts(e):
                 return e
         return None
 
@@ -396,7 +408,7 @@ class ReviewerRegister:
 
 class ReviewerTrust:
     """What a verifier holds: the public register plus the HMAC keys it was given (by key id) on the owner's
-    evaluation account. A key only counts while its register entry is ACTIVE for the same identity and role."""
+    evaluation account. A key only counts while its register entry is ACTIVE, and not expired, for the same identity and role."""
 
     def __init__(self, register: ReviewerRegister, credentials: list[LoadedCredential] = ()):
         self.register = register
@@ -414,7 +426,7 @@ class ReviewerTrust:
         """Whether this key is, now, an ACTIVE register entry for this identity and role (current authority of an
         already verified record, re-review CP15-03)."""
         e = self.register.find(identity, role, key_id)
-        return e is not None and e["status"] == "ACTIVE"
+        return e is not None and key_counts(e)
 
     def _entry(self, identity: str, role: str, key_id: str) -> Mapping[str, Any]:
         e = self.register.find(identity, role, key_id)
@@ -422,6 +434,8 @@ class ReviewerTrust:
             raise PolicyDenied(f"signer {identity!r} with key {key_id or '(none)'} is not registered as {role}")
         if e["status"] != "ACTIVE":
             raise PolicyDenied(f"credential {key_id} of {identity!r} is revoked")
+        if expired(e):
+            raise PolicyDenied(f"credential {key_id} of {identity!r} expired on {e['expires_at']}")
         return e
 
     def verify(self, identity: str, role: str, key_id: str, body: Any, signature: Any, what: str) -> None:
@@ -480,7 +494,7 @@ def prepare_record(registry: Mapping[str, Any], task_id: str, *, verdict: str, r
     """Unsigned review record bound to the task's current digest and exact admitted test inventory."""
     if verdict not in VERDICTS:
         raise ValidationError(f"verdict must be one of {VERDICTS}")
-    if not review_author or review_author.lower() in BUILDER_IDENTITIES:
+    if not review_author or named_in(review_author, BUILDER_IDENTITIES):
         raise PolicyDenied("the technical review author must be named and must not be the builder")
     if not review_ref:
         raise ValidationError("review_ref (digest or location of the review text) is required")
@@ -517,10 +531,11 @@ def sign_record(record: Mapping[str, Any], credential: LoadedCredential, confirm
         raise PolicyDenied("record names another signer, role or key: not authorised for this credential")
     body_digest = record_body_digest(record)
     phrase = confirmation_phrase(record)
-    summary = (f"Task {record['task_id']}\nTask digest {record['task_digest']}\n"
-               f"Admitted tests ({len(record['admitted_tests'])}):\n  " + "\n  ".join(record["admitted_tests"]) +
-               f"\nVerdict {record['verdict']}\nTechnical review author {record['review_author']}\n"
-               f"Review reference {record['review_ref']}\nSigner {credential.identity} ({credential.role}, "
+    shown = screen.marked(record)                                            # what is signed stays as it is
+    summary = (f"Task {shown['task_id']}\nTask digest {shown['task_digest']}\n"
+               f"Admitted tests ({len(shown['admitted_tests'])}):\n  " + "\n  ".join(shown["admitted_tests"]) +
+               f"\nVerdict {shown['verdict']}\nTechnical review author {shown['review_author']}\n"
+               f"Review reference {shown['review_ref']}\nSigner {credential.identity} ({credential.role}, "
                f"{credential.key_id})\nRecord digest {body_digest}\n\nType exactly: {phrase}\n")
     typed = confirm(summary)
     if not isinstance(typed, str) or typed.strip() != phrase:
@@ -555,6 +570,8 @@ def attestation_of(record: Mapping[str, Any]):
 def verify_record(record: Mapping[str, Any], registry: Mapping[str, Any], trust: ReviewerTrust):
     """Verify a signed record against the CURRENT registry and register; returns its ReviewAttestation."""
     att = attestation_of(record)
+    if record.get("format") != RECORD_FORMAT or record.get("kind") != "RELEVANCE_REVIEW" or att.role != RELEVANCE_REVIEWER:
+        raise PolicyDenied(f"not a relevance review signed as {RELEVANCE_REVIEWER} (P0B-06)")
     oc = record.get("owner_confirmation")
     if not isinstance(oc, Mapping) or oc.get("confirmed") is not True \
             or oc.get("record_body_digest") != record_body_digest(record) \
@@ -586,6 +603,49 @@ def candidate_ref(commit: str, tree: str) -> str:
     return f"git:{commit}:{tree}"
 
 
+# The checks a candidate needs, by the exact names GitHub reports (tools/check_repo_controls.py holds the same list for the
+# branch protection; a test compares the two).
+REQUIRED_CHECKS = ("baseline-integrity", "python", "eval-corpus", "formal", "ajv-differential", "contract-validator",
+                   *(f"contract-validator-full ({i})" for i in range(8)))
+
+
+def observation_problems(candidate: Any, observations: Any) -> list[str]:
+    """P0EV-06: why these observations cannot support a PASS of `candidate` (empty: they can). Every required check
+    (REQUIRED_CHECKS) succeeded at the candidate's exact commit (V-IA-02: an absent one is named); every CI check run named is
+    of that commit and succeeded or was skipped (V-IA-01: GitHub reports the jobs a pull request's push run skips under their
+    unevaluated names, so no name is looked for: with every required check green a skipped job hides nothing); every runner run
+    named succeeded (it may be of another commit: the signer is shown which)."""
+    commit = str(candidate).split(":")[1] if str(candidate).startswith("git:") and str(candidate).count(":") == 2 else None
+    obs = [o for o in observations or [] if isinstance(o, Mapping)]
+    ci = [o for o in obs if o.get("kind") == "ci_check_run"]
+    green = {o.get("name") for o in ci if o.get("head_sha") == commit and o.get("conclusion") == "success"}
+    missing = [n for n in REQUIRED_CHECKS if n not in green]
+    out = []
+    if not commit or not green:
+        out.append("no successful CI check run at the candidate's commit")
+    elif missing:
+        out.append(f"required CI checks without a success at the candidate's commit: {', '.join(missing)}")
+    if len(obs) != len(observations or []):
+        out.append("an observation is not a record")
+    for o in ci:
+        name = str(o.get("name"))
+        if o.get("head_sha") != commit:
+            out.append(f"CI check {name} is of commit {str(o.get('head_sha'))[:12]}, not the candidate's")
+        elif o.get("conclusion") not in ("success", "skipped"):
+            out.append(f"CI check {name}: {o.get('conclusion')}")
+    out += [f"runner run {o.get('id')} ({o.get('name')}): {o.get('conclusion')}" for o in obs
+            if o.get("kind") == "runner_run" and o.get("conclusion") != "success"]
+    return out
+
+
+def _observation_lines(candidate: Any, observations: Iterable[Mapping[str, Any]]) -> str:
+    """Each observation as the signer sees it: what it is, its result, and whether it is of the candidate's commit."""
+    commit = (str(candidate).split(":") + [""])[1]
+    return "".join(f"  {o.get('kind')} {o.get('name')} {o.get('id') or ''}: {o.get('conclusion')} at "
+                   f"{str(o.get('head_sha'))[:12]}{'' if o.get('head_sha') == commit else ' (ANOTHER COMMIT)'}\n"
+                   for o in observations)
+
+
 def prepare_evidence(*, ref: str, obligation_id: str, candidate: str, outcome: str, observations: list[Mapping],
                      verifier: LoadedCredential | Mapping[str, str], rationale: str) -> dict:
     """An unsigned exit-evidence record: what the independent verifier checked (actual CI jobs / runner runs at the
@@ -594,6 +654,8 @@ def prepare_evidence(*, ref: str, obligation_id: str, candidate: str, outcome: s
         raise ValidationError("outcome is PASS or FAIL")
     if not observations:
         raise ValidationError("evidence names the job records it relies on")
+    if outcome == "PASS" and (why := observation_problems(candidate, observations)):
+        raise ValidationError(f"the observations do not support a PASS: {'; '.join(why)}")
     v = verifier if isinstance(verifier, Mapping) else {"identity": verifier.identity, "role": verifier.role,
                                                         "key_id": verifier.key_id}
     return {"format": EVIDENCE_FORMAT, "ref": ref, "obligation_id": obligation_id, "candidate": candidate,
@@ -616,16 +678,6 @@ def _evidence_phrase(body: Mapping[str, Any]) -> str:
     return "SIGN " + record_digest(body).split(":", 1)[1][:16]
 
 
-def _parse_utc(value: Any) -> datetime | None:
-    """A strict UTC timestamp YYYY-MM-DDTHH:MM:SSZ, else None."""
-    if not isinstance(value, str) or len(value) != 20 or not value.endswith("Z"):
-        return None
-    try:
-        return datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
-    except ValueError:
-        return None
-
-
 def sign_evidence(record: Mapping[str, Any], credential: LoadedCredential, confirm: Callable[[str], str],
                   *, now: str | None = None) -> dict:
     """Run on the verifier's own account with the INDEPENDENT_VERIFIER credential, after the owner types the exact
@@ -640,13 +692,18 @@ def sign_evidence(record: Mapping[str, Any], credential: LoadedCredential, confi
         raise PolicyDenied("record names another signer, role or key")
     if record.get("owner_confirmation") is not None:
         raise ValidationError("not an unsigned exit-evidence record")
+    if record.get("outcome") == "PASS" and (why := observation_problems(record.get("candidate"),
+                                                                        record.get("observations"))):
+        raise PolicyDenied(f"the observations do not support a PASS; nothing signed: {'; '.join(why)}")
     body = _evidence_body(record)
     phrase = _evidence_phrase(body)
     confirmed_at = now or _now()
-    if _parse_utc(confirmed_at) is None:
+    if utc_of(confirmed_at) is None:
         raise ValidationError("confirmed_at must be a UTC timestamp YYYY-MM-DDTHH:MM:SSZ")
-    typed = confirm(f"Obligation {record['obligation_id']} {record['outcome']}\nCandidate {record['candidate']}\n"
-                    f"Observations: {len(record['observations'])}\nRecord digest {record_digest(body)}\n\n"
+    shown = screen.marked(record)                                            # what is signed stays as it is
+    typed = confirm(f"Obligation {shown['obligation_id']} {shown['outcome']}\nCandidate {shown['candidate']}\n"
+                    f"Observations ({len(shown['observations'])}):\n"
+                    f"{_observation_lines(shown['candidate'], shown['observations'])}Record digest {record_digest(body)}\n\n"
                     f"Type exactly: {phrase}\n")
     if not isinstance(typed, str) or typed.strip() != phrase:
         raise PolicyDenied("owner did not confirm this exact record; nothing signed")
@@ -659,13 +716,23 @@ def sign_evidence(record: Mapping[str, Any], credential: LoadedCredential, confi
 class SignedEvidenceResolver:
     """A trusted EvidenceResolver for phase_exit_decision: resolves a ref to a record signed by an ACTIVE
     INDEPENDENT_VERIFIER key of the register (keys held by the verifier on the owner's evaluation account).
-    Anything unsigned, unknown, revoked, mis-roled or tampered resolves as untrusted."""
+    Anything unsigned, unknown, revoked, mis-roled or tampered resolves as untrusted. P0EV-06: two different records
+    under one ref are refused (neither may stand in for the other), and `trusted_failures` names every trusted FAIL."""
 
     def __init__(self, trust: ReviewerTrust, records: Iterable[Mapping[str, Any]], *,
                  now: datetime | None = None):
         self.trust = trust
-        self.records = {r.get("ref"): r for r in records}
+        self.records: dict[Any, Mapping[str, Any]] = {}
+        for r in records:
+            if self.records.setdefault(r.get("ref"), r) != r:
+                raise ValidationError(f"two different evidence records have the ref {r.get('ref')!r}")
         self.now = now
+
+    def trusted_failures(self, obligation_id: str, candidate_digest: str) -> list[str]:
+        """The refs of every trusted FAIL of this obligation at this candidate, whatever the exit report cites."""
+        got = [self.resolve(ref) for ref in self.records]
+        return sorted(str(e.ref) for e in got if e.trusted and e.outcome == "FAIL"
+                      and e.obligation_id == obligation_id and e.candidate_digest == candidate_digest)
 
     def resolve(self, ref: str):
         from asmh.evals.exit_report import EvidenceRecord
@@ -675,7 +742,7 @@ class SignedEvidenceResolver:
         s = r.get("signer") or {}
         oc = r.get("owner_confirmation")
         oc = oc if isinstance(oc, Mapping) else {}
-        verified_at = _parse_utc(oc.get("confirmed_at"))
+        verified_at = utc_of(oc.get("confirmed_at"))
         now = self.now or datetime.now(timezone.utc)
         trusted = False
         try:
@@ -693,4 +760,6 @@ class SignedEvidenceResolver:
         # An untrusted record keeps the epoch so it can never look fresh; a trusted one carries the SIGNED time.
         at = verified_at if (trusted and verified_at is not None) else datetime(1970, 1, 1, tzinfo=timezone.utc)
         return EvidenceRecord(ref=ref, obligation_id=r.get("obligation_id"), candidate_digest=r.get("candidate"),
-                              outcome=r.get("outcome"), verified_at=at, verifier=s.get("identity"), trusted=trusted)
+                              outcome=r.get("outcome"), verified_at=at, verifier=s.get("identity"), trusted=trusted,
+                              problems=tuple(observation_problems(r.get("candidate"), r.get("observations")))
+                              if r.get("outcome") == "PASS" else ())

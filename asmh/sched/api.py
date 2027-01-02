@@ -12,21 +12,25 @@ Implementation status is tracked per story in governance/implementation-ledger.j
 from asmh.sched.admission import (MAX_OBJECTIVES, PLANNING_MEMBERS, PlannerAdmission, Rejected, body_problems,
                                   kahn_acyclic, split_planning_proposal)
 from asmh.sched.maintenance import MaintenanceJobs
+from asmh.sched.owner_operations import OwnerOperations
 from asmh.sched.leases import EXPIRY_LIMIT, HEARTBEAT, LEASE_TTL, LeaseManager, LeaseView, lease_of
 from asmh.sched.project import CONTROL_PLANE, ProjectLifecycle, approved_requirement_refs, fire_project
 from asmh.sched.task_effects import TaskRunEffects, resumable, task_binding, task_binds
 from asmh.sched.recovery import RTO_LIMIT_S, RecoveryManager, RecoveryOutcome
 from asmh.sched.cancellation import CANCEL_TIMEOUT_S, CancellationController
-from asmh.sched.design_stage import (RESEARCH_PLAN, approved_criteria, compilation_of, current_design_record,
+from asmh.sched.design_stage import (RESEARCH_PLAN, TASK_ENDED, approved_criteria, compilation_of, current_design_record,
                                      derive_coverage, spec_denial, spec_review_failure)
 from asmh.sched.budget import BUDGET_EXHAUSTED, FIRST_CALL_FLOOR, BudgetControl, budget_reserved
-from asmh.sched.turns import SANDBOX_WORKER, sandbox_worker, vacuity_run
+from asmh.sched.proposals import too_long
+from asmh.sched.triggers import left_behind
+from asmh.sched.turns import SANDBOX_WORKER, LockOrderViolation, sandbox_worker, vacuity_run
+from asmh.sched.waits import maintenance_questions, wait_question
 from asmh.sched.convergence import HOLD_REASON, ProjectCapabilities, convergence, derive_status
 from asmh.sched.replanner import DEPENDENCY_TYPES, Replanner, task_dependencies
 from asmh.sched.scheduler import (BACKOFF_BASE_S, BACKOFF_CAP_S, Scheduler, backoff_cap, SchedulerGuards, VERIFICATION_CONTROLLER, allowed_task_kinds,
                                   criterion_requirement, critical_path, task_kinds)
 
-__all__ = ["SANDBOX_WORKER", "sandbox_worker", "vacuity_run", "spec_denial", "spec_review_failure", "CANCEL_TIMEOUT_S", "CancellationController", "EXPIRY_LIMIT", "HEARTBEAT", "LEASE_TTL", "LeaseManager", "LeaseView", "lease_of", "Scheduler",
+__all__ = ["too_long", "left_behind", "maintenance_questions", "wait_question", "SANDBOX_WORKER", "LockOrderViolation", "sandbox_worker", "vacuity_run", "spec_denial", "spec_review_failure", "CANCEL_TIMEOUT_S", "CancellationController", "EXPIRY_LIMIT", "HEARTBEAT", "LEASE_TTL", "LeaseManager", "LeaseView", "lease_of", "Scheduler",
            "SchedulerGuards", "VERIFICATION_CONTROLLER", "allowed_task_kinds", "critical_path", "task_kinds",
            "CONTROL_PLANE", "ProjectLifecycle", "approved_requirement_refs", "fire_project", "criterion_requirement",
            "MAX_OBJECTIVES", "PLANNING_MEMBERS", "PlannerAdmission", "Rejected", "body_problems", "kahn_acyclic",
@@ -36,7 +40,7 @@ __all__ = ["SANDBOX_WORKER", "sandbox_worker", "vacuity_run", "spec_denial", "sp
            "HOLD_REASON", "ProjectCapabilities", "convergence", "derive_status",
            "BUDGET_EXHAUSTED", "FIRST_CALL_FLOOR", "BudgetControl", "budget_reserved",
            "RTO_LIMIT_S", "RecoveryManager", "RecoveryOutcome",
-           "RESEARCH_PLAN", "approved_criteria", "compilation_of", "current_design_record", "derive_coverage"]
+           "RESEARCH_PLAN", "TASK_ENDED", "approved_criteria", "compilation_of", "current_design_record", "derive_coverage"]
 
 
 def currency_problem(cp, plane):
@@ -49,6 +53,12 @@ def currency_problem(cp, plane):
 __all__ += ["currency_problem"]
 
 
+def latest_verified_baseline(engine, project_id):
+    """The project's most recent verified merged increment (asmh.sched.integration.controller), or None."""
+    from asmh.sched.integration.controller import latest_verified_baseline as _latest
+    return _latest(engine, project_id)
+
+
 def verification_plane(cp, project_id, **ports):
     """CP19-07: the production composition of the verification and integration plane of one project
     (asmh.sched.integration.plane.verification_plane; the deployment root composes it, asmh.evals.deployment)."""
@@ -56,4 +66,23 @@ def verification_plane(cp, project_id, **ports):
     return _plane(cp, project_id, **ports)
 
 
-__all__ += ["verification_plane"]
+__all__ += ["latest_verified_baseline", "verification_plane"]
+
+
+def data_protection_plane(store, directory, now, protected_root=None):
+    """The composition a store's data-protection jobs run on while no trial holds it (SEC-07; asmh.evals.standing_maintenance);
+    `now` is a callable returning the time."""
+    from asmh.sched.composition import Clock, ControlPlane
+    return ControlPlane(store, directory, Clock(now), protected_root=protected_root)
+
+
+__all__ += ["data_protection_plane"]
+
+
+def restored_tree_problems(clean, cipher):
+    """Whether the evidence and the artifacts of a restored backup (its directory `clean`) are there and open (SEC-02, V-UB-06)."""
+    from asmh.sched.composition import restored_tree_problems as _problems
+    return _problems(clean, cipher)
+
+
+__all__ += ["restored_tree_problems"]

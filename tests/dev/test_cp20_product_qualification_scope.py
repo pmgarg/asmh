@@ -75,7 +75,7 @@ class Product(Build):
         self.sjobs = system_jobs(self.p.eng, repo_of=lambda pid: self.repo, product_of=lambda pid: PRODUCT,
                                  protected_store_of=lambda pid: self.store)
         self.q = product_qualification(evidence_store_of=self.evidence.store, protected_store_of=lambda pid: self.store,
-                                       evidence_status=evidence_status, policy_digest_of=lambda pid: POLICY["digest"],
+                                       confirmed_methods=self.p.eng.confirmed_methods, evidence_status=evidence_status, policy_digest_of=lambda pid: POLICY["digest"],
                                        # checkpoint 23 Fverify-03 setup: the live environment is a required port (the
                                        # fake verifier's executor identity; None would leave nothing current)
                                        environment_digest_of=lambda: FAKE_ENV)
@@ -157,7 +157,7 @@ def test_revoked_merge_tree_evidence_drops_out_and_changes_the_digest(q):
     (bad,) = first["evidence"]["TO-LIST"]
     q.evidence.store(q.p.prj).append_revocation(q.evidence.producer.revoke(bad, "VERIFIER_DEFECT", dict(IF.VERIFIER)))
     s = q.scope()
-    assert not s["qualifying"] and s["evidence"]["TO-LIST"] == [] and s["digest"] != first["digest"]
+    assert not s["qualifying"] and s["evidence"]["TO-LIST"] == [] and s["digest"] != first["digest"]  # AT-FR-VR-11: NEGATIVE revoked-evidence-leaves-the-system-scope
     assert any(f"evidence {bad} is REVOKED" in p for p in s["problems"])
     assert any("TO-LIST: no current authenticated PASS evidence" in p for p in s["problems"])
 

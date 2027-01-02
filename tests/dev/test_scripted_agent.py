@@ -11,7 +11,7 @@ import pytest
 from asmh.adapters.api import PiTrial, ScriptedAgent, k1_workspace_of, run_result_of
 from asmh.adapters.scripted_agent import turn_events
 from asmh.adapters.pi.model_channel import unix_transport
-from asmh.core.api import InMemoryStateStore, ReadView, thaw
+from asmh.core.api import InMemoryStateStore, ReadView, SqliteStateStore, thaw
 from asmh.req.api import proposal_committers
 from asmh.sched.proposals import Committed, ProposalPipeline, planner_committers
 from asmh.security.model_routes import ScriptedTransport  # B cp45: a test double declares paid=False
@@ -68,11 +68,11 @@ def trial(tmp_path, pi_image):  # noqa: F811
     yield from _trial(tmp_path, lambda store: AllowAll())
 
 
-def _trial(tmp_path, policy_of, context_config=None, usage_of=None, profiles=None, routing=None, pi_kw=None):
-    """`pi_kw`: extra PiTrial arguments (tests/dev/kvm_eval_trial.py: runtime=MicrovmRuntime(...),
+def _trial(tmp_path, policy_of, context_config=None, usage_of=None, profiles=None, routing=None, pi_kw=None, state_file=None):
+    """`state_file`: the plane's event log and state as a file on the host. `pi_kw`: extra PiTrial arguments (tests/dev/kvm_eval_trial.py: runtime=MicrovmRuntime(...),
     sandbox_backend=MicrovmSandboxBackend, so every run of the composed plane boots in a Firecracker microVM)."""
     clock = Clock()
-    store = InMemoryStateStore(clock=clock.dt)
+    store = SqliteStateStore(state_file, clock=clock.dt) if state_file else InMemoryStateStore(clock=clock.dt)
     (tmp_path / "model").mkdir()
     (tmp_path / "model").chmod(0o777)
     agent = ScriptedAgent(tmp_path / "model" / "model.sock", plan)

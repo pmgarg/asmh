@@ -36,10 +36,10 @@ from importlib import resources
 
 import jsonschema
 
-from asmh.core.api import Conflict, NotFound, PolicyDenied, ValidationError, new_id, record_digest, thaw
+from asmh.core.api import Conflict, NotFound, PolicyDenied, ValidationError, named_in, new_id, record_digest, thaw
 from asmh.gates.api import GateCatalogue, GateItem
-from asmh.req.api import spec_binding
-from asmh.schemas import k5
+from asmh.req.api import pending_changes, spec_binding
+from asmh.schemas import k5, validator_for
 
 STRIDE = ("SPOOFING", "TAMPERING", "REPUDIATION", "INFORMATION_DISCLOSURE", "DENIAL_OF_SERVICE", "ELEVATION_OF_PRIVILEGE")
 # the reference kernel's short role names and their K4 equivalents (asmh.policy.approvals: security -> security_approver,
@@ -60,8 +60,7 @@ def threat_model_schema() -> dict:
 @lru_cache(maxsize=1)
 def _validator() -> jsonschema.Draft202012Validator:
     # $refs (../common.schema.json) resolve through the frozen K5 registry
-    return jsonschema.Draft202012Validator(threat_model_schema(), registry=k5().registry,
-                                           format_checker=jsonschema.FormatChecker(formats=("date-time", "uri")))
+    return validator_for(threat_model_schema(), registry=k5().registry)
 
 
 # ASVS 4.0.3 chapters (identifiers only; requirement texts stay in the ASVS) and when each applies
@@ -277,18 +276,20 @@ class ThreatModelRegistry:
         r = next((x for x in reversed(self._log) if x.id == record_id), None)
         if r is None:
             raise ValidationError(f"no threat model {record_id}")
-        if r.author == who:
+        if named_in(who, [r.author]):
             raise PolicyDenied("separation of duties: the author cannot review their own threat model")
         if r.reviewed_by is not None:
             raise ValidationError("threat model already reviewed")
         return self._put(ThreatModelRecord(r.id, len(self._log) + 1, r.model, r.digest, r.author, who))
 
-    def current(self, requirements_digest: str) -> tuple[ThreatModelRecord | None, str]:
-        """(record, reason): the latest submitted model, usable only if reviewed and bound to these requirements."""
-        if not self._log:
-            return None, "no threat model"
-        latest_id = next(x.id for x in reversed(self._log) if x.reviewed_by is None)    # newest submission decides
-        r = next(x for x in reversed(self._log) if x.id == latest_id)
+    def current(self, requirements_digest: str, *, of_this_set: bool = False) -> tuple[ThreatModelRecord | None, str]:
+        """(record, reason): the latest submitted model, usable only if reviewed and bound to these requirements. `of_this_set`: the
+        latest of those submitted for these requirements (one made for a proposed change of them does not replace it)."""
+        log = [x for x in self._log if not of_this_set or x.model.get("requirements_digest") == requirements_digest]
+        if not log:
+            return None, "no threat model" if not self._log else "the threat model is stale: requirements changed since it was made"
+        latest_id = next(x.id for x in reversed(log) if x.reviewed_by is None)    # newest submission decides
+        r = next(x for x in reversed(log) if x.id == latest_id)
         if r.reviewed_by is None:
             return None, "the latest threat model is not reviewed"
         if r.model["requirements_digest"] != requirements_digest:
@@ -392,24 +393,26 @@ def spec_threat_model_ready(reg: ThreatModelRegistry, requirements_digest: str, 
 
 
 def spec_binds(reg: ThreatModelRegistry, requirements_digest: str, *, profiles: Iterable[str] = (),
-               extra_checks: Iterable[str] = ()) -> dict:
+               extra_checks: Iterable[str] = (), of_this_set: bool = False) -> dict:
     """Binds the SPEC approval adds for the threat model; refuses when SPEC cannot be approved yet."""
     if not needs_threat_model(profiles, extra_checks):
         return {}
-    r, why = reg.current(requirements_digest)
+    r, why = reg.current(requirements_digest, of_this_set=of_this_set)
     if r is None:
         raise PolicyDenied(f"SPEC approval needs a current reviewed threat model (FR-VR-28): {why}")
     return {"artifact_digests": [r.digest]}        # B's canonical binds form (asmh.policy.api.canonical_binds)
 
 
-def requirements_digest(view, project_id: str) -> str:
+def requirements_digest(view, project_id: str, *, in_force: bool = False) -> str:
     """The digest a threat model binds (`requirements_digest`): every live requirement of the project (not SUPERSEDED or
     WITHDRAWN) by id, version and SPEC content binding (asmh.req spec_binding). Any requirement change makes it differ,
-    so the threat model goes stale and SPEC approvals refuse until a new one is reviewed."""
+    so the threat model goes stale and SPEC approvals refuse until a new one is reviewed. `in_force`: without the proposed next
+    versions of approved requirements (asmh.req pending_changes)."""
+    left_out = pending_changes(view, project_id) if in_force else ()
     rows = []
     for p in view.projections("requirement"):
         d = thaw(p.data)
-        if d.get("project_id") != project_id or p.state in ("SUPERSEDED", "WITHDRAWN"):
+        if d.get("project_id") != project_id or p.state in ("SUPERSEDED", "WITHDRAWN") or p.entity_id in left_out:
             continue
         rows.append({"id": p.entity_id, "version": d.get("version"), "binding": spec_binding({**d, "id": p.entity_id})})
     return record_digest(sorted(rows, key=lambda r: r["id"]))
@@ -419,7 +422,8 @@ def spec_binds_provider(profiles_of: Callable[[str], Iterable[str]],
                         extra_checks_of: Callable[[str], Iterable[str]] = lambda _pid: ()) -> Callable:
     """B's `compose_binds` part for subject type `requirement` (SPEC): (view, requirement id) -> the threat-model binds
     of the requirement's project; None when the requirement is unknown (binding unknown, approvals refuse); raises
-    PolicyDenied when the active profile needs a threat model and there is no current reviewed one."""
+    PolicyDenied when the active profile needs a threat model and there is no current reviewed one. The approval of an APPROVED
+    requirement rests on the model of the set in force: a proposed change of a requirement does not end it (V-TA-03)."""
     def provider(view, requirement_id: str):
         p = view.projection("requirement", requirement_id)
         if p is None:
@@ -427,8 +431,11 @@ def spec_binds_provider(profiles_of: Callable[[str], Iterable[str]],
         pid = p.data.get("project_id")
         if not isinstance(pid, str):
             return None
-        return spec_binds(ThreatModelRegistry.from_view(view, pid), requirements_digest(view, pid),
-                          profiles=profiles_of(pid), extra_checks=extra_checks_of(pid))
+        reg, kw = ThreatModelRegistry.from_view(view, pid), {"profiles": profiles_of(pid), "extra_checks": extra_checks_of(pid)}
+        in_force = requirements_digest(view, pid, in_force=True)
+        if p.state == "APPROVED" and reg.current(in_force, of_this_set=True)[0] is not None:
+            return spec_binds(reg, in_force, of_this_set=True, **kw)
+        return spec_binds(reg, requirements_digest(view, pid), **kw)
     return provider
 
 

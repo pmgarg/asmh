@@ -14,7 +14,7 @@ credential, which the builder never holds. No command accepts a key.
   phase0_evidence.py decide --exit-report REPORT.json --observations OBS.json --register REGISTER.json
         --credential-file PATH --evidence-dir DIR
         phase_exit_decision with the signed-evidence resolver for the exact candidate (never an acceptance: that
-        stays the owner's)
+        stays the owner's); exit code 0 only when the decision is CRITERIA_MET, 1 for any other decision
 """
 from __future__ import annotations
 
@@ -30,6 +30,9 @@ from asmh.core.api import PolicyDenied, ValidationError  # noqa: E402
 from asmh.evals.exit_report import phase_exit_decision  # noqa: E402
 from asmh.evals.reviewers import (ReviewerRegister, ReviewerTrust, SignedEvidenceResolver,  # noqa: E402
                                   candidate_ref, load_credential, prepare_evidence, sign_evidence)
+
+sys.path.insert(0, str(ROOT / "tools"))
+from check_repo_controls import REQUIRED_CHECKS  # noqa: E402
 
 REPO = "pmgarg/asmh"
 
@@ -56,8 +59,16 @@ def observe(commit: str, runner_runs: list[str]) -> dict:
                     "conclusion": r["conclusion"], "url": r["html_url"], "event": r["event"]})
     return {"commit": c["sha"], "tree": c["commit"]["tree"]["sha"], "candidate": candidate_ref(
         c["sha"], c["commit"]["tree"]["sha"]), "observations": obs,
-        "all_ci_green_at_this_commit": bool(obs) and all(o["conclusion"] in ("success", "skipped") for o in obs
-                                                           if o["kind"] == "ci_check_run")}
+        "all_ci_green_at_this_commit": all_ci_green(c["sha"], obs)}
+
+
+def all_ci_green(commit: str, obs: list[dict]) -> bool:
+    """SW4-04: every required check (check_repo_controls.REQUIRED_CHECKS, by exact name) succeeded at this commit, no
+    other check run failed, and every named runner run succeeded. A skipped or absent required check is not green."""
+    green = {o["name"] for o in obs if o["kind"] == "ci_check_run" and o["head_sha"] == commit
+             and o["conclusion"] == "success"}
+    return set(REQUIRED_CHECKS) <= green and all(
+        o["conclusion"] == "success" or (o["kind"] == "ci_check_run" and o["conclusion"] == "skipped") for o in obs)
 
 
 def _tty_confirm(summary: str) -> str:
@@ -112,7 +123,7 @@ def main(argv=None, confirm=_tty_confirm) -> int:
             f.write(text + "\n")
     else:
         print(text)
-    return 0
+    return 1 if a.cmd == "decide" and out["status"] != "CRITERIA_MET" else 0    # P0EV-07
 
 
 if __name__ == "__main__":

@@ -13,7 +13,8 @@ names):
   suspended run's own account (under the task's current budget) can take a first call again (budget raised), and
   at least the reservation that was refused (`suspension_need`, real-model run 13).
   CONSULTATION / ASK: a GRANTED, current ASK approval bound to the task. Any other reason (loop detected, verification limitation, ...): the K2 trigger is `human.resume`, so an
-  authenticated human holding owner or operator (K4 tasks:resume). Unknown / unrecorded reason: refused.
+  authenticated human holding owner or operator (K4 tasks:resume), or the owner's current GRANT of the ESCALATION that
+  this suspension raised (trigger approval.granted, SW3-02). Unknown / unrecorded reason: refused.
 * new_version_approved (Q04): an APPROVED requirement whose `supersedes` names this one.
 * research_required / no_research_required (P03, P04, P08): the C09.1 depth selector, derived from controller-held
   records only (`research_depth`).
@@ -171,11 +172,21 @@ class ControlPredicates:
             why = resume_headroom(ctx.view, ctx.entity, {d: max(floor[d], need[d]) for d in floor})
             return (not why), "budget not raised: " + "; ".join(why)
         if reason in APPROVAL_REASONS:
+            asked = sorted(c for c, r in (thaw(ctx.entity.data).get("consultations") or {}).items() if r.get("blocking")
+                           and r.get("status") == "OPEN" and not r.get("recovery"))
+            if asked:                  # RUN-05: a grant alone says yes to nothing: the question needs one of its options
+                return False, (f"the owner has not answered the question {asked[0]} the run is suspended for (owner operation "
+                               "CONSULTATION / answer)")
             ok, why = self._approval(ctx, "ASK")
             return ok, why or "ASK approval not granted"
         who, why = _human_session(ctx, self.directory)
         if who is None:
-            return False, f"suspension {reason} is resolved by a human resume: {why}"
+            # SW3-02: every T07 asks the owner (escalation.create); their GRANT of exactly THIS suspension's escalation
+            # is the resume (K2 T11/T22 trigger approval.granted). B's approval_current: a grant of an earlier stop, of
+            # changed task facts, denied, revoked or run out does not count.
+            ok, _ = self._approval(ctx, "ESCALATION")
+            return ok, "" if ok else (f"suspension {reason} is resolved by a human resume ({why}) or the owner's grant "
+                                      "of its escalation")
         roles = self.directory.human_roles(who)
         return _r(bool(RESUME_ROLES & roles), f"{who} may not resume a task (needs owner or operator)")
 

@@ -21,7 +21,7 @@ per call, from pinned artefacts, on a host with /dev/kvm (the owner's self-hoste
 
 Profiles (trust-zones.yaml) are enforced through B's `plan_vm` with D's mount-plan check (FR-VR-22) for every
 candidate VM; `vm_config_problems` re-checks each generated config before boot. Infrastructure trouble (no KVM, missing
-artefact, a VM that never wrote an exit code) raises ExecutorUnavailable: never a FAIL, never a PASS.
+artefact, a VM that never started its step or never wrote an exit code) raises ExecutorUnavailable: never a FAIL, never a PASS.
 """
 from __future__ import annotations
 
@@ -34,12 +34,14 @@ import subprocess
 import tempfile
 import threading
 import time
-from dataclasses import dataclass, field
+import weakref
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Mapping
 
-from asmh.core.api import PolicyDenied
-from asmh.security.api import plan_vm
+from asmh.core.api import PolicyDenied, ValidationError, workdirs
+from asmh.security.api import NoFolder, drive_listing, drive_size_problem, dump_tree, plan_vm
+from asmh.core.api import bounded
 from asmh.verify import disk as DISK
 from asmh.verify.jobs import trust_zones
 from asmh.verify.service import RUNNER_SCRIPT, ExecResult, ExecutorUnavailable
@@ -76,7 +78,7 @@ def guest_file_digests() -> dict[str, str]:
 
 
 def _run(cmd: list[str], **kw) -> subprocess.CompletedProcess:
-    return subprocess.run(cmd, capture_output=True, text=True, **kw)
+    return subprocess.run(cmd, capture_output=True, text=True, errors="replace", **kw)
 
 
 # fixed inode times for debugfs writes, so the derived rootfs is byte-for-byte reproducible from (trial rootfs, guest
@@ -84,16 +86,56 @@ def _run(cmd: list[str], **kw) -> subprocess.CompletedProcess:
 FAKE_TIME = "1765411200"
 
 
-def _debugfs(image: Path, req: str, write: bool = False) -> subprocess.CompletedProcess:
-    return _run(["debugfs", *(["-w"] if write else []), "-R", req, str(image)], timeout=120,
-                env={"PATH": os.environ.get("PATH", "/usr/sbin:/usr/bin:/sbin:/bin"), "E2FSPROGS_FAKE_TIME": FAKE_TIME})
+def _debugfs(image: Path, req: str, write: bool = False, pre: tuple[str, ...] = ()) -> subprocess.CompletedProcess:
+    """Its output holds what a guest wrote: any bytes, and a file with holes can claim any size, so it is read with a bound (VM-04)."""
+    try:
+        r = bounded.run([*pre, "debugfs", *(["-w"] if write else []), "-R", req, str(image)], timeout=120,
+                        env={"PATH": os.environ.get("PATH", "/usr/sbin:/usr/bin:/sbin:/bin"), "E2FSPROGS_FAKE_TIME": FAKE_TIME})
+    except subprocess.TimeoutExpired:
+        raise ExecutorUnavailable(f"debugfs {req.split()[0]} of {image.name} did not end within 120 s") from None
+    r.stdout, r.stderr = r.stdout.decode(errors="replace"), r.stderr.decode(errors="replace")
+    return r
 
 
 def debugfs_cat(image: Path, path: str) -> str | None:
+    """The file's text; None when it is absent or larger than ``bounded.MAX_OUTPUT``."""
     r = _debugfs(image, f"stat {path}")
     if "Inode:" not in r.stdout:
         return None
-    return _debugfs(image, f"cat {path}").stdout
+    r = _debugfs(image, f"cat {path}")
+    return None if isinstance(r, bounded.Flooded) else r.stdout
+
+
+def guest_log(image: Path) -> str:
+    """What the guest's step printed; the first part of it, and that there is more, when it is too long to read whole."""
+    path = "/.asmh/out/log"
+    log = debugfs_cat(image, path)
+    if log is None and "Inode:" in _debugfs(image, f"stat {path}").stdout:
+        return bounded.FLOODED.removeprefix("ended: ") + "\n"
+    return log or ""
+
+
+def collect_build(job: Path, out: Path, scratch: Path, *, finished: bool = True) -> str:
+    """The CONTENTS of the build's output folder on the ended VM's job drive, put into ``out`` as the container executor writes them.
+    VM-06: what a FINISHED build wrote is collected completely or the execution is an infrastructure failure, never a build with a
+    part missing; a build that failed or was stopped leaves what can be read. Returns why it cannot be kept ("": it was): files that
+    claim more than the drive they are on are made of holes, the build's own doing, and would fill the host's disk."""
+    folder = "/.asmh/out/io/build"
+    out.mkdir(parents=True, exist_ok=True)
+    if debugfs_stat(job, folder) is None:
+        return ""                                       # the build wrote nothing
+    try:
+        if problem := drive_size_problem(job, drive_listing(job, folder)):
+            return f"the build output holds {problem}"
+        dump_tree(job, folder, scratch)
+        for p in scratch.iterdir():
+            shutil.move(p, out / p.name)
+    except NoFolder as e:                                    # the build's own doing (V-YC-03)
+        return str(e)
+    except (ValidationError, OSError) as e:
+        if finished:
+            raise ExecutorUnavailable(f"the build output could not be collected from its microVM: {e}") from e
+    return ""
 
 
 def debugfs_stat(image: Path, path: str) -> dict | None:
@@ -113,18 +155,30 @@ def debugfs_stat(image: Path, path: str) -> dict | None:
     return {"type": fields.get("Type"), "mode": int(fields.get("Mode", "0"), 8), "uid": uid, "gid": gid}
 
 
-def make_verify_rootfs(trial_rootfs: Path, dest: Path) -> Path:
+def make_verify_rootfs(trial_rootfs: Path, dest: Path, guest_files: Mapping[str, tuple[Path, str]] | None = None,
+                       mount_points: tuple[str, ...] = MOUNT_POINTS) -> Path:
     """Copy of the trial rootfs with the verification guest files and mount points (root-owned), written by debugfs
-    without root. Every guest file is read back and compared."""
+    without root. Every guest file is read back and compared. ``guest_files``: another guest's files (path -> source, mode)."""
+    guest_files = GUEST_FILES if guest_files is None else guest_files
     if dest.exists() or dest.with_suffix(".part").exists():
         raise ExecutorUnavailable(f"verification rootfs {dest} already exists: never reused, always derived anew")
     tmp = dest.with_suffix(".part")
+    try:
+        _fill_verify_rootfs(trial_rootfs, tmp, guest_files, mount_points)
+        tmp.rename(dest)
+    except BaseException:                                            # DEC28-12: half a rootfs stays on no path, also when the disk is full
+        tmp.unlink(missing_ok=True)
+        raise
+    return dest
+
+
+def _fill_verify_rootfs(trial_rootfs: Path, tmp: Path, guest_files: Mapping[str, tuple[Path, str]], mount_points: tuple[str, ...]) -> None:
     shutil.copyfile(trial_rootfs, tmp)
     reqs = []
-    for d in ("/opt/asmh", *MOUNT_POINTS):
+    for d in ("/opt/asmh", *mount_points):
         if "Inode:" not in _debugfs(tmp, f"stat {d}").stdout:
             reqs += [f"mkdir {d}", f"sif {d} uid 0", f"sif {d} gid 0", f"sif {d} mode 040755"]
-    for path, (src, mode) in sorted(GUEST_FILES.items()):
+    for path, (src, mode) in sorted(guest_files.items()):
         if "Inode:" in _debugfs(tmp, f"stat {path}").stdout:
             reqs.append(f"rm {path}")
         reqs.append(f"write {src} {path.lstrip('/')}")
@@ -132,20 +186,15 @@ def make_verify_rootfs(trial_rootfs: Path, dest: Path) -> Path:
     for req in reqs:
         r = _debugfs(tmp, req, write=True)
         if r.returncode != 0 or "rror" in r.stderr.replace("debugfs ", ""):
-            tmp.unlink(missing_ok=True)
             raise ExecutorUnavailable(f"verification rootfs: debugfs {req!r}: {r.stderr.strip()[-300:]}")
-    for path, (src, _mode) in GUEST_FILES.items():
+    for path, (src, _mode) in guest_files.items():
         st = debugfs_stat(tmp, path)
         if debugfs_cat(tmp, path) != src.read_text() or not st or st["uid"] != 0:
-            tmp.unlink(missing_ok=True)
             raise ExecutorUnavailable(f"verification rootfs: {path} did not round-trip")
-    for d in MOUNT_POINTS:
+    for d in mount_points:
         st = debugfs_stat(tmp, d)
         if not st or st["type"] != "directory" or st["uid"] != 0:
-            tmp.unlink(missing_ok=True)
             raise ExecutorUnavailable(f"verification rootfs lacks mount point {d}")
-    tmp.rename(dest)
-    return dest
 
 
 def _tree_mib(root: Path) -> int:
@@ -168,6 +217,14 @@ def make_drive(path: Path, seed: Path | None, min_mib: int = 64) -> None:
     r = _run([*cmd, str(path), f"{size}M"], timeout=300)
     if r.returncode != 0:
         raise ExecutorUnavailable(f"could not make drive {path.name}: {r.stderr.strip()[-300:]}")
+
+
+def shrink_drive(path: Path) -> None:
+    """Cut an unmounted ext4 image to about what it holds."""
+    for cmd, fine in ((["e2fsck", "-f", "-p", str(path)], (0, 1)), (["resize2fs", "-M", str(path)], (0,))):
+        r = _run(cmd, timeout=600)
+        if r.returncode not in fine:
+            raise ExecutorUnavailable(f"could not shrink drive {path.name}: {cmd[0]}: {(r.stderr or r.stdout).strip()[-300:]}")
 
 
 def vm_config(*, kernel: str, rootfs: str, drives: list[tuple[str, str, bool]], vsock_uds: str | None = None) -> dict:
@@ -286,11 +343,15 @@ class VsockRelay:
         self.connections = 0
         self._stop = threading.Event()
         self._lst = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self._lst.bind(self.path)
-        os.chmod(self.path, 0o600)
-        self._lst.listen(64)
-        self._lst.settimeout(0.5)
         self._t = threading.Thread(target=self._loop, daemon=True)
+        try:
+            self._lst.bind(self.path)
+            os.chmod(self.path, 0o600)
+            self._lst.listen(64)
+            self._lst.settimeout(0.5)
+        except BaseException:
+            self.close()
+            raise
 
     def candidate_connect(self, timeout: float = 5.0) -> socket.socket:
         return candidate_connect(self.candidate_uds, self.port, timeout)
@@ -305,7 +366,11 @@ class VsockRelay:
         return False
 
     def start(self) -> "VsockRelay":
-        self._t.start()
+        try:
+            self._t.start()
+        except BaseException:
+            self.close()
+            raise
         return self
 
     def _loop(self) -> None:
@@ -321,7 +386,7 @@ class VsockRelay:
                 continue
             self.connections += 1
             threading.Thread(target=_pump, args=(c, u), daemon=True).start()
-            threading.Thread(target=_pump, args=(u, c), daemon=True).start()
+            threading.Thread(target=_pump, args=(u, c, True), daemon=True).start()
 
     def close(self) -> None:
         self._stop.set()
@@ -332,21 +397,27 @@ class VsockRelay:
             pass
 
 
-def _pump(a: socket.socket, b: socket.socket) -> None:
+def _pump(a: socket.socket, b: socket.socket, answer: bool = False) -> None:
+    """One direction of a relayed connection. The side that answers may refuse a request before it has read all of it and close: the rest
+    is then read and dropped, so that the refusal still arrives, and its end is passed on after its last byte (`answer`: this is the
+    direction to the side that asked). When the side that asked is gone, both ends are closed."""
+    taken = True
     try:
-        while True:
-            d = a.recv(65536)
-            if not d:
-                break
-            b.sendall(d)
+        while data := a.recv(65536):
+            if taken:
+                try:
+                    b.sendall(data)
+                except OSError:
+                    taken = False
+                    if answer:
+                        break
     except OSError:
         pass
-    finally:
-        for s in (a, b):
-            try:
-                s.shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass
+    for s, how in ((a, socket.SHUT_RDWR), (b, socket.SHUT_WR if answer and taken else socket.SHUT_RDWR)):
+        try:
+            s.shutdown(how)
+        except OSError:
+            pass
 
 
 @dataclass
@@ -390,12 +461,18 @@ class FirecrackerExecutor:
                 guest = guest_file_digests()
                 self.work.mkdir(parents=True, exist_ok=True)
                 os.chmod(self.work, 0o700)
-                own = Path(tempfile.mkdtemp(prefix="rootfs-", dir=self.work))      # private to this executor
-                rootfs = make_verify_rootfs(Path(self.trial_rootfs), own / "verify-rootfs.ext4")
-                os.chmod(rootfs, 0o400)
+                own = Path(tempfile.mkdtemp(prefix="rootfs-", dir=self.work))      # private to this executor, and gone with it
+                weakref.finalize(self, shutil.rmtree, own, True)
+                try:
+                    rootfs = make_verify_rootfs(Path(self.trial_rootfs), own / "verify-rootfs.ext4")
+                    os.chmod(rootfs, 0o400)
+                    digest = sha256_file(rootfs)
+                except BaseException:                                # asked again, it makes another one: this one would stay until the end
+                    workdirs.remove_tree(own)
+                    raise
                 self._rootfs = rootfs
                 self._ident = {"executor": "firecracker", "firecracker": FIRECRACKER_SHA256, "kernel": KERNEL_SHA256,
-                               "rootfs": sha256_file(rootfs), "trial_rootfs": trial, "guest_files": guest,
+                               "rootfs": digest, "trial_rootfs": trial, "guest_files": guest,
                                "boot": BOOT_ARGS, "machine": dict(VM),
                                "network": "none; black-box test interface over vsock only",
                                "isolation": ISOLATION_CLASS}
@@ -424,6 +501,19 @@ class FirecrackerExecutor:
         self.identity()                 # re-checks every booted artefact against the recorded digests
         _profile_check(mode, candidate, protected)
         d = d or Path(tempfile.mkdtemp(prefix=f"vm-{mode}-", dir=self.work))
+        con, proc = None, None
+        try:                                                         # DEC28-12: until the VM has an owner, whatever fails takes its drives with it
+            self._drives_and_config(d, mode, job, candidate, protected, timeout_s, vsock)
+            con = open(d / "console.log", "wb")
+            proc = subprocess.Popen([str(Path(self.artefacts) / "firecracker"), "--no-api", "--config-file",
+                                     str(d / "vm.json"), "--level", "Warning"], stdout=con, stderr=subprocess.STDOUT,
+                                    stdin=subprocess.DEVNULL, env={"PATH": "/usr/bin:/bin"}, cwd=str(d))
+            return _Vm(d, proc, d / "job.ext4", con)
+        except BaseException:
+            workdirs.each_of(lambda: proc and (proc.kill(), proc.wait()), lambda: con and con.close(), lambda: workdirs.remove_tree(d))
+            raise
+
+    def _drives_and_config(self, d: Path, mode: str, job: dict, candidate: Path, protected: Path | None, timeout_s: int, vsock: bool) -> None:
         seed = d / "jobseed"
         (seed / ".asmh").mkdir(parents=True)
         (seed / ".asmh" / "job.json").write_text(json.dumps(dict(job, mode=mode, timeout_s=int(timeout_s),
@@ -441,11 +531,6 @@ class FirecrackerExecutor:
         if problems:
             raise PolicyDenied(f"verification VM config: {problems}")
         (d / "vm.json").write_text(json.dumps(cfg, indent=1))
-        con = open(d / "console.log", "wb")
-        proc = subprocess.Popen([str(Path(self.artefacts) / "firecracker"), "--no-api", "--config-file",
-                                 str(d / "vm.json"), "--level", "Warning"], stdout=con, stderr=subprocess.STDOUT,
-                                stdin=subprocess.DEVNULL, env={"PATH": "/usr/bin:/bin"}, cwd=str(d))
-        return _Vm(d, proc, d / "job.ext4", con)
 
     @staticmethod
     def _wait(vm: _Vm, limit_s: float) -> bool:
@@ -467,9 +552,11 @@ class FirecrackerExecutor:
     def _result(self, vm: _Vm, host_timeout: bool, junit_path: str | None, trusted: bool) -> ExecResult:
         code = debugfs_cat(vm.job, "/.asmh/out/exit_code")
         err = debugfs_cat(vm.job, "/.asmh/out/agent_error")
-        log = (debugfs_cat(vm.job, "/.asmh/out/log") or "")[-1800:]
+        log = guest_log(vm.job)[-1800:]
         console = (vm.dir / "console.log").read_text(errors="replace")[-400:]
         if host_timeout and not code:
+            if not self._started(vm):
+                raise ExecutorUnavailable(f"microVM {vm.dir.name} started nothing until its time limit: {err or ''} {console}")
             return ExecResult(None, True, None, "host timeout (microVM killed)\n" + log)
         if err or code is None or not code.strip().lstrip("-").isdigit():
             raise ExecutorUnavailable(f"microVM {vm.dir.name} wrote no exit code: {err or ''} {console}")
@@ -481,8 +568,14 @@ class FirecrackerExecutor:
             junit = trusted_report(vm.job) if trusted else debugfs_cat(vm.job, junit_path)
         return ExecResult(rc, rc in (124, 137), junit, log)
 
+    @staticmethod
+    def _started(vm: _Vm) -> bool:
+        """The guest's root agent wrote, before it started the step, that it does so. Without it nothing that happened, or did not, is
+        the candidate's doing (VM-03). Read after the VM ended."""
+        return bool(debugfs_cat(vm.job, "/.asmh/out/started"))
+
     def _cleanup(self, vm: _Vm) -> None:
-        shutil.rmtree(vm.dir, ignore_errors=True)
+        workdirs.remove_tree(vm.dir)
 
     def _one(self, mode: str, job: dict, workspace: Path, timeout_s: int, protected: Path | None,
              junit_path: str | None, trusted: bool = False, collect: Path | None = None) -> ExecResult:
@@ -492,14 +585,14 @@ class FirecrackerExecutor:
             self._end(vm)
             res = self._result(vm, to, junit_path, trusted)
             if collect is not None:      # decision 8: the build's output folder, read from the job drive (VM ended)
-                Path(collect).mkdir(parents=True, exist_ok=True)
-                _debugfs(vm.job, f"rdump /.asmh/out/io/build {collect}")
+                why = collect_build(vm.job, Path(collect), vm.dir / "collected", finished=res.exit_code == 0 and not res.timed_out)
+                if why:
+                    res = replace(res, exit_code=res.exit_code or bounded.OUTPUT_LIMIT, log_tail=res.log_tail + "\n" + why)
             with self._lock:
                 self._check_booted()
             return res
         finally:
-            self._end(vm)
-            self._cleanup(vm)
+            workdirs.each_of(lambda: self._end(vm), lambda: self._cleanup(vm))
 
     # ---------------------------------------------------------------- Executor port
     def build(self, workspace: Path, command: list[str], timeout_s: int, out: Path | None = None) -> ExecResult:
@@ -544,11 +637,17 @@ class FirecrackerExecutor:
                                       "vsock_port": TEST_INTERFACE_PORT, "ready_s": 60, **({"env": env} if env else {}),
                                       **({"disk": dreq} if dreq else {})},
                           workspace, None, timeout_s + 60, vsock=True)
-        relay, drv = None, None
+        relay, drv, d = None, None, None
         try:
-            if not self._wait_ready(cand, time.monotonic() + BOOT_MARGIN_S):
+            if not self._wait_ready(cand, time.monotonic() + self.ready_s):        # the guest gives the service 60 s from its start
+                crashed = cand.proc.poll() not in (None, 0)
                 self._end(cand)
-                log = debugfs_cat(cand.job, "/.asmh/out/log") or ""
+                if crashed or not self._started(cand):
+                    raise ExecutorUnavailable(
+                        f"microVM {cand.dir.name} ({cand.proc.returncode}) never started the candidate's service, or ended under it: "
+                        f"{debugfs_cat(cand.job, '/.asmh/out/agent_error') or ''} "
+                        + (cand.dir / "console.log").read_text(errors="replace")[-400:])
+                log = guest_log(cand.job)
                 return ExecResult(3, False, None, "candidate service never became ready on its test interface\n"
                                   + log[-1500:], True, log[-1000:])
             d = Path(tempfile.mkdtemp(prefix="vm-driver-", dir=self.work))
@@ -563,11 +662,15 @@ class FirecrackerExecutor:
             to = self._wait(drv, timeout_s + BOOT_MARGIN_S)
             self._end(drv)
             res = self._result(drv, to, "/.asmh/out/io/junit.xml", False)
+            if cand.proc.poll() not in (None, 0):            # a guest that resets itself ends with 0: this was the host's doing
+                raise ExecutorUnavailable(f"the candidate's microVM {cand.dir.name} ended with {cand.proc.returncode} during its test")
             listing = self._stop_and_list(cand) if dreq else None
+            if not dreq:
+                self._ask(cand, b"sync", SYNC_S)             # killed below: what the service printed is on the drive before that
             self._end(cand)
             with self._lock:
                 self._check_booted()
-            clog = (debugfs_cat(cand.job, "/.asmh/out/log") or "")[-600:]
+            clog = guest_log(cand.job)[-1200:]               # a reference server's whole account (reference_run.say) fits
             tail = (res.log_tail + "\n" + clog)[-2000:]
             not_ready = res.exit_code == 3 and res.junit is None
             if not_ready:
@@ -575,32 +678,31 @@ class FirecrackerExecutor:
             return ExecResult(res.exit_code, res.timed_out, res.junit, tail, not_ready, clog if not_ready else "",
                               listing)
         finally:
-            if relay is not None:
-                relay.close()
-            if drv is not None:
-                self._end(drv)
-                self._cleanup(drv)
-            self._end(cand)
-            self._cleanup(cand)
+            workdirs.each_of(lambda: relay and relay.close(), lambda: drv and self._end(drv),
+                    lambda: self._cleanup(drv) if drv else d and workdirs.remove_tree(d),            # the driver's folder is made before its VM
+                    lambda: self._end(cand), lambda: self._cleanup(cand))
+
+    @staticmethod
+    def _ask(cand: _Vm, what: bytes, limit_s: float) -> str:
+        """The one request the candidate VM's agent takes before the VM is ended (verify_agent.last_request); "" once it is done, else why
+        not."""
+        try:
+            c = candidate_connect(str(cand.dir / "v.sock"), DISK_CONTROL_PORT, 10.0)
+            try:
+                c.settimeout(limit_s)
+                c.sendall(what + b"\n")
+                return "" if c.recv(16).strip() == b"done" else "no acknowledgement"
+            finally:
+                c.close()
+        except OSError as e:
+            return f"{type(e).__name__}: {e}"
 
     def _stop_and_list(self, cand: _Vm) -> dict:
         """CR-0022: ask the candidate VM's agent to stop the service and list its working directory, wait for the VM to
         settle, then read both listings from its job drive (written by the root agent, never by the candidate)."""
-        try:
-            c = candidate_connect(str(cand.dir / "v.sock"), DISK_CONTROL_PORT, 10.0)
-            try:
-                c.settimeout(DISK_STOP_S)
-                c.sendall(b"stop\n")
-                ack = c.recv(16)
-            finally:
-                c.close()
-        except OSError as e:
-            ack = b""
-            why = f"{type(e).__name__}: {e}"
-        else:
-            why = "no acknowledgement"
+        why = self._ask(cand, b"stop", DISK_STOP_S)
         self._end(cand)
-        if ack.strip() != b"done":
+        if why:
             return {"error": f"the candidate VM did not stop and list its working directory ({why})"[:300]}
         out: dict = {"source": "microvm_guest_agent"}
         for k, f in (("start", "disk_start.json"), ("end", "disk_end.json")):
@@ -636,8 +738,9 @@ GUEST_ENV_NAMES = frozenset({"PATH", "PYTHONHASHSEED", "PYTHONDONTWRITEBYTECODE"
                              "HOME", "LANG"})
 
 
-DISK_CONTROL_PORT = 1022            # the guest agent's stop-and-list port (verify_agent.DISK_CONTROL_PORT), never relayed
+DISK_CONTROL_PORT = 1022            # the guest agent's control port (verify_agent.DISK_CONTROL_PORT), never relayed
 DISK_STOP_S = 120
+SYNC_S = 30
 
 
 def guest_disk(disk: Mapping | None) -> dict | None:

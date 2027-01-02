@@ -19,24 +19,33 @@ from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Callable, Mapping
 
-from asmh.adapters.pi.channel import _UnixConn, _UnixHTTPServer
+from asmh.adapters.pi.channel import MAX_BODY, NOTHING, _UnixConn, _UnixHTTPServer, read_body, read_in_time
+from asmh.core.api import BodyTooLarge, cost_nothing, http_post
 
 Handler = Callable[[str, Mapping[str, str], bytes], "tuple[int, str, bytes]"]   # path, headers, body -> status, ctype, body
-MAX_BODY = 8_000_000
+MAX_LINE, MAX_TRAILERS = 1024, 100
 
 
 def _read_chunked(rfile) -> bytes:
+    def line() -> bytes:                         # a line without an end was kept in memory as long as it came (FR-13-1)
+        got = rfile.readline(MAX_LINE)
+        if not got.endswith(b"\n"):
+            raise ValueError("a line of the chunked body has no end")
+        return got.strip()
+
     out = bytearray()
     while True:
-        size = int(rfile.readline().split(b";")[0].strip() or b"0", 16)
+        size = int(line().split(b";")[0].strip(), 16)
+        if size < 0:                             # -1 would read until the client closes (SEC-12)
+            raise ValueError("a negative chunk size")
         if size == 0:
-            while rfile.readline() not in (b"\r\n", b"\n", b""):
-                pass
+            if all(line() for _ in range(MAX_TRAILERS)):
+                raise ValueError("the chunked body has no end")
             return bytes(out)
+        if len(out) + size > MAX_BODY:
+            raise BodyTooLarge(f"request body above {MAX_BODY} bytes")
         out += rfile.read(size)
-        rfile.readline()
-        if len(out) > MAX_BODY:
-            raise ValueError("request body too large")
+        line()
 
 
 # Run 42: the gateway returns a call's response only once the upstream stream is complete, so a streaming call that
@@ -58,8 +67,9 @@ def wants_stream(body: bytes) -> bool:
         return False
 
 
-def sse_error(status: int, out: bytes) -> bytes:
-    """The gateway's non-stream answer as one Anthropic SSE error event."""
+def sse_error(status: int, ctype: str, out: bytes) -> bytes:
+    """The gateway's non-stream answer as one Anthropic SSE error event, which says when the call was booked at nothing (its status
+    and shape, which say it otherwise, do not reach the runtime this way)."""
     try:
         err = json.loads(out).get("error") or {}
     except (ValueError, AttributeError):
@@ -68,8 +78,22 @@ def sse_error(status: int, out: bytes) -> bytes:
         err = {}
     data = {"type": "error", "error": {"type": str(err.get("type") or f"http_{status}"),
                                        "message": str(err.get("message") or f"gateway status {status}")[:2000],
-                                       "status": status}}
+                                       "status": status, **({"booked": NOTHING} if cost_nothing(status, ctype, out) else {})}}
     return b"event: error\ndata: " + json.dumps(data).encode() + b"\n\n"
+
+
+def provider_stream(out: bytes) -> bytes:
+    """The provider's event stream as it came, without the word only this channel may say: that a failed call was booked at nothing."""
+    lines = out.split(b"\n")
+    for n, line in enumerate(lines):
+        if line.startswith(b"data:") and b"error" in line:
+            try:
+                ev = json.loads(line[5:])
+            except (ValueError, RecursionError):
+                continue
+            if isinstance(ev, dict) and isinstance(ev.get("error"), dict) and "booked" in ev["error"]:
+                lines[n] = b"data: " + json.dumps({**ev, "error": {k: v for k, v in ev["error"].items() if k != "booked"}}).encode()
+    return b"\n".join(lines)
 
 
 def serve_model_channel(sock_path: str | Path, handler: Handler, *, head_wait_s: float | None = None,
@@ -95,20 +119,18 @@ def serve_model_channel(sock_path: str | Path, handler: Handler, *, head_wait_s:
         def do_POST(self):                      # noqa: N802
             try:
                 if "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():
-                    body = _read_chunked(self.rfile)
+                    body = read_in_time(self.connection, lambda: _read_chunked(self.rfile))
                 else:
-                    n = int(self.headers.get("Content-Length") or 0)
-                    if n > MAX_BODY:
-                        raise ValueError("request body too large")
-                    body = self.rfile.read(n) if n else b""
+                    body = read_body(self)
             except ValueError as e:
                 # the body is not read, so the connection is closed after the answer: kept alive, the unread body
                 # was parsed as the next request and answered 414, hiding the 413 (cp21 scale preflight)
                 self.close_connection = True
-                self.send_response(413)
+                large = isinstance(e, BodyTooLarge)
+                self.send_response(413 if large else 400)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Connection", "close")
-                out = json.dumps({"error": {"type": "request_too_large", "message": str(e)}}).encode()
+                out = json.dumps({"error": {"type": "request_too_large" if large else "invalid_request_error", "message": str(e)}}).encode()
                 self.send_header("Content-Length", str(len(out)))
                 self.end_headers()
                 self.wfile.write(out)
@@ -119,10 +141,11 @@ def serve_model_channel(sock_path: str | Path, handler: Handler, *, head_wait_s:
 
             def call() -> None:
                 try:
-                    got.append(handler(self.path, headers, body))
+                    status, ctype, out = handler(self.path, headers, body)
+                    got.append((status, ctype, provider_stream(out) if "text/event-stream" in (ctype or "") else out))
                 except Exception as e:          # a refusal raised by the gateway (policy, inventory): never forwarded
                     got.append((403, "application/json", json.dumps({"error": {
-                        "type": "gateway_refused", "message": f"{type(e).__name__}: {e}"}}).encode()))
+                        "type": getattr(e, "extensions", {}).get("gateway_error") or "gateway_refused", "message": f"{type(e).__name__}: {e}"}}).encode()))
                 finally:
                     done.set()
             if not wants_stream(body):
@@ -137,11 +160,13 @@ def serve_model_channel(sock_path: str | Path, handler: Handler, *, head_wait_s:
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.send_header("Transfer-Encoding", "chunked")
+                self.send_header("Connection", "close")    # as it is: a next request on it would get no answer
                 self.end_headers()
                 while not done.wait(ping_every):
                     self._chunk(PING)
                 status, ctype, out = got[0]
-                self._chunk(out if status == 200 and "text/event-stream" in (ctype or "") else sse_error(status, out))
+                self._chunk(out if status == 200 and "text/event-stream" in (ctype or "")
+                            else sse_error(status, ctype, out))
                 self.wfile.write(b"0\r\n\r\n")
                 self.wfile.flush()
             except OSError:
@@ -167,9 +192,8 @@ def unix_transport(sock_path: str | Path, *, timeout_s: float = 600.0):
     def send(path: str, headers: Mapping[str, str], body: bytes) -> tuple[int, str, bytes]:
         conn = _UnixConn(str(sock_path), timeout_s)
         try:
-            conn.request("POST", path, body=body, headers={**dict(headers), "Accept-Encoding": "identity"})
-            r = conn.getresponse()
-            return r.status, r.getheader("Content-Type", ""), r.read()
+            r, answer = http_post(conn, path, body, {**dict(headers), "Accept-Encoding": "identity"})
+            return r.status, r.getheader("Content-Type", ""), answer
         finally:
             conn.close()
     return send

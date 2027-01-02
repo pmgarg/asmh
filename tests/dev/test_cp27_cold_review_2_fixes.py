@@ -31,7 +31,7 @@ import pytest
 
 from asmh.api import usage as U
 from asmh.api.api import cost_report, record_problems, structural_problems
-from asmh.core.api import PolicyDenied, ReadView, ValidationError, thaw
+from asmh.core.api import PolicyDenied, ReadView, ValidationError, new_id, thaw
 from asmh.router.api import ModelProfiles, validate_profile
 from asmh.sched.integration.controller import INTEGRATION_CONTROLLER
 from asmh.core.checkpoints import tree_digest
@@ -68,11 +68,18 @@ def ipl(producer, verifier, tmp_path, base_registry, monkeypatch):  # noqa: F811
 
 
 def no_dependency_task(pl):
-    """After the first merge (CR-0019 lets a task without dependency in only once an increment has merged) the planner
-    adds X with NO dependency and its chain of dependants X <- Y <- Z <- W (the longest critical path, so the scheduler
+    """After the first merge (CR-0019 lets a task without dependency in only once an increment has merged) a second planning
+    task (the first gives the same criteria out only once, V-PAA-03) adds X with NO dependency and its chain of dependants X <- Y <- Z <- W (the longest critical path, so the scheduler
     leases X next). Returns (X, [Y, Z, W])."""
     from asmh.sched.admission import PlannerAdmission
-    planner = pl.p.task_of("PLANNING")
+    first = thaw(pl.p.task_of("PLANNING").data)
+    again = new_id("tsk")
+    pl.p.eng.create("task", again, project_id=pl.p.prj, actor=OTHER, idempotency_key="plan-again", data={
+        k: v for k, v in first.items() if k not in ("current_run_id", "run_ids", "ready_at") and not k.startswith("lease")})
+    for step in ("T01", "T03"):                              # this one alone: a tick would lease A's other task B too
+        t = pl.p.proj("task", again)
+        pl.p.eng.transition(pl.sched._cmd(t, step, f"{step}:{again}"))
+    planner = pl.p.proj("task", again)
     refs = (("late-x", ()), ("late-y", ("late-x",)), ("late-z", ("late-y",)), ("late-w", ("late-z",)))
     ids = PlannerAdmission(pl.p.eng, pl.p.leases).submit(
         planner.entity_id, planner.data["lease_token"],

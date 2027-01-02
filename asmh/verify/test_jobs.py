@@ -33,26 +33,37 @@ requirement stays PROPOSED until a human TEST_REVIEW is granted (FR-VR-06), whic
   listed by ``WaitBounds.denied``; the owner re-opens it). Without WaitBounds the bare approval port asks again on a
   lapse with a NEW idempotency key (before, the reused key and the "any ESCALATION names this record" check swallowed
   every later ask), at most MAX_ESCALATION_ASKS times, then reports REWORK_ESCALATION_UNDECIDED.
+* Every criterion of every obligation has a test of its own (E2E-04, DEC28B-01): one test exercises ONE criterion for ONE
+  obligation, and evidence is signed only for the criterion a test is filed under. An obligation's first job may file its test
+  under any of its criteria (one test per obligation, for cost); once the obligation has a usable test, ONE further job is ordered
+  for each other criterion that no test of this obligation is filed under (``_uncovered``; its own order key, rework slots
+  and disputes): another obligation's test of the same criterion shows nothing about this one. Until it is usable the obligation is not ready (:func:`suite_status`: P07 and a build
+  task's verification wait for it).
 * Fail closed: no current design record or no valid compilation -> nothing to order (P07 refuses anyway); no protected
   store composed -> ``NO_STORE`` and nothing ordered.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from asmh.arch.api import current_design_record, design_record_digest
+from asmh.arch.api import current_design_record, design_record_digest, manual_design_reviewed
 import hashlib
 
-from asmh.core.api import AsmhError, Conflict, NotFound, ReadView, Unavailable, new_id, record_digest, thaw
+from asmh.core.api import AsmhError, Conflict, NotFound, ReadView, Unavailable, named_in, new_id, record_digest, thaw
 from asmh.policy.api import binds_digest
+from asmh.verify.controller_bodies import write_questions
 from asmh.verify.failure_route import DISPUTE_RECORD
 from asmh.verify import launch as LAUNCH
 from asmh.verify.jobs import CONTROLLER, order_verification_job
 from asmh.verify.obligations import cli_only_criteria, cli_only_obligation
+from asmh.verify.test_analysis import _QUESTION
 
 REVIEW_SUBJECT = "protected_test"
 REVIEW_EXPIRES_S = 7 * 86400
+UNREVIEWED = "the current design record has no granted REVIEW yet: its protected tests wait for it"
 
 
 def review_binds(item: Mapping) -> dict:
@@ -145,6 +156,8 @@ def review_request_port(approvals: Any, store_of: Callable[[str], Any], *, reque
 ORDER_KEY = "test_order"
 REWORK_RECORD = "test_rework"
 MAX_REWORK = 2          # CR-0016 revision 2: rework jobs per order key before the obligation escalates to the owner
+ACCEPTED = "ACCEPTED"   # rework slot: the owner said yes to the open questions of its test (CR-0024 amendment 1)
+MAX_WORDS = 1000            # what a wait keeps of the words of its ask
 MAX_ESCALATION_ASKS = 3     # TBC (owner-tunable): asks of one rework escalation through the bare approval port
 LIVE_ASK = ("REQUESTED", "GRANTED", "DENIED")
 
@@ -176,6 +189,57 @@ def decision_checks(view: Any, approval_id: str) -> dict:
     if d.get("outcome") != "DENY" or d.get("decided_by") != OPERATOR_ID:
         return {}
     return {k: v for k, v in (d.get("checks") or {}).items() if v}
+
+
+def open_questions(view: Any, approval_id: str) -> list[str]:
+    """CR-0024 amendment 1: what a person has to answer about the test of this denial, when NOTHING else speaks against it: the evaluation
+    operator denied it only because the controller's checks left these questions open. Any failed check beside them: empty."""
+    rec = view.projection("record:operator_decision", approval_id)
+    return [str(q) for q in rec.data.get("questions") or ()] if rec is not None and decision_checks(view, approval_id) else []
+
+
+def question_words(body: Mapping, criterion: Mapping | None, *, short: int | None = None) -> tuple[str, str]:
+    """What the owner is asked about the test of a rework record: (the sentence of its criterion and what a yes and a no do, the question
+    itself without the names the analysis gives its checks; it says what would make another answer unnecessary)."""
+    c = criterion or {}
+    said = " ".join(f"{k.upper()} {str(c[k]).strip().rstrip('.')}" for k in ("given", "when", "then") if str(c.get(k) or "").strip()) or "not approved any more"
+    if short and len(said) > short:
+        said = said[:short] + " ..."
+    return (f"May this test stand although a question about it is open? Protected test {body.get('handle')} is about the criterion \"{said}\" "
+            f"({body.get('criterion')}) and was written {body.get('attempt')} times. YES accepts exactly this test, once: the question stays in "
+            f"the result of the trial, and later only the review of the test can be taken back. NO ends the work on it, and the criterion "
+            f"stays without a test. ", " ".join(str(q).split(f"{_QUESTION}: ", 1)[-1] for q in body.get("questions") or ()))
+
+
+def owner_answer(escalation: Mapping | None) -> dict:
+    """The escalation as the owner was asked, without what the wait keeps beside it (its approval, its asks, its digest)."""
+    return {k: v for k, v in thaw(dict(escalation or {})).items() if k not in ("approval", "asks", "reasked_at", "digest")}
+
+
+def accepted_test(view: Any, project_id: str, handle: str, body_digest: str, requirement: Mapping) -> dict | None:
+    """CR-0024 amendment 1: the project owner's yes to the open questions of exactly this test (handle, body, requirement at its version),
+    or None. It trusts the approval entity, which only a human owner decides (A01): GRANTED, and bound to the digest of the words it was asked
+    with. The rework record beside it only says where to look: its copy of the words counts when it has that digest, so a changed copy is
+    no answer. Returns {approval, person, questions}."""
+    for p in view.projections(f"record:{REWORK_RECORD}"):
+        d = thaw(p.data)
+        asked = owner_answer(d.get("asked"))
+        told = asked.get("details") or {}
+        if d.get("project_id") != project_id or d.get("status") != ACCEPTED or not told.get("questions") \
+                or asked.get("key") != rework_wait_key(d.get("key")) or told.get("rework") != p.entity_id \
+                or told.get("handle") != handle or told.get("digest") != body_digest or told.get("requirement") != dict(requirement):
+            continue
+        apr = view.projection("approval", str(d.get("accepted")))
+        a = thaw(apr.data) if apr is not None else {}
+        who = a.get("approver") or {}
+        if apr is None or apr.state != "GRANTED" or a.get("kind") != "ESCALATION" or a.get("project_id") != project_id \
+                or a.get("required_role") != "owner" or who.get("kind") != "human" or not who.get("id") or named_in(who["id"], a.get("authors") or ()) \
+                or (a.get("binds") or {}).get("artifact_digests") != [record_digest(asked)]:
+            continue
+        return {"approval": apr.entity_id, "person": str(who["id"]), "questions": [str(q) for q in told["questions"]]}
+    return None
+
+
 ENDED = frozenset({"SUCCEEDED", "FAILED_TERMINAL", "CANCELLED", "INVALIDATED"})
 PURPOSE = "protected test authoring order (P07 protected_suite_ready)"
 
@@ -196,6 +260,38 @@ def criterion_requirement(criterion: str) -> str:
     return str(criterion).split(".", 1)[0]
 
 
+# CP19-02: a test that a server with one same answer for every request passes is refused as vacuous. An order for one criterion
+# (E2E-04) can be about nothing but a status: HTTP 200, or the 404 of a path the product does not have
+_BARE_ANSWER = ("; if the criterion states no more than a success status, the test also requests something the product must not answer "
+                "that way (a path it does not serve) and asserts that it does not; if it states only an error answer, the test also makes "
+                "a request the product serves and asserts its success; without that the test is refused as vacuous")
+
+
+def served_criteria(view: Any, project_id: str, comp: Mapping) -> dict[str, list[str]]:
+    """Per tier-2 obligation of the design, the criteria a protected test must exercise: all it covers but the CLI-only
+    ones (the product journey's, CR-0018) and those of requirements that are not APPROVED (no evidence is ever signed
+    for them)."""
+    approved = {p.entity_id for p in view.projections("requirement") if p.data.get("project_id") == project_id
+                and p.state == "APPROVED" and not p.data.get("stale")}
+    cli_only = cli_only_criteria(comp.get("interfaces"))
+    return {o["id"]: [c for c in o.get("criteria") or () if c not in cli_only and criterion_requirement(c) in approved]
+            for o in comp.get("test_obligations") or () if o.get("tier") == 2}
+
+
+def suite_status(view: Any, project_id: str, comp: Mapping, store: Any, obligation_ids: Any, *, purpose: str) -> dict[str, str]:
+    """E2E-04: ``obligation_status`` of the named obligations, READY only when every criterion they serve is exercised by a
+    usable test of the same obligation too (DEC28B-01); else the worst of those criteria (AWAITING_TEST_REVIEW only
+    when each lacks nothing but its review, else MISSING)."""
+    out = store.obligation_status(CONTROLLER, purpose=purpose, obligation_ids=obligation_ids)
+    served = served_criteria(view, project_id, comp)
+    have = store.criterion_status(CONTROLLER, purpose=purpose, obligation_ids=sorted(out)) if out else {}
+    for o, st in out.items():
+        left = {have.get(o, {}).get(c, "MISSING") for c in served.get(o, ())} - {"READY"}
+        if st == "READY" and left:
+            out[o] = "MISSING" if "MISSING" in left else "AWAITING_TEST_REVIEW"
+    return out
+
+
 @dataclass
 class ProtectedTestJobs:
     engine: Any
@@ -207,6 +303,47 @@ class ProtectedTestJobs:
     approvals: Any = None                         # B's ApprovalService (bind_reviews re-requests through it)
     waits: Any = None                             # the plane's WaitBounds: a spent bound's escalation is a bounded wait
     review_role: str = "reviewer"
+    owner_folder: Any = None                      # where the owner reads a test they are asked about, when its body is in this process
+    # FR-SM-07: (project, requirement) pairs whose tests this worker already retired (in memory: after a restart the
+    # idempotent call runs once more)
+    _retired: set = field(default_factory=set, repr=False, compare=False)
+
+    def retire_superseded(self, project_id: str, store: Any = None) -> list[dict]:
+        """FR-SM-07 replan of protected tests: every protected test bound to a SUPERSEDED or WITHDRAWN requirement of
+        the project is retired in the store (ProtectedTestStore.requirement_superseded), so its obligation reads MISSING
+        and order_missing orders a replacement test under the current requirement version (a new order key); so is a test that
+        the design in force can no longer launch. Run by order_missing and bind_reviews before they read the store; idempotent."""
+        store = store if store is not None else self.protected_store_of(project_id)
+        if store is None:
+            return []
+        with self.engine.store.read() as u:
+            gone = sorted(p.entity_id for p in ReadView(u).projections("requirement")
+                          if p.data.get("project_id") == project_id and p.state in ("SUPERSEDED", "WITHDRAWN"))
+        out = []
+        for rid in gone:
+            if (project_id, rid) in self._retired:
+                continue
+            for h in store.requirement_superseded(CONTROLLER, rid):
+                out.append({"handle": h, "requirement": rid, "action": "RETIRED",
+                            "reason": "the test's requirement was superseded or withdrawn: a replacement is ordered"})
+            self._retired.add((project_id, rid))
+        return out + self._retire_unlaunchable(project_id, store)
+
+    def _retire_unlaunchable(self, project_id: str, store: Any) -> list[dict]:
+        """FR-07-5: the same for a test whose startup settings the replaced design no longer allows, once the new design has its
+        review (an obligation keeps its id when only the settings change)."""
+        with self.engine.store.read() as u:
+            rec = current_design_record(ReadView(u), project_id)
+            comp, _ = _compilation(rec)
+        if comp is None or not self._design_reviewed(project_id):
+            return []
+        key = (project_id, "design", design_record_digest(rec.data))
+        if key in self._retired:
+            return []
+        gone = store.design_replaced(CONTROLLER, comp.get("test_obligations") or (), comp.get("configuration"))
+        self._retired.add(key)
+        return [{"handle": h, "design": rec.entity_id, "action": "RETIRED",
+                 "reason": "the design in force does not allow the test's startup settings: a replacement is ordered"} for h in gone]
 
     def _read(self, project_id: str):
         with self.engine.store.read() as u:
@@ -226,7 +363,32 @@ class ProtectedTestJobs:
     def _refs_key(o: Mapping, reqs: Mapping, ddig: str) -> tuple[list, str]:
         refs = sorted(({"id": r, "version": int(reqs[r].data.get("version", 1))}
                        for r in {criterion_requirement(c) for c in o["criteria"]}), key=lambda x: x["id"])
-        return refs, record_digest({"obligation": o["id"], "design": ddig, "requirements": refs})
+        return refs, record_digest({"obligation": o["id"], "design": ddig, "requirements": refs,
+                                    **({"criterion": o["criterion"]} if o.get("criterion") else {})})
+
+    @staticmethod
+    def _for_criterion(o: Mapping, criterion: str) -> dict:
+        """The obligation as a further order for ONE of its criteria sees it (E2E-04): that criterion, its own key."""
+        return dict(o, criteria=[criterion], criterion=criterion)
+
+    def _uncovered(self, view: Any, project_id: str, comp: Mapping, tier2: list, status: Mapping, store: Any) -> list[dict]:
+        """E2E-04, DEC28B-01: the order for each criterion of an obligation that no usable test of that obligation exercises. An
+        obligation still waiting for its first test waits (that test may be filed under any of its criteria)."""
+        served = served_criteria(view, project_id, comp)
+        ready = [o for o in tier2 if status.get(o["id"]) == "READY" and served.get(o["id"])]
+        have = store.criterion_status(CONTROLLER, purpose=PURPOSE, obligation_ids=sorted(o["id"] for o in ready)) if ready else {}
+        return [dict(self._for_criterion(o, c), awaiting=have[o["id"]].get(c) == "AWAITING_TEST_REVIEW")
+                for o in ready for c in served[o["id"]] if have[o["id"]].get(c) != "READY"]
+
+    @staticmethod
+    def _no_route(view: Any, project_id: str, comp: Mapping) -> dict[str, str]:
+        """{obligation: why no test for it can be admitted}, by the rule of protected_test.submit (route_problem_for_test): no author run is
+        ordered, or ordered again, for it. It stays without a test, so every gate that asks for one stays shut, and the design stage asks its
+        author or the owner (capability_gaps); it is ordered as soon as a corrected design or requirement gives it a route."""
+        from asmh.verify.capabilities import design_defect, design_routes
+        from asmh.verify.product_loop import criteria_texts
+        return {oid: str(why) for oid, (route, why) in design_routes(comp, criteria_texts=criteria_texts(view, project_id)).items()
+                if route is None and not design_defect(why)}
 
     def order_missing(self, project_id: str) -> list[dict]:
         rec, reqs, jobs = self._read(project_id)
@@ -238,26 +400,44 @@ class ProtectedTestJobs:
         ddig = design_record_digest(rec.data)
         current = {self._refs_key(o, reqs, ddig)[1] for o in tier2 if o.get("criteria")
                    and not {criterion_requirement(c) for c in o["criteria"]} - set(reqs)}
+        current |= {self._refs_key(self._for_criterion(o, c), reqs, ddig)[1] for o in tier2 for c in o.get("criteria") or ()
+                    if criterion_requirement(c) in reqs}
         out = self._supersede(project_id, rec, jobs, current)
         jobs = {k: t for k, t in jobs.items() if k in current}
         if not tier2:
             return out
+        if not self._design_reviewed(project_id):              # CORE2-07: no paid author run for a design nobody accepted
+            return out + [{"action": "WAITING", "design": rec.entity_id, "reason": UNREVIEWED}]
+        from asmh.verify.methods import methods_problem
+        with self.engine.store.read() as u:                    # no paid author run on a way of verifying nobody has signed
+            unsigned = methods_problem(ReadView(u), project_id, self.engine.confirmed_methods)
+        if unsigned:
+            return out + [{"action": "WAITING", "design": rec.entity_id, "reason": unsigned}]
         store = self.protected_store_of(project_id)
         if store is None:
             return out + [{"action": "NO_STORE", "reason": "no protected test store composed for the project (fail closed)"}]
+        out += self.retire_superseded(project_id, store)
         status = store.obligation_status(CONTROLLER, purpose=PURPOSE, obligation_ids=[o["id"] for o in tier2])
         with self.engine.store.read() as u:
             view = ReadView(u)
             reworks = [thaw(p.data) for p in view.projections(f"record:{REWORK_RECORD}")
                        if p.data.get("project_id") == project_id]
-            answered = {r.get("dispute") for r in reworks if r.get("dispute")}
+            answered = {(r.get("dispute"), r.get("key")) for r in reworks if r.get("dispute")}
             spent = {r["key"]: r for r in reworks if r.get("status") == "ESCALATED"}
-            # run 35: a dispute the failure route raised and no rework slot answered yet (one per obligation)
+            # run 35: a dispute the failure route raised (one per obligation); each order key it touches answers it once
             disputes = {p.data["obligation_id"]: thaw(p.data) for p in view.projections(f"record:{DISPUTE_RECORD}")
-                        if p.data.get("project_id") == project_id and p.entity_id not in answered}
-        for o in tier2:
+                        if p.data.get("project_id") == project_id}
+            further = self._uncovered(view, project_id, comp, tier2, status, store)
+            noway = self._no_route(view, project_id, comp)
+        for o in [*tier2, *further]:
             oid, st = o["id"], status.get(o["id"], "MISSING")
+            if o.get("criterion"):              # E2E-04: a criterion of READY obligations that no test exercises
+                st = "AWAITING_TEST_REVIEW" if o["awaiting"] else "MISSING"
             if st == "READY":
+                continue
+            if st == "AWAITING_RETIREMENT":     # DEC28-02: its new test is there, and the owner has not signed that the old one leaves
+                out.append({"obligation": oid, "action": "AWAITING_RETIREMENT", "reason": "a test that was set aside leaves the suite by the "
+                            "owner's signature only (PROTECTED_TEST retire; \"tests\" in questions.json has the command)"})
                 continue
             if st == "AWAITING_TEST_REVIEW":
                 out.append({"obligation": oid, "action": "AWAITING_TEST_REVIEW",
@@ -270,6 +450,10 @@ class ProtectedTestJobs:
                 continue
             refs, key = self._refs_key(o, reqs, ddig)
             prior = jobs.get(key)
+            if oid in noway and (prior is None or prior.state in ENDED):
+                # E07, 31 Dec 2026: ten such jobs ran three times each, every test refused by protected_test.submit for this very reason
+                out.append({"obligation": oid, "action": "NO_ROUTE", "reason": noway[oid]})
+                continue
             if key in spent:                    # the rework bound of this key is spent: the owner decides, no new job
                 act = {"action": "REWORK_ESCALATED"}
                 if self.waits is not None:      # the bounded wait: a lapsed ask asked again, a decision used once
@@ -279,6 +463,9 @@ class ProtectedTestJobs:
                             **act})
                 continue
             dispute = disputes.get(oid)
+            if dispute is not None and ((dispute["id"], key) in answered or (
+                    o.get("criterion") and o["criterion"] not in (dispute.get("criteria") or ()))):
+                dispute = None
             if dispute is not None and (prior is None or prior.state in ENDED):
                 out.append(self._after_dispute(project_id, rec, ddig, o, refs, key, dispute, reworks))
                 continue
@@ -325,6 +512,16 @@ class ProtectedTestJobs:
         return out
 
     def bind_reviews(self, project_id: str) -> list[dict]:
+        """:meth:`_bind_reviews`; then the text of a test that nobody is asked about any more goes from the owner's folder."""
+        out = self._bind_reviews(project_id)
+        if self.waits is not None:
+            try:
+                self._lay_out(project_id, {})
+            except AsmhError as e:                                    # keys revoked, the service away: their own rules take the files
+                out.append({"action": "OWNER_FILES_LEFT", "reason": f"{type(e).__name__}: {e.detail}"[:300]})
+        return out
+
+    def _bind_reviews(self, project_id: str) -> list[dict]:
         """Worker step for critical tests awaiting their TEST_REVIEW: bind a GRANTED review into the store (BOUND; the store
         re-checks binds and the human decision and may refuse: REFUSED), keep waiting on a live REQUESTED one bound to the
         test as it is now (REQUESTED), report a DENIED one (DENIED, never asked again for the same binding), and otherwise
@@ -332,6 +529,7 @@ class ProtectedTestJobs:
         store = self.protected_store_of(project_id)
         if store is None:
             return [{"action": "NO_STORE", "reason": "no protected test store composed for the project (fail closed)"}]
+        self.retire_superseded(project_id, store)
         items = store.awaiting_review(CONTROLLER, purpose="TEST_REVIEW binding (FR-VR-06)")
         if not items:
             return []
@@ -339,7 +537,9 @@ class ProtectedTestJobs:
             aps = [(p.entity_id, p.state, thaw(p.data)) for p in ReadView(u).projections("approval")
                    if p.data.get("project_id") == project_id and p.data.get("kind") == "TEST_REVIEW"
                    and (p.data.get("subject") or {}).get("type") == REVIEW_SUBJECT]
-        out, denied = [], []
+            yes = {p.data.get("approval") for p in ReadView(u).projections(f"record:{REWORK_RECORD}")
+                   if p.data.get("project_id") == project_id and p.data.get("status") == ACCEPTED}
+        out, denied, reviewed = [], [], self._design_reviewed(project_id)
         for it in items:
             h = it["handle"]
             mine = [(rid, st, d) for rid, st, d in aps if (d.get("subject") or {}).get("id") == h
@@ -355,35 +555,69 @@ class ProtectedTestJobs:
                 view = {k: v for k, v in d.items() if k != "subject"}
                 view.update({"id": rid, "state": "GRANTED"})
                 try:
-                    store.record_review(CONTROLLER, h, view)
+                    signed = self._signature(project_id, store, h)
+                    store.record_review(CONTROLLER, h, view, **({"signed": signed} if signed else {}))
                     out.append({"handle": h, "approval": rid, "action": "BOUND"})
                 except AsmhError as e:
                     out.append({"handle": h, "approval": rid, "action": "REFUSED", "reason": str(e)})
             elif "REQUESTED" in by:
                 out.append({"handle": h, "approval": by["REQUESTED"], "action": "REQUESTED"})
-            elif "DENIED" in by:
+            elif "DENIED" in by and not (by["DENIED"] in yes and reviewed and self.approvals is not None):
                 denied.append((it, by["DENIED"]))
                 continue
             elif self.approvals is None:
                 out.append({"handle": h, "action": "WAITING", "reason": "no approval service composed to request a review"})
-            else:
+            elif not reviewed:
+                out.append({"handle": h, "action": "WAITING", "reason": UNREVIEWED})
+            else:                  # never asked, lapsed, or denied for a question the owner has since answered with a yes
                 rid = _request_review(self.approvals, project_id, it, CONTROLLER, self.review_role, attempt=len(mine))
                 out.append({"handle": h, "approval": rid, "action": "REQUESTED_NEW"})
-        oblig_of = {it["handle"]: it.get("obligation_id") for it in items}
-        pending = {oblig_of[o["handle"]] for o in out}          # obligations with a newer test under review
+        # E2E-04: a denial answers for its obligation while that has no usable test, then for the test's own criterion
+        have = store.obligation_status(CONTROLLER, purpose="denied TEST_REVIEW (FR-VR-06)", obligation_ids=sorted(
+            {it["obligation_id"] for it in items if it.get("obligation_id")}))
+        slot = {it["handle"]: (it.get("obligation_id"), it.get("criterion") if have.get(it.get("obligation_id")) == "READY"
+                               else None) for it in items}
+        pending = {slot[o["handle"]] for o in out}              # what a newer test is under review for
         decided = {rid: (d.get("decided_at") or "", d.get("created_at") or "") for rid, _, d in aps}
-        latest: dict = {}                                       # per obligation, the most recently denied test
+        latest: dict = {}                                       # per slot, the most recently denied test
         for it, rid in denied:
-            o = it.get("obligation_id")
+            o = slot[it["handle"]]
             if o not in latest or (decided.get(rid, ("", "")), rid) > (decided.get(latest[o][1], ("", "")), latest[o][1]):
                 latest[o] = (it, rid)
+        # E2E-07: the denied test stays listed for ever; once its obligation has a usable test and its criterion one too
+        # (or the design no longer asks for one), the denial is answered: no rework, no spent bound, no escalation
+        wanted = self._unexercised(project_id, store) if any(o[1] for o in latest) else set()
         for it, rid in denied:
-            if latest[it.get("obligation_id")][1] != rid:
+            if not reviewed:                                    # CORE2-07: a rework would write the test of this design
+                out.append({"handle": it["handle"], "approval": rid, "action": "DENIED", "reason": UNREVIEWED})
+                continue
+            o = slot[it["handle"]]
+            if o[1] is not None and o not in wanted:
+                out.append({"handle": it["handle"], "approval": rid, "action": "DENIED",
+                            "reason": "an accepted test of the obligation answers the denial: no rework"})
+                continue
+            if latest[o][1] != rid:
                 out.append({"handle": it["handle"], "approval": rid, "action": "DENIED",
                             "reason": "a later test of this obligation was denied too; the rework answers that one"})
                 continue
-            out.append(self._after_denial(project_id, it, rid, newer_pending=it.get("obligation_id") in pending))
+            out.append(self._after_denial(project_id, it, rid, newer_pending=o in pending, criterion=o[1]))
         return out
+
+    def _signature(self, project_id: str, store: Any, handle: str) -> dict | None:
+        """The owner's signed yes to this test, for the verification controller's service, which takes no person's word unsigned (DEC28-01)."""
+        from asmh.verify.owner_test_review import signature_of
+        facts = store.review_facts(CONTROLLER, handle, purpose="TEST_REVIEW binding (FR-VR-06)")
+        with self.engine.store.read() as u:
+            return signature_of(ReadView(u), project_id, facts)
+
+    def _unexercised(self, project_id: str, store: Any) -> set[tuple[str, str]]:
+        """(obligation, criterion) for each criterion a tier-2 obligation of the current design serves that no usable test of it exercises."""
+        with self.engine.store.read() as u:
+            view = ReadView(u)
+            comp, _ = _compilation(current_design_record(view, project_id))
+            served = {} if comp is None else served_criteria(view, project_id, comp)
+        have = store.criterion_status(CONTROLLER, purpose=PURPOSE, obligation_ids=sorted(served))
+        return {(o, c) for o, cs in served.items() for c in cs if have.get(o, {}).get(c) != "READY"}
 
     def _launch_problems(self, project_id: str, item: Mapping) -> list[str]:
         """CR-0020 at TEST_REVIEW binding: the test's launch settings against the CURRENT approved design (a design
@@ -400,12 +634,21 @@ class ProtectedTestJobs:
             rec["criterion"] = next(iter(ob.get("criteria") or ()), None)
         return LAUNCH.launch_problems(rec, ob, comp.get("configuration"))
 
+    def _design_reviewed(self, project_id: str) -> bool:
+        """CORE2-07: tests are written, reviewed and reworked for a design its reviewer accepted. The review binds the
+        current record's digest (arch: manual_design_reviewed), so a replaced design waits for its own review. Its age does
+        not matter here: a review that passed its date after the build began must not stop the repair of a test."""
+        with self.engine.store.read() as u:
+            return manual_design_reviewed(ReadView(u), project_id)
+
     # ------------------------------------------------------------------ bounded rework (CR-0016 revision 2)
-    def _after_denial(self, project_id: str, item: Mapping, approval_id: str, *, newer_pending: bool = False) -> dict:
+    def _after_denial(self, project_id: str, item: Mapping, approval_id: str, *, newer_pending: bool = False,
+                      criterion: str | None = None) -> dict:
         """A DENIED TEST_REVIEW of the test as it is now: ONE rework job (or, past MAX_REWORK for the order key, the
         owner's escalation). Never grants, re-requests the same review or changes the reviewer. Waits (DENIED) while a
         newer test of the obligation is under review or an authoring job of its key is open; a rework job that ended
-        without a usable test takes the next slot of the same bound."""
+        without a usable test takes the next slot of the same bound. ``criterion`` (E2E-04): the obligation has a usable
+        test and only this criterion of it lacks one; the rework is for it, under its own order key."""
         h = item["handle"]
         base = {"handle": h, "approval": approval_id}
         with self.engine.store.read() as u:
@@ -415,7 +658,7 @@ class ProtectedTestJobs:
             reqs = {p.entity_id: p for p in view.projections("requirement") if p.data.get("project_id") == project_id}
             reworks = [thaw(p.data) for p in view.projections(f"record:{REWORK_RECORD}")
                        if p.data.get("project_id") == project_id]
-            findings = decision_checks(view, approval_id)
+            findings, questions = decision_checks(view, approval_id), open_questions(view, approval_id)
         oblig = None if comp is None else next((o for o in comp["test_obligations"]
                                                 if o.get("id") == item.get("obligation_id") and o.get("tier") == 2), None)
         if oblig is None or not oblig.get("criteria") \
@@ -423,6 +666,8 @@ class ProtectedTestJobs:
             return {**base, "action": "DENIED",
                     "reason": f"the denied test's obligation is not a tier-2 obligation of the current design "
                               f"({why or 'not found'}); no rework ordered"}
+        if criterion is not None:
+            oblig = self._for_criterion(oblig, criterion)
         _, _, jobs = self._read(project_id)
         ddig = design_record_digest(rec.data)
         refs, key = self._refs_key(oblig, reqs, ddig)
@@ -446,6 +691,8 @@ class ProtectedTestJobs:
                    "requirement": dict(item["requirement"]), "findings": dict(findings)}]
         body = {"id": rid, "key": key, "obligation_id": oblig["id"], "handle": h, "approval": approval_id,
                 "digest": item["body_digest"], "findings": dict(findings), "attempt": n + 1,
+                **({"questions": questions, "criterion": item.get("criterion"), "requirement": dict(item["requirement"])}
+                   if escalate and questions else {}),
                 "status": "ESCALATED" if escalate else "REWORK_TASK", "task": tid}
         task_data = None if escalate else self._task_data(project_id, rec, ddig, oblig, refs, key,
                                                           rework={"attempt": n + 1, "record": rid}, reason=reason)
@@ -547,25 +794,34 @@ class ProtectedTestJobs:
         GRANT of THIS slot's ask (owner_decision: the wait's own ask, bound to its escalation digest) is used once:
         the slot is RELEASED (one more bounded round) and the wait DISPOSED. A GRANT of an earlier slot's ask (its use
         committed, its disposal lost) is disposed of and never applied to this slot. A DENY is durable (REWORK_DENIED:
-        never asked again, listed by WaitBounds.denied). A lapsed ask is asked again by ``escalate`` (REASK)."""
+        never asked again, listed by WaitBounds.denied). A lapsed ask is asked again by ``escalate`` (REASK).
+        CR-0024 amendment 1: when only open questions speak against the last test, more of the same work answers none of them. The owner is
+        asked about that test instead; the yes accepts it (slot ACCEPTED, one new review of the same body), the no is the durable DENY."""
         key = rework_wait_key(body["key"])
+        questions = [str(q) for q in body.get("questions") or ()]
+        words = self._question(project_id, body) if questions else ""
         dec = self.waits.owner_decision(project_id, key)
         if dec is not None and dec[0] == "GRANTED":
             mine = ((self.waits.record(project_id, key) or {}).get("escalation") or {}).get("details") or {}
             if mine.get("rework") == body["id"]:
-                if not self._release_slot(project_id, body["id"], dec[1]):
+                if not self._release_slot(project_id, body["id"], dec[1], accepted=mine.get("questions")):
                     return {"action": "REWORK_ESCALATED", "escalation": dec[1],
                             "reason": "another step is using the owner's decision; re-read next step"}
                 self.waits.dispose(project_id, key, approval=dec[1])
+                if mine.get("questions"):
+                    return {"action": "TEST_QUESTION_ACCEPTED", "escalation": dec[1],
+                            "reason": "the owner accepted the test with its open question recorded; it is reviewed once more"}
                 return {"action": "REWORK_RELEASED", "escalation": dec[1],
                         "reason": f"the owner granted another bounded round of {MAX_REWORK} rework jobs"}
             self.waits.dispose(project_id, key, approval=dec[1])     # an earlier slot's decision: already used
         r = self.waits.escalate(
             project_id, key,
             f"the rework bound of protected-test obligation {body.get('obligation_id')} is spent ({body.get('attempt')} "
-            f"rework slots): the owner decides (GRANT: another bounded round of {MAX_REWORK}; DENY: no more rework)",
+            f"rework slots): the owner decides (GRANT: another bounded round of {MAX_REWORK}; DENY: no more rework)" if not questions else
+            words,
             details={"rework": body["id"], "obligation": body.get("obligation_id"), "key": body["key"],
-                     "handle": body.get("handle"), "digest": body.get("digest")},
+                     "handle": body.get("handle"), "digest": body.get("digest"),
+                     **({k: body.get(k) for k in ("criterion", "requirement", "questions")} if questions else {})},
             hold=False)                         # ask-only, as before: a spent rework bound never held the project
         if r["action"] == "DENIED":
             return {"action": "REWORK_DENIED", "escalation": r.get("escalation"),
@@ -573,25 +829,79 @@ class ProtectedTestJobs:
         return {"action": "REWORK_ESCALATED", "escalation": r.get("escalation"),
                 **({"asked_again": True} if r["action"] == "ESCALATION_REASKED" else {})}
 
-    def _release_slot(self, project_id: str, rid: str, approval: str) -> bool:
+    def _question(self, project_id: str, body: Mapping) -> str:
+        """The words of the ask, and the text of the test where only the owner reads it (V-TCA-02)."""
+        from asmh.verify.product_loop import criteria_texts
+        with self.engine.store.read() as u:
+            criterion = criteria_texts(ReadView(u), project_id).get(str(body.get("criterion")))
+        handle, where = str(body["handle"]), ""
+        if self.waits.owner_decision(project_id, rework_wait_key(body["key"])) is None:             # asked, or about to be
+            try:
+                where = self._lay_out(project_id, {handle: "The question: ".join(question_words(body, criterion))}).get(handle, "")
+            except AsmhError as e:
+                where = f"it cannot be laid out now ({type(e).__name__}: {e.detail[:120]})"
+        head, asked = question_words(body, criterion, short=300)
+        if callable(getattr(self.protected_store_of(project_id), "owner_questions", None)):
+            head += "YES counts with your signature: the command is in questions.json under tests. "
+        head += f"READ THE TEST FIRST: {where or 'this run has no folder for the owner, ask for the text'}. The question: "
+        room = MAX_WORDS - len(head)
+        return head + (asked if len(asked) <= room else asked[:max(room - 30, 0)] + " ... (all of it in that file)")
+
+    def _lay_out(self, project_id: str, asked: Mapping[str, str]) -> dict[str, str]:
+        """Puts the tests in ``asked`` where the owner reads them, and takes those away that nobody is asked about any more. The
+        verification controller's service writes into its own folder; a store with its bodies in this process into the owner's."""
+        store = self.protected_store_of(project_id)
+        keep = []
+        with self.engine.store.read() as u:
+            view = ReadView(u)
+            for p in view.projections(f"record:{REWORK_RECORD}"):
+                if p.data.get("project_id") == project_id and p.data.get("status") == "ESCALATED" and p.data.get("questions"):
+                    esc = (self.waits.record(project_id, rework_wait_key(p.data["key"])) or {}).get("escalation") or {}
+                    ask = view.projection("approval", str(esc.get("approval")))
+                    if ask is not None and ask.state == "REQUESTED" and (esc.get("details") or {}).get("rework") == p.entity_id:
+                        keep.append(str(p.data.get("handle")))
+        if callable(getattr(store, "owner_questions", None)):
+            got = store.owner_questions(asked=dict(asked), keep=keep)
+            return {h: f"{path} (the verification controller's, read with sudo)" for h, path in got.items()}
+        if store is None or self.owner_folder is None:
+            return {}
+        return write_questions(Path(self.owner_folder) / project_id / "test-questions", store, asked, keep)
+
+    def _release_slot(self, project_id: str, rid: str, approval: str, *, accepted: Any = None) -> bool:
+        """The owner's yes used once: RELEASED (another bounded round), or ACCEPTED with the words of the ask when it was about a question."""
         with self.engine.store.read() as u:
             p = ReadView(u).projection(f"record:{REWORK_RECORD}", rid)
         if p is None or p.data.get("status") != "ESCALATED":
             return False
         try:
-            self.engine.put_record(REWORK_RECORD, rid, {**thaw(p.data), "status": "RELEASED",
-                                                        "released": {"approval": approval, "at": self.clock()}},
+            new = {"status": "RELEASED", "released": {"approval": approval, "at": self.clock()}}
+            if accepted:
+                asked = (self.waits.record(project_id, rework_wait_key(p.data["key"])) or {}).get("escalation")
+                new = {"status": ACCEPTED, "accepted": approval, "asked": owner_answer(asked)}
+            self.engine.put_record(REWORK_RECORD, rid, {**thaw(p.data), **new},
                                    project_id=project_id, actor=dict(CONTROLLER),
                                    idempotency_key=f"test-rework-release:{rid}", expected_version=p.version)
             return True
         except Conflict:
             return False
 
+    def _sibling_rules(self, project_id: str, obligation_id: str) -> str:
+        """Every test of an obligation launches the same way and observes the same disk expectation (CR-0020, CR-0022:
+        admission refuses another): what the obligation's usable test declared, for the author of its next one."""
+        store = self.protected_store_of(project_id)
+        mine = store.usable_tests(CONTROLLER, obligation_id, purpose=PURPOSE)[:1] if store is not None else []
+        f = store.review_facts(CONTROLLER, mine[0]["handle"], purpose=PURPOSE) if mine else {}
+        return "".join(f"; it declares exactly test.{k} = {json.dumps(thaw(f[k]), sort_keys=True)}, as every test of the "
+                       "obligation must" for k in ("launch", "disk") if f.get(k))
+
     def _task_data(self, project_id: str, rec, ddig: str, obligation: Mapping, refs: list, key: str, *, tid: str = "",
                    rework: Mapping | None = None, reason: list | None = None) -> dict:
         oid = obligation["id"]
         objective = (f"author the protected test for obligation {oid} (criteria {list(obligation['criteria'])}) of the "
                      f"current design compilation")
+        if obligation.get("criterion"):
+            objective += (": the obligation's other test exercises another criterion; this one exercises exactly this "
+                          "criterion")
         if rework is not None and rework.get("dispute"):
             objective = (f"rework (attempt {rework['attempt']} of {MAX_REWORK}): the protected test of obligation {oid} "
                          f"failed on distinct candidates of the build task and is disputed as possibly not satisfiable "
@@ -604,6 +914,11 @@ class ProtectedTestJobs:
         elif rework is not None:
             objective = (f"rework (attempt {rework['attempt']} of {MAX_REWORK}): a reviewer DENIED the protected test of "
                          f"obligation {oid}; author a new test that resolves the denial (CR-0016)")
+        if rework is not None and obligation.get("criterion"):
+            objective += f". It exercises criterion {obligation['criterion']}"
+        objective += _BARE_ANSWER
+        if obligation.get("criterion"):
+            objective += self._sibling_rules(project_id, oid)
         task = order_verification_job(
             ordered_by=CONTROLLER, task_id=tid or rework_task_id(rework["record"]), project_id=project_id,
             assurance_type="TEST_AUTHORING",
@@ -628,5 +943,5 @@ class ProtectedTestJobs:
         return tid
 
 
-__all__ = ["ENDED", "MAX_ESCALATION_ASKS", "MAX_REWORK", "rework_wait_key", "ORDER_KEY", "REWORK_RECORD", "ProtectedTestJobs", "decision_checks", "criterion_requirement", "protected_test_binds", "review_binds",
-           "review_request_port", "rework_id", "rework_task_id"]
+__all__ = ["accepted_test", "open_questions", "ENDED", "MAX_ESCALATION_ASKS", "MAX_REWORK", "rework_wait_key", "ORDER_KEY", "REWORK_RECORD", "ProtectedTestJobs", "decision_checks", "criterion_requirement", "protected_test_binds", "review_binds",
+           "review_request_port", "rework_id", "rework_task_id", "served_criteria", "suite_status"]

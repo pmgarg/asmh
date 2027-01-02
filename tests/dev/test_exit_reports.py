@@ -120,8 +120,11 @@ def test_extra_fields_refused():
 
 
 # ---------------------------------------------------------------- S0.3.9 / IR05 claims
-def comp(md, lo, hi, claimed, p_holm=0.01, n=12, q="ACCEPTANCE"):
-    return {"candidate": "asmh", "baseline": "bon", "mean_difference": md, "corrected_interval": [lo, hi],
+def comp(md, lo, hi, claimed, p_holm=0.01, n=12, q="ACCEPTANCE", lost=(0, 0), second=None):
+    more = {} if lost is None else {"lost_trials": dict(zip(("candidate", "baseline"), lost))}
+    if second:
+        more["if_lost_passed"] = dict(zip(("mean_difference", "corrected_interval", "p_holm"), second))
+    return {**more, "candidate": "asmh", "baseline": "bon", "mean_difference": md, "corrected_interval": [lo, hi],
             "p_value": p_holm, "p_holm": p_holm, "claimed": claimed, "n_tasks": n, "qualification": q}
 
 
@@ -134,6 +137,23 @@ def comp(md, lo, hi, claimed, p_holm=0.01, n=12, q="ACCEPTANCE"):
     (comp(0.06, 0.01, 0.11, "BETTER", n=1), False),              # one task: not qualified
     (comp(0.06, 0.01, 0.11, "NOT_QUALIFIED", n=1), True),
     (comp(0.06, 0.01, 0.11, "BETTER", q="DESCRIPTIVE"), False),
+    # V-SBX-01: a difference that rests on lost trials
+    (comp(0.06, 0.01, 0.11, "BETTER", lost=None), False),                                       # not said how many were lost
+    (comp(0.06, 0.01, 0.11, "BETTER", lost=(0, 3)), False),                                     # lost, and no second analysis
+    (comp(0.06, 0.01, 0.11, "BETTER", lost=(0, 3), second=(0.0, [-0.02, 0.02], 1.0)), False),
+    (comp(0.06, 0.01, 0.11, "NOT_ESTABLISHED", lost=(0, 3), second=(0.0, [-0.02, 0.02], 1.0)), True),
+    (comp(0.06, 0.01, 0.11, "BETTER", lost=(0, 3), second=(0.05, [0.01, 0.1], 0.02)), True),        # it holds all the same
+    (comp(0.06, 0.01, 0.11, "NOT_ESTABLISHED", lost=(0, 3), second=(0.05, [0.01, 0.1], 0.02)), False),
+    (comp(0.06, 0.01, 0.11, "BETTER", lost=(0, 3), second=(0.05, [0.01, 0.1], 0.2)), False),        # only the test disagrees
+    (comp(0.06, 0.01, 0.11, "BETTER", lost=(0, 3), second=(0.09, [0.05, 0.1], 0.01)), False),       # larger than before: not that analysis
+    (comp(0.06, 0.01, 0.11, "BETTER", lost=(0, 3), second=(0.06, [0.01, 0.11], 0.01)), False),      # V-QAA-05: the first figures copied
+    (comp(-0.06, -0.11, -0.01, "WORSE", lost=(3, 0), second=(-0.06, [-0.11, -0.01], 0.01)), False),
+    (comp(0.06, 0.01, 0.11, "BETTER", lost=(3, 0), second=(0.06, [0.01, 0.11], 0.01)), True),       # only the better side lost some: nothing moves
+    (comp(0.06, 0.01, 0.11, "NOT_ESTABLISHED"), False),                                         # nothing was lost
+    (comp(-0.06, -0.11, -0.01, "WORSE", lost=(3, 0), second=(0.0, [-0.02, 0.02], 1.0)), False),
+    (comp(-0.06, -0.11, -0.01, "NOT_ESTABLISHED", lost=(3, 0), second=(0.0, [-0.02, 0.02], 1.0)), True),
+    (comp(0.0, -0.02, 0.02, "NO_DIFFERENCE", lost=(0, 3)), True),
+    (comp(0.0, -0.02, 0.02, "NO_DIFFERENCE", lost=None), True),
 ])
 def test_claims_must_match_statistics(c, ok):
     t = t0()
@@ -143,6 +163,37 @@ def test_claims_must_match_statistics(c, ok):
     else:
         with pytest.raises(PolicyDenied):
             check_exit_report(t)
+
+
+def test_a_loss_anywhere_in_the_family_asks_every_difference_for_its_second_analysis():
+    """The p values are corrected together, so another comparison's lost trials can take a claim away too."""
+    t = t0()
+    t["optimisation_target"]["statistics"]["comparisons"] = [comp(0.06, 0.01, 0.11, "BETTER"), {**comp(0.0, -0.02, 0.02, "NO_DIFFERENCE", lost=(0, 1)), "baseline": "seq"}]
+    with pytest.raises(PolicyDenied) as e:
+        check_exit_report(t)
+    assert any("asmh vs bon" in x and "if_lost_passed" in x for x in e.value.extensions["issues"])
+
+
+@pytest.mark.parametrize("lost,rates", [((), {}), (("plain",), {}), (("asmh",), {}), (("plain",), {"plain": 0.0}), ((), {"asmh": 1.0}), (("seq",), {"asmh": 1.0})])
+def test_the_exit_report_says_what_the_evaluation_report_says(lost, rates):
+    """Composed: the runner's own comparisons, copied into an exit report, are accepted with the runner's verdict and with no other."""
+    from tests.dev.test_eval_runner import EQUAL, TASKS, Table, run, spec
+    rep = run(spec(purpose="ACCEPTANCE"), Table({**EQUAL, **rates}, infra={(c, t, 1) for c in lost for t in TASKS[:None if not rates else 1]}))
+    for x in rep["comparisons"]:
+        x = dict(x)
+        said, ci = x.pop("verdict"), x.pop("corrected_interval")
+        x.pop("mmi")
+        for claimed in ("BETTER", "WORSE", "NOT_ESTABLISHED", "NO_DIFFERENCE", "INCONCLUSIVE"):
+            t = t0()
+            t["optimisation_target"]["statistics"]["comparisons"] = [
+                {**{"lost_trials": {"candidate": 0, "baseline": 0}}, **x, "corrected_interval": [ci["low"], ci["high"]], "claimed": claimed}]
+            t["optimisation_target"]["statistics"]["mmi"] = rep["mmi"]
+            if claimed == said:
+                check_exit_report(t)
+            else:
+                with pytest.raises(PolicyDenied) as e:
+                    check_exit_report(t)
+                assert all("statistics support" in p for p in e.value.extensions["issues"]), e.value.extensions["issues"]
 
 
 # ---------------------------------------------------------------- IR06 trusted evidence
@@ -158,12 +209,15 @@ class Resolver:
     def __init__(self, **over):
         self.over = over
 
+    def trusted_failures(self, obligation_id, candidate_digest):
+        return [f"other:{obligation_id}"] if self.over.get(obligation_id, {}).get("failed_elsewhere") else []
+
     def resolve(self, ref):
         oid = ref.split(":", 1)[1]
         rec = dict(ref=ref, obligation_id=oid, candidate_digest=CAND, outcome="PASS",
                    verified_at=NOW - timedelta(days=1), verifier="independent-reviewer", trusted=True)
         rec.update(self.over.get(oid, {}))
-        return None if rec.get("missing") else EvidenceRecord(**{k: v for k, v in rec.items() if k != "missing"})
+        return None if rec.get("missing") else EvidenceRecord(**{k: v for k, v in rec.items() if k not in ("missing", "failed_elsewhere")})
 
 
 def test_arbitrary_evidence_strings_are_unverifiable_without_resolver():
@@ -177,6 +231,8 @@ def test_trusted_evidence_meets_criteria():
 
 @pytest.mark.parametrize("override,status", [
     ({"trusted": False}, "CRITERIA_NOT_MET"),
+    ({"problems": ("CI check python: failure",)}, "CRITERIA_NOT_MET"),
+    ({"failed_elsewhere": True}, "CRITERIA_NOT_MET"),
     ({"obligation_id": "FR-EV-02"}, "CRITERIA_NOT_MET"),
     ({"candidate_digest": "sha256:" + "cd" * 32}, "CRITERIA_NOT_MET"),
     ({"outcome": "FAIL"}, "CRITERIA_NOT_MET"),

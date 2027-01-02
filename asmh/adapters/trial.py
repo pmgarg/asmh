@@ -22,7 +22,8 @@ controller (always, in an evaluation trial) works in its OWN checkout of the pro
 ControlPlane.increment_workspace; the evidence re-verified at use; baseline 0 is the owner-accepted intake, CR-0010;
 no baseline: the start is refused, never a shared or fresh checkout). Every other run of a project shares one git
 repository under `<root>/projects/<project id>` (an empty initial commit, or a clone of `repo_of(project)`): planner
-runs mount it read-only (K5: pre-spec kinds are ro), and the builders of a project WITHOUT an integration controller (a
+runs mount it read-only (K5: pre-spec kinds are ro) until something is merged, then their own read-only checkout of the
+latest verified baseline (CORE2-02, ControlPlane.baseline_view), and the builders of a project WITHOUT an integration controller (a
 development trial with no merges, so no verified baseline) read-write, as B's role matrix says. CR-0014: a profile with no
 workspace mount (research; a VERIFICATION_JOB's assurance profile, e.g. test_author) works in its own read-only input
 store (K1 workspace.ref = the store name), and the adapter enforces it. The run's profile comes from committed state:
@@ -32,6 +33,8 @@ whole port.
 from __future__ import annotations
 
 import hashlib
+import os
+import shutil
 import subprocess
 import threading
 from datetime import datetime, timezone
@@ -43,7 +46,7 @@ from asmh.adapters.conformance import PROBE_MAX_AGE, ProbeLedger, run_suite
 from asmh.adapters.sdk import rfc3339
 from asmh.adapters.container.sandbox import ContainerSandboxBackend
 from asmh.adapters.container.stores import PRIMARY_STORE, expected_workspace
-from asmh.adapters.runflow import (chain_started, record_context_strategy, record_model_provenance, record_run_context,
+from asmh.adapters.runflow import (ROUTE_RECORD, chain_started, record_context_strategy, record_model_provenance, record_run_context,
                                    routing_gate, run_checkpointer)
 from asmh.adapters.workspaces import container_confinement_of, k1_workspace_of, run_profile
 from asmh.adapters.pi.adapter import IMAGE, PiAdapter
@@ -113,6 +116,13 @@ def context_model_port(model: Callable[[Mapping[str, Any]], Any], profiles: Any,
     return model_of
 
 
+def _route_params(store: Any, request: Mapping[str, Any]) -> Mapping[str, Any]:
+    """The parameters of the route this run was recorded to start on (routing_gate: before the start; none without a table)."""
+    with store.read() as u:
+        rec = u.projections.get(f"record:{ROUTE_RECORD}", request["run_id"])
+    return thaw(rec.data).get("params") or {} if rec is not None else {}
+
+
 def _delivered_reports():
     """D's reader of the defect reports delivered to a task (ws-d-cp31, asmh.verify.api.delivered_reports). Absent on
     a branch without D's failure route: then no task has delivered reports, and none are shown."""
@@ -162,7 +172,7 @@ class PiTrial:
         self._manifests: dict[str, dict[str, Any]] = {}
         self._lock = threading.Lock()
         self._checkout_lock = threading.RLock()         # one task checkout at a time (checkpoint 29)
-        self._increment_ports: dict[str, Any] = {}       # project id -> IncrementWorkspaces
+        self._increment_ports: dict[tuple[str, bool], Any] = {}       # (project id, view) -> IncrementWorkspaces
         self._opened: set[str] = set()                   # increment work trees made writable for the run's user
         self.cp: Any = None
         self.adapter = PiAdapter(workspace_root=self.root, model_profiles=list(model_profiles),
@@ -382,6 +392,7 @@ class PiTrial:
         self.adapter.model_profile_of = lambda req: (
             profiles(req.get("model_profile")) if profiles is not None and req.get("model_profile") else
             None if profiles is not None else profile_document)
+        self.adapter.route_params_of = lambda req: _route_params(cp.store, req)     # RUN-04: the pinned route's effort
         self.context = TaskContext(cp.store, bundles=self.bundles, model_of=context_model_port(model, profiles, profile_document),
                                    gateway_allows=gateway_allows, proposal_kinds_of=lambda role, kind: kinds_for(role, kind, composed),
                                    protected_of=protected_of,      # C4: D's protected bodies, reference criteria
@@ -447,9 +458,17 @@ class PiTrial:
     def live(self) -> list[str]:
         return [rid for rid in list(self.adapter._runs) if self.adapter.alive(rid)]
 
-    def close(self) -> None:
+    def close(self, *, stopped: bool = False) -> None:
+        """End every sandbox. ``stopped``: the trial was stopped by a signal, so no guest gets time to finish its own exit."""
+        from asmh.security.api import TRIAL_STOPPED
+        left: list[Exception] = []
         for rid in list(self.adapter._runs):
-            self.adapter.destroy(rid, reason="trial ended")
+            try:
+                self.adapter.destroy(rid, reason=TRIAL_STOPPED if stopped else "trial ended")
+            except Exception as exc:                     # one sandbox that does not end keeps no other one alive
+                left.append(exc)
+        if left:
+            raise left[0]
         if getattr(self, "b2", None) is not None:
             self.b2.close()
 
@@ -535,16 +554,21 @@ class PiTrial:
         ws = self.root / "projects" / pid
         with self._lock:
             if not (ws / ".git").is_dir():
+                # FR-13-5: made aside and renamed when it is complete; one left by a process that ended is ours by name, no run ever saw it
+                made = ws.parent / f".staging-{pid}"
+                if made.exists():
+                    shutil.rmtree(made)
                 repo = self._repo_of(pid) if self._repo_of is not None else None
                 if repo is not None:              # a clone of the project's repository (its default branch)
                     ws.parent.mkdir(parents=True, exist_ok=True)
-                    subprocess.run(["git", "clone", "-q", str(repo), str(ws)], check=True, capture_output=True)
+                    subprocess.run(["git", "clone", "-q", str(repo), str(made)], check=True, capture_output=True)
                 else:
-                    ws.mkdir(parents=True, exist_ok=True)
-                    g = ["git", "-C", str(ws), "-c", "user.name=asmh-trial", "-c", "user.email=trial@asmh.invalid"]
-                    subprocess.run(["git", "init", "-q", str(ws)], check=True)
+                    made.mkdir(parents=True)
+                    g = ["git", "-C", str(made), "-c", "user.name=asmh-trial", "-c", "user.email=trial@asmh.invalid"]
+                    subprocess.run(["git", "init", "-q", str(made)], check=True)
                     subprocess.run(g + ["commit", "-q", "--allow-empty", "-m", "project workspace"], check=True)
-                subprocess.run(["chmod", "-R", "a+rwX", str(ws)], check=True)
+                subprocess.run(["chmod", "-R", "a+rwX", str(made)], check=True)
+                os.rename(made, ws)
         return {"ref": f"projects/{pid}", "mode": mode}
 
     def verified_starts(self, project_id: str) -> bool:
@@ -557,9 +581,11 @@ class PiTrial:
         integrates = getattr(self.cp, "integrates", None)
         return bool(callable(integrates) and integrates(project_id))
 
-    def _increments(self, project_id: str) -> Any:
-        """The project's IncrementWorkspaces (C's RequestBuilder workspace port over A's increment_workspace)."""
-        inc = self._increment_ports.get(project_id)
+    def _increments(self, project_id: str, view: bool = False) -> Any:
+        """The project's IncrementWorkspaces (C's RequestBuilder workspace port over A's increment_workspace, or, for a
+        task that only reads the product, over its baseline_view)."""
+        key = (project_id, view)
+        inc = self._increment_ports.get(key)
         if inc is not None:
             return inc
         repo = self._repo_of(project_id) if self._repo_of is not None else None
@@ -567,9 +593,19 @@ class PiTrial:
         if repo is None or not callable(make):
             raise PolicyDenied(f"project {project_id}: no project repository or no increment workspace port composed: "
                                "a build task gets no checkout of the verified baseline (fail closed)")
-        inc = make(repo=repo, root=self.root)
-        self._increment_ports[project_id] = inc
+        inc = make(repo=repo, root=self.root, **({"view": True} if view else {}))
+        self._increment_ports[key] = inc
         return inc
+
+    def _reads_baseline(self, task: Mapping[str, Any], shared: Mapping[str, str]) -> bool:
+        """CORE2-02: whether a task that builds nothing reads the product from its own checkout of the latest verified
+        baseline: its profile mounts the workspace read-only and something was merged (or its checkout is recorded). The
+        shared clone is made at the project's first run and never moves: a planner of a repair or of a change read an
+        empty tree there."""
+        if shared["mode"] != "ro" or shared["ref"] != f"projects/{task['project_id']}" or self._repo_of is None:
+            return False
+        merged = getattr(self.cp, "merged_baseline", None)
+        return callable(merged) and (self._increment_record(task.get("id")) is not None or merged(task["project_id"]))
 
     def _increment_record(self, task_id: Any) -> Mapping[str, Any] | None:
         from asmh.adapters.workspaces import increment_record
@@ -586,18 +622,22 @@ class PiTrial:
         tree; reused only while it descends from the recorded commit). Before the first verified merge, baseline 0 is
         recorded by the integration controller from the owner's GRANTED, current DISCOVERY approval
         (ControlPlane.intake_baseline_due, CR-0010 item 2). No current baseline, a forged record, a planted path:
-        refused, never the shared project tree. Every other task: the project workspace (_project_workspace)."""
-        if task.get("kind") not in BUILD_KINDS:
-            return self._project_workspace(task)
+        refused, never the shared project tree. Every other task: the project workspace (_project_workspace), or, once
+        something was merged, its own read-only checkout of the latest verified baseline (_reads_baseline)."""
         pid, tid = task["project_id"], task.get("id")
-        if not self.verified_starts(pid) and self._increment_record(tid) is None:
+        view = task.get("kind") not in BUILD_KINDS
+        if view:
+            shared = self._project_workspace(task)
+            if not self._reads_baseline(task, shared):
+                return shared
+        elif not self.verified_starts(pid) and self._increment_record(tid) is None:
             # a development project that never integrated (no controller composed and none of its merge requests or
             # verified baselines in the log: ControlPlane.integrates): no verified baseline exists. Checkpoint 30: an
             # integrated project never comes here, also on a plane started again before its controller is composed
             return self._project_workspace(task)
         with self._checkout_lock:
-            inc = self._increments(pid)
-            if self._increment_record(tid) is None:
+            inc = self._increments(pid, view)
+            if not view and self._increment_record(tid) is None:
                 due = getattr(self.cp, "intake_baseline_due", None)
                 if callable(due):
                     due(pid)
