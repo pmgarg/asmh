@@ -58,14 +58,26 @@ wrong += [f"the tool does not start: {help_.stderr[-1500:]}"] if help_.returncod
 if wrong:
     sys.exit("NOT READY: " + "; ".join(wrong))
 put_away(DOWN)
-print(f"MAC READY. Leave this window open. It waits for {NAME}-sign-1.json in Downloads.", flush=True)
+print(f"MAC READY. Leave this window open. It waits for the next {NAME}-sign file in Downloads.", flush=True)
 done = set()
+
+
+def waiting():
+    """The file with the highest number, if it is not answered yet. The UAE computer's numbers go up over all runs, so a lower one is always an older question."""
+    found = [(int(m[1]), p) for p in DOWN.glob(f"{NAME}-sign-*.json") if (m := re.fullmatch(NAME + r"-sign-(\d+)\.json", p.name))]
+    if not found:
+        return None
+    n, p = max(found)
+    answer = DOWN / f"{NAME}-answers-{n}.json"
+    return None if (p.name, p.stat().st_mtime) in done or answer.is_file() and answer.stat().st_mtime >= p.stat().st_mtime else (n, p)
+
+
 while True:
-    new = sorted((int(m[1]), p) for p in DOWN.glob(f"{NAME}-sign-*.json") if (m := re.fullmatch(NAME + r"-sign-(\d+)\.json", p.name)) and (p.name, p.stat().st_mtime) not in done)
-    if not new:
+    new = waiting()
+    if new is None:
         time.sleep(2)
         continue
-    n, bundle = new[0]
+    n, bundle = new
     try:
         json.loads(bundle.read_text())
     except ValueError:                                        # still being copied

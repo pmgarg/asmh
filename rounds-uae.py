@@ -27,6 +27,12 @@ def put_away(folder):
             print(f"put away: {p.name} of an earlier run", flush=True)
 
 
+def last_number():
+    """The highest number a question ever had here, over all runs: the next one is higher, so no file of an earlier run has its name."""
+    used = [*X.glob("rounds-*/sign-*.json"), *X.glob("*-sign-*.json"), *X.glob("*-answers-*.json"), *X.glob("earlier-runs/*-sign-*.json"), *X.glob("earlier-runs/*-answers-*.json")]
+    return max([0, *(int(t) for p in used if (t := p.stem.rpartition("-")[2]).isdigit())])
+
+
 def say(text): print(time.strftime("%H:%M:%S"), text, flush=True)
 
 
@@ -95,7 +101,7 @@ while True:
     if run is None:
         time.sleep(20)
         continue
-    n = 1 + max([0, *(int(p.stem.rpartition("-")[2]) for p in KEEP.glob("sign-*.json"))])
+    n = 1 + last_number()
     bundle, to_mac, back = KEEP / f"sign-{n}.json", X / f"{NAME}-sign-{n}.json", X / f"{NAME}-answers-{n}.json"
     where = ("--state", STATE, "--reviews", reviews(run), "--runner", "DESKTOP-OTPPC3L")
     got = tool("collect", *where, "--out", bundle, "--wait-minutes", 1) if STATE.is_dir() else None
@@ -127,6 +133,7 @@ while True:
             time.sleep(30)
         say("The second part has begun.")
         continue
+    back.unlink(missing_ok=True)                              # no answer can be older than its question
     to_mac.write_bytes(bundle.read_bytes())
     say(f"ROUND {n}\n{got.stdout.strip()}\n>>> TeamViewer: copy {NAME}-sign-{n}.json from this computer's Downloads to the Mac's. {NAME}-answers-{n}.json comes back the same way.")
     wait_for(back)
