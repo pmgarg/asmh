@@ -100,3 +100,5 @@ while True:
         os.replace(part, out)
     done.add((bundle.name, bundle.stat().st_mtime))
     print(f">>> TeamViewer: copy {NAME}-answers-{n}.json from Downloads to the Downloads of the UAE computer.", flush=True)
+    if NAME == "e07":
+        print("!!! PRIVATE: this file can hold the private tests. It goes ONLY to the UAE computer by TeamViewer. NEVER upload it to the chat or to GitHub. !!!", flush=True)
