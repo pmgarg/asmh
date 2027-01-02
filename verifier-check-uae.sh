@@ -20,10 +20,12 @@ run)
   sudo cat $H/aggregate.json > $X/heldout-aggregate.json
   echo "CHECK RUN DONE. Send me this:"; cat $X/heldout-aggregate.json ;;
 status)
+  SUM=summary-$(date +%Y%m%d-%H%M%S).json                                 # a file of its own for every question: the gate never writes over an earlier one
   [ -s $X/heldout-result.json ] || { echo "STOP: heldout-result.json is not in asmh-exchange"; exit 1; }
   sudo git -C /opt/asmh-zones/src fetch -q origin
   for f in heldout-suite-approvals reviewers/register; do sudo git -C /opt/asmh-zones/src show origin/governance/phase1-controls:governance/$f.json | sudo tee $H/$(basename $f).json > /dev/null; done
   sudo install -o $C -g $C -m 600 $X/heldout-result.json $H/result.json
-  as asmh.evals.heldout_approval status --result $H/result.json --approvals $H/heldout-suite-approvals.json --register $H/register.json "${VM[@]}" --summary $H/summary.json || echo "(not in force)"
-  sudo cat $H/summary.json | tee $X/heldout-summary.json; echo; echo "STATUS DONE. Send me the lines above." ;;
+  as asmh.evals.heldout_approval status --result $H/result.json --approvals $H/heldout-suite-approvals.json --register $H/register.json "${VM[@]}" --summary $H/$SUM || echo "(not in force)"
+  sudo test -s $H/$SUM || { echo "STOP: the gate wrote no summary this time; no older one is shown. Send me the lines above"; exit 1; }
+  sudo cat $H/$SUM | tee $X/heldout-summary.json; echo; echo "STATUS DONE. Send me the lines above." ;;
 esac
