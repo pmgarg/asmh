@@ -49,7 +49,7 @@ def test_each_limit_of_the_request_is_a_requirement_of_its_own(monkeypatch):
     monkeypatch.setitem(F.REQUEST_TEXT, _Project.prj, P.TASK)
     for d in P.drafts(_Project):
         for text in (d["title"], d["statement"]):
-            named = [w for w in ("login", "database", "outside service", "web page", "8080", "standard library", "file or") if w in text.lower()]
+            named = [w for w in ("login", "database", "outside service", "web page", "8080", "standard library", "file or", "between requests") if w in text.lower()]
             assert len(named) <= 1, (d["title"], named)
         assert len(d["prohibitions"]) <= 1, d["title"]
 
