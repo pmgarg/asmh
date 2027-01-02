@@ -1,0 +1,37 @@
+{
+ "body": {
+  "closed_items": [],
+  "decision": "APPROVED",
+  "decision_ref": "owner's go for the second attempt of E07, USD 10",
+  "format_body": "asmh-protocol-review/2",
+  "protocol_digest": "sha256:ac9ceb3171c9c097cf6faeac76966eaa10e0c01dba610660f81d23b9e842c864",
+  "protocol_version": 3,
+  "reviewed_at": "2027-01-02T05:24:05Z",
+  "reviewer": "prateek-owner",
+  "scope": [
+   {
+    "budget_usd": 10.0,
+    "candidate": {
+     "commit": "61af7d19e965deb01c49ea7bb38e11b24174ab31",
+     "tree": "783c21077694e4b28c21d15ae6807e80caf8cf3b"
+    },
+    "execution": {
+     "model": "claude-sonnet-5-5",
+     "program": "tests/dev/kvm_real_e07_trial.py",
+     "settings": {
+      "request": "full"
+     }
+    },
+    "policy_digest": "sha256:e0d2f4645ce794b8880c3dd4069ad5ee39208b7b09f786479ce1253892c0f115",
+    "project_id": "prj_0000000000FBXSGZ2M2P2A0PW5",
+    "reservation": "reservation:exit-cp31-e07-2"
+   }
+  ]
+ },
+ "format": "asmh-protocol-review/2",
+ "signature": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgRyjNO3Zd9MY269bAzdsUlFVU6s\nEF2AJiIXjgJLvad2kAAAALYXNtaC1yZXZpZXcAAAAAAAAABnNoYTUxMgAAAFMAAAALc3No\nLWVkMjU1MTkAAABA2mcM7+qUFYnn6RPrQ9z/oUcdRMvxqdFgbuw6OecYE+CFO+LZC8Me2B\nBAc7o3hAjwF+V5+pTgkvOTXXdQ2gmkDQ==\n-----END SSH SIGNATURE-----\n",
+ "signer": {
+  "identity": "prateek-owner",
+  "key_id": "ssh-ed25519:SHA256:UuNF4PWMXEUzQdbwZ0IYAWBsfs8TWoHclojZRku8bLc"
+ }
+}
