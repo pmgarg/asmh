@@ -17,7 +17,7 @@ from tests.dev import protected_composition as PC
 from tests.dev.test_pi_composed import pi_image  # noqa: F401 (fixture)
 
 PROGRAM = "tests/dev/kvm_real_protected_e05.py"
-CANDIDATE = "a457e2a55238d6c29e64e096740a8d5f3f57097b"      # this commit differs from it in this file and in kvm_real_e07_start_checks.py only: a look beside the frozen candidate
+CANDIDATE = "61af7d19e965deb01c49ea7bb38e11b24174ab31"      # this commit differs from it in this file and in kvm_real_e07_start_checks.py only: a look beside the frozen candidate
 
 
 def candidate_checkout() -> Path:
